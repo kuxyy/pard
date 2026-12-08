@@ -45,7 +45,7 @@ O GitHub é o backend inteiro. Este app não tem servidor próprio.
 | Sub-issue | Sub-issue nativa |
 | Label | Label |
 | Marco | Milestone |
-| Bloqueia / bloqueada por | Dependência nativa entre issues (a confirmar na API) |
+| Bloqueia / bloqueada por | Dependência nativa entre issues |
 | PR vinculado | `Closes #123` no PR |
 
 ## Telas
@@ -91,8 +91,11 @@ Busca textual por FTS5 sobre título, corpo e comentários.
 
 **Leitura incremental.** Em intervalo curto com a janela em foco e longo fora de foco:
 
-- Issues: lista com `since` igual à última leitura, usando ETag para não gastar cota quando nada mudou.
-- Itens de Project: a API não tem filtro por data nos itens. Ver "Riscos".
+- Issues: lista com `since` igual à última leitura, usando ETag para não gastar cota quando nada mudou. Cobre título, corpo, estado, labels e comentários.
+- Itens de Project: relê os itens com o filtro `updated:>=<dia da última leitura>` e descarta os que têm `updatedAt` do item anterior à última leitura. Cobre status, prioridade, ciclo e demais campos.
+- Vínculos (sub-issue e dependência): relê os vínculos das issues abertas em intervalo mais longo, porque nenhuma data muda quando eles mudam.
+
+As três leituras são necessárias. Ver "Prova da API".
 
 **Escrita.** Cada ação grava no banco local, entra na `fila_escrita` e a tela atualiza na hora. Um trabalhador envia a fila em ordem. Se o GitHub recusar, o app desfaz a mudança local e avisa.
 
@@ -132,11 +135,32 @@ Um MCP próprio só entra se uma lacuna do oficial (campos de iteração, depend
 - Mudança feita por agente aparece em até 30 s com a janela em foco.
 - Apagar o banco local e sincronizar de novo não perde nada.
 
+## Prova da API (marco 0)
+
+Feita em 2026-12-08 contra este repositório (issues #1 a #3) e um Project de teste, com `gh api`.
+
+| Pergunta | Resposta |
+|---|---|
+| Sub-issue lê e grava? | Sim, por REST (`/issues/N/sub_issues`) e GraphQL (`subIssues`). |
+| Dependência lê e grava? | Sim, por REST (`/issues/N/dependencies/blocked_by`) e GraphQL (`blockedBy`). |
+| Campo de iteração lê e grava? | Sim. Cria o campo, configura as iterações (`updateProjectV2Field`) e grava o valor no item (`iterationId`). |
+| Mudar campo do Project muda a data da issue? | Não. Muda só o `updatedAt` do item do Project e do valor do campo. |
+| Pôr a issue num Project muda a data da issue? | Não. |
+| Vincular sub-issue ou dependência muda a data da issue? | Não, e a issue não volta na lista com `since`. |
+| Dá para ordenar itens do Project por data? | Não. A única ordenação é `POSITION`. |
+| Dá para filtrar itens do Project por data? | Sim, com `items(query: "updated:>=2026-12-08")`, só com precisão de dia. Com hora o filtro devolve zero. |
+| Quanto custa ler 100 itens com os campos? | 1 ponto de 5.000 por hora. |
+
+Consequências para o desenho:
+
+- O `since` das issues não basta. O motor precisa das três leituras descritas em "Sincronização".
+- A cota não é o gargalo: reler um Project de 2.000 itens inteiro custa cerca de 20 pontos.
+- O token precisa do escopo `project` além de `repo`.
+
 ## Riscos e perguntas em aberto
 
-1. **Leitura incremental de itens de Project.** Mudar um campo do Project atualiza o `updatedAt` da issue? Se não, é preciso reler os itens do Project inteiro ou achar outro sinal. Define o custo de cota e o atraso da sincronização.
-2. **Dependências entre issues.** Confirmar que a API pública lê e escreve "bloqueada por".
-3. **Campos de iteração.** Confirmar leitura e escrita por GraphQL e o que o MCP oficial cobre.
-4. **Cota com muitos repositórios.** Medir o gasto real por ciclo de sincronização.
-5. **Nome e identidade.** O nome é temporário.
-6. **Distribuição.** Uso pessoal primeiro; publicar como código aberto é decisão posterior.
+1. **Data usada pelo filtro `updated:`.** Não ficou provado se ele olha a data do item ou a da issue, porque no teste as duas caíam no mesmo dia. Se for a da issue, mudanças de campo em issues antigas escapam do filtro e o motor relê o Project inteiro (barato, ver acima).
+2. **Vínculos sem data.** Reler vínculos das issues abertas cresce com o número de issues. Medir com volume real e avaliar a linha do tempo de eventos como sinal.
+3. **MCP oficial e iterações.** A API grava; falta conferir se o MCP oficial do GitHub expõe isso aos agentes.
+4. **Nome e identidade.** O nome é temporário.
+5. **Distribuição.** Uso pessoal primeiro; publicar como código aberto é decisão posterior.
