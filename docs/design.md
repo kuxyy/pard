@@ -83,23 +83,26 @@ Verified against the sources on 2026-12-09. Values marked * are derived (see bel
 | `border/strong` | Field outline | `#2E3645`* | `#47536C`* | `#C9D0D6`* | `#504945` | `#D5C4A1` |
 | `accent` | Primary action, focus, selection | `#E6B450` | `#FFCC66` | `#F29718` | `#FABD2F` | `#D79921` |
 | `accent/text` | Text on the accent | `#10141C` | `#242936` | `#0D1017` | `#282828` | `#282828` |
-| `danger` | Destructive action, error | `#D95757` | `#FF6666` | `#E65050` | `#FB4934` | `#9D0006` |
+| `danger` | Destructive action, error | `#D95757` | `#FF6666` | `#E65050` | `#FD6352`* | `#9D0006` |
+| `danger/text` | Text on `danger` (destructive button label) | `#10141C` | `#242936` | `#0D1017` | `#1D2021` | `#FBF1C7` |
 | `status/backlog` | Status icon | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
 | `status/todo` | Status icon | `#BFBDB6` | `#CCCAC2` | `#5C6166` | `#EBDBB2` | `#3C3836` |
 | `status/in-progress` | Status icon | `#FFB454` | `#FFCD66` | `#EBA400` | `#FABD2F` | `#B57614` |
 | `status/done` | Status icon | `#70BF56` | `#87D96C` | `#6CBF43` | `#B8BB26` | `#79740E` |
 | `status/canceled` | Status icon | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
-| `priority/urgent` | Priority icon | `#F26D78` | `#F27983` | `#FF7383` | `#FB4934` | `#9D0006` |
+| `priority/urgent` | Priority icon | `#FF5566`* | `#F27983` | `#FF7383` | `#FD6352`* | `#9D0006` |
 | `priority/high` | Priority icon | `#FF8F40` | `#FFA659` | `#FA8532` | `#FE8019` | `#AF3A03` |
 | `priority/medium` | Priority icon | `#E6B450` | `#FFCC66` | `#F29718` | `#FABD2F` | `#B57614` |
 | `priority/low` | Priority icon | `#73B8FF` | `#80BFFF` | `#478ACC` | `#83A598` | `#076678` |
 | `check/success` | Checks and runs | `#70BF56` | `#87D96C` | `#6CBF43` | `#B8BB26` | `#79740E` |
-| `check/failure` | Checks and runs | `#F26D78` | `#F27983` | `#FF7383` | `#FB4934` | `#9D0006` |
+| `check/failure` | Checks and runs | `#FF5566`* | `#F27983` | `#FF7383` | `#FD6352`* | `#9D0006` |
 | `check/running` | Checks and runs | `#73B8FF` | `#80BFFF` | `#478ACC` | `#83A598` | `#076678` |
 | `check/skipped` | Checks and runs | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
 | `check/queued` | Checks and runs | `#FFB454` | `#FFCD66` | `#EBA400` | `#FABD2F` | `#B57614` |
 
-`check/skipped` and `check/queued` were added on 2026-12-09 for the skipped and queued check icons.
+`check/skipped` and `check/queued` were added on 2026-12-09 for the skipped and queued check icons. `danger/text` was added on 2026-12-09: `accent/text` on `danger` failed AA in both Gruvbox themes.
+
+**Focus ring.** The focus ring stays `accent` in every theme, by the owner's decision on 2026-12-09, after seeing it applied. In Ayu Light (2.22:1) and Gruvbox Light (2.19:1) it is below the 3:1 WCAG asks of non-text indicators; the contrast test exempts this pair in place, with this reason.
 
 ### Where the values come from
 
@@ -112,9 +115,10 @@ Verified against the sources on 2026-12-09. Values marked * are derived (see bel
   - `bg/hover`, `bg/selected` and `border/strong` are the hue of `ui.selection.active` (`#475266` Dark, `#637599` Mirage, `#6B7D8F` Light) flattened over `bg/app`. The opacity is 25%, 40% and 55% in the dark themes and 14%, 24% and 35% in Light.
   - `text/secondary` mixes `editor.fg` and `ui.fg`: 55% fg in Dark and Mirage, 60% in Light.
   - Ayu Light `border/default` is `ui.line` (`#6B7D8F` at 12%) flattened over `bg/app`.
+- Ayu Dark `priority/urgent` and `check/failure` are `#FF5566`, a stronger red than the source's `vcs.removed` (`#F26D78`), chosen by the owner on 2026-12-09 after comparing three options side by side: the source red read as weak next to the green and blue.
 - `accent/text`: the source's `common.accent.on` fails AA on the accent (3.3, 4.4 and 3.2), so the dark themes use `bg/app` and Light uses `#0D1017`.
 
-**Gruvbox:** `colors/gruvbox.vim` in `morhetz/gruvbox` (MIT). The dark theme uses the `bright_*` colors and the light theme the `faded_*` colors, as the original does at medium contrast. `bg/panel` uses `bg0_hard` in Dark and `bg0_soft` in Light, and `bg/elevated` uses `bg0_soft` in Dark and `bg0_hard` in Light, so the panel recedes and menus come forward. Two exceptions in Gruvbox Light, both for AA:
+**Gruvbox:** `colors/gruvbox.vim` in `morhetz/gruvbox` (MIT). The dark theme uses the `bright_*` colors and the light theme the `faded_*` colors, as the original does at medium contrast. `bg/panel` uses `bg0_hard` in Dark and `bg0_soft` in Light, and `bg/elevated` uses `bg0_soft` in Dark and `bg0_hard` in Light, so the panel recedes and menus come forward. One exception in Gruvbox Dark: the red (`danger`, `priority/urgent`, `check/failure`) is `#FD6352`, a lighter `bright_red`, because `#FB4934` is 4.29:1 as error text on `bg0`. Chosen by the owner on 2026-12-09 from three options; it is about 5:1. Two exceptions in Gruvbox Light, both for AA:
 
 - `text/secondary` is `dark3` (`#665C54`), because `fg4` (`#7C6F64`) is 4.29:1 on `bg0`.
 - `accent` is `neutral_yellow` (`#D79921`) with `dark0` text, because no Gruvbox color reaches 4.5:1 on `faded_yellow` (the best is 4.35).
@@ -134,7 +138,7 @@ Verified against the sources on 2026-12-09. Values marked * are derived (see bel
 | `accent/text` | `#0B0E14` | `#10141C` |
 | `status/done`, `check/success` | `#7FD962` | `#70BF56` |
 
-Every Gruvbox Dark value already matched the source.
+Every Gruvbox Dark value matched the source; the red was then lightened for AA (see "Where the values come from").
 
 ### Contrast (WCAG AA)
 
@@ -148,9 +152,9 @@ Every Gruvbox Dark value already matched the source.
 
 All pass 4.5:1. Pairs outside the required set that fail, still open:
 
-- `accent` as a focus ring on `bg/app` (3:1 for non-text): Ayu Light 2.22, Gruvbox Light 2.19.
-- Destructive button label (`accent/text` on `danger`): Gruvbox Dark 4.29, Gruvbox Light 1.71. A `danger/text` token would fix this.
-- `danger` as error text on `bg/app`: Ayu Light 3.64, Gruvbox Dark 4.29.
+- `accent` as a focus ring on `bg/app` (3:1 for non-text): Ayu Light 2.22, Gruvbox Light 2.19. Accepted (see "Focus ring" above).
+- Destructive button label: fixed by `danger/text` (lowest is now Gruvbox Dark, 4.75).
+- `danger` as error text on `bg/app`: Ayu Light 3.64. (Gruvbox Dark was 4.29, fixed with `#FD6352`.)
 - `text/secondary` on `bg/selected`: Mirage 3.80, Light 3.54, Gruvbox Dark 3.17, Gruvbox Light 3.80.
 
 A test checks contrast in the app.
