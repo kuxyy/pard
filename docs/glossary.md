@@ -1,0 +1,35 @@
+# Glossary
+
+One name per thing: the same in code, docs, agent briefs and IPC. When talking to the user in Portuguese, agents keep these terms in English.
+
+| Term | GitHub API | Meaning |
+|---|---|---|
+| Repository | `Repository` | Where issues, PRs, Actions, releases and documents live. Plays the role of a Linear "team". |
+| Project | `ProjectV2` | A GitHub Project (v2). |
+| Project item | `ProjectV2Item` | An issue (or PR) inside a Project, with its field values. |
+| Field | `ProjectV2Field` (and variants) | A Project column: Status, Priority, Estimate, Cycle. |
+| Cycle | `ProjectV2IterationField` | Iteration field. |
+| Issue | `Issue` | A task, identified as `repository#number`. |
+| Sub-issue | `subIssues` | A child issue, native link. |
+| Dependency | `blockedBy` / `blocking` | "Blocks" and "blocked by", native link. |
+| GitHub milestone | `Milestone` | A group of issues with a due date. Not the same as a roadmap milestone of this project. |
+| PR | `PullRequest` | Pull request. |
+| Review | `PullRequestReview` | Approval, change request or comment from a reviewer. |
+| Check | `CheckRun` and `StatusContext` | Result of a verification on a PR's head commit. The summary is `statusCheckRollup`. |
+| Workflow | `Workflow` | An Actions workflow file. |
+| Run | `WorkflowRun` | One execution of a workflow. |
+| Job | `WorkflowJob` | Part of a run, with steps and a log. |
+| Release | `Release` | A published version, tied to a tag. |
+| Notification | `Notification` (thread) | An item in GitHub's inbox. |
+| Document | `.md` file (blob) | A Markdown file in the repository's documents folder. |
+| Cache | — | `cache.db`: what came from GitHub. Can be deleted. |
+| Local state | — | `state.db`: what only the app knows (write queue, snooze, drafts, themes, preferences). |
+| Write queue | — | Pending mutations, sent in order, with the previous state for rollback. |
+| Engine | — | The Rust crate with the model, sync, write queue and GitHub client. |
+| Facade | — | The engine's small public interface: `open`, `snapshot`, `fetch`, `execute(Action)`, `subscribe`, `advance` (ADR-0008, in milestone 0b). |
+| Replica | — | The engine module that owns the cache: visible value = remote value + pending mutations. |
+| Reader | — | A periodic read of one kind of GitHub data, with a declared interval and cost. |
+| Probe | — | A cheap call (ETag, `Last-Modified`) that only says whether something changed. |
+| Rate-limit budget | `rateLimit`, `x-ratelimit-*` | Usage target for GitHub's rate limits: 30% of each. |
+| Token (design) | — | A semantic design value (`bg/app`, `text/primary`, `accent`, `font/ui`). A theme is a set of token values. |
+| Theme | — | A JSON file with a value for every color token, plus name and kind (light or dark). |

@@ -1,0 +1,117 @@
+# PRD: project-tracker
+
+What the product is and does, who it is for and what is left out. How it is built is in [architecture.md](architecture.md), the delivery order in the [roadmap](roadmap/README.md), and the reason behind each choice in [adr/](adr/README.md).
+
+Working name: `project-tracker`.
+
+## Problem
+
+Linear has the best issue-tracking experience, but its free plan stops at 250 issues and the paid plan costs US$ 10 to 12 per month, forever. GitHub Issues + Projects is free, unlimited, already linked to PRs and has an official MCP server, but its interface is slow and unpleasant. The existing clients (Gitsu, githq) charge for the parts that matter or fall short on polish.
+
+On top of that, developers who work with coding agents spend the day following what the agents produce: open PRs, failed checks, Actions runs, versions to publish, decision documents. On GitHub this is spread across tabs, repositories and notification emails. No tool brings it together.
+
+## Goal
+
+A desktop client for the whole GitHub work cycle (Issues, Projects, Pull Requests, Actions, Releases and documents). Fast, good-looking and keyboard-first, for a solo developer who works with agents. Runs on Windows, macOS and Linux.
+
+Ayu Dark is the default theme, with more built-in themes and custom themes ([ADR-0009](adr/0009-visual-identity-and-themes.md)).
+
+At any moment, the app answers two questions: **what is left to do** (issues and Projects) and **what needs my attention now** (a PR to review, a failed check, a stuck run, a pending release).
+
+GitHub is the whole backend. The app has no server of its own.
+
+## User
+
+A solo developer who owns the repositories, delegates much of the coding to agents (Claude Code, Codex) and uses the app to plan, follow and close their work. Lives on the keyboard.
+
+## Principles
+
+1. **GitHub is the source of truth for what it stores.** The local cache can be deleted and rebuilt at any time.
+2. **Every read comes from local disk.** The UI never waits on the network to show something.
+3. **Every write is optimistic.** The UI changes immediately; GitHub's response confirms or rolls back, with no re-fetch ([ADR-0005](adr/0005-optimistic-writes-without-refetch.md)).
+4. **Everything by keyboard.** No action requires a mouse.
+5. **The rate limit is a budget.** The app runs all day well below GitHub's 5,000 per hour, leaving room for the agents that use the same account ([ADR-0004](adr/0004-rate-limit-budget.md)).
+6. **What only the app knows stays apart.** Snooze, mute, drafts, themes and preferences live in a local state store separate from the cache, because GitHub doesn't store them ([ADR-0003](adr/0003-sqlite-cache-and-local-state.md)).
+
+## Out of the first version
+
+- Multiple users, permissions and real-time collaboration.
+- Mobile and web versions.
+- Roadmap, timeline and charts.
+- AI features inside the app.
+- An MCP server of its own (agents use GitHub's official MCP server).
+- Line-by-line code review (diff with inline comments). The app shows the changed files and opens the diff in the browser or the editor.
+- Editing workflow files and configuring runners.
+- Webhooks: with no server, everything arrives by polling.
+
+## From Linear to GitHub
+
+For people coming from Linear: where each concept lives on GitHub.
+
+| Linear concept | On GitHub |
+|---|---|
+| Workspace | Account or organization |
+| Team | Repository |
+| Project | Project (v2) |
+| Issue `DEV-123` | Issue `#123` of the repository |
+| Status | Project `Status` field (single select) |
+| Priority | Project `Priority` field (single select) |
+| Estimate | Project number field |
+| Cycle | Project iteration field |
+| Sub-issue | Native sub-issue |
+| Label | Label |
+| Milestone | Milestone |
+| Blocks / blocked by | Native issue dependency |
+| Linked PR | `Closes #123` in the PR |
+| Inbox | GitHub notifications |
+| CI integration | Checks and Actions runs |
+| Release / changelog | GitHub release |
+| Documents | Markdown files in the repository ([ADR-0007](adr/0007-documents-as-markdown-in-repo.md)) |
+
+## Screens
+
+1. **Issue list.** Grouped by status, filtered by label, priority, cycle and text. The start screen.
+2. **Board.** The same issues in columns by status, moved by keyboard or by drag.
+3. **Issue detail.** Title, description in the rich editor, fields on the side, sub-issues, linked PRs with their check status, and comments.
+4. **Command palette** (`Ctrl+K`). Every action in the app is reachable from it.
+5. **Create issue** (`C`). A quick modal with title, description and fields.
+6. **Cross-project view.** One list with issues from several repositories and Projects.
+7. **Inbox.** GitHub notifications and the app's own alerts in one place: a PR asking for your review, a review received, a failed check on your PR, a run that failed or got stuck, a mention, a draft release. Mark as read, snooze, mute the thread and open the item, all by keyboard.
+8. **PR list.** PRs from the chosen repositories, grouped by state: draft, waiting for review, changes requested, approved, failing checks, ready to merge. Filter by author (you, agents, others), repository and label. Each row shows the summary of checks and reviews.
+9. **PR detail.** Description, the issues it closes, reviewers and their state, checks with the failed step, changed files with line counts, comments and timeline. Actions: comment, approve, request changes, mark ready, convert to draft, re-run failed checks, merge (with the repository's default method) and delete the branch.
+10. **Actions.** Recent runs per repository and per workflow, with state, duration, branch and who triggered them. Run detail with jobs and the tail of the failed step's log. Actions: re-run (all or only the failed jobs), cancel and trigger a workflow with `workflow_dispatch`, filling in its inputs.
+11. **Releases.** Releases and tags per repository, with what went in since the last one (PRs and closed issues). Actions: create a draft from a tag or a milestone, generate notes with GitHub, edit and publish.
+12. **Documents.** The tree of Markdown files in a chosen folder of each repository (default `docs/`). Opens straight into the rich editor: the Markdown is rendered and edited in place, with headings, lists, tables, code, links and issue mentions (`#123`). The draft is saved to disk on every keystroke; sending it to GitHub makes a commit. Full-text search across all documents.
+13. **Settings.** Sign-in, chosen repositories and Projects, theme (pick, duplicate, edit, import), UI font and mono font, sync status and rate-limit usage.
+
+The same rich editor serves the issue description, comments and documents.
+
+## Keyboard
+
+Single-letter keys, following the conventions keyboard-driven issue trackers already use, so nothing has to be relearned:
+
+- `C` creates, `E` edits, `Enter` opens, `Esc` goes back.
+- `J`/`K` or arrows move, `X` selects, `Shift` extends the selection.
+- `S` changes status, `P` changes priority, `L` changes labels, `A` assigns.
+- `G` followed by a letter jumps between screens.
+- `/` focuses search, `Ctrl+K` opens the palette.
+- Bulk actions apply to the selection.
+
+## Agents
+
+Agents use GitHub's official MCP server, with the Projects toolset enabled. What an agent changes on GitHub shows up in the app on the next poll; what you change in the app goes to GitHub at once, and the agent sees it the next time it reads.
+
+The app is where you follow the agents' work: a PR an agent opened shows up in the PR list and the inbox, a failed check on it shows the step and the tail of the log, and re-running or merging happens right there, without opening the browser. The documents the agents read (PRD, ADRs, architecture) are the same ones you edit on the Documents screen.
+
+An MCP server of our own only comes in if a gap in the official one (iteration fields, dependencies) really gets in the way.
+
+## Definition of done
+
+- Open the app and see the list: under 1 s, offline.
+- Any keyboard action shows on screen in under 50 ms.
+- A change made by an agent shows up within 30 s while the window is focused.
+- Deleting the cache and syncing again loses nothing; local state lives in a separate file.
+- A failed check on one of your PRs shows up in the inbox within 60 s while the window is focused.
+- The state of a running Actions run is at most 15 s behind.
+- A full day of use with 10 active repositories spends less than 30% of each GitHub rate limit.
+- Opening a 2,000-line document and saving it without changes returns the same Markdown, byte for byte.

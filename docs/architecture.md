@@ -1,0 +1,123 @@
+# Architecture
+
+How the app is built and the system design rules every piece of code follows. The reason behind each choice is in the [ADRs](adr/README.md). If structure or communication changes, update this file in the same commit.
+
+## Overview
+
+Tauri 2 ([ADR-0002](adr/0002-tauri-with-rust-engine.md)). The Rust engine stores the data, talks to GitHub and makes every decision. The React + TypeScript UI runs in a webview and only renders and captures the keyboard. There is no server ([ADR-0001](adr/0001-github-as-backend.md)).
+
+```mermaid
+flowchart LR
+    ui["ui (React/TS)\nin-memory store"] -- "typed IPC commands" --> app["app (src-tauri)\nglue, window, keychain"]
+    app -- "events: changed{entity, ids}" --> ui
+    app --> engine["engine (Rust crate)\nmodel, sync, write queue, db"]
+    engine --> cache[("cache.db\ndisposable")]
+    engine --> state[("state.db\napp-only")]
+    engine -- "trait Github" --> gh["GitHub\nGraphQL + REST"]
+```
+
+## Parts
+
+| Part | Does | Never does |
+|---|---|---|
+| `crates/engine` | Domain model, SQLite, sync engine, write queue, rate-limit budget, GitHub client behind the `Github` trait | Depend on Tauri, on a window or on the UI |
+| `src-tauri` (app) | Exposes the engine as IPC commands and events, keeps the token in the OS keychain, window and global shortcuts | Business rules or SQL |
+| `ui` | In-memory store, screens, focus, keyboard, rich editor, themes | Talk to the network, to SQLite or to the file system |
+| `scripts/proof` | Proof scripts against the real API | Run as part of the test suite |
+
+## Rules
+
+Each rule says what enforces it. A rule without automatic enforcement is provisional until it gets one.
+
+1. **Dependencies point inward.** `ui` → IPC → `app` → `engine`. The `engine` has no `tauri` in its `Cargo.toml`. Enforced by: an architecture test reading `cargo metadata`.
+2. **GitHub sits behind a trait.** `trait Github` with two implementations: the real one and `FakeGithub`, which keeps state in memory and counts the cost of each call. Every engine test uses the fake. Enforced by: the engine doesn't call `reqwest` outside the `github::real` module (architecture test).
+3. **One writer to SQLite.** A single task owns the write connection and receives changes through a channel; reads use read-only connections in WAL mode. Enforced by: the write connection type is not `Clone` and doesn't leave the `db` module.
+4. **Typed IPC end to end.** Types and commands are generated from Rust to TypeScript (`tauri-specta`). The UI never writes a command name as a string. Enforced by: CI regenerates the types and fails on any diff; ESLint forbids `invoke(` outside the generated file.
+5. **The UI reads from memory.** On start, the engine hands the UI the workspace entities; after that it only sends `changed { entity, ids }` events and the UI fetches the ids that changed. No screen waits on the network ([ADR-0006](adr/0006-ui-reads-from-memory.md)). Enforced by: UI tests with a fake IPC and no network.
+6. **Optimistic writes without re-fetch.** See [ADR-0005](adr/0005-optimistic-writes-without-refetch.md). Enforced by: an engine test checks that after a confirmed write `FakeGithub` received no read of that object.
+7. **Every reader has a budget.** Each periodic read declares its interval and estimated cost; the budget stretches intervals when the target is exceeded. See [ADR-0004](adr/0004-rate-limit-budget.md). Enforced by: a simulated-day test with `FakeGithub` under 30% of each rate limit.
+8. **Cache and local state are separate.** What comes from GitHub goes to `cache.db`; what only the app knows goes to `state.db`. See [ADR-0003](adr/0003-sqlite-cache-and-local-state.md). Enforced by: a test deletes `cache.db`, syncs with the fake and checks that local state is intact.
+9. **Clock and ids are injected.** Nothing reads the system time or generates an id outside `Clock` and `IdGenerator`. Enforced by: clippy `disallowed-methods` for `SystemTime::now`, `Utc::now` and `Uuid::new_v4` outside those modules.
+10. **Typed errors.** The engine returns an error `enum` per module (`thiserror`); the UI receives a code and a message. No `unwrap` or `expect` outside tests. Enforced by: clippy `unwrap_used` and `expect_used` as errors.
+11. **Colors and fonts are tokens.** The UI uses only semantic tokens ([design.md](design.md)). Enforced by: ESLint forbids literal colors outside the tokens file; a test checks every theme for missing tokens and WCAG AA contrast.
+12. **Lint with no discount.** `cargo clippy -- -D warnings`, `cargo fmt --check`, ESLint with `--max-warnings 0` and `tsc --noEmit`. An exception goes in place, with the reason written. A new rule is born with a case that violates it and fails.
+
+## Folders
+
+Provisional. Splitting the engine by technical layer (`db`, `github`, `sync`, `write`) spreads a single reader across three folders. The alternative is to split by capability: a small facade, the Replica that owns `cache.db`, and readers as an internal seam of `sync`. The choice is recorded in ADR-0008, at the start of milestone 0b.
+
+```text
+crates/engine/src/
+  model/       domain types (Issue, ProjectItem, PullRequest, Run, Document...)
+  db/          migrations, write connection, read queries, FTS5
+  github/      trait Github, real (GraphQL + REST) and fake
+  sync/        periodic readers, cursors, rate-limit budget
+  write/       write queue, optimistic apply, rollback
+src-tauri/     commands, events, token keychain, window
+ui/src/
+  ipc/         generated by tauri-specta (do not edit)
+  store/       in-memory entities and event subscription
+  screens/     one folder per PRD screen
+  components/  shared pieces (follow docs/design.md)
+  themes/      semantic tokens and built-in themes (JSON)
+  icons/       SVG icons (see docs/design.md#icons)
+  keys.ts      every key binding in one place
+scripts/proof/ proofs against the real API
+```
+
+## Data model
+
+Two SQLite files per account.
+
+**`cache.db`** (disposable, rebuilt from GitHub):
+
+- `repository`, `project`, `project_field`, `field_option`
+- `issue` (with GitHub's `node_id`, number, title, body, state, dates)
+- `project_item` and `field_value` (Project field values per issue)
+- `label`, `issue_label`, `milestone`, `user`, `issue_assignee`
+- `comment`
+- `sub_issue` and `dependency`
+- `linked_pr`, `pull_request`, `review`, `requested_reviewer`, `pr_file`
+- `check` (check runs and statuses of each open PR's head commit)
+- `workflow`, `run`, `job` (with the tail of the failed step's log)
+- `release`, `tag`
+- `notification` (thread, reason, read)
+- `document` (path, blob `sha`, content)
+- `sync_cursor` (per reader: last read, ETag or `Last-Modified`)
+- `rate_usage` (per hour and per limit: spent and remaining)
+
+Full-text search with FTS5 over titles, bodies, comments and documents.
+
+**`state.db`** (app-only, never deleted by sync):
+
+- `write_queue` (pending mutations, with attempts, error and previous state for rollback)
+- `notification_state` (snoozed until, muted)
+- `draft` (text being edited for an issue, comment or document, with the source `sha`)
+- `preference` (chosen repositories, intervals, saved views, active theme, fonts)
+- `theme` (themes created or imported by the user)
+
+## Sync
+
+**Initial read.** Pages through every issue and every item of the chosen Projects with GraphQL and writes them to the database, showing progress.
+
+**Incremental read.** Each reader has a short interval while the window is focused and a long one otherwise, and the budget may stretch any of them ([ADR-0004](adr/0004-rate-limit-budget.md)):
+
+- Issues: REST list with `since` and ETag. Covers title, body, state, labels and comments.
+- Project items: GraphQL with `updated:>=<day of last read>`, dropping items whose `updatedAt` is older than the last read. Covers status, priority, cycle and the other fields.
+- Links (sub-issues and dependencies): re-read for open issues on a long interval, because no date changes when they change.
+- PRs: GraphQL with `updated:>=`, bringing reviews, requested reviewers and the check summary (`statusCheckRollup`).
+- Checks: re-read the check summary only for the open PRs that matter (yours, your agents', or on screen), on a short interval.
+- Actions: list of runs per repository with ETag; runs in progress are re-read until they finish.
+- Releases: list per repository with ETag, on a long interval.
+- Notifications: list with `Last-Modified`, honoring the `X-Poll-Interval` GitHub returns.
+- Documents: tree of the chosen folder with ETag; only blobs whose `sha` changed are downloaded.
+
+The three issue and Project reads are necessary ([API proof, part 1](api-proof.md#part-1)). The others still need proof ([part 2](api-proof.md#part-2)).
+
+**Writes.** See [ADR-0005](adr/0005-optimistic-writes-without-refetch.md).
+
+**Conflicts.** Last write wins per field. If GitHub holds a value newer than the previous state saved in the queue, GitHub's value wins and the app says so. A document in conflict (its `sha` changed since the draft) is never overwritten: the app shows both versions.
+
+## How the code is today
+
+No code yet. This section describes what actually exists, not the plan, and starts in milestone 0b.

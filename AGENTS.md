@@ -1,0 +1,72 @@
+# AGENTS.md
+
+Rules for any agent working in this repository (Claude Code, Codex, Orca workers). `CLAUDE.md` only points here.
+
+## Language
+
+- Talk to the user in Brazilian Portuguese.
+- Keep technical terms in English when talking (commit, write queue, rate limit, seam, snapshot). Do not translate jargon.
+- Everything that goes into the repository is in English: code, comments, commits, issues, PRs and docs.
+
+## Before you start
+
+1. Read `progress.md`, the [glossary](docs/glossary.md) and the doc for the topic (index in [docs/README.md](docs/README.md)).
+2. Check `git status` and `git log -3`. If someone else has uncommitted changes, stop and ask.
+3. Each agent works on its own branch. With several agents in parallel, each one in its own worktree.
+
+## How to work
+
+- State your assumptions. If the request can be read more than one way, show the options instead of picking one silently.
+- Make the smallest change that solves the problem. No unrelated refactoring: point out someone else's dead code, don't delete it.
+- Before coding, write down the input, the expected output and how to check it. Decide the validation too: `tests`, `screenshots` (appearance or wording still needs a human eye) or `user` (needs action on a real account or real data).
+- The request sets the bar. Don't add gates, checks or review rounds it didn't ask for. A pre-existing problem becomes one line in the report, not a blocker.
+- Every new behavior has an automated test. Prove the new test fails when the code is wrong: break the code on purpose, run the test, restore the code.
+- Only say "done" with the command you ran and its result. If you can't verify, say so.
+
+## Tests
+
+- Deterministic and offline. In engine tests, GitHub is `FakeGithub`, with fixed scenarios. Real network only in `scripts/proof/`, never in the suite.
+- Rules, sync and writes are tested in the Rust engine, in memory. The UI tests only what depends on it: keyboard, focus and what is shown.
+- Run the targeted tests for what changed. The full suite runs in CI.
+
+## Rules enforced by machines
+
+A rule goes into prose here only if nothing can enforce it. If something can, it becomes a lint, a type or a test, and the error message says how to fix it. The incident story goes into the test, not into this file. The system design rules, and what enforces each one, are in [docs/architecture.md](docs/architecture.md#rules).
+
+| Rule | Enforced by |
+|---|---|
+| No lint or format warnings | `cargo clippy -- -D warnings`, `cargo fmt --check`, ESLint `--max-warnings 0`, `tsc --noEmit` |
+| Dependencies point inward (`ui` → `app` → `engine`) | architecture test over `cargo metadata` |
+| IPC only through generated types | CI regenerates the types and fails on any diff; ESLint forbids `invoke(` outside `ui/src/ipc/` |
+| Colors and fonts only through semantic tokens | ESLint forbids literal colors outside the tokens file; a test checks that every theme has every token and passes WCAG AA contrast |
+| No `unwrap`, `expect` or direct clock reads outside tests | clippy `unwrap_used`, `expect_used`, `disallowed-methods` |
+| A confirmed write is never re-fetched | engine test with `FakeGithub` |
+| A simulated day stays under 30% of each rate limit | engine test with `FakeGithub` |
+
+Never disable or work around a rule. An exception goes in place, with the reason written next to it. If a rule looks wrong, say so.
+
+*Until there is code (milestone 0b), this table describes what will be built.*
+
+## Docs
+
+- Product behavior changed: [docs/prd.md](docs/prd.md). Structure or communication changed: [docs/architecture.md](docs/architecture.md). A milestone moved: [docs/roadmap/README.md](docs/roadmap/README.md) and `progress.md`.
+- An architecture decision becomes a new ADR in `docs/adr/`. A smaller decision becomes one line in the log in [docs/adr/README.md](docs/adr/README.md). Never rewrite an accepted ADR: write a new one that supersedes it.
+- Don't create `.md` files outside `docs/` and the existing root files. Working notes go to your scratchpad or to the issue.
+- UI: follow [docs/design.md](docs/design.md). The Figma rules are there: at most 3 calls per task, and never `get_metadata` on page `8:2`.
+
+## Tracking
+
+- Tasks and open questions are GitHub issues in `kuxyy/project-tracker`. The issue status is the official one.
+- `progress.md` is only the session summary: current milestone, what is in progress, next step. Don't copy issue status into it.
+- Issue descriptions are short and written for people. Details for agents go at the end, inside `<details><summary>Agent notes</summary> … </details>`.
+
+## Commits and PRs
+
+- `type(area): what changed`, present tense, lowercase. Types: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`. Areas: `engine`, `sync`, `write`, `ui`, `app`, `docs`, `ci`.
+- In the body: `Refs #N` or `Fixes #N`, the verification command and its result.
+- PR body up to 40 lines: Why, What changed, Out of scope, Risks, Verification.
+- No `--force`, `--no-verify`, push to `main` or new PR without an explicit request.
+
+## Commands
+
+No code yet. This section is written in milestone 0b, with build, targeted tests, lint and how to open the app.

@@ -1,0 +1,34 @@
+# Decisions
+
+All project decisions live here. An unanswered question goes to the [roadmap](../roadmap/README.md#open-questions) or to an issue with the `decision` label.
+
+**How to maintain**
+
+- An architecture decision, or one that changes a PRD principle, becomes a new ADR (`NNNN-title.md`, sequential numbering) with Context, Decision, Alternatives considered and Consequences.
+- Never rewrite an accepted ADR. Write a new one that supersedes it and mark the old one "Superseded by ADR-XXXX".
+- A smaller decision (a UI rule, a tool, a process) becomes one line in the **Decision log**, with the date, the decision in at most two sentences and where the detail lives. The log is not a changelog: what changed in the code goes in the commit.
+- Every new ADR also goes into the **Index**.
+
+## ADR index
+
+| ADR | Status |
+|---|---|
+| [ADR-0001: GitHub is the whole backend](0001-github-as-backend.md) | Accepted (2026-12-08) |
+| [ADR-0002: Tauri 2 with a Rust engine and a React UI](0002-tauri-with-rust-engine.md) | Accepted (2026-12-08) |
+| [ADR-0003: SQLite in two files: a disposable cache and local state](0003-sqlite-cache-and-local-state.md) | Accepted (2026-12-08) |
+| [ADR-0004: GitHub's rate limit is a budget with a 30% target](0004-rate-limit-budget.md) | Accepted (2026-12-08) |
+| [ADR-0005: Optimistic writes, with no re-fetch after confirmation](0005-optimistic-writes-without-refetch.md) | Accepted (2026-12-08) |
+| [ADR-0006: The UI reads from an in-memory store, patched by engine events](0006-ui-reads-from-memory.md) | Accepted (2026-12-08) |
+| [ADR-0007: Documents are Markdown files in the repository, edited in a rich editor](0007-documents-as-markdown-in-repo.md) | Accepted (2026-12-09) |
+| ADR-0008: Engine facade and Replica | Reserved for milestone 0b |
+| [ADR-0009: Our own visual identity, with themes, user-chosen fonts and the Geist typeface](0009-visual-identity-and-themes.md) | Accepted (2026-12-09) |
+| [ADR-0010: Open source under MIT or Apache-2.0, at the user's option](0010-open-source-mit-apache.md) | Accepted (2026-12-09) |
+
+## Decision log
+
+| Date | Decision | Detail |
+|---|---|---|
+| 2026-12-09 | The repository is in English; agents talk to the owner in Portuguese with technical terms in English. | [AGENTS.md](../../AGENTS.md) |
+| 2026-12-09 | The design has its own identity; the Figma Community kit is only a reference for structure and measurements. | [design.md](../design.md) |
+| 2026-12-08 | The scope becomes a PRD and splits into `prd.md`, `roadmap/`, `architecture.md`, `api-proof.md` and ADRs. | [docs/README.md](../README.md) |
+| 2026-12-08 | The scope grows to PRs, Actions, Releases, the inbox and documents (milestones 6 to 11). | [roadmap/](../roadmap/README.md) |
