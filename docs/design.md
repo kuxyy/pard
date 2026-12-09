@@ -67,26 +67,93 @@ When you find a new, useful value, add it here with the date.
 
 ## Semantic tokens
 
-| Token | Use | Ayu Dark | Gruvbox Dark |
-|---|---|---|---|
-| `bg/app` | Window background | `#0B0E14` | `#282828` |
-| `bg/panel` | Sidebar, panels | `#0D1017` | `#1D2021` |
-| `bg/elevated` | Menus, palette, tooltip | `#131721` | `#32302F` |
-| `bg/hover` | Row or item under the cursor | `#1A1F29` | `#3C3836` |
-| `bg/selected` | Selected row or item | `#232937` | `#504945` |
-| `text/primary` | Main text | `#BFBDB6` | `#EBDBB2` |
-| `text/secondary` | Supporting text, metadata | `#8A8F98` | `#A89984` |
-| `text/muted` | Placeholder, disabled | `#565B66` | `#7C6F64` |
-| `border/default` | Dividers, outlines | `#1F2430` | `#3C3836` |
-| `border/strong` | Field outline | `#2D3340` | `#504945` |
-| `accent` | Primary action, focus, selection | `#E6B450` | `#FABD2F` |
-| `accent/text` | Text on the accent | `#0B0E14` | `#282828` |
-| `danger` | Destructive action, error | `#D95757` | `#FB4934` |
-| `status/backlog`, `todo`, `in-progress`, `done`, `canceled` | Status icons | `#565B66`, `#BFBDB6`, `#FFB454`, `#7FD962`, `#565B66` | `#7C6F64`, `#EBDBB2`, `#FABD2F`, `#B8BB26`, `#7C6F64` |
-| `priority/urgent`, `high`, `medium`, `low` | Priority icons | `#F26D78`, `#FF8F40`, `#E6B450`, `#73B8FF` | `#FB4934`, `#FE8019`, `#FABD2F`, `#83A598` |
-| `check/success`, `failure`, `running` | Checks and runs | `#7FD962`, `#F26D78`, `#73B8FF` | `#B8BB26`, `#FB4934`, `#83A598` |
+Verified against the sources on 2026-12-09. Values marked * are derived (see below); every other value is a source color.
 
-The Ayu Dark values come from the `ayu-colors` package (MIT) and the Gruvbox Dark values from the original Gruvbox palette (MIT). Both must be checked against their source in milestone 0b. Intermediate background shades and contrast (WCAG AA, 4.5:1 for text) are checked by a test.
+| Token | Use | Ayu Dark | Ayu Mirage | Ayu Light | Gruvbox Dark | Gruvbox Light |
+|---|---|---|---|---|---|---|
+| `bg/app` | Window background | `#10141C` | `#242936` | `#FCFCFC` | `#282828` | `#FBF1C7` |
+| `bg/panel` | Sidebar, panels | `#0D1017` | `#1F2430` | `#F8F9FA` | `#1D2021` | `#F2E5BC` |
+| `bg/elevated` | Menus, palette, tooltip | `#141821` | `#282E3B` | `#FFFFFF` | `#32302F` | `#F9F5D7` |
+| `bg/hover` | Row or item under the cursor | `#1E242E`* | `#343C4F`* | `#E8EAED`* | `#3C3836` | `#EBDBB2` |
+| `bg/selected` | Selected row or item | `#262D3A`* | `#3D475E`* | `#D9DEE2`* | `#504945` | `#D5C4A1` |
+| `text/primary` | Main text | `#BFBDB6` | `#CCCAC2` | `#5C6166` | `#EBDBB2` | `#3C3836` |
+| `text/secondary` | Supporting text, metadata | `#92949A`* | `#A3A6AA`* | `#6B737D`* | `#A89984` | `#665C54` |
+| `text/muted` | Placeholder, disabled | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
+| `border/default` | Dividers, outlines | `#1B1F29` | `#171B24` | `#EAEDEF`* | `#3C3836` | `#EBDBB2` |
+| `border/strong` | Field outline | `#2E3645`* | `#47536C`* | `#C9D0D6`* | `#504945` | `#D5C4A1` |
+| `accent` | Primary action, focus, selection | `#E6B450` | `#FFCC66` | `#F29718` | `#FABD2F` | `#D79921` |
+| `accent/text` | Text on the accent | `#10141C` | `#242936` | `#0D1017` | `#282828` | `#282828` |
+| `danger` | Destructive action, error | `#D95757` | `#FF6666` | `#E65050` | `#FB4934` | `#9D0006` |
+| `status/backlog` | Status icon | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
+| `status/todo` | Status icon | `#BFBDB6` | `#CCCAC2` | `#5C6166` | `#EBDBB2` | `#3C3836` |
+| `status/in-progress` | Status icon | `#FFB454` | `#FFCD66` | `#EBA400` | `#FABD2F` | `#B57614` |
+| `status/done` | Status icon | `#70BF56` | `#87D96C` | `#6CBF43` | `#B8BB26` | `#79740E` |
+| `status/canceled` | Status icon | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
+| `priority/urgent` | Priority icon | `#F26D78` | `#F27983` | `#FF7383` | `#FB4934` | `#9D0006` |
+| `priority/high` | Priority icon | `#FF8F40` | `#FFA659` | `#FA8532` | `#FE8019` | `#AF3A03` |
+| `priority/medium` | Priority icon | `#E6B450` | `#FFCC66` | `#F29718` | `#FABD2F` | `#B57614` |
+| `priority/low` | Priority icon | `#73B8FF` | `#80BFFF` | `#478ACC` | `#83A598` | `#076678` |
+| `check/success` | Checks and runs | `#70BF56` | `#87D96C` | `#6CBF43` | `#B8BB26` | `#79740E` |
+| `check/failure` | Checks and runs | `#F26D78` | `#F27983` | `#FF7383` | `#FB4934` | `#9D0006` |
+| `check/running` | Checks and runs | `#73B8FF` | `#80BFFF` | `#478ACC` | `#83A598` | `#076678` |
+| `check/skipped` | Checks and runs | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
+| `check/queued` | Checks and runs | `#FFB454` | `#FFCD66` | `#EBA400` | `#FABD2F` | `#B57614` |
+
+`check/skipped` and `check/queued` were added on 2026-12-09 for the skipped and queued check icons.
+
+### Where the values come from
+
+**Ayu:** the `ayu` npm package 9.1.0 (repository `ayu-theme/ayu-colors`, MIT), read from the resolved `dist/generated/{dark,mirage,light}.js`.
+
+- `bg/app` = `editor.bg`, `bg/panel` = `ui.bg`, `bg/elevated` = `ui.panel.bg` (dark themes) or `ui.popup.bg` (light). In Ayu Dark and Mirage, `ui.popup.bg` is darker than the editor, so menus would sink into the window.
+- `text/primary` = `editor.fg`, `text/muted` = `ui.fg`, `border/default` = `ui.line`, `accent` = `common.accent.tint`, `danger` = `common.error`.
+- `status/in-progress` and `check/queued` = `syntax.func`. `status/done` and `check/success` = `vcs.added`. `priority/urgent` and `check/failure` = `vcs.removed`. `priority/high` = `syntax.keyword`. `priority/low` and `check/running` = `vcs.modified`.
+- \* Derived (interpolated, not in the source):
+  - `bg/hover`, `bg/selected` and `border/strong` are the hue of `ui.selection.active` (`#475266` Dark, `#637599` Mirage, `#6B7D8F` Light) flattened over `bg/app`. The opacity is 25%, 40% and 55% in the dark themes and 14%, 24% and 35% in Light.
+  - `text/secondary` mixes `editor.fg` and `ui.fg`: 55% fg in Dark and Mirage, 60% in Light.
+  - Ayu Light `border/default` is `ui.line` (`#6B7D8F` at 12%) flattened over `bg/app`.
+- `accent/text`: the source's `common.accent.on` fails AA on the accent (3.3, 4.4 and 3.2), so the dark themes use `bg/app` and Light uses `#0D1017`.
+
+**Gruvbox:** `colors/gruvbox.vim` in `morhetz/gruvbox` (MIT). The dark theme uses the `bright_*` colors and the light theme the `faded_*` colors, as the original does at medium contrast. `bg/panel` uses `bg0_hard` in Dark and `bg0_soft` in Light, and `bg/elevated` uses `bg0_soft` in Dark and `bg0_hard` in Light, so the panel recedes and menus come forward. Two exceptions in Gruvbox Light, both for AA:
+
+- `text/secondary` is `dark3` (`#665C54`), because `fg4` (`#7C6F64`) is 4.29:1 on `bg0`.
+- `accent` is `neutral_yellow` (`#D79921`) with `dark0` text, because no Gruvbox color reaches 4.5:1 on `faded_yellow` (the best is 4.35).
+
+**Corrected from the earlier draft (Ayu Dark).** The earlier values came from Ayu 8:
+
+| Token | Was | Now |
+|---|---|---|
+| `bg/app` | `#0B0E14` | `#10141C` |
+| `bg/elevated` | `#131721` | `#141821` |
+| `bg/hover` | `#1A1F29` | `#1E242E` |
+| `bg/selected` | `#232937` | `#262D3A` |
+| `text/secondary` | `#8A8F98` | `#92949A` |
+| `text/muted`, `status/backlog`, `status/canceled` | `#565B66` | `#5A6378` |
+| `border/default` | `#1F2430` | `#1B1F29` |
+| `border/strong` | `#2D3340` | `#2E3645` |
+| `accent/text` | `#0B0E14` | `#10141C` |
+| `status/done`, `check/success` | `#7FD962` | `#70BF56` |
+
+Every Gruvbox Dark value already matched the source.
+
+### Contrast (WCAG AA)
+
+| Theme | `text/primary` on `bg/app` / `bg/elevated` | `text/secondary` on `bg/app` / `bg/elevated` |
+|---|---|---|
+| Ayu Dark | 9.81 / 9.45 | 6.08 / 5.86 |
+| Ayu Mirage | 8.85 / 8.29 | 5.94 / 5.56 |
+| Ayu Light | 6.10 / 6.26 | 4.68 / 4.80 |
+| Gruvbox Dark | 10.75 / 9.57 | 5.30 / 4.72 |
+| Gruvbox Light | 10.22 / 10.53 | 5.74 / 5.92 |
+
+All pass 4.5:1. Pairs outside the required set that fail, still open:
+
+- `accent` as a focus ring on `bg/app` (3:1 for non-text): Ayu Light 2.22, Gruvbox Light 2.19.
+- Destructive button label (`accent/text` on `danger`): Gruvbox Dark 4.29, Gruvbox Light 1.71. A `danger/text` token would fix this.
+- `danger` as error text on `bg/app`: Ayu Light 3.64, Gruvbox Dark 4.29.
+- `text/secondary` on `bg/selected`: Mirage 3.80, Light 3.54, Gruvbox Dark 3.17, Gruvbox Light 3.80.
+
+A test checks contrast in the app.
 
 ## Themes
 
@@ -140,7 +207,76 @@ What makes the icons of the reference product stand out is the **system**, not a
 3. Add what the new scope needs: PR, check, workflow, run, job, release, tag, branch, commit, document, notification, snooze and mute.
 4. Build an "Icons" page in Figma, everything on the same grid, and export SVGs to `ui/src/icons/`.
 
-The curation table (kit icon → decision → source) goes here once step 2 is done.
+#### Proposal (2026-12-09, awaiting the owner's approval)
+
+Node ids are the kit's icon components on page `8:2`. Where the icon id is not known yet, the id given is the component that uses the icon, marked "in". The kit's icons stay in place until the proposal is approved. No vector is copied, traced or redrawn from the kit.
+
+Decisions: **Own** = keep the concept, our own drawing. **Lucide** / **Octicons** = replace with that icon. **Drop** = out of scope.
+
+| Family | Kit icon (node) | Decision | Source |
+|---|---|---|---|
+| Status | `circle` (todo) `19:743` | Own | — |
+| Status | `status-1` (in progress) `19:165` | Own, with a fill per fraction | — |
+| Status | `check` (done) `22:1823` | Own | — |
+| Status | `auto-closed` (canceled) `35:717` | Own | — |
+| Status | backlog (dashed circle), in `68:2782` | Own | — |
+| Status | `loader` (sub-issue in progress) `22:1386` | Own, merged with in progress | — |
+| Status | progress wheel `106:5615` | Own, same drawing as in progress | — |
+| Status | duplicate (not in the kit) | Own | — |
+| Priority | `warning-square` (urgent) `60:1901` | Own | — |
+| Priority | `priority` (signal bars) `19:161`; high, medium and low in `60:1876` | Own | — |
+| Priority | no priority, in `60:1876` | Own | — |
+| Navigation | `chevron-down` `14:38`, `14:28` | Lucide | `chevron-down` |
+| Navigation | `triangle` (disclosure) `28:468` | Octicons | `triangle-down`, `triangle-right` |
+| Navigation | `inbox`, in `28:329` | Octicons | `inbox` |
+| Navigation | `issues`, `issues-2` `22:1397` | Octicons | `issue-opened` |
+| Navigation | `layers` (views), in `28:329` | Lucide | `layers` |
+| Navigation | `view-list` `22:1387` | Lucide | `list` |
+| Navigation | `board` `22:1393` | Lucide | `kanban` |
+| Navigation | `move-menu` (drag) `28:526` | Lucide | `grip-vertical` |
+| Navigation | navigate issues arrows, in `88:3122` | Lucide | `arrow-up`, `arrow-down` |
+| Navigation | `network` (teams) `20:755` | Drop | — |
+| Navigation | workspace and team menus, in `28:732`, `28:775` | Drop | — |
+| Navigation | `issues-3` (sidebar banner), in `34:686` | Drop | — |
+| Actions | `plus` `19:156` | Lucide | `plus` |
+| Actions | `close` `22:1379` | Lucide | `x` |
+| Actions | `three-dots` `22:1388` | Lucide | `ellipsis` |
+| Actions | `check` (menu selection) `14:69`, `check-2` (checkbox) `78:2994` | Lucide | `check` |
+| Actions | `star-outline` `19:282`, star-filled | Lucide | `star` (filled for on) |
+| Actions | `attachment` `22:1394` | Lucide | `paperclip` |
+| Actions | search, in `34:421` | Lucide | `search` |
+| Actions | new issue, in `34:396` | Lucide | `square-pen` |
+| Actions | expand, in `66:2680` | Lucide | `maximize-2` |
+| Actions | link, in `88:3186` | Lucide | `link` |
+| Actions | copy, in `88:3193` | Lucide | `copy` |
+| Actions | branch, in `88:3200` | Octicons | `git-branch` |
+| Actions | text editor, in `84:3649` | Lucide | `italic`, `strikethrough`, `code`, `list-ordered`, `quote`, `link` (Lucide has no `bold`: needs a choice) |
+| Properties | `user-circle` (assignee) `19:281` | Octicons | `person` |
+| Properties | `label` `19:160` | Lucide | `tag` |
+| Properties | label dots `68:3170` | Own (a dot in the label's GitHub color) | — |
+| Properties | `calendar-empty` (date) `22:1844` | Lucide | `calendar` |
+| Activity | log events, in `109:6354` | Octicons | `comment`, `history`, `issue-closed`, `issue-reopened` |
+| Activity | subscriber, in `109:6120` | Octicons | `bell` |
+
+New icons the scope needs:
+
+| Concept | Decision | Source |
+|---|---|---|
+| PR open / draft / merged / closed | Octicons | `git-pull-request`, `git-pull-request-draft`, `git-merge`, `git-pull-request-closed` |
+| Check success / failure / running / skipped / queued | Own | — (as a fallback, Octicons `check-circle-fill`, `x-circle-fill`, `sync`, `skip`, `clock`) |
+| Workflow | Octicons | `workflow` |
+| Run | Lucide | `circle-play` (Octicons has no 16 px play icon) |
+| Job | Octicons | `checklist` |
+| Release | Octicons | `package` (GitHub uses `tag`, which clashes with git tags) |
+| Tag | Octicons | `tag` |
+| Branch | Octicons | `git-branch` |
+| Commit | Octicons | `git-commit` |
+| Document | Lucide | `file-text` |
+| Notification | Octicons | `bell` |
+| Snooze | Lucide | `alarm-clock` |
+| Mute | Lucide | `bell-off` |
+
+The ids marked "in" and the kit's full icon list still need one Figma read: list the `COMPONENT`s of 16 px or less on `8:2`.
 
 ## Component measurements
 
@@ -162,10 +298,25 @@ Taken from the reference kit on 2026-12-05. Colors always come from the tokens a
 
 The file is still a copy of the reference kit. To turn it into the app's design system:
 
-1. **Colors.** Today there are 34 variables named after their own hex value (`grey/858699`, `primary/5E6AD2`), in a single mode. Create the semantic collection from the table above, with one mode per built-in theme (Ayu and Gruvbox), and rebind the components to it. Then delete the old variables.
+1. **Colors.** The kit's colors are 71 **paint styles** (not variables) named after their own hex value or role (`grey/858699`, `primary/5E6AD2`, `ui/*`, `decoration/*`). Create the semantic collection from the table above, with one mode per built-in theme (Ayu and Gruvbox), and rebind the components to it. Then delete the old styles.
 2. **Typography.** Today there are 18 text styles in Inter. Switch the family to Geist and add Geist Mono for issue numbers, keys and code. Revisit the 100% line heights.
 3. **Icons.** The status, priority and navigation icons are the kit's. Follow the curation in "Icons".
 4. **Radii and spacing.** Today they are loose values. Create number variables (radius 3, 4, 6; spacing 4, 6, 8, 12, 16) and bind the components.
 5. **Shadows.** Keep the four (button, tooltip, menu, palette), without the glow on the destructive button.
 6. **Sample text.** Replace "My Workspace" and the `MY-4` numbers with the app's format (`repository#123`).
 7. **Pages.** Delete "Thumbnail" and "To Do", or reuse one as "Themes" (one screen in each mode).
+
+### Conversion status (2026-12-09)
+
+- **Done:** the collection "Theme" (`VariableCollectionId:2206:2126`, 27 color variables, scopes and WEB code syntax) and the collection "Layout" (`2206:2154`: `radius/3`, `radius/4`, `radius/6`, `space/4` to `space/16`).
+- **Done:** on page `8:2`, 1,136 style references on 951 nodes outside instances rebound to the semantic tokens. Label dots, the workspace avatar and the team icon were detached to plain colors, because their color is data, not theme.
+- **Blocked: modes.** The file's Figma plan (Starter) allows one mode per collection, so "Theme" holds only Ayu Dark. Each variable's description lists the other four themes' values. Adding the modes needs a plan that allows at least 5.
+- **Blocked: the Figma MCP call limit** of the Starter plan was reached. Still to do:
+  - Rebind the 616 instance overrides on `8:2` (mostly icon colors), the swatches in `11:23` and the overrides on `84:3815`.
+  - Delete the 71 paint styles.
+  - Typography (Geist and Geist Mono are available in Figma), Layout bindings, shadows, sample text and pages.
+- **Mapping used** (by meaning, so a later run can finish it):
+  - Text: `grey/EEEFFC`, `grey/E0E1EC` and `grey/D2D3E0` → `text/primary`. `grey/858699` and `ui/icon-default` → `text/secondary`. `grey/4C4F6B` and `ui/icon-default-2` → `text/muted`.
+  - Backgrounds: `ui/app-background` → `bg/app`. `grey/191A23`, `grey/151621` and `ui/background-sub-issue` → `bg/panel`. `grey/1D1E2B`, `grey/292A35`, `ui/tooltip-background`, `ui/background-command-bar` and `ui/linear-gradient` → `bg/elevated`. Hover fills → `bg/hover`. `primary/2A2B51`, `primary/222342`, `primary/242546` and `ui/button-issues-hover` → `bg/selected`.
+  - Borders: `ui/divider`, `ui/border-command-bar` and `grey/2C2D3C` → `border/default`. Field and hover outlines → `border/strong`.
+  - Accent and states: `primary/*` → `accent`, except `5E6AD2` → `status/done`. White text on primary buttons → `accent/text`. `decoration/red` (outside label dots) → `danger`. `decoration/orange` → `priority/urgent`. `decoration/yellow` → `status/in-progress`, or `accent` on stars. `decoration/grey` → `status/canceled`. `decoration/green` → `check/success`.
