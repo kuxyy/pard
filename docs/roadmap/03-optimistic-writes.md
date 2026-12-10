@@ -10,6 +10,7 @@ Change issues from the app with the UI responding immediately.
 ## Deliverables
 
 - Create, edit, change status and priority, comment.
+- Create a Project in pard's default for the chosen repositories, add what an imported Project lacks on request, and add an issue to the Project when it is first triaged ([ADR-0013](../adr/0013-project-is-the-home-of-the-workflow.md)).
 - Write queue in `state.db`, with rollback on rejection and retry on network failure.
 - Mutation response written to the cache, no re-fetch.
 
@@ -26,6 +27,7 @@ Change issues from the app with the UI responding immediately.
 ## Questions and risks
 
 - Mutations that don't return every field the cache stores.
+- Which Project calls the API allows (create with fields and options, link repositories, enable the built-in workflows) and whether the GitHub App's permissions cover them: an API proof before the Project writes.
 
 ## References
 

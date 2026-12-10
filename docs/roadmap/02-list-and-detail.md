@@ -14,12 +14,13 @@ First usable screen: browse issues by keyboard only.
 - Issue detail (Markdown description, read-only for now).
 - Navigation with `J`/`K`, `Enter`, `Esc`, `G` + letter.
 - Icon curation and our own status and priority drawings ([design.md › Icons](../design.md#icons)).
+- Each chosen Project's fields mapped to status, priority and cycle, with the status order and option meaning, found by pard and corrected next to the Project ([ADR-0013](../adr/0013-project-is-the-home-of-the-workflow.md), decision 3).
 
 ## How to check
 
 - Open an issue in under 100 ms with 2,000 issues in the database. Measured on 2026-12-10 in `ui/e2e/issue-detail.spec.ts` (Chromium, Vite dev server, Windows): 25 ms from the `Enter` keydown to the detail in the DOM, 25 ms to the next frame.
 - Open the app and see the list in under 1 s, offline. Measured on 2026-12-10 in the same file, with the snapshot from the IPC mock and every request outside the dev server refused: the first row 197 ms after navigation with 2,000 issues; the list renders 58 ms after the snapshot answers. The engine reads that snapshot in about 20 ms (decision log, 2026-12-10).
-- List scrolling measured on Linux (WebKitGTK). Not measured yet: it needs a Linux machine; the work so far ran on Windows.
+- List scrolling measured on Linux (WebKitGTK). Postponed by the owner on 2026-12-10: no Linux machine for now; it does not hold the milestone.
 
 ## Out of this milestone
 

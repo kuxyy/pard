@@ -27,21 +27,22 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 - Owner's review (2026-12-10): softer list (no row dividers, rounded highlights), detail fields on the page in titled sections instead of a panel, and centered empty states with a drawing. While no read has ended the empty list says "Reading your issues", with the first read's progress in it.
 - Icons approved and drawn (`ui/src/icons/`): status, and priority in two styles, lines (default) and bars, switched in the list's Display menu and kept as the first UI preference in `state.db`. Low and medium priority use the theme's grays. Checks will use Lucide.
 
-## Waiting for the owner
+## Decided on 2026-12-10, to build
 
-1. **Field names:** status and priority are found by the field names `Status` and `Priority`. The owner's test Project uses `Prioridade`, so it is not recognised. Options: store field types and let the user map fields, or match more names.
-2. **Status order:** groups follow a fixed order because the cache does not keep the Project's option order. Store it?
-3. **Cycle filter:** missing, because the cache keeps the iteration title but not the field type (same change as item 1).
-4. **Labels and assignees:** the cache keeps label names only (no colors) and no assignees.
-5. **Project issues from repositories not chosen:** their items have no title. Read those issues too?
-6. **Project names:** the snapshot has none, so the detail says "Project 1", "Project 2", and the initial read shows the Project's node id.
-7. **Raw HTML in Markdown** is shown as text, which differs from GitHub.
-8. Small decisions taken in this session are in the [decision log](docs/adr/README.md) (first chosen Project wins for status, "No status" and "Closed" groups, the `G` mapping, the per-minute read limit at half of GitHub's, the account-wide reading stretching intervals). Each is reversible.
+1. **Field mapping per Project** ([ADR-0013](docs/adr/0013-project-is-the-home-of-the-workflow.md), decision 3): status and cycle found by type, priority by field and option names in several languages, status option meaning by name, all shown and corrected next to the Project. Covers the `Prioridade` field and the cycle filter.
+2. **Status order:** store the Project's option order and group the list by it.
+3. **Labels and assignees:** keep label colors and assignees, already in the REST answer the reader gets.
+4. **Project issues from repositories not chosen:** read their content with the Project's items.
+5. **Project names:** store the title with the chosen Project and show it.
+6. **Raw HTML in Markdown:** render GitHub's safe subset (`rehype-sanitize`'s default schema), so `<details>` works.
+7. **Projects as the home of the workflow** (ADR-0013): create and adapt Projects with the writes in milestone 3, after an API proof (issue in `kuxyy/pard`).
+
+Postponed by the owner: opening the app on macOS and Linux, the Linux scroll measurement and timing the initial read.
 
 ## Next step
 
-- The owner answers the list above, starting with the field names (item 1, which also unblocks the cycle filter). Then the field-mapping change if chosen, and the Linux scroll measurement to close milestone 2.
-- Milestone 0b still needs the app opened on macOS and Linux.
+- Items 1 to 6 above, in milestone 2. Then milestone 2 is done.
+- The Project API proof for milestone 3.
 
 ## Notes for the next session
 
