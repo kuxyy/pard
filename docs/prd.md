@@ -2,7 +2,7 @@
 
 What the product is and does, who it is for and what is left out. How it is built is in [architecture.md](architecture.md), the delivery order in the [roadmap](roadmap/README.md), and the reason behind each choice in [adr/](adr/README.md).
 
-Name: `pard`, for now, with the header "less noise. more progress." The subheader is still open. The repository is `kuxyy/pard`.
+Name: `pard`, for now, with the header "less noise. more progress." The subheader is "Plan your work. See what needs you next. A keyboard-first GitHub client for developers who work with coding agents." The logo and the app icon, alpha, are in `assets/brand/`. The repository is `kuxyy/pard`.
 
 ## Problem
 

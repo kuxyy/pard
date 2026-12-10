@@ -28,4 +28,4 @@ Milestones in delivery order, one file per milestone. Each milestone ends with a
 4. **Rate limit shared with agents.** If the agents' `gh` and MCP spend the same user limit, the 30% target must hold with them running. Measure in part 2.
 5. **WebKitGTK on Linux.** Scrolling long lists and background blur may be worse than on Windows. Measure in milestones 0b and 2 ([ADR-0002](../adr/0002-tauri-with-rust-engine.md)).
 6. **Markdown fidelity in the rich editor.** Tables, raw HTML and line breaks must come back unchanged. Test with this repository's documents before choosing the editor ([ADR-0007](../adr/0007-documents-as-markdown-in-repo.md)).
-7. **Name and identity.** The name is `pard` for now, with the header "less noise. more progress." The subheader is still open.
+7. **Name and identity.** The name is `pard` for now, with the header "less noise. more progress." The subheader is "Plan your work. See what needs you next. A keyboard-first GitHub client for developers who work with coding agents." The alpha logo and icon (the `profile` mark) are in `assets/brand/`; they will be refined.
