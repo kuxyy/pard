@@ -45,7 +45,7 @@ A rule goes into prose here only if nothing can enforce it. If something can, it
 
 Never disable or work around a rule. An exception goes in place, with the reason written next to it. If a rule looks wrong, say so.
 
-*Enforced today: Rust lint and format, dependencies point inward, no `unwrap`, `expect` or direct clock reads. The other rows arrive during milestone 0b.*
+*Enforced today: lint and format, dependencies point inward, IPC only through generated types, no `unwrap`, `expect` or direct clock reads. The other rows arrive during milestone 0b.*
 
 ## Docs
 
@@ -73,6 +73,13 @@ Rust (the toolchain is pinned in `rust-toolchain.toml`):
 
 - Targeted tests: `cargo test -p engine` (one test: `cargo test -p engine <name>`).
 - Lint and format: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
-- CI (`.github/workflows/ci.yml`) runs all three on Windows, macOS and Linux.
+- IPC bindings: `cargo test -p pard` regenerates `ui/src/ipc/bindings.ts`; commit the result.
 
-The app and the UI don't exist yet; how to open them arrives with them in milestone 0b.
+UI (npm, from the repository root):
+
+- Install: `npm --prefix ui ci`.
+- Lint and types: `npm --prefix ui run lint` and `npm --prefix ui run typecheck`.
+
+Open the app: `npx --prefix ui tauri dev` (starts the UI dev server and the window).
+
+CI (`.github/workflows/ci.yml`) runs the Rust checks on Windows, macOS and Linux, fails if the committed bindings differ from the generated ones, and runs the UI checks.

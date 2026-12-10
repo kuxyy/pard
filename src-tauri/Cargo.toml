@@ -1,0 +1,26 @@
+[package]
+name = "pard"
+version = "0.1.0"
+description = "pard: less noise. more progress."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "pard_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+engine = { path = "../crates/engine" }
+serde = { version = "1", features = ["derive"] }
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
+specta-typescript = "=0.0.16"
+tauri = { version = "2.13", features = [] }
+tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
+
+[lints]
+workspace = true

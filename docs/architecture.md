@@ -125,9 +125,11 @@ The three issue and Project reads are necessary ([API proof, part 1](api-proof.m
 
 This section describes what actually exists, not the plan.
 
-- Cargo workspace with one crate, `crates/engine`. No app, UI or real GitHub client yet.
+- Cargo workspace with `crates/engine` and `src-tauri` (package `pard`). No real GitHub client yet.
+- `src-tauri`: opens the engine in the app data directory on start and exposes one example command, `app_info`, through `tauri-specta`. The bindings are generated to `ui/src/ipc/bindings.ts`.
+- `ui`: React 19, TypeScript 6.0 and Vite, built with npm. An empty shell that shows the name and the header through `commands.appInfo()`. No tokens or screens yet.
 - `Engine::open(Config)` creates or opens `cache.db` and `state.db` in the data directory. The other facade methods arrive with the features that need them.
 - `db`: one writer thread per file (`Writer`, not `Clone`), read-only readers with `query_only`, PRAGMAs per file, `cache.db` rebuilt on a schema version change, `state.db` migrations by `user_version`, the FTS5 tokenizer constant.
 - `clock`: `Clock`, `SystemClock` (the only reader of the system time) and `FakeClock`.
 - `github`: the `Github` trait (dyn-compatible, one call so far: `viewer`), `Usage` and `Metered<T>` for what each call costs, and `FakeGithub`, which charges each call what GitHub would and keeps the total. The real adapter arrives in milestone 1.
-- Rules enforced: 1 (architecture test over `cargo metadata`), 2 (a test fails if the HTTP client appears outside `github::real`), 9 for the clock (clippy `disallowed-methods`), 10 (clippy `unwrap_used`, `expect_used`) and 12 for Rust.
+- Rules enforced: 1 (architecture test over `cargo metadata`), 2 (a test fails if the HTTP client appears outside `github::real`), 4 (ESLint forbids `invoke` and `@tauri-apps/api/core` outside `ui/src/ipc/`; CI fails if the bindings drift), 9 for the clock (clippy `disallowed-methods`), 10 (clippy `unwrap_used`, `expect_used`) and 12 for Rust.
