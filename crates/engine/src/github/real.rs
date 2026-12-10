@@ -7,12 +7,14 @@
 //! What a call costs: a REST request is 1, a `304` is free; a GraphQL query asks for its own
 //! `rateLimit { cost }`.
 //!
-//! Not yet here: `list_project_items` (REST, needs the Project's owner, number and field ids). It
-//! answers [`GithubError::Unexpected`] until then.
+//! Project items are read with REST, which needs the Project's owner, number and field ids; the
+//! engine knows a Project by its `node_id`. One GraphQL query per Project finds them, once per
+//! run (1 point), and the answer is kept in memory.
 
 pub mod auth;
 
-use std::sync::RwLock;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, RwLock};
 
 use reqwest::StatusCode;
 use reqwest::header::{self, HeaderMap};
@@ -20,11 +22,11 @@ use serde::Deserialize;
 
 use super::{
     BoxFuture, Conditional, Github, GithubError, ISSUES_PER_PAGE, IssuesPage, IssuesQuery,
-    LINKS_PER_PAGE, LinksPage, LinksQuery, Metered, ProjectItemsPage, ProjectItemsQuery, Usage,
-    Viewer,
+    LINKS_PER_PAGE, LinksPage, LinksQuery, Metered, PROJECT_ITEMS_PER_PAGE, ProjectItemsPage,
+    ProjectItemsQuery, Usage, Viewer,
 };
 use crate::clock::Timestamp;
-use crate::model::{IssueState, RemoteIssue, RemoteIssueLinks, RepoRef};
+use crate::model::{IssueState, RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef};
 
 const API: &str = "https://api.github.com";
 const API_VERSION: &str = "2022-11-28";
@@ -35,6 +37,8 @@ const USER_AGENT: &str = concat!("pard/", env!("CARGO_PKG_VERSION"));
 pub struct RealGithub {
     http: reqwest::Client,
     token: RwLock<String>,
+    /// Project `node_id` → where its REST items live and which fields to ask for.
+    layouts: Mutex<HashMap<String, ProjectLayout>>,
 }
 
 impl RealGithub {
@@ -42,6 +46,7 @@ impl RealGithub {
         RealGithub {
             http: reqwest::Client::new(),
             token: RwLock::new(token),
+            layouts: Mutex::new(HashMap::new()),
         }
     }
 
@@ -50,6 +55,38 @@ impl RealGithub {
         if let Ok(mut current) = self.token.write() {
             *current = token;
         }
+    }
+
+    fn known_layout(&self, project_id: &str) -> Option<ProjectLayout> {
+        self.layouts.lock().ok()?.get(project_id).cloned()
+    }
+
+    fn remember_layout(&self, project_id: &str, layout: Option<ProjectLayout>) {
+        if let Ok(mut layouts) = self.layouts.lock() {
+            match layout {
+                Some(layout) => layouts.insert(project_id.to_string(), layout),
+                None => layouts.remove(project_id),
+            };
+        }
+    }
+
+    /// The Project's REST path and field ids, from memory or from one GraphQL query.
+    async fn layout(&self, project_id: &str) -> Result<Metered<ProjectLayout>, GithubError> {
+        if let Some(layout) = self.known_layout(project_id) {
+            return Ok(Metered {
+                value: layout,
+                usage: Usage::NONE,
+            });
+        }
+        let answer = self
+            .graphql(PROJECT_QUERY, serde_json::json!({ "id": project_id }))
+            .await?;
+        if !answer.status.is_success() {
+            return Err(error_for(answer.status, &answer.headers, project_id));
+        }
+        let layout = parse_project_layout(&answer.body, project_id)?;
+        self.remember_layout(project_id, Some(layout.value.clone()));
+        Ok(layout)
     }
 
     fn token(&self) -> String {
@@ -348,10 +385,195 @@ pub(crate) fn parse_links(body: &str, repo: &RepoRef) -> Result<Metered<LinksPag
     })
 }
 
-fn not_yet<T>(call: &str) -> Result<T, GithubError> {
-    Err(GithubError::Unexpected(format!(
-        "{call} is not implemented in the real adapter yet"
-    )))
+/// Where a Project's items are read with REST, and the ids of the fields to ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProjectLayout {
+    /// `users/{login}/projectsV2/{number}` or `orgs/{login}/projectsV2/{number}`.
+    pub(crate) path: String,
+    pub(crate) field_ids: Vec<u64>,
+}
+
+/// The Project's own fields. The others (title, assignees, labels, milestone, repository and so
+/// on) belong to the issue and come from the issues Reader.
+const PROJECT_FIELD_TYPES: [&str; 5] = ["SINGLE_SELECT", "ITERATION", "TEXT", "NUMBER", "DATE"];
+
+pub(crate) const PROJECT_QUERY: &str = "query($id: ID!) {
+  node(id: $id) {
+    ... on ProjectV2 {
+      number
+      owner { __typename ... on User { login } ... on Organization { login } }
+      fields(first: 100) { nodes { ... on ProjectV2FieldCommon { databaseId dataType } } }
+    }
+  }
+  rateLimit { cost }
+}";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectData {
+    node: Option<ProjectNode>,
+    rate_limit: RateLimitCost,
+}
+
+#[derive(Deserialize)]
+struct ProjectNode {
+    number: Option<u64>,
+    owner: Option<ProjectOwner>,
+    fields: Option<ProjectFields>,
+}
+
+#[derive(Deserialize)]
+struct ProjectOwner {
+    #[serde(rename = "__typename")]
+    typename: String,
+    login: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ProjectFields {
+    nodes: Vec<ProjectField>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectField {
+    database_id: Option<u64>,
+    data_type: Option<String>,
+}
+
+pub(crate) fn parse_project_layout(
+    body: &str,
+    project_id: &str,
+) -> Result<Metered<ProjectLayout>, GithubError> {
+    let data: ProjectData = parse_graphql(body, project_id)?;
+    let not_found = || GithubError::NotFound(project_id.to_string());
+    // Not a Project, or not one this token can see.
+    let node = data.node.ok_or_else(not_found)?;
+    let (Some(number), Some(owner)) = (node.number, node.owner) else {
+        return Err(not_found());
+    };
+    let kind = match owner.typename.as_str() {
+        "User" => "users",
+        "Organization" => "orgs",
+        other => {
+            return Err(GithubError::Unexpected(format!(
+                "{project_id} is owned by a {other}"
+            )));
+        }
+    };
+    let login = owner.login.ok_or_else(not_found)?;
+    let field_ids = node
+        .fields
+        .map(|f| f.nodes)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| {
+            f.data_type
+                .as_deref()
+                .is_some_and(|t| PROJECT_FIELD_TYPES.contains(&t))
+        })
+        .filter_map(|f| f.database_id)
+        .collect();
+    Ok(Metered {
+        value: ProjectLayout {
+            path: format!("{kind}/{login}/projectsV2/{number}"),
+            field_ids,
+        },
+        usage: Usage::graphql(data.rate_limit.cost),
+    })
+}
+
+/// The path and query of one page of a Project's items.
+pub(crate) fn project_items_path(layout: &ProjectLayout, query: &ProjectItemsQuery) -> String {
+    let mut path = format!("{}/items?per_page={PROJECT_ITEMS_PER_PAGE}", layout.path);
+    for id in &layout.field_ids {
+        path.push_str(&format!("&fields[]={id}"));
+    }
+    if let Some(day) = &query.updated_since_day {
+        // `updated:>=YYYY-MM-DD`, percent-encoded.
+        path.push_str(&format!("&q=updated%3A%3E%3D{day}"));
+    }
+    if let Some(after) = &query.after {
+        path.push_str("&after=");
+        path.push_str(after);
+    }
+    path
+}
+
+/// The `after` cursor of the `Link` header's next page, as GitHub wrote it (already encoded).
+pub(crate) fn next_after(link: Option<&str>) -> Option<String> {
+    let next = link?
+        .split(',')
+        .find(|part| part.contains("rel=\"next\""))?;
+    let url = next.split(['<', '>']).nth(1)?;
+    let query = url.split_once('?')?.1;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("after="))
+        .map(str::to_string)
+}
+
+#[derive(Deserialize)]
+struct RestProjectItem {
+    node_id: String,
+    content_type: Option<String>,
+    content: Option<RestContent>,
+    updated_at: String,
+    #[serde(default)]
+    fields: Vec<RestFieldValue>,
+}
+
+#[derive(Deserialize)]
+struct RestContent {
+    node_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RestFieldValue {
+    name: String,
+    data_type: String,
+    value: serde_json::Value,
+}
+
+/// A field's value as text, by its type. Shapes seen on GitHub on 2026-12-10: a single select
+/// is `{name: {raw}}`, an iteration `{title: {raw}}`, text `{raw}`, a number a JSON number and
+/// a date `2026-12-31T00:00:00+00:00`, kept as `2026-12-31`.
+fn field_text(field: &RestFieldValue) -> Option<String> {
+    let raw = |v: &serde_json::Value| v.get("raw")?.as_str().map(str::to_string);
+    let value = &field.value;
+    match field.data_type.as_str() {
+        "single_select" => raw(value.get("name")?),
+        "iteration" => raw(value.get("title")?),
+        "text" => raw(value),
+        "number" => value.as_number().map(ToString::to_string),
+        "date" => value.as_str()?.get(..10).map(str::to_string),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_project_items(
+    body: &str,
+    project_id: &str,
+) -> Result<Vec<RemoteProjectItem>, GithubError> {
+    let items: Vec<RestProjectItem> = serde_json::from_str(body)
+        .map_err(|e| GithubError::Unexpected(format!("items of {project_id}: {e}")))?;
+    Ok(items
+        .into_iter()
+        .map(|item| {
+            let draft = item.content_type.as_deref() == Some("DraftIssue");
+            RemoteProjectItem {
+                node_id: item.node_id,
+                project_id: project_id.to_string(),
+                content_id: item.content.and_then(|c| c.node_id).filter(|_| !draft),
+                fields: item
+                    .fields
+                    .iter()
+                    .filter_map(|f| Some((f.name.clone(), field_text(f)?)))
+                    .collect::<BTreeMap<_, _>>(),
+                updated_at: item.updated_at,
+            }
+        })
+        .collect())
 }
 
 impl Github for RealGithub {
@@ -407,9 +629,39 @@ impl Github for RealGithub {
 
     fn list_project_items(
         &self,
-        _query: ProjectItemsQuery,
+        query: ProjectItemsQuery,
     ) -> BoxFuture<'_, Result<Metered<Conditional<ProjectItemsPage>>, GithubError>> {
-        Box::pin(async move { not_yet("list_project_items") })
+        Box::pin(async move {
+            let layout = self.layout(&query.project_id).await?;
+            let answer = self
+                .rest_get(
+                    &project_items_path(&layout.value, &query),
+                    query.etag.as_deref(),
+                )
+                .await?;
+            if answer.status == StatusCode::NOT_MODIFIED {
+                return Ok(Metered {
+                    value: Conditional::NotModified,
+                    usage: layout.usage,
+                });
+            }
+            if !answer.status.is_success() {
+                // The Project may have moved or lost its access: find it again next time.
+                self.remember_layout(&query.project_id, None);
+                return Err(error_for(answer.status, &answer.headers, &query.project_id));
+            }
+            let items = parse_project_items(&answer.body, &query.project_id)?;
+            Ok(Metered {
+                value: Conditional::Modified {
+                    value: ProjectItemsPage {
+                        items,
+                        end_cursor: next_after(header_text(&answer.headers, "link")),
+                    },
+                    etag: header_text(&answer.headers, "etag").map(str::to_string),
+                },
+                usage: layout.usage.plus(Usage::rest(1)),
+            })
+        })
     }
 
     fn list_issue_links(
@@ -582,6 +834,111 @@ mod tests {
             parse_links(body, &repo()).unwrap_err(),
             GithubError::NotFound("kuxyy/pard".into())
         );
+    }
+
+    /// Trimmed from GitHub's answer for the test Project on 2026-12-10.
+    #[test]
+    fn a_project_layout_keeps_only_the_projects_own_fields() {
+        let body = r#"{"data":{"node":{"number":1,"owner":{"__typename":"User","login":"kuxyy"},
+          "fields":{"nodes":[
+            {"databaseId":457776128,"dataType":"TITLE"},
+            {"databaseId":457776130,"dataType":"SINGLE_SELECT"},
+            {"databaseId":457776134,"dataType":"REPOSITORY"},
+            {"databaseId":457776142,"dataType":"SINGLE_SELECT"},
+            {"databaseId":457776151,"dataType":"ITERATION"}]}},
+          "rateLimit":{"cost":1}}}"#;
+        let layout = parse_project_layout(body, "PVT_1").unwrap();
+        assert_eq!(layout.usage, Usage::graphql(1));
+        assert_eq!(
+            layout.value,
+            ProjectLayout {
+                path: "users/kuxyy/projectsV2/1".into(),
+                field_ids: vec![457776130, 457776142, 457776151],
+            }
+        );
+        let org = body.replace("\"User\"", "\"Organization\"");
+        assert_eq!(
+            parse_project_layout(&org, "PVT_1").unwrap().value.path,
+            "orgs/kuxyy/projectsV2/1"
+        );
+        let missing = r#"{"data":{"node":null,"rateLimit":{"cost":1}}}"#;
+        assert_eq!(
+            parse_project_layout(missing, "PVT_1").unwrap_err(),
+            GithubError::NotFound("PVT_1".into())
+        );
+    }
+
+    #[test]
+    fn the_project_items_path_asks_for_the_fields_the_day_and_the_cursor() {
+        let layout = ProjectLayout {
+            path: "users/kuxyy/projectsV2/1".into(),
+            field_ids: vec![1, 2],
+        };
+        let query = ProjectItemsQuery {
+            project_id: "PVT_1".into(),
+            updated_since_day: Some("2026-12-10".into()),
+            after: Some("Y3Vy%3D".into()),
+            etag: None,
+        };
+        assert_eq!(
+            project_items_path(&layout, &query),
+            "users/kuxyy/projectsV2/1/items?per_page=100&fields[]=1&fields[]=2&q=updated%3A%3E%3D2026-12-10&after=Y3Vy%3D"
+        );
+    }
+
+    /// The `Link` header GitHub sent for the test Project on 2026-12-10.
+    #[test]
+    fn the_next_cursor_comes_from_the_link_header() {
+        let link = r#"<https://api.github.com/user/108819606/projectsV2/1/items?per_page=2&fields%5B%5D=457776130&after=Y3Vyc29yOnYyOpKqMDAwMDAwMDAuNc4T5mTT>; rel="next""#;
+        assert_eq!(
+            next_after(Some(link)).as_deref(),
+            Some("Y3Vyc29yOnYyOpKqMDAwMDAwMDAuNc4T5mTT")
+        );
+        // From page 2 on, `prev` comes first.
+        let middle = r#"<https://api.github.com/user/1/projectsV2/1/items?before=B1>; rel="prev", <https://api.github.com/user/1/projectsV2/1/items?after=A2>; rel="next""#;
+        assert_eq!(next_after(Some(middle)).as_deref(), Some("A2"));
+        let prev_only =
+            r#"<https://api.github.com/user/1/projectsV2/1/items?before=abc>; rel="prev""#;
+        assert_eq!(next_after(Some(prev_only)), None);
+        assert_eq!(next_after(None), None);
+    }
+
+    /// Field shapes from GitHub on 2026-12-10, trimmed.
+    #[test]
+    fn project_item_fields_become_text() {
+        let body = r#"[
+          {"node_id":"PVTI_1","content_type":"Issue","content":{"node_id":"I_1"},
+           "updated_at":"2026-12-10T03:34:21Z","fields":[
+             {"id":457776130,"name":"Status","data_type":"single_select",
+              "value":{"color":"YELLOW","id":"47fc9ee4","name":{"html":"In Progress","raw":"In Progress"}}},
+             {"id":457776151,"name":"Ciclo","data_type":"iteration",
+              "value":{"duration":7,"start_date":"2026-12-07","title":{"html":"Ciclo 1","raw":"Ciclo 1"}}},
+             {"id":3,"name":"Notes","data_type":"text","value":{"html":"hello","raw":"hello"}},
+             {"id":4,"name":"Estimate","data_type":"number","value":3.5},
+             {"id":5,"name":"Due","data_type":"date","value":"2026-12-31T00:00:00+00:00"},
+             {"id":457776142,"name":"Prioridade","data_type":"single_select","value":null}]},
+          {"node_id":"PVTI_2","content_type":"DraftIssue","content":{"node_id":"DI_2"},
+           "updated_at":"2026-12-09T00:00:00Z","fields":[]}
+        ]"#;
+        let items = parse_project_items(body, "PVT_1").unwrap();
+        let fields: Vec<(&str, &str)> = items[0]
+            .fields
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("Ciclo", "Ciclo 1"),
+                ("Due", "2026-12-31"),
+                ("Estimate", "3.5"),
+                ("Notes", "hello"),
+                ("Status", "In Progress"),
+            ]
+        );
+        assert_eq!(items[0].content_id.as_deref(), Some("I_1"));
+        assert_eq!(items[0].project_id, "PVT_1");
+        assert_eq!(items[1].content_id, None, "a draft has no issue");
     }
 
     #[test]
