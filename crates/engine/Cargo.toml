@@ -29,5 +29,9 @@ path = "../../scripts/proof/sign_in.rs"
 name = "read_issues"
 path = "../../scripts/proof/read_issues.rs"
 
+[[example]]
+name = "db_matches_site"
+path = "../../scripts/proof/db_matches_site.rs"
+
 [lints]
 workspace = true
