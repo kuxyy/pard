@@ -1,8 +1,8 @@
-# PRD: project-tracker
+# PRD: pard
 
 What the product is and does, who it is for and what is left out. How it is built is in [architecture.md](architecture.md), the delivery order in the [roadmap](roadmap/README.md), and the reason behind each choice in [adr/](adr/README.md).
 
-Working name: `project-tracker`.
+Name: `pard`, for now, with the header "less noise. more progress." The subheader is still open. The repository keeps the name `project-tracker`.
 
 ## Problem
 

@@ -30,6 +30,7 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 
 | Date | Decision | Detail |
 |---|---|---|
+| 2026-12-09 | The app is named `pard` for now, with the header "less noise. more progress."; the repository keeps its name. | [prd.md](../prd.md) |
 | 2026-12-09 | The repository is in English; agents talk to the owner in Portuguese with technical terms in English. | [AGENTS.md](../../AGENTS.md) |
 | 2026-12-09 | The design has its own identity; the Figma Community kit is only a reference for structure and measurements. | [design.md](../design.md) |
 | 2026-12-08 | The scope becomes a PRD and splits into `prd.md`, `roadmap/`, `architecture.md`, `api-proof.md` and ADRs. | [docs/README.md](../README.md) |
