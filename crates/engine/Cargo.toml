@@ -23,5 +23,9 @@ tokio = { version = "1", features = ["rt", "macros", "time"] }
 name = "sign_in"
 path = "../../scripts/proof/sign_in.rs"
 
+[[example]]
+name = "read_issues"
+path = "../../scripts/proof/read_issues.rs"
+
 [lints]
 workspace = true

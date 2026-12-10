@@ -70,6 +70,18 @@ pub enum GithubError {
     Unauthorized,
     #[error("{0} was not found, or the token cannot see it")]
     NotFound(String),
+    /// A `403` or `429` from a rate limit (ADR-0011 point 4).
+    #[error("GitHub's rate limit was reached")]
+    RateLimited {
+        /// From `retry-after`.
+        retry_after_secs: Option<i64>,
+        /// From `x-ratelimit-reset`.
+        reset_at: Option<crate::clock::Timestamp>,
+    },
+    #[error("could not reach GitHub: {0}")]
+    Network(String),
+    #[error("GitHub answered something unexpected: {0}")]
+    Unexpected(String),
 }
 
 /// The answer to a request sent with `If-None-Match` (ADR-0004 point 1).
