@@ -147,9 +147,8 @@ pub struct ProjectItemsPage {
 /// Open issues per page of a links read.
 pub const LINKS_PER_PAGE: usize = 100;
 
-/// What a links page is estimated to cost: 100 issues with two nested connections of 50 come
-/// to about 201 requested nodes, which GitHub rounds to 2 points. To be measured in API proof,
-/// part 2.
+/// What a links page costs: 100 issues with two nested connections come to 201 requests, which
+/// GitHub rounds to 2 points (measured on 2026-12-10, API proof, milestone 1 checks).
 pub const LINKS_PAGE_POINTS: u32 = 2;
 
 /// GraphQL `repository { issues(states: OPEN, first: 100, after) { subIssues blockedBy } }`.

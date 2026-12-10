@@ -7,8 +7,8 @@
 //! What a call costs: a REST request is 1, a `304` is free; a GraphQL query asks for its own
 //! `rateLimit { cost }`.
 //!
-//! Not yet here: `list_project_items` (REST, needs the Project's owner, number and field ids) and
-//! `list_issue_links` (GraphQL). They answer [`GithubError::Unexpected`] until then.
+//! Not yet here: `list_project_items` (REST, needs the Project's owner, number and field ids). It
+//! answers [`GithubError::Unexpected`] until then.
 
 pub mod auth;
 
@@ -20,10 +20,11 @@ use serde::Deserialize;
 
 use super::{
     BoxFuture, Conditional, Github, GithubError, ISSUES_PER_PAGE, IssuesPage, IssuesQuery,
-    LinksPage, LinksQuery, Metered, ProjectItemsPage, ProjectItemsQuery, Usage, Viewer,
+    LINKS_PER_PAGE, LinksPage, LinksQuery, Metered, ProjectItemsPage, ProjectItemsQuery, Usage,
+    Viewer,
 };
 use crate::clock::Timestamp;
-use crate::model::{IssueState, RemoteIssue, RepoRef};
+use crate::model::{IssueState, RemoteIssue, RemoteIssueLinks, RepoRef};
 
 const API: &str = "https://api.github.com";
 const API_VERSION: &str = "2022-11-28";
@@ -73,13 +74,17 @@ impl RealGithub {
         send(request).await
     }
 
-    async fn graphql(&self, query: &str) -> Result<Answer, GithubError> {
+    async fn graphql(
+        &self,
+        query: &str,
+        variables: serde_json::Value,
+    ) -> Result<Answer, GithubError> {
         let request = self
             .http
             .post(format!("{API}/graphql"))
             .bearer_auth(self.token())
             .header(header::USER_AGENT, USER_AGENT)
-            .json(&serde_json::json!({ "query": query }));
+            .json(&serde_json::json!({ "query": query, "variables": variables }));
         send(request).await
     }
 }
@@ -202,6 +207,8 @@ struct GraphqlAnswer<T> {
 #[derive(Deserialize)]
 struct GraphqlError {
     message: String,
+    #[serde(rename = "type")]
+    kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -209,11 +216,19 @@ struct RateLimitCost {
     cost: u32,
 }
 
-/// Reads a GraphQL answer: its data, or the errors GitHub gave.
-fn parse_graphql<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, GithubError> {
+/// Reads a GraphQL answer: its data, or the errors GitHub gave. A `NOT_FOUND` error (a missing
+/// repository answers `200` with `repository: null` and that error) becomes `NotFound(what)`.
+fn parse_graphql<T: serde::de::DeserializeOwned>(body: &str, what: &str) -> Result<T, GithubError> {
     let answer: GraphqlAnswer<T> = serde_json::from_str(body)
         .map_err(|e| GithubError::Unexpected(format!("GraphQL answer: {e}")))?;
     match (answer.data, answer.errors) {
+        (_, Some(errors))
+            if errors
+                .iter()
+                .any(|e| e.kind.as_deref() == Some("NOT_FOUND")) =>
+        {
+            Err(GithubError::NotFound(what.to_string()))
+        }
         (_, Some(errors)) if !errors.is_empty() => Err(GithubError::Unexpected(
             errors
                 .into_iter()
@@ -241,10 +256,93 @@ struct ViewerLogin {
 }
 
 pub(crate) fn parse_viewer(body: &str) -> Result<Metered<Viewer>, GithubError> {
-    let data: ViewerData = parse_graphql(body)?;
+    let data: ViewerData = parse_graphql(body, "the viewer")?;
     Ok(Metered {
         value: Viewer {
             login: data.viewer.login,
+        },
+        usage: Usage::graphql(data.rate_limit.cost),
+    })
+}
+
+/// A repository's open issues with their sub-issues and the issues blocking them. Measured on
+/// 2026-12-10: 2 points per page, as [`super::LINKS_PAGE_POINTS`] assumes.
+pub(crate) const LINKS_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issues(states: OPEN, first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id subIssues(first: 50) { nodes { id } } blockedBy(first: 50) { nodes { id } } }
+    }
+  }
+  rateLimit { cost }
+}";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinksData {
+    repository: Option<LinksRepository>,
+    rate_limit: RateLimitCost,
+}
+
+#[derive(Deserialize)]
+struct LinksRepository {
+    issues: LinksConnection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinksConnection {
+    page_info: PageInfo,
+    nodes: Vec<LinksNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinksNode {
+    id: String,
+    sub_issues: IdNodes,
+    blocked_by: IdNodes,
+}
+
+#[derive(Deserialize)]
+struct IdNodes {
+    nodes: Vec<IdNode>,
+}
+
+#[derive(Deserialize)]
+struct IdNode {
+    id: String,
+}
+
+pub(crate) fn parse_links(body: &str, repo: &RepoRef) -> Result<Metered<LinksPage>, GithubError> {
+    let data: LinksData = parse_graphql(body, &repo.full_name())?;
+    let Some(repository) = data.repository else {
+        return Err(GithubError::NotFound(repo.full_name()));
+    };
+    let issues = repository.issues;
+    let ids = |nodes: IdNodes| nodes.nodes.into_iter().map(|n| n.id).collect();
+    Ok(Metered {
+        value: LinksPage {
+            issues: issues
+                .nodes
+                .into_iter()
+                .map(|n| RemoteIssueLinks {
+                    node_id: n.id,
+                    sub_issues: ids(n.sub_issues),
+                    blocked_by: ids(n.blocked_by),
+                })
+                .collect(),
+            end_cursor: issues
+                .page_info
+                .end_cursor
+                .filter(|_| issues.page_info.has_next_page),
         },
         usage: Usage::graphql(data.rate_limit.cost),
     })
@@ -260,7 +358,10 @@ impl Github for RealGithub {
     fn viewer(&self) -> BoxFuture<'_, Result<Metered<Viewer>, GithubError>> {
         Box::pin(async move {
             let answer = self
-                .graphql("query { viewer { login } rateLimit { cost } }")
+                .graphql(
+                    "query { viewer { login } rateLimit { cost } }",
+                    serde_json::Value::Null,
+                )
                 .await?;
             if !answer.status.is_success() {
                 return Err(error_for(answer.status, &answer.headers, "the viewer"));
@@ -313,9 +414,25 @@ impl Github for RealGithub {
 
     fn list_issue_links(
         &self,
-        _query: LinksQuery,
+        query: LinksQuery,
     ) -> BoxFuture<'_, Result<Metered<LinksPage>, GithubError>> {
-        Box::pin(async move { not_yet("list_issue_links") })
+        Box::pin(async move {
+            debug_assert_eq!(LINKS_PER_PAGE, 100, "LINKS_QUERY asks for first: 100");
+            let variables = serde_json::json!({
+                "owner": query.repo.owner,
+                "name": query.repo.name,
+                "after": query.after,
+            });
+            let answer = self.graphql(LINKS_QUERY, variables).await?;
+            if !answer.status.is_success() {
+                return Err(error_for(
+                    answer.status,
+                    &answer.headers,
+                    &query.repo.full_name(),
+                ));
+            }
+            parse_links(&answer.body, &query.repo)
+        })
     }
 }
 
@@ -434,11 +551,46 @@ mod tests {
     }
 
     #[test]
+    fn a_links_page_carries_each_open_issues_links_and_the_next_cursor() {
+        let body = r#"{"data":{"repository":{"issues":{
+          "pageInfo":{"hasNextPage":true,"endCursor":"C1"},
+          "nodes":[
+            {"id":"I_1","subIssues":{"nodes":[{"id":"I_2"}]},"blockedBy":{"nodes":[{"id":"I_3"}]}},
+            {"id":"I_2","subIssues":{"nodes":[]},"blockedBy":{"nodes":[]}}
+          ]}},"rateLimit":{"cost":2}}}"#;
+        let page = parse_links(body, &repo()).unwrap();
+        assert_eq!(page.usage, Usage::graphql(2));
+        assert_eq!(page.value.end_cursor.as_deref(), Some("C1"));
+        assert_eq!(
+            page.value.issues[0],
+            RemoteIssueLinks {
+                node_id: "I_1".into(),
+                sub_issues: vec!["I_2".into()],
+                blocked_by: vec!["I_3".into()],
+            }
+        );
+
+        let last = body.replace("\"hasNextPage\":true", "\"hasNextPage\":false");
+        assert_eq!(parse_links(&last, &repo()).unwrap().value.end_cursor, None);
+    }
+
+    /// GitHub's answer on 2026-12-10 for a repository that does not exist.
+    #[test]
+    fn a_missing_repository_in_graphql_is_not_found() {
+        let body = r#"{"data":{"repository":null,"rateLimit":{"cost":1}},"errors":[{"type":"NOT_FOUND","path":["repository"],"locations":[{"line":1,"column":9}],"message":"Could not resolve to a Repository with the name 'kuxyy/pard'."}]}"#;
+        assert_eq!(
+            parse_links(body, &repo()).unwrap_err(),
+            GithubError::NotFound("kuxyy/pard".into())
+        );
+    }
+
+    #[test]
     fn graphql_errors_come_back_as_errors() {
-        let body = r#"{"data":null,"errors":[{"message":"Could not resolve to a node"}]}"#;
+        let body =
+            r#"{"data":null,"errors":[{"type":"FORBIDDEN","message":"Resource not accessible"}]}"#;
         assert_eq!(
             parse_viewer(body).unwrap_err(),
-            GithubError::Unexpected("Could not resolve to a node".into())
+            GithubError::Unexpected("Resource not accessible".into())
         );
     }
 }

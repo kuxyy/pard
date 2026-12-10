@@ -37,13 +37,13 @@ Done on 2026-12-10 with `gh api`, `scripts/proof/sign_in.rs`, `scripts/proof/pro
 | Does that `ETag` change when only a field value changes? | Yes. After a Status change the old `ETag` answered `200`, and putting the value back gave yet another `ETag`, since the item's `updated_at` moved. |
 | Does `items(query: "updated:>=…")` see a change made only to a Project field? | Yes, in GraphQL and in REST (`q=updated:>=…`): the filter follows the item's `updated_at`, which a field change moves while the issue's date stays. The Project's own `updatedAt` moves too. |
 | Does a full page notice an item added on a new page behind it? | No. With `per_page=2` and 2 items, adding a third left page 1 answering `304` to its old `ETag`; only its `Link` header gained `rel="next"`. The list is in ascending item id, so a new item always lands last. A `304` carries no `Link` header. |
+| How many points does a page of 100 open issues with `subIssues(first: 50)` and `blockedBy(first: 50)` cost? | 2, as the engine assumed (`LINKS_PAGE_POINTS`), measured on this repository's open issues. |
 | Any side effect to know when writing to a Project? | Setting Status to Done runs the Project's built-in workflow, which closes the issue and moves its date. The proof uses Todo and In Progress only. |
 
 ## Part 2
 
 Milestone 6. Not done yet. Questions to answer:
 
-- How many points does a page of 100 open issues with `subIssues(first: 50)` and `blockedBy(first: 50)` cost? The engine assumes 2 (`LINKS_PAGE_POINTS`).
 
 | Question | Answer |
 |---|---|
