@@ -3,12 +3,14 @@
 //! Two adapters: the real one (`github::real`, from milestone 1, the only module allowed to use
 //! the HTTP client) and [`FakeGithub`], which keeps state in memory and counts what each call costs.
 
-mod fake;
+pub(crate) mod fake;
 
 use std::future::Future;
 use std::pin::Pin;
 
 pub use fake::FakeGithub;
+
+use crate::model::{RemoteIssue, RepoRef};
 
 /// A boxed future, so `Github` can be used as `dyn Github`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -30,6 +32,13 @@ impl Usage {
         Usage {
             graphql_points: points,
             rest_requests: 0,
+        }
+    }
+
+    pub fn rest(requests: u32) -> Usage {
+        Usage {
+            graphql_points: 0,
+            rest_requests: requests,
         }
     }
 
@@ -59,10 +68,51 @@ pub struct Viewer {
 pub enum GithubError {
     #[error("GitHub refused the token: sign in again")]
     Unauthorized,
+    #[error("{0} was not found, or the token cannot see it")]
+    NotFound(String),
+}
+
+/// The answer to a request sent with `If-None-Match` (ADR-0004 point 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Conditional<T> {
+    /// `304`: nothing changed. Authenticated, it does not count against the limit.
+    NotModified,
+    Modified {
+        value: T,
+        etag: Option<String>,
+    },
+}
+
+/// Issues per page of the REST list, the maximum GitHub allows.
+pub const ISSUES_PER_PAGE: usize = 100;
+
+/// `GET /repos/{owner}/{repo}/issues?state=all&sort=updated&direction=asc&since=…&page=…`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuesQuery {
+    pub repo: RepoRef,
+    /// Only issues updated at or after this time. `None` lists them all.
+    pub since: Option<String>,
+    /// From 1.
+    pub page: u32,
+    /// Sent as `If-None-Match`.
+    pub etag: Option<String>,
+}
+
+/// One page of issues, oldest update first. Pull requests are already left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuesPage {
+    pub issues: Vec<RemoteIssue>,
+    pub has_next: bool,
 }
 
 /// The port. Methods grow with the Readers and the Sender that need them.
 pub trait Github: Send + Sync {
     /// Who the token belongs to. GraphQL `viewer { login }`, 1 point.
     fn viewer(&self) -> BoxFuture<'_, Result<Metered<Viewer>, GithubError>>;
+
+    /// One page of a repository's issues. 1 REST request, or nothing on `304`.
+    fn list_issues(
+        &self,
+        query: IssuesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<IssuesPage>>, GithubError>>;
 }

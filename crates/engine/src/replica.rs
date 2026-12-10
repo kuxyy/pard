@@ -1,6 +1,173 @@
 //! The Replica: remote values in `cache.db`, pending mutations in the write queue (ADR-0008).
 //!
-//! Today it holds only the write queue's states and the confirmation that spans both files.
-//! `read`, `apply_remote`, `propose` and the overlay arrive with the features that need them.
+//! Today it holds the remote side (`apply_issues`, the Readers' cursors) and the write queue.
+//! `read`, `propose` and the overlay arrive with the features that need them.
 
 pub(crate) mod write_queue;
+
+use rusqlite::{OptionalExtension, params};
+
+use crate::db::{DbError, Writer};
+use crate::model::RemoteIssue;
+
+/// What a change to the cache touched, by entity. Becomes one `changed` event per entity.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Changed {
+    pub(crate) issues: Vec<String>,
+}
+
+impl Changed {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.issues.is_empty()
+    }
+
+    pub(crate) fn extend(&mut self, other: Changed) {
+        self.issues.extend(other.issues);
+    }
+}
+
+/// Writes issues read from GitHub, in one transaction. A row changes only if the copy is newer
+/// than the stored one (ADR-0005 point 6), and only the rows that changed come back.
+pub(crate) fn apply_issues(cache: &Writer, issues: Vec<RemoteIssue>) -> Result<Changed, DbError> {
+    if issues.is_empty() {
+        return Ok(Changed::default());
+    }
+    cache.call(move |c| {
+        let tx = c.transaction()?;
+        let mut changed = Vec::new();
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO issue (node_id, repo, number, title, body, state, labels, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (node_id) DO UPDATE SET
+                     repo = excluded.repo, number = excluded.number, title = excluded.title,
+                     body = excluded.body, state = excluded.state, labels = excluded.labels,
+                     updated_at = excluded.updated_at
+                 WHERE excluded.updated_at > issue.updated_at
+                 RETURNING node_id",
+            )?;
+            for issue in issues {
+                let labels = serde_json::to_string(&issue.labels)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+                let row: Option<String> = upsert
+                    .query_row(
+                        params![
+                            issue.node_id,
+                            issue.repo.full_name(),
+                            i64::try_from(issue.number).unwrap_or(i64::MAX),
+                            issue.title,
+                            issue.body,
+                            issue.state.as_str(),
+                            labels,
+                            issue.updated_at,
+                        ],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                changed.extend(row);
+            }
+        }
+        tx.commit()?;
+        Ok(Changed { issues: changed })
+    })
+}
+
+/// Where a Reader stopped for one scope.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Cursor {
+    pub(crate) since: Option<String>,
+    pub(crate) etag: Option<String>,
+}
+
+pub(crate) fn load_cursor(
+    cache: &Writer,
+    reader: &'static str,
+    scope: String,
+) -> Result<Cursor, DbError> {
+    cache.call(move |c| {
+        let cursor = c
+            .query_row(
+                "SELECT since, etag FROM read_cursor WHERE reader = ?1 AND scope = ?2",
+                params![reader, scope],
+                |r| {
+                    Ok(Cursor {
+                        since: r.get(0)?,
+                        etag: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(cursor.unwrap_or_default())
+    })
+}
+
+pub(crate) fn save_cursor(
+    cache: &Writer,
+    reader: &'static str,
+    scope: String,
+    cursor: Cursor,
+) -> Result<(), DbError> {
+    cache.call(move |c| {
+        c.execute(
+            "INSERT INTO read_cursor (reader, scope, since, etag) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (reader, scope) DO UPDATE SET since = excluded.since, etag = excluded.etag",
+            params![reader, scope, cursor.since, cursor.etag],
+        )?;
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Storage;
+    use crate::github::fake::scenario::issue;
+
+    #[test]
+    fn only_new_or_newer_issues_come_back_as_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+
+        let first = apply_issues(&storage.cache, vec![issue(1, 10), issue(2, 10)]).unwrap();
+        assert_eq!(first.issues, ["I_1", "I_2"]);
+
+        // Same copy again, an older copy, and a newer one.
+        let mut older = issue(2, 5);
+        older.title = "Stale".into();
+        let again = apply_issues(&storage.cache, vec![issue(1, 10), older, issue(2, 20)]).unwrap();
+        assert_eq!(again.issues, ["I_2"]);
+
+        let title: String = storage
+            .cache
+            .call(|c| {
+                c.query_row("SELECT title FROM issue WHERE node_id = 'I_2'", [], |r| {
+                    r.get(0)
+                })
+            })
+            .unwrap();
+        assert_eq!(title, "Issue 2", "the stale copy did not overwrite");
+    }
+
+    #[test]
+    fn a_cursor_round_trips_per_reader_and_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        assert_eq!(
+            load_cursor(&storage.cache, "issues", "a/b".into()).unwrap(),
+            Cursor::default()
+        );
+        let cursor = Cursor {
+            since: Some("2026-12-09T10:00:00Z".into()),
+            etag: Some("\"1\"".into()),
+        };
+        save_cursor(&storage.cache, "issues", "a/b".into(), cursor.clone()).unwrap();
+        assert_eq!(
+            load_cursor(&storage.cache, "issues", "a/b".into()).unwrap(),
+            cursor
+        );
+        assert_eq!(
+            load_cursor(&storage.cache, "issues", "a/c".into()).unwrap(),
+            Cursor::default()
+        );
+    }
+}

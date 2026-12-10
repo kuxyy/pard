@@ -1,0 +1,54 @@
+//! Domain types shared by the Replica, the Readers and the Sender.
+
+use serde::{Deserialize, Serialize};
+
+/// A repository, as `owner/name`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RepoRef {
+    pub owner: String,
+    pub name: String,
+}
+
+impl RepoRef {
+    pub fn new(owner: &str, name: &str) -> RepoRef {
+        RepoRef {
+            owner: owner.to_string(),
+            name: name.to_string(),
+        }
+    }
+
+    /// `owner/name`, the form GitHub uses in URLs and the key of a repository in the cache.
+    pub fn full_name(&self) -> String {
+        format!("{}/{}", self.owner, self.name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IssueState {
+    Open,
+    Closed,
+}
+
+impl IssueState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IssueState::Open => "open",
+            IssueState::Closed => "closed",
+        }
+    }
+}
+
+/// An issue as GitHub returned it. `updated_at` is GitHub's ISO 8601 UTC text
+/// (`2026-12-09T10:00:00Z`), so text order is time order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteIssue {
+    pub node_id: String,
+    pub repo: RepoRef,
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub state: IssueState,
+    pub labels: Vec<String>,
+    pub updated_at: String,
+}

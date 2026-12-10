@@ -17,4 +17,4 @@ Updated on 2026-12-09.
 ## Next step
 
 - Milestone 0b: open the app on macOS and Linux, the milestone's last check.
-- Then milestone 1 (read engine).
+- Milestone 1 (read engine), in progress on local branches: the issues Reader with `since` and ETag (branch `feat/1-issues-reader`). Next: Project items and links Readers, the Budget and `advance`, then the real adapter and sign-in.

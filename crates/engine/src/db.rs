@@ -10,13 +10,30 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 2;
+const CACHE_SCHEMA_VERSION: i64 = 3;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
-/// is time order. The issue columns grow in milestone 1; the cache is rebuilt, never migrated.
-const CACHE_SCHEMA: &str = "CREATE TABLE issue (
+/// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
+const CACHE_SCHEMA: &str = "
+CREATE TABLE issue (
     node_id TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('open', 'closed')),
+    labels TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    body TEXT NOT NULL
+    UNIQUE (repo, number)
+) STRICT;
+
+-- Where each Reader stopped, per scope (a repository, a Project). It lives in the cache on
+-- purpose: when the cache is rebuilt, the Readers start over with a full read.
+CREATE TABLE read_cursor (
+    reader TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    since TEXT,
+    etag TEXT,
+    PRIMARY KEY (reader, scope)
 ) STRICT;";
 
 /// `state.db` migrations, in order. `PRAGMA user_version` is the number already applied.

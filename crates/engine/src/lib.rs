@@ -6,7 +6,9 @@
 pub mod clock;
 mod db;
 pub mod github;
+pub mod model;
 mod replica;
+mod sync;
 
 use std::path::PathBuf;
 
@@ -73,11 +75,7 @@ mod tests {
             let storage = db::Storage::open(dir.path()).unwrap();
             let id = write_queue::enqueue(&storage.state, "set title".into()).unwrap();
             write_queue::take_next(&storage.state).unwrap();
-            let response = Response {
-                node_id: "I_kwDOA1".into(),
-                updated_at: "2026-12-09T10:00:00Z".into(),
-                body: "{}".into(),
-            };
+            let response: Response = crate::github::fake::scenario::issue(1, 0);
             write_queue::mark_confirmed(&storage.state, id, response).unwrap();
         }
 

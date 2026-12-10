@@ -20,17 +20,18 @@
 use rusqlite::{OptionalExtension, params};
 
 use crate::db::{DbError, Storage, Writer};
+use crate::model::RemoteIssue;
 
 /// The id of a write queue entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MutationId(pub(crate) i64);
 
-/// What GitHub returned for a confirmed mutation: the object as it is now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Response {
-    pub(crate) node_id: String,
-    pub(crate) updated_at: String,
-    pub(crate) body: String,
+/// What GitHub returned for a confirmed mutation: the object as it is now. Stored as JSON in
+/// `response_body`, so recovery can apply it without asking GitHub again.
+pub(crate) type Response = RemoteIssue;
+
+fn to_sql_error(e: serde_json::Error) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(e))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,12 +109,13 @@ pub(crate) fn mark_confirmed(
     response: Response,
 ) -> Result<(), DbError> {
     state.call(move |c| {
+        let body = serde_json::to_string(&response).map_err(to_sql_error)?;
         c.execute(
             "UPDATE write_queue
              SET state = 'confirmed', response_node_id = ?2, response_updated_at = ?3,
                  response_body = ?4
              WHERE id = ?1",
-            params![id.0, response.node_id, response.updated_at, response.body],
+            params![id.0, response.node_id, response.updated_at, body],
         )?;
         Ok(())
     })
@@ -122,20 +124,7 @@ pub(crate) fn mark_confirmed(
 /// Step 2: upsert of the response into `cache.db`, only if it is newer than what is stored
 /// (ADR-0005 point 6). Returns whether the row changed. Repeating it changes nothing.
 pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool, DbError> {
-    cache.call(move |c| {
-        let changed = c
-            .query_row(
-                "INSERT INTO issue (node_id, updated_at, body) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (node_id) DO UPDATE
-                 SET updated_at = excluded.updated_at, body = excluded.body
-                 WHERE excluded.updated_at > issue.updated_at
-                 RETURNING node_id",
-                params![response.node_id, response.updated_at, response.body],
-                |_| Ok(()),
-            )
-            .optional()?;
-        Ok(changed.is_some())
-    })
+    Ok(!super::apply_issues(cache, vec![response])?.is_empty())
 }
 
 /// Step 3: the entry leaves the queue.
@@ -180,18 +169,18 @@ pub(crate) fn recover(storage: &Storage) -> Result<Recovered, DbError> {
     })?;
     let confirmed = storage.state.call(|c| {
         let mut stmt = c.prepare(
-            "SELECT id, response_node_id, response_updated_at, response_body
-             FROM write_queue WHERE state = 'confirmed' ORDER BY id",
+            "SELECT id, response_body FROM write_queue WHERE state = 'confirmed' ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok((
-                MutationId(r.get(0)?),
-                Response {
-                    node_id: r.get(1)?,
-                    updated_at: r.get(2)?,
-                    body: r.get(3)?,
-                },
-            ))
+            let body: String = r.get(1)?;
+            let response: Response = serde_json::from_str(&body).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?;
+            Ok((MutationId(r.get(0)?), response))
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
     })?;
@@ -227,11 +216,10 @@ mod tests {
     use super::*;
 
     fn response(updated_at: &str, title: &str) -> Response {
-        Response {
-            node_id: "I_kwDOA1".to_string(),
-            updated_at: updated_at.to_string(),
-            body: format!(r#"{{"title":"{title}"}}"#),
-        }
+        let mut issue = crate::github::fake::scenario::issue(1, 0);
+        issue.updated_at = updated_at.to_string();
+        issue.title = title.to_string();
+        issue
     }
 
     fn cached(storage: &Storage) -> Option<(String, String)> {
@@ -239,7 +227,7 @@ mod tests {
             .cache
             .call(|c| {
                 c.query_row(
-                    "SELECT updated_at, body FROM issue WHERE node_id = 'I_kwDOA1'",
+                    "SELECT updated_at, title FROM issue WHERE node_id = 'I_1'",
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -275,7 +263,7 @@ mod tests {
 
         confirm(&storage, id, response("2026-12-09T10:00:00Z", "New")).unwrap();
 
-        assert_eq!(cached(&storage).unwrap().1, r#"{"title":"New"}"#);
+        assert_eq!(cached(&storage).unwrap().1, "New");
         assert_eq!(queue_len(&storage), 0);
     }
 
@@ -296,11 +284,7 @@ mod tests {
                 unknown: 0
             }
         );
-        assert_eq!(
-            cached(&storage).unwrap().1,
-            r#"{"title":"New"}"#,
-            "not lost"
-        );
+        assert_eq!(cached(&storage).unwrap().1, "New", "not lost");
         assert_eq!(queue_len(&storage), 0);
         assert_eq!(take_next(&storage.state).unwrap(), None, "not sent again");
     }
@@ -320,7 +304,7 @@ mod tests {
         assert_eq!(recovered.finished, 1);
         assert_eq!(
             cached(&storage),
-            Some(("2026-12-09T10:00:00Z".into(), r#"{"title":"New"}"#.into()))
+            Some(("2026-12-09T10:00:00Z".into(), "New".into()))
         );
         assert_eq!(queue_len(&storage), 0);
         assert_eq!(take_next(&storage.state).unwrap(), None);
@@ -379,7 +363,7 @@ mod tests {
 
         confirm(&storage, id, response("2026-12-09T10:00:00Z", "Older")).unwrap();
 
-        assert_eq!(cached(&storage).unwrap().1, r#"{"title":"Newer"}"#);
+        assert_eq!(cached(&storage).unwrap().1, "Newer");
         assert_eq!(queue_len(&storage), 0);
     }
 
