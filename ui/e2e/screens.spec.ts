@@ -267,6 +267,11 @@ test("the main screen shows the initial read of each source, then the normal sta
 test("with no issue after the read, the list says so in the middle and opens the sources", async ({ page }) => {
   await signedIn(page, { repos: ["kuxyy/pard"], projects: [] });
   await page.goto("/");
+  // Before any read ends, an empty list is still being read.
+  const waiting = page.getByRole("listbox", { name: "Issues" }).getByRole("region", { name: "Reading your issues" });
+  await expect(waiting).toContainText("Waiting for the first read of your sources.");
+  await page.screenshot({ path: "test-results/main-waiting.png" });
+  await emit(page, "sync-status", { rest_requests: 1, graphql_points: 0, failures: [] });
   const empty = page.getByRole("listbox", { name: "Issues" }).getByRole("region", { name: "No issues" });
   await expect(empty).toContainText("The chosen repositories and Projects have no issues yet.");
   await page.screenshot({ path: "test-results/main-empty.png" });

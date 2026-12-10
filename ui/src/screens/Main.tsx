@@ -84,6 +84,9 @@ export function Main({ sources, feed, store, onOpenSources, onSignOut, openIssue
               >
                 <InitialRead reads={initial} />
               </EmptyState>
+            ) : last === null ? (
+              // No read has ended yet: an empty list does not mean the sources have no issues.
+              <EmptyState title="Reading your issues" text="Waiting for the first read of your sources." />
             ) : !store.loaded ? (
               <EmptyState title="Loading issues" text="Reading the local copy of your sources." />
             ) : (
