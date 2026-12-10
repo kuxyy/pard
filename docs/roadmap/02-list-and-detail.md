@@ -1,6 +1,6 @@
 # Milestone 2: List and detail
 
-- **Status:** To do
+- **Status:** Done (2026-12-10)
 - **Depends on:** Milestone 1
 
 ## Goal
@@ -9,12 +9,23 @@ First usable screen: browse issues by keyboard only.
 
 ## Deliverables
 
+All complete.
+
 - In-memory store in the UI, loaded at start and patched by `changed` events.
 - List grouped by status, with filters, virtualized.
 - Issue detail (Markdown description, read-only for now).
 - Navigation with `J`/`K`, `Enter`, `Esc`, `G` + letter.
 - Icon curation and our own status and priority drawings ([design.md › Icons](../design.md#icons)).
 - Each chosen Project's fields mapped to status, priority and cycle, with the status order and option meaning, found by pard and corrected next to the Project ([ADR-0013](../adr/0013-project-is-the-home-of-the-workflow.md), decision 3).
+
+Also added on 2026-12-10:
+
+- The mapping shown under each chosen Project, and a cycle filter in the list.
+- List groups in the Project's Status option order.
+- Label colors and assignees.
+- Issues of a chosen Project's items from repositories not chosen.
+- Project names, stored with the chosen Projects.
+- GitHub's safe HTML subset in Markdown (`<details>` works).
 
 ## How to check
 
