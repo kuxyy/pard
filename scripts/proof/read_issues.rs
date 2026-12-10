@@ -19,6 +19,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let viewer = github.viewer().await?;
     println!("viewer: {} (cost {:?})", viewer.value.login, viewer.usage);
 
+    let available = github.list_available(None).await?;
+    println!(
+        "available: {} repositories on the first page (next page: {}), projects {:?}, cost {:?}",
+        available.value.repos.len(),
+        available.value.end_cursor.is_some(),
+        available
+            .value
+            .projects
+            .iter()
+            .map(|p| format!("{}/{}", p.owner, p.title))
+            .collect::<Vec<_>>(),
+        available.usage
+    );
+
     let repo = RepoRef {
         owner: "kuxyy".into(),
         name: "pard".into(),

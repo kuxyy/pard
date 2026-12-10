@@ -152,6 +152,12 @@ impl Scheduler {
         advanced
     }
 
+    /// Counts a call made outside the Readers (the sources picker) against the Budget.
+    pub(crate) fn record(&mut self, usage: Usage) {
+        let now = self.clock.now();
+        self.budget.record(now, usage);
+    }
+
     /// What was spent in the last hour, for the Settings screen and the simulated-day test.
     pub(crate) fn spent_last_hour(&mut self) -> Usage {
         let now = self.clock.now();

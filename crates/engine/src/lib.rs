@@ -18,7 +18,7 @@ pub use replica::Changed;
 pub use sync::Attention;
 
 use clock::{Clock, Timestamp};
-use github::{Github, GithubError, Usage};
+use github::{AvailablePage, Github, GithubError, Usage};
 use model::RepoRef;
 use sync::{Scheduler, Scope};
 
@@ -93,6 +93,9 @@ pub struct Advanced {
     pub failed: Vec<Failure>,
 }
 
+/// At most this many pages of repositories (100 each) are listed for the picker.
+const AVAILABLE_MAX_PAGES: usize = 10;
+
 /// While another `advance` runs, a second call returns at once and asks to be called this much
 /// later.
 const BUSY_RETRY_MS: i64 = 1_000;
@@ -101,6 +104,7 @@ const BUSY_RETRY_MS: i64 = 1_000;
 /// features that need them; until then the app turns `Advanced::changed` into events itself.
 pub struct Engine {
     storage: db::Storage,
+    github: Arc<dyn Github>,
     clock: Arc<dyn Clock>,
     scheduler: tokio::sync::Mutex<Scheduler>,
 }
@@ -120,9 +124,10 @@ impl Engine {
         let storage = db::Storage::open(&cfg.data_dir)?;
         replica::write_queue::recover(&storage)?;
         let sources = load_sources(&storage.state)?;
-        let scheduler = Scheduler::new(deps.github, deps.clock.clone(), sources.scopes());
+        let scheduler = Scheduler::new(deps.github.clone(), deps.clock.clone(), sources.scopes());
         Ok(Engine {
             storage,
+            github: deps.github,
             clock: deps.clock,
             scheduler: tokio::sync::Mutex::new(scheduler),
         })
@@ -168,6 +173,35 @@ impl Engine {
                 })
                 .collect(),
         }
+    }
+
+    /// What the user can choose to sync, for the sources picker: repositories most recently
+    /// pushed first (up to 1,000) and Projects. Asked of GitHub each time; the spend counts
+    /// against the Budget.
+    pub async fn available(&self) -> Result<AvailablePage, GithubError> {
+        let mut all = AvailablePage::default();
+        let mut after = None;
+        let mut spent = Usage::NONE;
+        let mut result = Ok(());
+        for _ in 0..AVAILABLE_MAX_PAGES {
+            match self.github.list_available(after.take()).await {
+                Ok(page) => {
+                    spent = spent.plus(page.usage);
+                    all.repos.extend(page.value.repos);
+                    all.projects.extend(page.value.projects);
+                    after = page.value.end_cursor;
+                }
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+            if after.is_none() {
+                break;
+            }
+        }
+        self.scheduler.lock().await.record(spent);
+        result.map(|()| all)
     }
 
     /// What was spent of each limit in the last hour, for Settings.
@@ -300,6 +334,30 @@ mod tests {
             ["list_project_items"],
             "only the new Project is read; the repository is not due yet"
         );
+    }
+
+    #[tokio::test]
+    async fn available_pages_through_the_repositories_and_counts_the_spend() {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        for n in 0..5 {
+            github.put_repo(RepoRef::new("octo", &format!("r{n}")));
+        }
+        github.put_project_item(project_item("P", 1, "Todo", 0));
+        github.set_available_page(2);
+        let engine = Engine::open(
+            Config {
+                data_dir: dir.path().to_path_buf(),
+            },
+            deps(&github),
+        )
+        .unwrap();
+
+        let available = engine.available().await.unwrap();
+        assert_eq!(available.repos.len(), 5);
+        assert_eq!(available.projects.len(), 1, "Projects come once");
+        assert_eq!(available.end_cursor, None);
+        assert_eq!(engine.spent_last_hour().await, Usage::graphql(3));
     }
 
     #[tokio::test]

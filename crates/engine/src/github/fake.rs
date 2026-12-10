@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use super::{
-    BoxFuture, Conditional, Github, GithubError, ISSUES_PER_PAGE, IssuesPage, IssuesQuery,
-    LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage, LinksQuery, Metered, PROJECT_ITEMS_PER_PAGE,
-    ProjectItemsPage, ProjectItemsQuery, Usage, Viewer,
+    AvailablePage, AvailableProject, AvailableRepo, BoxFuture, Conditional, Github, GithubError,
+    ISSUES_PER_PAGE, IssuesPage, IssuesQuery, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage,
+    LinksQuery, Metered, PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, Usage,
+    Viewer,
 };
 use crate::model::{IssueState, RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef};
 
@@ -23,6 +24,8 @@ struct State {
     repos: BTreeMap<RepoRef, Repo>,
     /// Project id → its items, in the Project's order.
     projects: BTreeMap<String, Vec<RemoteProjectItem>>,
+    /// Pages of `list_available` hold this many repositories (GitHub: 100).
+    available_page: Option<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -42,6 +45,17 @@ impl FakeGithub {
             login: login.to_string(),
         });
         fake
+    }
+
+    /// A repository with no issues yet.
+    pub fn put_repo(&self, repo: RepoRef) {
+        self.lock().repos.entry(repo).or_default();
+    }
+
+    /// Makes `list_available` page every `size` repositories, to test paging.
+    #[cfg(test)]
+    pub(crate) fn set_available_page(&self, size: usize) {
+        self.lock().available_page = Some(size);
     }
 
     /// Creates or replaces an issue, as if someone edited it on GitHub.
@@ -198,6 +212,53 @@ impl Github for FakeGithub {
                 .links_page(&query)
                 .ok_or_else(|| GithubError::NotFound(query.repo.full_name()))?;
             Ok(Metered { value: page, usage })
+        })
+    }
+
+    fn list_available(
+        &self,
+        after: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<AvailablePage>, GithubError>> {
+        Box::pin(async move {
+            let usage = Usage::graphql(1);
+            self.charge("list_available", usage);
+            let state = self.lock();
+            let size = state.available_page.unwrap_or(100);
+            let start: usize = after.as_deref().and_then(|a| a.parse().ok()).unwrap_or(0);
+            let end = start.saturating_add(size);
+            let repos: Vec<AvailableRepo> = state
+                .repos
+                .keys()
+                .skip(start)
+                .take(size)
+                .map(|repo| AvailableRepo {
+                    repo: repo.clone(),
+                    private: false,
+                    archived: false,
+                })
+                .collect();
+            let projects = if start == 0 {
+                state
+                    .projects
+                    .keys()
+                    .map(|id| AvailableProject {
+                        id: id.clone(),
+                        title: format!("Project {id}"),
+                        owner: "octo".into(),
+                        closed: false,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Ok(Metered {
+                value: AvailablePage {
+                    repos,
+                    projects,
+                    end_cursor: (state.repos.len() > end).then(|| end.to_string()),
+                },
+                usage,
+            })
         })
     }
 

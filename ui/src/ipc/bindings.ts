@@ -17,6 +17,8 @@ export const commands = {
 	signOut: (options?: InvokeOptions) => __TAURI_INVOKE<null>("sign_out", undefined, options),
 	sources: (options?: InvokeOptions) => __TAURI_INVOKE<SourcesView>("sources", undefined, options),
 	setSources: (sources: SourcesView, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_sources", { sources }, options),
+	/** Asks GitHub what the user can sync: repositories most recently pushed first, then Projects. */
+	availableSources: (options?: InvokeOptions) => __TAURI_INVOKE<AvailableView>("available_sources", undefined, options),
 };
 
 /** Events */
@@ -85,6 +87,27 @@ export type AuthChanged_Serialize = {
 	signed_in: boolean,
 	/**  Why signing in stopped, for the user. */
 	problem: string | null,
+};
+
+/**  A Project the user can sync. */
+export type AvailableProjectView = {
+	id: string,
+	title: string,
+	owner: string,
+	closed: boolean,
+};
+
+/**  A repository the user can sync, as `owner/name`. */
+export type AvailableRepoView = {
+	full_name: string,
+	private: boolean,
+	archived: boolean,
+};
+
+/**  Everything the sources picker offers. Nothing is chosen by default. */
+export type AvailableView = {
+	repos: AvailableRepoView[],
+	projects: AvailableProjectView[],
 };
 
 /**  `changed { entity, ids }` (architecture rule 5): the UI fetches the ids that changed. */

@@ -84,6 +84,8 @@ For people coming from Linear: where each concept lives on GitHub.
 12. **Documents.** The tree of Markdown files in a chosen folder of each repository (default `docs/`). Opens straight into the rich editor: the Markdown is rendered and edited in place, with headings, lists, tables, code, links and issue mentions (`#123`). The draft is saved to disk on every keystroke; sending it to GitHub makes a commit. Full-text search across all documents.
 13. **Settings.** Sign-in, chosen repositories and Projects, theme (pick, duplicate, edit, import), UI font and mono font, sync status and rate-limit usage.
 
+Sources are picked from a list of the repositories and Projects the account can reach, with nothing chosen by default.
+
 Sign-in uses GitHub's device flow: the app copies the one-time code to the clipboard and opens `github.com/login/device` in the browser, so the user only pastes it and approves. The app renews the token by itself; the user signs in again only after six months without opening the app.
 
 The same rich editor serves the issue description, comments and documents.

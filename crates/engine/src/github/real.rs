@@ -21,9 +21,9 @@ use reqwest::header::{self, HeaderMap};
 use serde::Deserialize;
 
 use super::{
-    BoxFuture, Conditional, Github, GithubError, ISSUES_PER_PAGE, IssuesPage, IssuesQuery,
-    LINKS_PER_PAGE, LinksPage, LinksQuery, Metered, PROJECT_ITEMS_PER_PAGE, ProjectItemsPage,
-    ProjectItemsQuery, Usage, Viewer,
+    AvailablePage, AvailableProject, AvailableRepo, BoxFuture, Conditional, Github, GithubError,
+    ISSUES_PER_PAGE, IssuesPage, IssuesQuery, LINKS_PER_PAGE, LinksPage, LinksQuery, Metered,
+    PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, Usage, Viewer,
 };
 use crate::clock::Timestamp;
 use crate::model::{IssueState, RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef};
@@ -385,6 +385,136 @@ pub(crate) fn parse_links(body: &str, repo: &RepoRef) -> Result<Metered<LinksPag
     })
 }
 
+/// What the user can sync: repositories they own, collaborate on or reach through an
+/// organization, most recently pushed first; their Projects and their organizations' Projects.
+/// Measured on 2026-12-10: 1 point.
+pub(crate) const AVAILABLE_QUERY: &str = "query($after: String, $first_page: Boolean!) {
+  viewer {
+    repositories(first: 100, after: $after,
+        affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER],
+        ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER],
+        orderBy: {field: PUSHED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes { nameWithOwner isPrivate isArchived }
+    }
+    login
+    projectsV2(first: 50) @include(if: $first_page) { nodes { id title closed } }
+    organizations(first: 20) @include(if: $first_page) {
+      nodes { login projectsV2(first: 20) { nodes { id title closed } } }
+    }
+  }
+  rateLimit { cost }
+}";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AvailableData {
+    viewer: AvailableViewer,
+    rate_limit: RateLimitCost,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AvailableViewer {
+    login: String,
+    repositories: AvailableRepos,
+    projects_v2: Option<ProjectNodes>,
+    organizations: Option<OrgNodes>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AvailableRepos {
+    page_info: PageInfo,
+    nodes: Vec<AvailableRepoNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AvailableRepoNode {
+    name_with_owner: String,
+    is_private: bool,
+    is_archived: bool,
+}
+
+#[derive(Deserialize)]
+struct ProjectNodes {
+    nodes: Vec<Option<ProjectSummary>>,
+}
+
+#[derive(Deserialize)]
+struct ProjectSummary {
+    id: String,
+    title: String,
+    closed: bool,
+}
+
+#[derive(Deserialize)]
+struct OrgNodes {
+    nodes: Vec<Option<OrgNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OrgNode {
+    login: String,
+    projects_v2: ProjectNodes,
+}
+
+pub(crate) fn parse_available(body: &str) -> Result<Metered<AvailablePage>, GithubError> {
+    let data: AvailableData = parse_graphql(body, "the viewer")?;
+    let viewer = data.viewer;
+    let summaries = |owner: &str, nodes: ProjectNodes| -> Vec<AvailableProject> {
+        nodes
+            .nodes
+            .into_iter()
+            .flatten()
+            .map(|p| AvailableProject {
+                id: p.id,
+                title: p.title,
+                owner: owner.to_string(),
+                closed: p.closed,
+            })
+            .collect()
+    };
+    let mut projects = viewer
+        .projects_v2
+        .map(|nodes| summaries(&viewer.login, nodes))
+        .unwrap_or_default();
+    for org in viewer
+        .organizations
+        .map(|o| o.nodes)
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+    {
+        projects.extend(summaries(&org.login, org.projects_v2));
+    }
+    let repos = viewer.repositories;
+    Ok(Metered {
+        value: AvailablePage {
+            repos: repos
+                .nodes
+                .into_iter()
+                .filter_map(|r| {
+                    let (owner, name) = r.name_with_owner.split_once('/')?;
+                    Some(AvailableRepo {
+                        repo: RepoRef::new(owner, name),
+                        private: r.is_private,
+                        archived: r.is_archived,
+                    })
+                })
+                .collect(),
+            projects,
+            end_cursor: repos
+                .page_info
+                .end_cursor
+                .filter(|_| repos.page_info.has_next_page),
+        },
+        usage: Usage::graphql(data.rate_limit.cost),
+    })
+}
+
 /// Where a Project's items are read with REST, and the ids of the fields to ask for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProjectLayout {
@@ -624,6 +754,20 @@ impl Github for RealGithub {
                 },
                 usage: Usage::rest(1),
             })
+        })
+    }
+
+    fn list_available(
+        &self,
+        after: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<AvailablePage>, GithubError>> {
+        Box::pin(async move {
+            let variables = serde_json::json!({ "after": after, "first_page": after.is_none() });
+            let answer = self.graphql(AVAILABLE_QUERY, variables).await?;
+            if !answer.status.is_success() {
+                return Err(error_for(answer.status, &answer.headers, "the viewer"));
+            }
+            parse_available(&answer.body)
         })
     }
 
@@ -939,6 +1083,45 @@ mod tests {
         assert_eq!(items[0].content_id.as_deref(), Some("I_1"));
         assert_eq!(items[0].project_id, "PVT_1");
         assert_eq!(items[1].content_id, None, "a draft has no issue");
+    }
+
+    /// Trimmed from GitHub's answer on 2026-12-10, with an organization added.
+    #[test]
+    fn what_the_user_can_sync_comes_with_owners_and_the_next_cursor() {
+        let body = r#"{"data":{"viewer":{"login":"kuxyy",
+          "repositories":{"pageInfo":{"hasNextPage":true,"endCursor":"R1"},"nodes":[
+            {"nameWithOwner":"kuxyy/pard","isPrivate":true,"isArchived":false},
+            {"nameWithOwner":"acme/old","isPrivate":false,"isArchived":true}]},
+          "projectsV2":{"nodes":[{"id":"PVT_1","title":"teste marco 0","closed":false}]},
+          "organizations":{"nodes":[{"login":"acme","projectsV2":{"nodes":[
+            {"id":"PVT_9","title":"Roadmap","closed":true}]}}]}},
+          "rateLimit":{"cost":1}}}"#;
+        let page = parse_available(body).unwrap();
+        assert_eq!(page.usage, Usage::graphql(1));
+        assert_eq!(page.value.end_cursor.as_deref(), Some("R1"));
+        assert_eq!(
+            page.value.repos[1],
+            AvailableRepo {
+                repo: RepoRef::new("acme", "old"),
+                private: false,
+                archived: true,
+            }
+        );
+        assert_eq!(
+            page.value
+                .projects
+                .iter()
+                .map(|p| (p.owner.as_str(), p.title.as_str()))
+                .collect::<Vec<_>>(),
+            [("kuxyy", "teste marco 0"), ("acme", "Roadmap")]
+        );
+
+        // Later pages carry no Projects.
+        let later = r#"{"data":{"viewer":{"login":"kuxyy",
+          "repositories":{"pageInfo":{"hasNextPage":false,"endCursor":"R2"},"nodes":[]}},
+          "rateLimit":{"cost":1}}}"#;
+        let later = parse_available(later).unwrap().value;
+        assert_eq!((later.projects.len(), later.end_cursor), (0, None));
     }
 
     #[test]

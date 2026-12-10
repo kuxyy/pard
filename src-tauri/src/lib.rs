@@ -59,6 +59,30 @@ pub struct SourcesView {
     pub projects: Vec<String>,
 }
 
+/// A repository the user can sync, as `owner/name`.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct AvailableRepoView {
+    pub full_name: String,
+    pub private: bool,
+    pub archived: bool,
+}
+
+/// A Project the user can sync.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct AvailableProjectView {
+    pub id: String,
+    pub title: String,
+    pub owner: String,
+    pub closed: bool,
+}
+
+/// Everything the sources picker offers. Nothing is chosen by default.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct AvailableView {
+    pub repos: Vec<AvailableRepoView>,
+    pub projects: Vec<AvailableProjectView>,
+}
+
 /// Sent when the user signs in or out, or when signing in fails.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct AuthChanged {
@@ -231,6 +255,33 @@ async fn sources(state: State<'_, App>) -> Result<SourcesView, String> {
     })
 }
 
+/// Asks GitHub what the user can sync: repositories most recently pushed first, then Projects.
+#[tauri::command]
+async fn available_sources(state: State<'_, App>) -> Result<AvailableView, String> {
+    let available = state.engine.available().await.map_err(|e| e.to_string())?;
+    Ok(AvailableView {
+        repos: available
+            .repos
+            .into_iter()
+            .map(|r| AvailableRepoView {
+                full_name: r.repo.full_name(),
+                private: r.private,
+                archived: r.archived,
+            })
+            .collect(),
+        projects: available
+            .projects
+            .into_iter()
+            .map(|p| AvailableProjectView {
+                id: p.id,
+                title: p.title,
+                owner: p.owner,
+                closed: p.closed,
+            })
+            .collect(),
+    })
+}
+
 #[tauri::command]
 async fn set_sources(state: State<'_, App>, sources: SourcesView) -> Result<(), String> {
     let mut repos = Vec::new();
@@ -329,7 +380,8 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             sign_in,
             sign_out,
             sources,
-            set_sources
+            set_sources,
+            available_sources
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
@@ -411,6 +463,7 @@ mod tests {
         for name in [
             "signIn",
             "setSources",
+            "availableSources",
             "authChanged",
             "changed",
             "syncStatus",

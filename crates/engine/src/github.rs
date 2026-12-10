@@ -164,6 +164,33 @@ pub struct LinksPage {
     pub end_cursor: Option<String>,
 }
 
+/// A repository the signed-in user can read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvailableRepo {
+    pub repo: RepoRef,
+    pub private: bool,
+    pub archived: bool,
+}
+
+/// A Project the signed-in user can read: their own or one of their organizations'.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvailableProject {
+    pub id: String,
+    pub title: String,
+    /// The user's or the organization's login.
+    pub owner: String,
+    pub closed: bool,
+}
+
+/// One page of what the user can sync: up to 100 repositories, most recently pushed first. The
+/// first page also carries the Projects.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AvailablePage {
+    pub repos: Vec<AvailableRepo>,
+    pub projects: Vec<AvailableProject>,
+    pub end_cursor: Option<String>,
+}
+
 /// The port. Methods grow with the Readers and the Sender that need them.
 pub trait Github: Send + Sync {
     /// Who the token belongs to. GraphQL `viewer { login }`, 1 point.
@@ -181,6 +208,13 @@ pub trait Github: Send + Sync {
         &self,
         query: ProjectItemsQuery,
     ) -> BoxFuture<'_, Result<Metered<Conditional<ProjectItemsPage>>, GithubError>>;
+
+    /// What the user can sync, for the sources picker. GraphQL, 1 point per page (measured).
+    /// `after` pages through the repositories; Projects come only on the first page.
+    fn list_available(
+        &self,
+        after: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<AvailablePage>, GithubError>>;
 
     /// One page of a repository's open issues with their sub-issues and dependencies.
     fn list_issue_links(
