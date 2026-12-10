@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::clock::{Clock, Timestamp};
-use crate::db::Writer;
+use crate::db::{Storage, Writer};
 use crate::github::{Github, GithubError, RateReading, RateResource, Usage};
 use crate::model::RepoRef;
 use crate::replica::{self, Changed};
@@ -77,11 +77,15 @@ pub(crate) const LINKS_FOCUSED_MS: i64 = 10 * 60_000;
 pub(crate) const LINKS_BACKGROUND_MS: i64 = 60 * 60_000;
 
 impl Scope {
-    /// For people: `issues of kuxyy/pard`.
-    pub(crate) fn describe(&self) -> String {
+    /// For people: `issues of kuxyy/pard`, `items of Project Roadmap`. A Project is named by
+    /// `title`, or by its id while its title is unknown.
+    pub(crate) fn describe(&self, title: Option<&str>) -> String {
         match self {
             Scope::Issues(repo) => format!("issues of {}", repo.full_name()),
-            Scope::ProjectItems(project) => format!("items of Project {project}"),
+            Scope::ProjectItems(project) => {
+                let name = title.filter(|t| !t.is_empty()).unwrap_or(project);
+                format!("items of Project {name}")
+            }
             Scope::Links(repo) => format!("links of {}", repo.full_name()),
         }
     }
@@ -129,6 +133,9 @@ pub(crate) struct Scheduler {
     github: Arc<dyn Github>,
     clock: Arc<dyn Clock>,
     scopes: Vec<Scope>,
+    /// Project id → its title, to name its scope for people. Apart from the scopes, so a
+    /// renamed Project keeps its schedule.
+    titles: HashMap<String, String>,
     last_read: HashMap<Scope, Timestamp>,
     /// Scopes that hit a secondary limit, until when they wait.
     paused: HashMap<Scope, Timestamp>,
@@ -144,12 +151,27 @@ impl Scheduler {
             github,
             clock,
             scopes,
+            titles: HashMap::new(),
             last_read: HashMap::new(),
             paused: HashMap::new(),
             budget: Budget::default(),
             initial: HashMap::new(),
             listener: None,
         }
+    }
+
+    /// Replaces the Project titles used to name scopes.
+    pub(crate) fn set_titles(&mut self, titles: HashMap<String, String>) {
+        self.titles = titles;
+    }
+
+    /// `scope` for people, with its Project's title when known.
+    pub(crate) fn describe(&self, scope: &Scope) -> String {
+        let title = match scope {
+            Scope::ProjectItems(project) => self.titles.get(project).map(String::as_str),
+            Scope::Issues(_) | Scope::Links(_) => None,
+        };
+        scope.describe(title)
     }
 
     pub(crate) fn set_listener(&mut self, listener: InitialReadListener) {
@@ -194,7 +216,7 @@ impl Scheduler {
                         .unwrap_or((InitialPhase::Waiting, SoFar::default())),
                 };
                 InitialRead {
-                    what: scope.describe(),
+                    what: self.describe(scope),
                     phase,
                     pages: so_far.pages,
                     pages_total: so_far.pages_total,
@@ -247,24 +269,29 @@ impl Scheduler {
 
     async fn read(
         &self,
-        cache: &Writer,
+        storage: &Storage,
         scope: &Scope,
         on_page: OnPage<'_>,
     ) -> Result<Read, SyncError> {
         let github = self.github.as_ref();
+        let cache = &storage.cache;
         match scope {
             Scope::Issues(repo) => issues::read(github, cache, repo, on_page).await,
             Scope::ProjectItems(project) => {
-                project_items::read(github, cache, project, on_page).await
+                project_items::read(github, cache, &storage.state, project, on_page).await
             }
             Scope::Links(repo) => links::read(github, cache, repo, on_page).await,
         }
     }
 
     /// Reads `scope`, telling the listener how its initial read goes if it was never done.
-    async fn read_reporting(&mut self, cache: &Writer, scope: &Scope) -> Result<Read, SyncError> {
+    async fn read_reporting(
+        &mut self,
+        storage: &Storage,
+        scope: &Scope,
+    ) -> Result<Read, SyncError> {
         if self.is_done(scope) {
-            return self.read(cache, scope, &|_| {}).await;
+            return self.read(storage, scope, &|_| {}).await;
         }
         let latest = std::sync::Mutex::new(SoFar::default());
         let on_page = |so_far: SoFar| {
@@ -274,7 +301,7 @@ impl Scheduler {
             self.report(Some((scope, so_far)));
         };
         self.report(Some((scope, SoFar::default())));
-        let result = self.read(cache, scope, &on_page).await;
+        let result = self.read(storage, scope, &on_page).await;
         let so_far = latest
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -287,7 +314,8 @@ impl Scheduler {
         result
     }
 
-    pub(crate) async fn advance(&mut self, cache: &Writer, attention: Attention) -> Advanced {
+    pub(crate) async fn advance(&mut self, storage: &Storage, attention: Attention) -> Advanced {
+        let cache = &storage.cache;
         let now = self.clock.now();
         let mut advanced = Advanced {
             next_wake: now,
@@ -314,7 +342,7 @@ impl Scheduler {
             }
             // A failed read is also a read: it waits its interval before trying again.
             self.last_read.insert(scope.clone(), now);
-            let result = self.read_reporting(cache, &scope).await;
+            let result = self.read_reporting(storage, &scope).await;
             fresh.extend(self.observe_rate_limits());
             match result {
                 Ok(read) => {
@@ -481,10 +509,7 @@ mod tests {
     #[tokio::test]
     async fn the_first_advance_reads_every_repository() {
         let mut w = world(3, 150);
-        let advanced = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        let advanced = w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(advanced.changed.issues.len(), 450);
         assert_eq!(advanced.spent, Usage::rest(6), "two pages per repository");
         assert_eq!(advanced.next_wake, Timestamp(START.0 + FOCUSED_MS));
@@ -493,14 +518,9 @@ mod tests {
     #[tokio::test]
     async fn nothing_is_read_before_it_is_due() {
         let mut w = world(2, 5);
-        w.scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
         w.clock.advance(FOCUSED_MS - 1);
-        let early = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        let early = w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(early.spent, Usage::NONE);
         assert_eq!(w.github.calls().len(), 2, "no call made");
     }
@@ -508,23 +528,14 @@ mod tests {
     #[tokio::test]
     async fn in_the_background_reads_wait_longer_and_focus_brings_them_back() {
         let mut w = world(1, 5);
-        let first = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Background)
-            .await;
+        let first = w.scheduler.advance(&w.storage, Attention::Background).await;
         assert_eq!(first.next_wake, Timestamp(START.0 + BACKGROUND_MS));
 
         w.clock.advance(FOCUSED_MS);
-        let background = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Background)
-            .await;
+        let background = w.scheduler.advance(&w.storage, Attention::Background).await;
         assert_eq!(w.github.calls().len(), 1, "still waiting in the background");
 
-        let focused = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        let focused = w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(w.github.calls().len(), 2, "focus made it due at once");
         assert_eq!(background.spent, Usage::NONE);
         assert_eq!(focused.next_wake, Timestamp(w.clock.now().0 + FOCUSED_MS));
@@ -540,22 +551,16 @@ mod tests {
                 .filter(|c| **c == "list_issue_links")
                 .count()
         };
-        w.scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(links_calls(&w), 1);
 
         w.clock.advance(FOCUSED_MS);
-        w.scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(links_calls(&w), 1, "issues were read again, links were not");
         assert_eq!(w.github.calls().len(), 3);
 
         w.clock.advance(LINKS_FOCUSED_MS - FOCUSED_MS);
-        w.scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(links_calls(&w), 2);
     }
 
@@ -565,17 +570,12 @@ mod tests {
         w.scheduler
             .scopes
             .insert(0, Scope::Issues(RepoRef::new("kuxyy", "gone")));
-        let advanced = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        let advanced = w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(advanced.failed.len(), 1);
         assert_eq!(advanced.changed.issues.len(), 5);
 
         let calls = w.github.calls().len();
-        w.scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(
             w.github.calls().len(),
             calls,
@@ -605,35 +605,23 @@ mod tests {
         let mut w = world(2, 5);
         w.github
             .fail_reads_of(&repo(0), Some(rate_limited(Some(120))));
-        let first = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        let first = w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(first.failed.len(), 1);
         assert_eq!(first.changed.issues.len(), 5, "repo-1 was read");
         assert_eq!(first.next_wake, Timestamp(START.0 + FOCUSED_MS));
 
         w.clock.advance(FOCUSED_MS);
-        let paused = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        let paused = w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert!(paused.failed.is_empty(), "repo-0 is not tried before 120 s");
         assert_eq!(w.github.calls().len(), 3, "repo-1 is read on its interval");
 
         w.clock.advance(120_000 - FOCUSED_MS);
-        let retried = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        let retried = w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(retried.failed.len(), 1, "tried again once 120 s passed");
 
         w.github.fail_reads_of(&repo(0), None);
         w.clock.advance(120_000);
-        let back = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        let back = w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert!(back.changed.issues.iter().all(|id| id.starts_with("I_0_")));
         assert_eq!(back.changed.issues.len(), 5);
     }
@@ -642,10 +630,7 @@ mod tests {
     async fn a_secondary_limit_without_retry_after_waits_a_minute() {
         let mut w = world(1, 5);
         w.github.fail_reads_of(&repo(0), Some(rate_limited(None)));
-        let first = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        let first = w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(first.next_wake, Timestamp(START.0 + MINUTE_MS));
     }
 
@@ -663,24 +648,17 @@ mod tests {
                 .count()
         };
         // The first answer brings the reading; the links read is the last scope.
-        w.scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(links_calls(&w), 0, "GraphQL has nothing left");
 
         w.clock.advance(LINKS_FOCUSED_MS);
-        let advanced = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        let advanced = w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(links_calls(&w), 0);
         assert_eq!(w.github.calls().len(), 2, "issues are still read");
         assert!(advanced.next_wake <= reset);
 
         w.clock.advance(reset.0 - w.clock.now().0);
-        w.scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(links_calls(&w), 1, "read at the reset");
     }
 
@@ -690,18 +668,12 @@ mod tests {
         w.scheduler
             .budget
             .record(START, Usage::rest(budget::REST_PER_MINUTE));
-        let held = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        let held = w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert!(w.github.calls().is_empty());
         assert_eq!(held.next_wake, Timestamp(START.0 + MINUTE_MS));
 
         w.clock.advance(MINUTE_MS);
-        let read = w
-            .scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        let read = w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(read.changed.issues.len(), 10);
     }
 
@@ -711,20 +683,14 @@ mod tests {
         let reset = Timestamp(START.0 + 50 * MINUTE_MS);
         w.github
             .set_rate_limit(reading(RateResource::Rest, 4_000, reset));
-        w.scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
         w.github
             .set_rate_limit(reading(RateResource::Rest, 3_900, reset));
         w.clock.advance(FOCUSED_MS);
         // Two pages again: every issue has the `since` time.
-        w.scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
         w.clock.advance(HOUR_MS);
-        w.scheduler
-            .advance(&w.storage.cache, Attention::Focused)
-            .await;
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
         let rows: Vec<(i64, String, i64, i64, i64, i64)> = w
             .storage
             .cache
@@ -762,7 +728,7 @@ mod tests {
         let mut w = world(10, 20);
         let mut wake = w
             .scheduler
-            .advance(&w.storage.cache, Attention::Focused)
+            .advance(&w.storage, Attention::Focused)
             .await
             .next_wake;
         // Settle into 304s, then edit at an awkward moment: just after a read.
@@ -770,7 +736,7 @@ mod tests {
             sleep_until(&w, wake);
             wake = w
                 .scheduler
-                .advance(&w.storage.cache, Attention::Focused)
+                .advance(&w.storage, Attention::Focused)
                 .await
                 .next_wake;
         }
@@ -779,10 +745,7 @@ mod tests {
         let edited_at = w.clock.now();
         loop {
             sleep_until(&w, wake);
-            let advanced = w
-                .scheduler
-                .advance(&w.storage.cache, Attention::Focused)
-                .await;
+            let advanced = w.scheduler.advance(&w.storage, Attention::Focused).await;
             wake = advanced.next_wake;
             if advanced.changed.issues.contains(&"I_7_3".to_string()) {
                 break;
@@ -827,7 +790,7 @@ mod tests {
                 next_edit += if focused { 2 * 60_000 } else { 10 * 60_000 };
             }
             if now >= wake {
-                let advanced = w.scheduler.advance(&w.storage.cache, attention).await;
+                let advanced = w.scheduler.advance(&w.storage, attention).await;
                 assert!(advanced.failed.is_empty());
                 wake = advanced.next_wake;
                 issue_events += advanced.changed.issues.len();

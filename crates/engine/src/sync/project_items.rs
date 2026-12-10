@@ -7,20 +7,37 @@
 //! An unchanged Project answers `304`, which is free. A page's `ETag` follows its items only, so
 //! a full page would answer `304` while an item lands on a new page behind it (API proof,
 //! milestone 1 checks): the `ETag` is kept only after a read that fit in one page with room left.
+//!
+//! The same read brings, at no extra cost, the Project's title and fields (saved to `cache.db`;
+//! the first time, the field mapping is detected into `state.db`, ADR-0013 decision 3) and the
+//! issue of each item, which may live in a repository the user did not choose.
 
 use crate::db::Writer;
 use crate::github::{Conditional, Github, PROJECT_ITEMS_PER_PAGE, ProjectItemsQuery};
-use crate::replica::{self, Cursor};
+use crate::mapping;
+use crate::model::RemoteProject;
+use crate::replica::{self, Changed, Cursor};
 
 use super::{OnPage, Read, SoFar, SyncError};
 
 pub(crate) const READER: &str = "project_items";
+
+/// Saves the Project's title and fields, and detects its mapping if none is stored yet.
+fn learn_project(
+    cache: &Writer,
+    state: &Writer,
+    project: RemoteProject,
+) -> Result<Changed, SyncError> {
+    mapping::detect_once(state, &project)?;
+    Ok(replica::apply_project(cache, project)?)
+}
 
 /// Reads one Project's items that changed since the day of the last change seen. `on_page`
 /// hears after each page.
 pub(crate) async fn read(
     github: &dyn Github,
     cache: &Writer,
+    state: &Writer,
     project_id: &str,
     on_page: OnPage<'_>,
 ) -> Result<Read, SyncError> {
@@ -36,6 +53,7 @@ pub(crate) async fn read(
     let mut etag = cursor.etag.clone();
     let mut kept_etag;
     let mut so_far = SoFar::default();
+    let mut learned = false;
     loop {
         let answer = github
             .list_project_items(ProjectItemsQuery {
@@ -47,10 +65,20 @@ pub(crate) async fn read(
             .await?;
         result.usage = result.usage.plus(answer.usage);
         let (page, page_etag) = match answer.value {
-            // Only the first page is ever sent with an ETag.
-            Conditional::NotModified => return Ok(result),
+            // Only the first page is ever sent with an ETag. The adapter may still know the
+            // Project's fields from finding it, at no cost.
+            Conditional::NotModified => {
+                if let Some(project) = github.cached_project(project_id) {
+                    result.changed.extend(learn_project(cache, state, project)?);
+                }
+                return Ok(result);
+            }
             Conditional::Modified { value, etag } => (value, etag),
         };
+        if !learned && let Some(project) = page.project {
+            learned = true;
+            result.changed.extend(learn_project(cache, state, project)?);
+        }
         so_far.page(page.items.len(), None, page.end_cursor.is_some());
         let fits_one_page = so_far.pages == 1
             && page.end_cursor.is_none()
@@ -61,6 +89,9 @@ pub(crate) async fn read(
         {
             latest = Some(newest.clone());
         }
+        result
+            .changed
+            .extend(replica::apply_issues(cache, page.issues)?);
         result
             .changed
             .extend(replica::apply_project_items(cache, page.items)?);
@@ -103,7 +134,9 @@ mod tests {
         let storage = Storage::open(dir.path()).unwrap();
         let github = github_with(250, 0);
 
-        let read = read(&github, &storage.cache, "P", &|_| {}).await.unwrap();
+        let read = read(&github, &storage.cache, &storage.state, "P", &|_| {})
+            .await
+            .unwrap();
 
         assert_eq!(read.changed.project_items.len(), 250);
         assert_eq!(read.usage, Usage::rest(3));
@@ -120,10 +153,14 @@ mod tests {
             item.updated_at = "2026-12-08T12:00:00Z".into();
             github.put_project_item(item);
         }
-        read(&github, &storage.cache, "P", &|_| {}).await.unwrap();
+        read(&github, &storage.cache, &storage.state, "P", &|_| {})
+            .await
+            .unwrap();
         github.put_project_item(project_item("P", 7, "In progress", 30));
 
-        let after_move = read(&github, &storage.cache, "P", &|_| {}).await.unwrap();
+        let after_move = read(&github, &storage.cache, &storage.state, "P", &|_| {})
+            .await
+            .unwrap();
         assert_eq!(after_move.changed.project_items, ["PVTI_P_7"]);
         assert_eq!(
             after_move.usage,
@@ -131,7 +168,9 @@ mod tests {
             "the cursor was still on the 8th"
         );
 
-        let next = read(&github, &storage.cache, "P", &|_| {}).await.unwrap();
+        let next = read(&github, &storage.cache, &storage.state, "P", &|_| {})
+            .await
+            .unwrap();
         assert!(next.changed.is_empty(), "the repeat makes no event");
         assert_eq!(next.usage, Usage::rest(1), "only today's item comes back");
     }
@@ -141,14 +180,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let github = github_with(20, 0);
-        read(&github, &storage.cache, "P", &|_| {}).await.unwrap();
+        read(&github, &storage.cache, &storage.state, "P", &|_| {})
+            .await
+            .unwrap();
 
-        let idle = read(&github, &storage.cache, "P", &|_| {}).await.unwrap();
+        let idle = read(&github, &storage.cache, &storage.state, "P", &|_| {})
+            .await
+            .unwrap();
         assert!(idle.changed.is_empty());
         assert_eq!(idle.usage, Usage::NONE, "a 304 is free");
 
         github.put_project_item(project_item("P", 4, "Done", 5));
-        let moved = read(&github, &storage.cache, "P", &|_| {}).await.unwrap();
+        let moved = read(&github, &storage.cache, &storage.state, "P", &|_| {})
+            .await
+            .unwrap();
         assert_eq!(moved.changed.project_items, ["PVTI_P_4"]);
         assert_eq!(moved.usage, Usage::rest(1));
     }
@@ -160,10 +205,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let github = github_with(100, 0);
-        read(&github, &storage.cache, "P", &|_| {}).await.unwrap();
+        read(&github, &storage.cache, &storage.state, "P", &|_| {})
+            .await
+            .unwrap();
 
         github.put_project_item(project_item("P", 101, "Todo", 1));
-        let after_add = read(&github, &storage.cache, "P", &|_| {}).await.unwrap();
+        let after_add = read(&github, &storage.cache, &storage.state, "P", &|_| {})
+            .await
+            .unwrap();
         assert_eq!(after_add.changed.project_items, ["PVTI_P_101"]);
     }
 
@@ -172,7 +221,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let github = FakeGithub::signed_in("octo");
-        assert!(read(&github, &storage.cache, "P", &|_| {}).await.is_err());
+        assert!(
+            read(&github, &storage.cache, &storage.state, "P", &|_| {})
+                .await
+                .is_err()
+        );
         let cursor = replica::load_cursor(&storage.cache, READER, "P".into()).unwrap();
         assert_eq!(cursor, Cursor::default());
     }

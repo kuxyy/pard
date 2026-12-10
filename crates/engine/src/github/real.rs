@@ -29,7 +29,10 @@ use super::{
     Viewer,
 };
 use crate::clock::Timestamp;
-use crate::model::{IssueState, RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef};
+use crate::model::{
+    Assignee, FieldIteration, FieldOption, IssueState, Label, ProjectField, ProjectFieldType,
+    RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
+};
 
 const API: &str = "https://api.github.com";
 const API_VERSION: &str = "2022-11-28";
@@ -229,6 +232,8 @@ struct RestIssue {
     body: Option<String>,
     state: String,
     labels: Vec<RestLabel>,
+    #[serde(default)]
+    assignees: Vec<RestAssignee>,
     updated_at: String,
     /// Present only on pull requests, which the issues list also returns.
     pull_request: Option<serde_json::Value>,
@@ -237,6 +242,41 @@ struct RestIssue {
 #[derive(Deserialize)]
 struct RestLabel {
     name: String,
+    #[serde(default)]
+    color: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RestAssignee {
+    login: String,
+    #[serde(default)]
+    avatar_url: Option<String>,
+}
+
+fn labels(rest: Vec<RestLabel>) -> Vec<Label> {
+    rest.into_iter()
+        .map(|l| Label {
+            name: l.name,
+            color: l.color.unwrap_or_default(),
+        })
+        .collect()
+}
+
+fn assignees(rest: Vec<RestAssignee>) -> Vec<Assignee> {
+    rest.into_iter()
+        .map(|a| Assignee {
+            login: a.login,
+            avatar_url: a.avatar_url.unwrap_or_default(),
+        })
+        .collect()
+}
+
+fn issue_state(state: &str) -> IssueState {
+    if state == "closed" {
+        IssueState::Closed
+    } else {
+        IssueState::Open
+    }
 }
 
 /// Reads a page of `GET /repos/{owner}/{repo}/issues`, leaving pull requests out.
@@ -252,12 +292,9 @@ pub(crate) fn parse_issues(body: &str, repo: &RepoRef) -> Result<Vec<RemoteIssue
             number: i.number,
             title: i.title,
             body: i.body.unwrap_or_default(),
-            state: if i.state == "closed" {
-                IssueState::Closed
-            } else {
-                IssueState::Open
-            },
-            labels: i.labels.into_iter().map(|l| l.name).collect(),
+            state: issue_state(&i.state),
+            labels: labels(i.labels),
+            assignees: assignees(i.assignees),
             updated_at: i.updated_at,
         })
         .collect())
@@ -562,6 +599,8 @@ pub(crate) struct ProjectLayout {
     /// `users/{login}/projectsV2/{number}` or `orgs/{login}/projectsV2/{number}`.
     pub(crate) path: String,
     pub(crate) field_ids: Vec<u64>,
+    /// The Project's title and own fields, found by the same query.
+    pub(crate) project: RemoteProject,
 }
 
 /// The Project's own fields. The others (title, assignees, labels, milestone, repository and so
@@ -572,8 +611,20 @@ pub(crate) const PROJECT_QUERY: &str = "query($id: ID!) {
   node(id: $id) {
     ... on ProjectV2 {
       number
+      title
       owner { __typename ... on User { login } ... on Organization { login } }
-      fields(first: 100) { nodes { ... on ProjectV2FieldCommon { databaseId dataType } } }
+      fields(first: 100) {
+        nodes {
+          ... on ProjectV2FieldCommon { id databaseId name dataType }
+          ... on ProjectV2SingleSelectField { options { id name } }
+          ... on ProjectV2IterationField {
+            configuration {
+              iterations { id title startDate duration }
+              completedIterations { id title startDate duration }
+            }
+          }
+        }
+      }
     }
   }
   rateLimit { cost }
@@ -589,6 +640,8 @@ struct ProjectData {
 #[derive(Deserialize)]
 struct ProjectNode {
     number: Option<u64>,
+    #[serde(default)]
+    title: Option<String>,
     owner: Option<ProjectOwner>,
     fields: Option<ProjectFields>,
 }
@@ -602,14 +655,94 @@ struct ProjectOwner {
 
 #[derive(Deserialize)]
 struct ProjectFields {
-    nodes: Vec<ProjectField>,
+    nodes: Vec<GqlField>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ProjectField {
+struct GqlField {
+    #[serde(default)]
+    id: Option<String>,
     database_id: Option<u64>,
+    #[serde(default)]
+    name: Option<String>,
     data_type: Option<String>,
+    #[serde(default)]
+    options: Option<Vec<GqlOption>>,
+    #[serde(default)]
+    configuration: Option<GqlIterations>,
+}
+
+#[derive(Deserialize)]
+struct GqlOption {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlIterations {
+    #[serde(default)]
+    iterations: Vec<GqlIteration>,
+    #[serde(default)]
+    completed_iterations: Vec<GqlIteration>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlIteration {
+    id: String,
+    title: String,
+    start_date: String,
+    duration: u32,
+}
+
+/// A GraphQL field type as pard knows it; `None` for the issue's own fields.
+fn field_type(data_type: &str) -> Option<ProjectFieldType> {
+    Some(match data_type {
+        "SINGLE_SELECT" => ProjectFieldType::SingleSelect,
+        "ITERATION" => ProjectFieldType::Iteration,
+        "TEXT" => ProjectFieldType::Text,
+        "NUMBER" => ProjectFieldType::Number,
+        "DATE" => ProjectFieldType::Date,
+        _ => return None,
+    })
+}
+
+/// A Project's own field as the domain holds it. Iterations, active and completed, oldest first.
+fn project_field(field: GqlField) -> Option<ProjectField> {
+    let data_type = field_type(field.data_type.as_deref()?)?;
+    let mut iterations: Vec<FieldIteration> = field
+        .configuration
+        .map(|c| {
+            c.completed_iterations
+                .into_iter()
+                .chain(c.iterations)
+                .map(|i| FieldIteration {
+                    id: i.id,
+                    title: i.title,
+                    start_date: i.start_date,
+                    duration: i.duration,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    iterations.sort_by(|a, b| a.start_date.cmp(&b.start_date));
+    Some(ProjectField {
+        id: field.id?,
+        name: field.name.unwrap_or_default(),
+        data_type,
+        options: field
+            .options
+            .unwrap_or_default()
+            .into_iter()
+            .map(|o| FieldOption {
+                id: o.id,
+                name: o.name,
+            })
+            .collect(),
+        iterations,
+    })
 }
 
 pub(crate) fn parse_project_layout(
@@ -633,7 +766,7 @@ pub(crate) fn parse_project_layout(
         }
     };
     let login = owner.login.ok_or_else(not_found)?;
-    let field_ids = node
+    let own: Vec<GqlField> = node
         .fields
         .map(|f| f.nodes)
         .unwrap_or_default()
@@ -643,12 +776,17 @@ pub(crate) fn parse_project_layout(
                 .as_deref()
                 .is_some_and(|t| PROJECT_FIELD_TYPES.contains(&t))
         })
-        .filter_map(|f| f.database_id)
         .collect();
+    let field_ids = own.iter().filter_map(|f| f.database_id).collect();
     Ok(Metered {
         value: ProjectLayout {
             path: format!("{kind}/{login}/projectsV2/{number}"),
             field_ids,
+            project: RemoteProject {
+                id: project_id.to_string(),
+                title: node.title.unwrap_or_default(),
+                fields: own.into_iter().filter_map(project_field).collect(),
+            },
         },
         usage: Usage::graphql(data.rate_limit.cost),
     })
@@ -707,9 +845,58 @@ struct RestProjectItem {
     fields: Vec<RestFieldValue>,
 }
 
+/// An item's `content`. For an issue GitHub sends the whole issue; older answers and drafts may
+/// carry less, so everything but `node_id` is optional.
 #[derive(Deserialize)]
 struct RestContent {
     node_id: Option<String>,
+    number: Option<u64>,
+    title: Option<String>,
+    body: Option<String>,
+    state: Option<String>,
+    #[serde(default)]
+    labels: Vec<RestLabel>,
+    #[serde(default)]
+    assignees: Vec<RestAssignee>,
+    updated_at: Option<String>,
+    /// `https://api.github.com/repos/{owner}/{name}`.
+    repository_url: Option<String>,
+    /// `https://github.com/{owner}/{name}/issues/{number}`.
+    html_url: Option<String>,
+}
+
+/// `owner/name` from an issue's `repository_url`, else from its `html_url`.
+fn content_repo(content: &RestContent) -> Option<RepoRef> {
+    let from_api = content
+        .repository_url
+        .as_deref()
+        .and_then(|url| url.split_once("/repos/"))
+        .map(|(_, rest)| rest);
+    let from_site = content
+        .html_url
+        .as_deref()
+        .and_then(|url| url.split_once("://"))
+        .and_then(|(_, rest)| rest.split_once('/'))
+        .map(|(_, path)| path);
+    let mut parts = from_api.or(from_site)?.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    (!owner.is_empty() && !name.is_empty()).then(|| RepoRef::new(owner, name))
+}
+
+/// The issue an item's `content` carries, when it has every field an issue needs.
+fn content_issue(content: RestContent) -> Option<RemoteIssue> {
+    let repo = content_repo(&content)?;
+    Some(RemoteIssue {
+        node_id: content.node_id?,
+        repo,
+        number: content.number?,
+        title: content.title?,
+        body: content.body.unwrap_or_default(),
+        state: issue_state(&content.state?),
+        labels: labels(content.labels),
+        assignees: assignees(content.assignees),
+        updated_at: content.updated_at?,
+    })
 }
 
 #[derive(Deserialize)]
@@ -735,29 +922,39 @@ fn field_text(field: &RestFieldValue) -> Option<String> {
     }
 }
 
+/// A page of Project items, and the issues their `content` carries.
 pub(crate) fn parse_project_items(
     body: &str,
     project_id: &str,
-) -> Result<Vec<RemoteProjectItem>, GithubError> {
-    let items: Vec<RestProjectItem> = serde_json::from_str(body)
+) -> Result<(Vec<RemoteProjectItem>, Vec<RemoteIssue>), GithubError> {
+    let rest: Vec<RestProjectItem> = serde_json::from_str(body)
         .map_err(|e| GithubError::Unexpected(format!("items of {project_id}: {e}")))?;
-    Ok(items
-        .into_iter()
-        .map(|item| {
-            let draft = item.content_type.as_deref() == Some("DraftIssue");
-            RemoteProjectItem {
-                node_id: item.node_id,
-                project_id: project_id.to_string(),
-                content_id: item.content.and_then(|c| c.node_id).filter(|_| !draft),
-                fields: item
-                    .fields
-                    .iter()
-                    .filter_map(|f| Some((f.name.clone(), field_text(f)?)))
-                    .collect::<BTreeMap<_, _>>(),
-                updated_at: item.updated_at,
-            }
-        })
-        .collect())
+    let mut items = Vec::with_capacity(rest.len());
+    let mut issues = Vec::new();
+    for item in rest {
+        let draft = item.content_type.as_deref() == Some("DraftIssue");
+        let is_issue = item.content_type.as_deref() == Some("Issue");
+        let content_id = item
+            .content
+            .as_ref()
+            .and_then(|c| c.node_id.clone())
+            .filter(|_| !draft);
+        if is_issue && let Some(issue) = item.content.and_then(content_issue) {
+            issues.push(issue);
+        }
+        items.push(RemoteProjectItem {
+            node_id: item.node_id,
+            project_id: project_id.to_string(),
+            content_id,
+            fields: item
+                .fields
+                .iter()
+                .filter_map(|f| Some((f.name.clone(), field_text(f)?)))
+                .collect::<BTreeMap<_, _>>(),
+            updated_at: item.updated_at,
+        });
+    }
+    Ok((items, issues))
 }
 
 impl Github for RealGithub {
@@ -849,12 +1046,14 @@ impl Github for RealGithub {
                 self.remember_layout(&query.project_id, None);
                 return Err(error_for(answer.status, &answer.headers, &query.project_id));
             }
-            let items = parse_project_items(&answer.body, &query.project_id)?;
+            let (items, issues) = parse_project_items(&answer.body, &query.project_id)?;
             Ok(Metered {
                 value: Conditional::Modified {
                     value: ProjectItemsPage {
                         items,
+                        issues,
                         end_cursor: next_after(header_text(&answer.headers, "link")),
+                        project: Some(layout.value.project),
                     },
                     etag: header_text(&answer.headers, "etag").map(str::to_string),
                 },
@@ -884,6 +1083,10 @@ impl Github for RealGithub {
             }
             parse_links(&answer.body, &query.repo)
         })
+    }
+
+    fn cached_project(&self, project_id: &str) -> Option<RemoteProject> {
+        self.known_layout(project_id).map(|layout| layout.project)
     }
 
     fn rate_limits(&self) -> Vec<RateReading> {
@@ -918,7 +1121,10 @@ mod tests {
     fn an_issues_page_leaves_pull_requests_out() {
         let body = r#"[
           {"node_id":"I_1","number":1,"title":"First","body":null,"state":"open",
-           "labels":[{"name":"bug"},{"name":"ui"}],"updated_at":"2026-12-08T17:51:58Z"},
+           "labels":[{"name":"bug","color":"d73a4a"},{"name":"ui"}],
+           "assignees":[{"login":"kuxyy","avatar_url":"https://avatars.githubusercontent.com/u/1?v=4"},
+                        {"login":"bot"}],
+           "updated_at":"2026-12-08T17:51:58Z"},
           {"node_id":"PR_2","number":2,"title":"A PR","body":"x","state":"open","labels":[],
            "updated_at":"2026-12-08T18:00:00Z","pull_request":{"url":"x"}},
           {"node_id":"I_3","number":3,"title":"Third","body":"text","state":"closed",
@@ -927,7 +1133,33 @@ mod tests {
         let issues = parse_issues(body, &repo()).unwrap();
         assert_eq!(issues.iter().map(|i| i.number).collect::<Vec<_>>(), [1, 3]);
         assert_eq!(issues[0].body, "");
-        assert_eq!(issues[0].labels, ["bug", "ui"]);
+        assert_eq!(
+            issues[0].labels,
+            [
+                Label {
+                    name: "bug".into(),
+                    color: "d73a4a".into()
+                },
+                Label {
+                    name: "ui".into(),
+                    color: String::new()
+                }
+            ]
+        );
+        assert_eq!(
+            issues[0].assignees,
+            [
+                Assignee {
+                    login: "kuxyy".into(),
+                    avatar_url: "https://avatars.githubusercontent.com/u/1?v=4".into()
+                },
+                Assignee {
+                    login: "bot".into(),
+                    avatar_url: String::new()
+                }
+            ]
+        );
+        assert_eq!(issues[1].assignees, [], "no assignees key, none assigned");
         assert_eq!(issues[1].state, IssueState::Closed);
         assert_eq!(issues[1].repo, repo());
     }
@@ -1091,26 +1323,37 @@ mod tests {
         );
     }
 
-    /// Trimmed from GitHub's answer for the test Project on 2026-12-10.
+    /// Trimmed from GitHub's answer for the test Project on 2026-12-10, with the field names,
+    /// options and iterations the query asks for.
+    const LAYOUT: &str = r#"{"data":{"node":{"number":1,"title":"teste marco 0",
+          "owner":{"__typename":"User","login":"kuxyy"},
+          "fields":{"nodes":[
+            {"id":"F_title","databaseId":457776128,"name":"Title","dataType":"TITLE"},
+            {"id":"F_status","databaseId":457776130,"name":"Status","dataType":"SINGLE_SELECT",
+             "options":[{"id":"f75ad846","name":"Todo"},{"id":"47fc9ee4","name":"In Progress"},
+                        {"id":"98236657","name":"Done"}]},
+            {"id":"F_repo","databaseId":457776134,"name":"Repository","dataType":"REPOSITORY"},
+            {"id":"F_prio","databaseId":457776142,"name":"Prioridade","dataType":"SINGLE_SELECT",
+             "options":[{"id":"o1","name":"Urgente"},{"id":"o2","name":"Baixa"}]},
+            {"id":"F_cycle","databaseId":457776151,"name":"Ciclo","dataType":"ITERATION",
+             "configuration":{
+               "iterations":[{"id":"c3","title":"Ciclo 3","startDate":"2026-12-21","duration":7},
+                             {"id":"c2","title":"Ciclo 2","startDate":"2026-12-14","duration":7}],
+               "completedIterations":[{"id":"c1","title":"Ciclo 1","startDate":"2026-12-07","duration":7}]}},
+            {},
+            {"id":"F_est","databaseId":457776160,"name":"Estimate","dataType":"NUMBER"}]}},
+          "rateLimit":{"cost":1}}}"#;
+
     #[test]
     fn a_project_layout_keeps_only_the_projects_own_fields() {
-        let body = r#"{"data":{"node":{"number":1,"owner":{"__typename":"User","login":"kuxyy"},
-          "fields":{"nodes":[
-            {"databaseId":457776128,"dataType":"TITLE"},
-            {"databaseId":457776130,"dataType":"SINGLE_SELECT"},
-            {"databaseId":457776134,"dataType":"REPOSITORY"},
-            {"databaseId":457776142,"dataType":"SINGLE_SELECT"},
-            {"databaseId":457776151,"dataType":"ITERATION"}]}},
-          "rateLimit":{"cost":1}}}"#;
-        let layout = parse_project_layout(body, "PVT_1").unwrap();
+        let layout = parse_project_layout(LAYOUT, "PVT_1").unwrap();
         assert_eq!(layout.usage, Usage::graphql(1));
+        assert_eq!(layout.value.path, "users/kuxyy/projectsV2/1");
         assert_eq!(
-            layout.value,
-            ProjectLayout {
-                path: "users/kuxyy/projectsV2/1".into(),
-                field_ids: vec![457776130, 457776142, 457776151],
-            }
+            layout.value.field_ids,
+            [457776130, 457776142, 457776151, 457776160]
         );
+        let body = LAYOUT;
         let org = body.replace("\"User\"", "\"Organization\"");
         assert_eq!(
             parse_project_layout(&org, "PVT_1").unwrap().value.path,
@@ -1124,10 +1367,68 @@ mod tests {
     }
 
     #[test]
+    fn a_project_layout_carries_the_title_and_the_fields_in_project_order() {
+        let project = parse_project_layout(LAYOUT, "PVT_1").unwrap().value.project;
+        assert_eq!(project.id, "PVT_1");
+        assert_eq!(project.title, "teste marco 0");
+        let fields: Vec<(&str, &str, ProjectFieldType)> = project
+            .fields
+            .iter()
+            .map(|f| (f.id.as_str(), f.name.as_str(), f.data_type))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("F_status", "Status", ProjectFieldType::SingleSelect),
+                ("F_prio", "Prioridade", ProjectFieldType::SingleSelect),
+                ("F_cycle", "Ciclo", ProjectFieldType::Iteration),
+                ("F_est", "Estimate", ProjectFieldType::Number),
+            ]
+        );
+        let options: Vec<&str> = project.fields[0]
+            .options
+            .iter()
+            .map(|o| o.name.as_str())
+            .collect();
+        assert_eq!(options, ["Todo", "In Progress", "Done"]);
+        assert_eq!(
+            project.fields[2].iterations,
+            [
+                FieldIteration {
+                    id: "c1".into(),
+                    title: "Ciclo 1".into(),
+                    start_date: "2026-12-07".into(),
+                    duration: 7
+                },
+                FieldIteration {
+                    id: "c2".into(),
+                    title: "Ciclo 2".into(),
+                    start_date: "2026-12-14".into(),
+                    duration: 7
+                },
+                FieldIteration {
+                    id: "c3".into(),
+                    title: "Ciclo 3".into(),
+                    start_date: "2026-12-21".into(),
+                    duration: 7
+                },
+            ],
+            "completed and active, oldest first"
+        );
+        assert!(PROJECT_QUERY.contains("options { id name }"));
+        assert!(PROJECT_QUERY.contains("completedIterations"));
+    }
+
+    #[test]
     fn the_project_items_path_asks_for_the_fields_the_day_and_the_cursor() {
         let layout = ProjectLayout {
             path: "users/kuxyy/projectsV2/1".into(),
             field_ids: vec![1, 2],
+            project: RemoteProject {
+                id: "PVT_1".into(),
+                title: String::new(),
+                fields: vec![],
+            },
         };
         let query = ProjectItemsQuery {
             project_id: "PVT_1".into(),
@@ -1175,7 +1476,8 @@ mod tests {
           {"node_id":"PVTI_2","content_type":"DraftIssue","content":{"node_id":"DI_2"},
            "updated_at":"2026-12-09T00:00:00Z","fields":[]}
         ]"#;
-        let items = parse_project_items(body, "PVT_1").unwrap();
+        let (items, issues) = parse_project_items(body, "PVT_1").unwrap();
+        assert_eq!(issues, [], "content with only a node_id carries no issue");
         let fields: Vec<(&str, &str)> = items[0]
             .fields
             .iter()
@@ -1194,6 +1496,62 @@ mod tests {
         assert_eq!(items[0].content_id.as_deref(), Some("I_1"));
         assert_eq!(items[0].project_id, "PVT_1");
         assert_eq!(items[1].content_id, None, "a draft has no issue");
+    }
+
+    /// An item's `content` as GitHub sends it for an issue (REST `projectsV2/{n}/items`),
+    /// trimmed: the issue may be in a repository the user did not choose.
+    #[test]
+    fn an_issue_items_content_becomes_an_issue() {
+        let body = r#"[
+          {"node_id":"PVTI_1","content_type":"Issue","updated_at":"2026-12-10T03:34:21Z",
+           "content":{"node_id":"I_9","number":12,"title":"Elsewhere","body":null,"state":"closed",
+             "labels":[{"name":"bug","color":"d73a4a"}],
+             "assignees":[{"login":"kuxyy","avatar_url":"https://a/u/1"}],
+             "updated_at":"2026-12-10T03:00:00Z",
+             "repository_url":"https://api.github.com/repos/acme/other",
+             "html_url":"https://github.com/acme/other/issues/12"},
+           "fields":[]},
+          {"node_id":"PVTI_2","content_type":"Issue","updated_at":"2026-12-10T03:34:21Z",
+           "content":{"node_id":"I_10","number":3,"title":"Only a site link","state":"open",
+             "updated_at":"2026-12-10T03:00:00Z",
+             "html_url":"https://github.com/acme/web/issues/3"},
+           "fields":[]},
+          {"node_id":"PVTI_3","content_type":"Issue","updated_at":"2026-12-10T03:34:21Z",
+           "content":{"node_id":"I_11","title":"No number"},"fields":[]},
+          {"node_id":"PVTI_4","content_type":"PullRequest","updated_at":"2026-12-10T03:34:21Z",
+           "content":{"node_id":"PR_1","number":4,"title":"A PR","state":"open",
+             "updated_at":"2026-12-10T03:00:00Z",
+             "repository_url":"https://api.github.com/repos/acme/other"},"fields":[]}
+        ]"#;
+        let (items, issues) = parse_project_items(body, "PVT_1").unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[2].content_id.as_deref(), Some("I_11"));
+        assert_eq!(
+            issues[0],
+            RemoteIssue {
+                node_id: "I_9".into(),
+                repo: RepoRef::new("acme", "other"),
+                number: 12,
+                title: "Elsewhere".into(),
+                body: String::new(),
+                state: IssueState::Closed,
+                labels: vec![Label {
+                    name: "bug".into(),
+                    color: "d73a4a".into()
+                }],
+                assignees: vec![Assignee {
+                    login: "kuxyy".into(),
+                    avatar_url: "https://a/u/1".into()
+                }],
+                updated_at: "2026-12-10T03:00:00Z".into(),
+            }
+        );
+        assert_eq!(issues[1].repo, RepoRef::new("acme", "web"), "from html_url");
+        assert_eq!(
+            issues.len(),
+            2,
+            "partial content and pull requests carry no issue"
+        );
     }
 
     /// Trimmed from GitHub's answer on 2026-12-10, with an organization added.

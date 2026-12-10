@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 6;
+const CACHE_SCHEMA_VERSION: i64 = 7;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -21,9 +21,32 @@ CREATE TABLE issue (
     title TEXT NOT NULL,
     body TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('open', 'closed')),
+    -- JSON arrays of {name, color} and {login, avatar_url}.
     labels TEXT NOT NULL,
+    assignees TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     UNIQUE (repo, number)
+) STRICT;
+
+-- A Project whose fields were read, with its title. A row here means `project_field` holds
+-- every one of its own fields.
+CREATE TABLE project (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL
+) STRICT;
+
+-- A Project's own fields in the Project's order (`position`). `options` and `iterations` are
+-- JSON arrays in the Project's order.
+CREATE TABLE project_field (
+    project_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    field_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    data_type TEXT NOT NULL
+        CHECK (data_type IN ('single_select', 'iteration', 'text', 'number', 'date')),
+    options TEXT NOT NULL,
+    iterations TEXT NOT NULL,
+    PRIMARY KEY (project_id, position)
 ) STRICT;
 
 CREATE TABLE project_item (
@@ -92,6 +115,17 @@ const STATE_MIGRATIONS: &[&str] = &[
         key TEXT NOT NULL,
         PRIMARY KEY (kind, key)
     ) STRICT;",
+    // Which Project fields play status, priority and cycle (ADR-0013 decision 3). Detected on
+    // the first read of a Project; never overwritten by later reads, so a correction stays.
+    "CREATE TABLE project_mapping (
+        project_id TEXT PRIMARY KEY,
+        status_field_id TEXT,
+        priority_field_id TEXT,
+        cycle_field_id TEXT
+    ) STRICT;",
+    // A Project's name for people, from the picker or learned on the first read. Empty for a
+    // repository, or until known.
+    "ALTER TABLE source ADD COLUMN title TEXT NOT NULL DEFAULT '';",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").

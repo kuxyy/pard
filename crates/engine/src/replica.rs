@@ -13,7 +13,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::db::{DbError, Writer};
 use crate::model::{
-    Issue, IssueState, ProjectItem, RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef,
+    Issue, IssueState, ProjectField, ProjectFieldType, ProjectItem, RemoteIssue, RemoteIssueLinks,
+    RemoteProject, RemoteProjectItem, RepoRef,
 };
 
 /// What a change to the cache touched, by entity, as `node_id`s. Becomes one `changed` event
@@ -24,6 +25,8 @@ pub struct Changed {
     pub project_items: Vec<String>,
     /// Issues whose sub-issues or dependencies changed.
     pub links: Vec<String>,
+    /// Projects whose title or fields were first read or changed.
+    pub projects: Vec<String>,
 }
 
 /// What a `changed { entity, ids }` event names (ADR-0006).
@@ -36,12 +39,15 @@ pub enum Entity {
     /// Issue `node_id`s whose sub-issues or dependencies changed: fetch them as issues, which
     /// carry their links.
     Links,
+    /// Project `node_id`s whose title or fields changed: fetch them as Projects.
+    Projects,
 }
 
 impl Changed {
     /// One `changed { entity, ids }` per entity that changed, in a fixed order.
     pub fn by_entity(&self) -> impl Iterator<Item = (Entity, &[String])> {
         [
+            (Entity::Projects, self.projects.as_slice()),
             (Entity::Issues, self.issues.as_slice()),
             (Entity::ProjectItems, self.project_items.as_slice()),
             (Entity::Links, self.links.as_slice()),
@@ -51,13 +57,17 @@ impl Changed {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.issues.is_empty() && self.project_items.is_empty() && self.links.is_empty()
+        self.issues.is_empty()
+            && self.project_items.is_empty()
+            && self.links.is_empty()
+            && self.projects.is_empty()
     }
 
     pub(crate) fn extend(&mut self, other: Changed) {
         self.issues.extend(other.issues);
         self.project_items.extend(other.project_items);
         self.links.extend(other.links);
+        self.projects.extend(other.projects);
     }
 }
 
@@ -72,18 +82,19 @@ pub(crate) fn apply_issues(cache: &Writer, issues: Vec<RemoteIssue>) -> Result<C
         let mut changed = Vec::new();
         {
             let mut upsert = tx.prepare_cached(
-                "INSERT INTO issue (node_id, repo, number, title, body, state, labels, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "INSERT INTO issue
+                     (node_id, repo, number, title, body, state, labels, assignees, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT (node_id) DO UPDATE SET
                      repo = excluded.repo, number = excluded.number, title = excluded.title,
                      body = excluded.body, state = excluded.state, labels = excluded.labels,
-                     updated_at = excluded.updated_at
+                     assignees = excluded.assignees, updated_at = excluded.updated_at
                  WHERE excluded.updated_at > issue.updated_at
                  RETURNING node_id",
             )?;
             for issue in issues {
-                let labels = serde_json::to_string(&issue.labels)
-                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+                let labels = to_json(&issue.labels)?;
+                let assignees = to_json(&issue.assignees)?;
                 let row: Option<String> = upsert
                     .query_row(
                         params![
@@ -94,6 +105,7 @@ pub(crate) fn apply_issues(cache: &Writer, issues: Vec<RemoteIssue>) -> Result<C
                             issue.body,
                             issue.state.as_str(),
                             labels,
+                            assignees,
                             issue.updated_at,
                         ],
                         |r| r.get(0),
@@ -214,26 +226,35 @@ pub(crate) fn apply_links(
     })
 }
 
-/// The issues of `repos` (as `owner/name`) with their links, in repository and number order.
-/// With `only`, just those `node_id`s; an id not in the cache or in another repository is left
-/// out.
+/// Which issues the chosen sources hold: those of `?1`'s repositories, and those that are the
+/// content of an item of `?2`'s Projects, whatever their repository. `?3` narrows to some ids.
+const CHOSEN_ISSUES: &str = "(i.repo IN (SELECT value FROM json_each(?1))
+     OR i.node_id IN (SELECT content_id FROM project_item
+                      WHERE project_id IN (SELECT value FROM json_each(?2))
+                        AND content_id IS NOT NULL))
+    AND (?3 IS NULL OR i.node_id IN (SELECT value FROM json_each(?3)))";
+
+/// The issues of `repos` (as `owner/name`) and of the items of `projects`, with their links, in
+/// repository and number order. With `only`, just those `node_id`s; an id not in the cache or
+/// outside the chosen sources is left out.
 pub(crate) fn read_issues(
     conn: &Connection,
     repos: &[String],
+    projects: &[String],
     only: Option<&[String]>,
 ) -> rusqlite::Result<Vec<Issue>> {
     let repos = json(repos)?;
+    let projects = json(projects)?;
     let only = only.map(json).transpose()?;
     let mut links: HashMap<String, (Vec<String>, Vec<String>)> = HashMap::new();
     {
-        let mut stmt = conn.prepare_cached(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT l.from_id, l.kind, l.to_id FROM issue_link l
              JOIN issue i ON i.node_id = l.from_id
-             WHERE i.repo IN (SELECT value FROM json_each(?1))
-               AND (?2 IS NULL OR l.from_id IN (SELECT value FROM json_each(?2)))
-             ORDER BY l.from_id, l.kind, l.to_id",
-        )?;
-        let mut rows = stmt.query(params![repos, only])?;
+             WHERE {CHOSEN_ISSUES}
+             ORDER BY l.from_id, l.kind, l.to_id"
+        ))?;
+        let mut rows = stmt.query(params![repos, projects, only])?;
         while let Some(row) = rows.next()? {
             let (from, kind, to): (String, String, String) =
                 (row.get(0)?, row.get(1)?, row.get(2)?);
@@ -245,13 +266,14 @@ pub(crate) fn read_issues(
             }
         }
     }
-    let mut stmt = conn.prepare_cached(
-        "SELECT node_id, repo, number, title, body, state, labels, updated_at FROM issue
-         WHERE repo IN (SELECT value FROM json_each(?1))
-           AND (?2 IS NULL OR node_id IN (SELECT value FROM json_each(?2)))
-         ORDER BY repo, number",
-    )?;
-    let mut rows = stmt.query(params![repos, only])?;
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT i.node_id, i.repo, i.number, i.title, i.body, i.state, i.labels, i.assignees,
+                i.updated_at
+         FROM issue i
+         WHERE {CHOSEN_ISSUES}
+         ORDER BY i.repo, i.number"
+    ))?;
+    let mut rows = stmt.query(params![repos, projects, only])?;
     let mut issues = Vec::new();
     while let Some(row) = rows.next()? {
         let node_id: String = row.get(0)?;
@@ -265,6 +287,7 @@ pub(crate) fn read_issues(
             _ => IssueState::Closed,
         };
         let labels: String = row.get(6)?;
+        let assignees: String = row.get(7)?;
         let (sub_issues, blocked_by) = links.remove(&node_id).unwrap_or_default();
         issues.push(Issue {
             node_id,
@@ -274,7 +297,8 @@ pub(crate) fn read_issues(
             body: row.get(4)?,
             state,
             labels: serde_json::from_str(&labels).map_err(|e| bad_text(6, e))?,
-            updated_at: row.get(7)?,
+            assignees: serde_json::from_str(&assignees).map_err(|e| bad_text(7, e))?,
+            updated_at: row.get(8)?,
             sub_issues,
             blocked_by,
         });
@@ -312,9 +336,90 @@ pub(crate) fn read_project_items(
     Ok(items)
 }
 
+/// Replaces a Project's title and fields with the ones read, in one transaction. Comes back as
+/// changed only when the Project was never read or something differs, field order included.
+pub(crate) fn apply_project(cache: &Writer, project: RemoteProject) -> Result<Changed, DbError> {
+    cache.call(move |c| {
+        let tx = c.transaction()?;
+        if read_project(&tx, &project.id)?.as_ref() == Some(&project) {
+            return Ok(Changed::default());
+        }
+        tx.execute(
+            "INSERT INTO project (id, title) VALUES (?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET title = excluded.title",
+            params![project.id, project.title],
+        )?;
+        tx.execute(
+            "DELETE FROM project_field WHERE project_id = ?1",
+            [&project.id],
+        )?;
+        for (position, field) in project.fields.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO project_field
+                     (project_id, position, field_id, name, data_type, options, iterations)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    project.id,
+                    i64::try_from(position).unwrap_or(i64::MAX),
+                    field.id,
+                    field.name,
+                    field.data_type.as_str(),
+                    to_json(&field.options)?,
+                    to_json(&field.iterations)?,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(Changed {
+            projects: vec![project.id],
+            ..Changed::default()
+        })
+    })
+}
+
+/// A Project's title and fields as last read, or `None` if they were never read.
+pub(crate) fn read_project(conn: &Connection, id: &str) -> rusqlite::Result<Option<RemoteProject>> {
+    let title: Option<String> = conn
+        .query_row("SELECT title FROM project WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(title) = title else {
+        return Ok(None);
+    };
+    let mut stmt = conn.prepare_cached(
+        "SELECT field_id, name, data_type, options, iterations FROM project_field
+         WHERE project_id = ?1 ORDER BY position",
+    )?;
+    let mut rows = stmt.query([id])?;
+    let mut fields = Vec::new();
+    while let Some(row) = rows.next()? {
+        let data_type: String = row.get(2)?;
+        let options: String = row.get(3)?;
+        let iterations: String = row.get(4)?;
+        fields.push(ProjectField {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            data_type: ProjectFieldType::parse(&data_type)
+                .ok_or_else(|| bad_text(2, format!("{data_type} is not a field type")))?,
+            options: serde_json::from_str(&options).map_err(|e| bad_text(3, e))?,
+            iterations: serde_json::from_str(&iterations).map_err(|e| bad_text(4, e))?,
+        });
+    }
+    Ok(Some(RemoteProject {
+        id: id.to_string(),
+        title,
+        fields,
+    }))
+}
+
 /// A list of keys as a JSON array, for `json_each`.
 fn json(keys: &[String]) -> rusqlite::Result<String> {
-    serde_json::to_string(keys).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+    to_json(keys)
+}
+
+fn to_json<T: serde::Serialize + ?Sized>(value: &T) -> rusqlite::Result<String> {
+    serde_json::to_string(value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
 fn bad_text(
@@ -479,6 +584,46 @@ mod tests {
                 ("sub_issue".into(), "I_2".into())
             ]
         );
+    }
+
+    #[test]
+    fn a_project_comes_back_as_changed_only_when_first_read_or_different() {
+        use crate::github::fake::scenario::{iteration, project, single_select};
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let read = |storage: &Storage| storage.cache.call(|c| read_project(c, "P")).unwrap();
+        assert_eq!(read(&storage), None, "never read");
+
+        let first = project(
+            "P",
+            "Roadmap",
+            vec![
+                single_select("Status", &["Todo", "Done"]),
+                iteration("Ciclo", 2),
+            ],
+        );
+        let changed = apply_project(&storage.cache, first.clone()).unwrap();
+        assert_eq!(changed.projects, ["P"]);
+        assert_eq!(read(&storage), Some(first.clone()), "round-trips in order");
+        assert!(
+            apply_project(&storage.cache, first.clone())
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut reordered = first.clone();
+        reordered.fields.reverse();
+        assert_eq!(
+            apply_project(&storage.cache, reordered.clone())
+                .unwrap()
+                .projects,
+            ["P"]
+        );
+        assert_eq!(read(&storage), Some(reordered));
+        let mut fewer = first;
+        fewer.fields.truncate(1);
+        apply_project(&storage.cache, fewer.clone()).unwrap();
+        assert_eq!(read(&storage), Some(fewer), "a removed field is gone");
     }
 
     #[test]
