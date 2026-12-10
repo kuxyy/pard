@@ -327,7 +327,13 @@ fn report(app: &AppHandle, advanced: &Advanced) {
             failures: advanced
                 .failed
                 .iter()
-                .map(|f| format!("{}: {:?}", f.what, f.cause))
+                .map(|f| {
+                    let why = match &f.cause {
+                        engine::FailureCause::Github(e) => e.to_string(),
+                        engine::FailureCause::Storage(e) => e.clone(),
+                    };
+                    format!("{}: {why}", f.what)
+                })
                 .collect(),
         }
         .emit(app);
