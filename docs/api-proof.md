@@ -24,6 +24,19 @@ Consequences for the design:
 - Re-reading a whole 2,000-item Project costs about 20 points.
 - The token needs the `project` scope in addition to `repo`.
 
+## Milestone 1 checks
+
+Done on 2026-12-10 with `gh api` (read-only) and `scripts/proof/sign_in.rs`.
+
+| Question | Answer |
+|---|---|
+| Does sign-in with the device flow work for the `pard` OAuth App? | Yes (`scripts/proof/sign_in.rs`, run by the owner). Refreshing the token needs no client secret, as the docs say for tokens issued by the device flow. |
+| How much does one GraphQL query covering several Projects cost? | Two Projects with `items(first: 10)` and `fieldValues(first: 20)` each: 1 point. With `items(first: 100)` each: 2 points. The cost follows the requested page sizes, not the number of Projects (rule: requests per connection, summed, divided by 100, rounded, minimum 1). |
+| Does the REST Projects API exist, with field values? | Yes: `GET /users/{user}/projectsV2/{number}/items?fields[]=<id>…` returns each item with `updated_at` and the values of the requested fields (Status, priority, iteration, parent issue, sub-issue progress). Field ids come from `…/fields`. |
+| Does it answer `304`, and is that free? | Yes. The list returns an `ETag`; repeating it with `If-None-Match` answered `304`, and `x-ratelimit-used` stayed at 43 before and after. |
+| Does that `ETag` change when only a field value changes? | Not checked yet: it needs one write on the test Project. |
+| Does `items(query: "updated:>=…")` see a change made only to a Project field? | Not checked yet. The docs list what counts as an update for an issue, and Project fields are not among them. |
+
 ## Part 2
 
 Milestone 6. Not done yet. Questions to answer:

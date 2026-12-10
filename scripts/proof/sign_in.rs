@@ -11,7 +11,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let clock = SystemClock;
     let http = reqwest::Client::new();
     let code = auth::start(&http, clock.now()).await?;
-    println!("Open {} and type {}", code.verification_uri, code.user_code);
+    let copied = copy_to_clipboard(&code.user_code);
+    println!(
+        "Code {}{}. Paste it at {} (opening the browser).",
+        code.user_code,
+        if copied {
+            ", copied to the clipboard"
+        } else {
+            ""
+        },
+        code.verification_uri
+    );
+    open_in_browser(&code.verification_uri);
     let mut interval = code.interval_ms;
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(interval.unsigned_abs())).await;
@@ -45,5 +56,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
         }
+    }
+}
+
+/// Best effort with the OS's own tools; the code is printed anyway.
+fn copy_to_clipboard(text: &str) -> bool {
+    use std::io::Write;
+    let candidates: &[(&str, &[&str])] = if cfg!(windows) {
+        &[("clip", &[])]
+    } else if cfg!(target_os = "macos") {
+        &[("pbcopy", &[])]
+    } else {
+        &[("wl-copy", &[]), ("xclip", &["-selection", "clipboard"])]
+    };
+    candidates.iter().any(|(program, args)| {
+        std::process::Command::new(program)
+            .args(*args)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                if let Some(stdin) = child.stdin.as_mut() {
+                    stdin.write_all(text.as_bytes())?;
+                }
+                child.wait()
+            })
+            .is_ok_and(|status| status.success())
+    })
+}
+
+fn open_in_browser(url: &str) {
+    let result = if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .status()
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(url).status()
+    } else {
+        std::process::Command::new("xdg-open").arg(url).status()
+    };
+    if result.is_err() {
+        println!("Could not open the browser; open the link by hand.");
     }
 }
