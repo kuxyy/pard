@@ -128,6 +128,7 @@ This section describes what actually exists, not the plan.
 - Cargo workspace with `crates/engine` and `src-tauri` (package `pard`). No real GitHub client yet.
 - `src-tauri`: opens the engine in the app data directory on start and exposes one example command, `app_info`, through `tauri-specta`. The bindings are generated to `ui/src/ipc/bindings.ts`.
 - `ui`: React 19, TypeScript 6.0 and Vite, built with npm. An empty shell that shows the name and the header through `commands.appInfo()`, in the default theme. No screens yet.
+- `ui/e2e`: Playwright tests against the Vite dev server, with the Tauri IPC mocked per test. They check what is shown (name, header, theme colors, loaded fonts) and save screenshots. The real window is not driven by them.
 - `ui/src/themes`: the five built-in themes as JSON (one value per color token), `applyTheme` that sets them as CSS variables, and `validateTheme` (every token present, AA contrast). Geist and Geist Mono are bundled from Fontsource.
 - `Engine::open(Config)` creates or opens `cache.db` and `state.db` in the data directory, then finishes any write queue entry a crash left halfway. The other facade methods arrive with the features that need them.
 - `db`: one writer thread per file (`Writer`, not `Clone`), read-only readers with `query_only`, PRAGMAs per file, `cache.db` rebuilt on a schema version change, `state.db` migrations by `user_version`, the FTS5 tokenizer constant.

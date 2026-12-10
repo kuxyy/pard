@@ -28,7 +28,9 @@
   },
   "include": [
     "src",
+    "e2e",
     "vite.config.ts",
+    "playwright.config.ts",
     "eslint.config.js"
   ]
 }

@@ -56,6 +56,11 @@ export default tseslint.config(
     files: ["src/themes/**"],
     rules: { "pard/no-literal-colors-ts": "off", "pard/no-literal-colors-css": "off" },
   },
+  // UI tests compare computed colors with the token values they read from src/themes.
+  {
+    files: ["e2e/**"],
+    rules: { "pard/no-literal-colors-ts": "off" },
+  },
   {
     files: ["src/ipc/**"],
     rules: { "no-restricted-imports": "off", "no-restricted-syntax": "off" },

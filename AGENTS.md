@@ -80,6 +80,7 @@ UI (npm, from the repository root):
 - Install: `npm --prefix ui ci`.
 - Lint and types: `npm --prefix ui run lint` and `npm --prefix ui run typecheck`.
 - Tests: `npm --prefix ui test` (Node's test runner, files `*.test.ts`).
+- UI tests in a browser: `npm --prefix ui run e2e` (Playwright against the Vite dev server, with the Tauri IPC mocked in `ui/e2e/tauri-mock.ts`). Screenshots go to `ui/test-results/`. First time on a machine: `npx --prefix ui playwright install chromium`.
 
 Open the app: `npx --prefix ui tauri dev` (starts the UI dev server and the window).
 
