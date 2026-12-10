@@ -52,11 +52,19 @@ pub struct DeviceCodeView {
     pub copied: bool,
 }
 
-/// Repositories as `owner/name`, Projects by `node_id`.
+/// Repositories as `owner/name`, Projects by `node_id` with their title.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct SourcesView {
     pub repos: Vec<String>,
-    pub projects: Vec<String>,
+    pub projects: Vec<ProjectSourceView>,
+}
+
+/// A chosen Project. `title` is the one the picker showed, or the one read from GitHub; empty
+/// while unknown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ProjectSourceView {
+    pub id: String,
+    pub title: String,
 }
 
 /// A repository the user can sync, as `owner/name`.
@@ -97,6 +105,8 @@ pub enum Entity {
     ProjectItems,
     /// Issues whose sub-issues or dependencies changed: fetched as issues.
     Links,
+    /// Projects whose title, fields or mapping changed: fetched as Projects.
+    Projects,
 }
 
 impl Entity {
@@ -105,6 +115,7 @@ impl Entity {
             engine::Entity::Issues => Entity::Issues,
             engine::Entity::ProjectItems => Entity::ProjectItems,
             engine::Entity::Links => Entity::Links,
+            engine::Entity::Projects => Entity::Projects,
         }
     }
 
@@ -113,6 +124,7 @@ impl Entity {
             Entity::Issues => engine::Entity::Issues,
             Entity::ProjectItems => engine::Entity::ProjectItems,
             Entity::Links => engine::Entity::Links,
+            Entity::Projects => engine::Entity::Projects,
         }
     }
 }
@@ -157,14 +169,220 @@ pub struct IssueView {
     /// Markdown.
     pub body: String,
     pub state: IssueStateView,
-    /// Label names; colors are not read yet.
-    pub labels: Vec<String>,
+    pub labels: Vec<LabelView>,
+    pub assignees: Vec<AssigneeView>,
     /// GitHub's ISO 8601 UTC text.
     pub updated_at: String,
     /// `node_id`s.
     pub sub_issues: Vec<String>,
     /// `node_id`s.
     pub blocked_by: Vec<String>,
+}
+
+/// An issue's label.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct LabelView {
+    pub name: String,
+    /// Six hex digits without `#` (`d73a4a`); empty when GitHub sent none.
+    pub color: String,
+}
+
+/// A user assigned to an issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct AssigneeView {
+    pub login: String,
+    /// Empty when GitHub sent none.
+    pub avatar_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum ProjectFieldTypeView {
+    SingleSelect,
+    Iteration,
+    Text,
+    Number,
+    Date,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct FieldOptionView {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct FieldIterationView {
+    pub id: String,
+    pub title: String,
+    /// `YYYY-MM-DD`.
+    pub start_date: String,
+    /// In days.
+    pub duration: u32,
+}
+
+/// A Project's own field; options and iterations in the Project's order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ProjectFieldView {
+    pub id: String,
+    pub name: String,
+    pub data_type: ProjectFieldTypeView,
+    pub options: Vec<FieldOptionView>,
+    pub iterations: Vec<FieldIterationView>,
+}
+
+/// Which field ids play status, priority and cycle; `null` when none does.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ProjectMappingView {
+    pub status_field_id: Option<String>,
+    pub priority_field_id: Option<String>,
+    pub cycle_field_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum StatusMeaningView {
+    Backlog,
+    Todo,
+    InProgress,
+    Done,
+    Canceled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum PriorityLevelView {
+    Urgent,
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct MappedStatusOptionView {
+    pub id: String,
+    pub name: String,
+    pub meaning: StatusMeaningView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct MappedPriorityOptionView {
+    pub id: String,
+    pub name: String,
+    pub level: PriorityLevelView,
+}
+
+/// A chosen Project: its fields, the mapping and the mapped fields' options in the Project's
+/// order. `fields_loaded` is false until the fields were read: a missing field is then not
+/// known to be missing yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ProjectView {
+    pub id: String,
+    /// Empty while unknown.
+    pub title: String,
+    pub fields: Vec<ProjectFieldView>,
+    pub mapping: ProjectMappingView,
+    pub status_field_name: Option<String>,
+    pub priority_field_name: Option<String>,
+    pub cycle_field_name: Option<String>,
+    pub status_options: Vec<MappedStatusOptionView>,
+    pub priority_options: Vec<MappedPriorityOptionView>,
+    /// The cycle field's iterations, oldest first.
+    pub iterations: Vec<FieldIterationView>,
+    pub fields_loaded: bool,
+}
+
+impl ProjectMappingView {
+    fn from_engine(m: engine::model::ProjectMapping) -> Self {
+        ProjectMappingView {
+            status_field_id: m.status_field_id,
+            priority_field_id: m.priority_field_id,
+            cycle_field_id: m.cycle_field_id,
+        }
+    }
+
+    fn into_engine(self) -> engine::model::ProjectMapping {
+        engine::model::ProjectMapping {
+            status_field_id: self.status_field_id,
+            priority_field_id: self.priority_field_id,
+            cycle_field_id: self.cycle_field_id,
+        }
+    }
+}
+
+fn iteration_view(i: engine::model::FieldIteration) -> FieldIterationView {
+    FieldIterationView {
+        id: i.id,
+        title: i.title,
+        start_date: i.start_date,
+        duration: i.duration,
+    }
+}
+
+impl ProjectView {
+    fn from_engine(p: engine::model::ProjectInfo) -> Self {
+        use engine::model::{PriorityLevel, ProjectFieldType, StatusMeaning};
+        ProjectView {
+            id: p.id,
+            title: p.title,
+            fields: p
+                .fields
+                .into_iter()
+                .map(|f| ProjectFieldView {
+                    id: f.id,
+                    name: f.name,
+                    data_type: match f.data_type {
+                        ProjectFieldType::SingleSelect => ProjectFieldTypeView::SingleSelect,
+                        ProjectFieldType::Iteration => ProjectFieldTypeView::Iteration,
+                        ProjectFieldType::Text => ProjectFieldTypeView::Text,
+                        ProjectFieldType::Number => ProjectFieldTypeView::Number,
+                        ProjectFieldType::Date => ProjectFieldTypeView::Date,
+                    },
+                    options: f
+                        .options
+                        .into_iter()
+                        .map(|o| FieldOptionView {
+                            id: o.id,
+                            name: o.name,
+                        })
+                        .collect(),
+                    iterations: f.iterations.into_iter().map(iteration_view).collect(),
+                })
+                .collect(),
+            mapping: ProjectMappingView::from_engine(p.mapping),
+            status_field_name: p.status_field_name,
+            priority_field_name: p.priority_field_name,
+            cycle_field_name: p.cycle_field_name,
+            status_options: p
+                .status_options
+                .into_iter()
+                .map(|o| MappedStatusOptionView {
+                    id: o.id,
+                    name: o.name,
+                    meaning: match o.meaning {
+                        StatusMeaning::Backlog => StatusMeaningView::Backlog,
+                        StatusMeaning::Todo => StatusMeaningView::Todo,
+                        StatusMeaning::InProgress => StatusMeaningView::InProgress,
+                        StatusMeaning::Done => StatusMeaningView::Done,
+                        StatusMeaning::Canceled => StatusMeaningView::Canceled,
+                    },
+                })
+                .collect(),
+            priority_options: p
+                .priority_options
+                .into_iter()
+                .map(|o| MappedPriorityOptionView {
+                    id: o.id,
+                    name: o.name,
+                    level: match o.level {
+                        PriorityLevel::Urgent => PriorityLevelView::Urgent,
+                        PriorityLevel::High => PriorityLevelView::High,
+                        PriorityLevel::Medium => PriorityLevelView::Medium,
+                        PriorityLevel::Low => PriorityLevelView::Low,
+                    },
+                })
+                .collect(),
+            iterations: p.iterations.into_iter().map(iteration_view).collect(),
+            fields_loaded: p.fields_loaded,
+        }
+    }
 }
 
 /// A Project item: its issue's field values (Status, Priority, ...) by field name.
@@ -183,6 +401,8 @@ pub struct ProjectItemView {
 pub struct SnapshotView {
     pub issues: Vec<IssueView>,
     pub project_items: Vec<ProjectItemView>,
+    /// The chosen Projects, in source order.
+    pub projects: Vec<ProjectView>,
 }
 
 impl SnapshotView {
@@ -201,7 +421,22 @@ impl SnapshotView {
                         engine::model::IssueState::Open => IssueStateView::Open,
                         engine::model::IssueState::Closed => IssueStateView::Closed,
                     },
-                    labels: i.labels,
+                    labels: i
+                        .labels
+                        .into_iter()
+                        .map(|l| LabelView {
+                            name: l.name,
+                            color: l.color,
+                        })
+                        .collect(),
+                    assignees: i
+                        .assignees
+                        .into_iter()
+                        .map(|a| AssigneeView {
+                            login: a.login,
+                            avatar_url: a.avatar_url,
+                        })
+                        .collect(),
                     updated_at: i.updated_at,
                     sub_issues: i.sub_issues,
                     blocked_by: i.blocked_by,
@@ -217,6 +452,11 @@ impl SnapshotView {
                     fields: p.fields,
                     updated_at: p.updated_at,
                 })
+                .collect(),
+            projects: snapshot
+                .projects
+                .into_iter()
+                .map(ProjectView::from_engine)
                 .collect(),
         }
     }
@@ -422,9 +662,17 @@ async fn sign_out(app: AppHandle, state: State<'_, App>) -> Result<(), String> {
 #[tauri::command]
 async fn sources(state: State<'_, App>) -> Result<SourcesView, String> {
     let sources = state.engine.sources().map_err(|e| e.to_string())?;
+    let titles = state.engine.project_titles().map_err(|e| e.to_string())?;
     Ok(SourcesView {
         repos: sources.repos.iter().map(RepoRef::full_name).collect(),
-        projects: sources.projects,
+        projects: sources
+            .projects
+            .into_iter()
+            .map(|id| ProjectSourceView {
+                title: titles.get(&id).cloned().unwrap_or_default(),
+                id,
+            })
+            .collect(),
     })
 }
 
@@ -501,15 +749,44 @@ async fn set_sources(state: State<'_, App>, sources: SourcesView) -> Result<(), 
             .ok_or_else(|| format!("{full_name} is not owner/name"))?;
         repos.push(RepoRef::new(owner.trim(), name.trim()));
     }
+    let titles = sources
+        .projects
+        .iter()
+        .map(|p| (p.id.clone(), p.title.clone()))
+        .collect();
     state
         .engine
-        .set_sources(Sources {
-            repos,
-            projects: sources.projects,
-        })
+        .set_sources_with_titles(
+            Sources {
+                repos,
+                projects: sources.projects.into_iter().map(|p| p.id).collect(),
+            },
+            titles,
+        )
         .await
         .map_err(|e| e.to_string())?;
     state.wake.notify_one();
+    Ok(())
+}
+
+/// Corrects which fields of a Project play status, priority and cycle. The UI hears it as a
+/// `changed` of that Project and fetches it.
+#[tauri::command]
+async fn set_project_mapping(
+    app: AppHandle,
+    state: State<'_, App>,
+    project_id: String,
+    mapping: ProjectMappingView,
+) -> Result<(), String> {
+    state
+        .engine
+        .set_project_mapping(&project_id, mapping.into_engine())
+        .map_err(|e| e.to_string())?;
+    let _sent = Changed {
+        entity: Entity::Projects,
+        ids: vec![project_id],
+    }
+    .emit(&app);
     Ok(())
 }
 
@@ -601,7 +878,8 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             snapshot,
             fetch,
             priority_icons,
-            set_priority_icons
+            set_priority_icons,
+            set_project_mapping
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
@@ -687,6 +965,9 @@ mod tests {
             "availableSources",
             "snapshot",
             "fetch",
+            "setProjectMapping",
+            "ProjectView",
+            "ProjectSourceView",
             "authChanged",
             "changed",
             "syncStatus",
@@ -744,7 +1025,14 @@ mod tests {
             body: "A paragraph of an issue body, about eighty characters long, repeated. "
                 .repeat(14),
             state: engine::model::IssueState::Closed,
-            labels: vec!["bug".into(), "agent".into()],
+            labels: vec![engine::model::Label {
+                name: "bug".into(),
+                color: "d73a4a".into(),
+            }],
+            assignees: vec![engine::model::Assignee {
+                login: "kuxyy".into(),
+                avatar_url: "https://avatars.githubusercontent.com/u/1".into(),
+            }],
             updated_at: "2026-12-09T00:00:00Z".into(),
             sub_issues: vec![format!("I_{}", n + 1)],
             blocked_by: vec![],
@@ -765,11 +1053,81 @@ mod tests {
         }
     }
 
+    fn project() -> engine::model::ProjectInfo {
+        use engine::model::{
+            FieldIteration, FieldOption, MappedPriorityOption, MappedStatusOption, PriorityLevel,
+            ProjectField, ProjectFieldType, ProjectInfo, ProjectMapping, StatusMeaning,
+        };
+        let cycle = FieldIteration {
+            id: "IT_1".into(),
+            title: "Ciclo 1".into(),
+            start_date: "2026-12-07".into(),
+            duration: 7,
+        };
+        ProjectInfo {
+            id: "PVT_roadmap".into(),
+            title: "Roadmap".into(),
+            fields: vec![
+                ProjectField {
+                    id: "F_status".into(),
+                    name: "Status".into(),
+                    data_type: ProjectFieldType::SingleSelect,
+                    options: vec![FieldOption {
+                        id: "O_done".into(),
+                        name: "Done".into(),
+                    }],
+                    iterations: vec![],
+                },
+                ProjectField {
+                    id: "F_cycle".into(),
+                    name: "Ciclo".into(),
+                    data_type: ProjectFieldType::Iteration,
+                    options: vec![],
+                    iterations: vec![cycle.clone()],
+                },
+            ],
+            mapping: ProjectMapping {
+                status_field_id: Some("F_status".into()),
+                priority_field_id: None,
+                cycle_field_id: Some("F_cycle".into()),
+            },
+            status_field_name: Some("Status".into()),
+            priority_field_name: None,
+            cycle_field_name: Some("Ciclo".into()),
+            status_options: vec![MappedStatusOption {
+                id: "O_done".into(),
+                name: "Done".into(),
+                meaning: StatusMeaning::Done,
+            }],
+            priority_options: vec![MappedPriorityOption {
+                id: "O_p0".into(),
+                name: "P0".into(),
+                level: PriorityLevel::Urgent,
+            }],
+            iterations: vec![cycle],
+            fields_loaded: true,
+        }
+    }
+
+    #[test]
+    fn a_project_mapping_maps_to_the_engine_and_back() {
+        let view = ProjectMappingView {
+            status_field_id: Some("F_status".into()),
+            priority_field_id: None,
+            cycle_field_id: Some("F_cycle".into()),
+        };
+        let engine = view.clone().into_engine();
+        assert_eq!(engine.status_field_id.as_deref(), Some("F_status"));
+        assert_eq!(engine.priority_field_id, None);
+        assert_eq!(ProjectMappingView::from_engine(engine), view);
+    }
+
     #[test]
     fn the_snapshot_reaches_the_ui_as_the_engine_read_it() {
         let view = SnapshotView::from_engine(engine::Snapshot {
             issues: vec![issue(7)],
             project_items: vec![item(7)],
+            projects: vec![project()],
         });
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(
@@ -782,7 +1140,11 @@ mod tests {
                     "title": "Issue 7",
                     "body": issue(7).body,
                     "state": "Closed",
-                    "labels": ["bug", "agent"],
+                    "labels": [{"name": "bug", "color": "d73a4a"}],
+                    "assignees": [{
+                        "login": "kuxyy",
+                        "avatar_url": "https://avatars.githubusercontent.com/u/1",
+                    }],
                     "updated_at": "2026-12-09T00:00:00Z",
                     "sub_issues": ["I_8"],
                     "blocked_by": [],
@@ -794,13 +1156,60 @@ mod tests {
                     "fields": {"Priority": "P1", "Status": "In progress"},
                     "updated_at": "2026-12-09T00:00:00Z",
                 }],
+                "projects": [{
+                    "id": "PVT_roadmap",
+                    "title": "Roadmap",
+                    "fields": [
+                        {
+                            "id": "F_status",
+                            "name": "Status",
+                            "data_type": "SingleSelect",
+                            "options": [{"id": "O_done", "name": "Done"}],
+                            "iterations": [],
+                        },
+                        {
+                            "id": "F_cycle",
+                            "name": "Ciclo",
+                            "data_type": "Iteration",
+                            "options": [],
+                            "iterations": [{
+                                "id": "IT_1",
+                                "title": "Ciclo 1",
+                                "start_date": "2026-12-07",
+                                "duration": 7,
+                            }],
+                        },
+                    ],
+                    "mapping": {
+                        "status_field_id": "F_status",
+                        "priority_field_id": null,
+                        "cycle_field_id": "F_cycle",
+                    },
+                    "status_field_name": "Status",
+                    "priority_field_name": null,
+                    "cycle_field_name": "Ciclo",
+                    "status_options": [{"id": "O_done", "name": "Done", "meaning": "Done"}],
+                    "priority_options": [{"id": "O_p0", "name": "P0", "level": "Urgent"}],
+                    "iterations": [{
+                        "id": "IT_1",
+                        "title": "Ciclo 1",
+                        "start_date": "2026-12-07",
+                        "duration": 7,
+                    }],
+                    "fields_loaded": true,
+                }],
             })
         );
     }
 
     #[test]
     fn every_changed_entity_maps_to_the_engine_and_back() {
-        for entity in [Entity::Issues, Entity::ProjectItems, Entity::Links] {
+        for entity in [
+            Entity::Issues,
+            Entity::ProjectItems,
+            Entity::Links,
+            Entity::Projects,
+        ] {
             assert_eq!(Entity::from_engine(entity.to_engine()), entity);
         }
     }
@@ -812,6 +1221,7 @@ mod tests {
         let snapshot = engine::Snapshot {
             issues: (1..=2_000).map(issue).collect(),
             project_items: (1..=2_000).map(item).collect(),
+            projects: vec![project()],
         };
         #[expect(
             clippy::disallowed_methods,

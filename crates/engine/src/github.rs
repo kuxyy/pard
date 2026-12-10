@@ -10,7 +10,7 @@ use std::pin::Pin;
 
 pub use fake::FakeGithub;
 
-use crate::model::{RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef};
+use crate::model::{RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef};
 
 /// A boxed future, so `Github` can be used as `dyn Github`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -187,8 +187,14 @@ pub struct ProjectItemsQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectItemsPage {
     pub items: Vec<RemoteProjectItem>,
+    /// The issues of the page's items, as the items' `content` carries them. They may live in a
+    /// repository the user did not choose; the Replica's newer-only upsert keeps the freshest.
+    pub issues: Vec<RemoteIssue>,
     /// `Some` when there is another page.
     pub end_cursor: Option<String>,
+    /// The Project's title and fields, when the adapter knows them. They come with the call
+    /// that finds the Project, so they cost nothing more.
+    pub project: Option<RemoteProject>,
 }
 
 /// Open issues per page of a links read.
@@ -255,6 +261,12 @@ pub trait Github: Send + Sync {
         &self,
         query: ProjectItemsQuery,
     ) -> BoxFuture<'_, Result<Metered<Conditional<ProjectItemsPage>>, GithubError>>;
+
+    /// The Project's title and fields the adapter already knows, without a call. Lets a `304`
+    /// still bring a layout found during the same read. `None` when it knows none.
+    fn cached_project(&self, _project_id: &str) -> Option<RemoteProject> {
+        None
+    }
 
     /// What the user can sync, for the sources picker. GraphQL, 1 point per page (measured).
     /// `after` pages through the repositories; Projects come only on the first page.

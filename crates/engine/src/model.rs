@@ -49,8 +49,25 @@ pub struct RemoteIssue {
     pub title: String,
     pub body: String,
     pub state: IssueState,
-    pub labels: Vec<String>,
+    pub labels: Vec<Label>,
+    pub assignees: Vec<Assignee>,
     pub updated_at: String,
+}
+
+/// An issue's label as GitHub returned it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Label {
+    pub name: String,
+    /// GitHub's six hex digits without `#` (`d73a4a`); empty when GitHub sent none.
+    pub color: String,
+}
+
+/// A user assigned to an issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assignee {
+    pub login: String,
+    /// Empty when GitHub sent none.
+    pub avatar_url: String,
 }
 
 /// An item of a GitHub Project (v2), as GitHub returned it.
@@ -90,8 +107,8 @@ pub struct Issue {
     pub title: String,
     pub body: String,
     pub state: IssueState,
-    /// Label names. Colors are not read yet.
-    pub labels: Vec<String>,
+    pub labels: Vec<Label>,
+    pub assignees: Vec<Assignee>,
     pub updated_at: String,
     /// `node_id`s of its sub-issues, in id order.
     pub sub_issues: Vec<String>,
@@ -109,4 +126,138 @@ pub struct ProjectItem {
     pub content_id: Option<String>,
     pub fields: std::collections::BTreeMap<String, String>,
     pub updated_at: String,
+}
+
+/// The type of a Project's own field. Fields that belong to the issue (title, assignees,
+/// labels, repository and so on) are left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectFieldType {
+    SingleSelect,
+    Iteration,
+    Text,
+    Number,
+    Date,
+}
+
+impl ProjectFieldType {
+    /// The name kept in `cache.db`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProjectFieldType::SingleSelect => "single_select",
+            ProjectFieldType::Iteration => "iteration",
+            ProjectFieldType::Text => "text",
+            ProjectFieldType::Number => "number",
+            ProjectFieldType::Date => "date",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<ProjectFieldType> {
+        Some(match text {
+            "single_select" => ProjectFieldType::SingleSelect,
+            "iteration" => ProjectFieldType::Iteration,
+            "text" => ProjectFieldType::Text,
+            "number" => ProjectFieldType::Number,
+            "date" => ProjectFieldType::Date,
+            _ => return None,
+        })
+    }
+}
+
+/// An option of a single-select field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldOption {
+    pub id: String,
+    pub name: String,
+}
+
+/// An iteration of an iteration field (a cycle).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldIteration {
+    pub id: String,
+    pub title: String,
+    /// `YYYY-MM-DD`.
+    pub start_date: String,
+    /// In days.
+    pub duration: u32,
+}
+
+/// A Project's own field. Options and iterations keep the Project's order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectField {
+    /// GraphQL `node_id`.
+    pub id: String,
+    pub name: String,
+    pub data_type: ProjectFieldType,
+    pub options: Vec<FieldOption>,
+    pub iterations: Vec<FieldIteration>,
+}
+
+/// A Project's title and its own fields, in the Project's order, as GitHub returned them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteProject {
+    pub id: String,
+    pub title: String,
+    pub fields: Vec<ProjectField>,
+}
+
+/// Which of a Project's fields play pard's status, priority and cycle (ADR-0013 decision 3).
+/// Kept per Project in `state.db`; `None` when the Project has no such field or the user
+/// cleared it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectMapping {
+    pub status_field_id: Option<String>,
+    pub priority_field_id: Option<String>,
+    pub cycle_field_id: Option<String>,
+}
+
+/// What a status option means to pard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusMeaning {
+    Backlog,
+    Todo,
+    InProgress,
+    Done,
+    Canceled,
+}
+
+/// What a priority option means to pard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PriorityLevel {
+    Urgent,
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MappedStatusOption {
+    pub id: String,
+    pub name: String,
+    pub meaning: StatusMeaning,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MappedPriorityOption {
+    pub id: String,
+    pub name: String,
+    pub level: PriorityLevel,
+}
+
+/// A chosen Project for the UI: its fields, the mapping, and the mapped fields' options in the
+/// Project's order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectInfo {
+    pub id: String,
+    pub title: String,
+    pub fields: Vec<ProjectField>,
+    pub mapping: ProjectMapping,
+    pub status_field_name: Option<String>,
+    pub priority_field_name: Option<String>,
+    pub cycle_field_name: Option<String>,
+    pub status_options: Vec<MappedStatusOption>,
+    pub priority_options: Vec<MappedPriorityOption>,
+    /// The cycle field's iterations, oldest first.
+    pub iterations: Vec<FieldIteration>,
+    /// True once the Project's fields were read: a missing field is then really missing.
+    pub fields_loaded: bool,
 }

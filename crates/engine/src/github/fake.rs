@@ -10,7 +10,9 @@ use super::{
     LinksQuery, Metered, PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, RateReading,
     RateResource, Usage, Viewer,
 };
-use crate::model::{IssueState, RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef};
+use crate::model::{
+    IssueState, RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
+};
 
 #[derive(Debug, Default)]
 pub struct FakeGithub {
@@ -24,6 +26,8 @@ struct State {
     repos: BTreeMap<RepoRef, Repo>,
     /// Project id → its items, in the Project's order.
     projects: BTreeMap<String, Vec<RemoteProjectItem>>,
+    /// Project id → its title and fields, for Projects a test registered with `put_project`.
+    project_meta: BTreeMap<String, RemoteProject>,
     /// Pages of `list_available` hold this many repositories (GitHub: 100).
     available_page: Option<usize>,
     /// What `rate_limits` answers, as set by the test.
@@ -114,6 +118,23 @@ impl FakeGithub {
             Some(existing) => *existing = item,
             None => items.push(item),
         }
+    }
+
+    /// Creates or replaces a Project's title and fields, as if someone renamed it or changed its
+    /// fields on GitHub. Its items are read with them from then on.
+    pub fn put_project(&self, project: RemoteProject) {
+        let mut state = self.lock();
+        state.projects.entry(project.id.clone()).or_default();
+        state.project_meta.insert(project.id.clone(), project);
+    }
+
+    /// Removes a Project, as if it was deleted or the token lost access: its reads fail with
+    /// `NotFound`.
+    #[cfg(test)]
+    pub(crate) fn remove_project(&self, id: &str) {
+        let mut state = self.lock();
+        state.projects.remove(id);
+        state.project_meta.remove(id);
     }
 
     /// Everything spent so far.
@@ -283,7 +304,10 @@ impl Github for FakeGithub {
                     .keys()
                     .map(|id| AvailableProject {
                         id: id.clone(),
-                        title: format!("Project {id}"),
+                        title: state
+                            .project_meta
+                            .get(id)
+                            .map_or_else(|| format!("Project {id}"), |p| p.title.clone()),
                         owner: "octo".into(),
                         closed: false,
                     })
@@ -312,7 +336,7 @@ impl Github for FakeGithub {
                 return Err(GithubError::NotFound(query.project_id.clone()));
             };
             // Like GitHub's, the ETag follows the page's items and not its `Link` header.
-            let etag = content_etag(&page.items);
+            let etag = content_etag(&page.items, &page.issues);
             if query.etag.as_deref() == Some(etag.as_str()) {
                 // Authenticated `304`: free.
                 self.charge("list_project_items", Usage::NONE);
@@ -333,16 +357,20 @@ impl Github for FakeGithub {
         })
     }
 
+    fn cached_project(&self, project_id: &str) -> Option<RemoteProject> {
+        self.lock().project_meta.get(project_id).cloned()
+    }
+
     fn rate_limits(&self) -> Vec<RateReading> {
         self.lock().rates.values().copied().collect()
     }
 }
 
-/// A weak ETag over a page's items, stable across runs.
-fn content_etag(items: &[RemoteProjectItem]) -> String {
+/// A weak ETag over a page's items and their issues, stable across runs.
+fn content_etag(items: &[RemoteProjectItem], issues: &[RemoteIssue]) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher = DefaultHasher::new();
-    format!("{items:?}").hash(&mut hasher);
+    format!("{items:?}{issues:?}").hash(&mut hasher);
     format!("W/\"{:016x}\"", hasher.finish())
 }
 
@@ -399,14 +427,30 @@ impl FakeGithub {
             .and_then(|a| a.parse().ok())
             .unwrap_or(0);
         let end = start.saturating_add(PROJECT_ITEMS_PER_PAGE);
+        let items: Vec<RemoteProjectItem> = matching
+            .iter()
+            .skip(start)
+            .take(PROJECT_ITEMS_PER_PAGE)
+            .map(|i| (*i).clone())
+            .collect();
+        // Like GitHub's `content`: each item brings its issue, from whichever repository.
+        let issues = items
+            .iter()
+            .filter_map(|item| {
+                let id = item.content_id.as_deref()?;
+                state
+                    .repos
+                    .values()
+                    .flat_map(|repo| repo.issues.values())
+                    .find(|issue| issue.node_id == id)
+                    .cloned()
+            })
+            .collect();
         Some(ProjectItemsPage {
-            items: matching
-                .iter()
-                .skip(start)
-                .take(PROJECT_ITEMS_PER_PAGE)
-                .map(|i| (*i).clone())
-                .collect(),
+            items,
+            issues,
             end_cursor: (matching.len() > end).then(|| end.to_string()),
+            project: state.project_meta.get(&query.project_id).cloned(),
         })
     }
 }
@@ -414,7 +458,10 @@ impl FakeGithub {
 /// Builders for test scenarios.
 #[cfg(test)]
 pub(crate) mod scenario {
-    use crate::model::{IssueState, RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef};
+    use crate::model::{
+        FieldIteration, FieldOption, IssueState, ProjectField, ProjectFieldType, RemoteIssue,
+        RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
+    };
 
     /// Issue `n` has the given sub-issues and blockers, by number.
     pub(crate) fn links(n: u64, sub_issues: &[u64], blocked_by: &[u64]) -> RemoteIssueLinks {
@@ -440,6 +487,7 @@ pub(crate) mod scenario {
             body: String::new(),
             state: IssueState::Open,
             labels: vec![],
+            assignees: vec![],
             updated_at: at(minute),
         }
     }
@@ -457,6 +505,61 @@ pub(crate) mod scenario {
             content_id: Some(format!("I_{n}")),
             fields: [("Status".to_string(), status.to_string())].into(),
             updated_at: at(minute),
+        }
+    }
+
+    /// A Project with these fields, in this order.
+    pub(crate) fn project(id: &str, title: &str, fields: Vec<ProjectField>) -> RemoteProject {
+        RemoteProject {
+            id: id.to_string(),
+            title: title.to_string(),
+            fields,
+        }
+    }
+
+    /// A single-select field `F_<name>` whose options are `O_<name>`.
+    pub(crate) fn single_select(name: &str, options: &[&str]) -> ProjectField {
+        ProjectField {
+            id: format!("F_{name}"),
+            name: name.to_string(),
+            data_type: ProjectFieldType::SingleSelect,
+            options: options
+                .iter()
+                .map(|o| FieldOption {
+                    id: format!("O_{o}"),
+                    name: (*o).to_string(),
+                })
+                .collect(),
+            iterations: vec![],
+        }
+    }
+
+    /// An iteration field `F_<name>` with weekly iterations `It 1`, `It 2`... from 2026-12-07.
+    pub(crate) fn iteration(name: &str, count: u32) -> ProjectField {
+        ProjectField {
+            id: format!("F_{name}"),
+            name: name.to_string(),
+            data_type: ProjectFieldType::Iteration,
+            options: vec![],
+            iterations: (1..=count)
+                .map(|n| FieldIteration {
+                    id: format!("IT_{n}"),
+                    title: format!("It {n}"),
+                    start_date: format!("2026-12-{:02}", 7 * n),
+                    duration: 7,
+                })
+                .collect(),
+        }
+    }
+
+    /// A field of another type, with no options.
+    pub(crate) fn plain(name: &str, data_type: ProjectFieldType) -> ProjectField {
+        ProjectField {
+            id: format!("F_{name}"),
+            name: name.to_string(),
+            data_type,
+            options: vec![],
+            iterations: vec![],
         }
     }
 
