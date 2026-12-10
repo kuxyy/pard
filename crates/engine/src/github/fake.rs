@@ -204,17 +204,41 @@ impl Github for FakeGithub {
     fn list_project_items(
         &self,
         query: ProjectItemsQuery,
-    ) -> BoxFuture<'_, Result<Metered<ProjectItemsPage>, GithubError>> {
+    ) -> BoxFuture<'_, Result<Metered<Conditional<ProjectItemsPage>>, GithubError>> {
         Box::pin(async move {
-            // A query costs at least 1 point, even when it fails.
-            let usage = Usage::graphql(1);
+            let Some(page) = self.project_items_page(&query) else {
+                self.charge("list_project_items", Usage::rest(1));
+                return Err(GithubError::NotFound(query.project_id.clone()));
+            };
+            // Like GitHub's, the ETag follows the page's items and not its `Link` header.
+            let etag = content_etag(&page.items);
+            if query.etag.as_deref() == Some(etag.as_str()) {
+                // Authenticated `304`: free.
+                self.charge("list_project_items", Usage::NONE);
+                return Ok(Metered {
+                    value: Conditional::NotModified,
+                    usage: Usage::NONE,
+                });
+            }
+            let usage = Usage::rest(1);
             self.charge("list_project_items", usage);
-            let page = self
-                .project_items_page(&query)
-                .ok_or_else(|| GithubError::NotFound(query.project_id.clone()))?;
-            Ok(Metered { value: page, usage })
+            Ok(Metered {
+                value: Conditional::Modified {
+                    value: page,
+                    etag: Some(etag),
+                },
+                usage,
+            })
         })
     }
+}
+
+/// A weak ETag over a page's items, stable across runs.
+fn content_etag(items: &[RemoteProjectItem]) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    format!("{items:?}").hash(&mut hasher);
+    format!("W/\"{:016x}\"", hasher.finish())
 }
 
 impl FakeGithub {
@@ -466,25 +490,62 @@ mod tests {
             project_id: "P".into(),
             updated_since_day: day.map(str::to_string),
             after,
+            etag: None,
+        };
+        let page = |answer: Metered<Conditional<ProjectItemsPage>>| match answer.value {
+            Conditional::Modified { value, .. } => value,
+            Conditional::NotModified => panic!("expected a page"),
         };
         let first = github.list_project_items(query(None, None)).await.unwrap();
-        assert_eq!(first.value.items.len(), 100);
-        assert_eq!(first.usage, Usage::graphql(1));
-        let second = github
-            .list_project_items(query(None, first.value.end_cursor))
-            .await
-            .unwrap();
-        assert_eq!(
-            (second.value.items.len(), second.value.end_cursor),
-            (50, None)
+        assert_eq!(first.usage, Usage::rest(1));
+        let first = page(first);
+        assert_eq!(first.items.len(), 100);
+        let second = page(
+            github
+                .list_project_items(query(None, first.end_cursor))
+                .await
+                .unwrap(),
         );
+        assert_eq!((second.items.len(), second.end_cursor), (50, None));
 
-        let today = github
-            .list_project_items(query(Some("2026-12-09"), None))
-            .await
-            .unwrap();
-        assert_eq!(today.value.items.len(), 50);
-        assert_eq!(today.value.items[0].node_id, "PVTI_P_101");
+        let today = page(
+            github
+                .list_project_items(query(Some("2026-12-09"), None))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(today.items.len(), 50);
+        assert_eq!(today.items[0].node_id, "PVTI_P_101");
+    }
+
+    /// What `scripts/proof/project-items-paging.sh` saw on GitHub: a full page answers `304`
+    /// even after an item lands on a new page behind it, and a changed field changes the ETag.
+    #[tokio::test]
+    async fn a_project_page_etag_follows_its_items_only() {
+        let github = FakeGithub::signed_in("octo");
+        for n in 1..=100 {
+            github.put_project_item(scenario::project_item("P", n, "Todo", 0));
+        }
+        let ask = |etag: Option<String>| ProjectItemsQuery {
+            project_id: "P".into(),
+            updated_since_day: None,
+            after: None,
+            etag,
+        };
+        let Conditional::Modified { etag, .. } =
+            github.list_project_items(ask(None)).await.unwrap().value
+        else {
+            panic!("expected a page");
+        };
+
+        github.put_project_item(scenario::project_item("P", 101, "Todo", 1));
+        let after_add = github.list_project_items(ask(etag.clone())).await.unwrap();
+        assert_eq!(after_add.value, Conditional::NotModified);
+        assert_eq!(after_add.usage, Usage::NONE, "a 304 is free");
+
+        github.put_project_item(scenario::project_item("P", 7, "Done", 2));
+        let after_move = github.list_project_items(ask(etag)).await.unwrap();
+        assert!(matches!(after_move.value, Conditional::Modified { .. }));
     }
 
     #[tokio::test]

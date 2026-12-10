@@ -26,7 +26,7 @@ Consequences for the design:
 
 ## Milestone 1 checks
 
-Done on 2026-12-10 with `gh api` (read-only) and `scripts/proof/sign_in.rs`.
+Done on 2026-12-10 with `gh api`, `scripts/proof/sign_in.rs`, `scripts/proof/project-field-change.sh` and `scripts/proof/project-items-paging.sh`. The two proofs write to the test Project and undo the change.
 
 | Question | Answer |
 |---|---|
@@ -34,15 +34,16 @@ Done on 2026-12-10 with `gh api` (read-only) and `scripts/proof/sign_in.rs`.
 | How much does one GraphQL query covering several Projects cost? | Two Projects with `items(first: 10)` and `fieldValues(first: 20)` each: 1 point. With `items(first: 100)` each: 2 points. The cost follows the requested page sizes, not the number of Projects (rule: requests per connection, summed, divided by 100, rounded, minimum 1). |
 | Does the REST Projects API exist, with field values? | Yes: `GET /users/{user}/projectsV2/{number}/items?fields[]=<id>…` returns each item with `updated_at` and the values of the requested fields (Status, priority, iteration, parent issue, sub-issue progress). Field ids come from `…/fields`. |
 | Does it answer `304`, and is that free? | Yes. The list returns an `ETag`; repeating it with `If-None-Match` answered `304`, and `x-ratelimit-used` stayed at 43 before and after. |
-| Does that `ETag` change when only a field value changes? | Not checked yet: it needs one write on the test Project. |
-| Does `items(query: "updated:>=…")` see a change made only to a Project field? | Not checked yet. The docs list what counts as an update for an issue, and Project fields are not among them. |
+| Does that `ETag` change when only a field value changes? | Yes. After a Status change the old `ETag` answered `200`, and putting the value back gave yet another `ETag`, since the item's `updated_at` moved. |
+| Does `items(query: "updated:>=…")` see a change made only to a Project field? | Yes, in GraphQL and in REST (`q=updated:>=…`): the filter follows the item's `updated_at`, which a field change moves while the issue's date stays. The Project's own `updatedAt` moves too. |
+| Does a full page notice an item added on a new page behind it? | No. With `per_page=2` and 2 items, adding a third left page 1 answering `304` to its old `ETag`; only its `Link` header gained `rel="next"`. The list is in ascending item id, so a new item always lands last. A `304` carries no `Link` header. |
+| Any side effect to know when writing to a Project? | Setting Status to Done runs the Project's built-in workflow, which closes the issue and moves its date. The proof uses Todo and In Progress only. |
 
 ## Part 2
 
 Milestone 6. Not done yet. Questions to answer:
 
 - How many points does a page of 100 open issues with `subIssues(first: 50)` and `blockedBy(first: 50)` cost? The engine assumes 2 (`LINKS_PAGE_POINTS`).
-- Does the REST Projects items API answer `304` to `If-None-Match`? If so, it could probe a Project for free before the GraphQL read.
 
 | Question | Answer |
 |---|---|

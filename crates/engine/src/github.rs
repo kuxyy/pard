@@ -108,18 +108,23 @@ pub struct IssuesPage {
 /// Items per page of a Project read.
 pub const PROJECT_ITEMS_PER_PAGE: usize = 100;
 
-/// GraphQL `node(id: project) { ... on ProjectV2 { items(first: 100, after, query) } }`.
+/// REST `GET /{users|orgs}/{owner}/projectsV2/{number}/items?q=updated:>=…&fields[]=…&after=…`
+/// (API proof, milestone 1 checks). The real adapter finds the owner, the number and the field
+/// ids from `project_id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectItemsQuery {
     pub project_id: String,
     /// `updated:>=YYYY-MM-DD`. GitHub filters by day only: with a time it returns nothing
     /// (API proof, part 1). `None` reads every item.
     pub updated_since_day: Option<String>,
-    /// The `endCursor` of the previous page.
+    /// The `after` cursor of the previous page's `Link: rel="next"`.
     pub after: Option<String>,
+    /// Sent as `If-None-Match`. A page's `ETag` follows its items only: a full page keeps its
+    /// `ETag` when an item lands on a new page after it (API proof, milestone 1 checks).
+    pub etag: Option<String>,
 }
 
-/// One page of Project items, in the Project's order (there is no order by date).
+/// One page of Project items, oldest item first (there is no order by date).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectItemsPage {
     pub items: Vec<RemoteProjectItem>,
@@ -159,11 +164,12 @@ pub trait Github: Send + Sync {
         query: IssuesQuery,
     ) -> BoxFuture<'_, Result<Metered<Conditional<IssuesPage>>, GithubError>>;
 
-    /// One page of a Project's items with their field values. 1 GraphQL point per page of 100.
+    /// One page of a Project's items with their field values. 1 REST request, or nothing on
+    /// `304`.
     fn list_project_items(
         &self,
         query: ProjectItemsQuery,
-    ) -> BoxFuture<'_, Result<Metered<ProjectItemsPage>, GithubError>>;
+    ) -> BoxFuture<'_, Result<Metered<Conditional<ProjectItemsPage>>, GithubError>>;
 
     /// One page of a repository's open issues with their sub-issues and dependencies.
     fn list_issue_links(

@@ -1,12 +1,15 @@
-//! The Project items Reader: GraphQL with `updated:>=<day>` (architecture.md › Sync).
+//! The Project items Reader: REST with `updated:>=<day>` and `ETag` (architecture.md › Sync).
 //!
 //! Covers status, priority, iteration and the other fields of each item. GitHub filters by day
 //! only, so every read brings back all the items updated since the start of the day of the last
 //! change; the Replica keeps only those newer than what it has, so the repeats make no event.
-//! GraphQL has no `304`: an unchanged Project still costs 1 point per page.
+//!
+//! An unchanged Project answers `304`, which is free. A page's `ETag` follows its items only, so
+//! a full page would answer `304` while an item lands on a new page behind it (API proof,
+//! milestone 1 checks): the `ETag` is kept only after a read that fit in one page with room left.
 
 use crate::db::Writer;
-use crate::github::{Github, ProjectItemsQuery};
+use crate::github::{Conditional, Github, PROJECT_ITEMS_PER_PAGE, ProjectItemsQuery};
 use crate::replica::{self, Cursor};
 
 use super::{Read, SyncError};
@@ -28,16 +31,28 @@ pub(crate) async fn read(
     let mut result = Read::default();
     let mut latest = cursor.since.clone();
     let mut after = None;
+    let mut etag = cursor.etag.clone();
+    let mut kept_etag;
+    let mut pages = 0_u32;
     loop {
         let answer = github
             .list_project_items(ProjectItemsQuery {
                 project_id: project_id.to_string(),
                 updated_since_day: day.clone(),
                 after,
+                etag: etag.take(),
             })
             .await?;
         result.usage = result.usage.plus(answer.usage);
-        let page = answer.value;
+        let (page, page_etag) = match answer.value {
+            // Only the first page is ever sent with an ETag.
+            Conditional::NotModified => return Ok(result),
+            Conditional::Modified { value, etag } => (value, etag),
+        };
+        pages += 1;
+        let fits_one_page =
+            pages == 1 && page.end_cursor.is_none() && page.items.len() < PROJECT_ITEMS_PER_PAGE;
+        kept_etag = page_etag.filter(|_| fits_one_page);
         if let Some(newest) = page.items.iter().map(|i| &i.updated_at).max()
             && latest.as_ref().is_none_or(|l| newest > l)
         {
@@ -57,7 +72,7 @@ pub(crate) async fn read(
         project_id.to_string(),
         Cursor {
             since: latest,
-            etag: None,
+            etag: kept_etag,
         },
     )?;
     Ok(result)
@@ -87,7 +102,7 @@ mod tests {
         let read = read(&github, &storage.cache, "P").await.unwrap();
 
         assert_eq!(read.changed.project_items.len(), 250);
-        assert_eq!(read.usage, Usage::graphql(3));
+        assert_eq!(read.usage, Usage::rest(3));
     }
 
     #[tokio::test]
@@ -108,17 +123,44 @@ mod tests {
         assert_eq!(after_move.changed.project_items, ["PVTI_P_7"]);
         assert_eq!(
             after_move.usage,
-            Usage::graphql(3),
+            Usage::rest(3),
             "the cursor was still on the 8th"
         );
 
         let next = read(&github, &storage.cache, "P").await.unwrap();
         assert!(next.changed.is_empty(), "the repeat makes no event");
-        assert_eq!(
-            next.usage,
-            Usage::graphql(1),
-            "only today's item comes back"
-        );
+        assert_eq!(next.usage, Usage::rest(1), "only today's item comes back");
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_project_costs_nothing_and_a_field_change_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = github_with(20, 0);
+        read(&github, &storage.cache, "P").await.unwrap();
+
+        let idle = read(&github, &storage.cache, "P").await.unwrap();
+        assert!(idle.changed.is_empty());
+        assert_eq!(idle.usage, Usage::NONE, "a 304 is free");
+
+        github.put_project_item(project_item("P", 4, "Done", 5));
+        let moved = read(&github, &storage.cache, "P").await.unwrap();
+        assert_eq!(moved.changed.project_items, ["PVTI_P_4"]);
+        assert_eq!(moved.usage, Usage::rest(1));
+    }
+
+    /// The case `scripts/proof/project-items-paging.sh` found on GitHub: after a full page, a new
+    /// item lands on a page that did not exist, and the full page still answers `304`.
+    #[tokio::test]
+    async fn an_item_added_behind_a_full_page_is_not_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = github_with(100, 0);
+        read(&github, &storage.cache, "P").await.unwrap();
+
+        github.put_project_item(project_item("P", 101, "Todo", 1));
+        let after_add = read(&github, &storage.cache, "P").await.unwrap();
+        assert_eq!(after_add.changed.project_items, ["PVTI_P_101"]);
     }
 
     #[tokio::test]
