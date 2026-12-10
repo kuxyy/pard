@@ -30,6 +30,7 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 
 | Date | Decision | Detail |
 |---|---|---|
+| 2026-12-10 | The initial read is tracked per scope (issues, Project items, links), not per source, and reaches the UI as its own event, `InitialReadProgress`, sent during `advance`; `SyncStatus` keeps reporting one `advance`'s spend. A scope counts as read once its cursor is saved; the progress costs no call. | [architecture.md](../architecture.md#sync) |
 | 2026-12-10 | The Budget also reads the `x-ratelimit-*` headers, which count the agents too: with less than 30% of a limit left for the account it stretches intervals in proportion, and with nothing left the work on that limit waits for the reset. Reads stay under half of each per-minute secondary limit, counting GraphQL in hourly points. A secondary limit with no `retry-after` and no reset to come waits a minute, as GitHub asks. | [architecture.md](../architecture.md#how-the-code-is-today) |
 | 2026-12-10 | The subheader is "Plan your work. See what needs you next. A keyboard-first GitHub client for developers who work with coding agents." The alpha logo and app icon use the `profile` mark in the `accent` color, in `assets/brand/`. | [prd.md](../prd.md) |
 | 2026-12-10 | Project items are read with the REST API and `ETag` instead of GraphQL: an unchanged Project costs nothing instead of 144 points per focused hour. | [architecture.md](../architecture.md#sync) |

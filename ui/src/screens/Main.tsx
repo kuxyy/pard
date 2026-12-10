@@ -1,10 +1,15 @@
 import { useEffect } from "react";
-import type { SourcesView, SyncStatus } from "../ipc/bindings.ts";
+import type { InitialReadView, SourcesView, SyncStatus } from "../ipc/bindings.ts";
+import { initialReadPercent, initialReadRunning, initialReadText } from "./initial-read.ts";
 
-/** What the sync reported since the app started: the last `syncStatus` and the ids `changed` named. */
+/**
+ * What the sync reported since the app started: the last `syncStatus`, the ids `changed` named
+ * and the last `initialReadProgress` (empty when no source needed a first full read).
+ */
 export interface SyncFeed {
   last: SyncStatus | null;
   changedIds: number;
+  initial: InitialReadView[];
 }
 
 interface Props {
@@ -29,7 +34,7 @@ export function Main({ sources, feed, onOpenSources, onSignOut }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onOpenSources]);
 
-  const { last, changedIds } = feed;
+  const { last, changedIds, initial } = feed;
 
   return (
     <main className="screen main">
@@ -50,12 +55,18 @@ export function Main({ sources, feed, onOpenSources, onSignOut }: Props) {
           Syncing {plural(sources.repos.length, "repository", "repositories")} and{" "}
           {plural(sources.projects.length, "Project", "Projects")}.
         </p>
-        <p className="secondary mono">
-          {last
-            ? `Last read: ${plural(last.rest_requests, "REST request", "REST requests")}, ${plural(last.graphql_points, "GraphQL point", "GraphQL points")}.`
-            : "Waiting for the first read."}
-        </p>
-        <p className="secondary mono">{plural(changedIds, "id changed", "ids changed")} since start.</p>
+        {initialReadRunning(initial) ? (
+          <InitialRead reads={initial} />
+        ) : (
+          <>
+            <p className="secondary mono">
+              {last
+                ? `Last read: ${plural(last.rest_requests, "REST request", "REST requests")}, ${plural(last.graphql_points, "GraphQL point", "GraphQL points")}.`
+                : "Waiting for the first read."}
+            </p>
+            <p className="secondary mono">{plural(changedIds, "id changed", "ids changed")} since start.</p>
+          </>
+        )}
         {last && last.failures.length > 0 && (
           <ul className="failures" aria-label="Failed reads">
             {last.failures.map((f) => (
@@ -67,6 +78,36 @@ export function Main({ sources, feed, onOpenSources, onSignOut }: Props) {
         )}
       </section>
     </main>
+  );
+}
+
+/** The first full read of each source, one row per scope, while it runs. */
+function InitialRead({ reads }: { reads: InitialReadView[] }) {
+  return (
+    <ul className="initial-read" aria-label="Initial read">
+      {reads.map((r) => {
+        const percent = initialReadPercent(r);
+        return (
+          <li key={r.what} className="initial-read-row">
+            <span className="initial-read-what">{r.what}</span>
+            <span className="secondary mono">{initialReadText(r)}</span>
+            <span
+              className="meter"
+              role="progressbar"
+              aria-label={r.what}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={percent ?? undefined}
+            >
+              <span
+                className={percent === null ? "meter-fill unknown" : "meter-fill"}
+                style={{ width: `${percent ?? 100}%` }}
+              />
+            </span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

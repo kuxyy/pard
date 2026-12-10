@@ -8,6 +8,10 @@
 //! Reads run one at a time, so they never pass ADR-0011's 4 at once (only the sources picker may
 //! run beside them). A scope also waits while the Budget holds its limit, and a scope that hit a
 //! secondary limit waits its `retry-after` alone: the other scopes go on (ADR-0011 point 4).
+//!
+//! While some scope was never fully read, the Scheduler tells a listener how its initial read
+//! goes: at the start of each `advance`, after each page and when a read ends. It costs no call:
+//! the counts come from the pages read anyway.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,10 +20,10 @@ use crate::clock::{Clock, Timestamp};
 use crate::db::Writer;
 use crate::github::{Github, GithubError, RateReading, RateResource, Usage};
 use crate::model::RepoRef;
-use crate::replica::Changed;
+use crate::replica::{self, Changed};
 
 use super::budget::{self, Budget, MINUTE_MS};
-use super::{Read, SyncError, issues, links, project_items};
+use super::{OnPage, Read, SoFar, SyncError, issues, links, project_items};
 
 /// Whether the user is looking at the app (ADR-0004 point 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +31,33 @@ pub enum Attention {
     Focused,
     Background,
 }
+
+/// Where the first full read of one scope stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitialPhase {
+    /// Never fully read, and not being read now: not due yet, held by the Budget, or its last
+    /// try failed (the failure is in `Advanced::failed`).
+    Waiting,
+    Reading,
+    /// Fully read once, in this run or an earlier one (its cursor is in `cache.db`).
+    Done,
+}
+
+/// The initial read of one scope, for the main screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitialRead {
+    /// For people: `issues of kuxyy/pard`.
+    pub what: String,
+    pub phase: InitialPhase,
+    /// Pages and items read so far in this run; zero for a scope done in an earlier run.
+    pub pages: u32,
+    /// Known from GitHub's `Link` header (issues), or once the last page arrives.
+    pub pages_total: Option<u32>,
+    pub items: u32,
+}
+
+/// Hears every scope's initial read, in the order of the sources.
+pub type InitialReadListener = Arc<dyn Fn(&[InitialRead]) + Send + Sync>;
 
 /// What one Reader reads: a repository's issues or links, or a Project's items.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -52,6 +83,15 @@ impl Scope {
             Scope::Issues(repo) => format!("issues of {}", repo.full_name()),
             Scope::ProjectItems(project) => format!("items of Project {project}"),
             Scope::Links(repo) => format!("links of {}", repo.full_name()),
+        }
+    }
+
+    /// The Reader and key of its cursor, saved when a full read finishes.
+    fn cursor(&self) -> (&'static str, String) {
+        match self {
+            Scope::Issues(repo) => (issues::READER, repo.full_name()),
+            Scope::ProjectItems(project) => (project_items::READER, project.clone()),
+            Scope::Links(repo) => (links::READER, repo.full_name()),
         }
     }
 
@@ -93,6 +133,9 @@ pub(crate) struct Scheduler {
     /// Scopes that hit a secondary limit, until when they wait.
     paused: HashMap<Scope, Timestamp>,
     budget: Budget,
+    /// Each scope's initial read, filled at the start of `advance`.
+    initial: HashMap<Scope, (InitialPhase, SoFar)>,
+    listener: Option<InitialReadListener>,
 }
 
 impl Scheduler {
@@ -104,12 +147,68 @@ impl Scheduler {
             last_read: HashMap::new(),
             paused: HashMap::new(),
             budget: Budget::default(),
+            initial: HashMap::new(),
+            listener: None,
         }
+    }
+
+    pub(crate) fn set_listener(&mut self, listener: InitialReadListener) {
+        self.listener = Some(listener);
+    }
+
+    /// Learns from `cache.db` which new scopes were fully read before. A failed query counts as
+    /// never read: the read then runs as usual and only the progress is shown again.
+    fn load_initial(&mut self, cache: &Writer) {
+        for scope in &self.scopes {
+            if !self.initial.contains_key(scope) {
+                let (reader, key) = scope.cursor();
+                let phase = match replica::has_cursor(cache, reader, key) {
+                    Ok(true) => InitialPhase::Done,
+                    _ => InitialPhase::Waiting,
+                };
+                self.initial
+                    .insert(scope.clone(), (phase, SoFar::default()));
+            }
+        }
+    }
+
+    fn is_done(&self, scope: &Scope) -> bool {
+        matches!(self.initial.get(scope), Some((InitialPhase::Done, _)))
+    }
+
+    /// Tells the listener every scope's initial read; `reading` is the one running now.
+    fn report(&self, reading: Option<(&Scope, SoFar)>) {
+        let Some(listener) = &self.listener else {
+            return;
+        };
+        let all: Vec<InitialRead> = self
+            .scopes
+            .iter()
+            .map(|scope| {
+                let (phase, so_far) = match reading {
+                    Some((current, so_far)) if current == scope => (InitialPhase::Reading, so_far),
+                    _ => self
+                        .initial
+                        .get(scope)
+                        .copied()
+                        .unwrap_or((InitialPhase::Waiting, SoFar::default())),
+                };
+                InitialRead {
+                    what: scope.describe(),
+                    phase,
+                    pages: so_far.pages,
+                    pages_total: so_far.pages_total,
+                    items: so_far.items,
+                }
+            })
+            .collect();
+        listener(&all);
     }
 
     /// Replaces what is read. A scope kept from before keeps its last read.
     pub(crate) fn set_scopes(&mut self, scopes: Vec<Scope>) {
         self.last_read.retain(|scope, _| scopes.contains(scope));
+        self.initial.retain(|scope, _| scopes.contains(scope));
         self.paused.retain(|scope, _| scopes.contains(scope));
         self.scopes = scopes;
     }
@@ -146,13 +245,46 @@ impl Scheduler {
         let _ = budget::save(cache, now, spent, fresh);
     }
 
-    async fn read(&self, cache: &Writer, scope: &Scope) -> Result<Read, SyncError> {
+    async fn read(
+        &self,
+        cache: &Writer,
+        scope: &Scope,
+        on_page: OnPage<'_>,
+    ) -> Result<Read, SyncError> {
         let github = self.github.as_ref();
         match scope {
-            Scope::Issues(repo) => issues::read(github, cache, repo).await,
-            Scope::ProjectItems(project) => project_items::read(github, cache, project).await,
-            Scope::Links(repo) => links::read(github, cache, repo).await,
+            Scope::Issues(repo) => issues::read(github, cache, repo, on_page).await,
+            Scope::ProjectItems(project) => {
+                project_items::read(github, cache, project, on_page).await
+            }
+            Scope::Links(repo) => links::read(github, cache, repo, on_page).await,
         }
+    }
+
+    /// Reads `scope`, telling the listener how its initial read goes if it was never done.
+    async fn read_reporting(&mut self, cache: &Writer, scope: &Scope) -> Result<Read, SyncError> {
+        if self.is_done(scope) {
+            return self.read(cache, scope, &|_| {}).await;
+        }
+        let latest = std::sync::Mutex::new(SoFar::default());
+        let on_page = |so_far: SoFar| {
+            if let Ok(mut l) = latest.lock() {
+                *l = so_far;
+            }
+            self.report(Some((scope, so_far)));
+        };
+        self.report(Some((scope, SoFar::default())));
+        let result = self.read(cache, scope, &on_page).await;
+        let so_far = latest
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ended = match result {
+            Ok(_) => (InitialPhase::Done, so_far),
+            Err(_) => (InitialPhase::Waiting, SoFar::default()),
+        };
+        self.initial.insert(scope.clone(), ended);
+        self.report(None);
+        result
     }
 
     pub(crate) async fn advance(&mut self, cache: &Writer, attention: Attention) -> Advanced {
@@ -163,6 +295,10 @@ impl Scheduler {
             changed: Changed::default(),
             failed: Vec::new(),
         };
+        self.load_initial(cache);
+        if self.scopes.iter().any(|scope| !self.is_done(scope)) {
+            self.report(None);
+        }
         let stretch = self.budget.stretch(now);
         let due: Vec<Scope> = self
             .scopes
@@ -178,7 +314,7 @@ impl Scheduler {
             }
             // A failed read is also a read: it waits its interval before trying again.
             self.last_read.insert(scope.clone(), now);
-            let result = self.read(cache, &scope).await;
+            let result = self.read_reporting(cache, &scope).await;
             fresh.extend(self.observe_rate_limits());
             match result {
                 Ok(read) => {

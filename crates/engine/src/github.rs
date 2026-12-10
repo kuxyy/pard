@@ -159,6 +159,9 @@ pub struct IssuesQuery {
 pub struct IssuesPage {
     pub issues: Vec<RemoteIssue>,
     pub has_next: bool,
+    /// The page number of the `Link` header's `rel="last"`: GitHub sends it on every page but
+    /// the last. Lets the first read say how many pages it has to go, at no extra cost.
+    pub last_page: Option<u32>,
 }
 
 /// Items per page of a Project read.

@@ -202,8 +202,15 @@ impl Github for FakeGithub {
                         .map(|i| (*i).clone())
                         .collect();
                     let has_next = matching.len() > start.saturating_add(ISSUES_PER_PAGE);
+                    let last_page = has_next
+                        .then(|| u32::try_from(matching.len().div_ceil(ISSUES_PER_PAGE)).ok())
+                        .flatten();
                     Conditional::Modified {
-                        value: IssuesPage { issues, has_next },
+                        value: IssuesPage {
+                            issues,
+                            has_next,
+                            last_page,
+                        },
                         etag: Some(current),
                     }
                 })
@@ -517,6 +524,7 @@ mod tests {
         let (page, _) = modified(first.value);
         assert_eq!(page.issues.len(), 100);
         assert!(page.has_next);
+        assert_eq!(page.last_page, Some(2), "like GitHub's Link rel=\"last\"");
         assert_eq!(page.issues[0].number, 150, "oldest update first");
         assert_eq!(first.usage, Usage::rest(1));
 
@@ -528,6 +536,7 @@ mod tests {
                 .value,
         );
         assert_eq!((page.issues.len(), page.has_next), (50, false));
+        assert_eq!(page.last_page, None);
 
         let since = scenario::at(195);
         let (page, _) = modified(

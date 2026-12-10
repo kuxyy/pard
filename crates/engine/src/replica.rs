@@ -214,6 +214,24 @@ pub(crate) fn load_cursor(
     })
 }
 
+/// Whether a Reader ever finished a full read of `scope`: its cursor is saved only then.
+pub(crate) fn has_cursor(
+    cache: &Writer,
+    reader: &'static str,
+    scope: String,
+) -> Result<bool, DbError> {
+    cache.call(move |c| {
+        let found = c
+            .query_row(
+                "SELECT 1 FROM read_cursor WHERE reader = ?1 AND scope = ?2",
+                params![reader, scope],
+                |_| Ok(()),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    })
+}
+
 pub(crate) fn save_cursor(
     cache: &Writer,
     reader: &'static str,
@@ -332,6 +350,7 @@ mod tests {
             load_cursor(&storage.cache, "issues", "a/b".into()).unwrap(),
             Cursor::default()
         );
+        assert!(!has_cursor(&storage.cache, "issues", "a/b".into()).unwrap());
         let cursor = Cursor {
             since: Some("2026-12-09T10:00:00Z".into()),
             etag: Some("\"1\"".into()),
@@ -340,6 +359,12 @@ mod tests {
         assert_eq!(
             load_cursor(&storage.cache, "issues", "a/b".into()).unwrap(),
             cursor
+        );
+        assert!(has_cursor(&storage.cache, "issues", "a/b".into()).unwrap());
+        save_cursor(&storage.cache, "links", "a/b".into(), Cursor::default()).unwrap();
+        assert!(
+            has_cursor(&storage.cache, "links", "a/b".into()).unwrap(),
+            "an empty cursor still says a full read finished"
         );
         assert_eq!(
             load_cursor(&storage.cache, "issues", "a/c".into()).unwrap(),

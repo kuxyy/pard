@@ -23,13 +23,13 @@ Updated on 2026-12-10.
 - Screens: sign-in, sources picker (nothing chosen by default, keyboard-first) and a placeholder main screen with the sync status.
 - The owner signed in through the window on Windows and the first sync ran.
 - Rate limits measured from the `x-ratelimit-*` headers and kept per hour in `rate_usage`; the Budget stretches when the account runs low and holds a limit until its reset. Secondary limits ([ADR-0011](docs/adr/0011-budget-covers-secondary-limits.md)): a `RateLimited` read pauses only its own scope for `retry-after`, and reads stay under half of each per-minute limit (on branch `feat/1-finish`).
+- Initial read with progress: each scope reports waiting, reading (pages and items so far, page total when known) and done through the `InitialReadProgress` event; the main screen shows it per scope while it runs (on branch `feat/1-finish`).
 - API checks made on 2026-12-10 are in [api-proof.md](docs/api-proof.md#milestone-1-checks).
 
 ## Next step
 
 Milestone 1, what is left:
 
-- Initial read with progress on the main screen.
 - The last check: the database matches the website for the owner's account, read-only.
 
 Then milestone 2. Milestone 0b still needs the app opened on macOS and Linux.

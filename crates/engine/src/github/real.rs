@@ -671,6 +671,19 @@ pub(crate) fn project_items_path(layout: &ProjectLayout, query: &ProjectItemsQue
     path
 }
 
+/// The page number of the `Link` header's `rel="last"`, if any.
+pub(crate) fn last_page(link: Option<&str>) -> Option<u32> {
+    let last = link?
+        .split(',')
+        .find(|part| part.contains("rel=\"last\""))?;
+    let url = last.split(['<', '>']).nth(1)?;
+    let query = url.split_once('?')?.1;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("page="))
+        .and_then(|page| page.parse().ok())
+}
+
 /// The `after` cursor of the `Link` header's next page, as GitHub wrote it (already encoded).
 pub(crate) fn next_after(link: Option<&str>) -> Option<String> {
     let next = link?
@@ -790,6 +803,7 @@ impl Github for RealGithub {
                     value: IssuesPage {
                         issues,
                         has_next: has_next_page(header_text(&answer.headers, "link")),
+                        last_page: last_page(header_text(&answer.headers, "link")),
                     },
                     etag: header_text(&answer.headers, "etag").map(str::to_string),
                 },
@@ -939,6 +953,13 @@ mod tests {
         assert!(has_next_page(Some(next)));
         assert!(!has_next_page(Some(last)));
         assert!(!has_next_page(None));
+        assert_eq!(last_page(Some(next)), Some(5));
+        assert_eq!(
+            last_page(Some(last)),
+            None,
+            "the last page has no rel=\"last\""
+        );
+        assert_eq!(last_page(None), None);
     }
 
     #[test]

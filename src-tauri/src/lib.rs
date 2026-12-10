@@ -13,7 +13,7 @@ use engine::clock::{Clock, SystemClock};
 use engine::github::real::RealGithub;
 use engine::github::real::auth::{DeviceCode, Grant, SignIn, Token};
 use engine::model::RepoRef;
-use engine::{Advanced, Attention, Engine, Sources};
+use engine::{Advanced, Attention, Engine, InitialPhase, InitialRead, Sources};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, State, WindowEvent};
@@ -112,6 +112,55 @@ pub struct SyncStatus {
     pub graphql_points: u32,
     /// For people: `issues of kuxyy/pard: …`.
     pub failures: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum InitialPhaseView {
+    /// Never fully read and not being read now (not due yet, or its last try failed).
+    Waiting,
+    Reading,
+    Done,
+}
+
+/// The first full read of one scope: `issues of kuxyy/pard`, `items of Project …`, `links of …`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct InitialReadView {
+    pub what: String,
+    pub phase: InitialPhaseView,
+    /// Read so far in this run.
+    pub pages: u32,
+    /// `null` until GitHub says (issues: from the first page) or the last page arrives.
+    pub pages_total: Option<u32>,
+    pub items: u32,
+}
+
+/// While some source was never fully read: every scope's initial read, in the order of the
+/// sources. Sent at the start of an `advance`, after each page and when a read ends; once every
+/// scope is done, no more are sent.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct InitialReadProgress {
+    pub reads: Vec<InitialReadView>,
+}
+
+impl InitialReadProgress {
+    fn from_engine(reads: &[InitialRead]) -> Self {
+        InitialReadProgress {
+            reads: reads
+                .iter()
+                .map(|r| InitialReadView {
+                    what: r.what.clone(),
+                    phase: match r.phase {
+                        InitialPhase::Waiting => InitialPhaseView::Waiting,
+                        InitialPhase::Reading => InitialPhaseView::Reading,
+                        InitialPhase::Done => InitialPhaseView::Done,
+                    },
+                    pages: r.pages,
+                    pages_total: r.pages_total,
+                    items: r.items,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// Everything the commands and the loop share.
@@ -344,6 +393,13 @@ fn report(app: &AppHandle, advanced: &Advanced) {
 /// `next_wake` or until something wakes it.
 async fn run_loop(app: AppHandle) {
     let state = app.state::<App>();
+    let progress_app = app.clone();
+    state
+        .engine
+        .on_initial_read(Arc::new(move |reads: &[InitialRead]| {
+            let _sent = InitialReadProgress::from_engine(reads).emit(&progress_app);
+        }))
+        .await;
     let mut just_refreshed = false;
     loop {
         if !state.signed_in().await {
@@ -392,7 +448,8 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
         .events(tauri_specta::collect_events![
             AuthChanged,
             Changed,
-            SyncStatus
+            SyncStatus,
+            InitialReadProgress
         ])
 }
 
@@ -473,8 +530,48 @@ mod tests {
             "authChanged",
             "changed",
             "syncStatus",
+            "initialReadProgress",
         ] {
             assert!(text.contains(name), "{name} is in the bindings");
         }
+    }
+
+    #[test]
+    fn the_initial_read_reaches_the_ui_as_is() {
+        let progress = InitialReadProgress::from_engine(&[
+            InitialRead {
+                what: "issues of kuxyy/pard".into(),
+                phase: InitialPhase::Reading,
+                pages: 2,
+                pages_total: Some(5),
+                items: 200,
+            },
+            InitialRead {
+                what: "links of kuxyy/pard".into(),
+                phase: InitialPhase::Waiting,
+                pages: 0,
+                pages_total: None,
+                items: 0,
+            },
+        ]);
+        assert_eq!(
+            progress.reads,
+            [
+                InitialReadView {
+                    what: "issues of kuxyy/pard".into(),
+                    phase: InitialPhaseView::Reading,
+                    pages: 2,
+                    pages_total: Some(5),
+                    items: 200,
+                },
+                InitialReadView {
+                    what: "links of kuxyy/pard".into(),
+                    phase: InitialPhaseView::Waiting,
+                    pages: 0,
+                    pages_total: None,
+                    items: 0,
+                },
+            ]
+        );
     }
 }

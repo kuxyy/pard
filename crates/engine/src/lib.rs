@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 pub use db::DbError;
 pub use replica::Changed;
-pub use sync::Attention;
+pub use sync::{Attention, InitialPhase, InitialRead, InitialReadListener};
 
 use clock::{Clock, Timestamp};
 use github::{AvailablePage, Github, GithubError, Usage};
@@ -175,6 +175,13 @@ impl Engine {
         }
     }
 
+    /// Hears how the initial read of each scope goes, during `advance` and only while some
+    /// scope was never fully read: at the start, after each page and when a read ends. The
+    /// counts come from the pages read anyway; no call is added.
+    pub async fn on_initial_read(&self, listener: InitialReadListener) {
+        self.scheduler.lock().await.set_listener(listener);
+    }
+
     /// What the user can choose to sync, for the sources picker: repositories most recently
     /// pushed first (up to 1,000) and Projects. Asked of GitHub each time; the spend counts
     /// against the Budget.
@@ -256,7 +263,7 @@ mod tests {
     use super::*;
     use crate::clock::FakeClock;
     use crate::github::FakeGithub;
-    use crate::github::fake::scenario::{issue, project_item};
+    use crate::github::fake::scenario::{issue, links, project_item};
     use replica::write_queue::{self, Response};
 
     const START: Timestamp = Timestamp(1_796_774_400_000); // 2026-12-09 00:00 UTC
@@ -301,6 +308,179 @@ mod tests {
         assert_eq!(first.changed.issues.len(), 1);
         assert_eq!(first.changed.project_items, ["PVTI_P_1"]);
         assert_eq!(first.next_wake, Timestamp(START.0 + 25_000));
+    }
+
+    type Reports = Arc<std::sync::Mutex<Vec<Vec<InitialRead>>>>;
+
+    /// Keeps every report the engine makes of the initial read.
+    async fn listen(engine: &Engine) -> Reports {
+        let reports: Reports = Arc::default();
+        let kept = reports.clone();
+        engine
+            .on_initial_read(Arc::new(move |all: &[InitialRead]| {
+                kept.lock().unwrap().push(all.to_vec());
+            }))
+            .await;
+        reports
+    }
+
+    fn count(engine: &Engine, sql: &'static str) -> i64 {
+        engine
+            .storage
+            .cache
+            .call(move |c| c.query_row(sql, [], |r| r.get(0)))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_initial_read_reports_its_progress_page_by_page_until_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        for n in 1..=250 {
+            github.put_issue(issue(n, 0));
+        }
+        for n in 1..=150 {
+            github.put_project_item(project_item("P", n, "Todo", 0));
+        }
+        github.put_links(&pard(), links(1, &[2, 3], &[4]));
+        let cfg = Config {
+            data_dir: dir.path().to_path_buf(),
+        };
+        let clock = Arc::new(FakeClock::at(START));
+        let shared = Deps {
+            github: github.clone(),
+            clock: clock.clone(),
+        };
+        let engine = Engine::open(cfg.clone(), shared.clone()).unwrap();
+        engine
+            .set_sources(Sources {
+                repos: vec![pard()],
+                projects: vec!["P".into()],
+            })
+            .await
+            .unwrap();
+        let reports = listen(&engine).await;
+
+        let advanced = engine.advance(Attention::Focused).await;
+        assert_eq!(advanced.failed, []);
+        let reports = std::mem::take(&mut *reports.lock().unwrap());
+
+        let what = |r: &[InitialRead]| r.iter().map(|i| i.what.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            what(&reports[0]),
+            [
+                "issues of kuxyy/pard",
+                "items of Project P",
+                "links of kuxyy/pard"
+            ]
+        );
+        assert!(
+            reports[0].iter().all(|i| i.phase == InitialPhase::Waiting),
+            "nothing was read before"
+        );
+        let rank = |phase: InitialPhase| match phase {
+            InitialPhase::Waiting => 0,
+            InitialPhase::Reading => 1,
+            InitialPhase::Done => 2,
+        };
+        for pair in reports.windows(2) {
+            for (before, after) in pair[0].iter().zip(&pair[1]) {
+                assert!(
+                    rank(before.phase) <= rank(after.phase),
+                    "{before:?} -> {after:?}"
+                );
+                assert!(before.pages <= after.pages, "{before:?} -> {after:?}");
+                assert!(before.items <= after.items, "{before:?} -> {after:?}");
+            }
+        }
+        assert!(
+            reports.iter().any(|r| r[0]
+                == InitialRead {
+                    what: "issues of kuxyy/pard".into(),
+                    phase: InitialPhase::Reading,
+                    pages: 1,
+                    pages_total: Some(3),
+                    items: 100,
+                }),
+            "the issues' total is known from the first page"
+        );
+        let last = reports.last().unwrap();
+        let ended: Vec<_> = last
+            .iter()
+            .map(|i| (i.phase, i.pages, i.pages_total, i.items))
+            .collect();
+        assert_eq!(
+            ended,
+            [
+                (InitialPhase::Done, 3, Some(3), 250),
+                (InitialPhase::Done, 2, Some(2), 150),
+                (InitialPhase::Done, 3, Some(3), 250),
+            ]
+        );
+        assert_eq!(
+            advanced.spent,
+            Usage::rest(5).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS)),
+            "progress costs no call"
+        );
+
+        // The database matches the scenario.
+        assert_eq!(count(&engine, "SELECT count(*) FROM issue"), 250);
+        assert_eq!(
+            count(
+                &engine,
+                "SELECT count(DISTINCT number) FROM issue WHERE repo = 'kuxyy/pard'"
+            ),
+            250
+        );
+        assert_eq!(
+            count(
+                &engine,
+                "SELECT count(*) FROM project_item WHERE project_id = 'P'"
+            ),
+            150
+        );
+        assert_eq!(count(&engine, "SELECT count(*) FROM issue_link"), 3);
+
+        // Done is kept: no more reports, in this run or the next.
+        let reports = listen(&engine).await;
+        github.put_issue(issue(7, 30));
+        clock.advance(60_000);
+        let again = engine.advance(Attention::Focused).await;
+        assert_eq!(again.changed.issues, ["I_7"]);
+        assert!(reports.lock().unwrap().is_empty(), "done in this run");
+        drop(engine);
+        let reopened = Engine::open(cfg, shared).unwrap();
+        let later = listen(&reopened).await;
+        reopened.advance(Attention::Focused).await;
+        assert!(later.lock().unwrap().is_empty(), "read in full before");
+    }
+
+    #[tokio::test]
+    async fn a_failed_initial_read_goes_back_to_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        let engine = Engine::open(
+            Config {
+                data_dir: dir.path().to_path_buf(),
+            },
+            deps(&github),
+        )
+        .unwrap();
+        engine
+            .set_sources(Sources {
+                repos: vec![pard()],
+                projects: vec![],
+            })
+            .await
+            .unwrap();
+        let reports = listen(&engine).await;
+        engine.advance(Attention::Focused).await;
+        let last = reports.lock().unwrap().last().cloned().unwrap();
+        assert!(
+            last.iter()
+                .all(|i| i.phase == InitialPhase::Waiting && i.pages == 0),
+            "{last:?}"
+        );
     }
 
     #[tokio::test]

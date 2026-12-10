@@ -336,3 +336,47 @@ p {
   font-size: 13px;
   line-height: 1.4;
 }
+
+/* Initial read: one row per scope, with a 4 px meter when the number of pages is known. */
+.initial-read {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 560px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.initial-read-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+}
+
+.initial-read-what {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meter {
+  grid-column: 1 / -1;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--bg-hover);
+}
+
+.meter-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+/* Unknown total: a faint full bar instead of a share. */
+.meter-fill.unknown {
+  opacity: 0.35;
+}

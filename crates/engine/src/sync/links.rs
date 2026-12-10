@@ -7,17 +7,23 @@
 use crate::db::Writer;
 use crate::github::{Github, LinksQuery};
 use crate::model::RepoRef;
-use crate::replica;
+use crate::replica::{self, Cursor};
 
-use super::{Read, SyncError};
+use super::{OnPage, Read, SoFar, SyncError};
 
+/// Links have no `since`; the cursor only records that a full read finished once.
+pub(crate) const READER: &str = "links";
+
+/// Reads the links of every open issue of one repository. `on_page` hears after each page.
 pub(crate) async fn read(
     github: &dyn Github,
     cache: &Writer,
     repo: &RepoRef,
+    on_page: OnPage<'_>,
 ) -> Result<Read, SyncError> {
     let mut result = Read::default();
     let mut after = None;
+    let mut so_far = SoFar::default();
     loop {
         let answer = github
             .list_issue_links(LinksQuery {
@@ -26,14 +32,18 @@ pub(crate) async fn read(
             })
             .await?;
         result.usage = result.usage.plus(answer.usage);
+        let has_next = answer.value.end_cursor.is_some();
+        so_far.page(answer.value.issues.len(), None, has_next);
         result
             .changed
             .extend(replica::apply_links(cache, answer.value.issues)?);
+        on_page(so_far);
         match answer.value.end_cursor {
             Some(next) => after = Some(next),
             None => break,
         }
     }
+    replica::save_cursor(cache, READER, repo.full_name(), Cursor::default())?;
     Ok(result)
 }
 
@@ -58,7 +68,9 @@ mod tests {
         github.put_issue(closed);
         github.put_links(&repo(), links(1, &[2, 3], &[]));
 
-        let first = read(&github, &storage.cache, &repo()).await.unwrap();
+        let first = read(&github, &storage.cache, &repo(), &|_| {})
+            .await
+            .unwrap();
         assert_eq!(first.changed.links, ["I_1"]);
         assert_eq!(
             first.usage,
@@ -67,10 +79,14 @@ mod tests {
         );
 
         github.put_links(&repo(), links(9, &[], &[1]));
-        let second = read(&github, &storage.cache, &repo()).await.unwrap();
+        let second = read(&github, &storage.cache, &repo(), &|_| {})
+            .await
+            .unwrap();
         assert_eq!(second.changed.links, ["I_9"]);
 
-        let third = read(&github, &storage.cache, &repo()).await.unwrap();
+        let third = read(&github, &storage.cache, &repo(), &|_| {})
+            .await
+            .unwrap();
         assert!(third.changed.is_empty());
     }
 }

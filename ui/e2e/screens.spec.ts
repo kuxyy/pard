@@ -215,6 +215,49 @@ test("the main screen shows the sync spend, failures and changed ids", async ({ 
   expect(await calls(page, "sign_out")).toHaveLength(1);
 });
 
+test("the main screen shows the initial read of each source, then the normal status", async ({ page }) => {
+  await signedIn(page, { repos: ["kuxyy/pard"], projects: ["PVT_roadmap"] });
+  await page.goto("/");
+  await expect(page.getByText("Waiting for the first read.")).toBeVisible();
+
+  const reading = [
+    { what: "issues of kuxyy/pard", phase: "Done", pages: 3, pages_total: 3, items: 250 },
+    { what: "items of Project PVT_roadmap", phase: "Reading", pages: 2, pages_total: null, items: 200 },
+    { what: "links of kuxyy/pard", phase: "Waiting", pages: 0, pages_total: null, items: 0 },
+  ];
+  await emit(page, "initial-read-progress", { reads: reading });
+  const list = page.getByRole("list", { name: "Initial read" });
+  await expect(list.getByRole("listitem")).toHaveText([
+    /issues of kuxyy\/pard\s*done · 250 items/,
+    /items of Project PVT_roadmap\s*page 2 · 200 items/,
+    /links of kuxyy\/pard\s*waiting/,
+  ]);
+  await expect(page.getByRole("progressbar", { name: "issues of kuxyy/pard" })).toHaveAttribute("aria-valuenow", "100");
+  await expect(page.getByRole("progressbar", { name: "items of Project PVT_roadmap" })).not.toHaveAttribute(
+    "aria-valuenow",
+    /.*/,
+  );
+  await expect(page.getByText("Waiting for the first read.")).toHaveCount(0);
+
+  await emit(page, "initial-read-progress", {
+    reads: [
+      reading[0],
+      { ...reading[1], phase: "Done", pages: 3, pages_total: 3, items: 230 },
+      { ...reading[2], phase: "Reading", pages: 1, pages_total: 4, items: 100 },
+    ],
+  });
+  await expect(list.getByRole("listitem").nth(2)).toContainText("page 1 of 4 · 100 items");
+  await expect(page.getByRole("progressbar", { name: "links of kuxyy/pard" })).toHaveAttribute("aria-valuenow", "25");
+  await page.screenshot({ path: "test-results/main-initial-read.png" });
+
+  await emit(page, "initial-read-progress", {
+    reads: reading.map((r) => ({ ...r, phase: "Done" })),
+  });
+  await emit(page, "sync-status", { rest_requests: 6, graphql_points: 8, failures: [] });
+  await expect(list).toHaveCount(0);
+  await expect(page.getByText("Last read: 6 REST requests, 8 GraphQL points.")).toBeVisible();
+});
+
 /** Sets an answer before the page's first command runs. */
 async function answerBeforeLoad(page: Page, cmd: string, value: unknown): Promise<void> {
   await page.addInitScript(

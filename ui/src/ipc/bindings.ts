@@ -25,6 +25,7 @@ export const commands = {
 export const events = {
 	authChanged: makeEvent<AuthChanged_Serialize, AuthChanged_Deserialize>("auth-changed"),
 	changed: makeEvent<Changed, Changed>("changed"),
+	initialReadProgress: makeEvent<InitialReadProgress_Serialize, InitialReadProgress_Deserialize>("initial-read-progress"),
 	syncStatus: makeEvent<SyncStatus, SyncStatus>("sync-status"),
 };
 
@@ -128,6 +129,60 @@ export type DeviceCodeView = {
 };
 
 export type Entity = "Issues" | "ProjectItems" | "Links";
+
+export type InitialPhaseView = 
+/**  Never fully read and not being read now (not due yet, or its last try failed). */
+"Waiting" | "Reading" | "Done";
+
+/**
+ *  While some source was never fully read: every scope's initial read, in the order of the
+ *  sources. Sent at the start of an `advance`, after each page and when a read ends; once every
+ *  scope is done, no more are sent.
+ */
+export type InitialReadProgress = InitialReadProgress_Serialize | InitialReadProgress_Deserialize;
+
+/**
+ *  While some source was never fully read: every scope's initial read, in the order of the
+ *  sources. Sent at the start of an `advance`, after each page and when a read ends; once every
+ *  scope is done, no more are sent.
+ */
+export type InitialReadProgress_Deserialize = {
+	reads: InitialReadView_Deserialize[],
+};
+
+/**
+ *  While some source was never fully read: every scope's initial read, in the order of the
+ *  sources. Sent at the start of an `advance`, after each page and when a read ends; once every
+ *  scope is done, no more are sent.
+ */
+export type InitialReadProgress_Serialize = {
+	reads: InitialReadView_Serialize[],
+};
+
+/**  The first full read of one scope: `issues of kuxyy/pard`, `items of Project …`, `links of …`. */
+export type InitialReadView = InitialReadView_Serialize | InitialReadView_Deserialize;
+
+/**  The first full read of one scope: `issues of kuxyy/pard`, `items of Project …`, `links of …`. */
+export type InitialReadView_Deserialize = {
+	what: string,
+	phase: InitialPhaseView,
+	/**  Read so far in this run. */
+	pages: number,
+	/**  `null` until GitHub says (issues: from the first page) or the last page arrives. */
+	pages_total?: number | null,
+	items: number,
+};
+
+/**  The first full read of one scope: `issues of kuxyy/pard`, `items of Project …`, `links of …`. */
+export type InitialReadView_Serialize = {
+	what: string,
+	phase: InitialPhaseView,
+	/**  Read so far in this run. */
+	pages: number,
+	/**  `null` until GitHub says (issues: from the first page) or the last page arrives. */
+	pages_total: number | null,
+	items: number,
+};
 
 /**  Repositories as `owner/name`, Projects by `node_id`. */
 export type SourcesView = {

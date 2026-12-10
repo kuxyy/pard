@@ -12,13 +12,15 @@ type Screen =
   | { name: "sources"; current: SourcesView }
   | { name: "main"; current: SourcesView };
 
+const EMPTY_FEED: SyncFeed = { last: null, changedIds: 0, initial: [] };
+
 export function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [screen, setScreen] = useState<Screen>({ name: "starting" });
   // Bumped on every new sign-in problem so the sign-in screen starts over.
   const [attempt, setAttempt] = useState(0);
   // Kept here so it survives a visit to the sources screen.
-  const [feed, setFeed] = useState<SyncFeed>({ last: null, changedIds: 0 });
+  const [feed, setFeed] = useState<SyncFeed>(EMPTY_FEED);
 
   // Signed in: the first run goes to the picker, a later one straight to the main screen.
   const enter = useCallback(async () => {
@@ -48,12 +50,13 @@ export function App() {
     }
   });
   useEvent(events.syncStatus, (last) => setFeed((f) => ({ ...f, last })));
+  useEvent(events.initialReadProgress, (p) => setFeed((f) => ({ ...f, initial: p.reads })));
   useEvent(events.changed, (c) => setFeed((f) => ({ ...f, changedIds: f.changedIds + c.ids.length })));
 
   const signOut = async () => {
     await commands.signOut().catch(() => {});
     setAttempt((n) => n + 1);
-    setFeed({ last: null, changedIds: 0 });
+    setFeed(EMPTY_FEED);
     setScreen({ name: "signed-out", problem: null });
   };
 

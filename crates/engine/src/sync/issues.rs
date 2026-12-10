@@ -14,21 +14,24 @@ use crate::github::{Conditional, Github, IssuesQuery};
 use crate::model::RepoRef;
 use crate::replica::{self, Cursor};
 
-use super::{Read, SyncError};
+use super::{OnPage, Read, SoFar, SyncError};
 
-const READER: &str = "issues";
+pub(crate) const READER: &str = "issues";
 
-/// Reads one repository's issues that changed since the last read.
+/// Reads one repository's issues that changed since the last read. `on_page` hears after each
+/// page.
 pub(crate) async fn read(
     github: &dyn Github,
     cache: &Writer,
     repo: &RepoRef,
+    on_page: OnPage<'_>,
 ) -> Result<Read, SyncError> {
     let cursor = replica::load_cursor(cache, READER, repo.full_name())?;
     let mut result = Read::default();
     let mut latest = cursor.since.clone();
     let mut first_etag = None;
     let mut page = 1;
+    let mut so_far = SoFar::default();
     loop {
         let answer = github
             .list_issues(IssuesQuery {
@@ -52,9 +55,11 @@ pub(crate) async fn read(
             latest = Some(newest.clone());
         }
         let has_next = issues_page.has_next;
+        so_far.page(issues_page.issues.len(), issues_page.last_page, has_next);
         result
             .changed
             .extend(replica::apply_issues(cache, issues_page.issues)?);
+        on_page(so_far);
         if !has_next {
             break;
         }
@@ -98,7 +103,9 @@ mod tests {
         let storage = Storage::open(dir.path()).unwrap();
         let github = github_with(250);
 
-        let read = read(&github, &storage.cache, &repo()).await.unwrap();
+        let read = read(&github, &storage.cache, &repo(), &|_| {})
+            .await
+            .unwrap();
 
         assert_eq!(read.changed.issues.len(), 250);
         assert_eq!(read.usage, Usage::rest(3), "three pages of 100");
@@ -110,10 +117,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let github = github_with(5);
-        read(&github, &storage.cache, &repo()).await.unwrap();
+        read(&github, &storage.cache, &repo(), &|_| {})
+            .await
+            .unwrap();
 
         // `since` moved, so the newest issue comes back once, with no change and no event.
-        let second = read(&github, &storage.cache, &repo()).await.unwrap();
+        let second = read(&github, &storage.cache, &repo(), &|_| {})
+            .await
+            .unwrap();
         assert_eq!(
             second,
             Read {
@@ -123,7 +134,9 @@ mod tests {
         );
 
         for _ in 0..3 {
-            let steady = read(&github, &storage.cache, &repo()).await.unwrap();
+            let steady = read(&github, &storage.cache, &repo(), &|_| {})
+                .await
+                .unwrap();
             assert_eq!(steady, Read::default(), "a 304 costs nothing");
         }
     }
@@ -133,13 +146,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let github = github_with(5);
-        read(&github, &storage.cache, &repo()).await.unwrap();
-        read(&github, &storage.cache, &repo()).await.unwrap();
+        read(&github, &storage.cache, &repo(), &|_| {})
+            .await
+            .unwrap();
+        read(&github, &storage.cache, &repo(), &|_| {})
+            .await
+            .unwrap();
 
         let mut edited = issue(3, 60);
         edited.title = "Renamed".into();
         github.put_issue(edited);
-        let after = read(&github, &storage.cache, &repo()).await.unwrap();
+        let after = read(&github, &storage.cache, &repo(), &|_| {})
+            .await
+            .unwrap();
 
         assert_eq!(after.changed.issues, ["I_3"]);
         assert_eq!(after.usage, Usage::rest(1));
@@ -156,14 +175,18 @@ mod tests {
         let github = github_with(120);
         {
             let storage = Storage::open(dir.path()).unwrap();
-            read(&github, &storage.cache, &repo()).await.unwrap();
+            read(&github, &storage.cache, &repo(), &|_| {})
+                .await
+                .unwrap();
         }
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(dir.path().join(format!("cache.db{suffix}")));
         }
         let storage = Storage::open(dir.path()).unwrap();
 
-        let read = read(&github, &storage.cache, &repo()).await.unwrap();
+        let read = read(&github, &storage.cache, &repo(), &|_| {})
+            .await
+            .unwrap();
 
         assert_eq!(read.changed.issues.len(), 120);
         assert_eq!(issue_count(&storage), 120);
@@ -175,7 +198,9 @@ mod tests {
         let storage = Storage::open(dir.path()).unwrap();
         let github = FakeGithub::signed_in("octo");
 
-        let error = read(&github, &storage.cache, &repo()).await.unwrap_err();
+        let error = read(&github, &storage.cache, &repo(), &|_| {})
+            .await
+            .unwrap_err();
 
         assert!(matches!(
             error,
