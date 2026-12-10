@@ -64,7 +64,7 @@ export interface MappedFields {
 }
 
 /**
- * The fields a Project maps (ADR-0014). Until its fields are loaded, or when the Project is not in
+ * The fields a Project maps (ADR-0013). Until its fields are loaded, or when the Project is not in
  * the store, the usual `Status` and `Priority` names are read, and no cycle.
  */
 export function mappedFields(project: Project | undefined): MappedFields {

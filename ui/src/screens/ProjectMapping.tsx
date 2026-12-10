@@ -11,7 +11,7 @@ interface Props {
 }
 
 /**
- * The discreet line under a chosen Project (ADR-0014, decision 3): which field plays status,
+ * The discreet line under a chosen Project (ADR-0013, decision 3): which field plays status,
  * priority and cycle. One click on a role opens a small menu of the Project's fields that can
  * play it, plus None; `↑`/`↓` move, `Enter` or `Space` pick, `Esc` closes. A role no field plays
  * says "not found", with a hint; it never blocks saving.

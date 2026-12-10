@@ -84,7 +84,7 @@ export function toSourcesView(chosen: ReadonlySet<string>, titles: ReadonlyMap<s
   return { repos, projects };
 }
 
-/** The roles a Project's fields play (ADR-0014). */
+/** The roles a Project's fields play (ADR-0013). */
 export type MappingRole = "status" | "priority" | "cycle";
 
 /** One role of the mapping line under a chosen Project: `Priority: Prioridade`. */
