@@ -31,6 +31,11 @@ export const commands = {
 	fetch: (entity: Entity, ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<SnapshotView_Serialize>("fetch", { entity, ids }, options),
 	priorityIcons: (options?: InvokeOptions) => __TAURI_INVOKE<PriorityIconsView>("priority_icons", undefined, options),
 	setPriorityIcons: (icons: PriorityIconsView, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_priority_icons", { icons }, options),
+	/**
+	 * Corrects which fields of a Project play status, priority and cycle. The UI hears it as a
+	 * `changed` of that Project and fetches it.
+	 */
+	setProjectMapping: (projectId: string, mapping: ProjectMappingView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_project_mapping", { projectId, mapping }, options),
 };
 
 /** Events */
@@ -83,6 +88,13 @@ export type AppInfo = {
 	name: string,
 	header: string,
 	version: string,
+};
+
+/**  A user assigned to an issue. */
+export type AssigneeView = {
+	login: string,
+	/**  Empty when GitHub sent none. */
+	avatar_url: string,
 };
 
 /**  Sent when the user signs in or out, or when signing in fails. */
@@ -142,7 +154,23 @@ export type DeviceCodeView = {
 
 export type Entity = "Issues" | "ProjectItems" | 
 /**  Issues whose sub-issues or dependencies changed: fetched as issues. */
-"Links";
+"Links" | 
+/**  Projects whose title, fields or mapping changed: fetched as Projects. */
+"Projects";
+
+export type FieldIterationView = {
+	id: string,
+	title: string,
+	/**  `YYYY-MM-DD`. */
+	start_date: string,
+	/**  In days. */
+	duration: number,
+};
+
+export type FieldOptionView = {
+	id: string,
+	name: string,
+};
 
 export type InitialPhaseView = 
 /**  Never fully read and not being read now (not due yet, or its last try failed). */
@@ -210,8 +238,8 @@ export type IssueView = {
 	/**  Markdown. */
 	body: string,
 	state: IssueStateView,
-	/**  Label names; colors are not read yet. */
-	labels: string[],
+	labels: LabelView[],
+	assignees: AssigneeView[],
 	/**  GitHub's ISO 8601 UTC text. */
 	updated_at: string,
 	/**  `node_id`s. */
@@ -220,8 +248,40 @@ export type IssueView = {
 	blocked_by: string[],
 };
 
+/**  An issue's label. */
+export type LabelView = {
+	name: string,
+	/**  Six hex digits without `#` (`d73a4a`); empty when GitHub sent none. */
+	color: string,
+};
+
+export type MappedPriorityOptionView = {
+	id: string,
+	name: string,
+	level: PriorityLevelView,
+};
+
+export type MappedStatusOptionView = {
+	id: string,
+	name: string,
+	meaning: StatusMeaningView,
+};
+
 /**  How the UI draws priority (a preference kept by the engine). */
 export type PriorityIconsView = "Lines" | "Bars";
+
+export type PriorityLevelView = "Urgent" | "High" | "Medium" | "Low";
+
+export type ProjectFieldTypeView = "SingleSelect" | "Iteration" | "Text" | "Number" | "Date";
+
+/**  A Project's own field; options and iterations in the Project's order. */
+export type ProjectFieldView = {
+	id: string,
+	name: string,
+	data_type: ProjectFieldTypeView,
+	options: FieldOptionView[],
+	iterations: FieldIterationView[],
+};
 
 /**  A Project item: its issue's field values (Status, Priority, ...) by field name. */
 export type ProjectItemView = ProjectItemView_Serialize | ProjectItemView_Deserialize;
@@ -246,6 +306,81 @@ export type ProjectItemView_Serialize = {
 	updated_at: string,
 };
 
+/**  Which field ids play status, priority and cycle; `null` when none does. */
+export type ProjectMappingView = ProjectMappingView_Serialize | ProjectMappingView_Deserialize;
+
+/**  Which field ids play status, priority and cycle; `null` when none does. */
+export type ProjectMappingView_Deserialize = {
+	status_field_id?: string | null,
+	priority_field_id?: string | null,
+	cycle_field_id?: string | null,
+};
+
+/**  Which field ids play status, priority and cycle; `null` when none does. */
+export type ProjectMappingView_Serialize = {
+	status_field_id: string | null,
+	priority_field_id: string | null,
+	cycle_field_id: string | null,
+};
+
+/**
+ *  A chosen Project. `title` is the one the picker showed, or the one read from GitHub; empty
+ *  while unknown.
+ */
+export type ProjectSourceView = {
+	id: string,
+	title: string,
+};
+
+/**
+ *  A chosen Project: its fields, the mapping and the mapped fields' options in the Project's
+ *  order. `fields_loaded` is false until the fields were read: a missing field is then not
+ *  known to be missing yet.
+ */
+export type ProjectView = ProjectView_Serialize | ProjectView_Deserialize;
+
+/**
+ *  A chosen Project: its fields, the mapping and the mapped fields' options in the Project's
+ *  order. `fields_loaded` is false until the fields were read: a missing field is then not
+ *  known to be missing yet.
+ */
+export type ProjectView_Deserialize = {
+	id: string,
+	/**  Empty while unknown. */
+	title: string,
+	fields: ProjectFieldView[],
+	mapping: ProjectMappingView_Deserialize,
+	status_field_name?: string | null,
+	priority_field_name?: string | null,
+	cycle_field_name?: string | null,
+	status_options: MappedStatusOptionView[],
+	priority_options: MappedPriorityOptionView[],
+	/**  The cycle field's iterations, oldest first. */
+	iterations: FieldIterationView[],
+	fields_loaded: boolean,
+};
+
+/**
+ *  A chosen Project: its fields, the mapping and the mapped fields' options in the Project's
+ *  order. `fields_loaded` is false until the fields were read: a missing field is then not
+ *  known to be missing yet.
+ */
+export type ProjectView_Serialize = {
+	id: string,
+	/**  Empty while unknown. */
+	title: string,
+	fields: ProjectFieldView[],
+	mapping: ProjectMappingView_Serialize,
+	status_field_name: string | null,
+	priority_field_name: string | null,
+	cycle_field_name: string | null,
+	status_options: MappedStatusOptionView[],
+	priority_options: MappedPriorityOptionView[],
+	/**  The cycle field's iterations, oldest first. */
+	iterations: FieldIterationView[],
+	fields_loaded: boolean,
+};
+
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
 export type SnapshotView = SnapshotView_Serialize | SnapshotView_Deserialize;
 
@@ -253,19 +388,25 @@ export type SnapshotView = SnapshotView_Serialize | SnapshotView_Deserialize;
 export type SnapshotView_Deserialize = {
 	issues: IssueView[],
 	project_items: ProjectItemView_Deserialize[],
+	/**  The chosen Projects, in source order. */
+	projects: ProjectView_Deserialize[],
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
 export type SnapshotView_Serialize = {
 	issues: IssueView[],
 	project_items: ProjectItemView_Serialize[],
+	/**  The chosen Projects, in source order. */
+	projects: ProjectView_Serialize[],
 };
 
-/**  Repositories as `owner/name`, Projects by `node_id`. */
+/**  Repositories as `owner/name`, Projects by `node_id` with their title. */
 export type SourcesView = {
 	repos: string[],
-	projects: string[],
+	projects: ProjectSourceView[],
 };
+
+export type StatusMeaningView = "Backlog" | "Todo" | "InProgress" | "Done" | "Canceled";
 
 /**  After each `advance` that read something or failed: for the sync status in Settings. */
 export type SyncStatus = {
