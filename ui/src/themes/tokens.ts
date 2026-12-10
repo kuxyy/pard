@@ -1,0 +1,81 @@
+// Semantic tokens (docs/design.md, ADR-0009). Every color and font in the UI comes from here:
+// ESLint forbids literal colors outside src/themes/.
+
+import ayuDark from "./ayu-dark.json" with { type: "json" };
+import ayuMirage from "./ayu-mirage.json" with { type: "json" };
+import ayuLight from "./ayu-light.json" with { type: "json" };
+import gruvboxDark from "./gruvbox-dark.json" with { type: "json" };
+import gruvboxLight from "./gruvbox-light.json" with { type: "json" };
+
+export const COLOR_TOKENS = [
+  "bg/app",
+  "bg/panel",
+  "bg/elevated",
+  "bg/hover",
+  "bg/selected",
+  "text/primary",
+  "text/secondary",
+  "text/muted",
+  "border/default",
+  "border/strong",
+  "accent",
+  "accent/text",
+  "danger",
+  "danger/text",
+  "status/backlog",
+  "status/todo",
+  "status/in-progress",
+  "status/done",
+  "status/canceled",
+  "priority/urgent",
+  "priority/high",
+  "priority/medium",
+  "priority/low",
+  "check/success",
+  "check/failure",
+  "check/running",
+  "check/skipped",
+  "check/queued",
+] as const;
+
+export type ColorToken = (typeof COLOR_TOKENS)[number];
+
+/** A theme as stored on disk or imported by the user: unchecked until `validateTheme` passes. */
+export interface ThemeFile {
+  name: string;
+  kind: "light" | "dark";
+  colors: Record<string, string>;
+}
+
+export const BUILT_IN_THEMES: readonly ThemeFile[] = [
+  ayuDark as ThemeFile,
+  ayuMirage as ThemeFile,
+  ayuLight as ThemeFile,
+  gruvboxDark as ThemeFile,
+  gruvboxLight as ThemeFile,
+];
+
+export const DEFAULT_THEME: ThemeFile = ayuDark as ThemeFile;
+
+/** The two font tokens. Bundled defaults: Geist and Geist Mono (see fonts.css). */
+export const DEFAULT_FONTS = {
+  "font/ui": '"Geist Variable", system-ui, sans-serif',
+  "font/mono": '"Geist Mono Variable", ui-monospace, monospace',
+} as const;
+
+/** `bg/app` becomes `--bg-app`. */
+export function cssVar(token: string): string {
+  return `--${token.replaceAll("/", "-")}`;
+}
+
+/** Sets every token as a CSS variable on `root`. Call only with a theme that passed `validateTheme`. */
+export function applyTheme(theme: ThemeFile, root: HTMLElement = document.documentElement): void {
+  for (const token of COLOR_TOKENS) {
+    const value = theme.colors[token];
+    if (value !== undefined) root.style.setProperty(cssVar(token), value);
+  }
+  for (const [token, value] of Object.entries(DEFAULT_FONTS)) {
+    root.style.setProperty(cssVar(token), value);
+  }
+  root.style.colorScheme = theme.kind;
+}

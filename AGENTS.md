@@ -45,7 +45,7 @@ A rule goes into prose here only if nothing can enforce it. If something can, it
 
 Never disable or work around a rule. An exception goes in place, with the reason written next to it. If a rule looks wrong, say so.
 
-*Enforced today: lint and format, dependencies point inward, IPC only through generated types, no `unwrap`, `expect` or direct clock reads. The other rows arrive during milestone 0b.*
+*Enforced today: lint and format, dependencies point inward, IPC only through generated types, colors and fonts only through semantic tokens, no `unwrap`, `expect` or direct clock reads. The other rows arrive during milestone 0b.*
 
 ## Docs
 
@@ -79,6 +79,7 @@ UI (npm, from the repository root):
 
 - Install: `npm --prefix ui ci`.
 - Lint and types: `npm --prefix ui run lint` and `npm --prefix ui run typecheck`.
+- Tests: `npm --prefix ui test` (Node's test runner, files `*.test.ts`).
 
 Open the app: `npx --prefix ui tauri dev` (starts the UI dev server and the window).
 

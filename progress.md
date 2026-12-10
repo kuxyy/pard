@@ -12,8 +12,8 @@ Updated on 2026-12-09.
 
 - Docs reorganized for agent work and translated to English: PRD, roadmap per milestone, architecture, API proof, glossary, design and ADRs.
 - Figma file being converted to the project's own design system (semantic color tokens with theme modes, Geist, icon inventory).
-- Milestone 0b: engine foundation merged; `Github` trait and `FakeGithub` (branch `feat/0b-github-port`) and the app shell with typed IPC (branch `feat/0b-app-shell`) waiting to merge.
+- Milestone 0b: engine foundation merged; `Github` trait and `FakeGithub` (branch `feat/0b-github-port`), the app shell with typed IPC (branch `feat/0b-app-shell`) and the semantic tokens (branch `feat/0b-tokens`) waiting to merge.
 
 ## Next step
 
-- Milestone 0b, next slices: semantic tokens with Ayu Dark and Gruvbox Dark, Geist and Geist Mono bundled, then the theme contrast test.
+- Milestone 0b, next slices: the `write_queue` table with the crash test between its confirmation steps, then open the app on Windows, macOS and Linux (the milestone's last check).
