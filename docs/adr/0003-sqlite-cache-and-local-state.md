@@ -1,7 +1,7 @@
 # ADR-0003: SQLite in two files: a disposable cache and local state
 
 - **Date:** 2026-12-08
-- **Status:** Accepted. Removes the "nothing GitHub doesn't store" principle from the initial scope.
+- **Status:** Accepted. Removes the "nothing GitHub doesn't store" principle from the initial scope. Amended by [ADR-0008](0008-engine-facade-and-replica.md): no operation depends on an atomic commit across the two files.
 
 ## Context
 

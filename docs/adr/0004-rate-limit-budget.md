@@ -1,7 +1,7 @@
 # ADR-0004: GitHub's rate limit is a budget with a 30% target
 
 - **Date:** 2026-12-08
-- **Status:** Accepted
+- **Status:** Accepted. Partially superseded by [ADR-0011](0011-budget-covers-secondary-limits.md) (point 4).
 
 ## Context
 
