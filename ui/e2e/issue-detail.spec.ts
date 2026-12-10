@@ -1,0 +1,306 @@
+import { expect, test, type Page } from "@playwright/test";
+import { answer, EMPTY_SNAPSHOT, emit, issueView, itemView, manySnapshot, mockIpc } from "./tauri-mock.ts";
+
+const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
+
+const AVAILABLE = {
+  repos: [{ full_name: "kuxyy/pard", private: false, archived: false }],
+  projects: [{ id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false }],
+};
+
+/** Signed in with kuxyy/pard and the Projects given, with `snapshot` answering `snapshot`. */
+function withSnapshot(page: Page, snapshot: unknown, projects: string[] = ["PVT_roadmap"]) {
+  return mockIpc(page, {
+    app_info: APP_INFO,
+    auth_state: true,
+    sources: { repos: ["kuxyy/pard"], projects },
+    available_sources: AVAILABLE,
+    set_sources: null,
+    sign_out: null,
+    snapshot,
+    fetch: EMPTY_SNAPSHOT,
+  });
+}
+
+const RICH_BODY = [
+  "## Why",
+  "",
+  "The sync loop **stalls** after a `RateLimited` read. See [the docs](https://github.com/kuxyy/pard).",
+  "",
+  "- Reads pause per scope",
+  "- The Budget stretches intervals",
+  "",
+  "### Plan",
+  "",
+  "- [x] Reproduce with `FakeGithub`",
+  "- [ ] Fix the scheduler",
+  "",
+  "| Limit | Target |",
+  "|---|---|",
+  "| REST | 1,500 |",
+  "| GraphQL | 1,500 |",
+  "",
+  "```rust",
+  "fn next_wake(&self) -> Instant {",
+  "    self.due.min()",
+  "}",
+  "```",
+  "",
+  '<img src="x" onerror="window.__ranHtml = true"> <script>window.__ranHtml = true</script>',
+].join("\n");
+
+const SMALL = {
+  issues: [
+    {
+      ...issueView(1, "Fix the sync loop"),
+      body: RICH_BODY,
+      labels: ["bug", "engine"],
+      updated_at: "2026-12-08T12:00:00Z",
+      sub_issues: ["I_2", "I_99"],
+      blocked_by: ["I_3"],
+    },
+    { ...issueView(2, "Write the list docs"), labels: ["docs"], updated_at: "2026-12-07T00:00:00Z" },
+    { ...issueView(3, "Sync status bar"), updated_at: "2026-12-06T00:00:00Z" },
+    { ...issueView(4, "Old idea"), state: "Closed" },
+  ],
+  project_items: [
+    itemView(1, "PVT_roadmap", { Status: "In progress", Priority: "P0", Estimate: "3", Iteration: "Cycle 4" }),
+    itemView(2, "PVT_roadmap", { Status: "Todo", Priority: "P2" }),
+    itemView(3, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
+  ],
+};
+
+const issues = (page: Page) => page.getByRole("listbox", { name: "Issues" });
+const selected = (page: Page) => issues(page).locator('[role="option"][aria-selected="true"]');
+const detail = (page: Page) => page.locator(".issue-detail");
+const detailOf = (page: Page, key: string) => page.getByRole("region", { name: `Issue ${key}` });
+
+/** The list order is: Todo #2, #3; In progress #1; Closed #4. Moves the focus to `#1` and opens it. */
+async function openFirstIssue(page: Page) {
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  await page.keyboard.press("Enter");
+  await expect(detailOf(page, "kuxyy/pard#1")).toBeVisible();
+}
+
+test("Enter opens the detail with the Markdown rendered and the fields on the side; raw HTML never runs", async ({
+  page,
+}) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await openFirstIssue(page);
+  const d = detailOf(page, "kuxyy/pard#1");
+  await expect(issues(page)).toBeHidden();
+
+  await expect(d.getByRole("heading", { level: 1, name: "Fix the sync loop" })).toBeVisible();
+  await expect(d.locator(".detail-meta")).toHaveText(/kuxyy\/pard#1\s*Open/);
+  const body = d.getByLabel("Description");
+  await expect(body.getByRole("heading", { level: 2, name: "Why" })).toBeVisible();
+  await expect(body.locator("strong")).toHaveText("stalls");
+  await expect(body.getByRole("table")).toContainText("GraphQL");
+  await expect(body.getByRole("cell", { name: "1,500" }).first()).toBeVisible();
+  await expect(body.locator("pre code")).toContainText("fn next_wake(&self) -> Instant {");
+  const tasks = body.getByRole("checkbox");
+  await expect(tasks).toHaveCount(2);
+  await expect(tasks.first()).toBeChecked();
+  await expect(tasks.last()).not.toBeChecked();
+  await expect(body.getByRole("link", { name: "the docs" })).toHaveAttribute("href", "https://github.com/kuxyy/pard");
+  // Raw HTML is shown as text: no element, no script run.
+  await expect(body).toContainText("<script>window.__ranHtml = true</script>");
+  await expect(body.locator("img, script")).toHaveCount(0);
+  expect(await page.evaluate(() => (window as { __ranHtml?: boolean }).__ranHtml)).toBeUndefined();
+  // A link does not navigate the app's window.
+  await body.getByRole("link", { name: "the docs" }).click();
+  await expect(d).toBeVisible();
+  expect(page.url()).toBe("http://localhost:1420/");
+
+  const side = d.getByRole("complementary", { name: "Fields" });
+  await expect(side).toContainText("StatusIn progress");
+  await expect(side).toContainText("PriorityP0");
+  await expect(side).toContainText("Labelsbugengine");
+  await expect(side).toContainText("Estimate3");
+  await expect(side).toContainText("IterationCycle 4");
+  await expect(side.getByLabel("Sub-issues")).toContainText("pard#2Write the list docs");
+  await expect(side.getByLabel("Sub-issues")).toContainText("Not in the chosen sources");
+  await expect(side.getByLabel("Blocked by")).toContainText("pard#3Sync status bar");
+  await expect(side).toContainText("UpdatedDec 8, 2026");
+  await page.screenshot({ path: "test-results/issue-detail.png" });
+  await d.locator(".detail-main").evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await page.screenshot({ path: "test-results/issue-detail-bottom.png" });
+});
+
+test("Esc goes back to the list with the focused row and the scroll it had", async ({ page }) => {
+  await withSnapshot(page, manySnapshot(2000));
+  await page.goto("/");
+  await expect(selected(page)).toBeVisible();
+  for (let n = 0; n < 40; n++) await page.keyboard.press("j");
+  const key = await selected(page).getAttribute("data-key");
+  const scroll = await issues(page).evaluate((el) => el.scrollTop);
+  expect(scroll).toBeGreaterThan(0);
+
+  await page.keyboard.press("Enter");
+  await expect(detailOf(page, key ?? "")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(detail(page)).toHaveCount(0);
+  await expect(issues(page)).toBeFocused();
+  await expect(selected(page)).toHaveAttribute("data-key", key ?? "");
+  expect(await issues(page).evaluate((el) => el.scrollTop)).toBe(scroll);
+  await expect(selected(page)).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("j"); // the list has the keys again
+  await expect(selected(page)).not.toHaveAttribute("data-key", key ?? "");
+});
+
+test("J/K in the detail walk the list order, and Esc lands on the last issue seen", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
+  await page.keyboard.press("Enter");
+  await expect(detailOf(page, "kuxyy/pard#2")).toBeVisible();
+  await page.keyboard.press("j");
+  await expect(detailOf(page, "kuxyy/pard#3")).toBeVisible();
+  await page.keyboard.press("J"); // across the In progress header
+  await expect(detailOf(page, "kuxyy/pard#1")).toBeVisible();
+  await page.keyboard.press("k");
+  await expect(detailOf(page, "kuxyy/pard#3")).toBeVisible();
+  // Arrows scroll the description instead.
+  await page.keyboard.press("ArrowDown");
+  await expect(detailOf(page, "kuxyy/pard#3")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
+});
+
+test("a sub-issue in the store opens by keyboard from the side panel", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await openFirstIssue(page);
+  const link = page.getByRole("button", { name: "kuxyy/pard#2 Write the list docs" });
+  await link.focus();
+  await page.keyboard.press("Enter");
+  await expect(detailOf(page, "kuxyy/pard#2")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
+});
+
+test("G I goes to the issue list and G S to the sources; a G waits about a second for its letter", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await openFirstIssue(page);
+
+  await page.keyboard.press("g");
+  await page.keyboard.press("i");
+  await expect(detail(page)).toHaveCount(0);
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+
+  await page.keyboard.press("g");
+  await page.keyboard.press("s");
+  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
+  await page.keyboard.press("G");
+  await page.keyboard.press("I");
+  await expect(issues(page)).toBeVisible();
+
+  // A G left waiting longer than the timeout does nothing with the next letter.
+  await page.keyboard.press("Enter");
+  await expect(detail(page)).toHaveCount(1);
+  await page.keyboard.press("g");
+  await page.waitForTimeout(1200);
+  await page.keyboard.press("i");
+  await expect(detail(page)).toHaveCount(1);
+
+  // While typing, G and S are just letters.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("/");
+  await page.keyboard.type("gs");
+  await expect(page.getByRole("searchbox", { name: "Filter by title" })).toHaveValue("gs");
+  await expect(issues(page)).toBeVisible();
+});
+
+test("an open issue removed by a changed event goes back to the list", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await openFirstIssue(page);
+  await answer(page, "fetch", EMPTY_SNAPSHOT);
+  await emit(page, "changed", { entity: "Issues", ids: ["I_1"] });
+  await expect(detail(page)).toHaveCount(0);
+  await expect(issues(page)).toBeVisible();
+  await expect(issues(page).locator('[data-key="kuxyy/pard#1"]')).toHaveCount(0);
+  // It stays closed when the issue comes back.
+  await answer(page, "fetch", { issues: [SMALL.issues[0]], project_items: [] });
+  await emit(page, "changed", { entity: "Issues", ids: ["I_1"] });
+  await expect(issues(page).locator('[data-key="kuxyy/pard#1"]')).toHaveCount(1);
+  await expect(detail(page)).toHaveCount(0);
+
+  // A change to the open issue keeps the detail open and shows the new value. The list's focus
+  // came back to #1 with it; K moves to #3, above it.
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  await page.keyboard.press("k");
+  await page.keyboard.press("Enter");
+  await expect(detailOf(page, "kuxyy/pard#3")).toBeVisible();
+  await answer(page, "fetch", { issues: [{ ...SMALL.issues[2], title: "Sync status bar, again" }], project_items: [] });
+  await emit(page, "changed", { entity: "Issues", ids: ["I_3"] });
+  await expect(detailOf(page, "kuxyy/pard#3").getByRole("heading", { level: 1 })).toHaveText("Sync status bar, again");
+});
+
+test("with 2,000 issues the detail opens in under 100 ms", async ({ page }) => {
+  await withSnapshot(page, manySnapshot(2000));
+  await page.goto("/");
+  await expect(selected(page)).toBeVisible();
+  for (let n = 0; n < 10; n++) await page.keyboard.press("j");
+
+  // Timed in the page: from the Enter keydown to the detail in the DOM, and to the next frame.
+  await page.evaluate(() => {
+    const w = window as unknown as Record<string, number>;
+    window.addEventListener("keydown", () => (w.__enterAt = performance.now()), { capture: true, once: true });
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(".issue-detail h1") === null) return;
+      observer.disconnect();
+      w.__shownAt = performance.now();
+      requestAnimationFrame(() => (w.__paintedAt = performance.now()));
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => "__paintedAt" in window, undefined, { polling: "raf" });
+  const t = await page.evaluate(() => {
+    const w = window as unknown as Record<string, number>;
+    return { shown: (w.__shownAt ?? 0) - (w.__enterAt ?? 0), painted: (w.__paintedAt ?? 0) - (w.__enterAt ?? 0) };
+  });
+  console.log(
+    `open an issue with 2,000 issues: ${t.shown.toFixed(1)} ms from Enter to the detail in the DOM, ` +
+      `${t.painted.toFixed(1)} ms to the next frame (Vite dev server)`,
+  );
+  expect(t.shown).toBeLessThan(100);
+  await expect(detail(page)).toBeVisible();
+});
+
+test("offline, the app shows the list of 2,000 issues in under 1 s", async ({ page }) => {
+  // Nothing may leave the machine: every request outside the dev server fails.
+  const outside: string[] = [];
+  await page.route(
+    (url) => url.hostname !== "localhost",
+    (route) => {
+      outside.push(route.request().url());
+      return route.abort("internetdisconnected");
+    },
+  );
+  await withSnapshot(page, manySnapshot(2000));
+  await page.goto("/");
+  await page.waitForFunction(() => document.querySelector('[role="option"]') !== null, undefined, { polling: "raf" });
+  const sinceNavigation = await page.evaluate(() => performance.now());
+  console.log(`offline, list with 2,000 issues ${sinceNavigation.toFixed(0)} ms after navigation (Vite dev server)`);
+  expect(sinceNavigation).toBeLessThan(1000);
+  expect(outside).toEqual([]);
+});
+
+test("the detail of an issue without a Project or description says so", async ({ page }) => {
+  await withSnapshot(page, { issues: [issueView(5, "Untriaged")], project_items: [] }, []);
+  await page.goto("/");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#5");
+  await page.keyboard.press("Enter");
+  const d = detailOf(page, "kuxyy/pard#5");
+  await expect(d.getByLabel("Description")).toHaveText("No description.");
+  await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("StatusNo status");
+  await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("PriorityNo priority");
+  await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("LabelsNone");
+});

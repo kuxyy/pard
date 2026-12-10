@@ -1,7 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import type { InitialReadView, SourcesView, SyncStatus } from "../ipc/bindings.ts";
 import type { StoreState } from "../store/sync.ts";
 import { IssueList } from "./IssueList.tsx";
+import { IssueDetail } from "./IssueDetail.tsx";
+import { issueDetail } from "./issue-detail.ts";
 import { initialReadPercent, initialReadRunning, initialReadText } from "./initial-read.ts";
 
 /**
@@ -20,12 +22,16 @@ interface Props {
   store: StoreState;
   onOpenSources: () => void;
   onSignOut: () => void;
-  /** An issue opened from the list, by key `owner/name#12`. */
+  /** The issue open in the detail, by key `owner/name#12`, or `null` for the list. */
+  openIssue: string | null;
+  /** Opens an issue in the detail: from the list, `J`/`K` in the detail or a link. */
   onOpenIssue: (key: string) => void;
+  /** Back from the detail to the list. */
+  onCloseIssue: () => void;
 }
 
 /** The start screen: the issue list, with what is synced and how the sync is doing below it. */
-export function Main({ sources, feed, store, onOpenSources, onSignOut, onOpenIssue }: Props) {
+export function Main({ sources, feed, store, onOpenSources, onSignOut, openIssue, onOpenIssue, onCloseIssue }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
   useEffect(() => {
@@ -40,6 +46,10 @@ export function Main({ sources, feed, store, onOpenSources, onSignOut, onOpenIss
   }, [onOpenSources]);
 
   const { last, changedIds, initial } = feed;
+  const detail = useMemo(
+    () => (openIssue === null ? null : issueDetail(store.store, openIssue, sources.projects)),
+    [store.store, openIssue, sources.projects],
+  );
 
   return (
     <main className="screen main">
@@ -55,7 +65,16 @@ export function Main({ sources, feed, store, onOpenSources, onSignOut, onOpenIss
         </button>
       </header>
 
-      <IssueList store={store.store} projectOrder={sources.projects} onOpen={onOpenIssue} />
+      <div className="workspace">
+        <IssueList
+          store={store.store}
+          projectOrder={sources.projects}
+          onOpen={onOpenIssue}
+          open={detail === null ? null : openIssue}
+          onClose={onCloseIssue}
+        />
+        {detail !== null && <IssueDetail detail={detail} onOpen={onOpenIssue} onBack={onCloseIssue} />}
+      </div>
 
       <section className="status" aria-label="Sync status">
         <p>

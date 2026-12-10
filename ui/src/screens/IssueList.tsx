@@ -18,13 +18,22 @@ import {
   type Row,
 } from "./issue-list.ts";
 import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
+import { detailAction, stepOpen } from "./issue-detail.ts";
+import { isTyping } from "../keys.ts";
 
 interface Props {
   store: Store;
   /** The chosen Projects in source order: an issue in several takes the first one's status. */
   projectOrder: readonly string[];
-  /** `Enter` (or a double click) on an issue, with its key `owner/name#12`. */
+  /** `Enter` (or a double click) on an issue, with its key `owner/name#12`; also `J`/`K` in the detail. */
   onOpen: (key: string) => void;
+  /**
+   * The issue open in the detail, or `null`. While one is open the list is covered but kept,
+   * with its filters, focus and scroll, and it turns `J`/`K` into the next or previous issue in
+   * its order and `Esc` into `onClose`.
+   */
+  open: string | null;
+  onClose: () => void;
 }
 
 /** Rows rendered above and below the viewport, so a fast scroll shows no gap. */
@@ -37,9 +46,16 @@ const ANY = "\u0000any";
  * virtualized (only the rows in view are in the DOM). `J`/`K` or the arrows move, `Enter` opens,
  * `/` goes to the text filter and `Esc` clears it, then leaves it.
  */
-export function IssueList({ store, projectOrder, onOpen }: Props) {
+export function IssueList({ store, projectOrder, onOpen, open, onClose }: Props) {
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
-  const [focused, setFocused] = useState<string | null>(null);
+  const [focused, setFocused] = useState<string | null>(open);
+  // The focus follows the open issue, also one opened from a link, so going back lands on it.
+  const [followed, setFollowed] = useState(open);
+  if (open !== followed) {
+    setFollowed(open);
+    if (open !== null) setFocused(open);
+  }
+  const covered = open !== null;
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
@@ -66,6 +82,13 @@ export function IssueList({ store, projectOrder, onOpen }: Props) {
   }, []);
 
   useEffect(() => scroller.current?.focus(), []);
+
+  // Back from the detail: the keys return to the list, at the scroll it had.
+  const wasCovered = useRef(covered);
+  useEffect(() => {
+    if (wasCovered.current && !covered) scroller.current?.focus();
+    wasCovered.current = covered;
+  }, [covered]);
 
   // The focused issue stays in view, with its group header when it is the group's first. Only a
   // focus change scrolls: new data alone must not pull the view back.
@@ -94,6 +117,18 @@ export function IssueList({ store, projectOrder, onOpen }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target instanceof HTMLElement ? e.target : null;
+      if (open !== null) {
+        const action = detailAction(e, isTyping(target));
+        if (action === null) return;
+        e.preventDefault();
+        if (action === "back") {
+          onClose();
+          return;
+        }
+        const next = stepOpen(rows, open, action === "next" ? 1 : -1);
+        if (next !== null) onOpen(next);
+        return;
+      }
       // A focused button or link keeps its own Enter and Space.
       if ((target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement) && e.key === "Enter") return;
       const field =
@@ -131,7 +166,7 @@ export function IssueList({ store, projectOrder, onOpen }: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [rows, activeKey, filters.text, onOpen, filter]);
+  }, [rows, activeKey, filters.text, onOpen, filter, open, onClose]);
 
   const { start, end } = visibleRange(offsets, scrollTop, viewport, OVERSCAN);
   const rendered: { row: Row; index: number }[] = [];
@@ -141,7 +176,9 @@ export function IssueList({ store, projectOrder, onOpen }: Props) {
   }
 
   return (
-    <section className="issue-list" aria-label="Issue list">
+    // Covered, not unmounted: `visibility: hidden` keeps the scroll and the row heights, and takes
+    // the list out of the focus order and the accessibility tree.
+    <section className={covered ? "issue-list covered" : "issue-list"} aria-label="Issue list">
       <div className="filters">
         <input
           ref={search}

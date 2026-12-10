@@ -17,9 +17,9 @@ First usable screen: browse issues by keyboard only.
 
 ## How to check
 
-- Open an issue in under 100 ms with 2,000 issues in the database.
-- Open the app and see the list in under 1 s, offline.
-- List scrolling measured on Linux (WebKitGTK).
+- Open an issue in under 100 ms with 2,000 issues in the database. Measured on 2026-12-10 in `ui/e2e/issue-detail.spec.ts` (Chromium, Vite dev server, Windows): 25 ms from the `Enter` keydown to the detail in the DOM, 25 ms to the next frame.
+- Open the app and see the list in under 1 s, offline. Measured on 2026-12-10 in the same file, with the snapshot from the IPC mock and every request outside the dev server refused: the first row 197 ms after navigation with 2,000 issues; the list renders 58 ms after the snapshot answers. The engine reads that snapshot in about 20 ms (decision log, 2026-12-10).
+- List scrolling measured on Linux (WebKitGTK). Not measured yet: it needs a Linux machine; the work so far ran on Windows.
 
 ## Out of this milestone
 

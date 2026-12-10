@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { commands, events, type AppInfo, type SourcesView } from "./ipc/bindings.ts";
 import { problemText, useEvent } from "./ipc/use-event.ts";
 import { SignIn } from "./screens/SignIn.tsx";
@@ -6,6 +6,8 @@ import { Sources } from "./screens/Sources.tsx";
 import { Main, type SyncFeed } from "./screens/Main.tsx";
 import { isEmpty } from "./screens/sources-list.ts";
 import { useStore } from "./store/use-store.ts";
+import { issueByKey } from "./store/store.ts";
+import { GO_TIMEOUT_MS, goKey, isTyping, type Jump } from "./keys.ts";
 
 type Screen =
   | { name: "starting" }
@@ -59,8 +61,22 @@ export function App() {
   useEvent(events.initialReadProgress, (p) => setFeed((f) => ({ ...f, initial: p.reads })));
   useEvent(events.changed, (c) => setFeed((f) => ({ ...f, changedIds: f.changedIds + c.ids.length })));
 
-  // The hook for the issue detail screen, which arrives in the next slice: opening does nothing yet.
-  const openIssue = useCallback(() => {}, []);
+  // The issue open in the detail, by key; `null` shows the list.
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const closeIssue = useCallback(() => setOpenKey(null), []);
+  // An open issue a `changed` patch removed from the store: back to the list.
+  if (openKey !== null && store.loaded && issueByKey(store.store, openKey) === undefined) setOpenKey(null);
+
+  // G followed by a letter jumps between screens (src/keys.ts).
+  const jump = (to: Jump) => {
+    if (to === "issues") {
+      setOpenKey(null);
+      if (screen.name === "sources" && !isEmpty(screen.current)) setScreen({ name: "main", current: screen.current });
+    } else if (screen.name === "main") {
+      setScreen({ name: "sources", current: screen.current });
+    }
+  };
+  useGoKeys(screen.name === "main" || screen.name === "sources", jump);
 
   const signOut = async () => {
     await commands.signOut().catch(() => {});
@@ -90,8 +106,39 @@ export function App() {
           store={store}
           onOpenSources={() => setScreen({ name: "sources", current: screen.current })}
           onSignOut={signOut}
-          onOpenIssue={openIssue}
+          openIssue={openKey}
+          onOpenIssue={setOpenKey}
+          onCloseIssue={closeIssue}
         />
       );
   }
+}
+
+/** Listens for `G` + letter while `active`; a `G` waits `GO_TIMEOUT_MS` for its letter. */
+function useGoKeys(active: boolean, onJump: (to: Jump) => void) {
+  const pending = useRef(false);
+  // The latest handler, so a render between `G` and its letter does not drop the `G`.
+  const latest = useRef(onJump);
+  useEffect(() => {
+    latest.current = onJump;
+  });
+  useEffect(() => {
+    if (!active) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onKey = (e: KeyboardEvent) => {
+      const step = goKey(pending.current, e, isTyping(e.target));
+      pending.current = step.pending;
+      clearTimeout(timer);
+      if (step.pending) timer = setTimeout(() => (pending.current = false), GO_TIMEOUT_MS);
+      if (step.consumed) e.preventDefault();
+      if (step.jump !== null) latest.current(step.jump);
+    };
+    // Capture: the sequence is read before a screen's own keys.
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      clearTimeout(timer);
+      pending.current = false;
+    };
+  }, [active]);
 }

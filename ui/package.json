@@ -17,7 +17,9 @@
     "@fontsource-variable/geist-mono": "5.3.1",
     "@tauri-apps/api": "2.13.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1"
   },
   "devDependencies": {
     "@eslint/css": "2.0.1",

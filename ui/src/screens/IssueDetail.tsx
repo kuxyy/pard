@@ -1,0 +1,164 @@
+import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
+import Markdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { priorityLevel, statusTone } from "./issue-list.ts";
+import { longDate, type IssueDetail as Detail, type Related } from "./issue-detail.ts";
+
+interface Props {
+  detail: Detail;
+  /** Opens a linked issue the store holds, by key. */
+  onOpen: (key: string) => void;
+  onBack: () => void;
+}
+
+// GitHub-flavoured Markdown, safe by default: raw HTML is shown as text, never run, and unsafe
+// link protocols are dropped by react-markdown. Links do not navigate the app's window: opening
+// them in the browser arrives with an engine command for it.
+const PLUGINS = [remarkGfm];
+const COMPONENTS: Components = {
+  a: ({ href, children }) => (
+    <a href={href} title={href} onClick={(e: MouseEvent) => e.preventDefault()}>
+      {children}
+    </a>
+  ),
+};
+
+/**
+ * The issue detail, read-only: title, key, state and the Markdown description, with the Project
+ * fields, labels, links and the update date on the side. `Esc` goes back and `J`/`K` walk the
+ * list's order; the list owns those keys, since it knows the order.
+ */
+export function IssueDetail({ detail, onOpen, onBack }: Props) {
+  const { issue, key, status, priority, projects } = detail;
+  const scroller = useRef<HTMLDivElement>(null);
+
+  // A new issue starts at its top, with the keys on the page.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    el.scrollTop = 0;
+    el.focus();
+  }, [key]);
+
+  return (
+    <section className="issue-detail" aria-label={`Issue ${key}`}>
+      <div className="detail-main" ref={scroller} tabIndex={-1}>
+        <nav className="detail-crumbs secondary" aria-label="Breadcrumbs">
+          <button type="button" className="crumb" onClick={onBack}>
+            Issues
+          </button>
+          <span aria-hidden="true">›</span>
+          <span className="mono">{key}</span>
+          <span className="spacer" />
+          <span className="detail-hint">
+            <kbd className="key">J</kbd>
+            <kbd className="key">K</kbd> next, previous <kbd className="key">Esc</kbd> back
+          </span>
+        </nav>
+        <h1 className="detail-title">{issue.title}</h1>
+        <p className="detail-meta">
+          <span className="mono secondary">{key}</span>
+          <span className={issue.state === "Open" ? "state-badge open" : "state-badge closed"}>{issue.state}</span>
+        </p>
+        <div className="markdown" aria-label="Description">
+          {issue.body.trim() === "" ? (
+            <p className="muted">No description.</p>
+          ) : (
+            <Markdown remarkPlugins={PLUGINS} components={COMPONENTS}>
+              {issue.body}
+            </Markdown>
+          )}
+        </div>
+      </div>
+
+      <aside className="detail-side" aria-label="Fields">
+        <Field name="Status">
+          {status === null ? (
+            <span className="muted">No status</span>
+          ) : (
+            <>
+              <span className={`status-marker ${statusTone(status)}`} aria-hidden="true" />
+              {status}
+            </>
+          )}
+        </Field>
+        <Field name="Priority">
+          {/* Temporary marker until the icon curation (docs/design.md › Icons) is approved. */}
+          <span className={`priority-marker ${priorityLevel(priority)}`} aria-hidden="true" />
+          {priority ?? <span className="muted">No priority</span>}
+        </Field>
+        <Field name="Labels">
+          {issue.labels.length === 0 ? (
+            <span className="muted">None</span>
+          ) : (
+            <ul className="labels">
+              {issue.labels.map((l) => (
+                <li key={l} className="label">
+                  {l}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Field>
+        {projects.map((p, at) =>
+          p.fields.length === 0 ? null : (
+            <div
+              key={p.projectId}
+              className="side-group"
+              aria-label={projects.length > 1 ? `Project ${at + 1}` : "Project"}
+            >
+              {projects.length > 1 && <h2 className="side-heading">Project {at + 1}</h2>}
+              {p.fields.map((f) => (
+                <Field key={f.name} name={f.name}>
+                  {f.value}
+                </Field>
+              ))}
+            </div>
+          ),
+        )}
+        <Links name="Sub-issues" links={detail.subIssues} onOpen={onOpen} />
+        <Links name="Blocked by" links={detail.blockedBy} onOpen={onOpen} />
+        <Field name="Updated">{longDate(issue.updated_at)}</Field>
+      </aside>
+    </section>
+  );
+}
+
+function Field({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <div className="side-field">
+      <span className="side-name">{name}</span>
+      <span className="side-value">{children}</span>
+    </div>
+  );
+}
+
+function Links({ name, links, onOpen }: { name: string; links: Related[]; onOpen: (key: string) => void }) {
+  if (links.length === 0) return null;
+  return (
+    <div className="side-group" aria-label={name}>
+      <h2 className="side-heading">{name}</h2>
+      <ul className="side-links">
+        {links.map((l) =>
+          l.key === null ? (
+            <li key={l.nodeId} className="muted">
+              Not in the chosen sources
+            </li>
+          ) : (
+            <li key={l.nodeId}>
+              <button
+                type="button"
+                className="side-link"
+                aria-label={`${l.key} ${l.title ?? ""}`}
+                onClick={() => l.key !== null && onOpen(l.key)}
+              >
+                <span className="mono secondary">{l.key.slice(l.key.indexOf("/") + 1)}</span>
+                <span className={l.state === "Closed" ? "side-link-title closed" : "side-link-title"}>{l.title}</span>
+              </button>
+            </li>
+          ),
+        )}
+      </ul>
+    </div>
+  );
+}

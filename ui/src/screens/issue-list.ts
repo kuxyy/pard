@@ -1,5 +1,5 @@
 import type { IssueView } from "../ipc/bindings.ts";
-import { allIssues, issueKey, itemsOfIssue, type Store } from "../store/store.ts";
+import { allIssues, issueKey, itemsOfIssue, type ProjectItem, type Store } from "../store/store.ts";
 
 // The issue list (docs/prd.md › Screens): grouped by Project status, filtered by label, priority
 // and text, moved through with J/K. Pure: the screen only renders what these functions return.
@@ -51,16 +51,8 @@ export const ISSUE_HEIGHT = 44;
  * sources were chosen in) that holds it. Items of Projects outside the order come last.
  */
 export function listIssues(store: Store, projectOrder: readonly string[]): ListIssue[] {
-  const rank = (projectId: string) => {
-    const at = projectOrder.indexOf(projectId);
-    return at === -1 ? projectOrder.length : at;
-  };
   return allIssues(store).map((issue) => {
-    let first: { rank: number; fields: Record<string, string> } | null = null;
-    for (const item of itemsOfIssue(store, issue.node_id)) {
-      const r = rank(item.project_id);
-      if (first === null || r < first.rank) first = { rank: r, fields: item.fields };
-    }
+    const first = orderedItems(store, issue.node_id, projectOrder)[0];
     return {
       issue,
       key: issueKey(issue),
@@ -70,7 +62,20 @@ export function listIssues(store: Store, projectOrder: readonly string[]): ListI
   });
 }
 
-function field(fields: Record<string, string>, name: string): string | null {
+/**
+ * The issue's Project items in `projectOrder` (source order); items of Projects outside it come
+ * last. The first one sets the issue's Status and Priority, here and in the detail.
+ */
+export function orderedItems(store: Store, nodeId: string, projectOrder: readonly string[]): ProjectItem[] {
+  const rank = (projectId: string) => {
+    const at = projectOrder.indexOf(projectId);
+    return at === -1 ? projectOrder.length : at;
+  };
+  return [...itemsOfIssue(store, nodeId)].sort((a, b) => rank(a.project_id) - rank(b.project_id));
+}
+
+/** A field's value by name, ignoring case; blank counts as unset. */
+export function field(fields: Record<string, string>, name: string): string | null {
   const wanted = name.toLowerCase();
   for (const [key, value] of Object.entries(fields)) {
     if (key.toLowerCase() === wanted && value.trim() !== "") return value;
