@@ -14,7 +14,7 @@ First usable screen: browse issues by keyboard only.
 - Issue detail (Markdown description, read-only for now).
 - Navigation with `J`/`K`, `Enter`, `Esc`, `G` + letter.
 - Icon curation and our own status and priority drawings ([design.md › Icons](../design.md#icons)).
-- Each chosen Project's fields mapped to status, priority and cycle, with the status order and option meaning, found by pard and corrected next to the Project ([ADR-0013](../adr/0013-project-is-the-home-of-the-workflow.md), decision 3).
+- Each chosen Project's fields mapped to status, priority and cycle, with the status order and option meaning, found by pard and corrected next to the Project ([ADR-0014](../adr/0014-project-home-with-auto-add.md), decision 3).
 
 ## How to check
 
