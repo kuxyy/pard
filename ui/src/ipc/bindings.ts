@@ -8,6 +8,22 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/** Example command: proves the typed IPC end to end. */
 	appInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfo>("app_info", undefined, options),
+	authState: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("auth_state", undefined, options),
+	/**
+	 * Starts the device flow: copies the code, opens the browser and waits for the approval in
+	 * the background. `AuthChanged` says how it ended.
+	 */
+	signIn: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceCodeView>("sign_in", undefined, options),
+	signOut: (options?: InvokeOptions) => __TAURI_INVOKE<null>("sign_out", undefined, options),
+	sources: (options?: InvokeOptions) => __TAURI_INVOKE<SourcesView>("sources", undefined, options),
+	setSources: (sources: SourcesView, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_sources", { sources }, options),
+};
+
+/** Events */
+export const events = {
+	authChanged: makeEvent<AuthChanged_Serialize, AuthChanged_Deserialize>("auth-changed"),
+	changed: makeEvent<Changed, Changed>("changed"),
+	syncStatus: makeEvent<SyncStatus, SyncStatus>("sync-status"),
 };
 
 /** Built-in Tauri events */
@@ -52,6 +68,56 @@ export type AppInfo = {
 	name: string,
 	header: string,
 	version: string,
+};
+
+/**  Sent when the user signs in or out, or when signing in fails. */
+export type AuthChanged = AuthChanged_Serialize | AuthChanged_Deserialize;
+
+/**  Sent when the user signs in or out, or when signing in fails. */
+export type AuthChanged_Deserialize = {
+	signed_in: boolean,
+	/**  Why signing in stopped, for the user. */
+	problem?: string | null,
+};
+
+/**  Sent when the user signs in or out, or when signing in fails. */
+export type AuthChanged_Serialize = {
+	signed_in: boolean,
+	/**  Why signing in stopped, for the user. */
+	problem: string | null,
+};
+
+/**  `changed { entity, ids }` (architecture rule 5): the UI fetches the ids that changed. */
+export type Changed = {
+	entity: Entity,
+	ids: string[],
+};
+
+/**
+ *  What the user sees while signing in: the code is already in the clipboard and the page is
+ *  open in the browser (PRD › Sign-in).
+ */
+export type DeviceCodeView = {
+	user_code: string,
+	verification_uri: string,
+	/**  False when the clipboard refused; the code is shown anyway. */
+	copied: boolean,
+};
+
+export type Entity = "Issues" | "ProjectItems" | "Links";
+
+/**  Repositories as `owner/name`, Projects by `node_id`. */
+export type SourcesView = {
+	repos: string[],
+	projects: string[],
+};
+
+/**  After each `advance` that read something or failed: for the sync status in Settings. */
+export type SyncStatus = {
+	rest_requests: number,
+	graphql_points: number,
+	/**  For people: `issues of kuxyy/pard: …`. */
+	failures: string[],
 };
 
 /* Tauri Specta runtime */

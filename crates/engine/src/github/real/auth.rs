@@ -38,7 +38,8 @@ pub struct DeviceCode {
 }
 
 /// A signed-in user's tokens. `Debug` never prints them.
-#[derive(Clone, PartialEq, Eq)]
+/// Serializable so the app can keep it in the OS keychain.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
 pub struct Token {
     pub access_token: String,
     /// `None` when the app does not use expiring tokens.
@@ -187,53 +188,58 @@ async fn post_form(
         .map_err(|e| AuthError::Network(e.to_string()))
 }
 
-/// Starts the device flow: show the result to the user, then [`poll`] every `interval_ms`.
-pub async fn start(http: &reqwest::Client, now: Timestamp) -> Result<DeviceCode, AuthError> {
-    let body = post_form(
-        http,
-        DEVICE_CODE_URL,
-        &[("client_id", CLIENT_ID), ("scope", SCOPES)],
-    )
-    .await?;
-    parse_device_code(&body, now)
+/// The device flow and token refresh, with their own HTTP client so callers need none.
+#[derive(Default)]
+pub struct SignIn {
+    http: reqwest::Client,
 }
 
-/// One poll of the device flow.
-pub async fn poll(
-    http: &reqwest::Client,
-    device_code: &str,
-    now: Timestamp,
-) -> Result<Grant, AuthError> {
-    let body = post_form(
-        http,
-        TOKEN_URL,
-        &[
-            ("client_id", CLIENT_ID),
-            ("device_code", device_code),
-            ("grant_type", DEVICE_GRANT),
-        ],
-    )
-    .await?;
-    parse_grant(&body, now)
-}
+impl SignIn {
+    pub fn new() -> SignIn {
+        SignIn::default()
+    }
 
-/// Trades the refresh token for a new pair. The old pair stops working.
-pub async fn refresh(
-    http: &reqwest::Client,
-    refresh_token: &str,
-    now: Timestamp,
-) -> Result<Grant, AuthError> {
-    let body = post_form(
-        http,
-        TOKEN_URL,
-        &[
-            ("client_id", CLIENT_ID),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-        ],
-    )
-    .await?;
-    parse_grant(&body, now)
+    /// Starts the device flow: show the result to the user, then [`SignIn::poll`] every
+    /// `interval_ms`.
+    pub async fn start(&self, now: Timestamp) -> Result<DeviceCode, AuthError> {
+        let body = post_form(
+            &self.http,
+            DEVICE_CODE_URL,
+            &[("client_id", CLIENT_ID), ("scope", SCOPES)],
+        )
+        .await?;
+        parse_device_code(&body, now)
+    }
+
+    /// One poll of the device flow.
+    pub async fn poll(&self, device_code: &str, now: Timestamp) -> Result<Grant, AuthError> {
+        let body = post_form(
+            &self.http,
+            TOKEN_URL,
+            &[
+                ("client_id", CLIENT_ID),
+                ("device_code", device_code),
+                ("grant_type", DEVICE_GRANT),
+            ],
+        )
+        .await?;
+        parse_grant(&body, now)
+    }
+
+    /// Trades the refresh token for a new pair. The old pair stops working.
+    pub async fn refresh(&self, refresh_token: &str, now: Timestamp) -> Result<Grant, AuthError> {
+        let body = post_form(
+            &self.http,
+            TOKEN_URL,
+            &[
+                ("client_id", CLIENT_ID),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token),
+            ],
+        )
+        .await?;
+        parse_grant(&body, now)
+    }
 }
 
 #[cfg(test)]

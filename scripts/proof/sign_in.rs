@@ -9,8 +9,8 @@ use engine::github::real::auth::{self, Grant};
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let clock = SystemClock;
-    let http = reqwest::Client::new();
-    let code = auth::start(&http, clock.now()).await?;
+    let sign_in = auth::SignIn::new();
+    let code = sign_in.start(clock.now()).await?;
     let copied = copy_to_clipboard(&code.user_code);
     println!(
         "Code {}{}. Paste it at {} (opening the browser).",
@@ -26,7 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut interval = code.interval_ms;
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(interval.unsigned_abs())).await;
-        match auth::poll(&http, &code.device_code, clock.now()).await? {
+        match sign_in.poll(&code.device_code, clock.now()).await? {
             Grant::Pending => {}
             Grant::SlowDown { interval_ms } => interval = interval_ms,
             Grant::Expired => return Err("the code expired; run again".into()),
@@ -46,7 +46,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     hours(token.refresh_expires_at),
                 );
                 let refreshed = match &token.refresh_token {
-                    Some(refresh) => auth::refresh(&http, refresh, clock.now()).await?,
+                    Some(refresh) => sign_in.refresh(refresh, clock.now()).await?,
                     None => return Ok(()),
                 };
                 match refreshed {
