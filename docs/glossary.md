@@ -24,10 +24,13 @@ One name per thing: the same in code, docs, agent briefs and IPC. When talking t
 | Document | `.md` file (blob) | A Markdown file in the repository's documents folder. |
 | Cache | — | `cache.db`: what came from GitHub. Can be deleted. |
 | Local state | — | `state.db`: what only the app knows (write queue, snooze, drafts, themes, preferences). |
-| Write queue | — | Pending mutations, sent in order, with the previous state for rollback. |
+| Write queue | — | Pending mutations in `state.db`, sent in order, each with the base value of the fields it changes. States: pending, sending, confirmed, rejected, unknown (ADR-0008). |
 | Engine | — | The Rust crate with the model, sync, write queue and GitHub client. |
-| Facade | — | The engine's small public interface: `open`, `snapshot`, `fetch`, `execute(Action)`, `subscribe`, `advance` (ADR-0008, in milestone 0b). |
-| Replica | — | The engine module that owns the cache: visible value = remote value + pending mutations. |
+| Facade | — | The engine's small public interface: `open`, `snapshot`, `fetch`, `execute(Action)`, `subscribe`, `advance` (ADR-0008). |
+| Advance | — | One step of the engine's time, called by the app: runs the due Readers and the Sender, returns `next_wake`. The engine spawns no task of its own. |
+| Replica | — | The engine module that owns `cache.db` and the write queue: visible value = remote value + pending mutations (overlay). |
+| Sender | — | Sends the write queue to GitHub, paced by the budget, and hands each answer to the Replica (`settle`). |
+| Event bus | — | Carries `changed { entity, ids }` from the Replica to `subscribe`, coalesced per `advance`. |
 | Reader | — | A periodic read of one kind of GitHub data, with a declared interval and cost. |
 | Probe | — | A cheap call (ETag, `Last-Modified`) that only says whether something changed. |
 | Rate-limit budget | `rateLimit`, `x-ratelimit-*` | Usage target for GitHub's rate limits: 30% of each. |

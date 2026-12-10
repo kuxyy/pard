@@ -12,7 +12,8 @@ Updated on 2026-12-09.
 
 - Docs reorganized for agent work and translated to English: PRD, roadmap per milestone, architecture, API proof, glossary, design and ADRs.
 - Figma file being converted to the project's own design system (semantic color tokens with theme modes, Geist, icon inventory).
+- ADR review before code: ADR-0008 (passive engine, Replica with overlay, `rusqlite`, write queue states), ADR-0011 (secondary limits) and ADR-0012 (`createCommitOnBranch`), on branch `docs/adr-0008-engine-design`.
 
 ## Next step
 
-- Start milestone 0b with the design of the engine facade and the Replica (ADR-0008).
+- Merge the ADR branch, then start the milestone 0b code: workspace, `engine` crate with the facade, `db` writers and `FakeGithub`.

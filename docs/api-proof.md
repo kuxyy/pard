@@ -39,6 +39,8 @@ Milestone 6. Not done yet. Questions to answer:
 | Does the notifications `X-Poll-Interval` allow refreshing every 60 s? | — |
 | Can the repository events API (`/repos/{o}/{r}/events` with ETag) work as a cheap "something changed" probe? How late is it? | — |
 | Does the mutation response bring the whole object, with `updatedAt`, so the cache can be updated without a re-fetch? | — |
-| How much does reading the `docs/` tree and writing several files in one commit (Git Data API) cost? | — |
+| How much does reading the `docs/` tree cost, and how much does `createCommitOnBranch` cost and accept per call? | — |
+| Can a create (issue, comment) that timed out have created the object? | — |
+| How does one GraphQL request with several mutations (aliases) count against the secondary limits? | — |
 | Which scopes does the token need besides `repo` and `project` (`workflow`, `notifications`)? | — |
 | Do merge, re-run and `workflow_dispatch` work with an OAuth device-flow token? | — |

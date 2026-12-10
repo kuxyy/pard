@@ -1,7 +1,7 @@
 # ADR-0007: Documents are Markdown files in the repository, edited in a rich editor
 
 - **Date:** 2026-12-08
-- **Status:** Accepted (2026-12-09). The editor choice depends on the round-trip test in milestone 11.
+- **Status:** Accepted (2026-12-09). The editor choice depends on the round-trip test in milestone 11. Partially superseded by [ADR-0012](0012-documents-sent-with-create-commit-on-branch.md) (sending through the Git Data API).
 
 ## Context
 

@@ -21,7 +21,7 @@ flowchart LR
 | Part | Does | Never does |
 |---|---|---|
 | `crates/engine` | Domain model, SQLite, sync engine, write queue, rate-limit budget, GitHub client behind the `Github` trait | Depend on Tauri, on a window or on the UI |
-| `src-tauri` (app) | Exposes the engine as IPC commands and events, keeps the token in the OS keychain, window and global shortcuts | Business rules or SQL |
+| `src-tauri` (app) | Exposes the engine as IPC commands and events, drives the engine's time with the `advance` loop, keeps the token in the OS keychain, window and global shortcuts | Business rules or SQL |
 | `ui` | In-memory store, screens, focus, keyboard, rich editor, themes | Talk to the network, to SQLite or to the file system |
 | `scripts/proof` | Proof scripts against the real API | Run as part of the test suite |
 
@@ -31,11 +31,11 @@ Each rule says what enforces it. A rule without automatic enforcement is provisi
 
 1. **Dependencies point inward.** `ui` → IPC → `app` → `engine`. The `engine` has no `tauri` in its `Cargo.toml`. Enforced by: an architecture test reading `cargo metadata`.
 2. **GitHub sits behind a trait.** `trait Github` with two implementations: the real one and `FakeGithub`, which keeps state in memory and counts the cost of each call. Every engine test uses the fake. Enforced by: the engine doesn't call `reqwest` outside the `github::real` module (architecture test).
-3. **One writer to SQLite.** A single task owns the write connection and receives changes through a channel; reads use read-only connections in WAL mode. Enforced by: the write connection type is not `Clone` and doesn't leave the `db` module.
+3. **One writer per SQLite file.** Each file has a single thread that owns its write connection and receives changes through a channel; reads use connections with `query_only=ON` in WAL mode. No operation depends on an atomic commit across files ([ADR-0008](adr/0008-engine-facade-and-replica.md)). Enforced by: the writer handle type is not `Clone` and doesn't leave the `db` module.
 4. **Typed IPC end to end.** Types and commands are generated from Rust to TypeScript (`tauri-specta`). The UI never writes a command name as a string. Enforced by: CI regenerates the types and fails on any diff; ESLint forbids `invoke(` outside the generated file.
 5. **The UI reads from memory.** On start, the engine hands the UI the workspace entities; after that it only sends `changed { entity, ids }` events and the UI fetches the ids that changed. No screen waits on the network ([ADR-0006](adr/0006-ui-reads-from-memory.md)). Enforced by: UI tests with a fake IPC and no network.
-6. **Optimistic writes without re-fetch.** See [ADR-0005](adr/0005-optimistic-writes-without-refetch.md). Enforced by: an engine test checks that after a confirmed write `FakeGithub` received no read of that object.
-7. **Every reader has a budget.** Each periodic read declares its interval and estimated cost; the budget stretches intervals when the target is exceeded. See [ADR-0004](adr/0004-rate-limit-budget.md). Enforced by: a simulated-day test with `FakeGithub` under 30% of each rate limit.
+6. **Optimistic writes without re-fetch.** See [ADR-0005](adr/0005-optimistic-writes-without-refetch.md) and [ADR-0008](adr/0008-engine-facade-and-replica.md). Enforced by: an engine test checks that after a confirmed write `FakeGithub` received no read of that object.
+7. **Every reader has a budget.** Each periodic read declares its interval and estimated cost; the budget stretches intervals when the target is exceeded and paces writes under the secondary limits. See [ADR-0004](adr/0004-rate-limit-budget.md) and [ADR-0011](adr/0011-budget-covers-secondary-limits.md). Enforced by: a simulated-day test with `FakeGithub` under 30% of each rate limit.
 8. **Cache and local state are separate.** What comes from GitHub goes to `cache.db`; what only the app knows goes to `state.db`. See [ADR-0003](adr/0003-sqlite-cache-and-local-state.md). Enforced by: a test deletes `cache.db`, syncs with the fake and checks that local state is intact.
 9. **Clock and ids are injected.** Nothing reads the system time or generates an id outside `Clock` and `IdGenerator`. Enforced by: clippy `disallowed-methods` for `SystemTime::now`, `Utc::now` and `Uuid::new_v4` outside those modules.
 10. **Typed errors.** The engine returns an error `enum` per module (`thiserror`); the UI receives a code and a message. No `unwrap` or `expect` outside tests. Enforced by: clippy `unwrap_used` and `expect_used` as errors.
@@ -44,15 +44,18 @@ Each rule says what enforces it. A rule without automatic enforcement is provisi
 
 ## Folders
 
-Provisional. Splitting the engine by technical layer (`db`, `github`, `sync`, `write`) spreads a single reader across three folders. The alternative is to split by capability: a small facade, the Replica that owns `cache.db`, and readers as an internal seam of `sync`. The choice is recorded in ADR-0008, at the start of milestone 0b.
+The engine is split by capability ([ADR-0008](adr/0008-engine-facade-and-replica.md)).
 
 ```text
 crates/engine/src/
+  lib.rs       facade: Engine, Action, Event, Snapshot, Fetch
   model/       domain types (Issue, ProjectItem, PullRequest, Run, Document...)
-  db/          migrations, write connection, read queries, FTS5
-  github/      trait Github, real (GraphQL + REST) and fake
-  sync/        periodic readers, cursors, rate-limit budget
-  write/       write queue, optimistic apply, rollback
+  replica/     cache.db schema and SQL, write queue, overlay, conflicts, FTS5
+  sync/        Scheduler, Budget, Readers
+  send/        Sender: Mutation -> GitHub call -> settle
+  github/      trait Github; real (reqwest, graphql_client) and fake
+  local/       the rest of state.db: preferences, snooze, drafts, themes
+  db/          connection setup, one writer thread per file, migrations
 src-tauri/     commands, events, token keychain, window
 ui/src/
   ipc/         generated by tauri-specta (do not edit)
@@ -90,7 +93,7 @@ Full-text search with FTS5 over titles, bodies, comments and documents.
 
 **`state.db`** (app-only, never deleted by sync):
 
-- `write_queue` (pending mutations, with attempts, error and previous state for rollback)
+- `write_queue` (pending mutations with their state, attempts, error and the base value of each field they change; [ADR-0008](adr/0008-engine-facade-and-replica.md))
 - `notification_state` (snoozed until, muted)
 - `draft` (text being edited for an issue, comment or document, with the source `sha`)
 - `preference` (chosen repositories, intervals, saved views, active theme, fonts)
@@ -114,9 +117,9 @@ Full-text search with FTS5 over titles, bodies, comments and documents.
 
 The three issue and Project reads are necessary ([API proof, part 1](api-proof.md#part-1)). The others still need proof ([part 2](api-proof.md#part-2)).
 
-**Writes.** See [ADR-0005](adr/0005-optimistic-writes-without-refetch.md).
+**Writes.** See [ADR-0005](adr/0005-optimistic-writes-without-refetch.md) and [ADR-0008](adr/0008-engine-facade-and-replica.md). Documents are sent with `createCommitOnBranch` ([ADR-0012](adr/0012-documents-sent-with-create-commit-on-branch.md)).
 
-**Conflicts.** Last write wins per field. If GitHub holds a value newer than the previous state saved in the queue, GitHub's value wins and the app says so. A document in conflict (its `sha` changed since the draft) is never overwritten: the app shows both versions.
+**Conflicts.** Last write wins per field. If GitHub's value differs from the base value saved in the write queue, GitHub's value wins and the app says so. A document in conflict (its `sha` changed since the draft) is never overwritten: the app shows both versions.
 
 ## How the code is today
 
