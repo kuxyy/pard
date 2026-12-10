@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use super::{
     AvailablePage, AvailableProject, AvailableRepo, BoxFuture, Conditional, Github, GithubError,
     ISSUES_PER_PAGE, IssuesPage, IssuesQuery, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage,
-    LinksQuery, Metered, PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, Usage,
-    Viewer,
+    LinksQuery, Metered, PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, RateReading,
+    RateResource, Usage, Viewer,
 };
 use crate::model::{IssueState, RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef};
 
@@ -26,6 +26,10 @@ struct State {
     projects: BTreeMap<String, Vec<RemoteProjectItem>>,
     /// Pages of `list_available` hold this many repositories (GitHub: 100).
     available_page: Option<usize>,
+    /// What `rate_limits` answers, as set by the test.
+    rates: BTreeMap<RateResource, RateReading>,
+    /// Repositories whose issues and links reads fail with this error until cleared.
+    failing: BTreeMap<RepoRef, GithubError>,
 }
 
 #[derive(Debug, Default)]
@@ -56,6 +60,33 @@ impl FakeGithub {
     #[cfg(test)]
     pub(crate) fn set_available_page(&self, size: usize) {
         self.lock().available_page = Some(size);
+    }
+
+    /// Sets what the `x-ratelimit-*` headers say about one limit from now on.
+    pub fn set_rate_limit(&self, reading: RateReading) {
+        self.lock().rates.insert(reading.resource, reading);
+    }
+
+    /// Makes every issues and links read of `repo` fail with `error` (a rate limit, say), or
+    /// work again with `None`. A failed call is charged nothing.
+    pub fn fail_reads_of(&self, repo: &RepoRef, error: Option<GithubError>) {
+        let mut state = self.lock();
+        match error {
+            Some(error) => state.failing.insert(repo.clone(), error),
+            None => state.failing.remove(repo),
+        };
+    }
+
+    /// The error scripted for `repo`, if any, charged as a free call named `name`.
+    fn scripted_failure(&self, name: &'static str, repo: &RepoRef) -> Result<(), GithubError> {
+        let mut state = self.lock();
+        match state.failing.get(repo).cloned() {
+            Some(error) => {
+                state.calls.push((name, Usage::NONE));
+                Err(error)
+            }
+            None => Ok(()),
+        }
     }
 
     /// Creates or replaces an issue, as if someone edited it on GitHub.
@@ -142,6 +173,7 @@ impl Github for FakeGithub {
         query: IssuesQuery,
     ) -> BoxFuture<'_, Result<Metered<Conditional<IssuesPage>>, GithubError>> {
         Box::pin(async move {
+            self.scripted_failure("list_issues", &query.repo)?;
             let answer = {
                 let state = self.lock();
                 state.repos.get(&query.repo).map(|repo| {
@@ -206,6 +238,7 @@ impl Github for FakeGithub {
         query: LinksQuery,
     ) -> BoxFuture<'_, Result<Metered<LinksPage>, GithubError>> {
         Box::pin(async move {
+            self.scripted_failure("list_issue_links", &query.repo)?;
             let usage = Usage::graphql(LINKS_PAGE_POINTS);
             self.charge("list_issue_links", usage);
             let page = self
@@ -291,6 +324,10 @@ impl Github for FakeGithub {
                 usage,
             })
         })
+    }
+
+    fn rate_limits(&self) -> Vec<RateReading> {
+        self.lock().rates.values().copied().collect()
     }
 }
 

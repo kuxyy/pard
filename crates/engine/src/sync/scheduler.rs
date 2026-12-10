@@ -4,17 +4,21 @@
 //! interval. The interval depends on attention and is stretched by the Budget. Because "due" is
 //! computed from the last read, focusing the window makes anything older than the short interval
 //! due at once. One `advance` runs every due read, in order, and says when to call it again.
+//!
+//! Reads run one at a time, so they never pass ADR-0011's 4 at once (only the sources picker may
+//! run beside them). A scope also waits while the Budget holds its limit, and a scope that hit a
+//! secondary limit waits its `retry-after` alone: the other scopes go on (ADR-0011 point 4).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::clock::{Clock, Timestamp};
 use crate::db::Writer;
-use crate::github::{Github, Usage};
+use crate::github::{Github, GithubError, RateReading, RateResource, Usage};
 use crate::model::RepoRef;
 use crate::replica::Changed;
 
-use super::budget::Budget;
+use super::budget::{self, Budget, MINUTE_MS};
 use super::{Read, SyncError, issues, links, project_items};
 
 /// Whether the user is looking at the app (ADR-0004 point 2).
@@ -51,6 +55,14 @@ impl Scope {
         }
     }
 
+    /// The limit its reads spend.
+    fn resource(&self) -> RateResource {
+        match self {
+            Scope::Issues(_) | Scope::ProjectItems(_) => RateResource::Rest,
+            Scope::Links(_) => RateResource::Graphql,
+        }
+    }
+
     fn base_interval(&self, attention: Attention) -> i64 {
         match (self, attention) {
             (Scope::Links(_), Attention::Focused) => LINKS_FOCUSED_MS,
@@ -78,6 +90,8 @@ pub(crate) struct Scheduler {
     clock: Arc<dyn Clock>,
     scopes: Vec<Scope>,
     last_read: HashMap<Scope, Timestamp>,
+    /// Scopes that hit a secondary limit, until when they wait.
+    paused: HashMap<Scope, Timestamp>,
     budget: Budget,
 }
 
@@ -88,6 +102,7 @@ impl Scheduler {
             clock,
             scopes,
             last_read: HashMap::new(),
+            paused: HashMap::new(),
             budget: Budget::default(),
         }
     }
@@ -95,15 +110,40 @@ impl Scheduler {
     /// Replaces what is read. A scope kept from before keeps its last read.
     pub(crate) fn set_scopes(&mut self, scopes: Vec<Scope>) {
         self.last_read.retain(|scope, _| scopes.contains(scope));
+        self.paused.retain(|scope, _| scopes.contains(scope));
         self.scopes = scopes;
     }
 
-    /// When `scope` is due: its last read plus its interval, stretched by the Budget.
-    /// Never read: now.
+    /// When `scope` is due: its last read plus its interval, stretched by the Budget, or later
+    /// while it is held. Never read: now.
     fn due(&self, scope: &Scope, attention: Attention, stretch: i64, now: Timestamp) -> Timestamp {
-        self.last_read.get(scope).map_or(now, |last| {
+        let regular = self.last_read.get(scope).map_or(now, |last| {
             Timestamp(last.0 + scope.base_interval(attention) * stretch)
-        })
+        });
+        self.held_until(scope, now)
+            .map_or(regular, |held| regular.max(held))
+    }
+
+    /// Until when `scope` must wait, whatever its interval: a secondary limit it hit, or the
+    /// Budget holding its limit.
+    fn held_until(&self, scope: &Scope, now: Timestamp) -> Option<Timestamp> {
+        let paused = self.paused.get(scope).copied().filter(|until| *until > now);
+        paused.max(self.budget.held_until(scope.resource(), now))
+    }
+
+    /// Takes the adapter's latest rate-limit readings. Returns those that said something new.
+    fn observe_rate_limits(&mut self) -> Vec<RateReading> {
+        self.github
+            .rate_limits()
+            .into_iter()
+            .filter(|reading| self.budget.observe(*reading))
+            .collect()
+    }
+
+    /// Records the spend and the new readings in `rate_usage`. The row is for Settings; the
+    /// Budget in memory is what decides, so a failed write only loses that row.
+    fn save_usage(cache: &Writer, now: Timestamp, spent: Usage, fresh: Vec<RateReading>) {
+        let _ = budget::save(cache, now, spent, fresh);
     }
 
     async fn read(&self, cache: &Writer, scope: &Scope) -> Result<Read, SyncError> {
@@ -130,18 +170,40 @@ impl Scheduler {
             .filter(|scope| self.due(scope, attention, stretch, now) <= now)
             .cloned()
             .collect();
+        let mut fresh = Vec::new();
         for scope in due {
+            // An earlier read may have filled the minute or emptied the limit.
+            if self.held_until(&scope, now).is_some() {
+                continue;
+            }
             // A failed read is also a read: it waits its interval before trying again.
             self.last_read.insert(scope.clone(), now);
-            match self.read(cache, &scope).await {
+            let result = self.read(cache, &scope).await;
+            fresh.extend(self.observe_rate_limits());
+            match result {
                 Ok(read) => {
                     self.budget.record(now, read.usage);
                     advanced.spent = advanced.spent.plus(read.usage);
                     advanced.changed.extend(read.changed);
                 }
-                Err(error) => advanced.failed.push((scope, error)),
+                Err(error) => {
+                    if let SyncError::Github(GithubError::RateLimited {
+                        retry_after_secs,
+                        reset_at,
+                    }) = &error
+                    {
+                        // GitHub: without `retry-after` or a reset to come, wait a minute.
+                        let until = retry_after_secs
+                            .map(|secs| Timestamp(now.0 + secs.max(0) * 1000))
+                            .or(reset_at.filter(|reset| *reset > now))
+                            .unwrap_or(Timestamp(now.0 + MINUTE_MS));
+                        self.paused.insert(scope.clone(), until);
+                    }
+                    advanced.failed.push((scope, error));
+                }
             }
         }
+        Self::save_usage(cache, now, advanced.spent, fresh);
         let stretch = self.budget.stretch(now);
         advanced.next_wake = self
             .scopes
@@ -153,9 +215,11 @@ impl Scheduler {
     }
 
     /// Counts a call made outside the Readers (the sources picker) against the Budget.
-    pub(crate) fn record(&mut self, usage: Usage) {
+    pub(crate) fn record(&mut self, cache: &Writer, usage: Usage) {
         let now = self.clock.now();
         self.budget.record(now, usage);
+        let fresh = self.observe_rate_limits();
+        Self::save_usage(cache, now, usage, fresh);
     }
 
     /// What was spent in the last hour, for the Settings screen and the simulated-day test.
@@ -172,6 +236,7 @@ mod tests {
     use crate::db::Storage;
     use crate::github::FakeGithub;
     use crate::github::fake::scenario::{issue, project_item};
+    use crate::sync::budget::HOUR_MS;
 
     const START: Timestamp = Timestamp(1_796_774_400_000); // 2026-12-09 00:00 UTC
 
@@ -379,6 +444,180 @@ mod tests {
             w.github.calls().len(),
             calls,
             "the failed read waits its interval too"
+        );
+    }
+
+    fn rate_limited(retry_after_secs: Option<i64>) -> GithubError {
+        GithubError::RateLimited {
+            retry_after_secs,
+            reset_at: None,
+        }
+    }
+
+    fn reading(resource: RateResource, remaining: u32, reset_at: Timestamp) -> RateReading {
+        RateReading {
+            resource,
+            limit: 5_000,
+            remaining,
+            used: 5_000 - remaining,
+            reset_at,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_secondary_limit_pauses_only_the_scope_that_hit_it() {
+        let mut w = world(2, 5);
+        w.github
+            .fail_reads_of(&repo(0), Some(rate_limited(Some(120))));
+        let first = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(first.failed.len(), 1);
+        assert_eq!(first.changed.issues.len(), 5, "repo-1 was read");
+        assert_eq!(first.next_wake, Timestamp(START.0 + FOCUSED_MS));
+
+        w.clock.advance(FOCUSED_MS);
+        let paused = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert!(paused.failed.is_empty(), "repo-0 is not tried before 120 s");
+        assert_eq!(w.github.calls().len(), 3, "repo-1 is read on its interval");
+
+        w.clock.advance(120_000 - FOCUSED_MS);
+        let retried = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(retried.failed.len(), 1, "tried again once 120 s passed");
+
+        w.github.fail_reads_of(&repo(0), None);
+        w.clock.advance(120_000);
+        let back = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert!(back.changed.issues.iter().all(|id| id.starts_with("I_0_")));
+        assert_eq!(back.changed.issues.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_secondary_limit_without_retry_after_waits_a_minute() {
+        let mut w = world(1, 5);
+        w.github.fail_reads_of(&repo(0), Some(rate_limited(None)));
+        let first = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(first.next_wake, Timestamp(START.0 + MINUTE_MS));
+    }
+
+    #[tokio::test]
+    async fn an_empty_limit_holds_its_reads_until_the_reset_while_the_others_go_on() {
+        let mut w = world_with_projects(1, 5, 0, 0, 1);
+        let reset = Timestamp(START.0 + 30 * MINUTE_MS);
+        w.github
+            .set_rate_limit(reading(RateResource::Graphql, 0, reset));
+        let links_calls = |w: &World| {
+            w.github
+                .calls()
+                .iter()
+                .filter(|c| **c == "list_issue_links")
+                .count()
+        };
+        // The first answer brings the reading; the links read is the last scope.
+        w.scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(links_calls(&w), 0, "GraphQL has nothing left");
+
+        w.clock.advance(LINKS_FOCUSED_MS);
+        let advanced = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(links_calls(&w), 0);
+        assert_eq!(w.github.calls().len(), 2, "issues are still read");
+        assert!(advanced.next_wake <= reset);
+
+        w.clock.advance(reset.0 - w.clock.now().0);
+        w.scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(links_calls(&w), 1, "read at the reset");
+    }
+
+    #[tokio::test]
+    async fn a_full_minute_defers_reads_to_the_next_one() {
+        let mut w = world(2, 5);
+        w.scheduler
+            .budget
+            .record(START, Usage::rest(budget::REST_PER_MINUTE));
+        let held = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert!(w.github.calls().is_empty());
+        assert_eq!(held.next_wake, Timestamp(START.0 + MINUTE_MS));
+
+        w.clock.advance(MINUTE_MS);
+        let read = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(read.changed.issues.len(), 10);
+    }
+
+    #[tokio::test]
+    async fn the_spend_and_the_readings_are_kept_per_hour_in_rate_usage() {
+        let mut w = world(1, 150);
+        let reset = Timestamp(START.0 + 50 * MINUTE_MS);
+        w.github
+            .set_rate_limit(reading(RateResource::Rest, 4_000, reset));
+        w.scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        w.github
+            .set_rate_limit(reading(RateResource::Rest, 3_900, reset));
+        w.clock.advance(FOCUSED_MS);
+        // Two pages again: every issue has the `since` time.
+        w.scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        w.clock.advance(HOUR_MS);
+        w.scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        let rows: Vec<(i64, String, i64, i64, i64, i64)> = w
+            .storage
+            .cache
+            .call(|c| {
+                let mut statement = c.prepare(
+                    "SELECT hour, resource, spent, limit_total, remaining, reset_at
+                     FROM rate_usage ORDER BY hour, resource",
+                )?;
+                let rows = statement
+                    .query_map([], |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                (START.0, "core".into(), 4, 5_000, 3_900, reset.0),
+                // Next hour: a free `304` and the same reading, so no row.
+            ]
         );
     }
 

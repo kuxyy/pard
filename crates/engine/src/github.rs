@@ -57,6 +57,50 @@ pub struct Metered<T> {
     pub usage: Usage,
 }
 
+/// One of GitHub's hourly limits, as `x-ratelimit-resource` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RateResource {
+    /// `core`: REST requests.
+    Rest,
+    /// `graphql`: GraphQL points.
+    Graphql,
+}
+
+impl RateResource {
+    pub const ALL: [RateResource; 2] = [RateResource::Rest, RateResource::Graphql];
+
+    /// GitHub's name, also the `resource` column of `rate_usage`.
+    pub fn name(self) -> &'static str {
+        match self {
+            RateResource::Rest => "core",
+            RateResource::Graphql => "graphql",
+        }
+    }
+
+    /// The part of a [`Usage`] spent on this limit.
+    pub fn of(self, usage: Usage) -> u32 {
+        match self {
+            RateResource::Rest => usage.rest_requests,
+            RateResource::Graphql => usage.graphql_points,
+        }
+    }
+}
+
+/// What GitHub said about one limit in the `x-ratelimit-*` headers of an answer. It covers the
+/// whole account: the owner's agents spend the same limit (ADR-0004).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateReading {
+    pub resource: RateResource,
+    /// `x-ratelimit-limit`: 5,000 for a user.
+    pub limit: u32,
+    /// `x-ratelimit-remaining`.
+    pub remaining: u32,
+    /// `x-ratelimit-used`.
+    pub used: u32,
+    /// `x-ratelimit-reset`: when the window starts again.
+    pub reset_at: crate::clock::Timestamp,
+}
+
 /// The signed-in user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Viewer {
@@ -221,4 +265,8 @@ pub trait Github: Send + Sync {
         &self,
         query: LinksQuery,
     ) -> BoxFuture<'_, Result<Metered<LinksPage>, GithubError>>;
+
+    /// The latest `x-ratelimit-*` reading of each limit, from any answer so far (failed ones
+    /// included). Empty until the first answer. Costs nothing: no call is made.
+    fn rate_limits(&self) -> Vec<RateReading>;
 }

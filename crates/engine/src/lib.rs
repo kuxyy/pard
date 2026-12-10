@@ -200,7 +200,10 @@ impl Engine {
                 break;
             }
         }
-        self.scheduler.lock().await.record(spent);
+        self.scheduler
+            .lock()
+            .await
+            .record(&self.storage.cache, spent);
         result.map(|()| all)
     }
 

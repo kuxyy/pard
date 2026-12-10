@@ -5,7 +5,9 @@
 //! thin layer on top, proven against GitHub by `scripts/proof/read_issues.rs`.
 //!
 //! What a call costs: a REST request is 1, a `304` is free; a GraphQL query asks for its own
-//! `rateLimit { cost }`.
+//! `rateLimit { cost }`. Every answer, REST or GraphQL and failed ones too, also carries the
+//! `x-ratelimit-*` headers of its limit; the latest reading per limit is kept for
+//! [`Github::rate_limits`].
 //!
 //! Project items are read with REST, which needs the Project's owner, number and field ids; the
 //! engine knows a Project by its `node_id`. One GraphQL query per Project finds them, once per
@@ -23,7 +25,8 @@ use serde::Deserialize;
 use super::{
     AvailablePage, AvailableProject, AvailableRepo, BoxFuture, Conditional, Github, GithubError,
     ISSUES_PER_PAGE, IssuesPage, IssuesQuery, LINKS_PER_PAGE, LinksPage, LinksQuery, Metered,
-    PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, Usage, Viewer,
+    PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage,
+    Viewer,
 };
 use crate::clock::Timestamp;
 use crate::model::{IssueState, RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef};
@@ -39,6 +42,8 @@ pub struct RealGithub {
     token: RwLock<String>,
     /// Project `node_id` → where its REST items live and which fields to ask for.
     layouts: Mutex<HashMap<String, ProjectLayout>>,
+    /// The latest `x-ratelimit-*` reading of each limit.
+    rates: Mutex<BTreeMap<RateResource, RateReading>>,
 }
 
 impl RealGithub {
@@ -47,6 +52,7 @@ impl RealGithub {
             http: reqwest::Client::new(),
             token: RwLock::new(token),
             layouts: Mutex::new(HashMap::new()),
+            rates: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -108,7 +114,9 @@ impl RealGithub {
         if let Some(etag) = etag {
             request = request.header(header::IF_NONE_MATCH, etag);
         }
-        send(request).await
+        let answer = send(request).await?;
+        self.observe(&answer);
+        Ok(answer)
     }
 
     async fn graphql(
@@ -122,7 +130,18 @@ impl RealGithub {
             .bearer_auth(self.token())
             .header(header::USER_AGENT, USER_AGENT)
             .json(&serde_json::json!({ "query": query, "variables": variables }));
-        send(request).await
+        let answer = send(request).await?;
+        self.observe(&answer);
+        Ok(answer)
+    }
+
+    /// Keeps the answer's rate-limit reading, if it has one.
+    fn observe(&self, answer: &Answer) {
+        if let Some(reading) = rate_reading(&answer.headers)
+            && let Ok(mut rates) = self.rates.lock()
+        {
+            rates.insert(reading.resource, reading);
+        }
     }
 }
 
@@ -173,6 +192,28 @@ pub(crate) fn error_for(status: StatusCode, headers: &HeaderMap, what: &str) -> 
         StatusCode::NOT_FOUND => GithubError::NotFound(what.to_string()),
         other => GithubError::Unexpected(format!("{what}: HTTP {}", other.as_u16())),
     }
+}
+
+/// Reads the `x-ratelimit-*` headers. `None` when one is missing or the limit is neither REST
+/// (`core`) nor GraphQL.
+pub(crate) fn rate_reading(headers: &HeaderMap) -> Option<RateReading> {
+    let number = |name: &str| header_text(headers, name)?.trim().parse::<u32>().ok();
+    let resource = match header_text(headers, "x-ratelimit-resource")?.trim() {
+        "core" => RateResource::Rest,
+        "graphql" => RateResource::Graphql,
+        _ => return None,
+    };
+    let reset: i64 = header_text(headers, "x-ratelimit-reset")?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(RateReading {
+        resource,
+        limit: number("x-ratelimit-limit")?,
+        remaining: number("x-ratelimit-remaining")?,
+        used: number("x-ratelimit-used")?,
+        reset_at: Timestamp(reset.saturating_mul(1000)),
+    })
 }
 
 /// True when the `Link` header points to a next page.
@@ -830,6 +871,13 @@ impl Github for RealGithub {
             parse_links(&answer.body, &query.repo)
         })
     }
+
+    fn rate_limits(&self) -> Vec<RateReading> {
+        self.rates
+            .lock()
+            .map(|rates| rates.values().copied().collect())
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -936,6 +984,48 @@ mod tests {
             error_for(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), "x"),
             GithubError::RateLimited { .. }
         ));
+    }
+
+    /// GitHub sends these headers on REST and GraphQL answers alike.
+    #[test]
+    fn rate_limit_headers_become_a_reading() {
+        let rest = headers(&[
+            ("x-ratelimit-limit", "5000"),
+            ("x-ratelimit-remaining", "4987"),
+            ("x-ratelimit-used", "13"),
+            ("x-ratelimit-reset", "1796870000"),
+            ("x-ratelimit-resource", "core"),
+        ]);
+        assert_eq!(
+            rate_reading(&rest),
+            Some(RateReading {
+                resource: RateResource::Rest,
+                limit: 5000,
+                remaining: 4987,
+                used: 13,
+                reset_at: Timestamp(1_796_870_000_000),
+            })
+        );
+        let graphql = headers(&[
+            ("x-ratelimit-limit", "5000"),
+            ("x-ratelimit-remaining", "4998"),
+            ("x-ratelimit-used", "2"),
+            ("x-ratelimit-reset", "1796870000"),
+            ("x-ratelimit-resource", "graphql"),
+        ]);
+        assert_eq!(
+            rate_reading(&graphql).map(|r| r.resource),
+            Some(RateResource::Graphql)
+        );
+        let search = headers(&[
+            ("x-ratelimit-limit", "30"),
+            ("x-ratelimit-remaining", "29"),
+            ("x-ratelimit-used", "1"),
+            ("x-ratelimit-reset", "1796870000"),
+            ("x-ratelimit-resource", "search"),
+        ]);
+        assert_eq!(rate_reading(&search), None, "a limit the app does not use");
+        assert_eq!(rate_reading(&HeaderMap::new()), None);
     }
 
     #[test]

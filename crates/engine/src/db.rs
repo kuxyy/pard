@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 5;
+const CACHE_SCHEMA_VERSION: i64 = 6;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -53,6 +53,21 @@ CREATE TABLE read_cursor (
     since TEXT,
     etag TEXT,
     PRIMARY KEY (reader, scope)
+) STRICT;
+
+-- Rate-limit usage per clock hour and limit (ADR-0004 point 4). `hour` is the start of the hour
+-- in ms since the epoch, UTC; `resource` is GitHub's name ('core' for REST, 'graphql').
+-- `spent` is what the app spent; the rest is the latest `x-ratelimit-*` reading in that hour,
+-- for the whole account (agents included), NULL until one arrives.
+CREATE TABLE rate_usage (
+    hour INTEGER NOT NULL,
+    resource TEXT NOT NULL CHECK (resource IN ('core', 'graphql')),
+    spent INTEGER NOT NULL,
+    limit_total INTEGER,
+    remaining INTEGER,
+    used INTEGER,
+    reset_at INTEGER,
+    PRIMARY KEY (hour, resource)
 ) STRICT;";
 
 /// `state.db` migrations, in order. `PRAGMA user_version` is the number already applied.
