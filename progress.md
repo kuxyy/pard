@@ -2,19 +2,40 @@
 
 Session summary: current milestone, what is in progress, next step. The official status lives in the GitHub issues; milestones live in the [roadmap](docs/roadmap/README.md). Whoever closes the session updates this file.
 
-Updated on 2026-12-09.
+Updated on 2026-12-10.
 
 ## Current milestone
 
-0b. Skeleton (Tauri 2, `engine` crate, `FakeGithub`, SQLite, typed IPC, CI on three OSes).
+1. Read engine.
 
-## In progress
+## State of the branches
 
-- Docs reorganized for agent work and translated to English: PRD, roadmap per milestone, architecture, API proof, glossary, design and ADRs.
-- Figma file being converted to the project's own design system (semantic color tokens with theme modes, Geist, icon inventory).
-- Milestone 0b: everything merged (engine foundation, `Github` trait and `FakeGithub`, app shell with typed IPC, semantic tokens, write queue with its crash tests, Playwright UI tests). CI passes on Windows, macOS and Linux; the app opened on Windows.
+- Local `main` holds milestone 1 so far plus the brand assets (logo, app icon, favicon, subheader, cherry-picked from `chore/brand-alpha`). The full CI passed locally on it: 85 Rust tests; UI typecheck, lint, 17 tests, build and 12 e2e tests.
+- Not pushed: `origin/main` is still at the end of milestone 0b. The repository is private, so CI minutes cost money; push only when the owner asks, and run the CI checks locally.
+- The `feat/1-*` and `docs/0b-rules-to-milestones` branches are all in `main` and can be deleted.
+
+## Done in milestone 1
+
+- Readers: issues (REST, `since` and `ETag`), Project items (REST with `ETag`; an unchanged Project is free) and links (GraphQL, 2 points per page). The Scheduler with intervals by attention, the Budget, and the simulated-day test (peak hour: 360 GraphQL points, 235 REST requests, against 1,500 each).
+- The real adapter for every call of the port, proven read-only against GitHub (`scripts/proof/read_issues.rs`). Sign-in with the OAuth device flow and refresh without a client secret (`scripts/proof/sign_in.rs`), for the `pard` OAuth App.
+- Facade: `Engine::open(cfg, deps)`, sources kept in `state.db`, `available()` for the picker, and `advance`.
+- App: token in the OS keychain, sign-in that copies the code and opens the browser, the `advance` loop driven by window focus, and the events `AuthChanged`, `Changed` and `SyncStatus`.
+- Screens: sign-in, sources picker (nothing chosen by default, keyboard-first) and a placeholder main screen with the sync status.
+- The owner signed in through the window on Windows and the first sync ran.
+- API checks made on 2026-12-10 are in [api-proof.md](docs/api-proof.md#milestone-1-checks).
 
 ## Next step
 
-- Milestone 0b: open the app on macOS and Linux, the milestone's last check.
-- Milestone 1 (read engine), in progress on local branches: the issues Reader with `since` and ETag, the Scheduler, the Budget and the simulated-day test, the Project items Reader and the links Reader (branches `feat/1-scheduler`, `feat/1-project-items` and `feat/1-links`, stacked). Sign-in with the device flow in `github::real::auth` (branch `feat/1-sign-in`, proven against GitHub). The Project items Reader reads with REST and `ETag` (branch `feat/1-project-items-rest`). The real adapter has every call of the port, proven read-only against GitHub (branch `feat/1-real-github`). The facade has `open(cfg, deps)`, the sources and `advance` (branch `feat/1-app-sync`). The app keeps the token in the OS keychain, signs in with the device flow and runs the `advance` loop (same branch). Next: the screens for sign-in, sources and sync status.
+Milestone 1, what is left:
+
+- Initial read with progress on the main screen.
+- Rate-limit usage measured from the response headers and kept in `rate_usage`.
+- The secondary limits of [ADR-0011](docs/adr/0011-budget-covers-secondary-limits.md): honor `retry-after` and pause only the work that hit the limit.
+- The last check: the database matches the website for the owner's account, read-only.
+
+Then milestone 2. Milestone 0b still needs the app opened on macOS and Linux.
+
+## Notes for the next session
+
+- Real writes for proofs go only to the test Project "teste marco 0" and test issues in `kuxyy/pard`, and are undone. Never set Status to Done there: the Project's workflow closes the issue.
+- The Figma Starter plan refuses `get_screenshot` once its MCP call limit is reached; use the measurements in [design.md](docs/design.md).
