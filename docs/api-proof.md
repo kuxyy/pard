@@ -26,7 +26,7 @@ Consequences for the design:
 
 ## Milestone 1 checks
 
-Done on 2026-12-10 with `gh api`, `scripts/proof/sign_in.rs`, `scripts/proof/project-field-change.sh` and `scripts/proof/project-items-paging.sh`. The two proofs write to the test Project and undo the change.
+Done on 2026-12-10 with `gh api`, `scripts/proof/sign_in.rs`, `scripts/proof/db_matches_site.rs`, `scripts/proof/project-field-change.sh` and `scripts/proof/project-items-paging.sh`. The two proofs write to the test Project and undo the change.
 
 | Question | Answer |
 |---|---|
@@ -40,6 +40,7 @@ Done on 2026-12-10 with `gh api`, `scripts/proof/sign_in.rs`, `scripts/proof/pro
 | How many points does a page of 100 open issues with `subIssues(first: 50)` and `blockedBy(first: 50)` cost? | 2, as the engine assumed (`LINKS_PAGE_POINTS`), measured on this repository's open issues. |
 | What do field values look like in the REST items API? | A single select is `{name: {raw}}`, an iteration `{title: {raw}}`, text `{html, raw}`, a number a JSON number and a date `2026-12-31T00:00:00+00:00` (checked with temporary text, number and date fields on the test Project, deleted afterwards). |
 | How much does listing what the user can sync cost? | 1 point for 100 repositories (owner, collaborator, organization member) plus the user's Projects and those of up to 20 organizations. |
+| After the initial read, does the database match the website? (2026-12-10) | Yes, read-only, for the owner's account (`scripts/proof/db_matches_site.rs`). The engine read `kuxyy/pard` and "teste marco 0" into a fresh data directory through the facade; the proof read the same data through GraphQL on its own and compared: 3 issues (number, title, body, state, labels, `updated_at`), 2 links, 2 Project items (content and 3 field values, `updated_at`). No difference. Not compared: assignees (not stored yet) and links of closed issues (the links Reader reads open issues only). The run spent 4 GraphQL points and 2 REST requests. |
 | Any side effect to know when writing to a Project? | Setting Status to Done runs the Project's built-in workflow, which closes the issue and moves its date. The proof uses Todo and In Progress only. |
 
 ## Part 2

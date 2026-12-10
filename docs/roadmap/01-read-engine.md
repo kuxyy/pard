@@ -1,6 +1,6 @@
 # Milestone 1: Read engine
 
-- **Status:** To do
+- **Status:** Done (2026-12-10)
 - **Depends on:** Milestone 0b
 
 ## Goal
@@ -17,7 +17,7 @@ Bring issues and Projects from GitHub into the cache and keep them up to date, w
 ## How to check
 
 - Test with `FakeGithub`: the database matches the scenario.
-- Against the real repository, the database matches the website.
+- Against the real repository, the database matches the website. Done on 2026-12-10 with `scripts/proof/db_matches_site.rs` ([API proof, milestone 1 checks](../api-proof.md#milestone-1-checks)).
 - Simulated-day test under 30% of each limit. The 30% is a target, not a blocker: if the app needs more, change the number with a line in the [decision log](../adr/README.md) instead of working around the test.
 
 ## Out of this milestone

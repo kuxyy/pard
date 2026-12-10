@@ -8,7 +8,7 @@ Milestones in delivery order, one file per milestone. Each milestone ends with a
 |---|---|
 | [0. API proof](00-api-proof.md) | Done (2026-12-08) |
 | [0b. Skeleton](00b-skeleton.md) | To do |
-| [1. Read engine](01-read-engine.md) | To do |
+| [1. Read engine](01-read-engine.md) | Done (2026-12-10) |
 | [2. List and detail](02-list-and-detail.md) | To do |
 | [3. Optimistic writes](03-optimistic-writes.md) | To do |
 | [4. Palette and bulk actions](04-palette-and-bulk.md) | To do |
