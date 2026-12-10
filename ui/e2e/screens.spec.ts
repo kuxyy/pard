@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, emit, failure, mockIpc } from "./tauri-mock.ts";
+import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc } from "./tauri-mock.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -26,6 +26,8 @@ function signedOut(page: Page) {
     available_sources: AVAILABLE,
     set_sources: null,
     sign_out: null,
+    snapshot: EMPTY_SNAPSHOT,
+    fetch: EMPTY_SNAPSHOT,
   });
 }
 
@@ -37,6 +39,8 @@ function signedIn(page: Page, sources: unknown) {
     available_sources: AVAILABLE,
     set_sources: null,
     sign_out: null,
+    snapshot: EMPTY_SNAPSHOT,
+    fetch: EMPTY_SNAPSHOT,
   });
 }
 
@@ -256,6 +260,46 @@ test("the main screen shows the initial read of each source, then the normal sta
   await emit(page, "sync-status", { rest_requests: 6, graphql_points: 8, failures: [] });
   await expect(list).toHaveCount(0);
   await expect(page.getByText("Last read: 6 REST requests, 8 GraphQL points.")).toBeVisible();
+});
+
+test("the store loads after sign-in and follows changed events", async ({ page }) => {
+  await signedIn(page, { repos: ["kuxyy/pard"], projects: [] });
+  await answerBeforeLoad(page, "snapshot", { issues: [issueView(1), issueView(2)], project_items: [] });
+  await page.goto("/");
+  await expect(page.getByText("2 issues loaded.")).toBeVisible();
+  expect(await calls(page, "snapshot")).toHaveLength(1);
+
+  await answer(page, "fetch", { issues: [issueView(3)], project_items: [] });
+  await emit(page, "changed", { entity: "Issues", ids: ["I_3"] });
+  await expect(page.getByText("3 issues loaded.")).toBeVisible();
+  expect(await calls(page, "fetch")).toEqual([{ cmd: "fetch", args: { entity: "Issues", ids: ["I_3"] } }]);
+
+  // An id the engine no longer returns is dropped.
+  await answer(page, "fetch", EMPTY_SNAPSHOT);
+  await emit(page, "changed", { entity: "Issues", ids: ["I_1"] });
+  await expect(page.getByText("2 issues loaded.")).toBeVisible();
+
+  // A visit to the sources that changes nothing keeps the store; new sources load it again.
+  await page.keyboard.press("Control+Comma");
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("2 issues loaded.")).toBeVisible();
+  expect(await calls(page, "snapshot")).toHaveLength(1);
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("listbox", { name: "Sources" }).focus();
+  await page.keyboard.press("ArrowDown"); // kuxyy/notes
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Syncing 2 repositories and 0 Projects.")).toBeVisible();
+  await expect(page.getByText("2 issues loaded.")).toBeVisible();
+  expect(await calls(page, "snapshot")).toHaveLength(2);
+});
+
+test("a failed snapshot is shown on the main screen", async ({ page }) => {
+  await signedIn(page, { repos: ["kuxyy/pard"], projects: [] });
+  await answerBeforeLoad(page, "snapshot", failure("cache.db is unreadable"));
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toHaveText("cache.db is unreadable");
+  await expect(page.getByText("Loading issues…")).toBeVisible();
 });
 
 /** Sets an answer before the page's first command runs. */

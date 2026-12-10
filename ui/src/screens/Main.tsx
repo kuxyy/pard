@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import type { InitialReadView, SourcesView, SyncStatus } from "../ipc/bindings.ts";
+import type { StoreState } from "../store/sync.ts";
 import { initialReadPercent, initialReadRunning, initialReadText } from "./initial-read.ts";
 
 /**
@@ -15,12 +16,13 @@ export interface SyncFeed {
 interface Props {
   sources: SourcesView;
   feed: SyncFeed;
+  store: StoreState;
   onOpenSources: () => void;
   onSignOut: () => void;
 }
 
 /** Placeholder until the list arrives: what is synced and how the sync is doing. */
-export function Main({ sources, feed, onOpenSources, onSignOut }: Props) {
+export function Main({ sources, feed, store, onOpenSources, onSignOut }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
   useEffect(() => {
@@ -55,6 +57,14 @@ export function Main({ sources, feed, onOpenSources, onSignOut }: Props) {
           Syncing {plural(sources.repos.length, "repository", "repositories")} and{" "}
           {plural(sources.projects.length, "Project", "Projects")}.
         </p>
+        <p className="secondary mono">
+          {store.loaded ? `${plural(store.store.issues.size, "issue", "issues")} loaded.` : "Loading issues…"}
+        </p>
+        {store.problem !== null && (
+          <p className="problem" role="alert">
+            {store.problem}
+          </p>
+        )}
         {initialReadRunning(initial) ? (
           <InitialRead reads={initial} />
         ) : (

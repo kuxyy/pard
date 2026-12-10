@@ -102,3 +102,22 @@ export async function emit(page: Page, event: string, payload: unknown): Promise
 export async function calls(page: Page, cmd: string): Promise<Call[]> {
   return page.evaluate((cmd) => window.__pardMock.calls.filter((c) => c.cmd === cmd), cmd);
 }
+
+/** What `snapshot` and `fetch` answer when the cache holds nothing. */
+export const EMPTY_SNAPSHOT = { issues: [], project_items: [] };
+
+/** Issue `number` of kuxyy/pard as `snapshot` and `fetch` return it. */
+export function issueView(number: number, title = `Issue ${number}`) {
+  return {
+    node_id: `I_${number}`,
+    repo: "kuxyy/pard",
+    number,
+    title,
+    body: "",
+    state: "Open",
+    labels: [],
+    updated_at: "2026-12-09T00:00:00Z",
+    sub_issues: [],
+    blocked_by: [],
+  };
+}

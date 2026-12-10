@@ -5,6 +5,7 @@ import { SignIn } from "./screens/SignIn.tsx";
 import { Sources } from "./screens/Sources.tsx";
 import { Main, type SyncFeed } from "./screens/Main.tsx";
 import { isEmpty } from "./screens/sources-list.ts";
+import { useStore } from "./store/use-store.ts";
 
 type Screen =
   | { name: "starting" }
@@ -39,6 +40,11 @@ export function App() {
       (e: unknown) => setScreen({ name: "signed-out", problem: problemText(e) }),
     );
   }, [enter]);
+
+  // The store lives while signed in with sources, across visits to the sources screen; new
+  // sources load it again.
+  const chosen = screen.name === "main" || screen.name === "sources" ? screen.current : null;
+  const store = useStore(chosen === null || isEmpty(chosen) ? null : JSON.stringify(chosen));
 
   useEvent(events.authChanged, (auth) => {
     if (auth.signed_in) {
@@ -78,6 +84,7 @@ export function App() {
         <Main
           sources={screen.current}
           feed={feed}
+          store={store}
           onOpenSources={() => setScreen({ name: "sources", current: screen.current })}
           onSignOut={signOut}
         />
