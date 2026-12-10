@@ -5,6 +5,7 @@
 
 pub mod clock;
 mod db;
+pub mod github;
 
 use std::path::PathBuf;
 

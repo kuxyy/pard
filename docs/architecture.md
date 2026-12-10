@@ -125,8 +125,9 @@ The three issue and Project reads are necessary ([API proof, part 1](api-proof.m
 
 This section describes what actually exists, not the plan.
 
-- Cargo workspace with one crate, `crates/engine`. No app, UI or GitHub client yet.
+- Cargo workspace with one crate, `crates/engine`. No app, UI or real GitHub client yet.
 - `Engine::open(Config)` creates or opens `cache.db` and `state.db` in the data directory. The other facade methods arrive with the features that need them.
 - `db`: one writer thread per file (`Writer`, not `Clone`), read-only readers with `query_only`, PRAGMAs per file, `cache.db` rebuilt on a schema version change, `state.db` migrations by `user_version`, the FTS5 tokenizer constant.
 - `clock`: `Clock`, `SystemClock` (the only reader of the system time) and `FakeClock`.
-- Rules enforced: 1 (architecture test over `cargo metadata`), 9 for the clock (clippy `disallowed-methods`), 10 (clippy `unwrap_used`, `expect_used`) and 12 for Rust.
+- `github`: the `Github` trait (dyn-compatible, one call so far: `viewer`), `Usage` and `Metered<T>` for what each call costs, and `FakeGithub`, which charges each call what GitHub would and keeps the total. The real adapter arrives in milestone 1.
+- Rules enforced: 1 (architecture test over `cargo metadata`), 2 (a test fails if the HTTP client appears outside `github::real`), 9 for the clock (clippy `disallowed-methods`), 10 (clippy `unwrap_used`, `expect_used`) and 12 for Rust.

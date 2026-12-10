@@ -12,8 +12,8 @@ Updated on 2026-12-09.
 
 - Docs reorganized for agent work and translated to English: PRD, roadmap per milestone, architecture, API proof, glossary, design and ADRs.
 - Figma file being converted to the project's own design system (semantic color tokens with theme modes, Geist, icon inventory).
-- Milestone 0b started: engine foundation (workspace, lints, SQLite storage, clock, architecture test, CI) on branch `feat/0b-engine-foundation`.
+- Milestone 0b: engine foundation merged; `Github` trait and `FakeGithub` on branch `feat/0b-github-port`.
 
 ## Next step
 
-- Milestone 0b, next slices: `Github` trait with `FakeGithub`, then Tauri with `src-tauri` and the UI, typed IPC, tokens, and CI for the app.
+- Milestone 0b, next slices: Tauri with `src-tauri` and the UI, typed IPC, tokens, and CI for the app.
