@@ -380,3 +380,202 @@ p {
 .meter-fill.unknown {
   opacity: 0.35;
 }
+
+/* Issue list (docs/design.md › Component measurements: 44 px rows, 36 px group headers). */
+.issue-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.filters .field {
+  height: 32px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.filter-text {
+  max-width: 320px;
+}
+
+.filter-menu {
+  width: auto;
+  padding: 0 8px;
+}
+
+.filter-count {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.issue-scroller {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  border-top: 0.5px solid var(--border-default);
+}
+
+.issue-scroller:focus {
+  outline: none;
+}
+
+.issue-rows {
+  position: relative;
+}
+
+.list-empty {
+  padding: 16px 12px;
+  font-size: 13px;
+}
+
+.group-row,
+.issue-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.group-row {
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.group-count {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.issue-row {
+  gap: 9px;
+  height: 44px;
+  padding: 11px 12px;
+  border-bottom: 0.5px solid var(--border-default);
+  cursor: default;
+}
+
+.issue-row:hover {
+  background: var(--bg-hover);
+}
+
+.issue-row.active {
+  background: var(--bg-selected);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.issue-number {
+  flex: none;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.issue-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.issue-date {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+/*
+ * Temporary markers until the icon curation (docs/design.md › Icons) is approved: a dot in the
+ * priority token and a ring in the status token, in the 16 px slot the final drawings will use.
+ */
+.priority-marker {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+
+.priority-marker::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.priority-marker.urgent::before {
+  background: var(--priority-urgent);
+}
+
+.priority-marker.high::before {
+  background: var(--priority-high);
+}
+
+.priority-marker.medium::before {
+  background: var(--priority-medium);
+}
+
+.priority-marker.low::before {
+  background: var(--priority-low);
+}
+
+.priority-marker.none::before {
+  width: 8px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: var(--text-muted);
+}
+
+.status-marker {
+  flex: none;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--status-todo);
+  border-radius: 50%;
+}
+
+.status-marker.backlog {
+  border-color: var(--status-backlog);
+  border-style: dashed;
+}
+
+.status-marker.in-progress {
+  border-color: var(--status-in-progress);
+}
+
+.status-marker.done {
+  border-color: var(--status-done);
+  background: var(--status-done);
+}
+
+.status-marker.canceled {
+  border-color: var(--status-canceled);
+}
+
+/* The sync status sits under the list. */
+.main .status {
+  flex: none;
+  gap: 2px;
+  font-size: 13px;
+  line-height: 1.4;
+}

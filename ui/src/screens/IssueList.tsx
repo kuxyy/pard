@@ -1,0 +1,270 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import type { Store } from "../store/store.ts";
+import {
+  buildRows,
+  facets,
+  filterIssues,
+  focusIndex,
+  listAction,
+  listIssues,
+  moveFocus,
+  NO_FILTERS,
+  NO_PRIORITY,
+  priorityLevel,
+  rowHeight,
+  shortDate,
+  type Filters,
+  type ListIssue,
+  type Row,
+} from "./issue-list.ts";
+import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
+
+interface Props {
+  store: Store;
+  /** The chosen Projects in source order: an issue in several takes the first one's status. */
+  projectOrder: readonly string[];
+  /** `Enter` (or a double click) on an issue, with its key `owner/name#12`. */
+  onOpen: (key: string) => void;
+}
+
+/** Rows rendered above and below the viewport, so a fast scroll shows no gap. */
+const OVERSCAN = 8;
+/** The filter menus' "no filter" value: a label or priority can be any text, but not this. */
+const ANY = "\u0000any";
+
+/**
+ * The issue list, the start screen: grouped by status, filtered by label, priority and title,
+ * virtualized (only the rows in view are in the DOM). `J`/`K` or the arrows move, `Enter` opens,
+ * `/` goes to the text filter and `Esc` clears it, then leaves it.
+ */
+export function IssueList({ store, projectOrder, onOpen }: Props) {
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [focused, setFocused] = useState<string | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewport, setViewport] = useState(0);
+  const scroller = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+
+  const issues = useMemo(() => listIssues(store, projectOrder), [store, projectOrder]);
+  const menus = useMemo(() => facets(issues), [issues]);
+  const shown = useMemo(() => filterIssues(issues, filters), [issues, filters]);
+  const rows = useMemo(() => buildRows(shown), [shown]);
+  const offsets = useMemo(() => rowOffsets(rows.map(rowHeight)), [rows]);
+  const active = focusIndex(rows, focused);
+  const activeRow = rows[active];
+  const activeKey = activeRow?.kind === "issue" ? activeRow.item.key : null;
+  const now = useMemo(() => new Date(), []);
+
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const measure = () => setViewport(el.clientHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => scroller.current?.focus(), []);
+
+  // The focused issue stays in view, with its group header when it is the group's first. Only a
+  // focus change scrolls: new data alone must not pull the view back.
+  const revealed = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || activeKey === revealed.current) return;
+    revealed.current = activeKey;
+    if (active < 0) return;
+    const from = rows[active - 1]?.kind === "group" ? active - 1 : active;
+    const top = revealScroll(offsets, from, active, el.scrollTop, el.clientHeight);
+    if (top !== el.scrollTop) {
+      el.scrollTop = top;
+      setScrollTop(top);
+    }
+  }, [activeKey, active, rows, offsets]);
+
+  // A new filter starts again from the top, on the first issue that passes it.
+  const filter = useCallback((change: Partial<Filters>) => {
+    setFilters((f) => ({ ...f, ...change }));
+    setFocused(null);
+    if (scroller.current) scroller.current.scrollTop = 0;
+    setScrollTop(0);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      // A focused button or link keeps its own Enter and Space.
+      if ((target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement) && e.key === "Enter") return;
+      const field =
+        target === search.current
+          ? "search"
+          : target instanceof HTMLInputElement ||
+              target instanceof HTMLSelectElement ||
+              target instanceof HTMLTextAreaElement ||
+              target?.isContentEditable
+            ? "control"
+            : null;
+      const action = listAction(e, field, filters.text);
+      if (action === null) return;
+      e.preventDefault();
+      switch (action) {
+        case "down":
+        case "up":
+          setFocused(moveFocus(rows, activeKey, action === "down" ? 1 : -1));
+          scroller.current?.focus();
+          break;
+        case "open":
+          if (activeKey !== null) onOpen(activeKey);
+          break;
+        case "search":
+          search.current?.focus();
+          search.current?.select();
+          break;
+        case "clear-search":
+          filter({ text: "" });
+          break;
+        case "leave":
+          scroller.current?.focus();
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [rows, activeKey, filters.text, onOpen, filter]);
+
+  const { start, end } = visibleRange(offsets, scrollTop, viewport, OVERSCAN);
+  const rendered: { row: Row; index: number }[] = [];
+  for (let index = start; index < end; index++) {
+    const row = rows[index];
+    if (row) rendered.push({ row, index });
+  }
+
+  return (
+    <section className="issue-list" aria-label="Issue list">
+      <div className="filters">
+        <input
+          ref={search}
+          className="field filter-text"
+          type="search"
+          placeholder="Filter by title  /"
+          aria-label="Filter by title"
+          value={filters.text}
+          onChange={(e) => filter({ text: e.target.value })}
+        />
+        <select
+          className="field filter-menu"
+          aria-label="Filter by label"
+          value={filters.label ?? ANY}
+          onChange={(e) => filter({ label: e.target.value === ANY ? null : e.target.value })}
+        >
+          <option value={ANY}>Any label</option>
+          {menus.labels.map((l) => (
+            <option key={l} value={l}>
+              {l}
+            </option>
+          ))}
+        </select>
+        <select
+          className="field filter-menu"
+          aria-label="Filter by priority"
+          value={filters.priority ?? ANY}
+          onChange={(e) => filter({ priority: e.target.value === ANY ? null : e.target.value })}
+        >
+          <option value={ANY}>Any priority</option>
+          <option value={NO_PRIORITY}>No priority</option>
+          {menus.priorities.map((p) => (
+            <option key={p} value={p}>
+              {p}
+            </option>
+          ))}
+        </select>
+        <span className="secondary filter-count">
+          {shown.length === issues.length ? `${issues.length}` : `${shown.length} of ${issues.length}`}
+        </span>
+      </div>
+
+      <div
+        ref={scroller}
+        className="issue-scroller"
+        role="listbox"
+        aria-label="Issues"
+        tabIndex={0}
+        aria-activedescendant={active >= 0 ? rowId(active) : undefined}
+        onScroll={(e: UIEvent<HTMLDivElement>) => setScrollTop(e.currentTarget.scrollTop)}
+      >
+        {rows.length === 0 && (
+          <p className="list-empty muted">
+            {issues.length === 0 ? "No issues in the chosen sources." : "No issues match the filters."}
+          </p>
+        )}
+        <div className="issue-rows" style={{ height: offsets[rows.length] ?? 0 }}>
+          {rendered.map(({ row, index }) =>
+            row.kind === "group" ? (
+              <div key={`g:${row.name}`} className="group-row" style={{ top: offsets[index] }}>
+                <span className={`status-marker ${row.tone}`} aria-hidden="true" />
+                <span className="group-name">{row.name}</span>
+                <span className="group-count">{row.count}</span>
+              </div>
+            ) : (
+              <IssueRow
+                key={row.item.key}
+                id={rowId(index)}
+                item={row.item}
+                top={offsets[index] ?? 0}
+                active={index === active}
+                date={shortDate(row.item.issue.updated_at, now)}
+                onFocus={() => setFocused(row.item.key)}
+                onOpen={() => onOpen(row.item.key)}
+              />
+            ),
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function rowId(index: number): string {
+  return `issue-row-${index}`;
+}
+
+interface RowProps {
+  id: string;
+  item: ListIssue;
+  top: number;
+  active: boolean;
+  date: string;
+  onFocus: () => void;
+  onOpen: () => void;
+}
+
+function IssueRow({ id, item, top, active, date, onFocus, onOpen }: RowProps) {
+  const { issue, priority } = item;
+  const repoName = issue.repo.slice(issue.repo.indexOf("/") + 1);
+  return (
+    <div
+      id={id}
+      className={active ? "issue-row active" : "issue-row"}
+      role="option"
+      aria-selected={active}
+      aria-label={`${item.key} ${issue.title}`}
+      data-key={item.key}
+      style={{ top }}
+      onClick={onFocus}
+      onDoubleClick={onOpen}
+    >
+      {/* Temporary marker: a dot in the priority token until the icon curation (docs/design.md › Icons) is approved. */}
+      <span
+        className={`priority-marker ${priorityLevel(priority)}`}
+        title={priority ?? "No priority"}
+        aria-label={priority ?? "No priority"}
+      />
+      <span className="issue-number">
+        {repoName}#{issue.number}
+      </span>
+      <span className="issue-title">{issue.title}</span>
+      <span className="issue-date">{date}</span>
+    </div>
+  );
+}

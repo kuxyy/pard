@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type { InitialReadView, SourcesView, SyncStatus } from "../ipc/bindings.ts";
 import type { StoreState } from "../store/sync.ts";
+import { IssueList } from "./IssueList.tsx";
 import { initialReadPercent, initialReadRunning, initialReadText } from "./initial-read.ts";
 
 /**
@@ -19,10 +20,12 @@ interface Props {
   store: StoreState;
   onOpenSources: () => void;
   onSignOut: () => void;
+  /** An issue opened from the list, by key `owner/name#12`. */
+  onOpenIssue: (key: string) => void;
 }
 
-/** Placeholder until the list arrives: what is synced and how the sync is doing. */
-export function Main({ sources, feed, store, onOpenSources, onSignOut }: Props) {
+/** The start screen: the issue list, with what is synced and how the sync is doing below it. */
+export function Main({ sources, feed, store, onOpenSources, onSignOut, onOpenIssue }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
   useEffect(() => {
@@ -51,6 +54,8 @@ export function Main({ sources, feed, store, onOpenSources, onSignOut }: Props) 
           Sign out
         </button>
       </header>
+
+      <IssueList store={store.store} projectOrder={sources.projects} onOpen={onOpenIssue} />
 
       <section className="status" aria-label="Sync status">
         <p>

@@ -59,6 +59,9 @@ export function App() {
   useEvent(events.initialReadProgress, (p) => setFeed((f) => ({ ...f, initial: p.reads })));
   useEvent(events.changed, (c) => setFeed((f) => ({ ...f, changedIds: f.changedIds + c.ids.length })));
 
+  // The hook for the issue detail screen, which arrives in the next slice: opening does nothing yet.
+  const openIssue = useCallback(() => {}, []);
+
   const signOut = async () => {
     await commands.signOut().catch(() => {});
     setAttempt((n) => n + 1);
@@ -87,6 +90,7 @@ export function App() {
           store={store}
           onOpenSources={() => setScreen({ name: "sources", current: screen.current })}
           onSignOut={signOut}
+          onOpenIssue={openIssue}
         />
       );
   }

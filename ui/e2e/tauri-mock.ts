@@ -19,6 +19,8 @@ export interface Call {
 interface MockState {
   answers: Record<string, unknown>;
   calls: Call[];
+  /** When each command last answered, in `performance.now()` time: to time what follows. */
+  answeredAt: Record<string, number>;
   emit: (event: string, payload: unknown) => void;
 }
 
@@ -44,6 +46,7 @@ export async function mockIpc(page: Page, answers: Record<string, unknown>): Pro
     const state: MockState = {
       answers,
       calls: [],
+      answeredAt: {},
       emit: (event, payload) => {
         for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, id, payload });
       },
@@ -67,6 +70,7 @@ export async function mockIpc(page: Page, answers: Record<string, unknown>): Pro
           if (answer !== null && typeof answer === "object" && "$error" in answer) {
             throw (answer as Failure).$error;
           }
+          state.answeredAt[cmd] = performance.now();
           return answer;
         },
         transformCallback: (callback: (payload: unknown) => void) => {
@@ -120,4 +124,47 @@ export function issueView(number: number, title = `Issue ${number}`) {
     sub_issues: [],
     blocked_by: [],
   };
+}
+
+/** A Project item of the issue `I_${number}` as `snapshot` and `fetch` return it. */
+export function itemView(number: number, project: string, fields: Record<string, string>) {
+  return {
+    node_id: `PVTI_${project}_${number}`,
+    project_id: project,
+    content_id: `I_${number}`,
+    fields,
+    updated_at: "2026-12-09T00:00:00Z",
+  };
+}
+
+const STATUSES = ["Backlog", "Todo", "In progress", "Done"];
+const PRIORITIES = ["P0", "P1", "P2", "P3"];
+const LABELS = ["bug", "docs", "ui", "engine"];
+
+/**
+ * A large workspace for the list: `count` open issues of kuxyy/pard, each in the Project
+ * `PVT_roadmap` with a Status and a Priority, every 7th without a Project. Deterministic.
+ */
+export function manySnapshot(count: number) {
+  const issues = [];
+  const items = [];
+  for (let n = 1; n <= count; n++) {
+    const day = String((n % 28) + 1).padStart(2, "0");
+    issues.push({
+      ...issueView(n, `Generated issue ${n}`),
+      labels: [pick(LABELS, n)],
+      updated_at: `2026-11-${day}T00:00:00Z`,
+      body: "x".repeat(1024),
+    });
+    if (n % 7 !== 0) {
+      items.push(
+        itemView(n, "PVT_roadmap", { Status: pick(STATUSES, n), Priority: pick(PRIORITIES, n) }),
+      );
+    }
+  }
+  return { issues, project_items: items };
+}
+
+function pick(values: readonly string[], n: number): string {
+  return values[n % values.length] ?? "";
 }
