@@ -74,6 +74,7 @@ Rust (the toolchain is pinned in `rust-toolchain.toml`):
 - Targeted tests: `cargo test -p engine` (one test: `cargo test -p engine <name>`).
 - Lint and format: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
 - IPC bindings: `cargo test -p pard` regenerates `ui/src/ipc/bindings.ts`; commit the result.
+- Proofs against the real GitHub (never in the suite): `cargo run -p engine --example <name>`, sources in `scripts/proof/`.
 
 UI (npm, from the repository root):
 

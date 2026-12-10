@@ -7,6 +7,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# Only github::real may use it (architecture rule 2). TLS through rustls, certificates from the OS.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "http2"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -14,7 +16,12 @@ thiserror = "2"
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { version = "1", features = ["rt", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+
+# Proofs against the real GitHub live in scripts/proof (AGENTS.md › Tests).
+[[example]]
+name = "sign_in"
+path = "../../scripts/proof/sign_in.rs"
 
 [lints]
 workspace = true

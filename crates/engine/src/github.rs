@@ -1,9 +1,9 @@
 //! The Github port (architecture rule 2). Every call to GitHub goes through [`Github`].
 //!
-//! Two adapters: the real one (`github::real`, from milestone 1, the only module allowed to use
-//! the HTTP client) and [`FakeGithub`], which keeps state in memory and counts what each call costs.
+//! Two adapters: the real one (`github::real`, the only module allowed to use the HTTP client) and [`FakeGithub`], which keeps state in memory and counts what each call costs.
 
 pub(crate) mod fake;
+pub mod real;
 
 use std::future::Future;
 use std::pin::Pin;
