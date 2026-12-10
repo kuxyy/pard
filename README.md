@@ -1,6 +1,6 @@
-# project-tracker
+# pard
 
-Working name.
+less noise. more progress.
 
 A desktop client for GitHub Issues, Projects, Pull Requests, Actions and Releases. Fast, keyboard-first, and built for developers who work with coding agents. GitHub is the whole backend; the app keeps only a cache and its own state on disk.
 
