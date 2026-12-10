@@ -117,6 +117,29 @@ impl Entity {
     }
 }
 
+/// How the UI draws priority (a preference kept by the engine).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum PriorityIconsView {
+    Lines,
+    Bars,
+}
+
+impl PriorityIconsView {
+    fn from_engine(icons: engine::PriorityIcons) -> Self {
+        match icons {
+            engine::PriorityIcons::Lines => PriorityIconsView::Lines,
+            engine::PriorityIcons::Bars => PriorityIconsView::Bars,
+        }
+    }
+
+    fn to_engine(self) -> engine::PriorityIcons {
+        match self {
+            PriorityIconsView::Lines => engine::PriorityIcons::Lines,
+            PriorityIconsView::Bars => engine::PriorityIcons::Bars,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub enum IssueStateView {
     Open,
@@ -456,6 +479,20 @@ async fn fetch(
 }
 
 #[tauri::command]
+async fn priority_icons(state: State<'_, App>) -> Result<PriorityIconsView, String> {
+    let icons = state.engine.priority_icons().map_err(|e| e.to_string())?;
+    Ok(PriorityIconsView::from_engine(icons))
+}
+
+#[tauri::command]
+async fn set_priority_icons(state: State<'_, App>, icons: PriorityIconsView) -> Result<(), String> {
+    state
+        .engine
+        .set_priority_icons(icons.to_engine())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn set_sources(state: State<'_, App>, sources: SourcesView) -> Result<(), String> {
     let mut repos = Vec::new();
     for full_name in &sources.repos {
@@ -562,7 +599,9 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             set_sources,
             available_sources,
             snapshot,
-            fetch
+            fetch,
+            priority_icons,
+            set_priority_icons
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,

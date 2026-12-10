@@ -147,6 +147,8 @@ test("the search filters both lists and is focused with /", async ({ page }) => 
   await signedIn(page, NO_SOURCES);
   await page.goto("/");
   await expect(option(page, "kuxyy/pard")).toBeVisible();
+  // The screen's keys work once the list has the focus, which it takes after the first render.
+  await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
   await page.keyboard.press("/");
   await expect(page.getByRole("searchbox", { name: "Search sources" })).toBeFocused();
   await page.keyboard.type("kuxyy");

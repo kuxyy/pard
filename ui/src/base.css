@@ -512,10 +512,7 @@ p {
   font-size: 12px;
 }
 
-/*
- * Temporary markers until the icon curation (docs/design.md › Icons) is approved: a dot in the
- * priority token and a ring in the status token, in the 16 px slot the final drawings will use.
- */
+/* Icons (docs/design.md › Icons): drawn in currentColor, colored here from the tokens. */
 .priority-marker {
   flex: none;
   display: inline-grid;
@@ -524,61 +521,118 @@ p {
   height: 16px;
 }
 
-.priority-marker::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-
-.priority-marker.urgent::before {
-  background: var(--priority-urgent);
-}
-
-.priority-marker.high::before {
-  background: var(--priority-high);
-}
-
-.priority-marker.medium::before {
-  background: var(--priority-medium);
-}
-
-.priority-marker.low::before {
-  background: var(--priority-low);
-}
-
-.priority-marker.none::before {
-  width: 8px;
-  height: 1.5px;
-  border-radius: 1px;
-  background: var(--text-muted);
-}
-
-.status-marker {
+.priority-icon,
+.status-icon {
   flex: none;
+  display: block;
+}
+
+.priority-icon.urgent {
+  color: var(--priority-urgent);
+}
+
+.priority-icon.high {
+  color: var(--priority-high);
+}
+
+.priority-icon.medium {
+  color: var(--priority-medium);
+}
+
+.priority-icon.low {
+  color: var(--priority-low);
+}
+
+.priority-icon.none {
+  color: var(--text-muted);
+}
+
+/* A bar not reached by this priority. */
+.priority-icon .unlit {
+  color: var(--border-strong);
+}
+
+.status-icon.backlog {
+  color: var(--status-backlog);
+}
+
+.status-icon.todo {
+  color: var(--status-todo);
+}
+
+.status-icon.in-progress {
+  color: var(--status-in-progress);
+}
+
+.status-icon.done {
+  color: var(--status-done);
+}
+
+.status-icon.canceled {
+  color: var(--status-canceled);
+}
+
+/* The check or cross cut out of a filled disc. */
+.status-icon .cut {
+  stroke: var(--bg-app);
+}
+
+/* Display menu: a button in the filter bar and a menu under it (menu options: docs/design.md). */
+.display {
+  position: relative;
+}
+
+.display-button {
+  height: 32px;
+}
+
+.menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 10;
   box-sizing: border-box;
-  width: 12px;
-  height: 12px;
-  border: 1.5px solid var(--status-todo);
-  border-radius: 50%;
+  width: 210px;
+  padding: 4px;
+  border: 0.5px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-elevated);
 }
 
-.status-marker.backlog {
-  border-color: var(--status-backlog);
-  border-style: dashed;
+.menu-heading {
+  padding: 6px 6px 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 500;
 }
 
-.status-marker.in-progress {
-  border-color: var(--status-in-progress);
+.menu .option:focus {
+  outline: none;
 }
 
-.status-marker.done {
-  border-color: var(--status-done);
-  background: var(--status-done);
+.menu-icons {
+  display: inline-flex;
+  gap: 4px;
 }
 
-.status-marker.canceled {
-  border-color: var(--status-canceled);
+/* The 16 px check on the right of the chosen option. */
+.menu-check {
+  position: relative;
+  width: 16px;
+  height: 16px;
+}
+
+.menu-check::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 2px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--text-primary);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
 }
 
 /* The sync status sits under the list. */

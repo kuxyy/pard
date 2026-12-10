@@ -30,6 +30,10 @@ import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import { detailAction, stepOpen } from "./issue-detail.ts";
 import { isTyping } from "../keys.ts";
 import { EmptyState } from "./EmptyState.tsx";
+import { DisplayMenu } from "./DisplayMenu.tsx";
+import { PriorityIcon } from "../icons/PriorityIcon.tsx";
+import { StatusIcon } from "../icons/StatusIcon.tsx";
+import type { PriorityIconsView } from "../ipc/bindings.ts";
 
 interface Props {
   store: Store;
@@ -46,6 +50,9 @@ interface Props {
   onClose: () => void;
   /** Shown in the middle of the list while the sources hold no issue. */
   empty: ReactNode;
+  /** The priority icon style (a preference), and its change from the Display menu. */
+  priorityIcons: PriorityIconsView;
+  onPriorityIcons: (icons: PriorityIconsView) => void;
 }
 
 /** Rows rendered above and below the viewport, so a fast scroll shows no gap. */
@@ -58,7 +65,7 @@ const ANY = "\u0000any";
  * virtualized (only the rows in view are in the DOM). `J`/`K` or the arrows move, `Enter` opens,
  * `/` goes to the text filter and `Esc` clears it, then leaves it.
  */
-export function IssueList({ store, projectOrder, onOpen, open, onClose, empty }: Props) {
+export function IssueList({ store, projectOrder, onOpen, open, onClose, empty, priorityIcons, onPriorityIcons }: Props) {
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [focused, setFocused] = useState<string | null>(open);
   // The focus follows the open issue, also one opened from a link, so going back lands on it.
@@ -228,6 +235,7 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose, empty }:
             </option>
           ))}
         </select>
+        <DisplayMenu priorityIcons={priorityIcons} onPriorityIcons={onPriorityIcons} />
         <span className="secondary filter-count">
           {shown.length === issues.length ? `${issues.length}` : `${shown.length} of ${issues.length}`}
         </span>
@@ -252,7 +260,7 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose, empty }:
           {rendered.map(({ row, index }) =>
             row.kind === "group" ? (
               <div key={`g:${row.name}`} className="group-row" style={{ top: offsets[index] }}>
-                <span className={`status-marker ${row.tone}`} aria-hidden="true" />
+                <StatusIcon tone={row.tone} />
                 <span className="group-name">{row.name}</span>
                 <span className="group-count">{row.count}</span>
               </div>
@@ -264,6 +272,7 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose, empty }:
                 top={offsets[index] ?? 0}
                 active={index === active}
                 date={shortDate(row.item.issue.updated_at, now)}
+                priorityIcons={priorityIcons}
                 onFocus={() => setFocused(row.item.key)}
                 onOpen={() => onOpen(row.item.key)}
               />
@@ -285,11 +294,12 @@ interface RowProps {
   top: number;
   active: boolean;
   date: string;
+  priorityIcons: PriorityIconsView;
   onFocus: () => void;
   onOpen: () => void;
 }
 
-function IssueRow({ id, item, top, active, date, onFocus, onOpen }: RowProps) {
+function IssueRow({ id, item, top, active, date, priorityIcons, onFocus, onOpen }: RowProps) {
   const { issue, priority } = item;
   const repoName = issue.repo.slice(issue.repo.indexOf("/") + 1);
   return (
@@ -304,12 +314,13 @@ function IssueRow({ id, item, top, active, date, onFocus, onOpen }: RowProps) {
       onClick={onFocus}
       onDoubleClick={onOpen}
     >
-      {/* Temporary marker: a dot in the priority token until the icon curation (docs/design.md › Icons) is approved. */}
       <span
-        className={`priority-marker ${priorityLevel(priority)}`}
+        className="priority-marker"
         title={priority ?? "No priority"}
         aria-label={priority ?? "No priority"}
-      />
+      >
+        <PriorityIcon level={priorityLevel(priority)} style={priorityIcons} />
+      </span>
       <span className="issue-number">
         {repoName}#{issue.number}
       </span>

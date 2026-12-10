@@ -9,6 +9,9 @@ export function failure(message: string): Failure {
   return { $error: message };
 }
 
+/** What the preference commands answer when a test does not say. */
+const PREFERENCE_DEFAULTS: Record<string, unknown> = { priority_icons: "Lines", set_priority_icons: null };
+
 /** One command call the page made, with its arguments. */
 export interface Call {
   cmd: string;
@@ -35,9 +38,11 @@ declare global {
  * `window.__TAURI_INTERNALS__.invoke`, and `events.*.listen` in `plugin:event|listen` with a
  * callback registered through `transformCallback`. Each test says what every command answers
  * (a `failure(...)` makes it reject), can change an answer later with `answer`, fire an event
- * with `emit` and read the calls with `calls`.
+ * with `emit` and read the calls with `calls`. Preferences answer their defaults unless a test
+ * says otherwise.
  */
-export async function mockIpc(page: Page, answers: Record<string, unknown>): Promise<void> {
+export async function mockIpc(page: Page, given: Record<string, unknown>): Promise<void> {
+  const answers = { ...PREFERENCE_DEFAULTS, ...given };
   await page.addInitScript((answers) => {
     let next = 1;
     const callbacks = new Map<number, (payload: unknown) => void>();

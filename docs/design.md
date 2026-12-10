@@ -92,8 +92,8 @@ Verified against the sources on 2026-12-09. Values marked * are derived (see bel
 | `status/canceled` | Status icon | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
 | `priority/urgent` | Priority icon | `#FF5566`* | `#F27983` | `#FF7383` | `#FD6352`* | `#9D0006` |
 | `priority/high` | Priority icon | `#FF8F40` | `#FFA659` | `#FA8532` | `#FE8019` | `#AF3A03` |
-| `priority/medium` | Priority icon | `#E6B450` | `#FFCC66` | `#F29718` | `#FABD2F` | `#B57614` |
-| `priority/low` | Priority icon | `#73B8FF` | `#80BFFF` | `#478ACC` | `#83A598` | `#076678` |
+| `priority/medium` | Priority icon | `#92949A`* | `#A3A6AA`* | `#6B737D`* | `#A89984` | `#665C54` |
+| `priority/low` | Priority icon | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
 | `check/success` | Checks and runs | `#70BF56` | `#87D96C` | `#6CBF43` | `#B8BB26` | `#79740E` |
 | `check/failure` | Checks and runs | `#FF5566`* | `#F27983` | `#FF7383` | `#FD6352`* | `#9D0006` |
 | `check/running` | Checks and runs | `#73B8FF` | `#80BFFF` | `#478ACC` | `#83A598` | `#076678` |
@@ -110,11 +110,12 @@ Verified against the sources on 2026-12-09. Values marked * are derived (see bel
 
 - `bg/app` = `editor.bg`, `bg/panel` = `ui.bg`, `bg/elevated` = `ui.panel.bg` (dark themes) or `ui.popup.bg` (light). In Ayu Dark and Mirage, `ui.popup.bg` is darker than the editor, so menus would sink into the window.
 - `text/primary` = `editor.fg`, `text/muted` = `ui.fg`, `border/default` = `ui.line`, `accent` = `common.accent.tint`, `danger` = `common.error`.
-- `status/in-progress` and `check/queued` = `syntax.func`. `status/done` and `check/success` = `vcs.added`. `priority/urgent` and `check/failure` = `vcs.removed`. `priority/high` = `syntax.keyword`. `priority/low` and `check/running` = `vcs.modified`.
+- `status/in-progress` and `check/queued` = `syntax.func`. `status/done` and `check/success` = `vcs.added`. `priority/urgent` and `check/failure` = `vcs.removed`. `priority/high` = `syntax.keyword`. `check/running` = `vcs.modified`.
 - \* Derived (interpolated, not in the source):
   - `bg/hover`, `bg/selected` and `border/strong` are the hue of `ui.selection.active` (`#475266` Dark, `#637599` Mirage, `#6B7D8F` Light) flattened over `bg/app`. The opacity is 25%, 40% and 55% in the dark themes and 14%, 24% and 35% in Light.
   - `text/secondary` mixes `editor.fg` and `ui.fg`: 55% fg in Dark and Mirage, 60% in Light.
   - Ayu Light `border/default` is `ui.line` (`#6B7D8F` at 12%) flattened over `bg/app`.
+- Priority has a hue only where it asks for attention (owner, 2026-12-10): `priority/medium` = `text/secondary` and `priority/low` = `text/muted` in every theme; high and urgent keep their colors.
 - Ayu Dark `priority/urgent` and `check/failure` are `#FF5566`, a stronger red than the source's `vcs.removed` (`#F26D78`), chosen by the owner on 2026-12-09 after comparing three options side by side: the source red read as weak next to the green and blue.
 - Ayu Light `danger` is `#D03A3A`, a darker `common.error` (`#E65050` is 3.64:1 as error text). It is the lightest red that passes AA, chosen by the owner on 2026-12-09 from four options. On it the button label is light (`danger/text` = `#FCFCFC`, 4.71:1).
 - `accent/text`: the source's `common.accent.on` fails AA on the accent (3.3, 4.4 and 3.2), so the dark themes use `bg/app` and Light uses `#0D1017`.
@@ -212,7 +213,15 @@ What makes the icons of the reference product stand out is the **system**, not a
 3. Add what the new scope needs: PR, check, workflow, run, job, release, tag, branch, commit, document, notification, snooze and mute.
 4. Build an "Icons" page in Figma, everything on the same grid, and export SVGs to `ui/src/icons/`.
 
-#### Proposal (2026-12-09, awaiting the owner's approval)
+#### Approved (2026-12-10)
+
+The owner approved the families below on 2026-12-10; the drawings are in `ui/src/icons/`.
+
+- **Status** (`StatusIcon`): our own. Backlog a dashed ring, todo a ring, in progress a ring with a half-filled disc (the fraction waits for the Project to say how far), done and canceled a filled disc with a check or a cross cut out. Duplicate is drawn when a status maps to it.
+- **Priority** (`PriorityIcon`): our own, in two styles the user switches in the list's **Display** menu (kept in `state.db`, key `priority_icons`). **Lines** is the default: no priority a dashed line, low to high one to three lines, urgent three exclamation marks. **Bars**: no priority three short dashes, low to high signal bars lit one to three (an unlit bar in `border/strong`), urgent the three bars turned into exclamation marks.
+- **Checks:** Lucide `circle-check`, `circle-x`, `loader-circle`, `circle-slash` and `clock`, in the `check/*` tokens. They replace the own drawings proposed below.
+
+#### Proposal (2026-12-09)
 
 Node ids are the kit's icon components on page `8:2`. Where the icon id is not known yet, the id given is the component that uses the icon, marked "in". The kit's icons stay in place until the proposal is approved. No vector is copied, traced or redrawn from the kit.
 
@@ -255,7 +264,7 @@ Decisions: **Own** = keep the concept, our own drawing. **Lucide** / **Octicons*
 | Actions | link, in `88:3186` | Lucide | `link` |
 | Actions | copy, in `88:3193` | Lucide | `copy` |
 | Actions | branch, in `88:3200` | Octicons | `git-branch` |
-| Actions | text editor, in `84:3649` | Lucide | `italic`, `strikethrough`, `code`, `list-ordered`, `quote`, `link` (Lucide has no `bold`: needs a choice) |
+| Actions | text editor, in `84:3649` | Lucide | `bold`, `italic`, `strikethrough`, `code`, `list-ordered`, `quote`, `link` |
 | Properties | `user-circle` (assignee) `19:281` | Octicons | `person` |
 | Properties | `label` `19:160` | Lucide | `tag` |
 | Properties | label dots `68:3170` | Own (a dot in the label's GitHub color) | — |
@@ -270,7 +279,7 @@ New icons the scope needs:
 | PR open / draft / merged / closed | Octicons | `git-pull-request`, `git-pull-request-draft`, `git-merge`, `git-pull-request-closed` |
 | Check success / failure / running / skipped / queued | Own | — (as a fallback, Octicons `check-circle-fill`, `x-circle-fill`, `sync`, `skip`, `clock`) |
 | Workflow | Octicons | `workflow` |
-| Run | Lucide | `circle-play` (Octicons has no 16 px play icon) |
+| Run | Lucide | `circle-play` (Octicons also has `play` at 16 px) |
 | Job | Octicons | `checklist` |
 | Release | Octicons | `package` (GitHub uses `tag`, which clashes with git tags) |
 | Tag | Octicons | `tag` |

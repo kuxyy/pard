@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import type { InitialReadView, SourcesView, SyncStatus } from "../ipc/bindings.ts";
+import type { InitialReadView, PriorityIconsView, SourcesView, SyncStatus } from "../ipc/bindings.ts";
 import type { StoreState } from "../store/sync.ts";
 import { IssueList } from "./IssueList.tsx";
 import { IssueDetail } from "./IssueDetail.tsx";
@@ -29,10 +29,23 @@ interface Props {
   onOpenIssue: (key: string) => void;
   /** Back from the detail to the list. */
   onCloseIssue: () => void;
+  priorityIcons: PriorityIconsView;
+  onPriorityIcons: (icons: PriorityIconsView) => void;
 }
 
 /** The start screen: the issue list, with what is synced and how the sync is doing below it. */
-export function Main({ sources, feed, store, onOpenSources, onSignOut, openIssue, onOpenIssue, onCloseIssue }: Props) {
+export function Main({
+  sources,
+  feed,
+  store,
+  onOpenSources,
+  onSignOut,
+  openIssue,
+  onOpenIssue,
+  onCloseIssue,
+  priorityIcons,
+  onPriorityIcons,
+}: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
   useEffect(() => {
@@ -76,6 +89,8 @@ export function Main({ sources, feed, store, onOpenSources, onSignOut, openIssue
           onOpen={onOpenIssue}
           open={detail === null ? null : openIssue}
           onClose={onCloseIssue}
+          priorityIcons={priorityIcons}
+          onPriorityIcons={onPriorityIcons}
           empty={
             readingInList ? (
               <EmptyState
@@ -99,7 +114,7 @@ export function Main({ sources, feed, store, onOpenSources, onSignOut, openIssue
             )
           }
         />
-        {detail !== null && <IssueDetail detail={detail} onOpen={onOpenIssue} onBack={onCloseIssue} />}
+        {detail !== null && <IssueDetail detail={detail} onOpen={onOpenIssue} onBack={onCloseIssue} priorityIcons={priorityIcons} />}
       </div>
 
       <section className="status" aria-label="Sync status">

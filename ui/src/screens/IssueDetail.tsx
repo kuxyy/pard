@@ -2,6 +2,9 @@ import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { priorityLevel, statusTone } from "./issue-list.ts";
+import { PriorityIcon } from "../icons/PriorityIcon.tsx";
+import { StatusIcon } from "../icons/StatusIcon.tsx";
+import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { longDate, type IssueDetail as Detail, type Related } from "./issue-detail.ts";
 
 interface Props {
@@ -9,6 +12,7 @@ interface Props {
   /** Opens a linked issue the store holds, by key. */
   onOpen: (key: string) => void;
   onBack: () => void;
+  priorityIcons: PriorityIconsView;
 }
 
 // GitHub-flavoured Markdown, safe by default: raw HTML is shown as text, never run, and unsafe
@@ -28,7 +32,7 @@ const COMPONENTS: Components = {
  * fields, labels, links and the update date on the side. `Esc` goes back and `J`/`K` walk the
  * list's order; the list owns those keys, since it knows the order.
  */
-export function IssueDetail({ detail, onOpen, onBack }: Props) {
+export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
   const { issue, key, status, priority, projects } = detail;
   const scroller = useRef<HTMLDivElement>(null);
 
@@ -79,14 +83,13 @@ export function IssueDetail({ detail, onOpen, onBack }: Props) {
               <span className="muted">No status</span>
             ) : (
               <>
-                <span className={`status-marker ${statusTone(status)}`} aria-hidden="true" />
+                <StatusIcon tone={statusTone(status)} />
                 {status}
               </>
             )}
           </Field>
           <Field name="Priority">
-            {/* Temporary marker until the icon curation (docs/design.md › Icons) is approved. */}
-            <span className={`priority-marker ${priorityLevel(priority)}`} aria-hidden="true" />
+            <PriorityIcon level={priorityLevel(priority)} style={priorityIcons} />
             {priority ?? <span className="muted">No priority</span>}
           </Field>
           <Field name="Labels">

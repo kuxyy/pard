@@ -29,6 +29,8 @@ export const commands = {
 	 * the chosen sources: the store drops it.
 	 */
 	fetch: (entity: Entity, ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<SnapshotView_Serialize>("fetch", { entity, ids }, options),
+	priorityIcons: (options?: InvokeOptions) => __TAURI_INVOKE<PriorityIconsView>("priority_icons", undefined, options),
+	setPriorityIcons: (icons: PriorityIconsView, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_priority_icons", { icons }, options),
 };
 
 /** Events */
@@ -217,6 +219,9 @@ export type IssueView = {
 	/**  `node_id`s. */
 	blocked_by: string[],
 };
+
+/**  How the UI draws priority (a preference kept by the engine). */
+export type PriorityIconsView = "Lines" | "Bars";
 
 /**  A Project item: its issue's field values (Status, Priority, ...) by field name. */
 export type ProjectItemView = ProjectItemView_Serialize | ProjectItemView_Deserialize;

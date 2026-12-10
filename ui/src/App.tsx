@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { commands, events, type AppInfo, type SourcesView } from "./ipc/bindings.ts";
+import { commands, events, type AppInfo, type PriorityIconsView, type SourcesView } from "./ipc/bindings.ts";
 import { problemText, useEvent } from "./ipc/use-event.ts";
 import { SignIn } from "./screens/SignIn.tsx";
 import { Sources } from "./screens/Sources.tsx";
@@ -24,6 +24,16 @@ export function App() {
   const [attempt, setAttempt] = useState(0);
   // Kept here so it survives a visit to the sources screen.
   const [feed, setFeed] = useState<SyncFeed>(EMPTY_FEED);
+
+  // The priority icon style, read once from the engine's preferences; lines until it answers.
+  const [priorityIcons, setPriorityIcons] = useState<PriorityIconsView>("Lines");
+  useEffect(() => {
+    commands.priorityIcons().then(setPriorityIcons, () => {});
+  }, []);
+  const changePriorityIcons = useCallback((icons: PriorityIconsView) => {
+    setPriorityIcons(icons);
+    commands.setPriorityIcons(icons).catch(() => {});
+  }, []);
 
   // Signed in: the first run goes to the picker, a later one straight to the main screen.
   const enter = useCallback(async () => {
@@ -109,6 +119,8 @@ export function App() {
           openIssue={openKey}
           onOpenIssue={setOpenKey}
           onCloseIssue={closeIssue}
+          priorityIcons={priorityIcons}
+          onPriorityIcons={changePriorityIcons}
         />
       );
   }

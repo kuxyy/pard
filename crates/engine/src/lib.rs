@@ -20,6 +20,7 @@ pub use sync::{Attention, InitialPhase, InitialRead, InitialReadListener};
 use clock::{Clock, Timestamp};
 use github::{AvailablePage, Github, GithubError, Usage};
 use model::{Issue, ProjectItem, RepoRef};
+use rusqlite::OptionalExtension;
 use sync::{Scheduler, Scope};
 
 /// Where the engine keeps its files. One directory per account.
@@ -55,6 +56,36 @@ impl Sources {
             .collect()
     }
 }
+
+/// How priority is drawn in the UI: a user preference kept in `state.db`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PriorityIcons {
+    /// One to three lines; urgent is three exclamation marks.
+    #[default]
+    Lines,
+    /// Signal bars; urgent turns them into exclamation marks.
+    Bars,
+}
+
+impl PriorityIcons {
+    fn as_str(self) -> &'static str {
+        match self {
+            PriorityIcons::Lines => "lines",
+            PriorityIcons::Bars => "bars",
+        }
+    }
+
+    /// An unknown value (from a newer build, say) falls back to the default.
+    fn parse(value: &str) -> Self {
+        match value {
+            "bars" => PriorityIcons::Bars,
+            _ => PriorityIcons::Lines,
+        }
+    }
+}
+
+/// The `preference` key of [`PriorityIcons`].
+const PRIORITY_ICONS_KEY: &str = "priority_icons";
 
 /// Errors from [`Engine::open`].
 #[derive(Debug, thiserror::Error)]
@@ -154,6 +185,31 @@ impl Engine {
         save_sources(&self.storage.state, &sources)?;
         self.scheduler.lock().await.set_scopes(sources.scopes());
         Ok(())
+    }
+
+    /// How the UI draws priority; the default until the user picks one.
+    pub fn priority_icons(&self) -> Result<PriorityIcons, DbError> {
+        self.storage.state.call(|c| {
+            let value: Option<String> = c
+                .query_row(
+                    "SELECT value FROM preference WHERE key = ?1",
+                    [PRIORITY_ICONS_KEY],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(value.map_or_else(PriorityIcons::default, |v| PriorityIcons::parse(&v)))
+        })
+    }
+
+    pub fn set_priority_icons(&self, icons: PriorityIcons) -> Result<(), DbError> {
+        self.storage.state.call(move |c| {
+            c.execute(
+                "INSERT INTO preference (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                [PRIORITY_ICONS_KEY, icons.as_str()],
+            )
+            .map(|_| ())
+        })
     }
 
     /// Runs every read that is due and says when to call again (ADR-0008 decision 1). One runs
@@ -611,6 +667,30 @@ mod tests {
         }
         let engine = Engine::open(cfg, deps(&github)).unwrap();
         assert_eq!(engine.sources().unwrap(), chosen);
+    }
+
+    #[test]
+    fn priority_icons_start_as_lines_and_are_kept_across_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        let cfg = Config {
+            data_dir: dir.path().to_path_buf(),
+        };
+        {
+            let engine = Engine::open(cfg.clone(), deps(&github)).unwrap();
+            assert_eq!(engine.priority_icons().unwrap(), PriorityIcons::Lines);
+            engine.set_priority_icons(PriorityIcons::Bars).unwrap();
+        }
+        let engine = Engine::open(cfg, deps(&github)).unwrap();
+        assert_eq!(engine.priority_icons().unwrap(), PriorityIcons::Bars);
+        engine.set_priority_icons(PriorityIcons::Lines).unwrap();
+        assert_eq!(engine.priority_icons().unwrap(), PriorityIcons::Lines);
+    }
+
+    #[test]
+    fn an_unknown_priority_icons_value_falls_back_to_lines() {
+        assert_eq!(PriorityIcons::parse("bars"), PriorityIcons::Bars);
+        assert_eq!(PriorityIcons::parse("dots"), PriorityIcons::Lines);
     }
 
     #[tokio::test]
