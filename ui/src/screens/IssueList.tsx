@@ -8,7 +8,7 @@ import {
   type ReactNode,
   type UIEvent,
 } from "react";
-import type { Store } from "../store/store.ts";
+import { projectById, type Project, type Store } from "../store/store.ts";
 import {
   buildRows,
   facets,
@@ -17,9 +17,9 @@ import {
   listAction,
   listIssues,
   moveFocus,
+  NO_CYCLE,
   NO_FILTERS,
   NO_PRIORITY,
-  priorityLevel,
   rowHeight,
   shortDate,
   type Filters,
@@ -31,6 +31,7 @@ import { detailAction, stepOpen } from "./issue-detail.ts";
 import { isTyping } from "../keys.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { DisplayMenu } from "./DisplayMenu.tsx";
+import { Avatar } from "./Avatar.tsx";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
@@ -57,7 +58,9 @@ interface Props {
 
 /** Rows rendered above and below the viewport, so a fast scroll shows no gap. */
 const OVERSCAN = 8;
-/** The filter menus' "no filter" value: a label or priority can be any text, but not this. */
+/** Avatars shown in a row at most; the rest are named in the row's tooltip. */
+const ROW_AVATARS = 3;
+/** The filter menus' "no filter" value: a label, priority or cycle can be any text, but not this. */
 const ANY = "\u0000any";
 
 /**
@@ -80,10 +83,18 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose, empty, p
   const scroller = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
 
+  const projects = useMemo(
+    () =>
+      projectOrder.flatMap((id): Project[] => {
+        const project = projectById(store, id);
+        return project === undefined ? [] : [project];
+      }),
+    [store, projectOrder],
+  );
   const issues = useMemo(() => listIssues(store, projectOrder), [store, projectOrder]);
-  const menus = useMemo(() => facets(issues), [issues]);
+  const menus = useMemo(() => facets(issues, projects), [issues, projects]);
   const shown = useMemo(() => filterIssues(issues, filters), [issues, filters]);
-  const rows = useMemo(() => buildRows(shown), [shown]);
+  const rows = useMemo(() => buildRows(shown, projects), [shown, projects]);
   const offsets = useMemo(() => rowOffsets(rows.map(rowHeight)), [rows]);
   const active = focusIndex(rows, focused);
   const activeRow = rows[active];
@@ -235,6 +246,20 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose, empty, p
             </option>
           ))}
         </select>
+        <select
+          className="field filter-menu"
+          aria-label="Filter by cycle"
+          value={filters.cycle ?? ANY}
+          onChange={(e) => filter({ cycle: e.target.value === ANY ? null : e.target.value })}
+        >
+          <option value={ANY}>Any cycle</option>
+          <option value={NO_CYCLE}>No cycle</option>
+          {menus.cycles.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
         <DisplayMenu priorityIcons={priorityIcons} onPriorityIcons={onPriorityIcons} />
         <span className="secondary filter-count">
           {shown.length === issues.length ? `${issues.length}` : `${shown.length} of ${issues.length}`}
@@ -301,6 +326,7 @@ interface RowProps {
 
 function IssueRow({ id, item, top, active, date, priorityIcons, onFocus, onOpen }: RowProps) {
   const { issue, priority } = item;
+  const assignees = issue.assignees.map((a) => a.login).join(", ");
   const repoName = issue.repo.slice(issue.repo.indexOf("/") + 1);
   return (
     <div
@@ -319,13 +345,20 @@ function IssueRow({ id, item, top, active, date, priorityIcons, onFocus, onOpen 
         title={priority ?? "No priority"}
         aria-label={priority ?? "No priority"}
       >
-        <PriorityIcon level={priorityLevel(priority)} style={priorityIcons} />
+        <PriorityIcon level={item.level} style={priorityIcons} />
       </span>
       <span className="issue-number">
         {repoName}#{issue.number}
       </span>
       <span className="issue-title">{issue.title}</span>
       <span className="issue-date">{date}</span>
+      {issue.assignees.length > 0 && (
+        <span className="row-assignees" title={assignees} aria-label={`Assigned to ${assignees}`}>
+          {issue.assignees.slice(0, ROW_AVATARS).map((a) => (
+            <Avatar key={a.login} assignee={a} size={14} />
+          ))}
+        </span>
+      )}
     </div>
   );
 }

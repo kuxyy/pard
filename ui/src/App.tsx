@@ -104,6 +104,7 @@ export function App() {
       return (
         <Sources
           initial={screen.current}
+          store={store.store}
           onSaved={(current) => setScreen({ name: "main", current })}
           onBack={isEmpty(screen.current) ? null : () => setScreen({ name: "main", current: screen.current })}
         />

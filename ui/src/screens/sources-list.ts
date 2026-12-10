@@ -1,6 +1,7 @@
 // The sources picker's list, apart from React: what the search shows and what Save sends.
 
-import type { AvailableView, SourcesView } from "../ipc/bindings.ts";
+import type { AvailableView, ProjectMappingView_Serialize, SourcesView } from "../ipc/bindings.ts";
+import type { Project } from "../store/store.ts";
 
 /** One row of the picker. `key` is unique across both sections. */
 export interface SourceItem {
@@ -52,21 +53,79 @@ export function filterItems(items: SourceItem[], query: string): SourceItem[] {
 
 /** The keys already chosen, so they start checked. */
 export function chosenKeys(sources: SourcesView): Set<string> {
-  return new Set([...sources.repos.map(repoKey), ...sources.projects.map(projectKey)]);
+  return new Set([...sources.repos.map(repoKey), ...sources.projects.map((p) => projectKey(p.id))]);
 }
 
 /**
- * What Save sends. A chosen source the engine no longer offers (access lost, list cut at 1,000)
- * stays chosen: the picker only removes what the user unchecks.
+ * Each Project's title by id: the one it was chosen with, replaced by the one the engine offers
+ * now. A chosen Project the engine no longer offers keeps the title it was chosen with.
  */
-export function toSourcesView(chosen: ReadonlySet<string>): SourcesView {
+export function projectTitles(initial: SourcesView, available: AvailableView | null): Map<string, string> {
+  const titles = new Map(initial.projects.map((p) => [p.id, p.title]));
+  for (const p of available?.projects ?? []) titles.set(p.id, p.title);
+  return titles;
+}
+
+/**
+ * What Save sends, with each Project's title from `titles` (empty when unknown). A chosen source
+ * the engine no longer offers (access lost, list cut at 1,000) stays chosen: the picker only
+ * removes what the user unchecks.
+ */
+export function toSourcesView(chosen: ReadonlySet<string>, titles: ReadonlyMap<string, string> = new Map()): SourcesView {
   const repos: string[] = [];
-  const projects: string[] = [];
+  const projects: SourcesView["projects"] = [];
   for (const key of chosen) {
     if (key.startsWith("repo:")) repos.push(key.slice("repo:".length));
-    else if (key.startsWith("project:")) projects.push(key.slice("project:".length));
+    else if (key.startsWith("project:")) {
+      const id = key.slice("project:".length);
+      projects.push({ id, title: titles.get(id) ?? "" });
+    }
   }
   return { repos, projects };
+}
+
+/** The roles a Project's fields play (ADR-0014). */
+export type MappingRole = "status" | "priority" | "cycle";
+
+/** One role of the mapping line under a chosen Project: `Priority: Prioridade`. */
+export interface RoleMapping {
+  role: MappingRole;
+  label: string;
+  /** The field playing it; `null` when none does. */
+  fieldId: string | null;
+  fieldName: string | null;
+  /** The fields that can play it: single selects for status and priority, iterations for cycle. */
+  choices: { id: string; name: string }[];
+}
+
+const ROLES: readonly { role: MappingRole; label: string; type: "SingleSelect" | "Iteration" }[] = [
+  { role: "status", label: "Status", type: "SingleSelect" },
+  { role: "priority", label: "Priority", type: "SingleSelect" },
+  { role: "cycle", label: "Cycle", type: "Iteration" },
+];
+
+const FIELD_ID = { status: "status_field_id", priority: "priority_field_id", cycle: "cycle_field_id" } as const;
+const FIELD_NAME = { status: "status_field_name", priority: "priority_field_name", cycle: "cycle_field_name" } as const;
+
+/** The mapping line of a Project whose fields are loaded, with `mapping` (the Project's own by default). */
+export function roleMappings(project: Project, mapping: ProjectMappingView_Serialize = project.mapping): RoleMapping[] {
+  return ROLES.map(({ role, label, type }) => {
+    const fieldId = mapping[FIELD_ID[role]];
+    const byId = project.fields.find((f) => f.id === fieldId)?.name;
+    const fieldName =
+      fieldId === null ? null : (byId ?? (fieldId === project.mapping[FIELD_ID[role]] ? project[FIELD_NAME[role]] : null));
+    const choices = project.fields.filter((f) => f.data_type === type).map((f) => ({ id: f.id, name: f.name }));
+    return { role, label, fieldId, fieldName, choices };
+  });
+}
+
+/** `mapping` with `role` played by `fieldId` (`null` clears it). */
+export function withRole(
+  mapping: ProjectMappingView_Serialize,
+  role: MappingRole,
+  fieldId: string | null,
+): ProjectMappingView_Serialize {
+  return { ...mapping, [FIELD_ID[role]]: fieldId };
 }
 
 export function isEmpty(sources: SourcesView): boolean {

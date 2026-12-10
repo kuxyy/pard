@@ -1,6 +1,14 @@
-import type { Entity, IssueView, ProjectItemView_Serialize, SnapshotView_Serialize } from "../ipc/bindings.ts";
+import type {
+  Entity,
+  IssueView,
+  ProjectItemView_Serialize,
+  ProjectView_Serialize,
+  SnapshotView_Serialize,
+} from "../ipc/bindings.ts";
 
 export type ProjectItem = ProjectItemView_Serialize;
+/** A chosen Project: its fields, the mapping of status, priority and cycle, and their options. */
+export type Project = ProjectView_Serialize;
 export type Snapshot = SnapshotView_Serialize;
 
 /**
@@ -14,40 +22,50 @@ export interface Store {
   readonly issues: ReadonlyMap<string, IssueView>;
   /** By `node_id`. */
   readonly items: ReadonlyMap<string, ProjectItem>;
+  /** By `id`, in source order. */
+  readonly projects: ReadonlyMap<string, Project>;
 }
 
-export const EMPTY_STORE: Store = { issues: new Map(), items: new Map() };
+export const EMPTY_STORE: Store = { issues: new Map(), items: new Map(), projects: new Map() };
 
 /** A store with exactly what the snapshot holds. */
 export function loadStore(snapshot: Snapshot): Store {
   return {
     issues: new Map(snapshot.issues.map((i) => [i.node_id, i])),
     items: new Map(snapshot.project_items.map((p) => [p.node_id, p])),
+    projects: new Map(snapshot.projects.map((p) => [p.id, p])),
   };
 }
 
 /**
  * Applies the answer of `fetch(entity, ids)`: every id the answer holds is inserted or replaced,
  * and every id it left out is dropped (the engine leaves out what is no longer in the chosen
- * sources). `Issues` and `Links` name issues; `ProjectItems` names Project items.
+ * sources). `Issues` and `Links` name issues; `ProjectItems` names Project items; `Projects`
+ * names Projects, by `id`.
  */
 export function applyFetched(store: Store, entity: Entity, ids: readonly string[], fetched: Snapshot): Store {
-  if (entity === "ProjectItems") {
-    return { ...store, items: patch(store.items, ids, fetched.project_items) };
+  switch (entity) {
+    case "ProjectItems":
+      return { ...store, items: patch(store.items, ids, fetched.project_items, (p) => p.node_id) };
+    case "Projects":
+      return { ...store, projects: patch(store.projects, ids, fetched.projects, (p) => p.id) };
+    case "Issues":
+    case "Links":
+      return { ...store, issues: patch(store.issues, ids, fetched.issues, (i) => i.node_id) };
   }
-  return { ...store, issues: patch(store.issues, ids, fetched.issues) };
 }
 
-function patch<T extends { node_id: string }>(
+function patch<T>(
   current: ReadonlyMap<string, T>,
   ids: readonly string[],
   found: readonly T[],
+  keyOf: (entity: T) => string,
 ): ReadonlyMap<string, T> {
   const next = new Map(current);
   const kept = new Set<string>();
   for (const entity of found) {
-    next.set(entity.node_id, entity);
-    kept.add(entity.node_id);
+    next.set(keyOf(entity), entity);
+    kept.add(keyOf(entity));
   }
   for (const id of ids) {
     if (!kept.has(id)) next.delete(id);
@@ -58,6 +76,16 @@ function patch<T extends { node_id: string }>(
 /** Every issue, in repository and number order for what the snapshot loaded; new ones at the end. */
 export function allIssues(store: Store): IssueView[] {
   return [...store.issues.values()];
+}
+
+/** Every chosen Project, in source order for what the snapshot loaded; new ones at the end. */
+export function allProjects(store: Store): Project[] {
+  return [...store.projects.values()];
+}
+
+/** A Project by `id`; `undefined` until the engine sent it. */
+export function projectById(store: Store, id: string): Project | undefined {
+  return store.projects.get(id);
 }
 
 /** An issue by `node_id`, the id events carry. */

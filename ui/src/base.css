@@ -286,6 +286,57 @@ p {
   font-size: 12px;
 }
 
+/*
+ * The line under a chosen Project: which field plays status, priority and cycle (ADR-0014).
+ * Discreet: small muted text lined up with the Project's name; each role is a quiet button.
+ */
+.mapping {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 0 8px 6px 30px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.mapping-role {
+  position: relative;
+}
+
+.mapping-button {
+  padding: 1px 3px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
+
+.mapping-button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.mapping-button:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+.mapping-button.missing {
+  color: var(--text-muted);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+.mapping-menu {
+  left: 0;
+  right: auto;
+  color: var(--text-primary);
+}
+
 /* Checkbox (docs/design.md: 14 x 14 px, 3 px corners). */
 .checkbox {
   flex: none;
@@ -510,6 +561,38 @@ p {
   flex: none;
   color: var(--text-secondary);
   font-size: 12px;
+}
+
+/* The row's 14 px avatars (docs/design.md › List row), slightly overlapped past the first. */
+.row-assignees {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.row-assignees .avatar + .avatar {
+  margin-left: -3px;
+}
+
+.row-assignees .avatar {
+  box-shadow: 0 0 0 1px var(--bg-app);
+}
+
+/* An assignee's avatar, round; the login's first letter when there is no picture. */
+.avatar {
+  flex: none;
+  box-sizing: border-box;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.avatar-initial {
+  background: var(--bg-selected);
+  color: var(--text-secondary);
+  font-weight: 500;
+  line-height: 1;
 }
 
 /* Icons (docs/design.md › Icons): drawn in currentColor, colored here from the tokens. */
@@ -985,11 +1068,37 @@ p {
 }
 
 .label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 0 6px;
   border: 0.5px solid var(--border-strong);
   border-radius: 4px;
   color: var(--text-secondary);
   font-size: 12px;
+}
+
+/* A dot in the label's GitHub color (docs/design.md › Icons): the color is data, not theme. */
+.label-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.assignee-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.assignee {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .side-link {

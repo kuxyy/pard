@@ -63,6 +63,7 @@ export function Main({
   const reading = initialReadRunning(initial);
   // With no issue yet, the first read is shown in the middle of the list, not under it.
   const readingInList = reading && store.store.issues.size === 0;
+  const projectOrder = useMemo(() => sources.projects.map((p) => p.id), [sources.projects]);
   const detail = useMemo(
     () => (openIssue === null ? null : issueDetail(store.store, openIssue, sources.projects)),
     [store.store, openIssue, sources.projects],
@@ -85,7 +86,7 @@ export function Main({
       <div className="workspace">
         <IssueList
           store={store.store}
-          projectOrder={sources.projects}
+          projectOrder={projectOrder}
           onOpen={onOpenIssue}
           open={detail === null ? null : openIssue}
           onClose={onCloseIssue}
