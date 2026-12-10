@@ -6,9 +6,9 @@ use std::sync::Mutex;
 
 use super::{
     BoxFuture, Conditional, Github, GithubError, ISSUES_PER_PAGE, IssuesPage, IssuesQuery, Metered,
-    Usage, Viewer,
+    PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, Usage, Viewer,
 };
-use crate::model::{RemoteIssue, RepoRef};
+use crate::model::{RemoteIssue, RemoteProjectItem, RepoRef};
 
 #[derive(Debug, Default)]
 pub struct FakeGithub {
@@ -20,6 +20,8 @@ struct State {
     viewer: Option<Viewer>,
     calls: Vec<(&'static str, Usage)>,
     repos: BTreeMap<RepoRef, Repo>,
+    /// Project id → its items, in the Project's order.
+    projects: BTreeMap<String, Vec<RemoteProjectItem>>,
 }
 
 #[derive(Debug, Default)]
@@ -45,6 +47,17 @@ impl FakeGithub {
         let repo = state.repos.entry(issue.repo.clone()).or_default();
         repo.issues.insert(issue.number, issue);
         repo.version += 1;
+    }
+
+    /// Creates or replaces a Project item, as if someone changed a field on GitHub. A new item
+    /// goes to the end of the Project.
+    pub fn put_project_item(&self, item: RemoteProjectItem) {
+        let mut state = self.lock();
+        let items = state.projects.entry(item.project_id.clone()).or_default();
+        match items.iter_mut().find(|i| i.node_id == item.node_id) {
+            Some(existing) => *existing = item,
+            None => items.push(item),
+        }
     }
 
     /// Everything spent so far.
@@ -162,12 +175,58 @@ impl Github for FakeGithub {
             }
         })
     }
+
+    fn list_project_items(
+        &self,
+        query: ProjectItemsQuery,
+    ) -> BoxFuture<'_, Result<Metered<ProjectItemsPage>, GithubError>> {
+        Box::pin(async move {
+            // A query costs at least 1 point, even when it fails.
+            let usage = Usage::graphql(1);
+            self.charge("list_project_items", usage);
+            let page = self
+                .project_items_page(&query)
+                .ok_or_else(|| GithubError::NotFound(query.project_id.clone()))?;
+            Ok(Metered { value: page, usage })
+        })
+    }
+}
+
+impl FakeGithub {
+    fn project_items_page(&self, query: &ProjectItemsQuery) -> Option<ProjectItemsPage> {
+        let state = self.lock();
+        let items = state.projects.get(&query.project_id)?;
+        let matching: Vec<&RemoteProjectItem> = items
+            .iter()
+            .filter(|i| {
+                query
+                    .updated_since_day
+                    .as_deref()
+                    .is_none_or(|day| i.updated_at.get(..10).is_some_and(|d| d >= day))
+            })
+            .collect();
+        let start: usize = query
+            .after
+            .as_deref()
+            .and_then(|a| a.parse().ok())
+            .unwrap_or(0);
+        let end = start.saturating_add(PROJECT_ITEMS_PER_PAGE);
+        Some(ProjectItemsPage {
+            items: matching
+                .iter()
+                .skip(start)
+                .take(PROJECT_ITEMS_PER_PAGE)
+                .map(|i| (*i).clone())
+                .collect(),
+            end_cursor: (matching.len() > end).then(|| end.to_string()),
+        })
+    }
 }
 
 /// Builders for test scenarios.
 #[cfg(test)]
 pub(crate) mod scenario {
-    use crate::model::{IssueState, RemoteIssue, RepoRef};
+    use crate::model::{IssueState, RemoteIssue, RemoteProjectItem, RepoRef};
 
     pub(crate) fn repo() -> RepoRef {
         RepoRef::new("kuxyy", "pard")
@@ -183,6 +242,22 @@ pub(crate) mod scenario {
             body: String::new(),
             state: IssueState::Open,
             labels: vec![],
+            updated_at: at(minute),
+        }
+    }
+
+    /// Item `n` of `project`, for issue `n`, with `Status` set, updated at `minute`.
+    pub(crate) fn project_item(
+        project: &str,
+        n: u64,
+        status: &str,
+        minute: u32,
+    ) -> RemoteProjectItem {
+        RemoteProjectItem {
+            node_id: format!("PVTI_{project}_{n}"),
+            project_id: project.to_string(),
+            content_id: Some(format!("I_{n}")),
+            fields: [("Status".to_string(), status.to_string())].into(),
             updated_at: at(minute),
         }
     }
@@ -305,6 +380,42 @@ mod tests {
         let github = FakeGithub::signed_in("octo");
         let error = github.list_issues(query(None, 1, None)).await.unwrap_err();
         assert_eq!(error, GithubError::NotFound("kuxyy/pard".into()));
+    }
+
+    #[tokio::test]
+    async fn project_items_filter_by_day_and_page_in_project_order() {
+        let github = FakeGithub::signed_in("octo");
+        for n in 1..=150 {
+            // Items 1 to 100 were last updated on the 8th, the rest on the 9th.
+            let mut item = scenario::project_item("P", n, "Todo", 0);
+            if n <= 100 {
+                item.updated_at = "2026-12-08T23:59:00Z".into();
+            }
+            github.put_project_item(item);
+        }
+        let query = |day: Option<&str>, after: Option<String>| ProjectItemsQuery {
+            project_id: "P".into(),
+            updated_since_day: day.map(str::to_string),
+            after,
+        };
+        let first = github.list_project_items(query(None, None)).await.unwrap();
+        assert_eq!(first.value.items.len(), 100);
+        assert_eq!(first.usage, Usage::graphql(1));
+        let second = github
+            .list_project_items(query(None, first.value.end_cursor))
+            .await
+            .unwrap();
+        assert_eq!(
+            (second.value.items.len(), second.value.end_cursor),
+            (50, None)
+        );
+
+        let today = github
+            .list_project_items(query(Some("2026-12-09"), None))
+            .await
+            .unwrap();
+        assert_eq!(today.value.items.len(), 50);
+        assert_eq!(today.value.items[0].node_id, "PVTI_P_101");
     }
 
     #[tokio::test]

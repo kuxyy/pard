@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 3;
+const CACHE_SCHEMA_VERSION: i64 = 4;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -25,6 +25,16 @@ CREATE TABLE issue (
     updated_at TEXT NOT NULL,
     UNIQUE (repo, number)
 ) STRICT;
+
+CREATE TABLE project_item (
+    node_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    content_id TEXT,
+    fields TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX project_item_by_project ON project_item (project_id);
 
 -- Where each Reader stopped, per scope (a repository, a Project). It lives in the cache on
 -- purpose: when the cache is rebuilt, the Readers start over with a full read.

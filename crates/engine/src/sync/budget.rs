@@ -5,14 +5,6 @@
 //! Persisting the spend (`rate_usage`), the real usage from headers and the secondary limits
 //! of ADR-0011 arrive with the real adapter.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the facade's advance wires the Scheduler once the real adapter exists, later in milestone 1"
-    )
-)]
-
 use std::collections::VecDeque;
 
 use crate::clock::Timestamp;

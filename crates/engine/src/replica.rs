@@ -8,21 +8,23 @@ pub(crate) mod write_queue;
 use rusqlite::{OptionalExtension, params};
 
 use crate::db::{DbError, Writer};
-use crate::model::RemoteIssue;
+use crate::model::{RemoteIssue, RemoteProjectItem};
 
 /// What a change to the cache touched, by entity. Becomes one `changed` event per entity.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Changed {
     pub(crate) issues: Vec<String>,
+    pub(crate) project_items: Vec<String>,
 }
 
 impl Changed {
     pub(crate) fn is_empty(&self) -> bool {
-        self.issues.is_empty()
+        self.issues.is_empty() && self.project_items.is_empty()
     }
 
     pub(crate) fn extend(&mut self, other: Changed) {
         self.issues.extend(other.issues);
+        self.project_items.extend(other.project_items);
     }
 }
 
@@ -68,7 +70,58 @@ pub(crate) fn apply_issues(cache: &Writer, issues: Vec<RemoteIssue>) -> Result<C
             }
         }
         tx.commit()?;
-        Ok(Changed { issues: changed })
+        Ok(Changed {
+            issues: changed,
+            ..Changed::default()
+        })
+    })
+}
+
+/// Writes Project items read from GitHub, with the same rule as [`apply_issues`]: a row changes
+/// only if the copy is newer, and only those come back.
+pub(crate) fn apply_project_items(
+    cache: &Writer,
+    items: Vec<RemoteProjectItem>,
+) -> Result<Changed, DbError> {
+    if items.is_empty() {
+        return Ok(Changed::default());
+    }
+    cache.call(move |c| {
+        let tx = c.transaction()?;
+        let mut changed = Vec::new();
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO project_item (node_id, project_id, content_id, fields, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (node_id) DO UPDATE SET
+                     project_id = excluded.project_id, content_id = excluded.content_id,
+                     fields = excluded.fields, updated_at = excluded.updated_at
+                 WHERE excluded.updated_at > project_item.updated_at
+                 RETURNING node_id",
+            )?;
+            for item in items {
+                let fields = serde_json::to_string(&item.fields)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+                let row: Option<String> = upsert
+                    .query_row(
+                        params![
+                            item.node_id,
+                            item.project_id,
+                            item.content_id,
+                            fields,
+                            item.updated_at,
+                        ],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                changed.extend(row);
+            }
+        }
+        tx.commit()?;
+        Ok(Changed {
+            project_items: changed,
+            ..Changed::default()
+        })
     })
 }
 
@@ -146,6 +199,28 @@ mod tests {
             })
             .unwrap();
         assert_eq!(title, "Issue 2", "the stale copy did not overwrite");
+    }
+
+    #[test]
+    fn only_new_or_newer_project_items_come_back_as_changed() {
+        use crate::github::fake::scenario::project_item;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let first =
+            apply_project_items(&storage.cache, vec![project_item("P", 1, "Todo", 10)]).unwrap();
+        assert_eq!(first.project_items, ["PVTI_P_1"]);
+        let again = apply_project_items(
+            &storage.cache,
+            vec![
+                project_item("P", 1, "Todo", 10),
+                project_item("P", 1, "Stale", 5),
+            ],
+        )
+        .unwrap();
+        assert!(again.is_empty());
+        let moved =
+            apply_project_items(&storage.cache, vec![project_item("P", 1, "Done", 20)]).unwrap();
+        assert_eq!(moved.project_items, ["PVTI_P_1"]);
     }
 
     #[test]

@@ -10,33 +10,22 @@
 //!   read is a free `304`.
 
 use crate::db::Writer;
-use crate::github::{Conditional, Github, IssuesQuery, Usage};
+use crate::github::{Conditional, Github, IssuesQuery};
 use crate::model::RepoRef;
-use crate::replica::{self, Changed, Cursor};
+use crate::replica::{self, Cursor};
 
-use super::SyncError;
+use super::{Read, SyncError};
 
 const READER: &str = "issues";
 
-/// What one read did.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct IssuesRead {
-    pub(crate) changed: Changed,
-    pub(crate) usage: Usage,
-}
-
 /// Reads one repository's issues that changed since the last read.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "called by the Scheduler, next in milestone 1")
-)]
 pub(crate) async fn read(
     github: &dyn Github,
     cache: &Writer,
     repo: &RepoRef,
-) -> Result<IssuesRead, SyncError> {
+) -> Result<Read, SyncError> {
     let cursor = replica::load_cursor(cache, READER, repo.full_name())?;
-    let mut result = IssuesRead::default();
+    let mut result = Read::default();
     let mut latest = cursor.since.clone();
     let mut first_etag = None;
     let mut page = 1;
@@ -84,7 +73,9 @@ mod tests {
     use super::*;
     use crate::db::Storage;
     use crate::github::FakeGithub;
+    use crate::github::Usage;
     use crate::github::fake::scenario::{issue, repo};
+    use crate::replica::Changed;
 
     fn issue_count(storage: &Storage) -> i64 {
         storage
@@ -125,7 +116,7 @@ mod tests {
         let second = read(&github, &storage.cache, &repo()).await.unwrap();
         assert_eq!(
             second,
-            IssuesRead {
+            Read {
                 changed: Changed::default(),
                 usage: Usage::rest(1)
             }
@@ -133,7 +124,7 @@ mod tests {
 
         for _ in 0..3 {
             let steady = read(&github, &storage.cache, &repo()).await.unwrap();
-            assert_eq!(steady, IssuesRead::default(), "a 304 costs nothing");
+            assert_eq!(steady, Read::default(), "a 304 costs nothing");
         }
     }
 

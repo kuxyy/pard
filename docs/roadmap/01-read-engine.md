@@ -27,6 +27,7 @@ Bring issues and Projects from GitHub into the cache and keep them up to date, w
 ## Questions and risks
 
 - Links without dates grow with the number of issues (open question 2).
+- Project items have no `304`: GraphQL charges at least 1 point per read even when nothing changed. At 25 s while focused, each Project costs at least 144 points per hour, so about 10 Projects reach the 30% target on their own. The simulated day with 3 Projects peaks at 512 points. Options if it binds: a longer interval for Project items, or a cheaper probe if the REST Projects API answers `304` ([API proof, part 2](../api-proof.md#part-2)).
 
 ## References
 

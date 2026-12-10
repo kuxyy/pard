@@ -52,3 +52,18 @@ pub struct RemoteIssue {
     pub labels: Vec<String>,
     pub updated_at: String,
 }
+
+/// An item of a GitHub Project (v2), as GitHub returned it.
+///
+/// Changing a field moves only the item's `updated_at`, never the issue's (API proof, part 1),
+/// which is why Project items have a Reader of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteProjectItem {
+    pub node_id: String,
+    pub project_id: String,
+    /// The issue's `node_id`. `None` for a draft item.
+    pub content_id: Option<String>,
+    /// Field name to its value as text: `Status` → `In progress`, `Priority` → `P1`.
+    pub fields: std::collections::BTreeMap<String, String>,
+    pub updated_at: String,
+}
