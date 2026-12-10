@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { IssueView } from "../ipc/bindings.ts";
-import { loadStore, type ProjectItem } from "../store/store.ts";
+import { loadStore } from "../store/store.ts";
+import { issue, item, project, unreadProject } from "../test/fixtures.ts";
 import {
   buildRows,
   facets,
@@ -11,6 +12,7 @@ import {
   listAction,
   listIssues,
   moveFocus,
+  NO_CYCLE,
   NO_FILTERS,
   NO_PRIORITY,
   priorityLevel,
@@ -20,35 +22,16 @@ import {
   type Row,
 } from "./issue-list.ts";
 
-function issue(number: number, extra: Partial<IssueView> = {}): IssueView {
-  return {
-    node_id: `I_${number}`,
-    repo: "kuxyy/pard",
-    number,
-    title: `Issue ${number}`,
-    body: "",
-    state: "Open",
-    labels: [],
-    updated_at: "2026-12-09T00:00:00Z",
-    sub_issues: [],
-    blocked_by: [],
-    ...extra,
-  };
+function listed(
+  issue: IssueView,
+  status: string | null = null,
+  priority: string | null = null,
+  cycle: string | null = null,
+): ListIssue {
+  return { issue, key: `${issue.repo}#${issue.number}`, status, priority, cycle, level: priorityLevel(priority) };
 }
 
-function item(number: number, project: string, fields: Record<string, string>): ProjectItem {
-  return {
-    node_id: `PVTI_${project}_${number}`,
-    project_id: project,
-    content_id: `I_${number}`,
-    fields,
-    updated_at: "2026-12-09T00:00:00Z",
-  };
-}
-
-function listed(issue: IssueView, status: string | null = null, priority: string | null = null): ListIssue {
-  return { issue, key: `${issue.repo}#${issue.number}`, status, priority };
-}
+const label = (name: string) => ({ name, color: "d73a4a" });
 
 const shape = (rows: Row[]) => rows.map((r) => (r.kind === "group" ? `[${r.name} ${r.count}]` : r.item.key));
 
@@ -60,6 +43,7 @@ test("an issue takes Status and Priority from the first chosen Project that hold
       item(1, "PVT_a", { Status: "In progress", Priority: "P0" }),
       item(2, "PVT_b", { status: "Todo" }),
     ],
+    projects: [],
   });
   const issues = listIssues(store, ["PVT_a", "PVT_b"]);
   assert.deepEqual(
@@ -103,6 +87,156 @@ test("groups follow the status order, hide empty ones and end with No status and
   ]);
 });
 
+// The owner's test Project "teste marco 0" names its priority field Prioridade.
+const PORTUGUESE = project("PVT_pt", "teste marco 0", {
+  status: [
+    ["Todo", "Todo"],
+    ["Em andamento", "InProgress"],
+    ["Feito", "Done"],
+  ],
+  priorityName: "Prioridade",
+  priority: [
+    ["Urgente", "Urgent"],
+    ["Alta", "High"],
+    ["Média", "Medium"],
+    ["Baixa", "Low"],
+  ],
+  cycleName: "Ciclo",
+  cycles: ["Ciclo 1", "Ciclo 2", "Ciclo 3"],
+});
+
+test("an issue reads status, priority and cycle through its Project's mapped fields", () => {
+  const store = loadStore({
+    issues: [issue(1), issue(2), issue(3), issue(4)],
+    project_items: [
+      item(1, "PVT_pt", { Status: "Em andamento", Prioridade: "Alta", Ciclo: "Ciclo 2", Priority: "P0" }),
+      item(2, "PVT_pt", { Status: "Todo", Prioridade: "Média" }),
+      // A Project whose fields were not read yet still reads the usual names.
+      item(3, "PVT_unread", { Status: "Todo", Priority: "P1" }),
+      // A Project the store does not hold, too.
+      item(4, "PVT_gone", { Status: "Done", Priority: "Urgent" }),
+    ],
+    projects: [PORTUGUESE, unreadProject("PVT_unread")],
+  });
+  const issues = listIssues(store, ["PVT_pt", "PVT_unread", "PVT_gone"]);
+  assert.deepEqual(
+    issues.map((i) => [i.issue.number, i.status, i.priority, i.cycle, i.level]),
+    [
+      [1, "Em andamento", "Alta", "Ciclo 2", "high"],
+      [2, "Todo", "Média", null, "medium"],
+      [3, "Todo", "P1", null, "high"],
+      [4, "Done", "Urgent", null, "urgent"],
+    ],
+  );
+});
+
+test("a Project with no priority or cycle field gives its issues none, whatever the fields are named", () => {
+  const store = loadStore({
+    issues: [issue(1)],
+    project_items: [item(1, "PVT_x", { Status: "Todo", Priority: "P0", Iteration: "Cycle 4" })],
+    projects: [project("PVT_x", "No priority", { status: [["Todo", "Todo"]], priorityName: null })],
+  });
+  const [first] = listIssues(store, ["PVT_x"]);
+  assert.deepEqual([first?.status, first?.priority, first?.cycle, first?.level], ["Todo", null, null, "none"]);
+});
+
+test("groups follow the Project's Status option order, then other statuses, No status and Closed", () => {
+  // Deliberately not the usual order: Review before Doing before Backlog.
+  const custom = project("PVT_c", "Custom", {
+    status: [
+      ["Review", "InProgress"],
+      ["Doing", "InProgress"],
+      ["Backlog", "Backlog"],
+      ["Shipped", "Done"],
+    ],
+  });
+  const second = project("PVT_d", "Second", {
+    status: [
+      ["Shipped", "Done"],
+      ["Parked", "Canceled"],
+    ],
+  });
+  const rows = buildRows(
+    [
+      listed(issue(1), "Shipped"),
+      listed(issue(2), "Backlog"),
+      listed(issue(3), "Doing"),
+      listed(issue(4), "Review"),
+      listed(issue(5), "Todo"),
+      listed(issue(6)),
+      listed(issue(7, { state: "Closed" })),
+      listed(issue(8), "Parked"),
+    ],
+    [custom, second],
+  );
+  assert.deepEqual(shape(rows), [
+    "[Review 1]",
+    "kuxyy/pard#4",
+    "[Doing 1]",
+    "kuxyy/pard#3",
+    "[Backlog 1]",
+    "kuxyy/pard#2",
+    "[Shipped 1]",
+    "kuxyy/pard#1",
+    "[Parked 1]",
+    "kuxyy/pard#8",
+    "[Todo 1]",
+    "kuxyy/pard#5",
+    "[No status 1]",
+    "kuxyy/pard#6",
+    "[Closed 1]",
+    "kuxyy/pard#7",
+  ]);
+  // Tones come from each option's meaning, not its name.
+  assert.deepEqual(
+    rows.flatMap((r) => (r.kind === "group" ? [`${r.name}:${r.tone}`] : [])),
+    [
+      "Review:in-progress",
+      "Doing:in-progress",
+      "Backlog:backlog",
+      "Shipped:done",
+      "Parked:canceled",
+      "Todo:todo",
+      "No status:backlog",
+      "Closed:done",
+    ],
+  );
+  // With no Project loaded, the fixed order of the usual names applies.
+  assert.deepEqual(
+    shape(buildRows([listed(issue(1), "Shipped"), listed(issue(2), "Backlog"), listed(issue(3), "Doing")], [])),
+    ["[Backlog 1]", "kuxyy/pard#2", "[Doing 1]", "kuxyy/pard#3", "[Shipped 1]", "kuxyy/pard#1"],
+  );
+});
+
+test("the cycle filter keeps any cycle, no cycle or one cycle, and its menu follows the iterations", () => {
+  const issues = [
+    listed(issue(1), "Todo", null, "Ciclo 3"),
+    listed(issue(2), "Todo", null, "Ciclo 1"),
+    listed(issue(3), "Todo", null, null),
+    listed(issue(4), "Todo", null, "Old sprint"),
+  ];
+  const keys = (cycle: string | null) => filterIssues(issues, { ...NO_FILTERS, cycle }).map((i) => i.issue.number);
+  assert.deepEqual(keys(null), [1, 2, 3, 4]);
+  assert.deepEqual(keys(NO_CYCLE), [3]);
+  assert.deepEqual(keys("Ciclo 1"), [2]);
+  assert.deepEqual(keys("Ciclo 2"), []);
+  assert.deepEqual(facets(issues, [PORTUGUESE]).cycles, ["Ciclo 1", "Ciclo 3", "Old sprint"]);
+  assert.deepEqual(facets(issues).cycles, ["Ciclo 1", "Ciclo 3", "Old sprint"]);
+});
+
+test("mapped priority options order the priority menu by level", () => {
+  const store = loadStore({
+    issues: [issue(1), issue(2), issue(3)],
+    project_items: [
+      item(1, "PVT_pt", { Prioridade: "Baixa" }),
+      item(2, "PVT_pt", { Prioridade: "Urgente" }),
+      item(3, "PVT_pt", { Prioridade: "Alta" }),
+    ],
+    projects: [PORTUGUESE],
+  });
+  assert.deepEqual(facets(listIssues(store, ["PVT_pt"])).priorities, ["Urgente", "Alta", "Baixa"]);
+});
+
 test("inside a group the most recently updated issue comes first", () => {
   const rows = buildRows([
     listed(issue(1, { updated_at: "2026-12-01T00:00:00Z" }), "Todo"),
@@ -114,8 +248,8 @@ test("inside a group the most recently updated issue comes first", () => {
 
 test("filters keep issues by title text ignoring case, label and priority", () => {
   const issues = [
-    listed(issue(1, { title: "Fix the Sync loop", labels: ["bug"] }), "Todo", "P1"),
-    listed(issue(2, { title: "Write docs", labels: ["docs", "bug"] }), "Todo", null),
+    listed(issue(1, { title: "Fix the Sync loop", labels: [label("bug")] }), "Todo", "P1"),
+    listed(issue(2, { title: "Write docs", labels: [label("docs"), label("bug")] }), "Todo", null),
     listed(issue(3, { title: "sync status bar" }), "Todo", "P1"),
   ];
   const keys = (f: Partial<typeof NO_FILTERS>) => filterIssues(issues, { ...NO_FILTERS, ...f }).map((i) => i.issue.number);
@@ -130,12 +264,16 @@ test("filters keep issues by title text ignoring case, label and priority", () =
 
 test("facets list the labels by name and the priorities from urgent down", () => {
   const issues = [
-    listed(issue(1, { labels: ["ui", "bug"] }), null, "Low"),
-    listed(issue(2, { labels: ["bug"] }), null, "P0"),
+    listed(issue(1, { labels: [label("ui"), label("bug")] }), null, "Low"),
+    listed(issue(2, { labels: [label("bug")] }), null, "P0"),
     listed(issue(3), null, "Someday"),
     listed(issue(4), null, "High"),
   ];
-  assert.deepEqual(facets(issues), { labels: ["bug", "ui"], priorities: ["P0", "High", "Low", "Someday"] });
+  assert.deepEqual(facets(issues), {
+    labels: ["bug", "ui"],
+    priorities: ["P0", "High", "Low", "Someday"],
+    cycles: [],
+  });
 });
 
 test("priority values and status names map to the marker tokens", () => {

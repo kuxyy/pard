@@ -10,40 +10,27 @@ import {
   issueByKey,
   issueKey,
   itemsOfIssue,
+  allProjects,
   loadStore,
+  projectById,
   type ProjectItem,
   type Snapshot,
 } from "./store.ts";
 import { storeSync, type StoreState } from "./sync.ts";
+import { issue as fixtureIssue, item as fixtureItem, project, unreadProject } from "../test/fixtures.ts";
 
 function issue(number: number, title = `Issue ${number}`): IssueView {
-  return {
-    node_id: `I_${number}`,
-    repo: "kuxyy/pard",
-    number,
-    title,
-    body: "",
-    state: "Open",
-    labels: [],
-    updated_at: "2026-12-09T00:00:00Z",
-    sub_issues: [],
-    blocked_by: [],
-  };
+  return fixtureIssue(number, { title });
 }
 
 function item(number: number, status: string, project = "P"): ProjectItem {
-  return {
-    node_id: `PVTI_${project}_${number}`,
-    project_id: project,
-    content_id: `I_${number}`,
-    fields: { Status: status },
-    updated_at: "2026-12-09T00:00:00Z",
-  };
+  return fixtureItem(number, project, { Status: status });
 }
 
 const SNAPSHOT: Snapshot = {
   issues: [issue(1), issue(2), issue(3)],
   project_items: [item(1, "Todo"), item(2, "Done"), item(1, "Next", "Q")],
+  projects: [project("P", "Roadmap"), unreadProject("Q")],
 };
 
 const titles = (issues: IssueView[]) => issues.map((i) => i.title);
@@ -63,11 +50,43 @@ test("loading holds exactly the snapshot, in its order", () => {
   );
   assert.deepEqual(itemsOfIssue(store, "I_3"), []);
   assert.deepEqual(allIssues(EMPTY_STORE), []);
+  assert.deepEqual(
+    allProjects(store).map((p) => p.id),
+    ["P", "Q"],
+    "Projects in source order",
+  );
+  assert.equal(projectById(store, "P")?.title, "Roadmap");
+  assert.equal(projectById(store, "Q")?.fields_loaded, false);
+  assert.equal(projectById(store, "Z"), undefined);
+  assert.deepEqual(allProjects(EMPTY_STORE), []);
+});
+
+test("a changed Project replaces its copy, a new one is added and a missing one is dropped", () => {
+  const before = loadStore(SNAPSHOT);
+  const renamed = { ...project("P", "Roadmap 2027"), priority_field_name: "Prioridade" };
+  const after = applyFetched(before, "Projects", ["P", "R", "Q"], {
+    issues: [],
+    project_items: [],
+    projects: [renamed, project("R", "Design System")],
+  });
+  assert.deepEqual(
+    allProjects(after).map((p) => [p.id, p.title]),
+    [
+      ["P", "Roadmap 2027"],
+      ["R", "Design System"],
+    ],
+  );
+  assert.equal(projectById(after, "P")?.priority_field_name, "Prioridade");
+  assert.equal(after.issues, before.issues, "Projects do not touch the issues");
+  assert.equal(after.items, before.items, "nor the items");
+  assert.equal(projectById(before, "P")?.title, "Roadmap", "the old store is not changed");
+  // Issues and items leave the Projects alone.
+  assert.equal(applyFetched(before, "Issues", ["I_1"], { issues: [], project_items: [], projects: [] }).projects, before.projects);
 });
 
 test("a fetched issue replaces the old copy in place and leaves the rest alone", () => {
   const before = loadStore(SNAPSHOT);
-  const after = applyFetched(before, "Issues", ["I_2"], { issues: [issue(2, "Renamed")], project_items: [] });
+  const after = applyFetched(before, "Issues", ["I_2"], { issues: [issue(2, "Renamed")], project_items: [], projects: [] });
   assert.deepEqual(titles(allIssues(after)), ["Issue 1", "Renamed", "Issue 3"]);
   assert.equal(issueByKey(after, "kuxyy/pard#2")?.title, "Renamed", "the key index follows the patch");
   assert.equal(issueById(before, "I_2")?.title, "Issue 2", "the old store is not changed");
@@ -75,15 +94,15 @@ test("a fetched issue replaces the old copy in place and leaves the rest alone",
 });
 
 test("a fetched id the store did not have is inserted", () => {
-  const after = applyFetched(loadStore(SNAPSHOT), "Issues", ["I_4"], { issues: [issue(4)], project_items: [] });
+  const after = applyFetched(loadStore(SNAPSHOT), "Issues", ["I_4"], { issues: [issue(4)], project_items: [], projects: [] });
   assert.deepEqual(titles(allIssues(after)), ["Issue 1", "Issue 2", "Issue 3", "Issue 4"]);
 });
 
 test("an id the fetch left out is dropped", () => {
   const store = loadStore(SNAPSHOT);
-  const issues = applyFetched(store, "Issues", ["I_1", "I_3"], { issues: [issue(3)], project_items: [] });
+  const issues = applyFetched(store, "Issues", ["I_1", "I_3"], { issues: [issue(3)], project_items: [], projects: [] });
   assert.deepEqual(titles(allIssues(issues)), ["Issue 2", "Issue 3"]);
-  const items = applyFetched(store, "ProjectItems", ["PVTI_P_2"], { issues: [], project_items: [] });
+  const items = applyFetched(store, "ProjectItems", ["PVTI_P_2"], { issues: [], project_items: [], projects: [] });
   assert.equal(items.items.has("PVTI_P_2"), false);
   assert.equal(items.issues, store.issues);
 });
@@ -94,13 +113,14 @@ test("a moved Project item reaches its issue's items", () => {
   const moved = applyFetched(store, "ProjectItems", ["PVTI_P_2"], {
     issues: [],
     project_items: [item(2, "In progress")],
+    projects: [],
   });
   assert.deepEqual(itemsOfIssue(moved, "I_2").map((p) => p.fields.Status), ["In progress"]);
 });
 
 test("changed links fetch the issue again", () => {
   const linked = { ...issue(1), sub_issues: ["I_2"] };
-  const after = applyFetched(loadStore(SNAPSHOT), "Links", ["I_1"], { issues: [linked], project_items: [] });
+  const after = applyFetched(loadStore(SNAPSHOT), "Links", ["I_1"], { issues: [linked], project_items: [], projects: [] });
   assert.deepEqual(issueById(after, "I_1")?.sub_issues, ["I_2"]);
 });
 
@@ -144,7 +164,7 @@ test("a change heard before the snapshot arrived is fetched after it", async () 
   await settle();
   assert.deepEqual(engine.pending.map((p) => p.what), ["Issues I_2"]);
 
-  (await asked(engine)).resolve({ issues: [issue(2, "Renamed")], project_items: [] });
+  (await asked(engine)).resolve({ issues: [issue(2, "Renamed")], project_items: [], projects: [] });
   await changing;
   const last = states.at(-1);
   assert.ok(last);
@@ -161,10 +181,10 @@ test("fetches apply in the order the changes came, whatever the order of the ans
   const second = sync.changed("Issues", ["I_1"]);
   await settle();
   assert.equal(engine.pending.length, 1, "the second waits for the first");
-  (await asked(engine)).resolve({ issues: [issue(1, "First")], project_items: [] });
+  (await asked(engine)).resolve({ issues: [issue(1, "First")], project_items: [], projects: [] });
   await first;
   await settle();
-  (await asked(engine)).resolve({ issues: [issue(1, "Second")], project_items: [] });
+  (await asked(engine)).resolve({ issues: [issue(1, "Second")], project_items: [], projects: [] });
   await second;
   assert.equal(state && issueById(state.store, "I_1")?.title, "Second");
 });
@@ -184,7 +204,7 @@ test("a failed fetch is reported and the next change still applies", async () =>
 
   const next = sync.changed("Issues", ["I_3"]);
   await settle();
-  (await asked(engine)).resolve({ issues: [issue(3, "Fixed")], project_items: [] });
+  (await asked(engine)).resolve({ issues: [issue(3, "Fixed")], project_items: [], projects: [] });
   await next;
   assert.equal(state?.problem, null);
   assert.equal(state && issueById(state.store, "I_3")?.title, "Fixed");

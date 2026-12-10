@@ -9,8 +9,12 @@ export function failure(message: string): Failure {
   return { $error: message };
 }
 
-/** What the preference commands answer when a test does not say. */
-const PREFERENCE_DEFAULTS: Record<string, unknown> = { priority_icons: "Lines", set_priority_icons: null };
+/** What the preference and mapping commands answer when a test does not say. */
+const PREFERENCE_DEFAULTS: Record<string, unknown> = {
+  priority_icons: "Lines",
+  set_priority_icons: null,
+  set_project_mapping: null,
+};
 
 /** One command call the page made, with its arguments. */
 export interface Call {
@@ -113,7 +117,11 @@ export async function calls(page: Page, cmd: string): Promise<Call[]> {
 }
 
 /** What `snapshot` and `fetch` answer when the cache holds nothing. */
-export const EMPTY_SNAPSHOT = { issues: [], project_items: [] };
+export const EMPTY_SNAPSHOT = { issues: [], project_items: [], projects: [] };
+
+/** A 1 × 1 PNG avatar, so no test reaches the network for a picture. */
+export const AVATAR =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwAFAQH/q9LS9QAAAABJRU5ErkJggg==";
 
 /** Issue `number` of kuxyy/pard as `snapshot` and `fetch` return it. */
 export function issueView(number: number, title = `Issue ${number}`) {
@@ -124,10 +132,11 @@ export function issueView(number: number, title = `Issue ${number}`) {
     title,
     body: "",
     state: "Open",
-    labels: [],
+    labels: [] as { name: string; color: string }[],
+    assignees: [] as { login: string; avatar_url: string }[],
     updated_at: "2026-12-09T00:00:00Z",
-    sub_issues: [],
-    blocked_by: [],
+    sub_issues: [] as string[],
+    blocked_by: [] as string[],
   };
 }
 
@@ -141,6 +150,87 @@ export function itemView(number: number, project: string, fields: Record<string,
     updated_at: "2026-12-09T00:00:00Z",
   };
 }
+
+type Meaning = "Backlog" | "Todo" | "InProgress" | "Done" | "Canceled";
+type Level = "Urgent" | "High" | "Medium" | "Low";
+
+/**
+ * A chosen Project as `snapshot` and `fetch` return it, with its fields read: Status options
+ * (name and meaning), a priority field named `priorityName` (`null`: none found) with its options
+ * (name and level), and a cycle field named `cycleName` with its iterations.
+ */
+export function projectView(
+  id: string,
+  title: string,
+  options: {
+    status?: [string, Meaning][];
+    priorityName?: string | null;
+    priority?: [string, Level][];
+    cycleName?: string | null;
+    cycles?: string[];
+    extraFields?: { id: string; name: string; data_type: string }[];
+    fieldsLoaded?: boolean;
+  } = {},
+) {
+  const status = options.status ?? [];
+  const priority = options.priority ?? [];
+  const priorityName = options.priorityName === undefined ? "Priority" : options.priorityName;
+  const cycleName = options.cycleName ?? null;
+  const iterations = (options.cycles ?? []).map((t, at) => ({
+    id: `${id}_cycle_${at}`,
+    title: t,
+    start_date: `2026-12-${String(1 + 7 * at).padStart(2, "0")}`,
+    duration: 7,
+  }));
+  const select = (fieldId: string, name: string, names: string[]) => ({
+    id: fieldId,
+    name,
+    data_type: "SingleSelect",
+    options: names.map((n, at) => ({ id: `${fieldId}_${at}`, name: n })),
+    iterations: [],
+  });
+  const fields = [
+    select(`${id}_status`, "Status", status.map(([n]) => n)),
+    ...(priorityName === null ? [] : [select(`${id}_priority`, priorityName, priority.map(([n]) => n))]),
+    ...(cycleName === null
+      ? []
+      : [{ id: `${id}_cycle`, name: cycleName, data_type: "Iteration", options: [], iterations }]),
+    ...(options.extraFields ?? []).map((f) => ({ ...f, options: [], iterations: [] })),
+  ];
+  return {
+    id,
+    title,
+    fields,
+    mapping: {
+      status_field_id: `${id}_status`,
+      priority_field_id: priorityName === null ? null : `${id}_priority`,
+      cycle_field_id: cycleName === null ? null : `${id}_cycle`,
+    },
+    status_field_name: "Status",
+    priority_field_name: priorityName,
+    cycle_field_name: cycleName,
+    status_options: status.map(([name, meaning], at) => ({ id: `${id}_status_${at}`, name, meaning })),
+    priority_options: priority.map(([name, level], at) => ({ id: `${id}_priority_${at}`, name, level })),
+    iterations,
+    fields_loaded: options.fieldsLoaded ?? true,
+  };
+}
+
+/** The Project `PVT_roadmap` of the generated workspace, with the usual names. */
+export const ROADMAP = projectView("PVT_roadmap", "Roadmap", {
+  status: [
+    ["Backlog", "Backlog"],
+    ["Todo", "Todo"],
+    ["In progress", "InProgress"],
+    ["Done", "Done"],
+  ],
+  priority: [
+    ["P0", "Urgent"],
+    ["P1", "High"],
+    ["P2", "Medium"],
+    ["P3", "Low"],
+  ],
+});
 
 const STATUSES = ["Backlog", "Todo", "In progress", "Done"];
 const PRIORITIES = ["P0", "P1", "P2", "P3"];
@@ -157,7 +247,7 @@ export function manySnapshot(count: number) {
     const day = String((n % 28) + 1).padStart(2, "0");
     issues.push({
       ...issueView(n, `Generated issue ${n}`),
-      labels: [pick(LABELS, n)],
+      labels: [{ name: pick(LABELS, n), color: "d73a4a" }],
       updated_at: `2026-11-${day}T00:00:00Z`,
       body: "x".repeat(1024),
     });
@@ -167,7 +257,7 @@ export function manySnapshot(count: number) {
       );
     }
   }
-  return { issues, project_items: items };
+  return { issues, project_items: items, projects: [ROADMAP] };
 }
 
 function pick(values: readonly string[], n: number): string {

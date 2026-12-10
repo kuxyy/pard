@@ -1,10 +1,14 @@
-import type { IssueView } from "../ipc/bindings.ts";
-import { allIssues, issueKey, itemsOfIssue, type ProjectItem, type Store } from "../store/store.ts";
+import type { IssueView, PriorityLevelView, StatusMeaningView } from "../ipc/bindings.ts";
+import { allIssues, issueKey, itemsOfIssue, projectById, type Project, type ProjectItem, type Store } from "../store/store.ts";
 
-// The issue list (docs/prd.md › Screens): grouped by Project status, filtered by label, priority
-// and text, moved through with J/K. Pure: the screen only renders what these functions return.
+// The issue list (docs/prd.md › Screens): grouped by Project status, filtered by label, priority,
+// cycle and text, moved through with J/K. Pure: the screen only renders what these functions
+// return.
 
-/** The Project fields the list reads, matched by name, ignoring case. */
+/**
+ * The Project fields read while a Project's fields are not loaded yet (or the Project is not in
+ * the store), matched by name, ignoring case. Once loaded, the Project's mapping names them.
+ */
 export const STATUS_FIELD = "Status";
 export const PRIORITY_FIELD = "Priority";
 
@@ -20,6 +24,9 @@ export interface ListIssue {
   /** From the first chosen Project that holds the issue; `null` when none sets it. */
   status: string | null;
   priority: string | null;
+  cycle: string | null;
+  /** The priority's marker: from the Project's priority options, else from the value's name. */
+  level: PriorityLevel;
 }
 
 /** The colour family of a status or priority marker, one of the `status/*` and `priority/*` tokens. */
@@ -33,10 +40,13 @@ export interface Filters {
   label: string | null;
   /** Keeps issues with this priority; `null` keeps everything, `NO_PRIORITY` those without one. */
   priority: string | null;
+  /** Keeps issues in this cycle; `null` keeps everything, `NO_CYCLE` those without one. */
+  cycle: string | null;
 }
 
 export const NO_PRIORITY = "";
-export const NO_FILTERS: Filters = { text: "", label: null, priority: null };
+export const NO_CYCLE = "";
+export const NO_FILTERS: Filters = { text: "", label: null, priority: null, cycle: null };
 
 export type Row =
   | { kind: "group"; name: string; count: number; tone: StatusTone }
@@ -46,19 +56,48 @@ export type Row =
 export const GROUP_HEIGHT = 36;
 export const ISSUE_HEIGHT = 44;
 
+/** The names of the fields that play status, priority and cycle in a Project; `null` when none. */
+export interface MappedFields {
+  status: string | null;
+  priority: string | null;
+  cycle: string | null;
+}
+
 /**
- * Every issue with the Status and Priority of the first Project in `projectOrder` (the order the
- * sources were chosen in) that holds it. Items of Projects outside the order come last.
+ * The fields a Project maps (ADR-0014). Until its fields are loaded, or when the Project is not in
+ * the store, the usual `Status` and `Priority` names are read, and no cycle.
+ */
+export function mappedFields(project: Project | undefined): MappedFields {
+  if (project === undefined || !project.fields_loaded) {
+    return { status: STATUS_FIELD, priority: PRIORITY_FIELD, cycle: null };
+  }
+  return { status: project.status_field_name, priority: project.priority_field_name, cycle: project.cycle_field_name };
+}
+
+/** The status, priority and cycle a Project item gives its issue, through its Project's mapping. */
+export function mappedValues(
+  store: Store,
+  item: ProjectItem | undefined,
+): { status: string | null; priority: string | null; cycle: string | null; project: Project | undefined } {
+  if (item === undefined) return { status: null, priority: null, cycle: null, project: undefined };
+  const project = projectById(store, item.project_id);
+  const names = mappedFields(project);
+  const read = (name: string | null) => (name === null ? null : field(item.fields, name));
+  return { status: read(names.status), priority: read(names.priority), cycle: read(names.cycle), project };
+}
+
+/**
+ * Every issue with the status, priority and cycle of the first Project in `projectOrder` (the
+ * order the sources were chosen in) that holds it, read through that Project's mapping. Items of
+ * Projects outside the order come last.
  */
 export function listIssues(store: Store, projectOrder: readonly string[]): ListIssue[] {
   return allIssues(store).map((issue) => {
-    const first = orderedItems(store, issue.node_id, projectOrder)[0];
-    return {
-      issue,
-      key: issueKey(issue),
-      status: first ? field(first.fields, STATUS_FIELD) : null,
-      priority: first ? field(first.fields, PRIORITY_FIELD) : null,
-    };
+    const { status, priority, cycle, project } = mappedValues(
+      store,
+      orderedItems(store, issue.node_id, projectOrder)[0],
+    );
+    return { issue, key: issueKey(issue), status, priority, cycle, level: projectPriorityLevel(project, priority) };
   });
 }
 
@@ -89,22 +128,42 @@ export function filterIssues(issues: readonly ListIssue[], filters: Filters): Li
   return issues.filter(
     (i) =>
       (text === "" || i.issue.title.toLowerCase().includes(text)) &&
-      (filters.label === null || i.issue.labels.includes(filters.label)) &&
-      (filters.priority === null || (i.priority ?? NO_PRIORITY) === filters.priority),
+      (filters.label === null || i.issue.labels.some((l) => l.name === filters.label)) &&
+      (filters.priority === null || (i.priority ?? NO_PRIORITY) === filters.priority) &&
+      (filters.cycle === null || (i.cycle ?? NO_CYCLE) === filters.cycle),
   );
 }
 
-/** The labels and priorities present, sorted, for the filter menus. */
-export function facets(issues: readonly ListIssue[]): { labels: string[]; priorities: string[] } {
+/**
+ * The labels, priorities and cycles present, for the filter menus: labels by name, priorities
+ * from urgent down, cycles in the chosen Projects' iteration order, then any other by name.
+ */
+export function facets(
+  issues: readonly ListIssue[],
+  projects: readonly Project[] = [],
+): { labels: string[]; priorities: string[]; cycles: string[] } {
   const labels = new Set<string>();
-  const priorities = new Set<string>();
+  const priorities = new Map<string, PriorityLevel>();
+  const cycles = new Set<string>();
   for (const i of issues) {
-    for (const l of i.issue.labels) labels.add(l);
-    if (i.priority !== null) priorities.add(i.priority);
+    for (const l of i.issue.labels) labels.add(l.name);
+    if (i.priority !== null && !priorities.has(i.priority)) priorities.set(i.priority, i.level);
+    if (i.cycle !== null) cycles.add(i.cycle);
   }
+  const iterationOrder = new Map<string, number>();
+  for (const project of projects) {
+    for (const iteration of project.iterations) {
+      if (!iterationOrder.has(iteration.title)) iterationOrder.set(iteration.title, iterationOrder.size);
+    }
+  }
+  const cycleRank = (c: string) => iterationOrder.get(c) ?? iterationOrder.size;
   return {
     labels: [...labels].sort((a, b) => a.localeCompare(b)),
-    priorities: [...priorities].sort((a, b) => priorityRank(a) - priorityRank(b) || a.localeCompare(b)),
+    priorities: [...priorities.keys()].sort(
+      (a, b) =>
+        LEVEL_RANK[priorities.get(a) ?? "none"] - LEVEL_RANK[priorities.get(b) ?? "none"] || a.localeCompare(b),
+    ),
+    cycles: [...cycles].sort((a, b) => cycleRank(a) - cycleRank(b) || a.localeCompare(b)),
   };
 }
 
@@ -113,8 +172,9 @@ export function groupOf(i: ListIssue): string {
   return i.status ?? (i.issue.state === "Closed" ? CLOSED : NO_STATUS);
 }
 
-// The cache keeps each item's value, not the order of the Project's Status options, so groups
-// follow this fixed order of the usual names; other statuses come after them, by name.
+// Groups follow the chosen Projects' Status option order. A status no Project lists (or every
+// status, while no Project's fields are loaded) follows this fixed order of the usual names, then
+// comes by name.
 const STATUS_ORDER: readonly [RegExp, StatusTone][] = [
   [/^(backlog|icebox|triage)$/, "backlog"],
   [/^(todo|to do|ready|planned|next)$/, "todo"],
@@ -132,7 +192,54 @@ function statusRank(name: string): number {
   return at === -1 ? STATUS_ORDER.length : at;
 }
 
-/** The marker colour of a status group. */
+const MEANING_TONE: Record<StatusMeaningView, StatusTone> = {
+  Backlog: "backlog",
+  Todo: "todo",
+  InProgress: "in-progress",
+  Done: "done",
+  Canceled: "canceled",
+};
+
+const LEVEL: Record<PriorityLevelView, PriorityLevel> = {
+  Urgent: "urgent",
+  High: "high",
+  Medium: "medium",
+  Low: "low",
+};
+
+const LEVEL_RANK: Record<PriorityLevel, number> = { urgent: 0, high: 1, medium: 2, low: 3, none: 4 };
+
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** The marker colour of a status: by the meaning the Project gives its option, else by its name. */
+export function projectStatusTone(project: Project | undefined, name: string): StatusTone {
+  const option = project?.status_options.find((o) => same(o.name, name));
+  return option ? MEANING_TONE[option.meaning] : statusTone(name);
+}
+
+/** The marker of a priority value: by the level the Project gives its option, else by its name. */
+export function projectPriorityLevel(project: Project | undefined, value: string | null): PriorityLevel {
+  if (value === null) return "none";
+  const option = project?.priority_options.find((o) => same(o.name, value));
+  return option ? LEVEL[option.level] : priorityLevel(value);
+}
+
+/**
+ * Each status the chosen Projects list, by lowercased name, with its place and tone: the first
+ * Project's options in their order, then the next Project's new ones.
+ */
+function projectStatuses(projects: readonly Project[]): Map<string, { rank: number; tone: StatusTone }> {
+  const statuses = new Map<string, { rank: number; tone: StatusTone }>();
+  for (const project of projects) {
+    for (const option of project.status_options) {
+      const name = option.name.trim().toLowerCase();
+      if (!statuses.has(name)) statuses.set(name, { rank: statuses.size, tone: MEANING_TONE[option.meaning] });
+    }
+  }
+  return statuses;
+}
+
+/** The marker colour of a status group, by its name. */
 export function statusTone(name: string): StatusTone {
   if (name === NO_STATUS) return "backlog";
   if (name === CLOSED) return "done";
@@ -154,16 +261,12 @@ export function priorityLevel(value: string | null): PriorityLevel {
   return PRIORITY_LEVELS.find(([re]) => re.test(n))?.[1] ?? "none";
 }
 
-function priorityRank(value: string): number {
-  const at = PRIORITY_LEVELS.findIndex(([re]) => re.test(value.trim().toLowerCase()));
-  return at === -1 ? PRIORITY_LEVELS.length : at;
-}
-
 /**
- * The rows to show: a header per non-empty group, in status order, then its issues, most
- * recently updated first. Empty groups are not shown.
+ * The rows to show: a header per non-empty group, in the chosen Projects' status order (`projects`
+ * in source order), then its issues, most recently updated first. Statuses no Project lists come
+ * after, then `No status` and `Closed`. Empty groups are not shown.
  */
-export function buildRows(issues: readonly ListIssue[]): Row[] {
+export function buildRows(issues: readonly ListIssue[], projects: readonly Project[] = []): Row[] {
   const groups = new Map<string, ListIssue[]>();
   for (const i of issues) {
     const name = groupOf(i);
@@ -171,7 +274,21 @@ export function buildRows(issues: readonly ListIssue[]): Row[] {
     if (group) group.push(i);
     else groups.set(name, [i]);
   }
-  const names = [...groups.keys()].sort((a, b) => statusRank(a) - statusRank(b) || a.localeCompare(b));
+  const listed = projectStatuses(projects);
+  // [band, place]: the Projects' statuses, then the others, then No status, then Closed.
+  const rank = (name: string): [number, number] => {
+    if (name === NO_STATUS) return [2, 0];
+    if (name === CLOSED) return [3, 0];
+    const known = listed.get(name.trim().toLowerCase());
+    return known ? [0, known.rank] : [1, statusRank(name)];
+  };
+  const tone = (name: string) =>
+    name === NO_STATUS || name === CLOSED ? statusTone(name) : (listed.get(name.trim().toLowerCase())?.tone ?? statusTone(name));
+  const names = [...groups.keys()].sort((a, b) => {
+    const [ba, pa] = rank(a);
+    const [bb, pb] = rank(b);
+    return ba - bb || pa - pb || a.localeCompare(b);
+  });
   const rows: Row[] = [];
   for (const name of names) {
     const members = groups.get(name) ?? [];
@@ -179,7 +296,7 @@ export function buildRows(issues: readonly ListIssue[]): Row[] {
       (a, b) =>
         b.issue.updated_at.localeCompare(a.issue.updated_at) || a.key.localeCompare(b.key, "en", { numeric: true }),
     );
-    rows.push({ kind: "group", name, count: members.length, tone: statusTone(name) });
+    rows.push({ kind: "group", name, count: members.length, tone: tone(name) });
     for (const item of members) rows.push({ kind: "issue", item });
   }
   return rows;

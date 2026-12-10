@@ -3,11 +3,11 @@ import Markdown, { type Components } from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
-import { priorityLevel, statusTone } from "./issue-list.ts";
+import { Avatar } from "./Avatar.tsx";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
-import { longDate, type IssueDetail as Detail, type Related } from "./issue-detail.ts";
+import { labelColor, longDate, type IssueDetail as Detail, type Related } from "./issue-detail.ts";
 
 interface Props {
   detail: Detail;
@@ -39,7 +39,7 @@ const COMPONENTS: Components = {
  * list's order; the list owns those keys, since it knows the order.
  */
 export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
-  const { issue, key, status, priority, projects } = detail;
+  const { issue, key, status, priority, cycle, projects } = detail;
   const scroller = useRef<HTMLDivElement>(null);
 
   // A new issue starts at its top, with the keys on the page.
@@ -85,18 +85,33 @@ export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
         <div className="side-group" aria-label="Properties">
           <h2 className="side-heading">Properties</h2>
           <Field name="Status">
-            {status === null ? (
+            {status === null || detail.statusTone === null ? (
               <span className="muted">No status</span>
             ) : (
               <>
-                <StatusIcon tone={statusTone(status)} />
+                <StatusIcon tone={detail.statusTone} />
                 {status}
               </>
             )}
           </Field>
           <Field name="Priority">
-            <PriorityIcon level={priorityLevel(priority)} style={priorityIcons} />
+            <PriorityIcon level={detail.priorityLevel} style={priorityIcons} />
             {priority ?? <span className="muted">No priority</span>}
+          </Field>
+          {cycle !== null && <Field name="Cycle">{cycle}</Field>}
+          <Field name="Assignees">
+            {issue.assignees.length === 0 ? (
+              <span className="muted">Unassigned</span>
+            ) : (
+              <ul className="assignee-list">
+                {issue.assignees.map((a) => (
+                  <li key={a.login} className="assignee">
+                    <Avatar assignee={a} size={18} />
+                    {a.login}
+                  </li>
+                ))}
+              </ul>
+            )}
           </Field>
           <Field name="Labels">
             {issue.labels.length === 0 ? (
@@ -104,8 +119,13 @@ export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
             ) : (
               <ul className="labels">
                 {issue.labels.map((l) => (
-                  <li key={l} className="label">
-                    {l}
+                  <li key={l.name} className="label">
+                    <span
+                      className="label-dot"
+                      style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }}
+                      aria-hidden="true"
+                    />
+                    {l.name}
                   </li>
                 ))}
               </ul>
@@ -113,14 +133,10 @@ export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
           </Field>
           <Field name="Updated">{longDate(issue.updated_at)}</Field>
         </div>
-        {projects.map((p, at) =>
+        {projects.map((p) =>
           p.fields.length === 0 ? null : (
-            <div
-              key={p.projectId}
-              className="side-group"
-              aria-label={projects.length > 1 ? `Project ${at + 1}` : "Project"}
-            >
-              <h2 className="side-heading">{projects.length > 1 ? `Project ${at + 1}` : "Project"}</h2>
+            <div key={p.projectId} className="side-group" aria-label={p.title}>
+              <h2 className="side-heading">{p.title}</h2>
               {p.fields.map((f) => (
                 <Field key={f.name} name={f.name}>
                   {f.value}

@@ -1,5 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, EMPTY_SNAPSHOT, emit, issueView, itemView, manySnapshot, mockIpc } from "./tauri-mock.ts";
+import {
+  answer,
+  AVATAR,
+  EMPTY_SNAPSHOT,
+  emit,
+  issueView,
+  itemView,
+  manySnapshot,
+  mockIpc,
+  projectView,
+} from "./tauri-mock.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -8,12 +18,15 @@ const AVAILABLE = {
   projects: [{ id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false }],
 };
 
+/** The chosen Projects as `sources` answers them: ids with the titles they were chosen with. */
+const chosen = (ids: string[]) => ids.map((id) => ({ id, title: id === "PVT_roadmap" ? "Roadmap" : "" }));
+
 /** Signed in with kuxyy/pard and the Projects given, with `snapshot` answering `snapshot`. */
 function withSnapshot(page: Page, snapshot: unknown, projects: string[] = ["PVT_roadmap"]) {
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects },
+    sources: { repos: ["kuxyy/pard"], projects: chosen(projects) },
     available_sources: AVAILABLE,
     set_sources: null,
     sign_out: null,
@@ -68,12 +81,20 @@ const SMALL = {
     {
       ...issueView(1, "Fix the sync loop"),
       body: RICH_BODY,
-      labels: ["bug", "engine"],
+      labels: [
+        { name: "bug", color: "d73a4a" },
+        { name: "engine", color: "0e8a16" },
+        { name: "no color", color: "" },
+      ],
+      assignees: [
+        { login: "octocat", avatar_url: AVATAR },
+        { login: "kuxyy", avatar_url: "" },
+      ],
       updated_at: "2026-12-08T12:00:00Z",
       sub_issues: ["I_2", "I_99"],
       blocked_by: ["I_3"],
     },
-    { ...issueView(2, "Write the list docs"), labels: ["docs"], updated_at: "2026-12-07T00:00:00Z" },
+    { ...issueView(2, "Write the list docs"), labels: [{ name: "docs", color: "0075ca" }], updated_at: "2026-12-07T00:00:00Z" },
     { ...issueView(3, "Sync status bar"), updated_at: "2026-12-06T00:00:00Z" },
     { ...issueView(4, "Old idea"), state: "Closed" },
   ],
@@ -82,6 +103,7 @@ const SMALL = {
     itemView(2, "PVT_roadmap", { Status: "Todo", Priority: "P2" }),
     itemView(3, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
   ],
+  projects: [],
 };
 
 const issues = (page: Page) => page.getByRole("listbox", { name: "Issues" });
@@ -127,7 +149,26 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   const side = d.getByRole("complementary", { name: "Fields" });
   await expect(side).toContainText("StatusIn progress");
   await expect(side).toContainText("PriorityP0");
-  await expect(side).toContainText("Labelsbugengine");
+  await expect(side).toContainText("Labelsbugengineno color");
+  await expect(side).toContainText("AssigneesoctocatKkuxyy");
+  // Each label has a dot in its GitHub color; one without a color takes a muted token.
+  const dots = side.locator(".label .label-dot");
+  await expect(dots.nth(0)).toHaveCSS("background-color", "rgb(215, 58, 74)");
+  await expect(dots.nth(1)).toHaveCSS("background-color", "rgb(14, 138, 22)");
+  const muted = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--text-muted").trim());
+  const mutedRgb = await page.evaluate((c) => {
+    const probe = document.createElement("span");
+    probe.style.color = c;
+    document.body.append(probe);
+    const rgb = getComputedStyle(probe).color;
+    probe.remove();
+    return rgb;
+  }, muted);
+  await expect(dots.nth(2)).toHaveCSS("background-color", mutedRgb);
+  // Assignees: the avatar, or the login's first letter without one, next to the login.
+  const assignees = side.locator(".assignee");
+  await expect(assignees.nth(0).locator("img.avatar")).toHaveAttribute("src", AVATAR);
+  await expect(assignees.nth(1).locator(".avatar-initial")).toHaveText("K");
   await expect(side).toContainText("Estimate3");
   await expect(side).toContainText("IterationCycle 4");
   await expect(side.getByLabel("Sub-issues")).toContainText("pard#2Write the list docs");
@@ -135,9 +176,10 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   await expect(side.getByLabel("Blocked by")).toContainText("pard#3Sync status bar");
   await expect(side).toContainText("UpdatedDec 8, 2026");
   // The fields sit in titled sections on the page, not in a panel of their own.
-  await expect(side.getByRole("heading", { level: 2 })).toHaveText(["Properties", "Project", "Sub-issues", "Blocked by"]);
+  // The Project's section is named by its real title, the one it was chosen with.
+  await expect(side.getByRole("heading", { level: 2 })).toHaveText(["Properties", "Roadmap", "Sub-issues", "Blocked by"]);
   await expect(side.getByLabel("Properties")).toContainText("StatusIn progress");
-  await expect(side.getByLabel("Project")).toContainText("Estimate3");
+  await expect(side.getByLabel("Roadmap")).toContainText("Estimate3");
   await page.screenshot({ path: "test-results/issue-detail.png" });
   await d.locator(".detail-main").evaluate((el) => (el.scrollTop = el.scrollHeight));
   await page.screenshot({ path: "test-results/issue-detail-bottom.png" });
@@ -284,7 +326,7 @@ test("an open issue removed by a changed event goes back to the list", async ({ 
   await expect(issues(page)).toBeVisible();
   await expect(issues(page).locator('[data-key="kuxyy/pard#1"]')).toHaveCount(0);
   // It stays closed when the issue comes back.
-  await answer(page, "fetch", { issues: [SMALL.issues[0]], project_items: [] });
+  await answer(page, "fetch", { issues: [SMALL.issues[0]], project_items: [], projects: [] });
   await emit(page, "changed", { entity: "Issues", ids: ["I_1"] });
   await expect(issues(page).locator('[data-key="kuxyy/pard#1"]')).toHaveCount(1);
   await expect(detail(page)).toHaveCount(0);
@@ -295,7 +337,7 @@ test("an open issue removed by a changed event goes back to the list", async ({ 
   await page.keyboard.press("k");
   await page.keyboard.press("Enter");
   await expect(detailOf(page, "kuxyy/pard#3")).toBeVisible();
-  await answer(page, "fetch", { issues: [{ ...SMALL.issues[2], title: "Sync status bar, again" }], project_items: [] });
+  await answer(page, "fetch", { issues: [{ ...SMALL.issues[2], title: "Sync status bar, again" }], project_items: [], projects: [] });
   await emit(page, "changed", { entity: "Issues", ids: ["I_3"] });
   await expect(detailOf(page, "kuxyy/pard#3").getByRole("heading", { level: 1 })).toHaveText("Sync status bar, again");
 });
@@ -352,7 +394,7 @@ test("offline, the app shows the list of 2,000 issues in under 1 s", async ({ pa
 });
 
 test("the detail of an issue without a Project or description says so", async ({ page }) => {
-  await withSnapshot(page, { issues: [issueView(5, "Untriaged")], project_items: [] }, []);
+  await withSnapshot(page, { issues: [issueView(5, "Untriaged")], project_items: [], projects: [] }, []);
   await page.goto("/");
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#5");
   await page.keyboard.press("Enter");
@@ -361,4 +403,90 @@ test("the detail of an issue without a Project or description says so", async ({
   await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("StatusNo status");
   await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("PriorityNo priority");
   await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("LabelsNone");
+  await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("AssigneesUnassigned");
+});
+
+/**
+ * Two chosen Projects with their own names: "teste marco 0" maps priority to Prioridade and the
+ * cycle to Ciclo; Design System is second. Issue #7 is from acme/elsewhere, a repository not
+ * chosen, and is in the Project.
+ */
+const MAPPED = {
+  issues: [
+    {
+      ...issueView(7, "Project-only issue"),
+      node_id: "I_other_7",
+      repo: "acme/elsewhere",
+      body: "Created by an agent in **another** repository.",
+      labels: [{ name: "infra", color: "5319e7" }],
+      assignees: [{ login: "octocat", avatar_url: "" }],
+    },
+  ],
+  project_items: [
+    {
+      ...itemView(7, "PVT_pt", { Status: "Revisão", Prioridade: "Alta", Ciclo: "Ciclo 2", Estimativa: "5" }),
+      content_id: "I_other_7",
+    },
+    { ...itemView(7, "PVT_ds", { Status: "Done", Priority: "P3" }), content_id: "I_other_7" },
+  ],
+  projects: [
+    projectView("PVT_pt", "teste marco 0", {
+      status: [
+        ["Revisão", "InProgress"],
+        ["Feito", "Done"],
+      ],
+      priorityName: "Prioridade",
+      priority: [
+        ["Urgente", "Urgent"],
+        ["Alta", "High"],
+        ["Média", "Medium"],
+        ["Baixa", "Low"],
+      ],
+      cycleName: "Ciclo",
+      cycles: ["Ciclo 1", "Ciclo 2"],
+    }),
+  ],
+};
+
+test("an issue from a repository not chosen shows its mapped fields and each Project by its title", async ({ page }) => {
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    auth_state: true,
+    // Only kuxyy/pard is chosen as a repository; the Design System's title is the one it was
+    // chosen with, since the store has not read it yet.
+    sources: {
+      repos: ["kuxyy/pard"],
+      projects: [
+        { id: "PVT_pt", title: "teste marco 0" },
+        { id: "PVT_ds", title: "Design System" },
+      ],
+    },
+    available_sources: AVAILABLE,
+    snapshot: MAPPED,
+    fetch: EMPTY_SNAPSHOT,
+  });
+  await page.goto("/");
+  const row = issues(page).getByRole("option", { name: "acme/elsewhere#7 Project-only issue" });
+  await expect(row).toContainText("elsewhere#7");
+  await expect(selected(page)).toHaveAttribute("data-key", "acme/elsewhere#7");
+  await page.keyboard.press("Enter");
+  const d = detailOf(page, "acme/elsewhere#7");
+  await expect(d.locator(".detail-meta")).toHaveText(/acme\/elsewhere#7\s*Open/);
+  await expect(d.getByLabel("Description").locator("strong")).toHaveText("another");
+  const side = d.getByRole("complementary", { name: "Fields" });
+  const properties = side.getByLabel("Properties");
+  await expect(properties).toContainText("StatusRevisão");
+  await expect(properties).toContainText("PriorityAlta");
+  await expect(properties).toContainText("CycleCiclo 2");
+  await expect(properties).toContainText("AssigneesOoctocat");
+  await expect(properties).toContainText("Labelsinfra");
+  // The icons follow the Project's option meaning and level, not the Portuguese names.
+  await expect(properties.locator(".status-icon")).toHaveClass(/in-progress/);
+  await expect(properties.locator(".priority-icon")).toHaveClass(/high/);
+  await expect(side.getByRole("heading", { level: 2 })).toHaveText(["Properties", "teste marco 0", "Design System"]);
+  // The mapped fields on top are not repeated in the first Project's section.
+  await expect(side.getByLabel("teste marco 0")).toHaveText(/Estimativa5$/);
+  await expect(side.getByLabel("Design System")).toContainText("PriorityP3");
+  await expect(side.getByLabel("Design System")).toContainText("StatusDone");
+  await page.screenshot({ path: "test-results/issue-detail-mapped.png" });
 });

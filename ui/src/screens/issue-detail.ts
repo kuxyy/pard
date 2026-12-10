@@ -1,6 +1,16 @@
-import type { IssueStateView, IssueView } from "../ipc/bindings.ts";
-import { issueById, issueByKey, issueKey, type Store } from "../store/store.ts";
-import { field, moveFocus, orderedItems, PRIORITY_FIELD, STATUS_FIELD, type Row } from "./issue-list.ts";
+import type { IssueStateView, IssueView, ProjectSourceView } from "../ipc/bindings.ts";
+import { issueById, issueByKey, issueKey, projectById, type Store } from "../store/store.ts";
+import {
+  mappedFields,
+  mappedValues,
+  moveFocus,
+  orderedItems,
+  projectPriorityLevel,
+  projectStatusTone,
+  type PriorityLevel,
+  type Row,
+  type StatusTone,
+} from "./issue-list.ts";
 
 // The issue detail (docs/prd.md › Screens 3), read-only for now. Pure: the screen only renders
 // what these functions return.
@@ -11,9 +21,11 @@ export interface FieldValue {
   value: string;
 }
 
-/** One chosen Project's fields for the issue, without the Status and Priority shown on top. */
+/** One chosen Project's fields for the issue, without the status, priority and cycle shown on top. */
 export interface ProjectFields {
   projectId: string;
+  /** The Project's title; `Project` (or `Project 2`, ...) only while no title is known. */
+  title: string;
   fields: FieldValue[];
 }
 
@@ -28,34 +40,56 @@ export interface Related {
 export interface IssueDetail {
   issue: IssueView;
   key: string;
-  /** From the first chosen Project that holds the issue, as in the list. */
+  /** From the first chosen Project that holds the issue, through its mapping, as in the list. */
   status: string | null;
   priority: string | null;
-  /** In source order. The first Project's list leaves out its Status and Priority. */
+  cycle: string | null;
+  /** The markers of `status` and `priority`, by the Project's option meanings and levels. */
+  statusTone: StatusTone | null;
+  priorityLevel: PriorityLevel;
+  /** In source order. The first Project's list leaves out its status, priority and cycle fields. */
   projects: ProjectFields[];
   subIssues: Related[];
   blockedBy: Related[];
 }
 
-/** What the detail shows for `key` (`owner/name#12`); `null` when the store no longer holds it. */
-export function issueDetail(store: Store, key: string, projectOrder: readonly string[]): IssueDetail | null {
+/**
+ * What the detail shows for `key` (`owner/name#12`); `null` when the store no longer holds it.
+ * `sources` are the chosen Projects in source order, with the titles they were chosen with.
+ */
+export function issueDetail(store: Store, key: string, sources: readonly ProjectSourceView[]): IssueDetail | null {
   const issue = issueByKey(store, key);
   if (issue === undefined) return null;
-  const items = orderedItems(store, issue.node_id, projectOrder);
-  const first = items[0];
+  const items = orderedItems(
+    store,
+    issue.node_id,
+    sources.map((p) => p.id),
+  );
+  const first = mappedValues(store, items[0]);
   const projects = items.map((item, at) => {
-    const shownOnTop = at === 0 ? [STATUS_FIELD, PRIORITY_FIELD].map((n) => n.toLowerCase()) : [];
+    const names = mappedFields(projectById(store, item.project_id));
+    const shownOnTop =
+      at === 0 ? [names.status, names.priority, names.cycle].flatMap((n) => (n === null ? [] : [n.toLowerCase()])) : [];
     const fields = Object.entries(item.fields)
       .filter(([name, value]) => value.trim() !== "" && !shownOnTop.includes(name.toLowerCase()))
       .map(([name, value]) => ({ name, value }))
       .sort((a, b) => a.name.localeCompare(b.name));
-    return { projectId: item.project_id, fields };
+    const title =
+      projectById(store, item.project_id)?.title || sources.find((p) => p.id === item.project_id)?.title || "";
+    return {
+      projectId: item.project_id,
+      title: title !== "" ? title : items.length > 1 ? `Project ${at + 1}` : "Project",
+      fields,
+    };
   });
   return {
     issue,
     key,
-    status: first ? field(first.fields, STATUS_FIELD) : null,
-    priority: first ? field(first.fields, PRIORITY_FIELD) : null,
+    status: first.status,
+    priority: first.priority,
+    cycle: first.cycle,
+    statusTone: first.status === null ? null : projectStatusTone(first.project, first.status),
+    priorityLevel: projectPriorityLevel(first.project, first.priority),
     projects,
     subIssues: issue.sub_issues.map((id) => related(store, id)),
     blockedBy: issue.blocked_by.map((id) => related(store, id)),
@@ -100,6 +134,20 @@ export function detailAction(
     default:
       return null;
   }
+}
+
+/**
+ * A label's dot color: GitHub's six hex digits as a CSS color, or `null` when GitHub sent none
+ * (or something else), so the dot falls back to a token. The color is data, not theme
+ * (docs/design.md › Icons, label dots).
+ */
+export function labelColor(color: string): string | null {
+  return /^[0-9a-f]{6}$/i.test(color) ? `#${color}` : null;
+}
+
+/** The letter shown for an assignee without an avatar. */
+export function initial(login: string): string {
+  return login.trim().charAt(0).toUpperCase() || "?";
 }
 
 /** The detail's date, `Dec 9, 2026`. */

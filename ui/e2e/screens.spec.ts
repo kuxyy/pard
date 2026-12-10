@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc } from "./tauri-mock.ts";
+import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, projectView } from "./tauri-mock.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -128,7 +128,7 @@ test("the sources list starts with nothing checked and marks private, archived a
 });
 
 test("sources already chosen start checked", async ({ page }) => {
-  await signedIn(page, { repos: ["kuxyy/notes"], projects: ["PVT_roadmap"] });
+  await signedIn(page, { repos: ["kuxyy/notes"], projects: [{ id: "PVT_roadmap", title: "Roadmap" }] });
   await page.goto("/");
   // Sources exist, so the app opens on the main screen; Ctrl+, opens the picker.
   await expect(page.getByText("Syncing 1 repository and 1 Project.")).toBeVisible();
@@ -181,7 +181,10 @@ test("Space toggles with the keyboard and Enter saves exactly what was checked",
   await page.keyboard.press("Enter");
   await expect(page.getByText("Syncing 1 repository and 1 Project.")).toBeVisible();
   expect(await calls(page, "set_sources")).toEqual([
-    { cmd: "set_sources", args: { sources: { repos: ["kuxyy/pard"], projects: ["PVT_roadmap"] } } },
+    {
+      cmd: "set_sources",
+      args: { sources: { repos: ["kuxyy/pard"], projects: [{ id: "PVT_roadmap", title: "Roadmap" }] } },
+    },
   ]);
 });
 
@@ -222,13 +225,13 @@ test("the main screen shows the sync spend, failures and changed ids", async ({ 
 });
 
 test("the main screen shows the initial read of each source, then the normal status", async ({ page }) => {
-  await signedIn(page, { repos: ["kuxyy/pard"], projects: ["PVT_roadmap"] });
+  await signedIn(page, { repos: ["kuxyy/pard"], projects: [{ id: "PVT_roadmap", title: "Roadmap" }] });
   await page.goto("/");
   await expect(page.getByText("Waiting for the first read.")).toBeVisible();
 
   const reading = [
     { what: "issues of kuxyy/pard", phase: "Done", pages: 3, pages_total: 3, items: 250 },
-    { what: "items of Project PVT_roadmap", phase: "Reading", pages: 2, pages_total: null, items: 200 },
+    { what: "items of Project Roadmap", phase: "Reading", pages: 2, pages_total: null, items: 200 },
     { what: "links of kuxyy/pard", phase: "Waiting", pages: 0, pages_total: null, items: 0 },
   ];
   await emit(page, "initial-read-progress", { reads: reading });
@@ -237,11 +240,11 @@ test("the main screen shows the initial read of each source, then the normal sta
   const list = empty.getByRole("list", { name: "Initial read" });
   await expect(list.getByRole("listitem")).toHaveText([
     /issues of kuxyy\/pard\s*done · 250 items/,
-    /items of Project PVT_roadmap\s*page 2 · 200 items/,
+    /items of Project Roadmap\s*page 2 · 200 items/,
     /links of kuxyy\/pard\s*waiting/,
   ]);
   await expect(page.getByRole("progressbar", { name: "issues of kuxyy/pard" })).toHaveAttribute("aria-valuenow", "100");
-  await expect(page.getByRole("progressbar", { name: "items of Project PVT_roadmap" })).not.toHaveAttribute(
+  await expect(page.getByRole("progressbar", { name: "items of Project Roadmap" })).not.toHaveAttribute(
     "aria-valuenow",
     /.*/,
   );
@@ -283,12 +286,12 @@ test("with no issue after the read, the list says so in the middle and opens the
 
 test("the store loads after sign-in and follows changed events", async ({ page }) => {
   await signedIn(page, { repos: ["kuxyy/pard"], projects: [] });
-  await answerBeforeLoad(page, "snapshot", { issues: [issueView(1), issueView(2)], project_items: [] });
+  await answerBeforeLoad(page, "snapshot", { issues: [issueView(1), issueView(2)], project_items: [], projects: [] });
   await page.goto("/");
   await expect(page.getByText("2 issues loaded.")).toBeVisible();
   expect(await calls(page, "snapshot")).toHaveLength(1);
 
-  await answer(page, "fetch", { issues: [issueView(3)], project_items: [] });
+  await answer(page, "fetch", { issues: [issueView(3)], project_items: [], projects: [] });
   await emit(page, "changed", { entity: "Issues", ids: ["I_3"] });
   await expect(page.getByText("3 issues loaded.")).toBeVisible();
   expect(await calls(page, "fetch")).toEqual([{ cmd: "fetch", args: { entity: "Issues", ids: ["I_3"] } }]);
@@ -319,6 +322,155 @@ test("a failed snapshot is shown on the main screen", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("alert")).toHaveText("cache.db is unreadable");
   await expect(page.getByText("Loading issues…")).toBeVisible();
+});
+
+const PT = projectView("PVT_pt", "teste marco 0", {
+  status: [
+    ["Todo", "Todo"],
+    ["Feito", "Done"],
+  ],
+  priorityName: "Prioridade",
+  priority: [
+    ["Alta", "High"],
+    ["Baixa", "Low"],
+  ],
+  cycleName: "Ciclo",
+  cycles: ["Ciclo 1"],
+  extraFields: [{ id: "PVT_pt_area", name: "Área", data_type: "SingleSelect" }],
+});
+// No priority field was found in this one.
+const PLAIN = projectView("PVT_plain", "Planning", { status: [["Todo", "Todo"]], priorityName: null });
+
+test("each chosen Project shows its mapped fields, hints at a missing one, and one click changes a field", async ({
+  page,
+}) => {
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    auth_state: true,
+    sources: {
+      repos: ["kuxyy/pard"],
+      projects: [
+        { id: "PVT_pt", title: "teste marco 0" },
+        { id: "PVT_plain", title: "Planning" },
+      ],
+    },
+    available_sources: {
+      repos: AVAILABLE.repos,
+      projects: [
+        { id: "PVT_pt", title: "teste marco 0", owner: "kuxyy", closed: false },
+        { id: "PVT_plain", title: "Planning", owner: "kuxyy", closed: false },
+        ...AVAILABLE.projects,
+      ],
+    },
+    set_sources: null,
+    sign_out: null,
+    snapshot: { issues: [], project_items: [], projects: [PT, PLAIN] },
+    fetch: EMPTY_SNAPSHOT,
+  });
+  await page.goto("/");
+  await expect(page.getByText("Syncing 1 repository and 2 Projects.")).toBeVisible();
+  await page.keyboard.press("Control+Comma");
+  const list = page.getByRole("listbox", { name: "Sources" });
+  await expect(list).toBeFocused();
+
+  const pt = page.getByRole("group", { name: "Fields of teste marco 0" });
+  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo");
+  const plain = page.getByRole("group", { name: "Fields of Planning" });
+  await expect(plain).toHaveText("Status: Status · Priority: not found · Cycle: not found");
+  const missing = plain.getByRole("button", { name: "Priority: not found" });
+  await expect(missing).toHaveAttribute("title", /No field plays priority in this Project\..*saving works without it/);
+  // A Project checked now has no fields read yet: a quiet note, no line.
+  await option(page, "Roadmap").click();
+  await expect(option(page, "Roadmap")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText("Fields detected on first read")).toBeVisible();
+  await page.screenshot({ path: "test-results/sources-mapping.png" });
+
+  // One click opens the fields that can play priority; picking one saves it at once.
+  await pt.getByRole("button", { name: "Priority: Prioridade" }).click();
+  const menu = page.getByRole("menu", { name: "Priority" });
+  await expect(menu.getByRole("menuitemradio")).toHaveText(["None", "Status", "Prioridade", "Área"]);
+  await expect(menu.getByRole("menuitemradio", { name: "Prioridade" })).toHaveAttribute("aria-checked", "true");
+  await expect(menu.getByRole("menuitemradio", { name: "Prioridade" })).toBeFocused();
+  await page.screenshot({ path: "test-results/sources-mapping-menu.png" });
+  // The menu keeps its keys: arrows move in it, not in the Sources list.
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitemradio", { name: "Área" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(menu).toHaveCount(0);
+  await expect(pt).toHaveText("Status: Status · Priority: Área · Cycle: Ciclo");
+  expect((await calls(page, "set_project_mapping")).map((c) => c.args)).toEqual([
+    {
+      projectId: "PVT_pt",
+      mapping: { status_field_id: "PVT_pt_status", priority_field_id: "PVT_pt_area", cycle_field_id: "PVT_pt_cycle" },
+    },
+  ]);
+  // Clicking the line never toggles the Project, and nothing was saved yet.
+  await expect(option(page, "teste marco 0")).toHaveAttribute("aria-selected", "true");
+  expect(await calls(page, "set_sources")).toHaveLength(0);
+
+  // By keyboard: Esc closes the menu without a change, Esc again gives the keys to the list.
+  const cycle = pt.getByRole("button", { name: "Cycle: Ciclo" });
+  await cycle.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menu", { name: "Cycle" }).getByRole("menuitemradio")).toHaveText([
+    "None",
+    "Ciclo",
+  ]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu", { name: "Cycle" })).toHaveCount(0);
+  await expect(cycle).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(list).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
+
+  // The engine's changed Project replaces what was picked.
+  await answer(page, "fetch", {
+    issues: [],
+    project_items: [],
+    projects: [{ ...PT, mapping: { ...PT.mapping, priority_field_id: null }, priority_field_name: null }],
+  });
+  await emit(page, "changed", { entity: "Projects", ids: ["PVT_pt"] });
+  await expect(pt).toHaveText("Status: Status · Priority: not found · Cycle: Ciclo");
+
+  // The list keeps its keys, and Enter saves with every chosen Project's title.
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Syncing 1 repository and 3 Projects.")).toBeVisible();
+  expect((await calls(page, "set_sources")).map((c) => c.args)).toEqual([
+    {
+      sources: {
+        repos: ["kuxyy/pard"],
+        projects: [
+          { id: "PVT_pt", title: "teste marco 0" },
+          { id: "PVT_plain", title: "Planning" },
+          { id: "PVT_roadmap", title: "Roadmap" },
+        ],
+      },
+    },
+  ]);
+});
+
+test("a mapping the engine refuses is shown and the line goes back to what it was", async ({ page }) => {
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    auth_state: true,
+    sources: { repos: [], projects: [{ id: "PVT_pt", title: "teste marco 0" }] },
+    available_sources: {
+      repos: [],
+      projects: [{ id: "PVT_pt", title: "teste marco 0", owner: "kuxyy", closed: false }],
+    },
+    snapshot: { issues: [], project_items: [], projects: [PT] },
+    fetch: EMPTY_SNAPSHOT,
+    set_project_mapping: failure("state.db is locked"),
+  });
+  await page.goto("/");
+  await expect(page.getByText("Syncing 0 repositories and 1 Project.")).toBeVisible();
+  await page.keyboard.press("Control+Comma");
+  const pt = page.getByRole("group", { name: "Fields of teste marco 0" });
+  await pt.getByRole("button", { name: "Priority: Prioridade" }).click();
+  await page.getByRole("menu", { name: "Priority" }).getByRole("menuitemradio", { name: "None" }).click();
+  await expect(page.getByRole("alert")).toHaveText("state.db is locked");
+  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo");
 });
 
 /** Sets an answer before the page's first command runs. */
