@@ -123,4 +123,10 @@ The three issue and Project reads are necessary ([API proof, part 1](api-proof.m
 
 ## How the code is today
 
-No code yet. This section describes what actually exists, not the plan, and starts in milestone 0b.
+This section describes what actually exists, not the plan.
+
+- Cargo workspace with one crate, `crates/engine`. No app, UI or GitHub client yet.
+- `Engine::open(Config)` creates or opens `cache.db` and `state.db` in the data directory. The other facade methods arrive with the features that need them.
+- `db`: one writer thread per file (`Writer`, not `Clone`), read-only readers with `query_only`, PRAGMAs per file, `cache.db` rebuilt on a schema version change, `state.db` migrations by `user_version`, the FTS5 tokenizer constant.
+- `clock`: `Clock`, `SystemClock` (the only reader of the system time) and `FakeClock`.
+- Rules enforced: 1 (architecture test over `cargo metadata`), 9 for the clock (clippy `disallowed-methods`), 10 (clippy `unwrap_used`, `expect_used`) and 12 for Rust.

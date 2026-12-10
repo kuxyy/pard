@@ -1,0 +1,431 @@
+//! SQLite storage: two files, one writer thread per file, read-only readers (ADR-0003, ADR-0008).
+//!
+//! No operation here commits across both files: in WAL mode such a transaction is atomic per file
+//! only. Callers that touch both files do it in ordered, repeatable steps.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+
+use rusqlite::{Connection, OpenFlags};
+
+/// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
+const CACHE_SCHEMA_VERSION: i64 = 1;
+const CACHE_SCHEMA: &str = "";
+
+/// `state.db` migrations, in order. `PRAGMA user_version` is the number already applied.
+/// Never edit an entry that has shipped: add a new one.
+const STATE_MIGRATIONS: &[&str] =
+    &["CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;"];
+
+/// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the first FTS5 table, in milestone 1")
+)]
+pub(crate) const FTS_TOKENIZE: &str = "unicode61 remove_diacritics 2";
+
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("could not reset {path}: {source}")]
+    Reset {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("could not start the {name} writer thread: {source}")]
+    WriterThread {
+        name: &'static str,
+        source: std::io::Error,
+    },
+    #[error("the {0} writer thread has stopped")]
+    WriterGone(&'static str),
+    #[error(
+        "state.db is at version {found}, newer than this build knows ({known}); update the app"
+    )]
+    StateFromNewerBuild { found: i64, known: i64 },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Durability {
+    /// A power cut may undo the last commits, never corrupt the file. Fine for a rebuildable cache.
+    Normal,
+    /// One more fsync per commit. For the write queue, which holds the user's actions.
+    Full,
+}
+
+pub(crate) struct Storage {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "written by the Replica from milestone 1 on")
+    )]
+    pub(crate) cache: Writer,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "written by the write queue and local state from milestone 1 on"
+        )
+    )]
+    pub(crate) state: Writer,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read pool arrives in milestone 1")
+    )]
+    pub(crate) cache_path: PathBuf,
+}
+
+impl Storage {
+    pub(crate) fn open(dir: &Path) -> Result<Storage, DbError> {
+        let cache_path = dir.join("cache.db");
+        let state_path = dir.join("state.db");
+        let cache = Writer::spawn("cache", open_cache(&cache_path)?)?;
+        let state = Writer::spawn("state", open_state(&state_path)?)?;
+        Ok(Storage {
+            cache,
+            state,
+            cache_path,
+        })
+    }
+}
+
+fn configure(conn: &Connection, durability: Durability) -> rusqlite::Result<()> {
+    let synchronous = match durability {
+        Durability::Normal => "NORMAL",
+        Durability::Full => "FULL",
+    };
+    conn.execute_batch(&format!(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = {synchronous};
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA temp_store = MEMORY;"
+    ))
+}
+
+fn user_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+fn open_cache(path: &Path) -> Result<Connection, DbError> {
+    let mut conn = Connection::open(path)?;
+    let mut version = user_version(&conn)?;
+    if version != 0 && version != CACHE_SCHEMA_VERSION {
+        drop(conn);
+        delete_db_files(path)?;
+        conn = Connection::open(path)?;
+        version = 0;
+    }
+    configure(&conn, Durability::Normal)?;
+    if version == 0 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(CACHE_SCHEMA)?;
+        tx.pragma_update(None, "user_version", CACHE_SCHEMA_VERSION)?;
+        tx.commit()?;
+    }
+    Ok(conn)
+}
+
+fn open_state(path: &Path) -> Result<Connection, DbError> {
+    let mut conn = Connection::open(path)?;
+    configure(&conn, Durability::Full)?;
+    migrate_state(&mut conn)?;
+    Ok(conn)
+}
+
+fn migrate_state(conn: &mut Connection) -> Result<(), DbError> {
+    let known = i64::try_from(STATE_MIGRATIONS.len()).unwrap_or(i64::MAX);
+    let found = user_version(conn)?;
+    if found > known {
+        return Err(DbError::StateFromNewerBuild { found, known });
+    }
+    for (index, sql) in STATE_MIGRATIONS
+        .iter()
+        .enumerate()
+        .skip(usize::try_from(found).unwrap_or(0))
+    {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(
+            None,
+            "user_version",
+            i64::try_from(index + 1).unwrap_or(i64::MAX),
+        )?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn delete_db_files(path: &Path) -> Result<(), DbError> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let file = PathBuf::from(file);
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(DbError::Reset { path: file, source }),
+        }
+    }
+    Ok(())
+}
+
+/// A read-only connection. `query_only` makes any write fail, even through a bug.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "read pool arrives in milestone 1")
+)]
+pub(crate) fn open_reader(path: &Path) -> Result<Connection, DbError> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;")?;
+    Ok(conn)
+}
+
+type Job = Box<dyn FnOnce(&mut Connection) + Send>;
+
+/// The only write connection of one file (architecture rule 3).
+///
+/// Owns a thread that runs each job in order. Deliberately not `Clone`, and it never leaves
+/// this crate: every write to a file goes through its single `Writer`.
+pub(crate) struct Writer {
+    name: &'static str,
+    jobs: Option<mpsc::Sender<Job>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Writer {
+    fn spawn(name: &'static str, mut conn: Connection) -> Result<Writer, DbError> {
+        let (jobs, inbox) = mpsc::channel::<Job>();
+        let thread = std::thread::Builder::new()
+            .name(format!("{name}-writer"))
+            .spawn(move || {
+                for job in inbox {
+                    job(&mut conn);
+                }
+                // Best effort on close: refreshes the query planner statistics.
+                let _ = conn.execute_batch("PRAGMA optimize;");
+            })
+            .map_err(|source| DbError::WriterThread { name, source })?;
+        Ok(Writer {
+            name,
+            jobs: Some(jobs),
+            thread: Some(thread),
+        })
+    }
+
+    /// Runs `work` on the writer thread and waits for its result.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "called by the Replica from milestone 1 on")
+    )]
+    pub(crate) fn call<R, F>(&self, work: F) -> Result<R, DbError>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut Connection) -> rusqlite::Result<R> + Send + 'static,
+    {
+        let (reply, answer) = mpsc::sync_channel(1);
+        let job: Job = Box::new(move |conn| {
+            let _ = reply.send(work(conn));
+        });
+        let jobs = self.jobs.as_ref().ok_or(DbError::WriterGone(self.name))?;
+        jobs.send(job).map_err(|_| DbError::WriterGone(self.name))?;
+        let result = answer.recv().map_err(|_| DbError::WriterGone(self.name))?;
+        Ok(result?)
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.jobs.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pragma_text(conn: &Connection, name: &str) -> String {
+        conn.pragma_query_value(None, name, |row| row.get::<_, rusqlite::types::Value>(0))
+            .map(|v| match v {
+                rusqlite::types::Value::Integer(i) => i.to_string(),
+                rusqlite::types::Value::Text(t) => t,
+                other => format!("{other:?}"),
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn files_use_wal_and_their_own_durability() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+
+        let cache = storage
+            .cache
+            .call(|c| {
+                Ok((
+                    pragma_text(c, "journal_mode"),
+                    pragma_text(c, "synchronous"),
+                    pragma_text(c, "foreign_keys"),
+                ))
+            })
+            .unwrap();
+        let state = storage
+            .state
+            .call(|c| {
+                Ok((
+                    pragma_text(c, "journal_mode"),
+                    pragma_text(c, "synchronous"),
+                ))
+            })
+            .unwrap();
+
+        // synchronous: 1 = NORMAL, 2 = FULL.
+        assert_eq!(cache, ("wal".to_string(), "1".to_string(), "1".to_string()));
+        assert_eq!(state, ("wal".to_string(), "2".to_string()));
+    }
+
+    #[test]
+    fn writer_commits_survive_a_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let storage = Storage::open(dir.path()).unwrap();
+            storage
+                .state
+                .call(|c| {
+                    c.execute(
+                        "INSERT INTO preference (key, value) VALUES ('theme', 'ayu-dark')",
+                        [],
+                    )
+                })
+                .unwrap();
+        }
+        let storage = Storage::open(dir.path()).unwrap();
+        let theme: String = storage
+            .state
+            .call(|c| {
+                c.query_row(
+                    "SELECT value FROM preference WHERE key = 'theme'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(theme, "ayu-dark");
+    }
+
+    #[test]
+    fn reader_refuses_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        storage
+            .cache
+            .call(|c| c.execute_batch("CREATE TABLE note (body TEXT) STRICT;"))
+            .unwrap();
+
+        let reader = open_reader(&storage.cache_path).unwrap();
+        let write = reader.execute("INSERT INTO note (body) VALUES ('x')", []);
+        assert!(write.is_err(), "a reader connection must not write");
+        let count: i64 = reader
+            .query_row("SELECT count(*) FROM note", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn cache_with_another_schema_version_is_rebuilt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.db");
+        {
+            let conn = open_cache(&path).unwrap();
+            conn.execute_batch("CREATE TABLE marker (x INTEGER) STRICT;")
+                .unwrap();
+            conn.pragma_update(None, "user_version", CACHE_SCHEMA_VERSION + 1)
+                .unwrap();
+        }
+
+        let conn = open_cache(&path).unwrap();
+        let markers: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name = 'marker'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(markers, 0, "the old cache must be gone");
+        assert_eq!(user_version(&conn).unwrap(), CACHE_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn cache_with_the_same_schema_version_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.db");
+        {
+            let conn = open_cache(&path).unwrap();
+            conn.execute_batch("CREATE TABLE marker (x INTEGER) STRICT;")
+                .unwrap();
+        }
+
+        let conn = open_cache(&path).unwrap();
+        let markers: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name = 'marker'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(markers, 1);
+    }
+
+    #[test]
+    fn state_is_migrated_to_the_latest_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_state(&dir.path().join("state.db")).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), STATE_MIGRATIONS.len() as i64);
+        conn.execute("INSERT INTO preference (key, value) VALUES ('k', 'v')", [])
+            .unwrap();
+    }
+
+    #[test]
+    fn state_from_a_newer_build_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "user_version", 99).unwrap();
+        }
+        match open_state(&path) {
+            Err(DbError::StateFromNewerBuild { found: 99, .. }) => {}
+            Err(other) => panic!("unexpected error: {other}"),
+            Ok(_) => panic!("a state.db from a newer build must be refused"),
+        }
+    }
+
+    #[test]
+    fn fts5_is_available_and_ignores_diacritics() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&format!(
+            "CREATE VIRTUAL TABLE doc USING fts5(body, tokenize = '{FTS_TOKENIZE}');
+             INSERT INTO doc (body) VALUES ('Registrar a decisão de arquitetura');
+             INSERT INTO doc (body) VALUES ('Nothing to see here');"
+        ))
+        .unwrap();
+
+        for query in ["decisao", "DECISÃO", "arquitetura"] {
+            let hits: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM doc WHERE doc MATCH ?1",
+                    [query],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(hits, 1, "query {query:?}");
+        }
+    }
+}

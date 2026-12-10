@@ -1,0 +1,8 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+# Architecture rule 9: clock and ids are injected. Read time only through `engine::clock::Clock`.
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "read time through engine::clock::Clock (architecture rule 9)" },
+    { path = "std::time::Instant::now", reason = "read time through engine::clock::Clock (architecture rule 9)" },
+]

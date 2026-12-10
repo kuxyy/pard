@@ -12,8 +12,8 @@ Updated on 2026-12-09.
 
 - Docs reorganized for agent work and translated to English: PRD, roadmap per milestone, architecture, API proof, glossary, design and ADRs.
 - Figma file being converted to the project's own design system (semantic color tokens with theme modes, Geist, icon inventory).
-- ADR review before code: ADR-0008 (passive engine, Replica with overlay, `rusqlite`, write queue states), ADR-0011 (secondary limits) and ADR-0012 (`createCommitOnBranch`), on branch `docs/adr-0008-engine-design`.
+- Milestone 0b started: engine foundation (workspace, lints, SQLite storage, clock, architecture test, CI) on branch `feat/0b-engine-foundation`.
 
 ## Next step
 
-- Merge the ADR branch, then start the milestone 0b code: workspace, `engine` crate with the facade, `db` writers and `FakeGithub`.
+- Milestone 0b, next slices: `Github` trait with `FakeGithub`, then Tauri with `src-tauri` and the UI, typed IPC, tokens, and CI for the app.
