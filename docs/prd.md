@@ -46,7 +46,7 @@ A solo developer who owns the repositories, delegates much of the coding to agen
 
 ## From Linear to GitHub
 
-For people coming from Linear: where each concept lives on GitHub. A Linear team splits in two: the repository gives numbering, labels and permissions, and the Project holds the workflow (status, priority, estimate and cycle) for one or many repositories ([ADR-0014](adr/0014-project-home-with-auto-add.md)).
+For people coming from Linear: where each concept lives on GitHub. A Linear team splits in two: the repository gives numbering, labels and permissions, and the Project holds the workflow (status, priority, estimate and cycle) for one or many repositories ([ADR-0013](adr/0013-project-is-the-home-of-the-workflow.md)).
 
 | Linear concept | On GitHub |
 |---|---|
@@ -86,12 +86,12 @@ For people coming from Linear: where each concept lives on GitHub. A Linear team
 
 Sources are picked from a list of the repositories and Projects the account can reach, with nothing chosen by default.
 
-The Project is the home of the workflow ([ADR-0014](adr/0014-project-home-with-auto-add.md)):
+The Project is the home of the workflow ([ADR-0013](adr/0013-project-is-the-home-of-the-workflow.md)):
 
 - **Create.** Choosing repositories offers, as the default path, to create a Project for them with the fields pard knows: Status, Priority, a cycle and an estimate. It is never required; with repositories only, issues show as "No status".
 - **Import.** For each chosen Project, pard finds which field is status, priority and cycle, and what each status option means, and shows it next to the Project; one click corrects it. A field not found shows a hint, never a blocking step.
 - **Adapt.** On request, pard adds what an imported Project lacks, such as a priority field or a cycle.
-- **Auto-add.** An issue created in pard goes into the Project at once. A new issue created elsewhere (on github.com, by an agent) in a linked repository is added by pard on the next sync; when the Project's own "Auto-add to project" workflow is on, pard only catches what it misses.
+- **Auto-add.** An issue created in pard goes into the Project at once. A new issue created elsewhere (on github.com, by an agent) in a linked repository is added by pard on the next sync, except from the repositories GitHub's own "Auto-add to project" workflow already covers, which pard learns by watching who adds the items.
 - **Agents.** On request, pard shows a snippet for a repository's agent instructions so agents add their issues to the Project with status and priority. pard never writes it on its own.
 
 Sign-in uses GitHub's device flow: the app copies the one-time code to the clipboard and opens `github.com/login/device` in the browser, so the user only pastes it and approves. The app renews the token by itself; the user signs in again only after six months without opening the app.
