@@ -71,6 +71,12 @@ const STATE_MIGRATIONS: &[&str] = &[
         response_body TEXT,
         CHECK ((state = 'confirmed') = (response_body IS NOT NULL))
     ) STRICT;",
+    // What the user chose to sync: repositories (`owner/name`) and Projects (`node_id`).
+    "CREATE TABLE source (
+        kind TEXT NOT NULL CHECK (kind IN ('repo', 'project')),
+        key TEXT NOT NULL,
+        PRIMARY KEY (kind, key)
+    ) STRICT;",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").

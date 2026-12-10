@@ -19,7 +19,7 @@ use super::{Read, SyncError, issues, links, project_items};
 
 /// Whether the user is looking at the app (ADR-0004 point 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Attention {
+pub enum Attention {
     Focused,
     Background,
 }
@@ -42,6 +42,15 @@ pub(crate) const LINKS_FOCUSED_MS: i64 = 10 * 60_000;
 pub(crate) const LINKS_BACKGROUND_MS: i64 = 60 * 60_000;
 
 impl Scope {
+    /// For people: `issues of kuxyy/pard`.
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            Scope::Issues(repo) => format!("issues of {}", repo.full_name()),
+            Scope::ProjectItems(project) => format!("items of Project {project}"),
+            Scope::Links(repo) => format!("links of {}", repo.full_name()),
+        }
+    }
+
     fn base_interval(&self, attention: Attention) -> i64 {
         match (self, attention) {
             (Scope::Links(_), Attention::Focused) => LINKS_FOCUSED_MS,
@@ -81,6 +90,12 @@ impl Scheduler {
             last_read: HashMap::new(),
             budget: Budget::default(),
         }
+    }
+
+    /// Replaces what is read. A scope kept from before keeps its last read.
+    pub(crate) fn set_scopes(&mut self, scopes: Vec<Scope>) {
+        self.last_read.retain(|scope, _| scopes.contains(scope));
+        self.scopes = scopes;
     }
 
     /// When `scope` is due: its last read plus its interval, stretched by the Budget.

@@ -3,20 +3,14 @@
 //! Readers never write SQL: they hand what they read to the Replica. The Scheduler decides when
 //! each Reader runs, within the Budget, one `advance` at a time.
 
-// Until the facade's `advance` exists, only tests drive the Scheduler.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the facade's advance wires the Scheduler once the real adapter exists, later in milestone 1"
-    )
-)]
-
 mod budget;
 pub(crate) mod issues;
 mod links;
 mod project_items;
 mod scheduler;
+
+pub use scheduler::Attention;
+pub(crate) use scheduler::{Scheduler, Scope};
 
 use crate::db::DbError;
 use crate::github::{GithubError, Usage};

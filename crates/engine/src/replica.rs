@@ -10,17 +10,18 @@ use rusqlite::{OptionalExtension, params};
 use crate::db::{DbError, Writer};
 use crate::model::{RemoteIssue, RemoteIssueLinks, RemoteProjectItem};
 
-/// What a change to the cache touched, by entity. Becomes one `changed` event per entity.
+/// What a change to the cache touched, by entity, as `node_id`s. Becomes one `changed` event
+/// per entity.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Changed {
-    pub(crate) issues: Vec<String>,
-    pub(crate) project_items: Vec<String>,
+pub struct Changed {
+    pub issues: Vec<String>,
+    pub project_items: Vec<String>,
     /// Issues whose sub-issues or dependencies changed.
-    pub(crate) links: Vec<String>,
+    pub links: Vec<String>,
 }
 
 impl Changed {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.issues.is_empty() && self.project_items.is_empty() && self.links.is_empty()
     }
 

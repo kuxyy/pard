@@ -45,7 +45,12 @@ pub fn run() -> Result<(), tauri::Error> {
         .setup(move |app| {
             ipc.mount_events(app)?;
             let data_dir = app.path().app_data_dir()?.join("default");
-            let engine = engine::Engine::open(engine::Config { data_dir })?;
+            // Signed out until the keychain holds a token: reads fail with `Unauthorized`.
+            let deps = engine::Deps {
+                github: std::sync::Arc::new(engine::github::real::RealGithub::new(String::new())),
+                clock: std::sync::Arc::new(engine::clock::SystemClock),
+            };
+            let engine = engine::Engine::open(engine::Config { data_dir }, deps)?;
             app.manage(engine);
             Ok(())
         })

@@ -31,6 +31,7 @@ One name per thing: the same in code, docs, agent briefs and IPC. When talking t
 | Replica | — | The engine module that owns `cache.db` and the write queue: visible value = remote value + pending mutations (overlay). |
 | Sender | — | Sends the write queue to GitHub, paced by the budget, and hands each answer to the Replica (`settle`). |
 | Event bus | — | Carries `changed { entity, ids }` from the Replica to `subscribe`, coalesced per `advance`. |
+| Source | — | A repository or Project the user chose to sync. Kept in `state.db`. |
 | Reader | — | A periodic read of one kind of GitHub data, with a declared interval and cost. |
 | Probe | — | A cheap call (ETag, `Last-Modified`) that only says whether something changed. |
 | Rate-limit budget | `rateLimit`, `x-ratelimit-*` | Usage target for GitHub's rate limits: 30% of each. |
