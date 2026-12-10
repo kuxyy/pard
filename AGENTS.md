@@ -56,7 +56,7 @@ Never disable or work around a rule. An exception goes in place, with the reason
 
 ## Tracking
 
-- Tasks and open questions are GitHub issues in `kuxyy/project-tracker`. The issue status is the official one.
+- Tasks and open questions are GitHub issues in `kuxyy/pard`. The issue status is the official one.
 - `progress.md` is only the session summary: current milestone, what is in progress, next step. Don't copy issue status into it.
 - Issue descriptions are short and written for people. Details for agents go at the end, inside `<details><summary>Agent notes</summary> … </details>`.
 
