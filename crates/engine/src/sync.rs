@@ -1,9 +1,11 @@
 //! Sync: the Readers that bring GitHub into the cache (architecture.md › Sync, ADR-0004).
 //!
-//! Readers never write SQL: they hand what they read to the Replica. The Scheduler, the Budget
-//! and `advance` arrive next; today each Reader is called directly.
+//! Readers never write SQL: they hand what they read to the Replica. The Scheduler decides when
+//! each Reader runs, within the Budget, one `advance` at a time.
 
+mod budget;
 pub(crate) mod issues;
+mod scheduler;
 
 use crate::db::DbError;
 use crate::github::GithubError;

@@ -1,0 +1,359 @@
+//! The Scheduler behind `advance` (ADR-0008 decision 1): the caller drives time.
+//!
+//! Each scope (today, one repository for the issues Reader) is due at its last read plus its
+//! interval. The interval depends on attention and is stretched by the Budget. Because "due" is
+//! computed from the last read, focusing the window makes anything older than the short interval
+//! due at once. One `advance` runs every due read, in order, and says when to call it again.
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the facade's advance wires the Scheduler once the real adapter exists, later in milestone 1"
+    )
+)]
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::clock::{Clock, Timestamp};
+use crate::db::Writer;
+use crate::github::{Github, Usage};
+use crate::model::RepoRef;
+use crate::replica::Changed;
+
+use super::budget::Budget;
+use super::{SyncError, issues};
+
+/// Whether the user is looking at the app (ADR-0004 point 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Attention {
+    Focused,
+    Background,
+}
+
+/// Issues: an agent's change shows up within 30 s while focused (PRD), so 25 s leaves room
+/// for the read itself. In the background, every 5 minutes.
+pub(crate) const ISSUES_FOCUSED_MS: i64 = 25_000;
+pub(crate) const ISSUES_BACKGROUND_MS: i64 = 5 * 60_000;
+
+/// What one `advance` did.
+#[derive(Debug)]
+pub(crate) struct Advanced {
+    /// When to call `advance` again, unless an action or a focus change comes first.
+    pub(crate) next_wake: Timestamp,
+    pub(crate) spent: Usage,
+    /// Each scope is read at most once per `advance`, so each id appears once.
+    pub(crate) changed: Changed,
+    /// Reads that failed; they are tried again at their next interval.
+    pub(crate) failed: Vec<(RepoRef, SyncError)>,
+}
+
+pub(crate) struct Scheduler {
+    github: Arc<dyn Github>,
+    clock: Arc<dyn Clock>,
+    repos: Vec<RepoRef>,
+    last_read: HashMap<RepoRef, Timestamp>,
+    budget: Budget,
+}
+
+impl Scheduler {
+    pub(crate) fn new(github: Arc<dyn Github>, clock: Arc<dyn Clock>, repos: Vec<RepoRef>) -> Self {
+        Scheduler {
+            github,
+            clock,
+            repos,
+            last_read: HashMap::new(),
+            budget: Budget::default(),
+        }
+    }
+
+    fn interval(&mut self, attention: Attention, now: Timestamp) -> i64 {
+        let base = match attention {
+            Attention::Focused => ISSUES_FOCUSED_MS,
+            Attention::Background => ISSUES_BACKGROUND_MS,
+        };
+        base * self.budget.stretch(now)
+    }
+
+    /// When `repo` is due. Never read: now.
+    fn due(&self, repo: &RepoRef, interval: i64, now: Timestamp) -> Timestamp {
+        self.last_read
+            .get(repo)
+            .map_or(now, |last| Timestamp(last.0 + interval))
+    }
+
+    pub(crate) async fn advance(&mut self, cache: &Writer, attention: Attention) -> Advanced {
+        let now = self.clock.now();
+        let mut advanced = Advanced {
+            next_wake: now,
+            spent: Usage::NONE,
+            changed: Changed::default(),
+            failed: Vec::new(),
+        };
+        let interval = self.interval(attention, now);
+        let due: Vec<RepoRef> = self
+            .repos
+            .iter()
+            .filter(|repo| self.due(repo, interval, now) <= now)
+            .cloned()
+            .collect();
+        for repo in due {
+            // A failed read is also a read: it waits its interval before trying again.
+            self.last_read.insert(repo.clone(), now);
+            match issues::read(self.github.as_ref(), cache, &repo).await {
+                Ok(read) => {
+                    self.budget.record(now, read.usage);
+                    advanced.spent = advanced.spent.plus(read.usage);
+                    advanced.changed.extend(read.changed);
+                }
+                Err(error) => advanced.failed.push((repo, error)),
+            }
+        }
+        let interval = self.interval(attention, now);
+        advanced.next_wake = self
+            .repos
+            .iter()
+            .map(|repo| self.due(repo, interval, now))
+            .min()
+            .unwrap_or(Timestamp(now.0 + interval));
+        advanced
+    }
+
+    /// What was spent in the last hour, for the Settings screen and the simulated-day test.
+    pub(crate) fn spent_last_hour(&mut self) -> Usage {
+        let now = self.clock.now();
+        self.budget.last_hour(now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::FakeClock;
+    use crate::db::Storage;
+    use crate::github::FakeGithub;
+    use crate::github::fake::scenario::issue;
+
+    const START: Timestamp = Timestamp(1_796_774_400_000); // 2026-12-09 00:00 UTC
+
+    struct World {
+        _dir: tempfile::TempDir,
+        storage: Storage,
+        github: Arc<FakeGithub>,
+        clock: Arc<FakeClock>,
+        scheduler: Scheduler,
+        /// Wakes in a row that did not move the clock.
+        spins: std::cell::Cell<u32>,
+    }
+
+    fn repo(n: usize) -> RepoRef {
+        RepoRef::new("kuxyy", &format!("repo-{n}"))
+    }
+
+    /// `repos` repositories with `issues` issues each.
+    fn world(repos: usize, issues: u64) -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        for r in 0..repos {
+            for n in 1..=issues {
+                let mut i = issue(n, 0);
+                i.repo = repo(r);
+                i.node_id = format!("I_{r}_{n}");
+                github.put_issue(i);
+            }
+        }
+        let clock = Arc::new(FakeClock::at(START));
+        let scheduler = Scheduler::new(
+            github.clone(),
+            clock.clone(),
+            (0..repos).map(repo).collect(),
+        );
+        World {
+            _dir: dir,
+            storage,
+            github,
+            clock,
+            scheduler,
+            spins: std::cell::Cell::new(0),
+        }
+    }
+
+    /// An agent edits issue `n` of repository `r` now.
+    fn edit(w: &World, r: usize, n: u64) {
+        let minute = u32::try_from((w.clock.now().0 - START.0) / 60_000).unwrap();
+        let mut i = issue(n, minute);
+        i.repo = repo(r);
+        i.node_id = format!("I_{r}_{n}");
+        i.title = format!("Edited at minute {minute}");
+        w.github.put_issue(i);
+    }
+
+    /// Moves the clock to `wake`. A Scheduler that keeps asking to wake now would make the test
+    /// spin forever; fail instead.
+    fn sleep_until(w: &World, wake: Timestamp) {
+        let now = w.clock.now();
+        if wake <= now {
+            w.spins.set(w.spins.get() + 1);
+            assert!(w.spins.get() < 1_000, "advance keeps asking to wake now");
+        } else {
+            w.spins.set(0);
+        }
+        w.clock.advance((wake.0 - now.0).max(0));
+    }
+
+    #[tokio::test]
+    async fn the_first_advance_reads_every_repository() {
+        let mut w = world(3, 150);
+        let advanced = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(advanced.changed.issues.len(), 450);
+        assert_eq!(advanced.spent, Usage::rest(6), "two pages per repository");
+        assert_eq!(advanced.next_wake, Timestamp(START.0 + ISSUES_FOCUSED_MS));
+    }
+
+    #[tokio::test]
+    async fn nothing_is_read_before_it_is_due() {
+        let mut w = world(2, 5);
+        w.scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        w.clock.advance(ISSUES_FOCUSED_MS - 1);
+        let early = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(early.spent, Usage::NONE);
+        assert_eq!(w.github.calls().len(), 2, "no call made");
+    }
+
+    #[tokio::test]
+    async fn in_the_background_reads_wait_longer_and_focus_brings_them_back() {
+        let mut w = world(1, 5);
+        let first = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Background)
+            .await;
+        assert_eq!(first.next_wake, Timestamp(START.0 + ISSUES_BACKGROUND_MS));
+
+        w.clock.advance(ISSUES_FOCUSED_MS);
+        let background = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Background)
+            .await;
+        assert_eq!(w.github.calls().len(), 1, "still waiting in the background");
+
+        let focused = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(w.github.calls().len(), 2, "focus made it due at once");
+        assert_eq!(background.spent, Usage::NONE);
+        assert_eq!(
+            focused.next_wake,
+            Timestamp(w.clock.now().0 + ISSUES_FOCUSED_MS)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failing_repository_does_not_stop_the_others() {
+        let mut w = world(1, 5);
+        w.scheduler.repos.insert(0, RepoRef::new("kuxyy", "gone"));
+        let advanced = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(advanced.failed.len(), 1);
+        assert_eq!(advanced.changed.issues.len(), 5);
+
+        let calls = w.github.calls().len();
+        w.scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(
+            w.github.calls().len(),
+            calls,
+            "the failed read waits its interval too"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_edit_shows_up_within_30_seconds_while_focused() {
+        let mut w = world(10, 20);
+        let mut wake = w
+            .scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await
+            .next_wake;
+        // Settle into 304s, then edit at an awkward moment: just after a read.
+        for _ in 0..3 {
+            sleep_until(&w, wake);
+            wake = w
+                .scheduler
+                .advance(&w.storage.cache, Attention::Focused)
+                .await
+                .next_wake;
+        }
+        w.clock.advance(1);
+        edit(&w, 7, 3);
+        let edited_at = w.clock.now();
+        loop {
+            sleep_until(&w, wake);
+            let advanced = w
+                .scheduler
+                .advance(&w.storage.cache, Attention::Focused)
+                .await;
+            wake = advanced.next_wake;
+            if advanced.changed.issues.contains(&"I_7_3".to_string()) {
+                break;
+            }
+        }
+        assert!(w.clock.now().0 - edited_at.0 <= 30_000);
+    }
+
+    /// ADR-0004 point 5: a day of use against FakeGithub stays under 30% of each limit.
+    /// 10 repositories of 300 issues; 8 focused hours with agents editing an issue in some
+    /// repository every 2 minutes, then 16 hours in the background with an edit every 10.
+    #[tokio::test]
+    async fn a_simulated_day_stays_under_30_percent_of_each_limit() {
+        let mut w = world(10, 300);
+        let target = Budget::target();
+        let day_end = START.0 + 24 * 60 * 60_000;
+        let mut next_edit = START.0 + 60_000;
+        let mut edits = 0_u64;
+        let mut wake = START;
+        let mut peak = Usage::NONE;
+        while w.clock.now().0 < day_end {
+            let now = w.clock.now();
+            let focused = now.0 - START.0 < 8 * 60 * 60_000;
+            let attention = if focused {
+                Attention::Focused
+            } else {
+                Attention::Background
+            };
+            if now.0 >= next_edit {
+                edits += 1;
+                edit(&w, usize::try_from(edits % 10).unwrap(), edits % 300 + 1);
+                next_edit += if focused { 2 * 60_000 } else { 10 * 60_000 };
+            }
+            if now >= wake {
+                let advanced = w.scheduler.advance(&w.storage.cache, attention).await;
+                assert!(advanced.failed.is_empty());
+                wake = advanced.next_wake;
+            }
+            let hour = w.scheduler.spent_last_hour();
+            peak.rest_requests = peak.rest_requests.max(hour.rest_requests);
+            peak.graphql_points = peak.graphql_points.max(hour.graphql_points);
+            sleep_until(&w, Timestamp(wake.0.min(next_edit)));
+        }
+        assert!(edits > 300, "the day had real activity: {edits} edits");
+        assert!(
+            peak.rest_requests <= target.rest_requests
+                && peak.graphql_points <= target.graphql_points,
+            "peak hour {peak:?} is over the target {target:?}"
+        );
+    }
+}

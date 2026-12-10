@@ -17,4 +17,4 @@ Updated on 2026-12-09.
 ## Next step
 
 - Milestone 0b: open the app on macOS and Linux, the milestone's last check.
-- Milestone 1 (read engine), in progress on local branches: the issues Reader with `since` and ETag (branch `feat/1-issues-reader`). Next: Project items and links Readers, the Budget and `advance`, then the real adapter and sign-in.
+- Milestone 1 (read engine), in progress on local branches: the issues Reader with `since` and ETag, then the Scheduler, the Budget and the simulated-day test (branch `feat/1-scheduler`, stacked). Next: Project items and links Readers, then the real adapter and sign-in.
