@@ -1,7 +1,7 @@
 # ADR-0013: The Project is the home of the workflow; pard creates Projects and imports existing ones
 
 - **Date:** 2026-12-10
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0014](0014-project-home-with-auto-add.md)
 
 ## Context
 

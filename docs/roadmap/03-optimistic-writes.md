@@ -10,7 +10,7 @@ Change issues from the app with the UI responding immediately.
 ## Deliverables
 
 - Create, edit, change status and priority, comment.
-- Create a Project in pard's default for the chosen repositories, add what an imported Project lacks on request, and add an issue to the Project when it is first triaged ([ADR-0013](../adr/0013-project-is-the-home-of-the-workflow.md)).
+- Create a Project in pard's default for the chosen repositories, add what an imported Project lacks on request, put issues created in pard into the Project, and add new issues from linked repositories on sync, quieted by GitHub's own auto-add ([ADR-0014](../adr/0014-project-home-with-auto-add.md)).
 - Write queue in `state.db`, with rollback on rejection and retry on network failure.
 - Mutation response written to the cache, no re-fetch.
 
