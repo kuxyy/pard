@@ -10,13 +10,32 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 1;
-const CACHE_SCHEMA: &str = "";
+const CACHE_SCHEMA_VERSION: i64 = 2;
+/// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
+/// is time order. The issue columns grow in milestone 1; the cache is rebuilt, never migrated.
+const CACHE_SCHEMA: &str = "CREATE TABLE issue (
+    node_id TEXT PRIMARY KEY,
+    updated_at TEXT NOT NULL,
+    body TEXT NOT NULL
+) STRICT;";
 
 /// `state.db` migrations, in order. `PRAGMA user_version` is the number already applied.
 /// Never edit an entry that has shipped: add a new one.
-const STATE_MIGRATIONS: &[&str] =
-    &["CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;"];
+const STATE_MIGRATIONS: &[&str] = &[
+    "CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;",
+    // The write queue (ADR-0008 decision 3). The response is stored only once confirmed, so the
+    // confirmation can be finished after a crash without calling GitHub again.
+    "CREATE TABLE write_queue (
+        id INTEGER PRIMARY KEY,
+        state TEXT NOT NULL
+            CHECK (state IN ('pending', 'sending', 'confirmed', 'rejected', 'unknown')),
+        payload TEXT NOT NULL,
+        response_node_id TEXT,
+        response_updated_at TEXT,
+        response_body TEXT,
+        CHECK ((state = 'confirmed') = (response_body IS NOT NULL))
+    ) STRICT;",
+];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").
 #[cfg_attr(
@@ -56,18 +75,7 @@ enum Durability {
 }
 
 pub(crate) struct Storage {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "written by the Replica from milestone 1 on")
-    )]
     pub(crate) cache: Writer,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "written by the write queue and local state from milestone 1 on"
-        )
-    )]
     pub(crate) state: Writer,
     #[cfg_attr(
         not(test),
@@ -218,10 +226,6 @@ impl Writer {
     }
 
     /// Runs `work` on the writer thread and waits for its result.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called by the Replica from milestone 1 on")
-    )]
     pub(crate) fn call<R, F>(&self, work: F) -> Result<R, DbError>
     where
         R: Send + 'static,
