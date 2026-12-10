@@ -25,8 +25,7 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 | [ADR-0010: Open source under MIT or Apache-2.0, at the user's option](0010-open-source-mit-apache.md) | Accepted (2026-12-09) |
 | [ADR-0011: The rate-limit budget also covers GitHub's secondary limits](0011-budget-covers-secondary-limits.md) | Accepted (2026-12-09) |
 | [ADR-0012: Documents are sent with `createCommitOnBranch`](0012-documents-sent-with-create-commit-on-branch.md) | Accepted (2026-12-09) |
-| [ADR-0013: The Project is the home of the workflow; pard creates Projects and imports existing ones](0013-project-is-the-home-of-the-workflow.md) | Superseded by ADR-0014 |
-| [ADR-0014: The Project is the home of the workflow, and pard adds new issues to it](0014-project-home-with-auto-add.md) | Accepted (2026-12-10) |
+| [ADR-0013: The Project is the home of the workflow, and pard adds new issues to it](0013-project-is-the-home-of-the-workflow.md) | Accepted (2026-12-10) |
 
 ## Decision log
 

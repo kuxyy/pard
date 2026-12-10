@@ -29,13 +29,13 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 
 ## Decided on 2026-12-10, to build
 
-1. **Field mapping per Project** ([ADR-0014](docs/adr/0014-project-home-with-auto-add.md), decision 3): status and cycle found by type, priority by field and option names in several languages, status option meaning by name, all shown and corrected next to the Project. Covers the `Prioridade` field and the cycle filter.
+1. **Field mapping per Project** ([ADR-0013](docs/adr/0013-project-is-the-home-of-the-workflow.md), decision 3): status and cycle found by type, priority by field and option names in several languages, status option meaning by name, all shown and corrected next to the Project. Covers the `Prioridade` field and the cycle filter.
 2. **Status order:** store the Project's option order and group the list by it.
 3. **Labels and assignees:** keep label colors and assignees, already in the REST answer the reader gets.
 4. **Project issues from repositories not chosen:** read their content with the Project's items.
 5. **Project names:** store the title with the chosen Project and show it.
 6. **Raw HTML in Markdown:** render GitHub's safe subset (`rehype-sanitize`'s default schema), so `<details>` works.
-7. **Projects as the home of the workflow** ([ADR-0014](docs/adr/0014-project-home-with-auto-add.md), superseding ADR-0013): create and adapt Projects, and pard's own auto-add of new issues, with the writes in milestone 3. The API proof is done (issue #5): GitHub's workflows cannot be turned on through the API.
+7. **Projects as the home of the workflow** ([ADR-0013](docs/adr/0013-project-is-the-home-of-the-workflow.md)): create and adapt Projects, and pard's own auto-add of new issues, with the writes in milestone 3. The API proof is done (issue #5): GitHub's workflows cannot be turned on through the API.
 
 Postponed by the owner: opening the app on macOS and Linux, the Linux scroll measurement and timing the initial read.
 

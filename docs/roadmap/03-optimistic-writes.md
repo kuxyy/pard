@@ -10,7 +10,7 @@ Change issues from the app with the UI responding immediately.
 ## Deliverables
 
 - Create, edit, change status and priority, comment.
-- Create a Project in pard's default for the chosen repositories, add what an imported Project lacks on request, put issues created in pard into the Project, and add new issues from linked repositories on sync, quieted by GitHub's own auto-add ([ADR-0014](../adr/0014-project-home-with-auto-add.md)).
+- Create a Project in pard's default for the chosen repositories, add what an imported Project lacks on request, put issues created in pard into the Project, and add new issues from linked repositories on sync, except those GitHub's own auto-add covers ([ADR-0013](../adr/0013-project-is-the-home-of-the-workflow.md)).
 - Write queue in `state.db`, with rollback on rejection and retry on network failure.
 - Mutation response written to the cache, no re-fetch.
 
@@ -27,6 +27,7 @@ Change issues from the app with the UI responding immediately.
 ## Questions and risks
 
 - Mutations that don't return every field the cache stores.
+- Confirm with GitHub's auto-add turned on by hand in the test Project that its items show the `github-project-automation` bot as creator and that editing the workflow changes its `updatedAt` (ADR-0013 decision 7).
 - Which Project calls the API allows (create with fields and options, link repositories, enable the built-in workflows) and whether the GitHub App's permissions cover them: an API proof before the Project writes.
 
 ## References
