@@ -14,6 +14,7 @@
 
 mod budget;
 pub(crate) mod issues;
+mod links;
 mod project_items;
 mod scheduler;
 

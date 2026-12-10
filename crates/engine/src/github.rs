@@ -10,7 +10,7 @@ use std::pin::Pin;
 
 pub use fake::FakeGithub;
 
-use crate::model::{RemoteIssue, RemoteProjectItem, RepoRef};
+use crate::model::{RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef};
 
 /// A boxed future, so `Github` can be used as `dyn Github`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -127,6 +127,27 @@ pub struct ProjectItemsPage {
     pub end_cursor: Option<String>,
 }
 
+/// Open issues per page of a links read.
+pub const LINKS_PER_PAGE: usize = 100;
+
+/// What a links page is estimated to cost: 100 issues with two nested connections of 50 come
+/// to about 201 requested nodes, which GitHub rounds to 2 points. To be measured in API proof,
+/// part 2.
+pub const LINKS_PAGE_POINTS: u32 = 2;
+
+/// GraphQL `repository { issues(states: OPEN, first: 100, after) { subIssues blockedBy } }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinksQuery {
+    pub repo: RepoRef,
+    pub after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinksPage {
+    pub issues: Vec<RemoteIssueLinks>,
+    pub end_cursor: Option<String>,
+}
+
 /// The port. Methods grow with the Readers and the Sender that need them.
 pub trait Github: Send + Sync {
     /// Who the token belongs to. GraphQL `viewer { login }`, 1 point.
@@ -143,4 +164,10 @@ pub trait Github: Send + Sync {
         &self,
         query: ProjectItemsQuery,
     ) -> BoxFuture<'_, Result<Metered<ProjectItemsPage>, GithubError>>;
+
+    /// One page of a repository's open issues with their sub-issues and dependencies.
+    fn list_issue_links(
+        &self,
+        query: LinksQuery,
+    ) -> BoxFuture<'_, Result<Metered<LinksPage>, GithubError>>;
 }

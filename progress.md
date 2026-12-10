@@ -17,4 +17,4 @@ Updated on 2026-12-09.
 ## Next step
 
 - Milestone 0b: open the app on macOS and Linux, the milestone's last check.
-- Milestone 1 (read engine), in progress on local branches: the issues Reader with `since` and ETag, the Scheduler, the Budget and the simulated-day test, and the Project items Reader (branches `feat/1-scheduler` and `feat/1-project-items`, stacked). Next: the links Reader, then the real adapter and sign-in.
+- Milestone 1 (read engine), in progress on local branches: the issues Reader with `since` and ETag, the Scheduler, the Budget and the simulated-day test, the Project items Reader and the links Reader (branches `feat/1-scheduler`, `feat/1-project-items` and `feat/1-links`, stacked). Next: the real adapter (`reqwest`, `graphql_client`), sign-in with the device flow and the keychain, and the facade's `advance`; these need the owner's account to validate.

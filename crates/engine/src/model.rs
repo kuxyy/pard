@@ -67,3 +67,15 @@ pub struct RemoteProjectItem {
     pub fields: std::collections::BTreeMap<String, String>,
     pub updated_at: String,
 }
+
+/// An open issue's links as GitHub returned them. Links carry no date, and adding one does not
+/// move the issue's `updated_at` (API proof, part 1), so they are read again as a whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteIssueLinks {
+    /// The issue's `node_id`.
+    pub node_id: String,
+    /// `node_id`s of its sub-issues.
+    pub sub_issues: Vec<String>,
+    /// `node_id`s of the issues it is blocked by.
+    pub blocked_by: Vec<String>,
+}

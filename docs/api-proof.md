@@ -28,6 +28,9 @@ Consequences for the design:
 
 Milestone 6. Not done yet. Questions to answer:
 
+- How many points does a page of 100 open issues with `subIssues(first: 50)` and `blockedBy(first: 50)` cost? The engine assumes 2 (`LINKS_PAGE_POINTS`).
+- Does the REST Projects items API answer `304` to `If-None-Match`? If so, it could probe a Project for free before the GraphQL read.
+
 | Question | Answer |
 |---|---|
 | Are the REST and GraphQL limits separate? Do the agents (`gh`, MCP) spend the same limit as the app? | — |

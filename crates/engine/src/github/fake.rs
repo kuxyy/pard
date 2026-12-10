@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use super::{
-    BoxFuture, Conditional, Github, GithubError, ISSUES_PER_PAGE, IssuesPage, IssuesQuery, Metered,
-    PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, Usage, Viewer,
+    BoxFuture, Conditional, Github, GithubError, ISSUES_PER_PAGE, IssuesPage, IssuesQuery,
+    LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage, LinksQuery, Metered, PROJECT_ITEMS_PER_PAGE,
+    ProjectItemsPage, ProjectItemsQuery, Usage, Viewer,
 };
-use crate::model::{RemoteIssue, RemoteProjectItem, RepoRef};
+use crate::model::{IssueState, RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef};
 
 #[derive(Debug, Default)]
 pub struct FakeGithub {
@@ -27,6 +28,8 @@ struct State {
 #[derive(Debug, Default)]
 struct Repo {
     issues: BTreeMap<u64, RemoteIssue>,
+    /// Issue `node_id` → its sub-issues and the issues blocking it.
+    links: BTreeMap<String, RemoteIssueLinks>,
     /// Bumped on every change, so an ETag from before the change no longer matches.
     version: u64,
 }
@@ -47,6 +50,14 @@ impl FakeGithub {
         let repo = state.repos.entry(issue.repo.clone()).or_default();
         repo.issues.insert(issue.number, issue);
         repo.version += 1;
+    }
+
+    /// Sets an issue's links, as if someone linked a sub-issue or a dependency on GitHub.
+    /// Links carry no date: the issue's `updated_at` does not move.
+    pub fn put_links(&self, repo: &RepoRef, links: RemoteIssueLinks) {
+        let mut state = self.lock();
+        let repo = state.repos.entry(repo.clone()).or_default();
+        repo.links.insert(links.node_id.clone(), links);
     }
 
     /// Creates or replaces a Project item, as if someone changed a field on GitHub. A new item
@@ -176,6 +187,20 @@ impl Github for FakeGithub {
         })
     }
 
+    fn list_issue_links(
+        &self,
+        query: LinksQuery,
+    ) -> BoxFuture<'_, Result<Metered<LinksPage>, GithubError>> {
+        Box::pin(async move {
+            let usage = Usage::graphql(LINKS_PAGE_POINTS);
+            self.charge("list_issue_links", usage);
+            let page = self
+                .links_page(&query)
+                .ok_or_else(|| GithubError::NotFound(query.repo.full_name()))?;
+            Ok(Metered { value: page, usage })
+        })
+    }
+
     fn list_project_items(
         &self,
         query: ProjectItemsQuery,
@@ -193,6 +218,40 @@ impl Github for FakeGithub {
 }
 
 impl FakeGithub {
+    fn links_page(&self, query: &LinksQuery) -> Option<LinksPage> {
+        let state = self.lock();
+        let repo = state.repos.get(&query.repo)?;
+        let open: Vec<&RemoteIssue> = repo
+            .issues
+            .values()
+            .filter(|i| i.state == IssueState::Open)
+            .collect();
+        let start: usize = query
+            .after
+            .as_deref()
+            .and_then(|a| a.parse().ok())
+            .unwrap_or(0);
+        let end = start.saturating_add(LINKS_PER_PAGE);
+        Some(LinksPage {
+            issues: open
+                .iter()
+                .skip(start)
+                .take(LINKS_PER_PAGE)
+                .map(|i| {
+                    repo.links
+                        .get(&i.node_id)
+                        .cloned()
+                        .unwrap_or(RemoteIssueLinks {
+                            node_id: i.node_id.clone(),
+                            sub_issues: vec![],
+                            blocked_by: vec![],
+                        })
+                })
+                .collect(),
+            end_cursor: (open.len() > end).then(|| end.to_string()),
+        })
+    }
+
     fn project_items_page(&self, query: &ProjectItemsQuery) -> Option<ProjectItemsPage> {
         let state = self.lock();
         let items = state.projects.get(&query.project_id)?;
@@ -226,7 +285,17 @@ impl FakeGithub {
 /// Builders for test scenarios.
 #[cfg(test)]
 pub(crate) mod scenario {
-    use crate::model::{IssueState, RemoteIssue, RemoteProjectItem, RepoRef};
+    use crate::model::{IssueState, RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef};
+
+    /// Issue `n` has the given sub-issues and blockers, by number.
+    pub(crate) fn links(n: u64, sub_issues: &[u64], blocked_by: &[u64]) -> RemoteIssueLinks {
+        let ids = |ns: &[u64]| ns.iter().map(|m| format!("I_{m}")).collect();
+        RemoteIssueLinks {
+            node_id: format!("I_{n}"),
+            sub_issues: ids(sub_issues),
+            blocked_by: ids(blocked_by),
+        }
+    }
 
     pub(crate) fn repo() -> RepoRef {
         RepoRef::new("kuxyy", "pard")

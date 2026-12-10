@@ -15,7 +15,7 @@ use crate::model::RepoRef;
 use crate::replica::Changed;
 
 use super::budget::Budget;
-use super::{Read, SyncError, issues, project_items};
+use super::{Read, SyncError, issues, links, project_items};
 
 /// Whether the user is looking at the app (ADR-0004 point 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,18 +24,33 @@ pub(crate) enum Attention {
     Background,
 }
 
-/// What one Reader reads: a repository's issues, or a Project's items.
+/// What one Reader reads: a repository's issues or links, or a Project's items.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Scope {
     Issues(RepoRef),
     ProjectItems(String),
+    Links(RepoRef),
 }
 
-/// An agent's change shows up within 30 s while focused (PRD), so 25 s leaves room for the read
-/// itself. In the background, every 5 minutes. Issues and Project items share these today; each
-/// Reader can get its own once the simulated day says so.
+/// Issues and Project items: an agent's change shows up within 30 s while focused (PRD), so
+/// 25 s leaves room for the read itself. In the background, every 5 minutes.
 pub(crate) const FOCUSED_MS: i64 = 25_000;
 pub(crate) const BACKGROUND_MS: i64 = 5 * 60_000;
+
+/// Links are read again in full, so they get a long interval (architecture.md › Sync).
+pub(crate) const LINKS_FOCUSED_MS: i64 = 10 * 60_000;
+pub(crate) const LINKS_BACKGROUND_MS: i64 = 60 * 60_000;
+
+impl Scope {
+    fn base_interval(&self, attention: Attention) -> i64 {
+        match (self, attention) {
+            (Scope::Links(_), Attention::Focused) => LINKS_FOCUSED_MS,
+            (Scope::Links(_), Attention::Background) => LINKS_BACKGROUND_MS,
+            (_, Attention::Focused) => FOCUSED_MS,
+            (_, Attention::Background) => BACKGROUND_MS,
+        }
+    }
+}
 
 /// What one `advance` did.
 #[derive(Debug)]
@@ -68,19 +83,12 @@ impl Scheduler {
         }
     }
 
-    fn interval(&mut self, attention: Attention, now: Timestamp) -> i64 {
-        let base = match attention {
-            Attention::Focused => FOCUSED_MS,
-            Attention::Background => BACKGROUND_MS,
-        };
-        base * self.budget.stretch(now)
-    }
-
-    /// When `scope` is due. Never read: now.
-    fn due(&self, scope: &Scope, interval: i64, now: Timestamp) -> Timestamp {
-        self.last_read
-            .get(scope)
-            .map_or(now, |last| Timestamp(last.0 + interval))
+    /// When `scope` is due: its last read plus its interval, stretched by the Budget.
+    /// Never read: now.
+    fn due(&self, scope: &Scope, attention: Attention, stretch: i64, now: Timestamp) -> Timestamp {
+        self.last_read.get(scope).map_or(now, |last| {
+            Timestamp(last.0 + scope.base_interval(attention) * stretch)
+        })
     }
 
     async fn read(&self, cache: &Writer, scope: &Scope) -> Result<Read, SyncError> {
@@ -88,6 +96,7 @@ impl Scheduler {
         match scope {
             Scope::Issues(repo) => issues::read(github, cache, repo).await,
             Scope::ProjectItems(project) => project_items::read(github, cache, project).await,
+            Scope::Links(repo) => links::read(github, cache, repo).await,
         }
     }
 
@@ -99,11 +108,11 @@ impl Scheduler {
             changed: Changed::default(),
             failed: Vec::new(),
         };
-        let interval = self.interval(attention, now);
+        let stretch = self.budget.stretch(now);
         let due: Vec<Scope> = self
             .scopes
             .iter()
-            .filter(|scope| self.due(scope, interval, now) <= now)
+            .filter(|scope| self.due(scope, attention, stretch, now) <= now)
             .cloned()
             .collect();
         for scope in due {
@@ -118,13 +127,13 @@ impl Scheduler {
                 Err(error) => advanced.failed.push((scope, error)),
             }
         }
-        let interval = self.interval(attention, now);
+        let stretch = self.budget.stretch(now);
         advanced.next_wake = self
             .scopes
             .iter()
-            .map(|scope| self.due(scope, interval, now))
+            .map(|scope| self.due(scope, attention, stretch, now))
             .min()
-            .unwrap_or(Timestamp(now.0 + interval));
+            .unwrap_or(Timestamp(now.0 + BACKGROUND_MS));
         advanced
     }
 
@@ -161,15 +170,22 @@ mod tests {
 
     /// `repos` repositories with `issues` issues each, and no Project.
     fn world(repos: usize, issues: u64) -> World {
-        world_with_projects(repos, issues, 0, 0)
+        world_with_projects(repos, issues, 0, 0, 0)
     }
 
     fn project(p: usize) -> String {
         format!("PVT_{p}")
     }
 
-    /// Plus `projects` Projects with `items` items each.
-    fn world_with_projects(repos: usize, issues: u64, projects: usize, items: u64) -> World {
+    /// Plus `projects` Projects with `items` items each, and the links of the first `links_for`
+    /// repositories.
+    fn world_with_projects(
+        repos: usize,
+        issues: u64,
+        projects: usize,
+        items: u64,
+        links_for: usize,
+    ) -> World {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let github = Arc::new(FakeGithub::signed_in("octo"));
@@ -193,6 +209,7 @@ mod tests {
         let scopes = (0..repos)
             .map(|r| Scope::Issues(repo(r)))
             .chain((0..projects).map(|p| Scope::ProjectItems(project(p))))
+            .chain((0..links_for).map(|r| Scope::Links(repo(r))))
             .collect();
         let scheduler = Scheduler::new(github.clone(), clock.clone(), scopes);
         World {
@@ -292,6 +309,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn links_wait_their_long_interval_while_issues_keep_up() {
+        let mut w = world_with_projects(1, 5, 0, 0, 1);
+        let links_calls = |w: &World| {
+            w.github
+                .calls()
+                .iter()
+                .filter(|c| **c == "list_issue_links")
+                .count()
+        };
+        w.scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(links_calls(&w), 1);
+
+        w.clock.advance(FOCUSED_MS);
+        w.scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(links_calls(&w), 1, "issues were read again, links were not");
+        assert_eq!(w.github.calls().len(), 3);
+
+        w.clock.advance(LINKS_FOCUSED_MS - FOCUSED_MS);
+        w.scheduler
+            .advance(&w.storage.cache, Attention::Focused)
+            .await;
+        assert_eq!(links_calls(&w), 2);
+    }
+
+    #[tokio::test]
     async fn a_failing_repository_does_not_stop_the_others() {
         let mut w = world(1, 5);
         w.scheduler
@@ -350,12 +396,12 @@ mod tests {
     }
 
     /// ADR-0004 point 5: a day of use against FakeGithub stays under 30% of each limit.
-    /// 10 repositories of 300 issues and 3 Projects of 300 items; 8 focused hours with an agent
+    /// 10 repositories of 300 open issues, with their links, and 3 Projects of 300 items; 8 focused hours with an agent
     /// change every 2 minutes, then 16 hours in the background with one every 10. Changes
     /// alternate between editing an issue and moving a Project item.
     #[tokio::test]
     async fn a_simulated_day_stays_under_30_percent_of_each_limit() {
-        let mut w = world_with_projects(10, 300, 3, 300);
+        let mut w = world_with_projects(10, 300, 3, 300, 10);
         let target = Budget::target();
         let day_end = START.0 + 24 * 60 * 60_000;
         let mut next_edit = START.0 + 60_000;

@@ -8,23 +8,26 @@ pub(crate) mod write_queue;
 use rusqlite::{OptionalExtension, params};
 
 use crate::db::{DbError, Writer};
-use crate::model::{RemoteIssue, RemoteProjectItem};
+use crate::model::{RemoteIssue, RemoteIssueLinks, RemoteProjectItem};
 
 /// What a change to the cache touched, by entity. Becomes one `changed` event per entity.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Changed {
     pub(crate) issues: Vec<String>,
     pub(crate) project_items: Vec<String>,
+    /// Issues whose sub-issues or dependencies changed.
+    pub(crate) links: Vec<String>,
 }
 
 impl Changed {
     pub(crate) fn is_empty(&self) -> bool {
-        self.issues.is_empty() && self.project_items.is_empty()
+        self.issues.is_empty() && self.project_items.is_empty() && self.links.is_empty()
     }
 
     pub(crate) fn extend(&mut self, other: Changed) {
         self.issues.extend(other.issues);
         self.project_items.extend(other.project_items);
+        self.links.extend(other.links);
     }
 }
 
@@ -120,6 +123,62 @@ pub(crate) fn apply_project_items(
         tx.commit()?;
         Ok(Changed {
             project_items: changed,
+            ..Changed::default()
+        })
+    })
+}
+
+/// Replaces each issue's links with the ones read, in one transaction. Only issues whose set of
+/// links changed come back. Links have no date, so the comparison is by content.
+pub(crate) fn apply_links(
+    cache: &Writer,
+    issues: Vec<RemoteIssueLinks>,
+) -> Result<Changed, DbError> {
+    if issues.is_empty() {
+        return Ok(Changed::default());
+    }
+    cache.call(move |c| {
+        let tx = c.transaction()?;
+        let mut changed = Vec::new();
+        for issue in issues {
+            let mut wanted: Vec<(&str, &String)> = issue
+                .sub_issues
+                .iter()
+                .map(|to| ("sub_issue", to))
+                .chain(issue.blocked_by.iter().map(|to| ("blocked_by", to)))
+                .collect();
+            wanted.sort();
+            wanted.dedup();
+            let stored: Vec<(String, String)> = {
+                let mut stmt = tx.prepare_cached(
+                    "SELECT kind, to_id FROM issue_link WHERE from_id = ?1 ORDER BY kind, to_id",
+                )?;
+                stmt.query_map([&issue.node_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            let same = stored.len() == wanted.len()
+                && stored
+                    .iter()
+                    .zip(&wanted)
+                    .all(|((k, t), (wk, wt))| k == wk && t == *wt);
+            if same {
+                continue;
+            }
+            tx.execute(
+                "DELETE FROM issue_link WHERE from_id = ?1",
+                [&issue.node_id],
+            )?;
+            for (kind, to) in wanted {
+                tx.execute(
+                    "INSERT INTO issue_link (from_id, kind, to_id) VALUES (?1, ?2, ?3)",
+                    params![issue.node_id, kind, to],
+                )?;
+            }
+            changed.push(issue.node_id);
+        }
+        tx.commit()?;
+        Ok(Changed {
+            links: changed,
             ..Changed::default()
         })
     })
@@ -221,6 +280,47 @@ mod tests {
         let moved =
             apply_project_items(&storage.cache, vec![project_item("P", 1, "Done", 20)]).unwrap();
         assert_eq!(moved.project_items, ["PVTI_P_1"]);
+    }
+
+    #[test]
+    fn only_issues_whose_links_changed_come_back() {
+        use crate::github::fake::scenario::links;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+
+        let first = apply_links(
+            &storage.cache,
+            vec![links(1, &[2, 3], &[]), links(4, &[], &[])],
+        )
+        .unwrap();
+        assert_eq!(
+            first.links,
+            ["I_1"],
+            "an issue with no links and none stored is unchanged"
+        );
+
+        // Same links in another order: no change. Then a sub-issue removed and a blocker added.
+        let same = apply_links(&storage.cache, vec![links(1, &[3, 2], &[])]).unwrap();
+        assert!(same.is_empty());
+        let moved = apply_links(&storage.cache, vec![links(1, &[2], &[5])]).unwrap();
+        assert_eq!(moved.links, ["I_1"]);
+
+        let stored: Vec<(String, String)> = storage
+            .cache
+            .call(|c| {
+                let mut stmt =
+                    c.prepare("SELECT kind, to_id FROM issue_link ORDER BY kind, to_id")?;
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
+            .unwrap();
+        assert_eq!(
+            stored,
+            [
+                ("blocked_by".to_string(), "I_5".to_string()),
+                ("sub_issue".into(), "I_2".into())
+            ]
+        );
     }
 
     #[test]
