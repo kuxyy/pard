@@ -45,7 +45,7 @@ A rule goes into prose here only if nothing can enforce it. If something can, it
 
 Never disable or work around a rule. An exception goes in place, with the reason written next to it. If a rule looks wrong, say so.
 
-*Enforced today: lint and format, dependencies point inward, IPC only through generated types, colors and fonts only through semantic tokens, no `unwrap`, `expect` or direct clock reads. The other rows arrive during milestone 0b.*
+*Enforced today: lint and format, dependencies point inward, IPC only through generated types, colors and fonts only through semantic tokens, no `unwrap`, `expect` or direct clock reads. The 30% test arrives with the sync (milestone 1) and the no re-fetch test with the writes (milestone 3).*
 
 ## Docs
 

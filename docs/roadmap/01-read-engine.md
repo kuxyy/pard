@@ -18,7 +18,7 @@ Bring issues and Projects from GitHub into the cache and keep them up to date, w
 
 - Test with `FakeGithub`: the database matches the scenario.
 - Against the real repository, the database matches the website.
-- Simulated-day test under 30% of each limit.
+- Simulated-day test under 30% of each limit. The 30% is a target, not a blocker: if the app needs more, change the number with a line in the [decision log](../adr/README.md) instead of working around the test.
 
 ## Out of this milestone
 

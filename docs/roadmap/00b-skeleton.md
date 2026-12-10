@@ -23,7 +23,7 @@ Have the project running on all three OSes, with the architecture rules already 
 ## How to check
 
 - The app opens empty on all three OSes.
-- Every rule in the `AGENTS.md` table has a deliberate violation that makes CI fail.
+- Every rule in the `AGENTS.md` table has a deliberate violation that makes CI fail, except two that need the sync and the Sender: no re-fetch after a confirmed write ([milestone 3](03-optimistic-writes.md)) and the simulated day under 30% of each limit ([milestone 1](01-read-engine.md)).
 
 ## Out of this milestone
 

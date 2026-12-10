@@ -30,6 +30,7 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 
 | Date | Decision | Detail |
 |---|---|---|
+| 2026-12-09 | The 30% per rate limit is a target, not a blocker; it is raised by a decision if the app needs more. Its test arrives in milestone 1, and the no re-fetch test in milestone 3. | [01-read-engine.md](../roadmap/01-read-engine.md) |
 | 2026-12-09 | The UI uses npm, and TypeScript stays on 6.0 until `typescript-eslint` supports TypeScript 7. | [AGENTS.md](../../AGENTS.md#commands) |
 | 2026-12-09 | The repository is renamed to `kuxyy/pard`; GitHub redirects the old URL. | [prd.md](../prd.md) |
 | 2026-12-09 | The app is named `pard` for now, with the header "less noise. more progress."; the repository keeps its name. | [prd.md](../prd.md) |
