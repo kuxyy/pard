@@ -230,7 +230,9 @@ test("the main screen shows the initial read of each source, then the normal sta
     { what: "links of kuxyy/pard", phase: "Waiting", pages: 0, pages_total: null, items: 0 },
   ];
   await emit(page, "initial-read-progress", { reads: reading });
-  const list = page.getByRole("list", { name: "Initial read" });
+  // With no issue yet, the read is shown in the empty state in the middle of the list.
+  const empty = page.getByRole("listbox", { name: "Issues" }).getByRole("region", { name: "Reading your issues" });
+  const list = empty.getByRole("list", { name: "Initial read" });
   await expect(list.getByRole("listitem")).toHaveText([
     /issues of kuxyy\/pard\s*done · 250 items/,
     /items of Project PVT_roadmap\s*page 2 · 200 items/,
@@ -260,6 +262,16 @@ test("the main screen shows the initial read of each source, then the normal sta
   await emit(page, "sync-status", { rest_requests: 6, graphql_points: 8, failures: [] });
   await expect(list).toHaveCount(0);
   await expect(page.getByText("Last read: 6 REST requests, 8 GraphQL points.")).toBeVisible();
+});
+
+test("with no issue after the read, the list says so in the middle and opens the sources", async ({ page }) => {
+  await signedIn(page, { repos: ["kuxyy/pard"], projects: [] });
+  await page.goto("/");
+  const empty = page.getByRole("listbox", { name: "Issues" }).getByRole("region", { name: "No issues" });
+  await expect(empty).toContainText("The chosen repositories and Projects have no issues yet.");
+  await page.screenshot({ path: "test-results/main-empty.png" });
+  await empty.getByRole("button", { name: /Choose sources/ }).click();
+  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
 });
 
 test("the store loads after sign-in and follows changed events", async ({ page }) => {

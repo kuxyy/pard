@@ -184,10 +184,10 @@ The scale below is tuned for Geist.
 
 | Style | Size | Line height | Use |
 |---|---|---|---|
-| title1 | 36 | 1.1 | Empty states |
+| title1 | 36 | 1.1 | Large display text (empty states use title3, owner's reference 2026-12-10) |
 | title2 | 24 | 1.2 | Page title |
 | issue-title | 22 | 1.3 | Title in issue detail |
-| title3 | 20 | 1.3 | Sections |
+| title3 | 20 | 1.3 | Sections, empty states |
 | large | 18 | 1.6 | Long descriptions |
 | normal | 15 | 22 px | Body, fields |
 | small | 13 | 1.4 | List rows, menus, M buttons |
@@ -296,7 +296,9 @@ Taken from the reference kit on 2026-12-05. Colors always come from the tokens a
 - **Key** (`19:534`): 3 px corners, `micro` text in the mono font, square at 16, 17 or 20 px.
 - **Tooltip** (`22:2058`): 27 px tall, 0.5 px outline, 4 px corners, 8 px side padding; 17 px keys with 3 px between them.
 - **Sidebar item** (`28:329`): 27 px tall, 4 px corners, 5.5 px vertical and 7 px left padding, 16 px icon with a 10 px gap; submenu indented 24 px; 220 px sidebar.
-- **List row** (`62:2104`): 44 px tall, 11 px vertical and 12 px left padding, 0.5 px bottom divider. 16 px priority, issue number in the mono font, title, date and a 14 px avatar, 9 px apart. Group header (`60:1809`): 36 px.
+- **List row** (`62:2104`): 44 px tall, 11 px vertical and 12 px left padding. 16 px priority, issue number in the mono font, title, date and a 14 px avatar, 9 px apart. Group header (`60:1809`): 36 px. Softer than the kit (owner, 2026-12-10): no divider between rows; the group header and the hovered or focused row have 6 px corners, the row's background 2 px in from top and bottom; no accent bar on the focused row.
+- **Issue detail side:** no panel of its own (owner, 2026-12-10). The fields sit on the page background in sections with a `small` heading in `text/secondary` (Properties, Project, Sub-issues, Blocked by), 32 px apart, with no divider.
+- **Empty state:** a drawing of stacked issue rows in the theme's tokens, a 20 px title, a `normal` line in `text/secondary` and, when there is one, the action or the progress below, centered in the list area. The first read is shown there while no issue is loaded.
 - **Checkbox** (`62:1963`): 14 × 14 px, 3 px corners. **Toggle** (`22:1232`): 30 × 20 px. **Filter button:** 24 px.
 
 ## What to change in Figma

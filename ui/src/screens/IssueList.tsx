@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type UIEvent,
+} from "react";
 import type { Store } from "../store/store.ts";
 import {
   buildRows,
@@ -20,6 +29,7 @@ import {
 import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import { detailAction, stepOpen } from "./issue-detail.ts";
 import { isTyping } from "../keys.ts";
+import { EmptyState } from "./EmptyState.tsx";
 
 interface Props {
   store: Store;
@@ -34,6 +44,8 @@ interface Props {
    */
   open: string | null;
   onClose: () => void;
+  /** Shown in the middle of the list while the sources hold no issue. */
+  empty: ReactNode;
 }
 
 /** Rows rendered above and below the viewport, so a fast scroll shows no gap. */
@@ -46,7 +58,7 @@ const ANY = "\u0000any";
  * virtualized (only the rows in view are in the DOM). `J`/`K` or the arrows move, `Enter` opens,
  * `/` goes to the text filter and `Esc` clears it, then leaves it.
  */
-export function IssueList({ store, projectOrder, onOpen, open, onClose }: Props) {
+export function IssueList({ store, projectOrder, onOpen, open, onClose, empty }: Props) {
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [focused, setFocused] = useState<string | null>(open);
   // The focus follows the open issue, also one opened from a link, so going back lands on it.
@@ -230,11 +242,12 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose }: Props)
         aria-activedescendant={active >= 0 ? rowId(active) : undefined}
         onScroll={(e: UIEvent<HTMLDivElement>) => setScrollTop(e.currentTarget.scrollTop)}
       >
-        {rows.length === 0 && (
-          <p className="list-empty muted">
-            {issues.length === 0 ? "No issues in the chosen sources." : "No issues match the filters."}
-          </p>
-        )}
+        {rows.length === 0 &&
+          (issues.length === 0 ? (
+            empty
+          ) : (
+            <EmptyState title="No matches" text="No issues match the filters." />
+          ))}
         <div className="issue-rows" style={{ height: offsets[rows.length] ?? 0 }}>
           {rendered.map(({ row, index }) =>
             row.kind === "group" ? (

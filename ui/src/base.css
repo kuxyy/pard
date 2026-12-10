@@ -422,7 +422,6 @@ p {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  border-top: 0.5px solid var(--border-default);
 }
 
 .issue-scroller:focus {
@@ -431,11 +430,8 @@ p {
 
 .issue-rows {
   position: relative;
-}
-
-.list-empty {
-  padding: 16px 12px;
-  font-size: 13px;
+  /* Keeps the rows' backgrounds (drawn under them) above the scroller. */
+  isolation: isolate;
 }
 
 .group-row,
@@ -450,10 +446,17 @@ p {
   line-height: 1.4;
 }
 
+/*
+ * Softer than the kit (owner's request, 2026-12-10): no divider between rows, 6 px corners on
+ * the group headers and on the hovered or focused row, and no accent bar on the focused one.
+ * A row keeps its 44 px but draws its background 2 px in from the top and bottom, so two
+ * highlighted rows never touch.
+ */
 .group-row {
   gap: 8px;
   height: 36px;
   padding: 0 12px;
+  border-radius: 6px;
   background: var(--bg-panel);
   color: var(--text-primary);
   font-weight: 500;
@@ -469,17 +472,23 @@ p {
   gap: 9px;
   height: 44px;
   padding: 11px 12px;
-  border-bottom: 0.5px solid var(--border-default);
   cursor: default;
 }
 
-.issue-row:hover {
+.issue-row::before {
+  content: "";
+  position: absolute;
+  inset: 2px 0;
+  z-index: -1;
+  border-radius: 6px;
+}
+
+.issue-row:hover::before {
   background: var(--bg-hover);
 }
 
-.issue-row.active {
+.issue-row.active::before {
   background: var(--bg-selected);
-  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .issue-number {
@@ -598,8 +607,8 @@ p {
   position: absolute;
   inset: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
-  border-top: 0.5px solid var(--border-default);
+  grid-template-columns: minmax(0, 1fr) 280px;
+  column-gap: 48px;
   background: var(--bg-app);
 }
 
@@ -812,15 +821,14 @@ p {
   max-width: 100%;
 }
 
+/* The fields sit on the same plane as the description, in sections with a heading: no panel. */
 .detail-side {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 32px;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px;
-  border-left: 0.5px solid var(--border-default);
-  background: var(--bg-panel);
+  padding: 52px 16px 32px 0;
   font-size: 13px;
   line-height: 1.4;
 }
@@ -828,15 +836,13 @@ p {
 .side-group {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 0.5px solid var(--border-default);
+  gap: 10px;
 }
 
 .side-heading {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 12px;
+  margin: 0 0 2px;
+  color: var(--text-secondary);
+  font-size: 13px;
   line-height: 1.4;
   font-weight: 500;
 }
@@ -920,4 +926,93 @@ p {
 .side-link-title.closed {
   color: var(--text-secondary);
   text-decoration: line-through;
+}
+
+/* Empty state: a drawing, a title and a line of text in the middle of the list area. */
+.empty-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: min(440px, 100%);
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.empty-drawing {
+  margin-bottom: 8px;
+}
+
+.empty-card {
+  fill: var(--bg-panel);
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+}
+
+.empty-card.back {
+  opacity: 0.45;
+}
+
+.empty-card.middle {
+  opacity: 0.75;
+}
+
+.empty-card.front {
+  fill: var(--bg-elevated);
+}
+
+.empty-ring {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+}
+
+.empty-ring.dashed {
+  stroke-dasharray: 2 2;
+}
+
+.empty-ring.done {
+  fill: var(--text-primary);
+  stroke: var(--text-primary);
+}
+
+.empty-check {
+  fill: none;
+  stroke: var(--bg-elevated);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.empty-line {
+  fill: var(--border-strong);
+}
+
+.empty-line.strong {
+  fill: var(--text-muted);
+}
+
+.empty-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 600;
+}
+
+.empty-text {
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.empty-state .initial-read {
+  align-self: stretch;
+  margin-top: 8px;
+}
+
+.empty-state .button {
+  margin-top: 8px;
 }

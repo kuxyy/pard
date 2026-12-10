@@ -72,34 +72,38 @@ export function IssueDetail({ detail, onOpen, onBack }: Props) {
       </div>
 
       <aside className="detail-side" aria-label="Fields">
-        <Field name="Status">
-          {status === null ? (
-            <span className="muted">No status</span>
-          ) : (
-            <>
-              <span className={`status-marker ${statusTone(status)}`} aria-hidden="true" />
-              {status}
-            </>
-          )}
-        </Field>
-        <Field name="Priority">
-          {/* Temporary marker until the icon curation (docs/design.md › Icons) is approved. */}
-          <span className={`priority-marker ${priorityLevel(priority)}`} aria-hidden="true" />
-          {priority ?? <span className="muted">No priority</span>}
-        </Field>
-        <Field name="Labels">
-          {issue.labels.length === 0 ? (
-            <span className="muted">None</span>
-          ) : (
-            <ul className="labels">
-              {issue.labels.map((l) => (
-                <li key={l} className="label">
-                  {l}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Field>
+        <div className="side-group" aria-label="Properties">
+          <h2 className="side-heading">Properties</h2>
+          <Field name="Status">
+            {status === null ? (
+              <span className="muted">No status</span>
+            ) : (
+              <>
+                <span className={`status-marker ${statusTone(status)}`} aria-hidden="true" />
+                {status}
+              </>
+            )}
+          </Field>
+          <Field name="Priority">
+            {/* Temporary marker until the icon curation (docs/design.md › Icons) is approved. */}
+            <span className={`priority-marker ${priorityLevel(priority)}`} aria-hidden="true" />
+            {priority ?? <span className="muted">No priority</span>}
+          </Field>
+          <Field name="Labels">
+            {issue.labels.length === 0 ? (
+              <span className="muted">None</span>
+            ) : (
+              <ul className="labels">
+                {issue.labels.map((l) => (
+                  <li key={l} className="label">
+                    {l}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Field>
+          <Field name="Updated">{longDate(issue.updated_at)}</Field>
+        </div>
         {projects.map((p, at) =>
           p.fields.length === 0 ? null : (
             <div
@@ -107,7 +111,7 @@ export function IssueDetail({ detail, onOpen, onBack }: Props) {
               className="side-group"
               aria-label={projects.length > 1 ? `Project ${at + 1}` : "Project"}
             >
-              {projects.length > 1 && <h2 className="side-heading">Project {at + 1}</h2>}
+              <h2 className="side-heading">{projects.length > 1 ? `Project ${at + 1}` : "Project"}</h2>
               {p.fields.map((f) => (
                 <Field key={f.name} name={f.name}>
                   {f.value}
@@ -118,7 +122,6 @@ export function IssueDetail({ detail, onOpen, onBack }: Props) {
         )}
         <Links name="Sub-issues" links={detail.subIssues} onOpen={onOpen} />
         <Links name="Blocked by" links={detail.blockedBy} onOpen={onOpen} />
-        <Field name="Updated">{longDate(issue.updated_at)}</Field>
       </aside>
     </section>
   );

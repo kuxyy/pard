@@ -3,6 +3,7 @@ import type { InitialReadView, SourcesView, SyncStatus } from "../ipc/bindings.t
 import type { StoreState } from "../store/sync.ts";
 import { IssueList } from "./IssueList.tsx";
 import { IssueDetail } from "./IssueDetail.tsx";
+import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
 import { initialReadPercent, initialReadRunning, initialReadText } from "./initial-read.ts";
 
@@ -46,6 +47,9 @@ export function Main({ sources, feed, store, onOpenSources, onSignOut, openIssue
   }, [onOpenSources]);
 
   const { last, changedIds, initial } = feed;
+  const reading = initialReadRunning(initial);
+  // With no issue yet, the first read is shown in the middle of the list, not under it.
+  const readingInList = reading && store.store.issues.size === 0;
   const detail = useMemo(
     () => (openIssue === null ? null : issueDetail(store.store, openIssue, sources.projects)),
     [store.store, openIssue, sources.projects],
@@ -72,6 +76,25 @@ export function Main({ sources, feed, store, onOpenSources, onSignOut, openIssue
           onOpen={onOpenIssue}
           open={detail === null ? null : openIssue}
           onClose={onCloseIssue}
+          empty={
+            readingInList ? (
+              <EmptyState
+                title="Reading your issues"
+                text="The first read of each source runs once. Issues show up here as soon as it ends."
+              >
+                <InitialRead reads={initial} />
+              </EmptyState>
+            ) : !store.loaded ? (
+              <EmptyState title="Loading issues" text="Reading the local copy of your sources." />
+            ) : (
+              <EmptyState title="No issues" text="The chosen repositories and Projects have no issues yet.">
+                <button type="button" className="button secondary" onClick={onOpenSources}>
+                  Choose sources <kbd className="key">Ctrl</kbd>
+                  <kbd className="key">,</kbd>
+                </button>
+              </EmptyState>
+            )
+          }
         />
         {detail !== null && <IssueDetail detail={detail} onOpen={onOpenIssue} onBack={onCloseIssue} />}
       </div>
@@ -89,8 +112,8 @@ export function Main({ sources, feed, store, onOpenSources, onSignOut, openIssue
             {store.problem}
           </p>
         )}
-        {initialReadRunning(initial) ? (
-          <InitialRead reads={initial} />
+        {reading ? (
+          !readingInList && <InitialRead reads={initial} />
         ) : (
           <>
             <p className="secondary mono">

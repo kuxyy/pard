@@ -126,6 +126,10 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   await expect(side.getByLabel("Sub-issues")).toContainText("Not in the chosen sources");
   await expect(side.getByLabel("Blocked by")).toContainText("pard#3Sync status bar");
   await expect(side).toContainText("UpdatedDec 8, 2026");
+  // The fields sit in titled sections on the page, not in a panel of their own.
+  await expect(side.getByRole("heading", { level: 2 })).toHaveText(["Properties", "Project", "Sub-issues", "Blocked by"]);
+  await expect(side.getByLabel("Properties")).toContainText("StatusIn progress");
+  await expect(side.getByLabel("Project")).toContainText("Estimate3");
   await page.screenshot({ path: "test-results/issue-detail.png" });
   await d.locator(".detail-main").evaluate((el) => (el.scrollTop = el.scrollHeight));
   await page.screenshot({ path: "test-results/issue-detail-bottom.png" });
