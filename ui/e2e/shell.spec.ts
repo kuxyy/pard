@@ -11,10 +11,11 @@ function computed(hex: string): string {
 test.beforeEach(async ({ page }) => {
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
+    auth_state: false,
   });
 });
 
-test("the empty shell shows the name and the header from the engine", async ({ page }) => {
+test("the first screen shows the name and the header from the engine", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("pard");
   await expect(page.getByText("less noise. more progress.")).toBeVisible();
