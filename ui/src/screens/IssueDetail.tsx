@@ -1,5 +1,7 @@
 import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { priorityLevel, statusTone } from "./issue-list.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
@@ -15,10 +17,14 @@ interface Props {
   priorityIcons: PriorityIconsView;
 }
 
-// GitHub-flavoured Markdown, safe by default: raw HTML is shown as text, never run, and unsafe
-// link protocols are dropped by react-markdown. Links do not navigate the app's window: opening
-// them in the browser arrives with an engine command for it.
+// GitHub-flavoured Markdown with GitHub's safe HTML subset: rehype-raw parses the raw HTML, then
+// rehype-sanitize applies its default schema, which follows GitHub's. Scripts, event handlers and
+// unsafe link protocols are removed; a disallowed tag such as <style> is dropped and its content
+// stays as inert text. The order matters: sanitize must see what raw parsed.
+// Links do not navigate the app's window: opening them in the browser arrives with an engine
+// command for it.
 const PLUGINS = [remarkGfm];
+const HTML_PLUGINS = [rehypeRaw, rehypeSanitize];
 const COMPONENTS: Components = {
   a: ({ href, children }) => (
     <a href={href} title={href} onClick={(e: MouseEvent) => e.preventDefault()}>
@@ -68,7 +74,7 @@ export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
           {issue.body.trim() === "" ? (
             <p className="muted">No description.</p>
           ) : (
-            <Markdown remarkPlugins={PLUGINS} components={COMPONENTS}>
+            <Markdown remarkPlugins={PLUGINS} rehypePlugins={HTML_PLUGINS} components={COMPONENTS}>
               {issue.body}
             </Markdown>
           )}

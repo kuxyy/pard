@@ -875,6 +875,53 @@ p {
   max-width: 100%;
 }
 
+/* Raw HTML: collapsible blocks and keys. */
+.markdown details {
+  margin: 0 0 16px;
+  padding: 8px 12px;
+  border: 0.5px solid var(--border-default);
+  border-radius: 6px;
+  background: var(--bg-panel);
+}
+
+.markdown summary {
+  border-radius: 3px;
+  color: var(--text-secondary);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.markdown summary:hover,
+.markdown details[open] > summary {
+  color: var(--text-primary);
+}
+
+.markdown summary:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.markdown details[open] > summary {
+  margin-bottom: 8px;
+}
+
+.markdown details > :last-child {
+  margin-bottom: 0;
+}
+
+/* Inline code sits on the panel color, so inside a block it takes the hover one. */
+.markdown details :not(pre) > code {
+  background: var(--bg-hover);
+}
+
+.markdown kbd {
+  padding: 1px 4px;
+  border: 0.5px solid var(--border-strong);
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+}
+
 /* The fields sit on the same plane as the description, in sections with a heading: no panel. */
 .detail-side {
   display: flex;

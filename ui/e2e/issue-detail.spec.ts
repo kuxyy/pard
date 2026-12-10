@@ -46,7 +46,21 @@ const RICH_BODY = [
   "}",
   "```",
   "",
-  '<img src="x" onerror="window.__ranHtml = true"> <script>window.__ranHtml = true</script>',
+  "<details><summary>Sync log</summary>",
+  "",
+  "Hidden **details** inside.",
+  "",
+  "</details>",
+  "",
+  "Press <kbd>Esc</kbd> to go back.",
+  "",
+  '<img src="x" onerror="window.__ranHtml = true">',
+  "",
+  "<script>window.__ranHtml = true</script>",
+  "",
+  "<style>body { display: none !important; }</style>",
+  "",
+  '<a href="javascript:window.__ranHtml=true" onclick="window.__ranHtml=true">bad link</a>',
 ].join("\n");
 
 const SMALL = {
@@ -85,9 +99,7 @@ async function openFirstIssue(page: Page) {
   await expect(detailOf(page, "kuxyy/pard#1")).toBeVisible();
 }
 
-test("Enter opens the detail with the Markdown rendered and the fields on the side; raw HTML never runs", async ({
-  page,
-}) => {
+test("Enter opens the detail with the Markdown rendered and the fields on the side", async ({ page }) => {
   await withSnapshot(page, SMALL);
   await page.goto("/");
   await openFirstIssue(page);
@@ -98,7 +110,7 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   await expect(d.locator(".detail-meta")).toHaveText(/kuxyy\/pard#1\s*Open/);
   const body = d.getByLabel("Description");
   await expect(body.getByRole("heading", { level: 2, name: "Why" })).toBeVisible();
-  await expect(body.locator("strong")).toHaveText("stalls");
+  await expect(body.locator("strong").first()).toHaveText("stalls");
   await expect(body.getByRole("table")).toContainText("GraphQL");
   await expect(body.getByRole("cell", { name: "1,500" }).first()).toBeVisible();
   await expect(body.locator("pre code")).toContainText("fn next_wake(&self) -> Instant {");
@@ -107,10 +119,6 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   await expect(tasks.first()).toBeChecked();
   await expect(tasks.last()).not.toBeChecked();
   await expect(body.getByRole("link", { name: "the docs" })).toHaveAttribute("href", "https://github.com/kuxyy/pard");
-  // Raw HTML is shown as text: no element, no script run.
-  await expect(body).toContainText("<script>window.__ranHtml = true</script>");
-  await expect(body.locator("img, script")).toHaveCount(0);
-  expect(await page.evaluate(() => (window as { __ranHtml?: boolean }).__ranHtml)).toBeUndefined();
   // A link does not navigate the app's window.
   await body.getByRole("link", { name: "the docs" }).click();
   await expect(d).toBeVisible();
@@ -133,6 +141,52 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   await page.screenshot({ path: "test-results/issue-detail.png" });
   await d.locator(".detail-main").evaluate((el) => (el.scrollTop = el.scrollHeight));
   await page.screenshot({ path: "test-results/issue-detail-bottom.png" });
+});
+
+test("safe raw HTML renders: <details> opens by its <summary>, with the pointer or the keyboard", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await openFirstIssue(page);
+  const body = detailOf(page, "kuxyy/pard#1").getByLabel("Description");
+  const block = body.locator("details");
+  const summary = block.locator("summary");
+  const hidden = block.getByText("Hidden details inside.");
+
+  await expect(summary).toHaveText("Sync log");
+  await expect(block).not.toHaveAttribute("open");
+  await expect(hidden).toBeHidden();
+  await expect(body.locator("kbd")).toHaveText("Esc");
+
+  await summary.click();
+  await expect(block).toHaveAttribute("open");
+  await expect(hidden).toBeVisible();
+  await expect(block.locator("strong")).toHaveText("details");
+  await page.screenshot({ path: "test-results/issue-detail-html.png" });
+
+  await page.keyboard.press("Enter"); // the summary keeps the focus
+  await expect(hidden).toBeHidden();
+});
+
+test("unsafe raw HTML is stripped and never runs", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await openFirstIssue(page);
+  const d = detailOf(page, "kuxyy/pard#1");
+  const body = d.getByLabel("Description");
+  const ranHtml = () => page.evaluate(() => (window as { __ranHtml?: boolean }).__ranHtml);
+
+  // The elements GitHub allows stay, without their handlers and script URLs.
+  await expect(body.locator("img")).toHaveCount(1);
+  await expect(body.locator("img")).not.toHaveAttribute("onerror");
+  const bad = body.locator("a", { hasText: "bad link" });
+  await expect(bad).not.toHaveAttribute("onclick");
+  expect((await bad.getAttribute("href")) ?? "").not.toContain("javascript:");
+  await expect(body.locator("script, style")).toHaveCount(0);
+  await bad.click();
+  expect(await ranHtml()).toBeUndefined();
+  // The <style> did not apply, and the link did not navigate.
+  await expect(d).toBeVisible();
+  expect(page.url()).toBe("http://localhost:1420/");
 });
 
 test("Esc goes back to the list with the focused row and the scroll it had", async ({ page }) => {
