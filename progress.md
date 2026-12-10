@@ -6,30 +6,42 @@ Updated on 2026-12-10.
 
 ## Current milestone
 
-2. List and detail. Milestone 1 (read engine) is done on branch `feat/1-finish`.
+2. List and detail. Milestone 1 (read engine) is done.
 
 ## State of the branches
 
-- Local `main` holds milestone 1 so far plus the brand assets (logo, app icon, favicon, subheader, cherry-picked from `chore/brand-alpha`). The full CI passed locally on it: 85 Rust tests; UI typecheck, lint, 17 tests, build and 12 e2e tests.
+- Local `main` holds milestone 1 and milestone 2 so far (store, list, detail, navigation). The full local check passed on it: `cargo fmt --check`, clippy `-D warnings`, `cargo test --workspace` (91 engine tests plus the rest); UI lint, typecheck, 52 tests, build and 29 e2e tests.
 - Not pushed: `origin/main` is still at the end of milestone 0b. The repository is private, so CI minutes cost money; push only when the owner asks, and run the CI checks locally.
-- The `feat/1-*` and `docs/0b-rules-to-milestones` branches are all in `main` and can be deleted.
+- `feat/1-finish` and `feat/2-list-detail` are in `main` and can be deleted.
 
 ## Done in milestone 1
 
-- Readers: issues (REST, `since` and `ETag`), Project items (REST with `ETag`; an unchanged Project is free) and links (GraphQL, 2 points per page). The Scheduler with intervals by attention, the Budget, and the simulated-day test (peak hour: 360 GraphQL points, 235 REST requests, against 1,500 each).
-- The real adapter for every call of the port, proven read-only against GitHub (`scripts/proof/read_issues.rs`). Sign-in with the OAuth device flow and refresh without a client secret (`scripts/proof/sign_in.rs`), for the `pard` OAuth App.
-- Facade: `Engine::open(cfg, deps)`, sources kept in `state.db`, `available()` for the picker, and `advance`.
-- App: token in the OS keychain, sign-in that copies the code and opens the browser, the `advance` loop driven by window focus, and the events `AuthChanged`, `Changed` and `SyncStatus`.
-- Screens: sign-in, sources picker (nothing chosen by default, keyboard-first) and a placeholder main screen with the sync status.
-- The owner signed in through the window on Windows and the first sync ran.
-- Rate limits measured from the `x-ratelimit-*` headers and kept per hour in `rate_usage`; the Budget stretches when the account runs low and holds a limit until its reset. Secondary limits ([ADR-0011](docs/adr/0011-budget-covers-secondary-limits.md)): a `RateLimited` read pauses only its own scope for `retry-after`, and reads stay under half of each per-minute limit (on branch `feat/1-finish`).
-- Initial read with progress: each scope reports waiting, reading (pages and items so far, page total when known) and done through the `InitialReadProgress` event; the main screen shows it per scope while it runs (on branch `feat/1-finish`).
-- The database matches the website after the initial read, read-only, for the owner's account (`scripts/proof/db_matches_site.rs`, on branch `feat/1-finish`).
-- API checks made on 2026-12-10 are in [api-proof.md](docs/api-proof.md#milestone-1-checks).
+Readers (issues, Project items, links), Scheduler, Budget with rate limits measured from headers (`rate_usage`) and secondary limits ([ADR-0011](docs/adr/0011-budget-covers-secondary-limits.md)), sign-in with the device flow, token in the keychain, initial read with progress per scope, and the database matching the website read-only (`scripts/proof/db_matches_site.rs`). Details in [api-proof.md](docs/api-proof.md#milestone-1-checks) and the [roadmap](docs/roadmap/01-read-engine.md).
+
+## Done in milestone 2
+
+- In-memory store in the UI (`ui/src/store/`), loaded from `Engine::snapshot()` and patched by `changed { entity, ids }` through `fetch`. Bodies are in the snapshot.
+- Issue list grouped by status, filtered by text, label and priority, virtualized (under 60 rows in the DOM with 2,000 issues). `J`/`K`, arrows, `/`, `Enter`, `Esc`.
+- Read-only issue detail with Markdown (`react-markdown` + `remark-gfm`, raw HTML shown as text) and a side panel. `G I` and `G S`.
+- Measured on Windows (Chromium, dev server, 2,000 issues): opening an issue 25 ms (target 100 ms); app offline to list 197 ms (target 1 s).
+- Status and priority markers are temporary dots and rings: the icon curation waits for the owner.
+
+## Waiting for the owner
+
+1. **Icon curation** ([design.md › Proposal](docs/design.md#proposal-2026-12-09-awaiting-the-owners-approval)): approve or change the proposal. It is the last milestone 2 deliverable besides the Linux measurement.
+2. **Field names:** status and priority are found by the field names `Status` and `Priority`. The owner's test Project uses `Prioridade`, so it is not recognised. Options: store field types and let the user map fields, or match more names.
+3. **Status order:** groups follow a fixed order because the cache does not keep the Project's option order. Store it?
+4. **Cycle filter:** missing, because the cache keeps the iteration title but not the field type (same change as item 2).
+5. **Labels and assignees:** the cache keeps label names only (no colors) and no assignees.
+6. **Project issues from repositories not chosen:** their items have no title. Read those issues too?
+7. **Project names:** the snapshot has none, so the detail says "Project 1", "Project 2", and the initial read shows the Project's node id.
+8. **Raw HTML in Markdown** is shown as text, which differs from GitHub.
+9. Small decisions taken in this session are in the [decision log](docs/adr/README.md) (first chosen Project wins for status, "No status" and "Closed" groups, the `G` mapping, the per-minute read limit at half of GitHub's, the account-wide reading stretching intervals). Each is reversible.
 
 ## Next step
 
-Merge `feat/1-finish` into `main`, then milestone 2. Milestone 0b still needs the app opened on macOS and Linux.
+- The owner answers the list above. Then: icons, the field-mapping change if chosen, and the Linux scroll measurement to close milestone 2.
+- Milestone 0b still needs the app opened on macOS and Linux.
 
 ## Notes for the next session
 
