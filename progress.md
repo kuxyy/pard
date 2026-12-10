@@ -10,10 +10,10 @@ Updated on 2026-12-10.
 
 ## State of the branches
 
-- Local `main` holds milestone 1, milestone 2 up to the icons and the Display menu, and ADR-0013. The rest of milestone 2 (field mapping, status order, labels and assignees, Project-only issues, Project names, raw HTML in Markdown) is on `kuxyy/feat-2-finish` and on branches made from it, such as this one.
+- Local `main` holds milestones 1 and 2 and ADR-0013.
 - Tests with the whole milestone: 122 Rust (109 engine lib, 3 engine integration, 10 `pard`); UI 64 unit and 37 e2e.
 - Not pushed: `origin/main` is still at the end of milestone 0b. The repository is private, so CI minutes cost money; push only when the owner asks, and run the CI checks locally.
-- `feat/1-finish`, `feat/2-list-detail` and `feat/2-ui-polish` are in `main` and can be deleted.
+- `feat/1-finish`, `feat/2-list-detail`, `feat/2-ui-polish`, `kuxyy/feat-5-project-api-proof`, `kuxyy/feat-2-finish` and its child branches (`kuxyy/engine-m2`, `kuxyy/ui-m2`, `kuxyy/ui-markdown-html`, `kuxyy/docs-m2`) are in `main` and can be deleted.
 
 ## Done in milestone 1
 
@@ -37,6 +37,12 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 ## Decided on 2026-12-10, to build in milestone 3
 
 - **Projects as the home of the workflow** ([ADR-0013](docs/adr/0013-project-is-the-home-of-the-workflow.md)): create and adapt Projects, and pard's own auto-add of new issues, with the writes. The API proof is done (issue #5): GitHub's workflows cannot be turned on through the API.
+
+Small follow-ups from the milestone 2 review:
+
+- A Project's mapping is detected once, on its first read, and then kept. A field added to the Project later (a priority, say) stays "not found" until it is chosen by hand, and "None" chosen by hand looks the same as nothing detected.
+- The priority field menu also offers the `Status` field.
+- `<style>` is removed but its CSS stays as inert text in the description.
 
 Postponed by the owner: opening the app on macOS and Linux, the Linux scroll measurement and timing the initial read.
 

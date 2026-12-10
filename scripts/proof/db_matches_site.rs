@@ -310,7 +310,12 @@ async fn compare_issues(
                 title: r.get(2)?,
                 body: r.get(3)?,
                 state: r.get(4)?,
-                labels: serde_json::from_str(&labels).unwrap_or_default(),
+                // The cache keeps each label as `{ name, color }`; the site check compares names.
+                labels: serde_json::from_str::<Vec<serde_json::Value>>(&labels)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|l| l["name"].as_str().map(str::to_owned))
+                    .collect(),
                 updated_at: r.get(6)?,
             },
         ))
