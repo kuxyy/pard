@@ -19,6 +19,16 @@ export const commands = {
 	setSources: (sources: SourcesView, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_sources", { sources }, options),
 	/** Asks GitHub what the user can sync: repositories most recently pushed first, then Projects. */
 	availableSources: (options?: InvokeOptions) => __TAURI_INVOKE<AvailableView>("available_sources", undefined, options),
+	/**
+	 * Everything the UI's store holds, from the cache, for the chosen sources (ADR-0006). Asked on
+	 * start and after the sources change; no network.
+	 */
+	snapshot: (options?: InvokeOptions) => __TAURI_INVOKE<SnapshotView_Serialize>("snapshot", undefined, options),
+	/**
+	 * The entities a `changed` event named, as they are now. An id missing from the answer left
+	 * the chosen sources: the store drops it.
+	 */
+	fetch: (entity: Entity, ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<SnapshotView_Serialize>("fetch", { entity, ids }, options),
 };
 
 /** Events */
@@ -128,7 +138,9 @@ export type DeviceCodeView = {
 	copied: boolean,
 };
 
-export type Entity = "Issues" | "ProjectItems" | "Links";
+export type Entity = "Issues" | "ProjectItems" | 
+/**  Issues whose sub-issues or dependencies changed: fetched as issues. */
+"Links";
 
 export type InitialPhaseView = 
 /**  Never fully read and not being read now (not due yet, or its last try failed). */
@@ -182,6 +194,66 @@ export type InitialReadView_Serialize = {
 	/**  `null` until GitHub says (issues: from the first page) or the last page arrives. */
 	pages_total: number | null,
 	items: number,
+};
+
+export type IssueStateView = "Open" | "Closed";
+
+/**  An issue in the UI's store, keyed by `node_id`; people know it as `repo#number`. */
+export type IssueView = {
+	node_id: string,
+	/**  `owner/name`. */
+	repo: string,
+	number: number,
+	title: string,
+	/**  Markdown. */
+	body: string,
+	state: IssueStateView,
+	/**  Label names; colors are not read yet. */
+	labels: string[],
+	/**  GitHub's ISO 8601 UTC text. */
+	updated_at: string,
+	/**  `node_id`s. */
+	sub_issues: string[],
+	/**  `node_id`s. */
+	blocked_by: string[],
+};
+
+/**  A Project item: its issue's field values (Status, Priority, ...) by field name. */
+export type ProjectItemView = ProjectItemView_Serialize | ProjectItemView_Deserialize;
+
+/**  A Project item: its issue's field values (Status, Priority, ...) by field name. */
+export type ProjectItemView_Deserialize = {
+	node_id: string,
+	project_id: string,
+	/**  The issue's `node_id`; `null` for a draft item. */
+	content_id?: string | null,
+	fields: { [key in string]: string },
+	updated_at: string,
+};
+
+/**  A Project item: its issue's field values (Status, Priority, ...) by field name. */
+export type ProjectItemView_Serialize = {
+	node_id: string,
+	project_id: string,
+	/**  The issue's `node_id`; `null` for a draft item. */
+	content_id: string | null,
+	fields: { [key in string]: string },
+	updated_at: string,
+};
+
+/**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
+export type SnapshotView = SnapshotView_Serialize | SnapshotView_Deserialize;
+
+/**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
+export type SnapshotView_Deserialize = {
+	issues: IssueView[],
+	project_items: ProjectItemView_Deserialize[],
+};
+
+/**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
+export type SnapshotView_Serialize = {
+	issues: IssueView[],
+	project_items: ProjectItemView_Serialize[],
 };
 
 /**  Repositories as `owner/name`, Projects by `node_id`. */

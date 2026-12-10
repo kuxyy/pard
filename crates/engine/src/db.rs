@@ -4,7 +4,7 @@
 //! only. Callers that touch both files do it in ordered, repeatable steps.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::thread::JoinHandle;
 
 use rusqlite::{Connection, OpenFlags};
@@ -134,9 +134,11 @@ enum Durability {
 pub(crate) struct Storage {
     pub(crate) cache: Writer,
     pub(crate) state: Writer,
+    /// Reads of `cache.db` for the UI's store (`snapshot`, `fetch`), apart from the writer.
+    pub(crate) cache_reader: Reader,
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "read pool arrives in milestone 1")
+        expect(dead_code, reason = "only the tests open more readers")
     )]
     pub(crate) cache_path: PathBuf,
 }
@@ -147,9 +149,14 @@ impl Storage {
         let state_path = dir.join("state.db");
         let cache = Writer::spawn("cache", open_cache(&cache_path)?)?;
         let state = Writer::spawn("state", open_state(&state_path)?)?;
+        // After the writer, so the file and its schema exist.
+        let cache_reader = Reader {
+            conn: Mutex::new(open_reader(&cache_path)?),
+        };
         Ok(Storage {
             cache,
             state,
+            cache_reader,
             cache_path,
         })
     }
@@ -237,10 +244,6 @@ fn delete_db_files(path: &Path) -> Result<(), DbError> {
 }
 
 /// A read-only connection. `query_only` makes any write fail, even through a bug.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read pool arrives in milestone 1")
-)]
 pub(crate) fn open_reader(path: &Path) -> Result<Connection, DbError> {
     let conn = Connection::open_with_flags(
         path,
@@ -248,6 +251,24 @@ pub(crate) fn open_reader(path: &Path) -> Result<Connection, DbError> {
     )?;
     conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;")?;
     Ok(conn)
+}
+
+/// A read-only connection to one file (architecture rule 3), shared by the reads that do not
+/// go through the writer. Reads see what the writer committed (WAL).
+pub(crate) struct Reader {
+    conn: Mutex<Connection>,
+}
+
+impl Reader {
+    /// Runs `work` on the read connection, one call at a time.
+    pub(crate) fn call<R>(
+        &self,
+        work: impl FnOnce(&Connection) -> rusqlite::Result<R>,
+    ) -> Result<R, DbError> {
+        // A panic during a read leaves the connection usable: nothing was written.
+        let conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(work(&conn)?)
+    }
 }
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;

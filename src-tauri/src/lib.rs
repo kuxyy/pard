@@ -91,11 +91,112 @@ pub struct AuthChanged {
     pub problem: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum Entity {
     Issues,
     ProjectItems,
+    /// Issues whose sub-issues or dependencies changed: fetched as issues.
     Links,
+}
+
+impl Entity {
+    fn from_engine(entity: engine::Entity) -> Self {
+        match entity {
+            engine::Entity::Issues => Entity::Issues,
+            engine::Entity::ProjectItems => Entity::ProjectItems,
+            engine::Entity::Links => Entity::Links,
+        }
+    }
+
+    fn to_engine(self) -> engine::Entity {
+        match self {
+            Entity::Issues => engine::Entity::Issues,
+            Entity::ProjectItems => engine::Entity::ProjectItems,
+            Entity::Links => engine::Entity::Links,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum IssueStateView {
+    Open,
+    Closed,
+}
+
+/// An issue in the UI's store, keyed by `node_id`; people know it as `repo#number`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct IssueView {
+    pub node_id: String,
+    /// `owner/name`.
+    pub repo: String,
+    pub number: u32,
+    pub title: String,
+    /// Markdown.
+    pub body: String,
+    pub state: IssueStateView,
+    /// Label names; colors are not read yet.
+    pub labels: Vec<String>,
+    /// GitHub's ISO 8601 UTC text.
+    pub updated_at: String,
+    /// `node_id`s.
+    pub sub_issues: Vec<String>,
+    /// `node_id`s.
+    pub blocked_by: Vec<String>,
+}
+
+/// A Project item: its issue's field values (Status, Priority, ...) by field name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ProjectItemView {
+    pub node_id: String,
+    pub project_id: String,
+    /// The issue's `node_id`; `null` for a draft item.
+    pub content_id: Option<String>,
+    pub fields: std::collections::BTreeMap<String, String>,
+    pub updated_at: String,
+}
+
+/// The store's entities: all of them from `snapshot`, the ids asked for from `fetch`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Type)]
+pub struct SnapshotView {
+    pub issues: Vec<IssueView>,
+    pub project_items: Vec<ProjectItemView>,
+}
+
+impl SnapshotView {
+    fn from_engine(snapshot: engine::Snapshot) -> Self {
+        SnapshotView {
+            issues: snapshot
+                .issues
+                .into_iter()
+                .map(|i| IssueView {
+                    node_id: i.node_id,
+                    repo: i.repo.full_name(),
+                    number: u32::try_from(i.number).unwrap_or(u32::MAX),
+                    title: i.title,
+                    body: i.body,
+                    state: match i.state {
+                        engine::model::IssueState::Open => IssueStateView::Open,
+                        engine::model::IssueState::Closed => IssueStateView::Closed,
+                    },
+                    labels: i.labels,
+                    updated_at: i.updated_at,
+                    sub_issues: i.sub_issues,
+                    blocked_by: i.blocked_by,
+                })
+                .collect(),
+            project_items: snapshot
+                .project_items
+                .into_iter()
+                .map(|p| ProjectItemView {
+                    node_id: p.node_id,
+                    project_id: p.project_id,
+                    content_id: p.content_id,
+                    fields: p.fields,
+                    updated_at: p.updated_at,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// `changed { entity, ids }` (architecture rule 5): the UI fetches the ids that changed.
@@ -331,6 +432,29 @@ async fn available_sources(state: State<'_, App>) -> Result<AvailableView, Strin
     })
 }
 
+/// Everything the UI's store holds, from the cache, for the chosen sources (ADR-0006). Asked on
+/// start and after the sources change; no network.
+#[tauri::command]
+async fn snapshot(state: State<'_, App>) -> Result<SnapshotView, String> {
+    let snapshot = state.engine.snapshot().map_err(|e| e.to_string())?;
+    Ok(SnapshotView::from_engine(snapshot))
+}
+
+/// The entities a `changed` event named, as they are now. An id missing from the answer left
+/// the chosen sources: the store drops it.
+#[tauri::command]
+async fn fetch(
+    state: State<'_, App>,
+    entity: Entity,
+    ids: Vec<String>,
+) -> Result<SnapshotView, String> {
+    let fetched = state
+        .engine
+        .fetch(entity.to_engine(), &ids)
+        .map_err(|e| e.to_string())?;
+    Ok(SnapshotView::from_engine(fetched))
+}
+
 #[tauri::command]
 async fn set_sources(state: State<'_, App>, sources: SourcesView) -> Result<(), String> {
     let mut repos = Vec::new();
@@ -353,19 +477,12 @@ async fn set_sources(state: State<'_, App>, sources: SourcesView) -> Result<(), 
 }
 
 fn report(app: &AppHandle, advanced: &Advanced) {
-    let changed = [
-        (Entity::Issues, &advanced.changed.issues),
-        (Entity::ProjectItems, &advanced.changed.project_items),
-        (Entity::Links, &advanced.changed.links),
-    ];
-    for (entity, ids) in changed {
-        if !ids.is_empty() {
-            let _sent = Changed {
-                entity,
-                ids: ids.clone(),
-            }
-            .emit(app);
+    for (entity, ids) in advanced.changed.by_entity() {
+        let _sent = Changed {
+            entity: Entity::from_engine(entity),
+            ids: ids.to_vec(),
         }
+        .emit(app);
     }
     let did_something =
         advanced.spent != engine::github::Usage::NONE || !advanced.failed.is_empty();
@@ -443,7 +560,9 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             sign_out,
             sources,
             set_sources,
-            available_sources
+            available_sources,
+            snapshot,
+            fetch
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
@@ -527,6 +646,8 @@ mod tests {
             "signIn",
             "setSources",
             "availableSources",
+            "snapshot",
+            "fetch",
             "authChanged",
             "changed",
             "syncStatus",
@@ -573,5 +694,97 @@ mod tests {
                 },
             ]
         );
+    }
+
+    fn issue(n: u64) -> engine::model::Issue {
+        engine::model::Issue {
+            node_id: format!("I_{n}"),
+            repo: RepoRef::new("kuxyy", "pard"),
+            number: n,
+            title: format!("Issue {n}"),
+            body: "A paragraph of an issue body, about eighty characters long, repeated. "
+                .repeat(14),
+            state: engine::model::IssueState::Closed,
+            labels: vec!["bug".into(), "agent".into()],
+            updated_at: "2026-12-09T00:00:00Z".into(),
+            sub_issues: vec![format!("I_{}", n + 1)],
+            blocked_by: vec![],
+        }
+    }
+
+    fn item(n: u64) -> engine::model::ProjectItem {
+        engine::model::ProjectItem {
+            node_id: format!("PVTI_{n}"),
+            project_id: "PVT_roadmap".into(),
+            content_id: Some(format!("I_{n}")),
+            fields: [
+                ("Status".to_string(), "In progress".to_string()),
+                ("Priority".to_string(), "P1".to_string()),
+            ]
+            .into(),
+            updated_at: "2026-12-09T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn the_snapshot_reaches_the_ui_as_the_engine_read_it() {
+        let view = SnapshotView::from_engine(engine::Snapshot {
+            issues: vec![issue(7)],
+            project_items: vec![item(7)],
+        });
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "issues": [{
+                    "node_id": "I_7",
+                    "repo": "kuxyy/pard",
+                    "number": 7,
+                    "title": "Issue 7",
+                    "body": issue(7).body,
+                    "state": "Closed",
+                    "labels": ["bug", "agent"],
+                    "updated_at": "2026-12-09T00:00:00Z",
+                    "sub_issues": ["I_8"],
+                    "blocked_by": [],
+                }],
+                "project_items": [{
+                    "node_id": "PVTI_7",
+                    "project_id": "PVT_roadmap",
+                    "content_id": "I_7",
+                    "fields": {"Priority": "P1", "Status": "In progress"},
+                    "updated_at": "2026-12-09T00:00:00Z",
+                }],
+            })
+        );
+    }
+
+    #[test]
+    fn every_changed_entity_maps_to_the_engine_and_back() {
+        for entity in [Entity::Issues, Entity::ProjectItems, Entity::Links] {
+            assert_eq!(Entity::from_engine(entity.to_engine()), entity);
+        }
+    }
+
+    /// ADR-0006: the initial load must fit in 1 s with 2,000 issues. The IPC sends JSON; this
+    /// measures turning the snapshot into it. Run with `--release -- --nocapture` for the number.
+    #[test]
+    fn the_snapshot_of_2000_issues_serializes_well_under_a_second() {
+        let snapshot = engine::Snapshot {
+            issues: (1..=2_000).map(issue).collect(),
+            project_items: (1..=2_000).map(item).collect(),
+        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "measures real elapsed time, not the app's clock"
+        )]
+        let started = std::time::Instant::now();
+        let json = serde_json::to_string(&SnapshotView::from_engine(snapshot)).unwrap();
+        let elapsed = started.elapsed();
+        println!(
+            "snapshot of 2,000 issues and 2,000 items as JSON: {} KiB in {elapsed:?}",
+            json.len() / 1024
+        );
+        assert!(elapsed.as_millis() < 1_000, "{elapsed:?}");
     }
 }

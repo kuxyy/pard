@@ -79,3 +79,34 @@ pub struct RemoteIssueLinks {
     /// `node_id`s of the issues it is blocked by.
     pub blocked_by: Vec<String>,
 }
+
+/// An issue as the cache holds it, for the UI's in-memory store (ADR-0006): the issue with its
+/// links. The body is included; issue bodies are small next to documents and logs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Issue {
+    pub node_id: String,
+    pub repo: RepoRef,
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub state: IssueState,
+    /// Label names. Colors are not read yet.
+    pub labels: Vec<String>,
+    pub updated_at: String,
+    /// `node_id`s of its sub-issues, in id order.
+    pub sub_issues: Vec<String>,
+    /// `node_id`s of the issues it is blocked by, in id order.
+    pub blocked_by: Vec<String>,
+}
+
+/// A Project item as the cache holds it. Its issue is `content_id`; Status, Priority and the
+/// other fields are in `fields` by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectItem {
+    pub node_id: String,
+    pub project_id: String,
+    /// The issue's `node_id`. `None` for a draft item.
+    pub content_id: Option<String>,
+    pub fields: std::collections::BTreeMap<String, String>,
+    pub updated_at: String,
+}

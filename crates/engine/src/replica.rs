@@ -1,14 +1,20 @@
 //! The Replica: remote values in `cache.db`, pending mutations in the write queue (ADR-0008).
 //!
-//! Today it holds the remote side (`apply_issues`, the Readers' cursors) and the write queue.
-//! `read`, `propose` and the overlay arrive with the features that need them.
+//! Today it holds the remote side (`apply_issues`, the Readers' cursors), the reads for the UI's
+//! store (`read_issues`, `read_project_items`) and the write queue. `propose` and the overlay
+//! arrive with the features that need them.
 
 pub(crate) mod write_queue;
 
-use rusqlite::{OptionalExtension, params};
+use std::collections::HashMap;
+
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::db::{DbError, Writer};
-use crate::model::{RemoteIssue, RemoteIssueLinks, RemoteProjectItem};
+use crate::model::{
+    Issue, IssueState, ProjectItem, RemoteIssue, RemoteIssueLinks, RemoteProjectItem, RepoRef,
+};
 
 /// What a change to the cache touched, by entity, as `node_id`s. Becomes one `changed` event
 /// per entity.
@@ -20,7 +26,30 @@ pub struct Changed {
     pub links: Vec<String>,
 }
 
+/// What a `changed { entity, ids }` event names (ADR-0006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Entity {
+    /// Issue `node_id`s: fetch them as issues.
+    Issues,
+    /// Project item `node_id`s: fetch them as Project items.
+    ProjectItems,
+    /// Issue `node_id`s whose sub-issues or dependencies changed: fetch them as issues, which
+    /// carry their links.
+    Links,
+}
+
 impl Changed {
+    /// One `changed { entity, ids }` per entity that changed, in a fixed order.
+    pub fn by_entity(&self) -> impl Iterator<Item = (Entity, &[String])> {
+        [
+            (Entity::Issues, self.issues.as_slice()),
+            (Entity::ProjectItems, self.project_items.as_slice()),
+            (Entity::Links, self.links.as_slice()),
+        ]
+        .into_iter()
+        .filter(|(_, ids)| !ids.is_empty())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.issues.is_empty() && self.project_items.is_empty() && self.links.is_empty()
     }
@@ -183,6 +212,116 @@ pub(crate) fn apply_links(
             ..Changed::default()
         })
     })
+}
+
+/// The issues of `repos` (as `owner/name`) with their links, in repository and number order.
+/// With `only`, just those `node_id`s; an id not in the cache or in another repository is left
+/// out.
+pub(crate) fn read_issues(
+    conn: &Connection,
+    repos: &[String],
+    only: Option<&[String]>,
+) -> rusqlite::Result<Vec<Issue>> {
+    let repos = json(repos)?;
+    let only = only.map(json).transpose()?;
+    let mut links: HashMap<String, (Vec<String>, Vec<String>)> = HashMap::new();
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT l.from_id, l.kind, l.to_id FROM issue_link l
+             JOIN issue i ON i.node_id = l.from_id
+             WHERE i.repo IN (SELECT value FROM json_each(?1))
+               AND (?2 IS NULL OR l.from_id IN (SELECT value FROM json_each(?2)))
+             ORDER BY l.from_id, l.kind, l.to_id",
+        )?;
+        let mut rows = stmt.query(params![repos, only])?;
+        while let Some(row) = rows.next()? {
+            let (from, kind, to): (String, String, String) =
+                (row.get(0)?, row.get(1)?, row.get(2)?);
+            let entry = links.entry(from).or_default();
+            if kind == "sub_issue" {
+                entry.0.push(to);
+            } else {
+                entry.1.push(to);
+            }
+        }
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT node_id, repo, number, title, body, state, labels, updated_at FROM issue
+         WHERE repo IN (SELECT value FROM json_each(?1))
+           AND (?2 IS NULL OR node_id IN (SELECT value FROM json_each(?2)))
+         ORDER BY repo, number",
+    )?;
+    let mut rows = stmt.query(params![repos, only])?;
+    let mut issues = Vec::new();
+    while let Some(row) = rows.next()? {
+        let node_id: String = row.get(0)?;
+        let repo: String = row.get(1)?;
+        let repo = repo
+            .split_once('/')
+            .map(|(owner, name)| RepoRef::new(owner, name))
+            .ok_or_else(|| bad_text(1, format!("{repo} is not owner/name")))?;
+        let state = match row.get_ref(5)?.as_str()? {
+            "open" => IssueState::Open,
+            _ => IssueState::Closed,
+        };
+        let labels: String = row.get(6)?;
+        let (sub_issues, blocked_by) = links.remove(&node_id).unwrap_or_default();
+        issues.push(Issue {
+            node_id,
+            repo,
+            number: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+            title: row.get(3)?,
+            body: row.get(4)?,
+            state,
+            labels: serde_json::from_str(&labels).map_err(|e| bad_text(6, e))?,
+            updated_at: row.get(7)?,
+            sub_issues,
+            blocked_by,
+        });
+    }
+    Ok(issues)
+}
+
+/// The items of `projects` (by `node_id`), in Project and item order. With `only`, just those
+/// `node_id`s.
+pub(crate) fn read_project_items(
+    conn: &Connection,
+    projects: &[String],
+    only: Option<&[String]>,
+) -> rusqlite::Result<Vec<ProjectItem>> {
+    let projects = json(projects)?;
+    let only = only.map(json).transpose()?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT node_id, project_id, content_id, fields, updated_at FROM project_item
+         WHERE project_id IN (SELECT value FROM json_each(?1))
+           AND (?2 IS NULL OR node_id IN (SELECT value FROM json_each(?2)))
+         ORDER BY project_id, node_id",
+    )?;
+    let mut rows = stmt.query(params![projects, only])?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next()? {
+        let fields: String = row.get(3)?;
+        items.push(ProjectItem {
+            node_id: row.get(0)?,
+            project_id: row.get(1)?,
+            content_id: row.get(2)?,
+            fields: serde_json::from_str(&fields).map_err(|e| bad_text(3, e))?,
+            updated_at: row.get(4)?,
+        });
+    }
+    Ok(items)
+}
+
+/// A list of keys as a JSON array, for `json_each`.
+fn json(keys: &[String]) -> rusqlite::Result<String> {
+    serde_json::to_string(keys).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
+
+fn bad_text(
+    column: usize,
+    error: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(column, Type::Text, error.into())
 }
 
 /// Where a Reader stopped for one scope.

@@ -14,12 +14,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use db::DbError;
-pub use replica::Changed;
+pub use replica::{Changed, Entity};
 pub use sync::{Attention, InitialPhase, InitialRead, InitialReadListener};
 
 use clock::{Clock, Timestamp};
 use github::{AvailablePage, Github, GithubError, Usage};
-use model::RepoRef;
+use model::{Issue, ProjectItem, RepoRef};
 use sync::{Scheduler, Scope};
 
 /// Where the engine keeps its files. One directory per account.
@@ -93,6 +93,16 @@ pub struct Advanced {
     pub failed: Vec<Failure>,
 }
 
+/// The workspace entities of the chosen sources, for the UI's in-memory store (ADR-0006), or
+/// the part of them a [`Engine::fetch`] asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    /// The chosen repositories' issues, with their links, in repository and number order.
+    pub issues: Vec<Issue>,
+    /// The chosen Projects' items, in Project and item order.
+    pub project_items: Vec<ProjectItem>,
+}
+
 /// At most this many pages of repositories (100 each) are listed for the picker.
 const AVAILABLE_MAX_PAGES: usize = 10;
 
@@ -100,8 +110,9 @@ const AVAILABLE_MAX_PAGES: usize = 10;
 /// later.
 const BUSY_RETRY_MS: i64 = 1_000;
 
-/// The engine facade (ADR-0008). `snapshot`, `fetch`, `execute` and `subscribe` arrive with the
-/// features that need them; until then the app turns `Advanced::changed` into events itself.
+/// The engine facade (ADR-0008). `execute` and `subscribe` arrive with the features that need
+/// them; until then the app turns `Advanced::changed` into `changed { entity, ids }` events
+/// itself ([`Changed::by_entity`]).
 pub struct Engine {
     storage: db::Storage,
     github: Arc<dyn Github>,
@@ -212,6 +223,46 @@ impl Engine {
             .await
             .record(&self.storage.cache, spent);
         result.map(|()| all)
+    }
+
+    /// Everything the UI's store holds, read from `cache.db` for the chosen sources. Called once
+    /// when the UI starts and again when the sources change; afterwards the UI applies `fetch`.
+    pub fn snapshot(&self) -> Result<Snapshot, DbError> {
+        self.read(None, true, true)
+    }
+
+    /// The entities a `changed { entity, ids }` named, as they are now. Issues for `Issues` and
+    /// `Links`, Project items for `ProjectItems`. An id left out of the answer is no longer in
+    /// the chosen sources: the UI drops it.
+    pub fn fetch(&self, entity: Entity, ids: &[String]) -> Result<Snapshot, DbError> {
+        match entity {
+            Entity::Issues | Entity::Links => self.read(Some(ids), true, false),
+            Entity::ProjectItems => self.read(Some(ids), false, true),
+        }
+    }
+
+    fn read(
+        &self,
+        only: Option<&[String]>,
+        issues: bool,
+        items: bool,
+    ) -> Result<Snapshot, DbError> {
+        let sources = self.sources()?;
+        let repos: Vec<String> = sources.repos.iter().map(RepoRef::full_name).collect();
+        self.storage.cache_reader.call(|c| {
+            Ok(Snapshot {
+                issues: if issues {
+                    replica::read_issues(c, &repos, only)?
+                } else {
+                    Vec::new()
+                },
+                project_items: if items {
+                    replica::read_project_items(c, &sources.projects, only)?
+                } else {
+                    Vec::new()
+                },
+            })
+        })
     }
 
     /// What was spent of each limit in the last hour, for Settings.
@@ -618,6 +669,225 @@ mod tests {
         assert!(busy.changed.is_empty());
         assert_eq!(busy.next_wake, Timestamp(START.0 + BUSY_RETRY_MS));
         assert_eq!(github.calls().len(), 0, "nothing was read");
+    }
+
+    /// `kuxyy/pard` with issues 1 to 3 (1 has sub-issue 2 and is blocked by 3, 2 is closed and
+    /// labeled), and Project P with items for issues 1 and 2.
+    fn workspace(github: &FakeGithub) {
+        github.put_issue(issue(1, 0));
+        let mut two = issue(2, 1);
+        two.state = model::IssueState::Closed;
+        two.labels = vec!["bug".into(), "ui".into()];
+        two.body = "Steps to reproduce".into();
+        github.put_issue(two);
+        github.put_issue(issue(3, 2));
+        github.put_links(&pard(), links(1, &[2], &[3]));
+        github.put_project_item(project_item("P", 1, "Todo", 0));
+        github.put_project_item(project_item("P", 2, "Done", 0));
+    }
+
+    fn chosen() -> Sources {
+        Sources {
+            repos: vec![pard()],
+            projects: vec!["P".into()],
+        }
+    }
+
+    fn ids(issues: &[Issue]) -> Vec<&str> {
+        issues.iter().map(|i| i.node_id.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn the_snapshot_holds_the_chosen_sources_as_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        workspace(&github);
+        let engine = Engine::open(
+            Config {
+                data_dir: dir.path().to_path_buf(),
+            },
+            deps(&github),
+        )
+        .unwrap();
+        assert_eq!(
+            engine.snapshot().unwrap(),
+            Snapshot::default(),
+            "nothing read"
+        );
+
+        engine.set_sources(chosen()).await.unwrap();
+        assert_eq!(engine.advance(Attention::Focused).await.failed, []);
+        let snapshot = engine.snapshot().unwrap();
+
+        assert_eq!(ids(&snapshot.issues), ["I_1", "I_2", "I_3"]);
+        assert_eq!(
+            snapshot.issues[1],
+            Issue {
+                node_id: "I_2".into(),
+                repo: pard(),
+                number: 2,
+                title: "Issue 2".into(),
+                body: "Steps to reproduce".into(),
+                state: model::IssueState::Closed,
+                labels: vec!["bug".into(), "ui".into()],
+                updated_at: "2026-12-09T00:01:00Z".into(),
+                sub_issues: vec![],
+                blocked_by: vec![],
+            }
+        );
+        assert_eq!(snapshot.issues[0].sub_issues, ["I_2"]);
+        assert_eq!(snapshot.issues[0].blocked_by, ["I_3"]);
+        assert_eq!(
+            snapshot.project_items,
+            [
+                project_item("P", 1, "Todo", 0),
+                project_item("P", 2, "Done", 0)
+            ]
+            .map(|r| ProjectItem {
+                node_id: r.node_id,
+                project_id: r.project_id,
+                content_id: r.content_id,
+                fields: r.fields,
+                updated_at: r.updated_at,
+            })
+        );
+
+        // A source no longer chosen leaves the snapshot and every fetch, though its rows stay.
+        engine
+            .set_sources(Sources {
+                repos: vec![],
+                projects: vec!["P".into()],
+            })
+            .await
+            .unwrap();
+        let narrowed = engine.snapshot().unwrap();
+        assert_eq!(narrowed.issues, []);
+        assert_eq!(narrowed.project_items.len(), 2);
+        assert_eq!(
+            engine.fetch(Entity::Issues, &["I_1".into()]).unwrap(),
+            Snapshot::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn changed_names_exactly_what_moved_and_fetch_returns_it_as_it_is_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        workspace(&github);
+        let clock = Arc::new(FakeClock::at(START));
+        let engine = Engine::open(
+            Config {
+                data_dir: dir.path().to_path_buf(),
+            },
+            Deps {
+                github: github.clone(),
+                clock: clock.clone(),
+            },
+        )
+        .unwrap();
+        engine.set_sources(chosen()).await.unwrap();
+        engine.advance(Attention::Focused).await;
+
+        // Someone renames issue 2 on GitHub.
+        let mut renamed = issue(2, 30);
+        renamed.title = "Renamed".into();
+        github.put_issue(renamed);
+        clock.advance(60_000);
+        let advanced = engine.advance(Attention::Focused).await;
+        let named: Vec<(Entity, Vec<String>)> = advanced
+            .changed
+            .by_entity()
+            .map(|(e, ids)| (e, ids.to_vec()))
+            .collect();
+        assert_eq!(named, [(Entity::Issues, vec!["I_2".to_string()])]);
+        let fetched = engine.fetch(Entity::Issues, &named[0].1).unwrap();
+        assert_eq!(ids(&fetched.issues), ["I_2"]);
+        assert_eq!(fetched.issues[0].title, "Renamed");
+        assert_eq!(fetched.project_items, [], "only what was asked");
+
+        // Then moves its item and links issue 3 under issue 1, past the links' interval.
+        github.put_project_item(project_item("P", 2, "In progress", 40));
+        github.put_links(&pard(), links(1, &[2, 3], &[]));
+        clock.advance(11 * 60_000);
+        let advanced = engine.advance(Attention::Focused).await;
+        let named: Vec<(Entity, Vec<String>)> = advanced
+            .changed
+            .by_entity()
+            .map(|(e, ids)| (e, ids.to_vec()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                (Entity::ProjectItems, vec!["PVTI_P_2".to_string()]),
+                (Entity::Links, vec!["I_1".to_string()])
+            ]
+        );
+        let item = engine.fetch(Entity::ProjectItems, &named[0].1).unwrap();
+        assert_eq!(item.issues, []);
+        assert_eq!(item.project_items.len(), 1);
+        assert_eq!(item.project_items[0].fields["Status"], "In progress");
+        let linked = engine.fetch(Entity::Links, &named[1].1).unwrap();
+        assert_eq!(ids(&linked.issues), ["I_1"]);
+        assert_eq!(linked.issues[0].sub_issues, ["I_2", "I_3"]);
+        assert_eq!(linked.issues[0].blocked_by, Vec::<String>::new());
+
+        // An id the cache does not have is left out.
+        assert_eq!(
+            engine.fetch(Entity::Issues, &["I_404".into()]).unwrap(),
+            Snapshot::default()
+        );
+    }
+
+    /// ADR-0006: the initial load must fit in 1 s with 2,000 issues. Prints the time; run with
+    /// `cargo test -p engine --release snapshot_of_2000 -- --nocapture` for the real number.
+    #[tokio::test]
+    async fn the_snapshot_of_2000_issues_reads_well_under_a_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        let engine = Engine::open(
+            Config {
+                data_dir: dir.path().to_path_buf(),
+            },
+            deps(&github),
+        )
+        .unwrap();
+        engine.set_sources(chosen()).await.unwrap();
+        let body =
+            "A paragraph of an issue body, about eighty characters long, repeated. ".repeat(14);
+        let issues = (1..=2_000)
+            .map(|n| {
+                let mut i = issue(n, 0);
+                i.body.clone_from(&body);
+                i.labels = vec!["bug".into(), "agent".into()];
+                i
+            })
+            .collect();
+        replica::apply_issues(&engine.storage.cache, issues).unwrap();
+        let items = (1..=2_000)
+            .map(|n| {
+                let mut item = project_item("P", n, "In progress", 0);
+                item.fields.insert("Priority".into(), "P1".into());
+                item
+            })
+            .collect();
+        replica::apply_project_items(&engine.storage.cache, items).unwrap();
+        let links = (1..=500)
+            .map(|n| links(n, &[n + 500], &[n + 1_000]))
+            .collect();
+        replica::apply_links(&engine.storage.cache, links).unwrap();
+
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "measures real elapsed time; the engine's Clock is simulated"
+        )]
+        let started = std::time::Instant::now();
+        let snapshot = engine.snapshot().unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(snapshot.issues.len(), 2_000);
+        assert_eq!(snapshot.project_items.len(), 2_000);
+        assert_eq!(snapshot.issues[0].sub_issues, ["I_501"]);
+        println!("snapshot of 2,000 issues and 2,000 items: {elapsed:?}");
+        assert!(elapsed.as_millis() < 1_000, "{elapsed:?}");
     }
 
     #[test]
