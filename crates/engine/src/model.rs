@@ -135,6 +135,19 @@ pub struct Issue {
     pub sub_issues: Vec<String>,
     /// `node_id`s of the issues it is blocked by, in id order.
     pub blocked_by: Vec<String>,
+    /// A change made in pard to its title, body or state, or its creation, not settled yet, or
+    /// the last one GitHub refused. The other fields already show a pending change (the
+    /// overlay, ADR-0008 decision 2).
+    pub write: Option<ItemWrite>,
+}
+
+/// The prefix of the temporary `node_id` of an issue created in pard and not confirmed yet. Its
+/// `number` is 0 until GitHub gives it one.
+pub const NEW_ISSUE_PREFIX: &str = "new-";
+
+/// The temporary `node_id` of the Project item of a new issue, named after the issue's.
+pub fn new_item_id(issue_id: &str) -> String {
+    format!("{issue_id}:item")
 }
 
 /// A Project item as the cache holds it. Its issue is `content_id`; Status, Priority and the
@@ -152,7 +165,7 @@ pub struct ProjectItem {
     pub write: Option<ItemWrite>,
 }
 
-/// Where the latest change made in pard to a Project item stands, for the UI.
+/// Where the latest change made in pard to a Project item or an issue stands, for the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemWrite {
     /// Waiting to be sent, or sent and not answered yet.
@@ -234,6 +247,10 @@ pub struct RemoteProject {
     pub id: String,
     pub title: String,
     pub fields: Vec<ProjectField>,
+    /// The repositories linked to the Project (`ProjectV2.repositories`): where pard creates its
+    /// issues (ADR-0013 decision 5).
+    #[serde(default)]
+    pub repositories: Vec<RepoRef>,
 }
 
 /// Which of a Project's fields play pard's status, priority and cycle (ADR-0013 decision 3).
@@ -296,4 +313,6 @@ pub struct ProjectInfo {
     pub iterations: Vec<FieldIteration>,
     /// True once the Project's fields were read: a missing field is then really missing.
     pub fields_loaded: bool,
+    /// The repositories linked to the Project, once read.
+    pub repositories: Vec<RepoRef>,
 }

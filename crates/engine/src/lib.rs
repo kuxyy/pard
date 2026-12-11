@@ -17,8 +17,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use db::DbError;
-pub use replica::{Changed, Entity};
-pub use send::{Action, ActionError, FieldRole};
+pub use replica::{Changed, Created, Entity};
+pub use send::{Action, ActionError, FieldRole, NewIssueProject};
 pub use sync::{Attention, InitialPhase, InitialRead, InitialReadListener};
 
 use clock::{Clock, Timestamp};
@@ -92,6 +92,9 @@ impl PriorityIcons {
 
 /// The `preference` key of [`PriorityIcons`].
 const PRIORITY_ICONS_KEY: &str = "priority_icons";
+
+/// The `preference` key of the repository the last issue created in pard went to.
+const LAST_ISSUE_REPO_KEY: &str = "last_issue_repo";
 
 /// Errors from [`Engine::open`].
 #[derive(Debug, thiserror::Error)]
@@ -258,13 +261,85 @@ impl Engine {
     /// once the write queue entry is in `state.db`, with what now shows something else. The
     /// Sender sends it at the next `advance`; the app wakes it.
     pub fn execute(&self, action: Action) -> Result<Changed, ActionError> {
-        let Action::SetField { project_id, .. } = &action;
+        match action {
+            Action::SetField {
+                issue_id,
+                project_id,
+                role,
+                option_id,
+            } => {
+                let project = self.chosen_project(&project_id)?;
+                send::propose(&self.storage, &project, issue_id, role, option_id)
+            }
+            Action::EditIssue {
+                issue_id,
+                title,
+                body,
+            } => send::propose_edit(&self.storage, &issue_id, title, body),
+            Action::SetIssueState { issue_id, state } => {
+                send::propose_state(&self.storage, &issue_id, state)
+            }
+            Action::CreateIssue {
+                temporary_id,
+                repo,
+                title,
+                body,
+                project,
+            } => {
+                let chosen = project
+                    .map(|p| Ok::<_, ActionError>((self.chosen_project(&p.project_id)?, p)))
+                    .transpose()?;
+                let changed = send::propose_create(
+                    &self.storage,
+                    temporary_id,
+                    repo.clone(),
+                    title,
+                    body,
+                    chosen
+                        .as_ref()
+                        .map(|(info, p)| (info, p.status.clone(), p.priority.clone())),
+                )?;
+                self.set_preference(LAST_ISSUE_REPO_KEY, &repo.full_name())?;
+                Ok(changed)
+            }
+        }
+    }
+
+    /// The repository the last issue created in pard went to, if any (ADR-0013 decision 5).
+    pub fn last_issue_repo(&self) -> Result<Option<RepoRef>, DbError> {
+        Ok(self.preference(LAST_ISSUE_REPO_KEY)?.and_then(|full| {
+            let (owner, name) = full.split_once('/')?;
+            Some(RepoRef::new(owner, name))
+        }))
+    }
+
+    fn preference(&self, key: &'static str) -> Result<Option<String>, DbError> {
+        self.storage.state.call(move |c| {
+            c.query_row("SELECT value FROM preference WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()
+        })
+    }
+
+    fn set_preference(&self, key: &'static str, value: &str) -> Result<(), DbError> {
+        let value = value.to_string();
+        self.storage.state.call(move |c| {
+            c.execute(
+                "INSERT INTO preference (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// A chosen Project with its fields and mapping, or why not.
+    fn chosen_project(&self, project_id: &str) -> Result<ProjectInfo, ActionError> {
         let sources = self.sources()?;
-        let project = self
-            .read_projects(&sources.projects, Some(std::slice::from_ref(project_id)))?
+        self.read_projects(&sources.projects, Some(&[project_id.to_string()]))?
             .pop()
-            .ok_or_else(|| ActionError::ProjectNotChosen(project_id.clone()))?;
-        send::propose(&self.storage, &project, action)
+            .ok_or_else(|| ActionError::ProjectNotChosen(project_id.to_string()))
     }
 
     /// Sends the due writes, then runs every read that is due, and says when to call again
@@ -380,11 +455,12 @@ impl Engine {
         let repos: Vec<String> = sources.repos.iter().map(RepoRef::full_name).collect();
         // The queue before the cache: an entry confirmed in between is then in the cache, and
         // one proposed in between comes with its own `changed`.
-        let pending = if matches!(part, Part::All | Part::ProjectItems) {
+        let pending = if matches!(part, Part::All | Part::ProjectItems | Part::Issues) {
             replica::overlay::parse(&replica::write_queue::entries(&self.storage.state)?)
         } else {
             Vec::new()
         };
+        let wanted = |id: &str| only.is_none_or(|only| only.iter().any(|o| o == id));
         let mut snapshot = self.storage.cache_reader.call(|c| {
             Ok(Snapshot {
                 issues: if matches!(part, Part::All | Part::Issues) {
@@ -405,11 +481,80 @@ impl Engine {
                 },
             })
         })?;
+        if matches!(part, Part::All | Part::ProjectItems) {
+            // An item a create's add is putting into a chosen Project.
+            snapshot.project_items.extend(
+                replica::overlay::added_items(&pending)
+                    .into_iter()
+                    .filter(|i| sources.projects.contains(&i.project_id) && wanted(&i.node_id)),
+            );
+        }
         replica::overlay::apply(&mut snapshot.project_items, &pending);
+        if matches!(part, Part::All | Part::Issues) {
+            self.overlay_issues(&mut snapshot.issues, &pending, &sources, &wanted)?;
+        }
         if matches!(part, Part::All | Part::Projects) {
             snapshot.projects = self.read_projects(&sources.projects, only)?;
         }
         Ok(snapshot)
+    }
+
+    /// Adds to `issues` what the queue adds (ADR-0008 decision 2): issues created in pard and
+    /// not confirmed, and issues a pending add brings into a chosen Project, then applies the
+    /// pending title, body and state changes.
+    fn overlay_issues(
+        &self,
+        issues: &mut Vec<model::Issue>,
+        pending: &[(replica::write_queue::Entry, send::Mutation)],
+        sources: &Sources,
+        wanted: &dyn Fn(&str) -> bool,
+    ) -> Result<(), DbError> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let shown: std::collections::HashSet<String> =
+            issues.iter().map(|i| i.node_id.clone()).collect();
+        let chosen = |project: &String| sources.projects.contains(project);
+        let added: Vec<String> = replica::overlay::added_items(pending)
+            .into_iter()
+            .filter(|i| chosen(&i.project_id))
+            .filter_map(|i| i.content_id)
+            .filter(|id| !id.starts_with(model::NEW_ISSUE_PREFIX) && !shown.contains(id))
+            .filter(|id| wanted(id))
+            .collect();
+        for id in added {
+            let remote = self
+                .storage
+                .cache_reader
+                .call(|c| replica::read_issue(c, &id))?;
+            if let Some(remote) = remote {
+                issues.push(model::Issue {
+                    node_id: remote.node_id,
+                    repo: remote.repo,
+                    number: remote.number,
+                    title: remote.title,
+                    body: remote.body,
+                    state: remote.state,
+                    labels: remote.labels,
+                    assignees: remote.assignees,
+                    updated_at: remote.updated_at,
+                    sub_issues: vec![],
+                    blocked_by: vec![],
+                    write: None,
+                });
+            }
+        }
+        issues.extend(
+            replica::overlay::created_issues(pending)
+                .into_iter()
+                .filter(|(issue, projects)| {
+                    (sources.repos.contains(&issue.repo) || projects.iter().any(chosen))
+                        && wanted(&issue.node_id)
+                })
+                .map(|(issue, _)| issue),
+        );
+        replica::overlay::apply_issues(issues, pending);
+        Ok(())
     }
 
     /// The chosen Projects (`ids`, in that order), narrowed to `only`: fields from `cache.db`,
@@ -1043,6 +1188,7 @@ mod tests {
                 updated_at: "2026-12-09T00:01:00Z".into(),
                 sub_issues: vec![],
                 blocked_by: vec![],
+                write: None,
             }
         );
         assert_eq!(snapshot.issues[0].sub_issues, ["I_2"]);

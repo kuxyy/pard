@@ -277,7 +277,9 @@ pub(crate) fn project_info(
     mapping: ProjectMapping,
 ) -> ProjectInfo {
     let fields_loaded = remote.is_some();
-    let (remote_title, fields) = remote.map(|p| (p.title, p.fields)).unwrap_or_default();
+    let (remote_title, fields, repositories) = remote
+        .map(|p| (p.title, p.fields, p.repositories))
+        .unwrap_or_default();
     let find = |id: &Option<String>| -> Option<&ProjectField> {
         let id = id.as_deref()?;
         fields.iter().find(|f| f.id == id)
@@ -326,6 +328,7 @@ pub(crate) fn project_info(
         mapping,
         fields: Vec::new(),
         fields_loaded,
+        repositories,
     };
     ProjectInfo { fields, ..info }
 }
