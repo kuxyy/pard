@@ -21,7 +21,7 @@ pub use sync::{Attention, InitialPhase, InitialRead, InitialReadListener};
 
 use clock::{Clock, Timestamp};
 use github::{AvailablePage, Github, GithubError, Usage};
-use model::{Issue, ProjectInfo, ProjectItem, ProjectMapping, RepoRef};
+use model::{Comment, Issue, ProjectInfo, ProjectItem, ProjectMapping, RepoRef};
 use rusqlite::OptionalExtension;
 use sync::{Scheduler, Scope};
 
@@ -47,13 +47,15 @@ pub struct Sources {
 }
 
 impl Sources {
-    /// A repository's issues and links, and a Project's items.
+    /// A repository's issues, comments and links, and a Project's items. Issues and items come
+    /// first, so the list fills before the detail's comments.
     fn scopes(&self) -> Vec<Scope> {
         let repos = self.repos.iter();
         repos
             .clone()
             .map(|r| Scope::Issues(r.clone()))
             .chain(self.projects.iter().map(|p| Scope::ProjectItems(p.clone())))
+            .chain(repos.clone().map(|r| Scope::Comments(r.clone())))
             .chain(repos.map(|r| Scope::Links(r.clone())))
             .collect()
     }
@@ -136,6 +138,8 @@ pub struct Snapshot {
     pub project_items: Vec<ProjectItem>,
     /// The chosen Projects, in source order, with their fields and mapping.
     pub projects: Vec<ProjectInfo>,
+    /// The comments of the chosen repositories' issues, by issue and then oldest first.
+    pub comments: Vec<Comment>,
 }
 
 /// At most this many pages of repositories (100 each) are listed for the picker.
@@ -330,13 +334,15 @@ impl Engine {
     }
 
     /// The entities a `changed { entity, ids }` named, as they are now. Issues for `Issues` and
-    /// `Links`, Project items for `ProjectItems`, Projects for `Projects`. An id left out of the
-    /// answer is no longer in the chosen sources: the UI drops it.
+    /// `Links`, Project items for `ProjectItems`, Projects for `Projects`, comments for
+    /// `Comments`. An id left out of the answer is no longer in the chosen sources: the UI drops
+    /// it.
     pub fn fetch(&self, entity: Entity, ids: &[String]) -> Result<Snapshot, DbError> {
         let part = match entity {
             Entity::Issues | Entity::Links => Part::Issues,
             Entity::ProjectItems => Part::ProjectItems,
             Entity::Projects => Part::Projects,
+            Entity::Comments => Part::Comments,
         };
         self.read(Some(ids), part)
     }
@@ -357,6 +363,11 @@ impl Engine {
                     Vec::new()
                 },
                 projects: Vec::new(),
+                comments: if matches!(part, Part::All | Part::Comments) {
+                    replica::read_comments(c, &repos, only)?
+                } else {
+                    Vec::new()
+                },
             })
         })?;
         if matches!(part, Part::All | Part::Projects) {
@@ -471,6 +482,7 @@ enum Part {
     Issues,
     ProjectItems,
     Projects,
+    Comments,
 }
 
 /// Project id → title, for every chosen Project; empty while unknown.
@@ -524,7 +536,7 @@ mod tests {
     use super::*;
     use crate::clock::FakeClock;
     use crate::github::FakeGithub;
-    use crate::github::fake::scenario::{issue, links, project_item};
+    use crate::github::fake::scenario::{comment, issue, links, project_item};
     use replica::write_queue::{self, Response};
 
     const START: Timestamp = Timestamp(1_796_774_400_000); // 2026-12-09 00:00 UTC
@@ -604,6 +616,9 @@ mod tests {
             github.put_project_item(project_item("P", n, "Todo", 0));
         }
         github.put_links(&pard(), links(1, &[2, 3], &[4]));
+        for id in 1..=120 {
+            github.put_comment(comment(id, id % 7 + 1, 0));
+        }
         let cfg = Config {
             data_dir: dir.path().to_path_buf(),
         };
@@ -632,6 +647,7 @@ mod tests {
             [
                 "issues of kuxyy/pard",
                 "items of Project P",
+                "comments of kuxyy/pard",
                 "links of kuxyy/pard"
             ]
         );
@@ -675,12 +691,13 @@ mod tests {
             [
                 (InitialPhase::Done, 3, Some(3), 250),
                 (InitialPhase::Done, 2, Some(2), 150),
+                (InitialPhase::Done, 2, Some(2), 120),
                 (InitialPhase::Done, 3, Some(3), 250),
             ]
         );
         assert_eq!(
             advanced.spent,
-            Usage::rest(5).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS)),
+            Usage::rest(7).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS)),
             "progress costs no call"
         );
 
@@ -701,6 +718,7 @@ mod tests {
             150
         );
         assert_eq!(count(&engine, "SELECT count(*) FROM issue_link"), 3);
+        assert_eq!(count(&engine, "SELECT count(*) FROM comment"), 120);
 
         // Done is kept: no more reports, in this run or the next.
         let reports = listen(&engine).await;
@@ -868,8 +886,8 @@ mod tests {
         let advanced = engine.advance(Attention::Focused).await;
         assert_eq!(
             advanced.failed.len(),
-            2,
-            "issues and links of an unknown repository"
+            3,
+            "issues, comments and links of an unknown repository"
         );
         assert_eq!(advanced.failed[0].what, "issues of kuxyy/pard");
         assert_eq!(
@@ -1090,6 +1108,68 @@ mod tests {
         // An id the cache does not have is left out.
         assert_eq!(
             engine.fetch(Entity::Issues, &["I_404".into()]).unwrap(),
+            Snapshot::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn comments_reach_the_snapshot_and_an_edit_comes_back_as_its_own_entity() {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        workspace(&github);
+        // Written out of order: the snapshot gives them by issue, then oldest first.
+        github.put_comment(comment(3, 1, 20));
+        github.put_comment(comment(1, 2, 5));
+        github.put_comment(comment(2, 1, 10));
+        let clock = Arc::new(FakeClock::at(START));
+        let engine = open_at(dir.path(), &github, &clock);
+        engine.set_sources(chosen()).await.unwrap();
+
+        let first = engine.advance(Attention::Focused).await;
+        assert_eq!(first.failed, []);
+        assert_eq!(first.changed.comments.len(), 3);
+        let snapshot = engine.snapshot().unwrap();
+        let order: Vec<(u64, &str)> = snapshot
+            .comments
+            .iter()
+            .map(|c| (c.issue_number, c.node_id.as_str()))
+            .collect();
+        assert_eq!(order, [(1, "IC_2"), (1, "IC_3"), (2, "IC_1")]);
+        assert_eq!(snapshot.comments[0], comment(2, 1, 10));
+
+        // Someone edits a comment on GitHub: one event, for that comment only.
+        let mut edited = comment(2, 1, 10);
+        edited.body = "Edited".into();
+        edited.updated_at = crate::github::fake::scenario::at(40);
+        github.put_comment(edited);
+        clock.advance(60_000);
+        let advanced = engine.advance(Attention::Focused).await;
+        let named: Vec<(Entity, Vec<String>)> = advanced
+            .changed
+            .by_entity()
+            .map(|(e, ids)| (e, ids.to_vec()))
+            .collect();
+        assert_eq!(named, [(Entity::Comments, vec!["IC_2".to_string()])]);
+        let fetched = engine.fetch(Entity::Comments, &named[0].1).unwrap();
+        assert_eq!(fetched.issues, [], "only what was asked");
+        assert_eq!(fetched.comments.len(), 1);
+        assert_eq!(fetched.comments[0].body, "Edited");
+        assert_eq!(
+            engine.fetch(Entity::Comments, &["IC_404".into()]).unwrap(),
+            Snapshot::default()
+        );
+
+        // A repository no longer chosen takes its comments out of the snapshot and every fetch.
+        engine
+            .set_sources(Sources {
+                repos: vec![],
+                projects: vec!["P".into()],
+            })
+            .await
+            .unwrap();
+        assert_eq!(engine.snapshot().unwrap().comments, []);
+        assert_eq!(
+            engine.fetch(Entity::Comments, &["IC_2".into()]).unwrap(),
             Snapshot::default()
         );
     }
@@ -1350,6 +1430,7 @@ mod tests {
                 "issues of kuxyy/pard",
                 "items of Project Old board",
                 "items of Project Roadmap",
+                "comments of kuxyy/pard",
                 "links of kuxyy/pard"
             ]
         );
@@ -1409,7 +1490,8 @@ mod tests {
         assert_eq!(failed.failed[0].what, "items of Project teste marco 0");
     }
 
-    /// ADR-0006: the initial load must fit in 1 s with 2,000 issues. Prints the time; run with
+    /// ADR-0006: the initial load must fit in 1 s with 2,000 issues (and 6,000 comments). Prints
+    /// the time; run with
     /// `cargo test -p engine --release snapshot_of_2000 -- --nocapture` for the real number.
     #[tokio::test]
     async fn the_snapshot_of_2000_issues_reads_well_under_a_second() {
@@ -1446,6 +1528,15 @@ mod tests {
             .map(|n| links(n, &[n + 500], &[n + 1_000]))
             .collect();
         replica::apply_links(&engine.storage.cache, links).unwrap();
+        let comments = (1..=6_000)
+            .map(|id| {
+                let mut c = comment(id, id % 2_000 + 1, 0);
+                c.body =
+                    "A comment of about two hundred characters, as agents write them. ".repeat(3);
+                c
+            })
+            .collect();
+        replica::apply_comments(&engine.storage.cache, comments).unwrap();
 
         #[expect(
             clippy::disallowed_methods,
@@ -1457,7 +1548,8 @@ mod tests {
         assert_eq!(snapshot.issues.len(), 2_000);
         assert_eq!(snapshot.project_items.len(), 2_000);
         assert_eq!(snapshot.issues[0].sub_issues, ["I_501"]);
-        println!("snapshot of 2,000 issues and 2,000 items: {elapsed:?}");
+        assert_eq!(snapshot.comments.len(), 6_000);
+        println!("snapshot of 2,000 issues, 2,000 items and 6,000 comments: {elapsed:?}");
         assert!(elapsed.as_millis() < 1_000, "{elapsed:?}");
     }
 

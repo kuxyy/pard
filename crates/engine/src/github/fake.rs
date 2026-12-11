@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use super::{
-    AvailablePage, AvailableProject, AvailableRepo, BoxFuture, Conditional, Github, GithubError,
-    ISSUES_PER_PAGE, IssuesPage, IssuesQuery, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage,
-    LinksQuery, Metered, PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, RateReading,
-    RateResource, Usage, Viewer,
+    AvailablePage, AvailableProject, AvailableRepo, BoxFuture, COMMENTS_PER_PAGE, CommentsPage,
+    CommentsQuery, Conditional, Github, GithubError, ISSUES_PER_PAGE, IssuesPage, IssuesQuery,
+    LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage, LinksQuery, Metered, PROJECT_ITEMS_PER_PAGE,
+    ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
 };
 use crate::model::{
-    IssueState, RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
+    Comment, IssueState, RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
 };
 
 #[derive(Debug, Default)]
@@ -43,6 +43,9 @@ struct Repo {
     links: BTreeMap<String, RemoteIssueLinks>,
     /// Bumped on every change, so an ETag from before the change no longer matches.
     version: u64,
+    /// Issue comments by `node_id`, with their own version for the comments list's ETag.
+    comments: BTreeMap<String, Comment>,
+    comments_version: u64,
 }
 
 impl FakeGithub {
@@ -71,7 +74,7 @@ impl FakeGithub {
         self.lock().rates.insert(reading.resource, reading);
     }
 
-    /// Makes every issues and links read of `repo` fail with `error` (a rate limit, say), or
+    /// Makes every issues, comments and links read of `repo` fail with `error` (a rate limit, say), or
     /// work again with `None`. A failed call is charged nothing.
     pub fn fail_reads_of(&self, repo: &RepoRef, error: Option<GithubError>) {
         let mut state = self.lock();
@@ -99,6 +102,26 @@ impl FakeGithub {
         let repo = state.repos.entry(issue.repo.clone()).or_default();
         repo.issues.insert(issue.number, issue);
         repo.version += 1;
+    }
+
+    /// Creates or replaces a comment, as if someone wrote or edited it on GitHub. Like GitHub,
+    /// the comment's issue keeps its `updated_at`: a test that models a new comment moves the
+    /// issue itself.
+    pub fn put_comment(&self, comment: Comment) {
+        let mut state = self.lock();
+        let repo = state.repos.entry(comment.repo.clone()).or_default();
+        repo.comments.insert(comment.node_id.clone(), comment);
+        repo.comments_version += 1;
+    }
+
+    /// Deletes a comment, as if someone deleted it on GitHub.
+    #[cfg(test)]
+    pub(crate) fn remove_comment(&self, repo: &RepoRef, node_id: &str) {
+        let mut state = self.lock();
+        if let Some(repo) = state.repos.get_mut(repo) {
+            repo.comments.remove(node_id);
+            repo.comments_version += 1;
+        }
     }
 
     /// Sets an issue's links, as if someone linked a sub-issue or a dependency on GitHub.
@@ -165,6 +188,14 @@ impl FakeGithub {
 fn etag(version: u64, query: &IssuesQuery) -> String {
     format!(
         "\"{version}:{}:{}\"",
+        query.since.as_deref().unwrap_or(""),
+        query.page
+    )
+}
+
+fn comments_etag(version: u64, query: &CommentsQuery) -> String {
+    format!(
+        "\"c{version}:{}:{}\"",
         query.since.as_deref().unwrap_or(""),
         query.page
     )
@@ -252,6 +283,78 @@ impl Github for FakeGithub {
                 Some(modified) => {
                     let usage = Usage::rest(1);
                     self.charge("list_issues", usage);
+                    Ok(Metered {
+                        value: modified,
+                        usage,
+                    })
+                }
+            }
+        })
+    }
+
+    fn list_issue_comments(
+        &self,
+        query: CommentsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<CommentsPage>>, GithubError>> {
+        Box::pin(async move {
+            self.scripted_failure("list_issue_comments", &query.repo)?;
+            let answer = {
+                let state = self.lock();
+                state.repos.get(&query.repo).map(|repo| {
+                    let current = comments_etag(repo.comments_version, &query);
+                    if query.etag.as_deref() == Some(current.as_str()) {
+                        return Conditional::NotModified;
+                    }
+                    let mut matching: Vec<&Comment> = repo
+                        .comments
+                        .values()
+                        .filter(|c| {
+                            query
+                                .since
+                                .as_deref()
+                                .is_none_or(|s| c.updated_at.as_str() >= s)
+                        })
+                        .collect();
+                    matching.sort_by(|a, b| {
+                        (&a.updated_at, a.database_id).cmp(&(&b.updated_at, b.database_id))
+                    });
+                    let page = usize::try_from(query.page.max(1) - 1).unwrap_or(usize::MAX);
+                    let start = page.saturating_mul(COMMENTS_PER_PAGE);
+                    let comments: Vec<Comment> = matching
+                        .iter()
+                        .skip(start)
+                        .take(COMMENTS_PER_PAGE)
+                        .map(|c| (*c).clone())
+                        .collect();
+                    let has_next = matching.len() > start.saturating_add(COMMENTS_PER_PAGE);
+                    let last_page = has_next
+                        .then(|| u32::try_from(matching.len().div_ceil(COMMENTS_PER_PAGE)).ok())
+                        .flatten();
+                    Conditional::Modified {
+                        value: CommentsPage {
+                            comments,
+                            has_next,
+                            last_page,
+                        },
+                        etag: Some(current),
+                    }
+                })
+            };
+            match answer {
+                None => {
+                    self.charge("list_issue_comments", Usage::rest(1));
+                    Err(GithubError::NotFound(query.repo.full_name()))
+                }
+                Some(Conditional::NotModified) => {
+                    self.charge("list_issue_comments", Usage::NONE);
+                    Ok(Metered {
+                        value: Conditional::NotModified,
+                        usage: Usage::NONE,
+                    })
+                }
+                Some(modified) => {
+                    let usage = Usage::rest(1);
+                    self.charge("list_issue_comments", usage);
                     Ok(Metered {
                         value: modified,
                         usage,
@@ -459,8 +562,8 @@ impl FakeGithub {
 #[cfg(test)]
 pub(crate) mod scenario {
     use crate::model::{
-        FieldIteration, FieldOption, IssueState, ProjectField, ProjectFieldType, RemoteIssue,
-        RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
+        Comment, FieldIteration, FieldOption, IssueState, ProjectField, ProjectFieldType,
+        RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
     };
 
     /// Issue `n` has the given sub-issues and blockers, by number.
@@ -488,6 +591,21 @@ pub(crate) mod scenario {
             state: IssueState::Open,
             labels: vec![],
             assignees: vec![],
+            updated_at: at(minute),
+        }
+    }
+
+    /// Comment `id` on issue `issue` of kuxyy/pard by `octo`, written and updated at `minute`.
+    pub(crate) fn comment(id: u64, issue: u64, minute: u32) -> Comment {
+        Comment {
+            node_id: format!("IC_{id}"),
+            database_id: id,
+            repo: repo(),
+            issue_number: issue,
+            author_login: "octo".into(),
+            author_avatar_url: "https://avatars.githubusercontent.com/u/2".into(),
+            body: format!("Comment {id}"),
+            created_at: at(minute),
             updated_at: at(minute),
         }
     }

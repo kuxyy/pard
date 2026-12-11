@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 7;
+const CACHE_SCHEMA_VERSION: i64 = 8;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -67,6 +67,22 @@ CREATE TABLE issue_link (
     to_id TEXT NOT NULL,
     PRIMARY KEY (from_id, kind, to_id)
 ) STRICT;
+
+-- Issue comments. The issue is named by repository and number, as GitHub's comment carries it;
+-- comments on pull requests are left out when read. `database_id` is GitHub's REST `id`.
+CREATE TABLE comment (
+    node_id TEXT PRIMARY KEY,
+    database_id INTEGER NOT NULL,
+    repo TEXT NOT NULL,
+    issue_number INTEGER NOT NULL,
+    author_login TEXT NOT NULL,
+    author_avatar_url TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX comment_by_issue ON comment (repo, issue_number);
 
 -- Where each Reader stopped, per scope (a repository, a Project). It lives in the cache on
 -- purpose: when the cache is rebuilt, the Readers start over with a full read.

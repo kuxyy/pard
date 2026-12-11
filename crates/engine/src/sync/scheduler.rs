@@ -23,7 +23,7 @@ use crate::model::RepoRef;
 use crate::replica::{self, Changed};
 
 use super::budget::{self, Budget, MINUTE_MS};
-use super::{OnPage, Read, SoFar, SyncError, issues, links, project_items};
+use super::{OnPage, Read, SoFar, SyncError, comments, issues, links, project_items};
 
 /// Whether the user is looking at the app (ADR-0004 point 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,15 +59,16 @@ pub struct InitialRead {
 /// Hears every scope's initial read, in the order of the sources.
 pub type InitialReadListener = Arc<dyn Fn(&[InitialRead]) + Send + Sync>;
 
-/// What one Reader reads: a repository's issues or links, or a Project's items.
+/// What one Reader reads: a repository's issues, comments or links, or a Project's items.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Scope {
     Issues(RepoRef),
     ProjectItems(String),
+    Comments(RepoRef),
     Links(RepoRef),
 }
 
-/// Issues and Project items: an agent's change shows up within 30 s while focused (PRD), so
+/// Issues, comments and Project items: an agent's change shows up within 30 s while focused (PRD), so
 /// 25 s leaves room for the read itself. In the background, every 5 minutes.
 pub(crate) const FOCUSED_MS: i64 = 25_000;
 pub(crate) const BACKGROUND_MS: i64 = 5 * 60_000;
@@ -86,6 +87,7 @@ impl Scope {
                 let name = title.filter(|t| !t.is_empty()).unwrap_or(project);
                 format!("items of Project {name}")
             }
+            Scope::Comments(repo) => format!("comments of {}", repo.full_name()),
             Scope::Links(repo) => format!("links of {}", repo.full_name()),
         }
     }
@@ -95,6 +97,7 @@ impl Scope {
         match self {
             Scope::Issues(repo) => (issues::READER, repo.full_name()),
             Scope::ProjectItems(project) => (project_items::READER, project.clone()),
+            Scope::Comments(repo) => (comments::READER, repo.full_name()),
             Scope::Links(repo) => (links::READER, repo.full_name()),
         }
     }
@@ -102,7 +105,7 @@ impl Scope {
     /// The limit its reads spend.
     fn resource(&self) -> RateResource {
         match self {
-            Scope::Issues(_) | Scope::ProjectItems(_) => RateResource::Rest,
+            Scope::Issues(_) | Scope::ProjectItems(_) | Scope::Comments(_) => RateResource::Rest,
             Scope::Links(_) => RateResource::Graphql,
         }
     }
@@ -169,7 +172,7 @@ impl Scheduler {
     pub(crate) fn describe(&self, scope: &Scope) -> String {
         let title = match scope {
             Scope::ProjectItems(project) => self.titles.get(project).map(String::as_str),
-            Scope::Issues(_) | Scope::Links(_) => None,
+            Scope::Issues(_) | Scope::Comments(_) | Scope::Links(_) => None,
         };
         scope.describe(title)
     }
@@ -280,6 +283,7 @@ impl Scheduler {
             Scope::ProjectItems(project) => {
                 project_items::read(github, cache, &storage.state, project, on_page).await
             }
+            Scope::Comments(repo) => comments::read(github, cache, repo, on_page).await,
             Scope::Links(repo) => links::read(github, cache, repo, on_page).await,
         }
     }
@@ -399,7 +403,7 @@ mod tests {
     use crate::clock::FakeClock;
     use crate::db::Storage;
     use crate::github::FakeGithub;
-    use crate::github::fake::scenario::{issue, project_item};
+    use crate::github::fake::scenario::{comment, issue, project_item};
     use crate::sync::budget::HOUR_MS;
 
     const START: Timestamp = Timestamp(1_796_774_400_000); // 2026-12-09 00:00 UTC
@@ -491,6 +495,55 @@ mod tests {
         i.node_id = format!("I_{r}_{n}");
         i.title = format!("Edited at minute {minute}");
         w.github.put_issue(i);
+    }
+
+    /// Gives every issue of the first `repos` repositories `per_issue` comments, written the day
+    /// before a minute apart, and reads their comments too.
+    fn with_comments(w: &mut World, repos: usize, issues: u64, per_issue: u64) {
+        for r in 0..repos {
+            for n in 1..=issues {
+                for k in 0..per_issue {
+                    let id = n * per_issue + k;
+                    let mut c = comment_on(r, id, n, 0);
+                    let minute = id % (24 * 60);
+                    c.created_at = format!("2026-12-08T{:02}:{:02}:00Z", minute / 60, minute % 60);
+                    c.updated_at.clone_from(&c.created_at);
+                    w.github.put_comment(c);
+                }
+            }
+        }
+        let mut scopes = w.scheduler.scopes.clone();
+        scopes.extend((0..repos).map(|r| Scope::Comments(repo(r))));
+        w.scheduler.set_scopes(scopes);
+    }
+
+    /// Comment `id` on issue `n` of repository `r`, updated at `minute`.
+    fn comment_on(r: usize, id: u64, n: u64, minute: u32) -> crate::model::Comment {
+        let mut c = comment(id, n, minute);
+        c.repo = repo(r);
+        c.node_id = format!("IC_{r}_{id}");
+        c
+    }
+
+    /// An agent comments on issue `n` of repository `r` now. On GitHub a new comment also moves
+    /// its issue's `updated_at`, so the issues read brings the issue again.
+    fn add_comment(w: &World, r: usize, id: u64, n: u64) {
+        let minute = u32::try_from((w.clock.now().0 - START.0) / 60_000).unwrap();
+        w.github.put_comment(comment_on(r, id, n, minute));
+        let mut i = issue(n, minute);
+        i.repo = repo(r);
+        i.node_id = format!("I_{r}_{n}");
+        w.github.put_issue(i);
+    }
+
+    /// An agent edits comment `id` (on issue `n`) of repository `r` now. The issue does not move.
+    fn edit_comment(w: &World, r: usize, id: u64, n: u64) {
+        let minute = u32::try_from((w.clock.now().0 - START.0) / 60_000).unwrap();
+        let mut c = comment_on(r, id, n, 0);
+        c.created_at = "2026-12-08T00:00:00Z".into();
+        c.body = format!("Edited at minute {minute}");
+        c.updated_at = crate::github::fake::scenario::at(minute);
+        w.github.put_comment(c);
     }
 
     /// Moves the clock to `wake`. A Scheduler that keeps asking to wake now would make the test
@@ -755,12 +808,15 @@ mod tests {
     }
 
     /// ADR-0004 point 5: a day of use against FakeGithub stays under 30% of each limit.
-    /// 10 repositories of 300 open issues, with their links, and 3 Projects of 300 items; 8 focused hours with an agent
-    /// change every 2 minutes, then 16 hours in the background with one every 10. Changes
-    /// alternate between editing an issue and moving a Project item.
+    /// 10 repositories of 300 open issues, with their links and 2 comments per issue, and 3
+    /// Projects of 300 items; 8 focused hours with an agent change every 2 minutes, then 16 hours
+    /// in the background with one every 10. Every other change moves a Project item; the others
+    /// rotate between editing an issue, writing a comment (which moves its issue too) and editing
+    /// a comment.
     #[tokio::test]
     async fn a_simulated_day_stays_under_30_percent_of_each_limit() {
         let mut w = world_with_projects(10, 300, 3, 300, 10);
+        with_comments(&mut w, 10, 300, 2);
         let target = Budget::target();
         let day_end = START.0 + 24 * 60 * 60_000;
         let mut next_edit = START.0 + 60_000;
@@ -768,8 +824,9 @@ mod tests {
         let mut wake = START;
         let mut peak = Usage::NONE;
         // Change events seen, and changes made, per kind.
-        let (mut issue_events, mut item_events) = (0_usize, 0_usize);
+        let (mut issue_events, mut item_events, mut comment_events) = (0_usize, 0_usize, 0_usize);
         let (mut issue_edits, mut item_moves) = (0_usize, 0_usize);
+        let (mut new_comments, mut comment_edits) = (0_usize, 0_usize);
         while w.clock.now().0 < day_end {
             let now = w.clock.now();
             let focused = now.0 - START.0 < 8 * 60 * 60_000;
@@ -780,12 +837,26 @@ mod tests {
             };
             if now.0 >= next_edit {
                 edits += 1;
-                if edits.is_multiple_of(2) {
-                    edit(&w, usize::try_from(edits % 10).unwrap(), edits % 300 + 1);
-                    issue_edits += 1;
-                } else {
-                    move_item(&w, usize::try_from(edits % 3).unwrap(), edits % 300 + 1);
+                let (r, n) = (usize::try_from(edits % 10).unwrap(), edits % 300 + 1);
+                if !edits.is_multiple_of(2) {
+                    move_item(&w, usize::try_from(edits % 3).unwrap(), n);
                     item_moves += 1;
+                } else {
+                    match (edits / 2) % 3 {
+                        0 => {
+                            edit(&w, r, n);
+                            issue_edits += 1;
+                        }
+                        1 => {
+                            add_comment(&w, r, 10_000 + edits, n);
+                            new_comments += 1;
+                        }
+                        _ => {
+                            // Comment `2n` is on issue `n` (`with_comments`).
+                            edit_comment(&w, r, 2 * n, n);
+                            comment_edits += 1;
+                        }
+                    }
                 }
                 next_edit += if focused { 2 * 60_000 } else { 10 * 60_000 };
             }
@@ -795,6 +866,7 @@ mod tests {
                 wake = advanced.next_wake;
                 issue_events += advanced.changed.issues.len();
                 item_events += advanced.changed.project_items.len();
+                comment_events += advanced.changed.comments.len();
             }
             let hour = w.scheduler.spent_last_hour();
             peak.rest_requests = peak.rest_requests.max(hour.rest_requests);
@@ -802,10 +874,13 @@ mod tests {
             sleep_until(&w, Timestamp(wake.0.min(next_edit)));
         }
         assert!(edits > 300, "the day had real activity: {edits} edits");
-        // Every change reached the cache exactly once: the first read of 3,000 issues and 900
-        // items, then one event per change (no two changes to one id fall in the same interval).
-        assert_eq!(issue_events, 3_000 + issue_edits);
+        // Every change reached the cache exactly once: the first read of 3,000 issues, 900 items
+        // and 6,000 comments, then one event per change (no two changes to one id fall in the
+        // same interval); a new comment is also an issue change.
+        assert!(new_comments > 50 && comment_edits > 50);
+        assert_eq!(issue_events, 3_000 + issue_edits + new_comments);
         assert_eq!(item_events, 900 + item_moves);
+        assert_eq!(comment_events, 6_000 + new_comments + comment_edits);
         assert!(
             peak.rest_requests <= target.rest_requests
                 && peak.graphql_points <= target.graphql_points,
