@@ -8,7 +8,7 @@
 //! ```
 //!
 //! The oldest entry that is `pending` or `unknown` goes first, and the ones after it wait: an
-//! `unknown` create is looked up ([`Next::Lookup`]) before anything queued after it is sent.
+//! `unknown` create is looked up ([`Next::Unknown`]) before anything queued after it is sent.
 //!
 //! Confirming touches both files, and no transaction is atomic across them in WAL mode. So it
 //! takes three ordered steps, each safe to repeat after a crash:
@@ -28,7 +28,8 @@ use rusqlite::{OptionalExtension, params};
 use super::Newer;
 use crate::clock::Timestamp;
 use crate::db::{DbError, Storage, Writer};
-use crate::model::{RemoteIssue, RemoteProjectItem};
+use crate::model::{Comment, RemoteIssue, RemoteProjectItem};
+use crate::replica::Changed;
 
 /// The id of a write queue entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,21 @@ pub(crate) struct MutationId(pub(crate) i64);
 pub(crate) enum Response {
     Issue(RemoteIssue),
     ProjectItem(RemoteProjectItem),
+    /// A post: the comment as GitHub answered it (or as a lookup found it), and the id the UI
+    /// gave it while pending. The issue's new `updatedAt` is not written: the date alone would
+    /// hide a change made to the issue on GitHub since the last read, so the issues reader
+    /// brings the issue as usual.
+    CommentPosted {
+        local_id: String,
+        comment: Comment,
+    },
+    CommentEdited {
+        edited_comment: Comment,
+    },
+    /// GitHub answers a delete with nothing: the comment leaves the cache.
+    CommentDeleted {
+        deleted_comment: String,
+    },
 }
 
 impl Response {
@@ -49,6 +65,9 @@ impl Response {
         match self {
             Response::Issue(i) => &i.node_id,
             Response::ProjectItem(i) => &i.node_id,
+            Response::CommentPosted { comment, .. } => &comment.node_id,
+            Response::CommentEdited { edited_comment } => &edited_comment.node_id,
+            Response::CommentDeleted { deleted_comment } => deleted_comment,
         }
     }
 
@@ -56,7 +75,29 @@ impl Response {
         match self {
             Response::Issue(i) => &i.updated_at,
             Response::ProjectItem(i) => &i.updated_at,
+            Response::CommentPosted { comment, .. } => &comment.updated_at,
+            Response::CommentEdited { edited_comment } => &edited_comment.updated_at,
+            Response::CommentDeleted { .. } => "",
         }
+    }
+
+    /// What the UI must fetch again once this is in the cache.
+    pub(crate) fn changed(&self) -> Changed {
+        let mut changed = Changed::default();
+        match self {
+            Response::Issue(i) => changed.issues.push(i.node_id.clone()),
+            Response::ProjectItem(i) => changed.project_items.push(i.node_id.clone()),
+            Response::CommentPosted { local_id, comment } => {
+                changed.comments = vec![local_id.clone(), comment.node_id.clone()];
+            }
+            Response::CommentEdited { edited_comment } => {
+                changed.comments.push(edited_comment.node_id.clone());
+            }
+            Response::CommentDeleted { deleted_comment } => {
+                changed.comments.push(deleted_comment.clone());
+            }
+        }
+        changed
     }
 }
 
@@ -122,22 +163,23 @@ pub(crate) enum Next {
         payload: String,
         attempts: u32,
     },
-    /// The oldest entry is `unknown`: GitHub may have carried it out without answering. It
-    /// stays `unknown`; the Sender looks it up before anything after it goes.
-    Lookup {
+    /// The oldest `pending` or `unknown` entry waits until then (a backoff, or the time to look
+    /// up a create or a post); the ones after it wait too, so the queue keeps its order.
+    Wait(Timestamp),
+    /// The oldest unsettled entry is `unknown` (sent, its answer lost) and its wait is over:
+    /// the Sender must find out whether GitHub has it. It stays `unknown` meanwhile, and the
+    /// entries after it wait, so a resend can never land after a later change.
+    Unknown {
         id: MutationId,
         payload: String,
         attempts: u32,
     },
-    /// The oldest `pending` or `unknown` entry waits until then (a backoff, or the time to look
-    /// up a create); the ones after it wait too, so the queue keeps its order.
-    Wait(Timestamp),
     Empty,
 }
 
-/// Takes the oldest entry that is `pending` or `unknown`, if its wait is over at `now`: a
-/// `pending` one is marked `sending`, in the same transaction; an `unknown` one is handed over
-/// for a lookup.
+/// Takes the oldest `pending` entry and marks it `sending`, in one transaction, if its wait is
+/// over at `now`. An older `unknown` entry comes first ([`Next::Unknown`]), or holds the queue
+/// until its wait is over.
 pub(crate) fn take_next(state: &Writer, now: Timestamp) -> Result<Next, DbError> {
     state.call(move |c| {
         let tx = c.transaction()?;
@@ -160,7 +202,7 @@ pub(crate) fn take_next(state: &Writer, now: Timestamp) -> Result<Next, DbError>
         let next = match next {
             None => Next::Empty,
             Some((_, _, _, not_before, _)) if not_before > now => Next::Wait(not_before),
-            Some((id, payload, attempts, _, true)) => Next::Lookup {
+            Some((id, payload, attempts, _, true)) => Next::Unknown {
                 id,
                 payload,
                 attempts,
@@ -341,6 +383,77 @@ pub(crate) fn resend(state: &Writer, ids: Vec<MutationId>) -> Result<(), DbError
     })
 }
 
+/// Adds a mutation as `pending` and, in the same transaction, runs `also` on `state.db` (a post
+/// clears its draft there, so the text is never both queued and still in the box after a crash).
+pub(crate) fn enqueue_and(
+    state: &Writer,
+    payload: String,
+    also: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<()> + Send + 'static,
+) -> Result<MutationId, DbError> {
+    state.call(move |c| {
+        let tx = c.transaction()?;
+        tx.execute(
+            "INSERT INTO write_queue (state, payload) VALUES ('pending', ?1)",
+            [payload],
+        )?;
+        let id = MutationId(tx.last_insert_rowid());
+        also(&tx)?;
+        tx.commit()?;
+        Ok(id)
+    })
+}
+
+/// [`reject`], and in the same transaction runs `also` on `state.db` (a refused post puts its
+/// text back in the draft).
+pub(crate) fn reject_and(
+    state: &Writer,
+    id: MutationId,
+    reason: String,
+    also: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<()> + Send + 'static,
+) -> Result<(), DbError> {
+    state.call(move |c| {
+        let tx = c.transaction()?;
+        tx.execute(
+            "UPDATE write_queue SET state = 'rejected', error = ?2 WHERE id = ?1",
+            params![id.0, reason],
+        )?;
+        also(&tx)?;
+        tx.commit()
+    })
+}
+
+/// Gives an entry a new payload, whatever its state: the Sender keeps there what it learns
+/// about a post (when it was first sent, how many lookups found nothing).
+pub(crate) fn set_payload(state: &Writer, id: MutationId, payload: String) -> Result<(), DbError> {
+    state.call(move |c| {
+        c.execute(
+            "UPDATE write_queue SET payload = ?2 WHERE id = ?1",
+            params![id.0, payload],
+        )?;
+        Ok(())
+    })
+}
+
+/// The answer to a send was lost: the entry is `unknown` until `not_before`, when the Sender
+/// looks for it on GitHub, and keeps `error` for the UI. `attempts` counts the lookups that
+/// failed in a row, for their backoff.
+pub(crate) fn mark_unknown(
+    state: &Writer,
+    id: MutationId,
+    attempts: u32,
+    error: String,
+    not_before: Timestamp,
+) -> Result<(), DbError> {
+    state.call(move |c| {
+        c.execute(
+            "UPDATE write_queue SET state = 'unknown', attempts = ?2, error = ?3, not_before = ?4
+             WHERE id = ?1",
+            params![id.0, attempts, error, not_before.0],
+        )?;
+        Ok(())
+    })
+}
+
 /// Step 1: the entry becomes `confirmed` and keeps the response, so steps 2 and 3 can be
 /// finished after a crash without asking GitHub again.
 #[cfg(test)]
@@ -390,6 +503,15 @@ pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool,
         Response::ProjectItem(item) => {
             super::upsert_project_items(cache, vec![item], Newer::OrSame)?
         }
+        Response::CommentPosted { comment, .. } => {
+            super::upsert_comments(cache, vec![comment], Newer::OrSame)?
+        }
+        Response::CommentEdited { edited_comment } => {
+            super::upsert_comments(cache, vec![edited_comment], Newer::OrSame)?
+        }
+        Response::CommentDeleted { deleted_comment } => {
+            super::delete_comment(cache, deleted_comment)?
+        }
     };
     Ok(!changed.is_empty())
 }
@@ -403,7 +525,6 @@ pub(crate) fn remove(state: &Writer, id: MutationId) -> Result<(), DbError> {
 }
 
 /// The three steps in order, for the Sender once GitHub confirms.
-#[cfg(test)]
 pub(crate) fn confirm(
     storage: &Storage,
     id: MutationId,
@@ -441,7 +562,7 @@ pub(crate) fn recover(storage: &Storage) -> Result<Recovered, DbError> {
     })?;
     let (finished, unknown) = finish_halfway(storage)?;
     Ok(Recovered {
-        finished: finished.issues.len() + finished.project_items.len(),
+        finished: finished.len(),
         unknown,
     })
 }
@@ -449,9 +570,9 @@ pub(crate) fn recover(storage: &Storage) -> Result<Recovered, DbError> {
 /// Finishes what was left halfway: every `confirmed` entry (steps 2 and 3), and every `sending`
 /// entry becomes `unknown`. On open after a crash ([`recover`]), and at the start of every send
 /// in a run, after a database error cut a send or a confirmation short: the Sender runs one
-/// send at a time, so no entry is `sending` between two of them. Returns the objects of the
+/// send at a time, so no entry is `sending` between two of them. Returns the responses of the
 /// finished entries and how many became `unknown`.
-pub(crate) fn finish_halfway(storage: &Storage) -> Result<(super::Changed, usize), DbError> {
+pub(crate) fn finish_halfway(storage: &Storage) -> Result<(Vec<Response>, usize), DbError> {
     let unknown = storage.state.call(|c| {
         c.execute(
             "UPDATE write_queue SET state = 'unknown' WHERE state = 'sending'",
@@ -475,12 +596,9 @@ pub(crate) fn finish_halfway(storage: &Storage) -> Result<(super::Changed, usize
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
     })?;
-    let mut finished = super::Changed::default();
+    let mut finished = Vec::new();
     for (id, response) in confirmed {
-        match &response {
-            Response::Issue(i) => finished.issues.push(i.node_id.clone()),
-            Response::ProjectItem(i) => finished.project_items.push(i.node_id.clone()),
-        }
+        finished.push(response.clone());
         apply_response(&storage.cache, response)?;
         remove(&storage.state, id)?;
     }
@@ -517,7 +635,7 @@ mod tests {
     fn take(state: &Writer) -> Option<(MutationId, String)> {
         match take_next(state, NOW).unwrap() {
             Next::Due { id, payload, .. } => Some((id, payload)),
-            Next::Wait(_) | Next::Empty | Next::Lookup { .. } => None,
+            Next::Wait(_) | Next::Unknown { .. } | Next::Empty => None,
         }
     }
 
@@ -774,7 +892,7 @@ mod tests {
         );
         assert_eq!(
             take_next(&storage.state, later).unwrap(),
-            Next::Lookup {
+            Next::Unknown {
                 id: create,
                 payload: "create, sent".into(),
                 attempts: 0

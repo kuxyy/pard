@@ -113,7 +113,7 @@ async fn an_edit_shows_at_once_and_is_never_read_again() {
         START.to_iso(),
         "GitHub's answer, with its date"
     );
-    let remote = w.github.issue("I_1").unwrap();
+    let remote = w.github.issue_by_id("I_1").unwrap();
     assert_eq!(
         (remote.title.as_str(), remote.body.as_str()),
         ("Renamed", "New body")
@@ -212,7 +212,7 @@ async fn title_and_body_conflict_separately() {
     w.github
         .fail_next_writes(vec![GithubError::Network("offline".into())]);
     edit(&w.engine, 1, Some("Renamed"), Some("Mine"));
-    let mut theirs = w.github.issue("I_1").unwrap();
+    let mut theirs = w.github.issue_by_id("I_1").unwrap();
     theirs.body = "Theirs".into();
     theirs.updated_at = crate::clock::Timestamp(START.0 + 20_000).to_iso();
     w.github.put_issue(theirs);
@@ -235,7 +235,7 @@ async fn title_and_body_conflict_separately() {
             reason: "Description was changed on GitHub first".into()
         })
     );
-    assert_eq!(w.github.issue("I_1").unwrap().body, "Theirs");
+    assert_eq!(w.github.issue_by_id("I_1").unwrap().body, "Theirs");
 }
 
 #[tokio::test]
@@ -250,7 +250,10 @@ async fn an_issue_is_closed_and_reopened() {
     w.engine.execute(state(IssueState::Closed)).unwrap();
     assert_eq!(issue(&w.engine, "I_1").unwrap().state, IssueState::Closed);
     w.engine.advance(Attention::Focused).await;
-    assert_eq!(w.github.issue("I_1").unwrap().state, IssueState::Closed);
+    assert_eq!(
+        w.github.issue_by_id("I_1").unwrap().state,
+        IssueState::Closed
+    );
 
     assert!(
         w.engine
@@ -267,7 +270,7 @@ async fn an_issue_is_closed_and_reopened() {
     );
     let shown = issue(&w.engine, "I_1").unwrap();
     assert_eq!((shown.state, shown.write), (IssueState::Open, None));
-    assert_eq!(w.github.issue("I_1").unwrap().state, IssueState::Open);
+    assert_eq!(w.github.issue_by_id("I_1").unwrap().state, IssueState::Open);
 }
 
 /// ADR-0013 decision 5: the new issue shows at once with its temporary id, number 0 and its

@@ -128,11 +128,10 @@ pub enum GithubError {
     /// sent again.
     #[error("could not reach GitHub: {0}")]
     Network(String),
-    /// The request may have reached GitHub, but no answer came back: a timeout, a connection
-    /// dropped after sending, or GitHub's own `502` or `504`. A write may have been carried out
-    /// (api-proof.md › Issue writes): one that is not idempotent, a create, is looked up before it
-    /// is sent again.
-    #[error("GitHub did not answer: {0}")]
+    /// A write left, and no answer came back: a client timeout, a connection dropped after the
+    /// request was sent, or GitHub's own `502` or `504`. GitHub may or may not have carried it
+    /// out (api-proof.md › Issue writes). Only writes give it; a read that fails so is `Network`.
+    #[error("GitHub's answer never arrived: {0}")]
     NoAnswer(String),
     #[error("GitHub answered something unexpected: {0}")]
     Unexpected(String),
@@ -348,6 +347,46 @@ pub struct CreatedIssueQuery {
 /// `rateLimit { cost }`.
 pub const MUTATION_POINTS: u32 = 1;
 
+/// A new comment on an issue: GraphQL `addComment`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewComment {
+    /// The issue's `node_id`, the mutation's `subjectId`.
+    pub issue_id: String,
+    pub repo: RepoRef,
+    pub issue_number: u64,
+    /// Markdown.
+    pub body: String,
+}
+
+/// What `addComment` answers: the comment, and its issue's new `updatedAt`, which a comment
+/// moves (api-proof.md › Issue writes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostedComment {
+    pub comment: Comment,
+    pub issue_id: String,
+    pub issue_updated_at: String,
+}
+
+/// A new body for a comment: GraphQL `updateIssueComment`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentEdit {
+    pub comment_id: String,
+    /// Where the comment is, as the cache names it; GitHub's answer says it too.
+    pub repo: RepoRef,
+    pub issue_number: u64,
+    pub body: String,
+}
+
+/// `GET /repos/{owner}/{repo}/issues/{number}/comments?since=…`: one issue's comments, oldest
+/// first. Used only to look up a post whose answer was lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueCommentsQuery {
+    pub repo: RepoRef,
+    pub issue_number: u64,
+    /// Only comments updated at or after this time.
+    pub since: Option<String>,
+}
+
 /// The port. Methods grow with the Readers and the Sender that need them.
 pub trait Github: Send + Sync {
     /// Who the token belongs to. GraphQL `viewer { login }`, 1 point.
@@ -439,4 +478,29 @@ pub trait Github: Send + Sync {
         &self,
         query: CreatedIssueQuery,
     ) -> BoxFuture<'_, Result<Metered<Option<RemoteIssue>>, GithubError>>;
+
+    /// Posts a comment and answers it with every column the cache keeps, plus the issue's new
+    /// `updatedAt`. [`MUTATION_POINTS`]. Not idempotent: GitHub has no idempotency key, so a
+    /// lost answer ([`GithubError::NoAnswer`]) is looked up, never resent blindly.
+    fn add_comment(
+        &self,
+        comment: NewComment,
+    ) -> BoxFuture<'_, Result<Metered<PostedComment>, GithubError>>;
+
+    /// Replaces a comment's body and answers the comment as it is now. [`MUTATION_POINTS`].
+    fn update_comment(
+        &self,
+        edit: CommentEdit,
+    ) -> BoxFuture<'_, Result<Metered<Comment>, GithubError>>;
+
+    /// Deletes a comment; GitHub answers nothing more. `NotFound` when it is gone already.
+    /// [`MUTATION_POINTS`].
+    fn delete_comment(&self, comment_id: String)
+    -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    /// One issue's comments since a time. 1 REST request.
+    fn list_comments_of_issue(
+        &self,
+        query: IssueCommentsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Vec<Comment>>, GithubError>>;
 }

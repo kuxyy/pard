@@ -2,6 +2,7 @@
 //! token in the OS keychain and drives the engine's time with the `advance` loop.
 //! No business rules and no SQL here; those live in the engine.
 
+mod comments;
 mod keychain;
 mod sync_loop;
 
@@ -477,6 +478,9 @@ pub struct CommentView {
     /// GitHub's ISO 8601 UTC text.
     pub created_at: String,
     pub updated_at: String,
+    /// Where a post, edit or delete made in pard stands while it is not settled, or the last one
+    /// GitHub refused.
+    pub write: Option<comments::CommentWriteView>,
 }
 
 /// The store's entities: all of them from `snapshot`, the ids asked for from `fetch`.
@@ -549,6 +553,11 @@ impl SnapshotView {
                 .comments
                 .into_iter()
                 .map(|c| CommentView {
+                    write: snapshot
+                        .comment_writes
+                        .get(&c.node_id)
+                        .cloned()
+                        .map(comments::CommentWriteView::from_engine),
                     node_id: c.node_id,
                     repo: c.repo.full_name(),
                     issue_number: u32::try_from(c.issue_number).unwrap_or(u32::MAX),
@@ -1142,7 +1151,13 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             edit_issue,
             set_issue_state,
             create_issue,
-            last_issue_repo
+            last_issue_repo,
+            comments::viewer,
+            comments::comment_draft,
+            comments::set_comment_draft,
+            comments::post_comment,
+            comments::edit_comment,
+            comments::delete_comment
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
@@ -1411,6 +1426,7 @@ mod tests {
                 created_at: "2026-12-09T10:00:00Z".into(),
                 updated_at: "2026-12-09T11:00:00Z".into(),
             }],
+            comment_writes: Default::default(),
         });
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(
@@ -1493,6 +1509,7 @@ mod tests {
                     "body": "Looks good",
                     "created_at": "2026-12-09T10:00:00Z",
                     "updated_at": "2026-12-09T11:00:00Z",
+                    "write": null,
                 }],
             })
         );
@@ -1574,6 +1591,7 @@ mod tests {
                     updated_at: "2026-12-09T10:00:00Z".into(),
                 })
                 .collect(),
+            comment_writes: Default::default(),
         };
         #[expect(
             clippy::disallowed_methods,

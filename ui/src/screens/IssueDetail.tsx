@@ -1,4 +1,4 @@
-import { memo, useDeferredValue, useEffect, useRef, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
@@ -7,7 +7,8 @@ import { Avatar } from "./Avatar.tsx";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
-import type { Comment } from "../store/store.ts";
+import { IssueComments, type MarkdownSetup } from "./IssueComments.tsx";
+import type { CommentWrites } from "./use-comment-writes.ts";
 import { labelColor, longDate, type IssueDetail as Detail, type Related } from "./issue-detail.ts";
 import { writeNote, type FieldRole } from "./field-edit.ts";
 import { hasEdits } from "./issue-edit.ts";
@@ -29,6 +30,8 @@ interface Props {
   onCancelEdit: () => void;
   /** The close or reopen button; `Shift+C` does the same. */
   onToggleState: () => void;
+  /** Post, edit and delete comments (`IssueComments.tsx`). */
+  commentWrites: CommentWrites;
 }
 
 // GitHub-flavoured Markdown with GitHub's safe HTML subset: rehype-raw parses the raw HTML, then
@@ -46,6 +49,7 @@ const COMPONENTS: Components = {
     </a>
   ),
 };
+const MARKDOWN: MarkdownSetup = { remarkPlugins: PLUGINS, rehypePlugins: HTML_PLUGINS, components: COMPONENTS };
 
 /**
  * The issue detail, read-only: title, key, state and the Markdown description, with the Project
@@ -62,6 +66,7 @@ export function IssueDetail({
   onSaveText,
   onCancelEdit,
   onToggleState,
+  commentWrites,
 }: Props) {
   const { issue, key, status, priority, cycle, projects } = detail;
   const note = writeNote(detail.write);
@@ -100,7 +105,8 @@ export function IssueDetail({
           {!editing && (
             <span className="detail-hint">
               <kbd className="key">E</kbd> edit <kbd className="key">J</kbd>
-              <kbd className="key">K</kbd> next, previous <kbd className="key">Esc</kbd> back
+              <kbd className="key">K</kbd> next, previous <kbd className="key">R</kbd> comment{" "}
+              <kbd className="key">Esc</kbd> back
             </span>
           )}
         </nav>
@@ -150,7 +156,14 @@ export function IssueDetail({
             </div>
           </>
         )}
-        <Comments key={key} comments={detail.comments} />
+        <IssueComments
+          key={key}
+          issue={issue}
+          comments={detail.comments}
+          writes={commentWrites}
+          markdown={MARKDOWN}
+          onLeave={() => scroller.current?.focus()}
+        />
       </div>
 
       <aside className="detail-side" aria-label="Fields">
@@ -299,49 +312,3 @@ function Links({ name, links, onOpen }: { name: string; links: Related[]; onOpen
     </div>
   );
 }
-
-const NO_COMMENTS: readonly Comment[] = [];
-
-/**
- * The issue's comments, oldest first, below the description; nothing at all when there are none.
- * The list renders just after the detail (a deferred value), so an issue with many comments still
- * opens at once; a new issue remounts it (`key`), so it never shows the previous issue's comments.
- */
-function Comments({ comments }: { comments: readonly Comment[] }) {
-  const shown = useDeferredValue(comments, NO_COMMENTS);
-  if (comments.length === 0) return null;
-  return (
-    <section className="detail-comments" aria-label="Comments">
-      <h2 className="detail-section-heading">
-        Comments <span className="secondary">{comments.length}</span>
-      </h2>
-      <ol className="comment-list">
-        {shown.map((c) => (
-          <CommentItem key={c.node_id} comment={c} />
-        ))}
-      </ol>
-    </section>
-  );
-}
-
-/** One comment; a patch re-renders only the comments it replaced. */
-const CommentItem = memo(function CommentItem({ comment: c }: { comment: Comment }) {
-  return (
-    <li className="comment" aria-label={`Comment by ${c.author_login}`}>
-      <div className="comment-head">
-        <Avatar assignee={{ login: c.author_login, avatar_url: c.author_avatar_url }} size={18} />
-        <span className="comment-author">{c.author_login}</span>
-        <time className="secondary" dateTime={c.created_at} title={c.created_at}>
-          {longDate(c.created_at)}
-        </time>
-      </div>
-      {c.body.trim() !== "" && (
-        <div className="markdown comment-body">
-          <Markdown remarkPlugins={PLUGINS} rehypePlugins={HTML_PLUGINS} components={COMPONENTS}>
-            {c.body}
-          </Markdown>
-        </div>
-      )}
-    </li>
-  );
-});

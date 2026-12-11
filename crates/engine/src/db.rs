@@ -150,6 +150,14 @@ const STATE_MIGRATIONS: &[&str] = &[
     "ALTER TABLE write_queue ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE write_queue ADD COLUMN error TEXT;
      ALTER TABLE write_queue ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0;",
+    // Text being written in pard and not sent yet (architecture.md › Data model), by what it is
+    // for: `comment:<issue node_id>` for an issue's comment box. `sha` is a document's source,
+    // for later.
+    "CREATE TABLE draft (
+        key TEXT PRIMARY KEY,
+        body TEXT NOT NULL,
+        sha TEXT
+    ) STRICT;",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").

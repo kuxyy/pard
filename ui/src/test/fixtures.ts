@@ -38,6 +38,7 @@ export function comment(id: number, number: number, minute: number, extra: Parti
     body: `Comment ${id}`,
     created_at: at,
     updated_at: at,
+    write: null,
     ...extra,
   };
 }

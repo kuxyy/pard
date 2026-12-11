@@ -14,6 +14,7 @@
 //! run (1 point), and the answer is kept in memory.
 
 pub mod auth;
+mod comment_writes;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, RwLock};
@@ -29,6 +30,7 @@ use super::{
     MUTATION_POINTS, Metered, NewIssue, PROJECT_ITEMS_PER_PAGE, ProjectAdd, ProjectItemsPage,
     ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
 };
+use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use crate::clock::Timestamp;
 use crate::model::{
     Assignee, Comment, FieldIteration, FieldOption, IssueState, Label, ProjectField,
@@ -144,9 +146,9 @@ impl RealGithub {
         Ok(answer)
     }
 
-    /// A GraphQL mutation. It waits at most [`WRITE_TIMEOUT`]: past it the answer counts as lost
-    /// (`NoAnswer`), so a create is looked up instead of waiting forever.
-    async fn mutate(
+    /// A GraphQL write: waits at most WRITE_TIMEOUT_SECS for its answer, and tells a request
+    /// that never left (Network) from one whose answer was lost (NoAnswer).
+    async fn graphql_write(
         &self,
         query: &str,
         variables: serde_json::Value,
@@ -154,11 +156,27 @@ impl RealGithub {
         let request = self
             .http
             .post(format!("{API}/graphql"))
-            .timeout(WRITE_TIMEOUT)
             .bearer_auth(self.token())
             .header(header::USER_AGENT, USER_AGENT)
+            .timeout(std::time::Duration::from_secs(
+                comment_writes::WRITE_TIMEOUT_SECS,
+            ))
             .json(&serde_json::json!({ "query": query, "variables": variables }));
-        let answer = send(request).await?;
+        let response = request
+            .send()
+            .await
+            .map_err(|e| comment_writes::unanswered(e.is_connect(), e.to_string()))?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response
+            .text()
+            .await
+            .map_err(|e| GithubError::NoAnswer(e.to_string()))?;
+        let answer = Answer {
+            status,
+            headers,
+            body,
+        };
         self.observe(&answer);
         Ok(answer)
     }
@@ -222,29 +240,21 @@ struct Answer {
 }
 
 async fn send(request: reqwest::RequestBuilder) -> Result<Answer, GithubError> {
-    let response = request.send().await.map_err(lost)?;
+    let response = request
+        .send()
+        .await
+        .map_err(|e| GithubError::Network(e.to_string()))?;
     let status = response.status();
     let headers = response.headers().clone();
-    let body = response.text().await.map_err(lost)?;
+    let body = response
+        .text()
+        .await
+        .map_err(|e| GithubError::Network(e.to_string()))?;
     Ok(Answer {
         status,
         headers,
         body,
     })
-}
-
-/// How long a write waits for GitHub's answer. GitHub gives up on its own side after 10 s with a
-/// `502` or `504` (api-proof.md › Issue writes); this leaves room for a slow network.
-const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// A request that failed on the way: before it left (no connection, DNS) nothing was done;
-/// after (a timeout, a dropped connection) GitHub may have carried it out.
-fn lost(error: reqwest::Error) -> GithubError {
-    if error.is_connect() || error.is_builder() {
-        GithubError::Network(error.to_string())
-    } else {
-        GithubError::NoAnswer(error.to_string())
-    }
 }
 
 fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -267,11 +277,7 @@ pub(crate) fn error_for(status: StatusCode, headers: &HeaderMap, what: &str) -> 
     match status {
         StatusCode::UNAUTHORIZED => GithubError::Unauthorized,
         StatusCode::NOT_FOUND => GithubError::NotFound(what.to_string()),
-        // GitHub gave up on its own side and says nothing of whether the work was done.
-        StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT => {
-            GithubError::NoAnswer(format!("{what}: HTTP {}", status.as_u16()))
-        }
-        // GitHub's own trouble (503 happens): worth trying again, like a lost network.
+        // GitHub's own trouble (502 and 503 happen): worth trying again, like a lost network.
         other if other.is_server_error() => {
             GithubError::Network(format!("{what}: HTTP {}", other.as_u16()))
         }
@@ -1783,8 +1789,8 @@ impl Github for RealGithub {
     ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>> {
         Box::pin(async move {
             let (query, variables) = item_field_mutation(&change);
-            let answer = self.mutate(&query, variables).await?;
-            read_graphql(&answer, &change.item_id, |body| {
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &change.item_id, |body| {
                 parse_item_mutation(body, &change)
             })
         })
@@ -1796,8 +1802,8 @@ impl Github for RealGithub {
     ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
         Box::pin(async move {
             let (query, variables) = edit_issue_mutation(&edit);
-            let answer = self.mutate(&query, variables).await?;
-            read_graphql(&answer, &edit.issue_id, |body| {
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &edit.issue_id, |body| {
                 parse_issue_mutation(body, &edit.issue_id)
             })
         })
@@ -1810,8 +1816,8 @@ impl Github for RealGithub {
     ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
         Box::pin(async move {
             let (query, variables) = issue_state_mutation(&issue_id, state);
-            let answer = self.mutate(&query, variables).await?;
-            read_graphql(&answer, &issue_id, |body| {
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &issue_id, |body| {
                 parse_issue_mutation(body, &issue_id)
             })
         })
@@ -1825,8 +1831,10 @@ impl Github for RealGithub {
             let repo_id = self.repo_id(&new.repo).await?;
             let (query, variables) = create_issue_mutation(&repo_id.value, &new);
             let what = new.repo.full_name();
-            let answer = self.mutate(&query, variables).await?;
-            let created = read_graphql(&answer, &what, |body| parse_issue_mutation(body, &what))?;
+            let answer = self.graphql_write(&query, variables).await?;
+            let created = comment_writes::read_write(&answer, &what, |body| {
+                parse_issue_mutation(body, &what)
+            })?;
             Ok(Metered {
                 value: created.value,
                 usage: created.usage.plus(repo_id.usage),
@@ -1844,8 +1852,8 @@ impl Github for RealGithub {
                 "content": add.content_id,
             });
             let query = format!("{ADD_ITEM_MUTATION}\n{ITEM_FRAGMENTS}");
-            let answer = self.mutate(&query, variables).await?;
-            read_graphql(&answer, &add.content_id, |body| parse_add_item(body, &add))
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &add.content_id, |body| parse_add_item(body, &add))
         })
     }
 
@@ -1868,6 +1876,64 @@ impl Github for RealGithub {
             Ok(Metered {
                 value: find_created(&answer.body, &query)?,
                 usage: login.usage.plus(Usage::rest(1)),
+            })
+        })
+    }
+
+    fn add_comment(
+        &self,
+        new: NewComment,
+    ) -> BoxFuture<'_, Result<Metered<PostedComment>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = comment_writes::add_comment_request(&new);
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &new.issue_id, |body| {
+                comment_writes::parse_posted(body, &new)
+            })
+        })
+    }
+
+    fn update_comment(
+        &self,
+        edit: CommentEdit,
+    ) -> BoxFuture<'_, Result<Metered<Comment>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = comment_writes::update_comment_request(&edit);
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &edit.comment_id, |body| {
+                comment_writes::parse_edited(body, &edit)
+            })
+        })
+    }
+
+    fn delete_comment(
+        &self,
+        comment_id: String,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = comment_writes::delete_comment_request(&comment_id);
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &comment_id, |body| {
+                comment_writes::parse_deleted(body, &comment_id)
+            })
+        })
+    }
+
+    fn list_comments_of_issue(
+        &self,
+        query: IssueCommentsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Vec<Comment>>, GithubError>> {
+        Box::pin(async move {
+            let what = format!("{}#{}", query.repo.full_name(), query.issue_number);
+            let answer = self
+                .rest_get(&comment_writes::issue_comments_path(&query), None)
+                .await?;
+            if !answer.status.is_success() {
+                return Err(error_for(answer.status, &answer.headers, &what));
+            }
+            Ok(Metered {
+                value: parse_comments(&answer.body, &query.repo)?.comments,
+                usage: Usage::rest(1),
             })
         })
     }
@@ -2517,17 +2583,9 @@ mod tests {
     fn githubs_own_trouble_is_worth_trying_again() {
         let none = HeaderMap::new();
         assert!(matches!(
-            error_for(StatusCode::SERVICE_UNAVAILABLE, &none, "PVTI_1"),
+            error_for(StatusCode::BAD_GATEWAY, &none, "PVTI_1"),
             GithubError::Network(_)
         ));
-        // GitHub gave up on its own side: the work may have been done (api-proof.md › Issue
-        // writes), so a create is looked up instead of being sent again.
-        for gave_up in [StatusCode::BAD_GATEWAY, StatusCode::GATEWAY_TIMEOUT] {
-            assert!(matches!(
-                error_for(gave_up, &none, "PVTI_1"),
-                GithubError::NoAnswer(_)
-            ));
-        }
         assert!(matches!(
             error_for(StatusCode::UNPROCESSABLE_ENTITY, &none, "PVTI_1"),
             GithubError::Unexpected(_)

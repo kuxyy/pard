@@ -76,6 +76,8 @@ interface Props {
 
 /** Rows rendered above and below the viewport, so a fast scroll shows no gap. */
 const OVERSCAN = 8;
+
+const NO_COMMENTS: Store["comments"] = new Map();
 /** Avatars shown in a row at most; the rest are named in the row's tooltip. */
 const ROW_AVATARS = 3;
 /** The filter menus' "no filter" value: a label, priority or cycle can be any text, but not this. */
@@ -121,15 +123,21 @@ export function IssueList({
   const scroller = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
 
+  // The list does not show comments: a comment written or read leaves it as it is.
+  const { issues: issueMap, items, projects: projectMap } = store;
+  const listed = useMemo(
+    (): Store => ({ issues: issueMap, items, projects: projectMap, comments: NO_COMMENTS }),
+    [issueMap, items, projectMap],
+  );
   const projects = useMemo(
     () =>
       projectOrder.flatMap((id): Project[] => {
-        const project = projectById(store, id);
+        const project = projectById(listed, id);
         return project === undefined ? [] : [project];
       }),
-    [store, projectOrder],
+    [listed, projectOrder],
   );
-  const issues = useMemo(() => listIssues(store, projectOrder), [store, projectOrder]);
+  const issues = useMemo(() => listIssues(listed, projectOrder), [listed, projectOrder]);
   const menus = useMemo(() => facets(issues, projects), [issues, projects]);
   const shown = useMemo(() => filterIssues(issues, filters), [issues, filters]);
   const numberChars = useMemo(() => numberWidth(issues), [issues]);
@@ -216,6 +224,10 @@ export function IssueList({
         }
         if (action === "toggle-state") {
           onToggleState(open);
+          return;
+        }
+        if (action === "comment") {
+          document.querySelector<HTMLTextAreaElement>(".issue-detail .comment-box .comment-input")?.focus();
           return;
         }
         if (action === "status" || action === "priority") {

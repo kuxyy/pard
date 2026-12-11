@@ -4,6 +4,7 @@
 //! (`read_issues`, `read_project_items`), the write queue and the overlay of pending mutations on
 //! Project items. The Sender (`send`) proposes and settles mutations.
 
+pub(crate) mod comment_overlay;
 pub(crate) mod overlay;
 pub(crate) mod write_queue;
 
@@ -190,6 +191,14 @@ pub(crate) fn upsert_issues(
 /// Writes comments read from GitHub, with the same rule as [`apply_issues`]: a row changes only
 /// if the copy is newer (an edit moves `updated_at`), and only those come back.
 pub(crate) fn apply_comments(cache: &Writer, comments: Vec<Comment>) -> Result<Changed, DbError> {
+    upsert_comments(cache, comments, Newer::Strictly)
+}
+
+pub(crate) fn upsert_comments(
+    cache: &Writer,
+    comments: Vec<Comment>,
+    newer: Newer,
+) -> Result<Changed, DbError> {
     if comments.is_empty() {
         return Ok(Changed::default());
     }
@@ -197,7 +206,7 @@ pub(crate) fn apply_comments(cache: &Writer, comments: Vec<Comment>) -> Result<C
         let tx = c.transaction()?;
         let mut changed = Vec::new();
         {
-            let mut upsert = tx.prepare_cached(
+            let mut upsert = tx.prepare_cached(&format!(
                 "INSERT INTO comment
                      (node_id, database_id, repo, issue_number, author_login, author_avatar_url,
                       body, created_at, updated_at)
@@ -207,9 +216,10 @@ pub(crate) fn apply_comments(cache: &Writer, comments: Vec<Comment>) -> Result<C
                      issue_number = excluded.issue_number, author_login = excluded.author_login,
                      author_avatar_url = excluded.author_avatar_url, body = excluded.body,
                      created_at = excluded.created_at, updated_at = excluded.updated_at
-                 WHERE excluded.updated_at > comment.updated_at
+                 WHERE excluded.updated_at {} comment.updated_at
                  RETURNING node_id",
-            )?;
+                newer.operator()
+            ))?;
             for comment in comments {
                 let row: Option<String> = upsert
                     .query_row(
@@ -236,6 +246,99 @@ pub(crate) fn apply_comments(cache: &Writer, comments: Vec<Comment>) -> Result<C
             ..Changed::default()
         })
     })
+}
+
+/// Takes a comment out of the cache: GitHub confirmed its delete. Reads never do this, since
+/// GitHub's list says nothing of deleted comments (architecture.md › Sync).
+pub(crate) fn delete_comment(cache: &Writer, node_id: String) -> Result<Changed, DbError> {
+    cache.call(move |c| {
+        let rows = c.execute("DELETE FROM comment WHERE node_id = ?1", [&node_id])?;
+        Ok(Changed {
+            comments: if rows > 0 { vec![node_id] } else { vec![] },
+            ..Changed::default()
+        })
+    })
+}
+
+/// One comment as GitHub last gave it, whatever the chosen sources.
+pub(crate) fn read_comment(conn: &Connection, node_id: &str) -> rusqlite::Result<Option<Comment>> {
+    let mut found = comments_where(conn, "node_id = ?1", params![node_id])?;
+    Ok(found.pop())
+}
+
+/// The comments of `repo#issue_number` by `login` with exactly `body`, created at or after
+/// `since`, oldest first: what a post whose answer was lost would have made.
+pub(crate) fn find_posted(
+    conn: &Connection,
+    repo: &RepoRef,
+    issue_number: u64,
+    login: &str,
+    body: &str,
+    since: &str,
+) -> rusqlite::Result<Vec<Comment>> {
+    comments_where(
+        conn,
+        "repo = ?1 AND issue_number = ?2 AND author_login = ?3 AND body = ?4 AND created_at >= ?5",
+        params![
+            repo.full_name(),
+            i64::try_from(issue_number).unwrap_or(i64::MAX),
+            login,
+            body,
+            since
+        ],
+    )
+}
+
+/// The issue `node_id` names, as `(repository, number)`, if the cache has it.
+pub(crate) fn issue_place(
+    conn: &Connection,
+    node_id: &str,
+) -> rusqlite::Result<Option<(RepoRef, u64)>> {
+    conn.query_row(
+        "SELECT repo, number FROM issue WHERE node_id = ?1",
+        [node_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+    )
+    .optional()?
+    .map(|(repo, number)| {
+        let repo = repo
+            .split_once('/')
+            .map(|(owner, name)| RepoRef::new(owner, name))
+            .ok_or_else(|| bad_text(0, format!("{repo} is not owner/name")))?;
+        Ok((repo, u64::try_from(number).unwrap_or(0)))
+    })
+    .transpose()
+}
+
+/// The avatar GitHub gave `login` on any cached comment; empty when there is none.
+pub(crate) fn avatar_of(conn: &Connection, login: &str) -> rusqlite::Result<String> {
+    Ok(conn
+        .query_row(
+            "SELECT author_avatar_url FROM comment WHERE author_login = ?1
+               AND author_avatar_url <> '' LIMIT 1",
+            [login],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+fn comments_where(
+    conn: &Connection,
+    filter: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<Comment>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT node_id, database_id, repo, issue_number, author_login, author_avatar_url, body,
+                created_at, updated_at
+         FROM comment WHERE {filter} ORDER BY created_at, database_id"
+    ))?;
+    let mut rows = stmt.query(params)?;
+    let mut comments = Vec::new();
+    while let Some(row) = rows.next()? {
+        comments.push(comment_row(row)?);
+    }
+    Ok(comments)
 }
 
 /// Writes Project items read from GitHub, with the same rule as [`apply_issues`]: a row changes
@@ -489,24 +592,30 @@ pub(crate) fn read_comments(
     let mut rows = stmt.query(params![repos, only])?;
     let mut comments = Vec::new();
     while let Some(row) = rows.next()? {
-        let repo: String = row.get(2)?;
-        let repo = repo
-            .split_once('/')
-            .map(|(owner, name)| RepoRef::new(owner, name))
-            .ok_or_else(|| bad_text(2, format!("{repo} is not owner/name")))?;
-        comments.push(Comment {
-            node_id: row.get(0)?,
-            database_id: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
-            repo,
-            issue_number: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
-            author_login: row.get(4)?,
-            author_avatar_url: row.get(5)?,
-            body: row.get(6)?,
-            created_at: row.get(7)?,
-            updated_at: row.get(8)?,
-        });
+        comments.push(comment_row(row)?);
     }
     Ok(comments)
+}
+
+/// A `comment` row selected as `node_id, database_id, repo, issue_number, author_login,
+/// author_avatar_url, body, created_at, updated_at`.
+fn comment_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Comment> {
+    let repo: String = row.get(2)?;
+    let repo = repo
+        .split_once('/')
+        .map(|(owner, name)| RepoRef::new(owner, name))
+        .ok_or_else(|| bad_text(2, format!("{repo} is not owner/name")))?;
+    Ok(Comment {
+        node_id: row.get(0)?,
+        database_id: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+        repo,
+        issue_number: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+        author_login: row.get(4)?,
+        author_avatar_url: row.get(5)?,
+        body: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
 }
 
 /// The items of `projects` (by `node_id`), in Project and item order. With `only`, just those

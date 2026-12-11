@@ -138,7 +138,8 @@ export type DetailAction =
   | "edit"
   | "create"
   /** `Shift+C`: closes an open issue, reopens a closed one. */
-  | "toggle-state";
+  | "toggle-state"
+  | "comment";
 
 /** The detail's keys. Single letters never fire while typing in a field. */
 export function detailAction(
@@ -168,6 +169,10 @@ export function detailAction(
     case "C":
       // By the Shift key, not the letter's case: Caps Lock must not close an issue.
       return e.shiftKey === true ? "toggle-state" : "create";
+    // R for reply: C is the PRD's create.
+    case "r":
+    case "R":
+      return "comment";
     default:
       return null;
   }

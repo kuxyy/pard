@@ -191,6 +191,10 @@ test("the detail's keys: Esc goes back, J/K step, nothing while typing or with a
   assert.equal(detailAction({ ...keys, key: "j" }, true), null);
   assert.equal(detailAction({ ...keys, key: "Escape" }, true), null);
   assert.equal(detailAction({ ...keys, key: "j", ctrlKey: true }, false), null);
+  // R (reply) goes to the comment box; typing an r in a field is just a letter.
+  assert.equal(detailAction({ ...keys, key: "r" }, false), "comment");
+  assert.equal(detailAction({ ...keys, key: "R" }, false), "comment");
+  assert.equal(detailAction({ ...keys, key: "r" }, true), null);
 });
 
 test("the detail's date has the year", () => {

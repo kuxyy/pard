@@ -70,8 +70,8 @@ pub(crate) fn apply(items: &mut [ProjectItem], parsed: &[(Entry, Mutation)]) {
     }
     let mut by_item: HashMap<&str, Vec<&(Entry, Mutation)>> = HashMap::new();
     for pair in parsed {
-        if let Some(item) = pair.1.item_id() {
-            by_item.entry(item).or_default().push(pair);
+        if let Some(item_id) = pair.1.item_id() {
+            by_item.entry(item_id).or_default().push(pair);
         }
     }
     for item in items {

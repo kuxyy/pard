@@ -556,12 +556,15 @@ test("the detail shows the issue's comments below the description, oldest first"
   await section.scrollIntoViewIfNeeded();
   await page.screenshot({ path: "test-results/issue-detail-comments.png" });
 
-  // An issue with no comments shows no section at all.
+  // An issue with no comments shows no heading and no list: only the comment box.
   await page.keyboard.press("Escape");
   await page.keyboard.press("j");
   await page.keyboard.press("Enter");
   await expect(detailOf(page, "kuxyy/pard#4")).toBeVisible();
-  await expect(detailOf(page, "kuxyy/pard#4").getByRole("region", { name: "Comments" })).toHaveCount(0);
+  const none = detailOf(page, "kuxyy/pard#4").getByRole("region", { name: "Comments" });
+  await expect(none.getByRole("heading")).toHaveCount(0);
+  await expect(none.locator(".comment")).toHaveCount(0);
+  await expect(none.getByRole("textbox", { name: "Comment" })).toBeVisible();
 });
 
 test("a comment edited or written on GitHub shows up in the open detail", async ({ page }) => {
