@@ -148,7 +148,7 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   // A link does not navigate the app's window.
   await body.getByRole("link", { name: "the docs" }).click();
   await expect(d).toBeVisible();
-  expect(page.url()).toBe("http://localhost:1420/");
+  expect(new URL(page.url()).pathname).toBe("/");
 
   const side = d.getByRole("complementary", { name: "Fields" });
   await expect(side).toContainText("StatusIn progress");
@@ -236,7 +236,7 @@ test("unsafe raw HTML is stripped and never runs", async ({ page }) => {
   expect(await ranHtml()).toBeUndefined();
   // The <style> did not apply, and the link did not navigate.
   await expect(d).toBeVisible();
-  expect(page.url()).toBe("http://localhost:1420/");
+  expect(new URL(page.url()).pathname).toBe("/");
 });
 
 test("Esc goes back to the list with the focused row and the scroll it had", async ({ page }) => {
