@@ -108,6 +108,7 @@ pub(crate) async fn read(
         Cursor {
             since: latest,
             etag: kept_etag,
+            etag_page: None,
         },
     )?;
     Ok(result)

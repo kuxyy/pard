@@ -624,6 +624,9 @@ fn bad_text(
 pub(crate) struct Cursor {
     pub(crate) since: Option<String>,
     pub(crate) etag: Option<String>,
+    /// The page `etag` belongs to, when it is not page 1: the issues and comments Readers keep
+    /// the last page's ETag (architecture.md › Sync).
+    pub(crate) etag_page: Option<u32>,
 }
 
 pub(crate) fn load_cursor(
@@ -634,12 +637,13 @@ pub(crate) fn load_cursor(
     cache.call(move |c| {
         let cursor = c
             .query_row(
-                "SELECT since, etag FROM read_cursor WHERE reader = ?1 AND scope = ?2",
+                "SELECT since, etag, etag_page FROM read_cursor WHERE reader = ?1 AND scope = ?2",
                 params![reader, scope],
                 |r| {
                     Ok(Cursor {
                         since: r.get(0)?,
                         etag: r.get(1)?,
+                        etag_page: r.get(2)?,
                     })
                 },
             )
@@ -674,9 +678,11 @@ pub(crate) fn save_cursor(
 ) -> Result<(), DbError> {
     cache.call(move |c| {
         c.execute(
-            "INSERT INTO read_cursor (reader, scope, since, etag) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (reader, scope) DO UPDATE SET since = excluded.since, etag = excluded.etag",
-            params![reader, scope, cursor.since, cursor.etag],
+            "INSERT INTO read_cursor (reader, scope, since, etag, etag_page)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (reader, scope) DO UPDATE SET
+                 since = excluded.since, etag = excluded.etag, etag_page = excluded.etag_page",
+            params![reader, scope, cursor.since, cursor.etag, cursor.etag_page],
         )?;
         Ok(())
     })
@@ -897,6 +903,7 @@ mod tests {
         let cursor = Cursor {
             since: Some("2026-12-09T10:00:00Z".into()),
             etag: Some("\"1\"".into()),
+            etag_page: Some(3),
         };
         save_cursor(&storage.cache, "issues", "a/b".into(), cursor.clone()).unwrap();
         assert_eq!(

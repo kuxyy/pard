@@ -156,10 +156,18 @@ pub struct IssuesQuery {
     pub etag: Option<String>,
 }
 
-/// One page of issues, oldest update first. Pull requests are already left out.
+/// One page of issues, oldest update first. Pull requests are already left out of `issues`, but
+/// still counted in `listed` and `newest`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssuesPage {
     pub issues: Vec<RemoteIssue>,
+    /// The `node_id` of everything GitHub listed on the page, pull requests included. A page
+    /// that listed `ISSUES_PER_PAGE` is full, and an id listed again later in the same read was
+    /// edited during it (architecture.md › Sync).
+    pub listed: Vec<String>,
+    /// The newest `updated_at` GitHub listed on the page, pull requests included, so `since`
+    /// moves past them too.
+    pub newest: Option<String>,
     pub has_next: bool,
     /// The page number of the `Link` header's `rel="last"`: GitHub sends it on every page but
     /// the last. Lets the first read say how many pages it has to go, at no extra cost.
@@ -187,10 +195,10 @@ pub struct CommentsQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommentsPage {
     pub comments: Vec<Comment>,
-    /// How many comments GitHub listed on the page, those on pull requests included. A page
-    /// that listed `COMMENTS_PER_PAGE` is full, and its ETag stays the same when a comment lands
-    /// on the page behind it.
-    pub listed: usize,
+    /// The `node_id` of every comment GitHub listed on the page, those on pull requests
+    /// included. A page that listed `COMMENTS_PER_PAGE` is full, and an id listed again later in
+    /// the same read was edited during it (architecture.md › Sync).
+    pub listed: Vec<String>,
     /// The newest `updated_at` GitHub listed on the page, those on pull requests included, so
     /// `since` moves past them too.
     pub newest: Option<String>,

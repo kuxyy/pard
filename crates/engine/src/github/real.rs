@@ -284,11 +284,15 @@ fn issue_state(state: &str) -> IssueState {
     }
 }
 
-/// Reads a page of `GET /repos/{owner}/{repo}/issues`, leaving pull requests out.
-pub(crate) fn parse_issues(body: &str, repo: &RepoRef) -> Result<Vec<RemoteIssue>, GithubError> {
+/// Reads a page of `GET /repos/{owner}/{repo}/issues`, leaving pull requests out of `issues`.
+/// They still count in `listed` and `newest`. `has_next` and `last_page` come from the `Link`
+/// header, so they are left `false` and `None` here.
+pub(crate) fn parse_issues(body: &str, repo: &RepoRef) -> Result<IssuesPage, GithubError> {
     let issues: Vec<RestIssue> = serde_json::from_str(body)
         .map_err(|e| GithubError::Unexpected(format!("issues of {}: {e}", repo.full_name())))?;
-    Ok(issues
+    let listed = issues.iter().map(|i| i.node_id.clone()).collect();
+    let newest = issues.iter().map(|i| &i.updated_at).max().cloned();
+    let issues = issues
         .into_iter()
         .filter(|i| i.pull_request.is_none())
         .map(|i| RemoteIssue {
@@ -302,7 +306,14 @@ pub(crate) fn parse_issues(body: &str, repo: &RepoRef) -> Result<Vec<RemoteIssue
             assignees: assignees(i.assignees),
             updated_at: i.updated_at,
         })
-        .collect())
+        .collect();
+    Ok(IssuesPage {
+        issues,
+        listed,
+        newest,
+        has_next: false,
+        last_page: None,
+    })
 }
 
 /// The path and query of one page of a repository's issues, oldest update first.
@@ -345,7 +356,7 @@ pub(crate) fn parse_comments(body: &str, repo: &RepoRef) -> Result<CommentsPage,
         |e: String| GithubError::Unexpected(format!("comments of {}: {e}", repo.full_name()));
     let comments: Vec<RestComment> =
         serde_json::from_str(body).map_err(|e| unexpected(e.to_string()))?;
-    let listed = comments.len();
+    let listed = comments.iter().map(|c| c.node_id.clone()).collect();
     let newest = comments.iter().map(|c| &c.updated_at).max().cloned();
     let mut parsed = Vec::with_capacity(comments.len());
     for c in comments {
@@ -1242,13 +1253,13 @@ impl Github for RealGithub {
                     &query.repo.full_name(),
                 ));
             }
-            let issues = parse_issues(&answer.body, &query.repo)?;
+            let page = parse_issues(&answer.body, &query.repo)?;
             Ok(Metered {
                 value: Conditional::Modified {
                     value: IssuesPage {
-                        issues,
                         has_next: has_next_page(header_text(&answer.headers, "link")),
                         last_page: last_page(header_text(&answer.headers, "link")),
+                        ..page
                     },
                     etag: header_text(&answer.headers, "etag").map(str::to_string),
                 },
@@ -1425,12 +1436,21 @@ mod tests {
                         {"login":"bot"}],
            "updated_at":"2026-12-08T17:51:58Z"},
           {"node_id":"PR_2","number":2,"title":"A PR","body":"x","state":"open","labels":[],
-           "updated_at":"2026-12-08T18:00:00Z","pull_request":{"url":"x"}},
+           "updated_at":"2026-12-09T18:00:00Z","pull_request":{"url":"x"}},
           {"node_id":"I_3","number":3,"title":"Third","body":"text","state":"closed",
            "labels":[],"updated_at":"2026-12-09T09:00:00Z"}
         ]"#;
-        let issues = parse_issues(body, &repo()).unwrap();
+        let page = parse_issues(body, &repo()).unwrap();
+        let issues = &page.issues;
         assert_eq!(issues.iter().map(|i| i.number).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(
+            (page.listed, page.newest.as_deref()),
+            (
+                vec!["I_1".to_string(), "PR_2".into(), "I_3".into()],
+                Some("2026-12-09T18:00:00Z")
+            ),
+            "the pull request is counted, so the page's size and `since` see it"
+        );
         assert_eq!(issues[0].body, "");
         assert_eq!(
             issues[0].labels,
@@ -1516,7 +1536,10 @@ mod tests {
         assert_eq!(comments.len(), 2, "the pull request's comment is left out");
         assert_eq!(
             (page.listed, page.newest.as_deref()),
-            (3, Some("2026-12-09T13:00:00Z")),
+            (
+                vec!["IC_11".to_string(), "IC_12".into(), "IC_13".into()],
+                Some("2026-12-09T13:00:00Z")
+            ),
             "but it is counted, so the page's size and `since` see it"
         );
         assert_eq!(
