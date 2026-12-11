@@ -602,3 +602,46 @@ async fn a_real_conflict_on_the_first_change_also_stops_the_one_behind_it() {
         })
     );
 }
+
+/// A rate limit on the first send: the change waits for GitHub's time, and the item says why
+/// instead of looking like an ordinary pending change.
+#[tokio::test]
+async fn a_rate_limit_on_the_first_send_shows_on_the_item() {
+    let w = world(2).await;
+    w.github.fail_next_writes(vec![GithubError::RateLimited {
+        retry_after_secs: Some(60),
+        reset_at: None,
+    }]);
+    set(&w.engine, 1, FieldRole::Status, Some("Done"));
+
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(
+        shown(&w.engine, 1).write,
+        Some(ItemWrite::Retrying {
+            error: "GitHub's rate limit was reached".into()
+        })
+    );
+}
+
+/// A later change to the same item queues behind the one that keeps failing: the item still
+/// says why it is held, not that it is merely pending.
+#[tokio::test]
+async fn a_later_change_does_not_hide_the_error_holding_the_item() {
+    let w = world(2).await;
+    w.github
+        .fail_next_writes(vec![GithubError::Network("offline".into())]);
+    set(&w.engine, 1, FieldRole::Status, Some("In Progress"));
+    w.engine.advance(Attention::Focused).await;
+
+    set(&w.engine, 1, FieldRole::Priority, Some("Alta"));
+
+    let item = shown(&w.engine, 1);
+    assert_eq!(field(&item, "Prioridade").as_deref(), Some("Alta"));
+    assert_eq!(
+        item.write,
+        Some(ItemWrite::Retrying {
+            error: "could not reach GitHub: offline".into()
+        })
+    );
+}

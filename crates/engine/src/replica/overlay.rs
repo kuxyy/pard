@@ -16,9 +16,10 @@ pub(crate) fn parse(entries: &[Entry]) -> Vec<(Entry, Mutation)> {
         .collect()
 }
 
-/// Applies every entry not rejected to the items it changes, and says where each item's latest
-/// change stands: pending, retrying after a failed send, or the last refusal when nothing is
-/// pending.
+/// Applies every entry not rejected to the items it changes, and says where the item's changes
+/// stand: retrying, with the error of the oldest unsettled entry whose send failed (the one
+/// holding the item, whatever was queued after it, and a rate limit on the first send too),
+/// else pending, else the last refusal when nothing is pending.
 pub(crate) fn apply(items: &mut [ProjectItem], parsed: &[(Entry, Mutation)]) {
     if parsed.is_empty() {
         return;
@@ -31,27 +32,28 @@ pub(crate) fn apply(items: &mut [ProjectItem], parsed: &[(Entry, Mutation)]) {
         let Some(entries) = by_item.get(item.node_id.as_str()) else {
             continue;
         };
-        let mut pending = None;
+        let mut pending = false;
+        let mut failing: Option<&String> = None;
         let mut rejected = None;
         for (entry, mutation) in entries {
             if entry.state == EntryState::Rejected {
                 rejected = Some(entry);
             } else {
                 mutation.apply(&mut item.fields);
-                pending = Some(entry);
+                pending = true;
+                // `retry_later` sets the error; nothing else does for an unsettled entry.
+                failing = failing.or(entry.error.as_ref());
             }
         }
-        item.write = match (pending, rejected) {
-            (Some(entry), _) => Some(match (&entry.error, entry.attempts) {
-                (Some(error), 1..) => ItemWrite::Retrying {
-                    error: error.clone(),
-                },
-                _ => ItemWrite::Pending,
+        item.write = match (pending, failing, rejected) {
+            (true, Some(error), _) => Some(ItemWrite::Retrying {
+                error: error.clone(),
             }),
-            (None, Some(entry)) => Some(ItemWrite::Rejected {
+            (true, None, _) => Some(ItemWrite::Pending),
+            (false, _, Some(entry)) => Some(ItemWrite::Rejected {
                 reason: entry.error.clone().unwrap_or_default(),
             }),
-            (None, None) => None,
+            (false, _, None) => None,
         };
     }
 }
