@@ -4,6 +4,7 @@
 //! each Reader runs, within the Budget, one `advance` at a time.
 
 mod budget;
+mod comments;
 pub(crate) mod issues;
 mod links;
 mod project_items;

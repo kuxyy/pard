@@ -1,4 +1,5 @@
 import type {
+  CommentView,
   Entity,
   IssueView,
   ProjectItemView_Serialize,
@@ -10,6 +11,8 @@ export type ProjectItem = ProjectItemView_Serialize;
 /** A chosen Project: its fields, the mapping of status, priority and cycle, and their options. */
 export type Project = ProjectView_Serialize;
 export type Snapshot = SnapshotView_Serialize;
+/** A comment on an issue; its issue is `repo` and `issue_number`. */
+export type Comment = CommentView;
 
 /**
  * The workspace entities in memory (ADR-0006): loaded once from the engine's `snapshot`, then
@@ -24,9 +27,11 @@ export interface Store {
   readonly items: ReadonlyMap<string, ProjectItem>;
   /** By `id`, in source order. */
   readonly projects: ReadonlyMap<string, Project>;
+  /** By `node_id`; read them by issue with `commentsOfIssue`. */
+  readonly comments: ReadonlyMap<string, Comment>;
 }
 
-export const EMPTY_STORE: Store = { issues: new Map(), items: new Map(), projects: new Map() };
+export const EMPTY_STORE: Store = { issues: new Map(), items: new Map(), projects: new Map(), comments: new Map() };
 
 /** A store with exactly what the snapshot holds. */
 export function loadStore(snapshot: Snapshot): Store {
@@ -34,6 +39,7 @@ export function loadStore(snapshot: Snapshot): Store {
     issues: new Map(snapshot.issues.map((i) => [i.node_id, i])),
     items: new Map(snapshot.project_items.map((p) => [p.node_id, p])),
     projects: new Map(snapshot.projects.map((p) => [p.id, p])),
+    comments: new Map(snapshot.comments.map((c) => [c.node_id, c])),
   };
 }
 
@@ -41,7 +47,7 @@ export function loadStore(snapshot: Snapshot): Store {
  * Applies the answer of `fetch(entity, ids)`: every id the answer holds is inserted or replaced,
  * and every id it left out is dropped (the engine leaves out what is no longer in the chosen
  * sources). `Issues` and `Links` name issues; `ProjectItems` names Project items; `Projects`
- * names Projects, by `id`.
+ * names Projects, by `id`; `Comments` names comments.
  */
 export function applyFetched(store: Store, entity: Entity, ids: readonly string[], fetched: Snapshot): Store {
   switch (entity) {
@@ -52,6 +58,8 @@ export function applyFetched(store: Store, entity: Entity, ids: readonly string[
     case "Issues":
     case "Links":
       return { ...store, issues: patch(store.issues, ids, fetched.issues, (i) => i.node_id) };
+    case "Comments":
+      return { ...store, comments: patch(store.comments, ids, fetched.comments, (c) => c.node_id) };
   }
 }
 
@@ -108,10 +116,19 @@ export function itemsOfIssue(store: Store, nodeId: string): readonly ProjectItem
   return index(byIssue, store.items, groupByIssue).get(nodeId) ?? [];
 }
 
+/**
+ * The comments on the issue `key` (`owner/name#12`), oldest first. A comment names its issue by
+ * repository and number, so it is found whether or not the issue arrived first.
+ */
+export function commentsOfIssue(store: Store, key: string): readonly Comment[] {
+  return index(byIssueKey, store.comments, groupByIssueKey).get(key) ?? [];
+}
+
 // Indexes are built on first use and kept while the map they index is the same object: a patch
 // makes a new map, so they never go stale.
 const byKey = new WeakMap<ReadonlyMap<string, IssueView>, Map<string, IssueView>>();
 const byIssue = new WeakMap<ReadonlyMap<string, ProjectItem>, Map<string, ProjectItem[]>>();
+const byIssueKey = new WeakMap<ReadonlyMap<string, Comment>, Map<string, Comment[]>>();
 
 function index<K extends object, V>(cache: WeakMap<K, V>, source: K, build: (source: K) => V): V {
   let built = cache.get(source);
@@ -130,5 +147,21 @@ function groupByIssue(items: ReadonlyMap<string, ProjectItem>): Map<string, Proj
     if (group) group.push(item);
     else groups.set(item.content_id, [item]);
   }
+  return groups;
+}
+
+/** Comments by issue key, each issue's oldest first (by `created_at`, then id). */
+function groupByIssueKey(comments: ReadonlyMap<string, Comment>): Map<string, Comment[]> {
+  const groups = new Map<string, Comment[]>();
+  for (const comment of comments.values()) {
+    const key = issueKey({ repo: comment.repo, number: comment.issue_number });
+    const group = groups.get(key);
+    if (group) group.push(comment);
+    else groups.set(key, [comment]);
+  }
+  // ISO 8601 UTC text sorts as time. A patch adds new comments at the end of the map.
+  const older = (a: Comment, b: Comment) =>
+    a.created_at === b.created_at ? a.node_id.localeCompare(b.node_id) : a.created_at < b.created_at ? -1 : 1;
+  for (const group of groups.values()) group.sort(older);
   return groups;
 }

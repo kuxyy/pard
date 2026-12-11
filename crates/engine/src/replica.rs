@@ -13,8 +13,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::db::{DbError, Writer};
 use crate::model::{
-    Issue, IssueState, ProjectField, ProjectFieldType, ProjectItem, RemoteIssue, RemoteIssueLinks,
-    RemoteProject, RemoteProjectItem, RepoRef,
+    Comment, Issue, IssueState, ProjectField, ProjectFieldType, ProjectItem, RemoteIssue,
+    RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
 };
 
 /// What a change to the cache touched, by entity, as `node_id`s. Becomes one `changed` event
@@ -27,6 +27,8 @@ pub struct Changed {
     pub links: Vec<String>,
     /// Projects whose title or fields were first read or changed.
     pub projects: Vec<String>,
+    /// Issue comments written or edited.
+    pub comments: Vec<String>,
 }
 
 /// What a `changed { entity, ids }` event names (ADR-0006).
@@ -41,6 +43,8 @@ pub enum Entity {
     Links,
     /// Project `node_id`s whose title or fields changed: fetch them as Projects.
     Projects,
+    /// Comment `node_id`s written or edited: fetch them as comments.
+    Comments,
 }
 
 impl Changed {
@@ -49,6 +53,7 @@ impl Changed {
         [
             (Entity::Projects, self.projects.as_slice()),
             (Entity::Issues, self.issues.as_slice()),
+            (Entity::Comments, self.comments.as_slice()),
             (Entity::ProjectItems, self.project_items.as_slice()),
             (Entity::Links, self.links.as_slice()),
         ]
@@ -61,6 +66,7 @@ impl Changed {
             && self.project_items.is_empty()
             && self.links.is_empty()
             && self.projects.is_empty()
+            && self.comments.is_empty()
     }
 
     pub(crate) fn extend(&mut self, other: Changed) {
@@ -68,6 +74,7 @@ impl Changed {
         self.project_items.extend(other.project_items);
         self.links.extend(other.links);
         self.projects.extend(other.projects);
+        self.comments.extend(other.comments);
     }
 }
 
@@ -117,6 +124,57 @@ pub(crate) fn apply_issues(cache: &Writer, issues: Vec<RemoteIssue>) -> Result<C
         tx.commit()?;
         Ok(Changed {
             issues: changed,
+            ..Changed::default()
+        })
+    })
+}
+
+/// Writes comments read from GitHub, with the same rule as [`apply_issues`]: a row changes only
+/// if the copy is newer (an edit moves `updated_at`), and only those come back.
+pub(crate) fn apply_comments(cache: &Writer, comments: Vec<Comment>) -> Result<Changed, DbError> {
+    if comments.is_empty() {
+        return Ok(Changed::default());
+    }
+    cache.call(move |c| {
+        let tx = c.transaction()?;
+        let mut changed = Vec::new();
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO comment
+                     (node_id, database_id, repo, issue_number, author_login, author_avatar_url,
+                      body, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT (node_id) DO UPDATE SET
+                     database_id = excluded.database_id, repo = excluded.repo,
+                     issue_number = excluded.issue_number, author_login = excluded.author_login,
+                     author_avatar_url = excluded.author_avatar_url, body = excluded.body,
+                     created_at = excluded.created_at, updated_at = excluded.updated_at
+                 WHERE excluded.updated_at > comment.updated_at
+                 RETURNING node_id",
+            )?;
+            for comment in comments {
+                let row: Option<String> = upsert
+                    .query_row(
+                        params![
+                            comment.node_id,
+                            i64::try_from(comment.database_id).unwrap_or(i64::MAX),
+                            comment.repo.full_name(),
+                            i64::try_from(comment.issue_number).unwrap_or(i64::MAX),
+                            comment.author_login,
+                            comment.author_avatar_url,
+                            comment.body,
+                            comment.created_at,
+                            comment.updated_at,
+                        ],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                changed.extend(row);
+            }
+        }
+        tx.commit()?;
+        Ok(Changed {
+            comments: changed,
             ..Changed::default()
         })
     })
@@ -304,6 +362,46 @@ pub(crate) fn read_issues(
         });
     }
     Ok(issues)
+}
+
+/// The comments of `repos` (as `owner/name`), by issue and then oldest first. With `only`, just
+/// those `node_id`s; an id not in the cache or outside the chosen repositories is left out.
+pub(crate) fn read_comments(
+    conn: &Connection,
+    repos: &[String],
+    only: Option<&[String]>,
+) -> rusqlite::Result<Vec<Comment>> {
+    let repos = json(repos)?;
+    let only = only.map(json).transpose()?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT node_id, database_id, repo, issue_number, author_login, author_avatar_url, body,
+                created_at, updated_at
+         FROM comment
+         WHERE repo IN (SELECT value FROM json_each(?1))
+           AND (?2 IS NULL OR node_id IN (SELECT value FROM json_each(?2)))
+         ORDER BY repo, issue_number, created_at, database_id",
+    )?;
+    let mut rows = stmt.query(params![repos, only])?;
+    let mut comments = Vec::new();
+    while let Some(row) = rows.next()? {
+        let repo: String = row.get(2)?;
+        let repo = repo
+            .split_once('/')
+            .map(|(owner, name)| RepoRef::new(owner, name))
+            .ok_or_else(|| bad_text(2, format!("{repo} is not owner/name")))?;
+        comments.push(Comment {
+            node_id: row.get(0)?,
+            database_id: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+            repo,
+            issue_number: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+            author_login: row.get(4)?,
+            author_avatar_url: row.get(5)?,
+            body: row.get(6)?,
+            created_at: row.get(7)?,
+            updated_at: row.get(8)?,
+        });
+    }
+    Ok(comments)
 }
 
 /// The items of `projects` (by `node_id`), in Project and item order. With `only`, just those
@@ -543,6 +641,46 @@ mod tests {
         let moved =
             apply_project_items(&storage.cache, vec![project_item("P", 1, "Done", 20)]).unwrap();
         assert_eq!(moved.project_items, ["PVTI_P_1"]);
+    }
+
+    #[test]
+    fn a_comment_edited_later_is_updated_in_place() {
+        use crate::github::fake::scenario::comment;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let first =
+            apply_comments(&storage.cache, vec![comment(1, 3, 10), comment(2, 3, 11)]).unwrap();
+        assert_eq!(first.comments, ["IC_1", "IC_2"]);
+
+        // The same copy, an older one, then the edit.
+        let mut stale = comment(1, 3, 5);
+        stale.body = "Stale".into();
+        assert!(
+            apply_comments(&storage.cache, vec![comment(1, 3, 10), stale])
+                .unwrap()
+                .is_empty()
+        );
+        let mut edited = comment(1, 3, 10);
+        edited.body = "Edited".into();
+        edited.updated_at = crate::github::fake::scenario::at(30);
+        let again = apply_comments(&storage.cache, vec![edited]).unwrap();
+        assert_eq!(again.comments, ["IC_1"]);
+
+        let stored = storage
+            .cache
+            .call(|c| read_comments(c, &["kuxyy/pard".to_string()], None))
+            .unwrap();
+        assert_eq!(stored.len(), 2, "updated in place, not added");
+        assert_eq!(stored[0].body, "Edited");
+        assert_eq!(stored[0].created_at, crate::github::fake::scenario::at(10));
+        assert!(
+            storage
+                .cache
+                .call(|c| read_comments(c, &["kuxyy/other".to_string()], None))
+                .unwrap()
+                .is_empty(),
+            "only the chosen repositories"
+        );
     }
 
     #[test]

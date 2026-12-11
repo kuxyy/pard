@@ -1,5 +1,13 @@
 import type { IssueStateView, IssueView, ProjectSourceView } from "../ipc/bindings.ts";
-import { issueById, issueByKey, issueKey, projectById, type Store } from "../store/store.ts";
+import {
+  commentsOfIssue,
+  issueById,
+  issueByKey,
+  issueKey,
+  projectById,
+  type Comment,
+  type Store,
+} from "../store/store.ts";
 import {
   mappedFields,
   mappedValues,
@@ -51,6 +59,8 @@ export interface IssueDetail {
   projects: ProjectFields[];
   subIssues: Related[];
   blockedBy: Related[];
+  /** Oldest first. */
+  comments: readonly Comment[];
 }
 
 /**
@@ -93,6 +103,7 @@ export function issueDetail(store: Store, key: string, sources: readonly Project
     projects,
     subIssues: issue.sub_issues.map((id) => related(store, id)),
     blockedBy: issue.blocked_by.map((id) => related(store, id)),
+    comments: commentsOfIssue(store, key),
   };
 }
 

@@ -23,15 +23,15 @@ use reqwest::header::{self, HeaderMap};
 use serde::Deserialize;
 
 use super::{
-    AvailablePage, AvailableProject, AvailableRepo, BoxFuture, Conditional, Github, GithubError,
-    ISSUES_PER_PAGE, IssuesPage, IssuesQuery, LINKS_PER_PAGE, LinksPage, LinksQuery, Metered,
-    PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage,
-    Viewer,
+    AvailablePage, AvailableProject, AvailableRepo, BoxFuture, COMMENTS_PER_PAGE, CommentsPage,
+    CommentsQuery, Conditional, Github, GithubError, ISSUES_PER_PAGE, IssuesPage, IssuesQuery,
+    LINKS_PER_PAGE, LinksPage, LinksQuery, Metered, PROJECT_ITEMS_PER_PAGE, ProjectItemsPage,
+    ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
 };
 use crate::clock::Timestamp;
 use crate::model::{
-    Assignee, FieldIteration, FieldOption, IssueState, Label, ProjectField, ProjectFieldType,
-    RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
+    Assignee, Comment, FieldIteration, FieldOption, IssueState, Label, ProjectField,
+    ProjectFieldType, RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
 };
 
 const API: &str = "https://api.github.com";
@@ -304,6 +304,74 @@ pub(crate) fn parse_issues(body: &str, repo: &RepoRef) -> Result<Vec<RemoteIssue
 pub(crate) fn issues_path(query: &IssuesQuery) -> String {
     let mut path = format!(
         "repos/{}/{}/issues?state=all&sort=updated&direction=asc&per_page={ISSUES_PER_PAGE}&page={}",
+        query.repo.owner, query.repo.name, query.page
+    );
+    if let Some(since) = &query.since {
+        path.push_str("&since=");
+        path.push_str(since);
+    }
+    path
+}
+
+#[derive(Deserialize)]
+struct RestComment {
+    node_id: String,
+    id: u64,
+    /// `null` for some deleted accounts; GitHub shows them as `ghost`.
+    user: Option<RestAssignee>,
+    body: Option<String>,
+    created_at: String,
+    updated_at: String,
+    /// `https://api.github.com/repos/{owner}/{repo}/issues/{number}`, for issues and pull
+    /// requests alike.
+    issue_url: String,
+    /// `https://github.com/{owner}/{repo}/issues/{number}#issuecomment-…`, or `/pull/` on a
+    /// pull request.
+    #[serde(default)]
+    html_url: String,
+}
+
+/// Reads a page of `GET /repos/{owner}/{repo}/issues/comments`, leaving comments on pull requests
+/// out: they are told apart only by the `/pull/` in their `html_url`.
+pub(crate) fn parse_comments(body: &str, repo: &RepoRef) -> Result<Vec<Comment>, GithubError> {
+    let unexpected =
+        |e: String| GithubError::Unexpected(format!("comments of {}: {e}", repo.full_name()));
+    let comments: Vec<RestComment> =
+        serde_json::from_str(body).map_err(|e| unexpected(e.to_string()))?;
+    let mut parsed = Vec::with_capacity(comments.len());
+    for c in comments {
+        if c.html_url.contains("/pull/") {
+            continue;
+        }
+        let issue_number = c
+            .issue_url
+            .rsplit('/')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(|| unexpected(format!("{} names no issue number", c.issue_url)))?;
+        let (author_login, author_avatar_url) = match c.user {
+            Some(user) => (user.login, user.avatar_url.unwrap_or_default()),
+            None => ("ghost".to_string(), String::new()),
+        };
+        parsed.push(Comment {
+            node_id: c.node_id,
+            database_id: c.id,
+            repo: repo.clone(),
+            issue_number,
+            author_login,
+            author_avatar_url,
+            body: c.body.unwrap_or_default(),
+            created_at: c.created_at,
+            updated_at: c.updated_at,
+        });
+    }
+    Ok(parsed)
+}
+
+/// The path and query of one page of a repository's issue comments, oldest update first.
+pub(crate) fn comments_path(query: &CommentsQuery) -> String {
+    let mut path = format!(
+        "repos/{}/{}/issues/comments?sort=updated&direction=asc&per_page={COMMENTS_PER_PAGE}&page={}",
         query.repo.owner, query.repo.name, query.page
     );
     if let Some(since) = &query.since {
@@ -1009,6 +1077,43 @@ impl Github for RealGithub {
         })
     }
 
+    fn list_issue_comments(
+        &self,
+        query: CommentsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<CommentsPage>>, GithubError>> {
+        Box::pin(async move {
+            let answer = self
+                .rest_get(&comments_path(&query), query.etag.as_deref())
+                .await?;
+            if answer.status == StatusCode::NOT_MODIFIED {
+                return Ok(Metered {
+                    value: Conditional::NotModified,
+                    usage: Usage::NONE,
+                });
+            }
+            if !answer.status.is_success() {
+                return Err(error_for(
+                    answer.status,
+                    &answer.headers,
+                    &query.repo.full_name(),
+                ));
+            }
+            let comments = parse_comments(&answer.body, &query.repo)?;
+            let link = header_text(&answer.headers, "link");
+            Ok(Metered {
+                value: Conditional::Modified {
+                    value: CommentsPage {
+                        comments,
+                        has_next: has_next_page(link),
+                        last_page: last_page(link),
+                    },
+                    etag: header_text(&answer.headers, "etag").map(str::to_string),
+                },
+                usage: Usage::rest(1),
+            })
+        })
+    }
+
     fn list_available(
         &self,
         after: Option<String>,
@@ -1175,6 +1280,68 @@ mod tests {
         assert_eq!(
             issues_path(&query),
             "repos/kuxyy/pard/issues?state=all&sort=updated&direction=asc&per_page=100&page=2&since=2026-12-08T17:51:58Z"
+        );
+    }
+
+    /// Shapes from GitHub's REST reference for `issues/comments`, trimmed: a comment on an
+    /// issue, one on a pull request (same `issue_url` form, `/pull/` in `html_url`) and one by a
+    /// deleted account.
+    #[test]
+    fn a_comments_page_leaves_pull_request_comments_out() {
+        let body = r#"[
+          {"id":11,"node_id":"IC_11","body":"First","created_at":"2026-12-09T10:00:00Z",
+           "updated_at":"2026-12-09T11:00:00Z",
+           "user":{"login":"kuxyy","avatar_url":"https://avatars.githubusercontent.com/u/1?v=4"},
+           "issue_url":"https://api.github.com/repos/kuxyy/pard/issues/3",
+           "html_url":"https://github.com/kuxyy/pard/issues/3#issuecomment-11"},
+          {"id":12,"node_id":"IC_12","body":"On a PR","created_at":"2026-12-09T10:00:00Z",
+           "updated_at":"2026-12-09T10:00:00Z","user":{"login":"bot"},
+           "issue_url":"https://api.github.com/repos/kuxyy/pard/issues/4",
+           "html_url":"https://github.com/kuxyy/pard/pull/4#issuecomment-12"},
+          {"id":13,"node_id":"IC_13","body":null,"created_at":"2026-12-09T12:00:00Z",
+           "updated_at":"2026-12-09T12:00:00Z","user":null,
+           "issue_url":"https://api.github.com/repos/kuxyy/pard/issues/3",
+           "html_url":"https://github.com/kuxyy/pard/issues/3#issuecomment-13"}
+        ]"#;
+        let comments = parse_comments(body, &repo()).unwrap();
+        assert_eq!(
+            comments[0],
+            Comment {
+                node_id: "IC_11".into(),
+                database_id: 11,
+                repo: repo(),
+                issue_number: 3,
+                author_login: "kuxyy".into(),
+                author_avatar_url: "https://avatars.githubusercontent.com/u/1?v=4".into(),
+                body: "First".into(),
+                created_at: "2026-12-09T10:00:00Z".into(),
+                updated_at: "2026-12-09T11:00:00Z".into(),
+            }
+        );
+        assert_eq!(comments.len(), 2, "the pull request's comment is left out");
+        assert_eq!(
+            (comments[1].author_login.as_str(), comments[1].body.as_str()),
+            ("ghost", "")
+        );
+        // An `issue_url` that names no number is an answer the adapter cannot read.
+        let broken = body.replacen("/issues/3\"", "/issues/x\"", 1);
+        assert!(matches!(
+            parse_comments(&broken, &repo()),
+            Err(GithubError::Unexpected(_))
+        ));
+    }
+
+    #[test]
+    fn the_comments_path_asks_for_the_oldest_update_first() {
+        let query = CommentsQuery {
+            repo: repo(),
+            since: Some("2026-12-08T17:51:58Z".into()),
+            page: 3,
+            etag: None,
+        };
+        assert_eq!(
+            comments_path(&query),
+            "repos/kuxyy/pard/issues/comments?sort=updated&direction=asc&per_page=100&page=3&since=2026-12-08T17:51:58Z"
         );
     }
 

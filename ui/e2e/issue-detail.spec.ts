@@ -1,7 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
+  AGENT_COMMENT,
   answer,
   AVATAR,
+  calls,
+  commentView,
   EMPTY_SNAPSHOT,
   emit,
   issueView,
@@ -347,33 +350,48 @@ test("an open issue removed by a changed event goes back to the list", async ({ 
   await expect(detailOf(page, "kuxyy/pard#3").getByRole("heading", { level: 1 })).toHaveText("Sync status bar, again");
 });
 
-test("with 2,000 issues the detail opens in under 100 ms", async ({ page }) => {
-  await withSnapshot(page, manySnapshot(2000));
+test("with 2,000 issues and 6,000 comments the detail opens in under 100 ms", async ({ page }) => {
+  await withSnapshot(page, manySnapshot(2000, 3));
   await page.goto("/");
   await expect(selected(page)).toBeVisible();
   for (let n = 0; n < 10; n++) await page.keyboard.press("j");
+  // The issue to open gets 40 more comments through a `changed`, so it opens with 43.
+  const key = (await selected(page).getAttribute("data-key")) ?? "";
+  const number = Number(key.slice(key.indexOf("#") + 1));
+  const more = Array.from({ length: 40 }, (_, at) => commentView(100_000 + at, number, AGENT_COMMENT, 1000 + at));
+  await answer(page, "fetch", { ...EMPTY_SNAPSHOT, comments: more });
+  await emit(page, "changed", { entity: "Comments", ids: more.map((c) => c.node_id) });
+  await expect.poll(async () => (await calls(page, "fetch")).length).toBe(1);
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 
   // Timed in the page: from the Enter keydown to the detail in the DOM, and to the next frame.
   await page.evaluate(() => {
     const w = window as unknown as Record<string, number>;
     window.addEventListener("keydown", () => (w.__enterAt = performance.now()), { capture: true, once: true });
     const observer = new MutationObserver(() => {
-      if (document.querySelector(".issue-detail h1") === null) return;
-      observer.disconnect();
-      w.__shownAt = performance.now();
-      requestAnimationFrame(() => (w.__paintedAt = performance.now()));
+      if (w.__shownAt === undefined && document.querySelector(".issue-detail h1") !== null) {
+        w.__shownAt = performance.now();
+        requestAnimationFrame(() => (w.__paintedAt = performance.now()));
+      }
+      // The comments follow in the next render (a deferred value).
+      if (document.querySelectorAll(".issue-detail .comment").length === 43) {
+        observer.disconnect();
+        w.__commentsAt = performance.now();
+      }
     });
     observer.observe(document.body, { childList: true, subtree: true });
   });
   await page.keyboard.press("Enter");
-  await page.waitForFunction(() => "__paintedAt" in window, undefined, { polling: "raf" });
+  await page.waitForFunction(() => "__paintedAt" in window && "__commentsAt" in window, undefined, { polling: "raf" });
   const t = await page.evaluate(() => {
     const w = window as unknown as Record<string, number>;
-    return { shown: (w.__shownAt ?? 0) - (w.__enterAt ?? 0), painted: (w.__paintedAt ?? 0) - (w.__enterAt ?? 0) };
+    const at = (name: string) => (w[name] ?? 0) - (w.__enterAt ?? 0);
+    return { shown: at("__shownAt"), painted: at("__paintedAt"), comments: at("__commentsAt") };
   });
+  await expect(detail(page).getByRole("listitem").filter({ has: page.locator(".comment-head") })).toHaveCount(43);
   console.log(
-    `open an issue with 2,000 issues: ${t.shown.toFixed(1)} ms from Enter to the detail in the DOM, ` +
-      `${t.painted.toFixed(1)} ms to the next frame (Vite dev server)`,
+    `open an issue with 43 comments among 2,000 issues and 6,040 comments: ${t.shown.toFixed(1)} ms from Enter to the detail in the DOM, ` +
+      `${t.painted.toFixed(1)} ms to the next frame, ${t.comments.toFixed(1)} ms to the comments (Vite dev server)`,
   );
   expect(t.shown).toBeLessThan(100);
   await expect(detail(page)).toBeVisible();
@@ -494,4 +512,71 @@ test("an issue from a repository not chosen shows its mapped fields and each Pro
   await expect(side.getByLabel("Design System")).toContainText("PriorityP3");
   await expect(side.getByLabel("Design System")).toContainText("StatusDone");
   await page.screenshot({ path: "test-results/issue-detail-mapped.png" });
+});
+
+const COMMENTED = {
+  ...SMALL,
+  comments: [
+    // Out of order, as a patch may leave them: shown oldest first.
+    { ...commentView(2, 1, AGENT_COMMENT, 90), author_login: "kuxyy", author_avatar_url: "" },
+    commentView(
+      1,
+      1,
+      'Reproduced on Windows. <img src="x" onerror="window.__ranHtml = true"><script>window.__ranHtml = true</script><style>body { display: none }</style>',
+      30,
+    ),
+    commentView(3, 2, "On another issue", 10),
+  ],
+};
+
+test("the detail shows the issue's comments below the description, oldest first", async ({ page }) => {
+  await withSnapshot(page, COMMENTED);
+  await page.goto("/");
+  await openFirstIssue(page);
+  const section = detailOf(page, "kuxyy/pard#1").getByRole("region", { name: "Comments" });
+  await expect(section.getByRole("heading", { level: 2 })).toHaveText("Comments 2");
+  const comments = section.getByRole("listitem").filter({ has: page.locator(".comment-head") });
+  await expect(comments).toHaveCount(2);
+  await expect(comments.nth(0)).toHaveAttribute("aria-label", "Comment by octocat");
+  await expect(comments.nth(0)).toContainText("Reproduced on Windows.");
+  await expect(comments.nth(0).locator("time")).toHaveText("Dec 9, 2026");
+  await expect(comments.nth(0).locator("img.avatar")).toHaveJSProperty("width", 18);
+  // The second, by an account without a picture: its initial, and the body as Markdown.
+  await expect(comments.nth(1).locator(".comment-head")).toContainText("kuxyy");
+  await expect(comments.nth(1).locator(".avatar-initial")).toHaveText("K");
+  await expect(comments.nth(1).locator("strong")).toHaveText("simulated day");
+  await expect(comments.nth(1).locator("li")).toHaveCount(2);
+  await expect(comments.nth(1).locator("pre code")).toContainText("cargo test");
+  // GitHub's safe subset: the image's handler is gone.
+  await expect(comments.nth(0).locator("img:not(.avatar)")).not.toHaveAttribute("onerror");
+  await expect(comments.nth(0).locator("script, style")).toHaveCount(0);
+  expect(await page.evaluate(() => (window as { __ranHtml?: boolean }).__ranHtml)).toBeUndefined();
+  // Colors only from tokens: the comment sits on the panel background.
+  expect(await comments.nth(0).evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(await tokenRgb(page, "--bg-panel"));
+  await section.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "test-results/issue-detail-comments.png" });
+
+  // An issue with no comments shows no section at all.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("j");
+  await page.keyboard.press("Enter");
+  await expect(detailOf(page, "kuxyy/pard#4")).toBeVisible();
+  await expect(detailOf(page, "kuxyy/pard#4").getByRole("region", { name: "Comments" })).toHaveCount(0);
+});
+
+test("a comment edited or written on GitHub shows up in the open detail", async ({ page }) => {
+  await withSnapshot(page, COMMENTED);
+  await page.goto("/");
+  await openFirstIssue(page);
+  const section = detailOf(page, "kuxyy/pard#1").getByRole("region", { name: "Comments" });
+  await answer(page, "fetch", {
+    ...EMPTY_SNAPSHOT,
+    comments: [commentView(1, 1, "Edited: fixed by the Budget", 30), commentView(4, 1, "A new one", 120)],
+  });
+  await emit(page, "changed", { entity: "Comments", ids: ["IC_1", "IC_4"] });
+  await expect(section.getByRole("heading", { level: 2 })).toHaveText("Comments 3");
+  const comments = section.getByRole("listitem").filter({ has: page.locator(".comment-head") });
+  await expect(comments.nth(0)).toContainText("Edited: fixed by the Budget");
+  await expect(comments.nth(2)).toContainText("A new one");
+  expect((await calls(page, "fetch")).at(-1)?.args).toEqual({ entity: "Comments", ids: ["IC_1", "IC_4"] });
 });

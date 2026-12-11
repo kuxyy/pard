@@ -82,6 +82,10 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
             throw (answer as Failure).$error;
           }
           state.answeredAt[cmd] = performance.now();
+          // A snapshot written before comments existed holds none.
+          if ((cmd === "snapshot" || cmd === "fetch") && answer !== null && typeof answer === "object" && !("comments" in answer)) {
+            return { ...answer, comments: [] };
+          }
           return answer;
         },
         transformCallback: (callback: (payload: unknown) => void) => {
@@ -122,7 +126,35 @@ export async function calls(page: Page, cmd: string): Promise<Call[]> {
 }
 
 /** What `snapshot` and `fetch` answer when the cache holds nothing. */
-export const EMPTY_SNAPSHOT = { issues: [], project_items: [], projects: [] };
+export const EMPTY_SNAPSHOT = { issues: [], project_items: [], projects: [], comments: [] };
+
+/** Comment `id` on issue `number` of kuxyy/pard as `snapshot` and `fetch` return it. */
+export function commentView(id: number, number: number, body = `Comment ${id}`, minute = 0) {
+  // From noon UTC, so the date reads the same in every time zone people work in.
+  const at = `2026-12-09T${String(12 + (Math.floor(minute / 60) % 12)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}:00Z`;
+  return {
+    node_id: `IC_${id}`,
+    repo: "kuxyy/pard",
+    issue_number: number,
+    author_login: "octocat",
+    author_avatar_url: AVATAR,
+    body,
+    created_at: at,
+    updated_at: at,
+  };
+}
+
+/** A comment body as agents write them: a paragraph, a list and some code. */
+export const AGENT_COMMENT = [
+  "Ran the **simulated day** again with comments on. Peak hour stays under the target.",
+  "",
+  "- REST: 315 of 1,500",
+  "- GraphQL: 360 of 1,500",
+  "",
+  "```text",
+  "cargo test -p engine simulated_day -- --nocapture",
+  "```",
+].join("\n");
 
 /** A 1 × 1 PNG avatar, so no test reaches the network for a picture. */
 export const AVATAR =
@@ -245,9 +277,10 @@ const LABELS = ["bug", "docs", "ui", "engine"];
  * A large workspace for the list: `count` open issues of kuxyy/pard, each in the Project
  * `PVT_roadmap` with a Status and a Priority, every 7th without a Project. Deterministic.
  */
-export function manySnapshot(count: number) {
+export function manySnapshot(count: number, commentsPerIssue = 0) {
   const issues = [];
   const items = [];
+  const comments = [];
   for (let n = 1; n <= count; n++) {
     const day = String((n % 28) + 1).padStart(2, "0");
     issues.push({
@@ -256,13 +289,17 @@ export function manySnapshot(count: number) {
       updated_at: `2026-11-${day}T00:00:00Z`,
       body: "x".repeat(1024),
     });
+    for (let k = 0; k < commentsPerIssue; k++) {
+      const id = n * commentsPerIssue + k;
+      comments.push(commentView(id, n, AGENT_COMMENT, id % 1440));
+    }
     if (n % 7 !== 0) {
       items.push(
         itemView(n, "PVT_roadmap", { Status: pick(STATUSES, n), Priority: pick(PRIORITIES, n) }),
       );
     }
   }
-  return { issues, project_items: items, projects: [ROADMAP] };
+  return { issues, project_items: items, projects: [ROADMAP], comments };
 }
 
 function pick(values: readonly string[], n: number): string {

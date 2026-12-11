@@ -142,6 +142,26 @@ export type Changed = {
 };
 
 /**
+ *  A comment on an issue. Its issue is `repo` and `issue_number`, so the UI finds it by key
+ *  (`owner/name#12`).
+ */
+export type CommentView = {
+	node_id: string,
+	/**  `owner/name`. */
+	repo: string,
+	issue_number: number,
+	/**  `ghost` when the account was deleted. */
+	author_login: string,
+	/**  Empty when GitHub sent none. */
+	author_avatar_url: string,
+	/**  Markdown. */
+	body: string,
+	/**  GitHub's ISO 8601 UTC text. */
+	created_at: string,
+	updated_at: string,
+};
+
+/**
  *  What the user sees while signing in: the code is already in the clipboard and the page is
  *  open in the browser (PRD › Sign-in).
  */
@@ -156,7 +176,9 @@ export type Entity = "Issues" | "ProjectItems" |
 /**  Issues whose sub-issues or dependencies changed: fetched as issues. */
 "Links" | 
 /**  Projects whose title, fields or mapping changed: fetched as Projects. */
-"Projects";
+"Projects" | 
+/**  Issue comments written or edited: fetched as comments. */
+"Comments";
 
 export type FieldIterationView = {
 	id: string,
@@ -390,6 +412,8 @@ export type SnapshotView_Deserialize = {
 	project_items: ProjectItemView_Deserialize[],
 	/**  The chosen Projects, in source order. */
 	projects: ProjectView_Deserialize[],
+	/**  The chosen repositories' issue comments, by issue and then oldest first. */
+	comments: CommentView[],
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
@@ -398,6 +422,8 @@ export type SnapshotView_Serialize = {
 	project_items: ProjectItemView_Serialize[],
 	/**  The chosen Projects, in source order. */
 	projects: ProjectView_Serialize[],
+	/**  The chosen repositories' issue comments, by issue and then oldest first. */
+	comments: CommentView[],
 };
 
 /**  Repositories as `owner/name`, Projects by `node_id` with their title. */

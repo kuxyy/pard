@@ -10,7 +10,9 @@ use std::pin::Pin;
 
 pub use fake::FakeGithub;
 
-use crate::model::{RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef};
+use crate::model::{
+    Comment, RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
+};
 
 /// A boxed future, so `Github` can be used as `dyn Github`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -164,6 +166,31 @@ pub struct IssuesPage {
     pub last_page: Option<u32>,
 }
 
+/// Comments per page of the REST list, the maximum GitHub allows.
+pub const COMMENTS_PER_PAGE: usize = 100;
+
+/// `GET /repos/{owner}/{repo}/issues/comments?sort=updated&direction=asc&since=…&page=…`: every
+/// issue comment of the repository, one list for all its issues.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentsQuery {
+    pub repo: RepoRef,
+    /// Only comments updated at or after this time. `None` lists them all.
+    pub since: Option<String>,
+    /// From 1.
+    pub page: u32,
+    /// Sent as `If-None-Match`.
+    pub etag: Option<String>,
+}
+
+/// One page of comments, oldest update first. Comments on pull requests are already left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentsPage {
+    pub comments: Vec<Comment>,
+    pub has_next: bool,
+    /// The page number of the `Link` header's `rel="last"`, as for issues.
+    pub last_page: Option<u32>,
+}
+
 /// Items per page of a Project read.
 pub const PROJECT_ITEMS_PER_PAGE: usize = 100;
 
@@ -254,6 +281,12 @@ pub trait Github: Send + Sync {
         &self,
         query: IssuesQuery,
     ) -> BoxFuture<'_, Result<Metered<Conditional<IssuesPage>>, GithubError>>;
+
+    /// One page of a repository's issue comments. 1 REST request, or nothing on `304`.
+    fn list_issue_comments(
+        &self,
+        query: CommentsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<CommentsPage>>, GithubError>>;
 
     /// One page of a Project's items with their field values. 1 REST request, or nothing on
     /// `304`.

@@ -70,6 +70,27 @@ pub struct Assignee {
     pub avatar_url: String,
 }
 
+/// A comment on an issue, as GitHub returned it and the cache holds it. Its issue is named by
+/// repository and number, which is all a comment carries: the UI's store finds the issue by its
+/// key (`owner/name#12`), whether or not the issue was read first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comment {
+    pub node_id: String,
+    /// GitHub's numeric id (REST `id`), which the REST calls to edit or delete it take.
+    pub database_id: u64,
+    pub repo: RepoRef,
+    pub issue_number: u64,
+    /// `ghost` when the author's account was deleted.
+    pub author_login: String,
+    /// Empty when GitHub sent none.
+    pub author_avatar_url: String,
+    /// Markdown.
+    pub body: String,
+    pub created_at: String,
+    /// Moves when the body is edited. ISO 8601 UTC text, so text order is time order.
+    pub updated_at: String,
+}
+
 /// An item of a GitHub Project (v2), as GitHub returned it.
 ///
 /// Changing a field moves only the item's `updated_at`, never the issue's (API proof, part 1),
