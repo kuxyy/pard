@@ -111,6 +111,19 @@ Milestone 3, slice 1. Done on 2026-12-11 with `scripts/proof/set_item_field.rs` 
 | How precise is the item's `updatedAt`? | Whole seconds. Two writes less than a second apart return the same `updatedAt`, so the confirmed answer replaces a stored copy with the same date (the cache's newer-only rule stays for reads). Clearing a field that is already empty does not move it. |
 | Does a whole number read the same from both APIs? | REST sends a JSON number and GraphQL a `Float`; both are kept without `.0` (`number_text`). The test Project has no number field now, so this rests on the earlier REST check and the GraphQL schema. |
 
+## Comment writes
+
+Milestone 3, slice 4. Done on 2026-12-11 with `scripts/proof/comment_writes.rs` (`cargo run -p engine --example comment_writes`), run twice, through the real adapter on test issue #1 of `kuxyy/pard`: post a comment, look it up as the Sender does after a lost answer, edit it, delete it, delete it again. Each run deleted what it posted; no comment of the proof is left on #1.
+
+| Question | Answer |
+|---|---|
+| Does `addComment`'s answer carry everything the cache keeps? | Yes. `commentEdge { node { id databaseId body createdAt updatedAt author { login avatarUrl } issue { number repository { nameWithOwner } } } }` gives every column of `comment`, and `subject { … on Issue { id updatedAt } }` the issue's new `updatedAt` (the comment's `createdAt` to the second). |
+| Does the lookup find a posted comment, as the one GitHub answered? | Yes. The REST list of the issue's comments with `since` a minute before the send, filtered by the viewer and the exact body, found it with the answer's `node_id` and `updated_at`, so the comments Reader's next read brings it with no event. The comment's `createdAt` was 4 s after this computer's send time in one run: the minute of slack covers clocks a few seconds apart. |
+| Is the avatar URL the same from both APIs? | No. GraphQL's `avatarUrl` adds a `u=` parameter (`…/u/108819606?u=…&v=4`) that REST's `avatar_url` lacks (`…/u/108819606?v=4`). Both show the same picture. The cache keeps the answer's until the comment changes, since a read with the same `updated_at` writes nothing. |
+| Edit? | `updateIssueComment` returns the comment with the new `updatedAt`, the one the next list read returns. |
+| Delete twice? | The first `deleteIssueComment` answers only `clientMutationId`, and the list no longer has the comment. The second answers a `NOT_FOUND` error, which the adapter maps to `NotFound` and the Sender takes as done. |
+| Cost? | 1 GraphQL point per write, as in the issue writes above; the lookup is 1 REST request. |
+
 ## Part 2
 
 Milestone 6. Not done yet. Questions to answer:
