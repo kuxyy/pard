@@ -28,7 +28,7 @@ use rusqlite::{OptionalExtension, params};
 use super::Newer;
 use crate::clock::Timestamp;
 use crate::db::{DbError, Storage, Writer};
-use crate::model::{Comment, RemoteIssue, RemoteProjectItem};
+use crate::model::{Comment, ProjectField, RemoteIssue, RemoteProject, RemoteProjectItem, RepoRef};
 use crate::replica::Changed;
 
 /// The id of a write queue entry.
@@ -58,6 +58,20 @@ pub(crate) enum Response {
     CommentDeleted {
         deleted_comment: String,
     },
+    /// A Project pard created (or a lookup found), with its fields and repositories.
+    ProjectCreated {
+        created_project: RemoteProject,
+    },
+    /// A field of `field_project` as GitHub answered its create or its new options.
+    FieldWritten {
+        field_project: String,
+        written_field: ProjectField,
+    },
+    /// A repository GitHub linked to `link_project`.
+    RepositoryLinked {
+        link_project: String,
+        linked_repo: RepoRef,
+    },
 }
 
 impl Response {
@@ -68,6 +82,9 @@ impl Response {
             Response::CommentPosted { comment, .. } => &comment.node_id,
             Response::CommentEdited { edited_comment } => &edited_comment.node_id,
             Response::CommentDeleted { deleted_comment } => deleted_comment,
+            Response::ProjectCreated { created_project } => &created_project.id,
+            Response::FieldWritten { written_field, .. } => &written_field.id,
+            Response::RepositoryLinked { link_project, .. } => link_project,
         }
     }
 
@@ -77,7 +94,10 @@ impl Response {
             Response::ProjectItem(i) => &i.updated_at,
             Response::CommentPosted { comment, .. } => &comment.updated_at,
             Response::CommentEdited { edited_comment } => &edited_comment.updated_at,
-            Response::CommentDeleted { .. } => "",
+            Response::CommentDeleted { .. }
+            | Response::ProjectCreated { .. }
+            | Response::FieldWritten { .. }
+            | Response::RepositoryLinked { .. } => "",
         }
     }
 
@@ -95,6 +115,15 @@ impl Response {
             }
             Response::CommentDeleted { deleted_comment } => {
                 changed.comments.push(deleted_comment.clone());
+            }
+            Response::ProjectCreated { created_project } => {
+                changed.projects.push(created_project.id.clone());
+            }
+            Response::FieldWritten { field_project, .. } => {
+                changed.projects.push(field_project.clone());
+            }
+            Response::RepositoryLinked { link_project, .. } => {
+                changed.projects.push(link_project.clone());
             }
         }
         changed
@@ -512,6 +541,17 @@ pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool,
         Response::CommentDeleted { deleted_comment } => {
             super::delete_comment(cache, deleted_comment)?
         }
+        Response::ProjectCreated { created_project } => {
+            super::apply_project(cache, created_project)?
+        }
+        Response::FieldWritten {
+            field_project,
+            written_field,
+        } => super::projects::apply_field(cache, &field_project, written_field)?,
+        Response::RepositoryLinked {
+            link_project,
+            linked_repo,
+        } => super::projects::apply_link(cache, &link_project, linked_repo)?,
     };
     Ok(!changed.is_empty())
 }
@@ -543,6 +583,86 @@ pub(crate) fn confirm_and_rewrite(
     mark_confirmed_and_rewrite(&storage.state, id, response.clone(), rewrites)?;
     apply_response(&storage.cache, response)?;
     remove(&storage.state, id)
+}
+
+/// Adds mutations as `pending`, in this order, and runs `also` on `state.db`, all in one
+/// transaction: a new Project's chain is queued together with its source and its mapping.
+pub(crate) fn enqueue_all_and(
+    state: &Writer,
+    payloads: Vec<String>,
+    also: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<()> + Send + 'static,
+) -> Result<Vec<MutationId>, DbError> {
+    state.call(move |c| {
+        let tx = c.transaction()?;
+        let mut ids = Vec::with_capacity(payloads.len());
+        for payload in payloads {
+            tx.execute(
+                "INSERT INTO write_queue (state, payload) VALUES ('pending', ?1)",
+                [payload],
+            )?;
+            ids.push(MutationId(tx.last_insert_rowid()));
+        }
+        also(&tx)?;
+        tx.commit()?;
+        Ok(ids)
+    })
+}
+
+/// [`confirm_and_rewrite`], with `also` run on `state.db` in step 1's transaction: a created
+/// Project's source and mapping take GitHub's ids together with the entries after it, so a crash
+/// never leaves one naming an id that is gone.
+pub(crate) fn confirm_rewrite_and(
+    storage: &Storage,
+    id: MutationId,
+    response: Response,
+    rewrites: Vec<(MutationId, String)>,
+    also: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<()> + Send + 'static,
+) -> Result<(), DbError> {
+    let body = serde_json::to_string(&response).map_err(|e| DbError::Sqlite(to_sql_error(e)))?;
+    let (node_id, updated_at) = (
+        response.node_id().to_string(),
+        response.updated_at().to_string(),
+    );
+    storage.state.call(move |c| {
+        let tx = c.transaction()?;
+        tx.execute(
+            "UPDATE write_queue
+             SET state = 'confirmed', response_node_id = ?2, response_updated_at = ?3,
+                 response_body = ?4
+             WHERE id = ?1",
+            params![id.0, node_id, updated_at, body],
+        )?;
+        for (later, payload) in &rewrites {
+            tx.execute(
+                "UPDATE write_queue SET payload = ?2 WHERE id = ?1",
+                params![later.0, payload],
+            )?;
+        }
+        also(&tx)?;
+        tx.commit()
+    })?;
+    apply_response(&storage.cache, response)?;
+    remove(&storage.state, id)
+}
+
+/// [`reject_all_and_rewrite`] without rewrites, with `also` run on `state.db` in the same
+/// transaction: a refused field leaves the mapping that pointed at it.
+pub(crate) fn reject_all_and(
+    state: &Writer,
+    rejected: Vec<(MutationId, String)>,
+    also: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<()> + Send + 'static,
+) -> Result<(), DbError> {
+    state.call(move |c| {
+        let tx = c.transaction()?;
+        for (id, reason) in &rejected {
+            tx.execute(
+                "UPDATE write_queue SET state = 'rejected', error = ?2 WHERE id = ?1",
+                params![id.0, reason],
+            )?;
+        }
+        also(&tx)?;
+        tx.commit()
+    })
 }
 
 /// What [`recover`] did on open.

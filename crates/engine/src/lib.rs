@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 pub use db::DbError;
 pub use replica::{Changed, Created, Entity};
+pub use send::projects::{MissingField, ProjectCreated};
 pub use send::{Action, ActionError, FieldRole, NewIssueProject};
 pub use sync::{Attention, InitialPhase, InitialRead, InitialReadListener};
 
@@ -57,7 +58,13 @@ impl Sources {
         repos
             .clone()
             .map(|r| Scope::Issues(r.clone()))
-            .chain(self.projects.iter().map(|p| Scope::ProjectItems(p.clone())))
+            // A Project created in pard is read once GitHub gives it its id.
+            .chain(
+                self.projects
+                    .iter()
+                    .filter(|p| !send::projects::is_temporary(p))
+                    .map(|p| Scope::ProjectItems(p.clone())),
+            )
             .chain(repos.clone().map(|r| Scope::Comments(r.clone())))
             .chain(repos.map(|r| Scope::Links(r.clone())))
             .collect()
@@ -193,6 +200,7 @@ impl Engine {
         let storage = db::Storage::open(&cfg.data_dir)?;
         replica::write_queue::recover(&storage)?;
         send::resume(&storage)?;
+        send::projects::forget_orphans(&storage)?;
         let sources = load_sources(&storage.state)?;
         let mut scheduler =
             Scheduler::new(deps.github.clone(), deps.clock.clone(), sources.scopes());
@@ -321,6 +329,25 @@ impl Engine {
             | Action::DeleteComment { .. }) => {
                 send::comments::propose(&self.storage, comment, self.clock.now())
             }
+            Action::CreateProject {
+                temporary_id,
+                title,
+                repos,
+                add_open_issues,
+            } => send::projects::propose_create(
+                &self.storage,
+                send::projects::NewProjectRequest {
+                    temporary_id,
+                    title,
+                    repos,
+                    add_open_issues,
+                },
+                self.clock.now(),
+            ),
+            Action::AddProjectField { project_id, field } => {
+                let project = self.chosen_project(&project_id)?;
+                send::projects::propose_add_field(&self.storage, &project, field, self.clock.now())
+            }
         }
     }
 
@@ -405,8 +432,30 @@ impl Engine {
         };
         // Writes first: a change the user made goes out before a long read.
         let sent = scheduler.send(&self.storage).await;
-        let mut advanced = scheduler.advance(&self.storage, attention).await;
         let mut sent = sent;
+        if !sent.changed.created_projects.is_empty() {
+            // A Project created in pard has GitHub's id now: its items are read from now on.
+            match load_sources(&self.storage.state)
+                .and_then(|s| Ok((s, load_titles(&self.storage.state)?)))
+            {
+                Ok((sources, titles)) => {
+                    scheduler.set_scopes(sources.scopes());
+                    scheduler.set_titles(titles.into_iter().collect());
+                }
+                Err(error) => sent.failed.push(sync::SyncError::Db(error)),
+            }
+        }
+        let mut advanced = scheduler.advance(&self.storage, attention).await;
+        // A created Project waits for the open issues of a repository until its first read
+        // ends (even with none): they are queued then and go on the next send.
+        match send::projects::add_waiting_issues(&self.storage) {
+            Ok(added) if !added.is_empty() => {
+                sent.changed.extend(added);
+                sent.next_wake = Some(self.clock.now());
+            }
+            Ok(_) => {}
+            Err(error) => sent.failed.push(sync::SyncError::Db(error)),
+        }
         if !advanced.changed.comments.is_empty() {
             // A lost post the read just brought is settled now, not at its lookup, so it
             // never shows twice; the writes held behind it may go at once.
@@ -652,6 +701,7 @@ impl Engine {
                     .collect::<rusqlite::Result<Vec<_>>>()
             })?
         };
+        let pending = replica::overlay::parse(&replica::write_queue::entries(&self.storage.state)?);
         let titles = load_titles(&self.storage.state)?;
         let mappings = {
             let wanted = wanted.clone();
@@ -668,7 +718,10 @@ impl Engine {
             .zip(mappings)
             .map(|((id, remote), stored)| {
                 let title = titles.get(id).map_or("", String::as_str);
-                mapping::project_info(id, title, remote, stored.unwrap_or_default())
+                let (remote, write) = send::projects::overlay(id, remote, &pending);
+                let mut info = mapping::project_info(id, title, remote, stored.unwrap_or_default());
+                info.write = write;
+                info
             })
             .collect())
     }
@@ -767,6 +820,15 @@ fn save_sources(
         .collect();
     state.call(move |c| {
         let tx = c.transaction()?;
+        // A Project created in pard that GitHub confirmed since the UI last heard: its id now.
+        let mut rows = rows;
+        for (kind, key) in &mut rows {
+            if *kind == "project"
+                && let Some(created) = send::projects::created_as(&tx, key)?
+            {
+                *key = created;
+            }
+        }
         let kept: BTreeMap<String, String> = {
             let mut statement =
                 tx.prepare("SELECT key, title FROM source WHERE kind = 'project'")?;
@@ -1503,6 +1565,7 @@ mod tests {
                 status_field_id: Some("F_Status".into()),
                 priority_field_id: Some("F_Prioridade".into()),
                 cycle_field_id: Some("F_Ciclo".into()),
+                estimate_field_id: None,
             }
         );
         assert_eq!(info.priority_field_name.as_deref(), Some("Prioridade"));
@@ -1577,6 +1640,7 @@ mod tests {
             status_field_id: Some("F_Status".into()),
             priority_field_id: None,
             cycle_field_id: Some("F_Ciclo".into()),
+            estimate_field_id: None,
         };
         {
             let engine = open_at(dir.path(), &github, &clock);

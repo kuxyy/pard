@@ -82,6 +82,20 @@ export const commands = {
 	editComment: (commentId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("edit_comment", { commentId, body }, options),
 	/** Deletes one of the viewer's comments. Answers whether a change was queued. */
 	deleteComment: (commentId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_comment", { commentId }, options),
+	/**
+	 * Creates pard's default Project, titled `title`, for `repos` (`owner/name`, the first one
+	 * linked at creation): Status with pard's six options, Priority, Cycle and Estimate. It becomes
+	 * a chosen source at once under `temporary_id` (`new-…`), mapped; `projectCreated` tells when it
+	 * has GitHub's id. With `add_open_issues`, the open issues of `repos` go into it, those of a
+	 * repository not read yet once its first read ends. Fails, with nothing queued, for an empty
+	 * title, no repository, or a used or malformed id.
+	 */
+	createProject: (temporaryId: string, title: string, repos: string[], addOpenIssues: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_project", { temporaryId, title, repos, addOpenIssues }, options),
+	/**
+	 * Adds `field` to the chosen Project `project_id`, with pard's options, and maps it at once.
+	 * Fails, with nothing queued, when the Project has such a field or its fields were not read.
+	 */
+	addProjectField: (projectId: string, field: MissingFieldView, options?: InvokeOptions) => __TAURI_INVOKE<null>("add_project_field", { projectId, field }, options),
 };
 
 /** Events */
@@ -90,6 +104,7 @@ export const events = {
 	changed: makeEvent<Changed, Changed>("changed"),
 	initialReadProgress: makeEvent<InitialReadProgress_Serialize, InitialReadProgress_Deserialize>("initial-read-progress"),
 	issueCreated: makeEvent<IssueCreated, IssueCreated>("issue-created"),
+	projectCreated: makeEvent<ProjectCreated, ProjectCreated>("project-created"),
 	syncStatus: makeEvent<SyncStatus, SyncStatus>("sync-status"),
 };
 
@@ -460,6 +475,9 @@ export type MappedStatusOptionView = {
 	meaning: StatusMeaningView,
 };
 
+/**  A field pard can add to a Project that lacks it. */
+export type MissingFieldView = "Priority" | "Cycle" | "Estimate";
+
 /**
  *  The Project a new issue goes into, with its status and priority (option ids of the mapped
  *  fields; `null` leaves one empty).
@@ -490,6 +508,16 @@ export type NewIssueProjectView_Serialize = {
 export type PriorityIconsView = "Lines" | "Bars";
 
 export type PriorityLevelView = "Urgent" | "High" | "Medium" | "Low";
+
+/**
+ *  A Project created in pard took GitHub's `node_id`: the UI moves what pointed at the temporary
+ *  one and may offer the Project's workflows page (`<url>/workflows`) to turn on auto-add.
+ */
+export type ProjectCreated = {
+	temporary_id: string,
+	node_id: string,
+	url: string,
+};
 
 export type ProjectFieldTypeView = "SingleSelect" | "Iteration" | "Text" | "Number" | "Date";
 
@@ -531,21 +559,25 @@ export type ProjectItemView_Serialize = {
 	write: ItemWriteView | null,
 };
 
-/**  Which field ids play status, priority and cycle; `null` when none does. */
+/**  Which field ids play status, priority, cycle and estimate; `null` when none does. */
 export type ProjectMappingView = ProjectMappingView_Serialize | ProjectMappingView_Deserialize;
 
-/**  Which field ids play status, priority and cycle; `null` when none does. */
+/**  Which field ids play status, priority, cycle and estimate; `null` when none does. */
 export type ProjectMappingView_Deserialize = {
 	status_field_id?: string | null,
 	priority_field_id?: string | null,
 	cycle_field_id?: string | null,
+	/**  A number field. */
+	estimate_field_id?: string | null,
 };
 
-/**  Which field ids play status, priority and cycle; `null` when none does. */
+/**  Which field ids play status, priority, cycle and estimate; `null` when none does. */
 export type ProjectMappingView_Serialize = {
 	status_field_id: string | null,
 	priority_field_id: string | null,
 	cycle_field_id: string | null,
+	/**  A number field. */
+	estimate_field_id: string | null,
 };
 
 /**
@@ -578,6 +610,7 @@ export type ProjectView_Deserialize = {
 	status_field_name?: string | null,
 	priority_field_name?: string | null,
 	cycle_field_name?: string | null,
+	estimate_field_name?: string | null,
 	status_options: MappedStatusOptionView[],
 	priority_options: MappedPriorityOptionView[],
 	/**  The cycle field's iterations, oldest first. */
@@ -588,6 +621,11 @@ export type ProjectView_Deserialize = {
 	 *  into it.
 	 */
 	repositories: string[],
+	/**
+	 *  A Project created or adapted in pard and not settled yet, or the last such change
+	 *  GitHub refused.
+	 */
+	write?: ItemWriteView | null,
 };
 
 /**
@@ -604,6 +642,7 @@ export type ProjectView_Serialize = {
 	status_field_name: string | null,
 	priority_field_name: string | null,
 	cycle_field_name: string | null,
+	estimate_field_name: string | null,
 	status_options: MappedStatusOptionView[],
 	priority_options: MappedPriorityOptionView[],
 	/**  The cycle field's iterations, oldest first. */
@@ -614,6 +653,11 @@ export type ProjectView_Serialize = {
 	 *  into it.
 	 */
 	repositories: string[],
+	/**
+	 *  A Project created or adapted in pard and not settled yet, or the last such change
+	 *  GitHub refused.
+	 */
+	write: ItemWriteView | null,
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */

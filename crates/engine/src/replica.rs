@@ -6,6 +6,7 @@
 
 pub(crate) mod comment_overlay;
 pub(crate) mod overlay;
+pub(crate) mod projects;
 pub(crate) mod write_queue;
 
 use std::collections::HashMap;
@@ -34,6 +35,8 @@ pub struct Changed {
     /// Issues created in pard that GitHub confirmed: the temporary `node_id` they were shown
     /// with, and GitHub's. Both are also in `issues`.
     pub created: Vec<Created>,
+    /// Projects created in pard that GitHub confirmed. Both ids are also in `projects`.
+    pub created_projects: Vec<crate::send::projects::ProjectCreated>,
 }
 
 /// An issue created in pard took GitHub's `node_id` (ADR-0008 decision 2).
@@ -80,6 +83,7 @@ impl Changed {
             && self.projects.is_empty()
             && self.comments.is_empty()
             && self.created.is_empty()
+            && self.created_projects.is_empty()
     }
 
     /// Keeps each id once per entity, in first-seen order.
@@ -96,6 +100,9 @@ impl Changed {
         }
         let mut seen = std::collections::HashSet::new();
         self.created.retain(|c| seen.insert(c.temporary_id.clone()));
+        let mut seen = std::collections::HashSet::new();
+        self.created_projects
+            .retain(|c| seen.insert(c.temporary_id.clone()));
     }
 
     pub(crate) fn extend(&mut self, other: Changed) {
@@ -105,6 +112,7 @@ impl Changed {
         self.projects.extend(other.projects);
         self.comments.extend(other.comments);
         self.created.extend(other.created);
+        self.created_projects.extend(other.created_projects);
     }
 }
 
@@ -875,6 +883,7 @@ mod tests {
             projects: twice(&["PVT_1"]),
             comments: twice(&["IC_1", "IC_2"]),
             created: vec![],
+            created_projects: vec![],
         };
 
         changed.dedup();
@@ -888,6 +897,7 @@ mod tests {
                 projects: vec!["PVT_1".into()],
                 comments: vec!["IC_1".into(), "IC_2".into()],
                 created: vec![],
+                created_projects: vec![],
             }
         );
     }

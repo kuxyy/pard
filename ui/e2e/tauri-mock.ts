@@ -267,15 +267,18 @@ export function projectView(
       status_field_id: `${id}_status`,
       priority_field_id: priorityName === null ? null : `${id}_priority`,
       cycle_field_id: cycleName === null ? null : `${id}_cycle`,
+      estimate_field_id: null,
     },
     status_field_name: "Status",
     priority_field_name: priorityName,
     cycle_field_name: cycleName,
+    estimate_field_name: null,
     status_options: status.map(([name, meaning], at) => ({ id: `${id}_status_${at}`, name, meaning })),
     priority_options: priority.map(([name, level], at) => ({ id: `${id}_priority_${at}`, name, level })),
     iterations,
     fields_loaded: options.fieldsLoaded ?? true,
     repositories: options.repositories ?? ["kuxyy/pard"],
+    write: null,
   };
 }
 

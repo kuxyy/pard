@@ -1,0 +1,96 @@
+//! Creating pard's default Project and adding a field an imported one lacks (milestone 3;
+//! ADR-0013 decisions 2 and 4). Like every write, neither waits on GitHub: the Project shows at
+//! once, chosen and mapped, and the Sender sends the chain in the background (ADR-0016).
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{AppHandle, State};
+use tauri_specta::Event;
+
+use crate::{App, queued};
+use engine::model::RepoRef;
+
+/// A Project created in pard took GitHub's `node_id`: the UI moves what pointed at the temporary
+/// one and may offer the Project's workflows page (`<url>/workflows`) to turn on auto-add.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct ProjectCreated {
+    pub temporary_id: String,
+    pub node_id: String,
+    pub url: String,
+}
+
+/// A field pard can add to a Project that lacks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum MissingFieldView {
+    Priority,
+    Cycle,
+    Estimate,
+}
+
+pub(crate) fn emit_created(app: &AppHandle, changed: &engine::Changed) {
+    for created in &changed.created_projects {
+        let _sent = ProjectCreated {
+            temporary_id: created.temporary_id.clone(),
+            node_id: created.node_id.clone(),
+            url: created.url.clone(),
+        }
+        .emit(app);
+    }
+}
+
+/// Creates pard's default Project, titled `title`, for `repos` (`owner/name`, the first one
+/// linked at creation): Status with pard's six options, Priority, Cycle and Estimate. It becomes
+/// a chosen source at once under `temporary_id` (`new-…`), mapped; `projectCreated` tells when it
+/// has GitHub's id. With `add_open_issues`, the open issues of `repos` go into it, those of a
+/// repository not read yet once its first read ends. Fails, with nothing queued, for an empty
+/// title, no repository, or a used or malformed id.
+#[tauri::command]
+pub(crate) async fn create_project(
+    app: AppHandle,
+    state: State<'_, App>,
+    temporary_id: String,
+    title: String,
+    repos: Vec<String>,
+    add_open_issues: bool,
+) -> Result<(), String> {
+    let mut parsed = Vec::new();
+    for full_name in &repos {
+        let (owner, name) = full_name
+            .split_once('/')
+            .ok_or_else(|| format!("{full_name} is not owner/name"))?;
+        parsed.push(RepoRef::new(owner.trim(), name.trim()));
+    }
+    queued(
+        &app,
+        &state,
+        engine::Action::CreateProject {
+            temporary_id,
+            title,
+            repos: parsed,
+            add_open_issues,
+        },
+    )
+    .map(|_| ())
+}
+
+/// Adds `field` to the chosen Project `project_id`, with pard's options, and maps it at once.
+/// Fails, with nothing queued, when the Project has such a field or its fields were not read.
+#[tauri::command]
+pub(crate) async fn add_project_field(
+    app: AppHandle,
+    state: State<'_, App>,
+    project_id: String,
+    field: MissingFieldView,
+) -> Result<(), String> {
+    let field = match field {
+        MissingFieldView::Priority => engine::MissingField::Priority,
+        MissingFieldView::Cycle => engine::MissingField::Cycle,
+        MissingFieldView::Estimate => engine::MissingField::Estimate,
+    };
+    queued(
+        &app,
+        &state,
+        engine::Action::AddProjectField { project_id, field },
+    )
+    .map(|_| ())
+}

@@ -31,6 +31,7 @@
 //! with a reason that says so; if GitHub already holds the target, nothing is sent.
 
 pub(crate) mod comments;
+pub(crate) mod projects;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -132,6 +133,14 @@ pub(crate) enum Mutation {
     EditComment(comments::Edit),
     /// Deletes one of the viewer's comments.
     DeleteComment(comments::Delete),
+    /// Creates pard's default Project (`send::projects`).
+    CreateProject(projects::Create),
+    /// Replaces a single-select field's options.
+    SetFieldOptions(projects::SetOptions),
+    /// Adds a field to a Project.
+    CreateField(projects::NewField),
+    /// Links a repository to a Project.
+    LinkRepository(projects::Link),
 }
 
 impl Mutation {
@@ -192,7 +201,10 @@ impl Mutation {
     pub(crate) fn is_idempotent(&self) -> bool {
         !matches!(
             self,
-            Mutation::CreateIssue { .. } | Mutation::PostComment(_)
+            Mutation::CreateIssue { .. }
+                | Mutation::PostComment(_)
+                | Mutation::CreateProject(_)
+                | Mutation::CreateField(_)
         )
     }
 
@@ -301,7 +313,13 @@ impl Mutation {
                 swap(item_id);
                 swap(issue_id);
             }
-            Mutation::PostComment(_) | Mutation::EditComment(_) | Mutation::DeleteComment(_) => {}
+            Mutation::PostComment(_)
+            | Mutation::EditComment(_)
+            | Mutation::DeleteComment(_)
+            | Mutation::CreateProject(_)
+            | Mutation::SetFieldOptions(_)
+            | Mutation::CreateField(_)
+            | Mutation::LinkRepository(_) => {}
         }
         Some(renamed)
     }
@@ -388,6 +406,22 @@ pub enum Action {
     EditComment { comment_id: String, body: String },
     /// Deletes one of the viewer's comments.
     DeleteComment { comment_id: String },
+    /// Creates pard's default Project for `repos` (ADR-0013 decision 2), linked to all of them,
+    /// and makes it a chosen source at once, with its mapping set. `temporary_id` names it until
+    /// GitHub answers: the UI chooses it (`new-…`). With `add_open_issues`, the open issues of
+    /// `repos` pard holds go into it too.
+    CreateProject {
+        temporary_id: String,
+        title: String,
+        repos: Vec<RepoRef>,
+        add_open_issues: bool,
+    },
+    /// Adds a field a chosen Project lacks, with pard's options, and maps it at once (ADR-0013
+    /// decision 4).
+    AddProjectField {
+        project_id: String,
+        field: projects::MissingField,
+    },
 }
 
 /// Why an action was not taken. Nothing was queued.
@@ -422,6 +456,12 @@ pub enum ActionError {
     ViewerUnknown,
     #[error("{0} is not an id pard can give a new comment")]
     BadLocalId(String),
+    #[error("a Project needs a title")]
+    EmptyProjectTitle,
+    #[error("choose at least one repository for the Project")]
+    NoRepository,
+    #[error("this Project already has a {0} field")]
+    FieldExists(String),
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -876,10 +916,16 @@ async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Answer, Github
             })
             .await
             .map(Answer::Item),
-        // `send_each` hands these to `send::comments`.
+        // `send_each` hands these to `send::comments` and `send::projects`.
         Mutation::PostComment(_) | Mutation::EditComment(_) | Mutation::DeleteComment(_) => Err(
             GithubError::Unexpected("a comment write is sent by send::comments".into()),
         ),
+        Mutation::CreateProject(_)
+        | Mutation::SetFieldOptions(_)
+        | Mutation::CreateField(_)
+        | Mutation::LinkRepository(_) => Err(GithubError::Unexpected(
+            "a Project write is sent by send::projects".into(),
+        )),
     }
 }
 
@@ -928,6 +974,10 @@ async fn send_each(
                     let entry = Sending { id, attempts, now };
                     comments::look_up(github, storage, budget, sent, entry, post).await?
                 }
+                project @ (Mutation::CreateProject(_) | Mutation::CreateField(_)) => {
+                    let entry = Sending { id, attempts, now };
+                    projects::look_up(github, storage, budget, sent, entry, project).await?
+                }
                 Mutation::CreateIssue { .. } => {
                     if look_up(github, storage, now, budget, sent, id, &payload, attempts).await? {
                         Flow::Next
@@ -957,6 +1007,12 @@ async fn send_each(
             }
             Mutation::DeleteComment(delete) => {
                 comments::delete(github, storage, budget, sent, entry, delete).await?
+            }
+            project @ (Mutation::CreateProject(_)
+            | Mutation::SetFieldOptions(_)
+            | Mutation::CreateField(_)
+            | Mutation::LinkRepository(_)) => {
+                projects::send(github, storage, budget, sent, entry, project).await?
             }
             other => send_one(github, storage, budget, sent, entry, other).await?,
         };
@@ -1052,6 +1108,7 @@ async fn send_one(
     if mutation
         .needs()
         .is_some_and(|id| id.starts_with(NEW_ISSUE_PREFIX))
+        || mutation.project_id().is_some_and(projects::is_temporary)
     {
         // Its issue was never created: nothing on GitHub to change.
         reject(storage, id, &mutation, "its issue was not created".into())?;
@@ -1381,7 +1438,11 @@ fn settled_without_sending(
         Mutation::CreateIssue { .. }
         | Mutation::PostComment(_)
         | Mutation::EditComment(_)
-        | Mutation::DeleteComment(_) => return Ok(false),
+        | Mutation::DeleteComment(_)
+        | Mutation::CreateProject(_)
+        | Mutation::SetFieldOptions(_)
+        | Mutation::CreateField(_)
+        | Mutation::LinkRepository(_) => return Ok(false),
     };
     if remote == mutation.target_text() {
         write_queue::remove(&storage.state, id)?;

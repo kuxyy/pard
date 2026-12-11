@@ -33,6 +33,41 @@ impl Timestamp {
     }
 }
 
+/// A `YYYY-MM-DD` date plus `days`; `None` when `date` is not one.
+pub fn add_days(date: &str, days: u32) -> Option<String> {
+    let mut parts = date.split('-').map(str::parse::<i64>);
+    let (y, m, d) = (
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+    );
+    if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Days from the civil date (Howard Hinnant's `days_from_civil`), then back with `to_iso`.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let epoch_days = era * 146_097 + doe - 719_468 + i64::from(days);
+    Timestamp(epoch_days * 86_400_000)
+        .to_iso()
+        .get(..10)
+        .map(str::to_string)
+}
+
+impl Timestamp {
+    /// The Monday of this time's week (UTC), as `YYYY-MM-DD`: where pard starts a new Project's
+    /// first cycle.
+    pub fn week_start(self) -> String {
+        let days = self.0.div_euclid(86_400_000);
+        // 1970-01-01 was a Thursday: three days after a Monday.
+        let monday = days - (days + 3).rem_euclid(7);
+        Timestamp(monday * 86_400_000).to_iso()[..10].to_string()
+    }
+}
+
 pub trait Clock: Send + Sync {
     fn now(&self) -> Timestamp;
 }
@@ -99,5 +134,29 @@ mod tests {
             "2026-12-09T10:20:30Z"
         );
         assert_eq!(Timestamp(951_782_400_000).to_iso(), "2000-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn days_are_added_across_months_years_and_leap_days() {
+        assert_eq!(add_days("2026-12-21", 14).as_deref(), Some("2027-01-04"));
+        assert_eq!(add_days("2028-02-28", 1).as_deref(), Some("2028-02-29"));
+        assert_eq!(add_days("2026-02-28", 1).as_deref(), Some("2026-03-01"));
+        assert_eq!(add_days("2026-12-07", 0).as_deref(), Some("2026-12-07"));
+        assert_eq!(add_days("no date", 1), None);
+        assert_eq!(add_days("2026-13-01", 1), None);
+    }
+
+    #[test]
+    fn a_week_starts_on_monday() {
+        // 2026-12-09 was a Wednesday.
+        assert_eq!(Timestamp(1_796_774_400_000).week_start(), "2026-12-07");
+        assert_eq!(
+            Timestamp(1_796_774_400_000 - 2 * 86_400_000).week_start(),
+            "2026-12-07"
+        );
+        assert_eq!(
+            Timestamp(1_796_774_400_000 - 3 * 86_400_000).week_start(),
+            "2026-11-30"
+        );
     }
 }

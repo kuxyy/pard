@@ -12,10 +12,16 @@ use super::{
     NewIssue, PROJECT_ITEMS_PER_PAGE, PostedComment, ProjectAdd, ProjectItemsPage,
     ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
 };
+use super::{
+    CreatedProject, CreatedProjectQuery, FieldOptions, NewField, NewProject, RepositoryLink,
+};
 use crate::clock::Clock;
 use crate::model::{
-    Comment, IssueState, RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
+    Comment, IssueState, ProjectField, RemoteIssue, RemoteIssueLinks, RemoteProject,
+    RemoteProjectItem, RepoRef,
 };
+
+mod projects;
 
 #[derive(Default)]
 pub struct FakeGithub {
@@ -66,6 +72,8 @@ struct State {
     /// list lags (api-proof.md › Issue writes).
     lookup_lag_ms: i64,
     clock_behind_ms: i64,
+    /// Project writes (`fake::projects`).
+    project_writes: projects::ProjectWrites,
 }
 
 #[derive(Debug, Default)]
@@ -974,6 +982,48 @@ impl Github for FakeGithub {
                 usage,
             })
         })
+    }
+
+    fn create_project(
+        &self,
+        new: NewProject,
+    ) -> BoxFuture<'_, Result<Metered<CreatedProject>, GithubError>> {
+        Box::pin(async move { self.lock().create_project(new) })
+    }
+
+    fn set_field_options(
+        &self,
+        change: FieldOptions,
+    ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>> {
+        Box::pin(async move { self.lock().set_field_options(change) })
+    }
+
+    fn create_field(
+        &self,
+        new: NewField,
+    ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>> {
+        Box::pin(async move { self.lock().create_field(new) })
+    }
+
+    fn link_repository(
+        &self,
+        link: RepositoryLink,
+    ) -> BoxFuture<'_, Result<Metered<RepoRef>, GithubError>> {
+        Box::pin(async move { self.lock().link_repository(link) })
+    }
+
+    fn find_created_project(
+        &self,
+        query: CreatedProjectQuery,
+    ) -> BoxFuture<'_, Result<Metered<Option<CreatedProject>>, GithubError>> {
+        Box::pin(async move { Ok(self.lock().find_created_project(&query)) })
+    }
+
+    fn read_project(
+        &self,
+        project_id: String,
+    ) -> BoxFuture<'_, Result<Metered<Option<RemoteProject>>, GithubError>> {
+        Box::pin(async move { Ok(self.lock().read_project(&project_id)) })
     }
 }
 

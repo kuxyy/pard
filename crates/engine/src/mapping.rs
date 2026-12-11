@@ -1,4 +1,4 @@
-//! Which of a Project's fields play pard's status, priority and cycle, and what their options
+//! Which of a Project's fields play pard's status, priority, cycle and estimate, and what their options
 //! mean (ADR-0013 decision 3).
 //!
 //! Detection is pure and runs on the first read of a Project. Its result is stored per Project
@@ -30,6 +30,21 @@ const PRIORITY_FIELD_NAMES: &[&str] = &[
     "importancia",
     "severity",
     "severidade",
+];
+
+/// Number field names that mean an estimate, normalized.
+const ESTIMATE_FIELD_NAMES: &[&str] = &[
+    "estimate",
+    "estimates",
+    "estimation",
+    "estimativa",
+    "estimacion",
+    "points",
+    "point",
+    "pontos",
+    "puntos",
+    "size",
+    "tamanho",
 ];
 
 /// Option words per priority level, normalized, checked from the most urgent down.
@@ -241,11 +256,12 @@ fn options_look_like_priority(field: &ProjectField) -> bool {
     named >= 2 && named * 2 >= field.options.len()
 }
 
-/// Finds the status, priority and cycle fields among a Project's fields.
+/// Finds the status, priority, cycle and estimate fields among a Project's fields.
 ///
 /// Status is the single-select field named `Status`; the cycle is the first iteration field.
 /// Priority is a single-select field (not the status) named priority in some language, else
-/// the first whose options name priorities (`P0`..`P4`, `Urgent`..`Low`).
+/// the first whose options name priorities (`P0`..`P4`, `Urgent`..`Low`). The estimate is the
+/// first number field named estimate, points or size.
 pub(crate) fn detect(fields: &[ProjectField]) -> ProjectMapping {
     let status = fields.iter().find(|f| is_status_field(f));
     let candidates = || {
@@ -261,10 +277,17 @@ pub(crate) fn detect(fields: &[ProjectField]) -> ProjectMapping {
     let cycle = fields
         .iter()
         .find(|f| f.data_type == ProjectFieldType::Iteration);
+    let estimate = fields.iter().find(|f| {
+        f.data_type == ProjectFieldType::Number
+            && normalize(&f.name)
+                .split(' ')
+                .any(|w| ESTIMATE_FIELD_NAMES.contains(&w))
+    });
     ProjectMapping {
         status_field_id: status.map(|f| f.id.clone()),
         priority_field_id: priority.map(|f| f.id.clone()),
         cycle_field_id: cycle.map(|f| f.id.clone()),
+        estimate_field_id: estimate.map(|f| f.id.clone()),
     }
 }
 
@@ -287,6 +310,7 @@ pub(crate) fn project_info(
     let status = find(&mapping.status_field_id);
     let priority = find(&mapping.priority_field_id);
     let cycle = find(&mapping.cycle_field_id);
+    let estimate = find(&mapping.estimate_field_id);
     let status_options = status
         .map(|f| {
             f.options
@@ -322,6 +346,7 @@ pub(crate) fn project_info(
         status_field_name: status.map(|f| f.name.clone()),
         priority_field_name: priority.map(|f| f.name.clone()),
         cycle_field_name: cycle.map(|f| f.name.clone()),
+        estimate_field_name: estimate.map(|f| f.name.clone()),
         status_options,
         priority_options,
         iterations: cycle.map(|f| f.iterations.clone()).unwrap_or_default(),
@@ -329,6 +354,7 @@ pub(crate) fn project_info(
         fields: Vec::new(),
         fields_loaded,
         repositories,
+        write: None,
     };
     ProjectInfo { fields, ..info }
 }
@@ -339,14 +365,15 @@ pub(crate) fn load(
     project_id: &str,
 ) -> rusqlite::Result<Option<ProjectMapping>> {
     conn.query_row(
-        "SELECT status_field_id, priority_field_id, cycle_field_id FROM project_mapping
-         WHERE project_id = ?1",
+        "SELECT status_field_id, priority_field_id, cycle_field_id, estimate_field_id
+         FROM project_mapping WHERE project_id = ?1",
         [project_id],
         |r| {
             Ok(ProjectMapping {
                 status_field_id: r.get(0)?,
                 priority_field_id: r.get(1)?,
                 cycle_field_id: r.get(2)?,
+                estimate_field_id: r.get(3)?,
             })
         },
     )
@@ -361,14 +388,16 @@ pub(crate) fn detect_once(state: &Writer, project: &RemoteProject) -> Result<(),
     state.call(move |c| {
         c.execute(
             "INSERT INTO project_mapping
-                 (project_id, status_field_id, priority_field_id, cycle_field_id)
-             VALUES (?1, ?2, ?3, ?4)
+                 (project_id, status_field_id, priority_field_id, cycle_field_id,
+                  estimate_field_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (project_id) DO NOTHING",
             params![
                 id,
                 detected.status_field_id,
                 detected.priority_field_id,
-                detected.cycle_field_id
+                detected.cycle_field_id,
+                detected.estimate_field_id
             ],
         )
         .map(|_| ())
@@ -382,24 +411,33 @@ pub(crate) fn save(
     mapping: ProjectMapping,
 ) -> Result<(), DbError> {
     let id = project_id.to_string();
-    state.call(move |c| {
-        c.execute(
-            "INSERT INTO project_mapping
-                 (project_id, status_field_id, priority_field_id, cycle_field_id)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (project_id) DO UPDATE SET
-                 status_field_id = excluded.status_field_id,
-                 priority_field_id = excluded.priority_field_id,
-                 cycle_field_id = excluded.cycle_field_id",
-            params![
-                id,
-                mapping.status_field_id,
-                mapping.priority_field_id,
-                mapping.cycle_field_id
-            ],
-        )
-        .map(|_| ())
-    })
+    state.call(move |c| store(c, &id, &mapping))
+}
+
+/// Writes a Project's mapping, replacing whatever was there.
+pub(crate) fn store(
+    c: &Connection,
+    project_id: &str,
+    mapping: &ProjectMapping,
+) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT INTO project_mapping
+             (project_id, status_field_id, priority_field_id, cycle_field_id, estimate_field_id)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (project_id) DO UPDATE SET
+             status_field_id = excluded.status_field_id,
+             priority_field_id = excluded.priority_field_id,
+             cycle_field_id = excluded.cycle_field_id,
+             estimate_field_id = excluded.estimate_field_id",
+        params![
+            project_id,
+            mapping.status_field_id,
+            mapping.priority_field_id,
+            mapping.cycle_field_id,
+            mapping.estimate_field_id
+        ],
+    )
+    .map(|_| ())
 }
 
 #[cfg(test)]
@@ -438,8 +476,28 @@ mod tests {
                 status_field_id: Some("F_Status".into()),
                 priority_field_id: Some("F_Prioridade".into()),
                 cycle_field_id: Some("F_Ciclo".into()),
+                estimate_field_id: Some("F_Estimate".into()),
             }
         );
+    }
+
+    /// The estimate is a number field named estimate, points or size, in a few languages; a
+    /// text field of that name, or a number named otherwise, is not.
+    #[test]
+    fn the_estimate_is_a_number_field_named_so() {
+        for name in ["Estimate", "Story points", "Size", "Estimativa", "Pontos"] {
+            let fields = vec![plain(name, ProjectFieldType::Number)];
+            assert_eq!(
+                detect(&fields).estimate_field_id,
+                Some(format!("F_{name}")),
+                "{name}"
+            );
+        }
+        let fields = vec![
+            plain("Estimate", ProjectFieldType::Text),
+            plain("Cost", ProjectFieldType::Number),
+        ];
+        assert_eq!(detect(&fields).estimate_field_id, None);
     }
 
     #[test]

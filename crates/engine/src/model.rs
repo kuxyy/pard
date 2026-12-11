@@ -270,7 +270,8 @@ pub struct RemoteProject {
     pub repositories: Vec<RepoRef>,
 }
 
-/// Which of a Project's fields play pard's status, priority and cycle (ADR-0013 decision 3).
+/// Which of a Project's fields play pard's status, priority, cycle and estimate (ADR-0013
+/// decision 3).
 /// Kept per Project in `state.db`; `None` when the Project has no such field or the user
 /// cleared it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,6 +279,9 @@ pub struct ProjectMapping {
     pub status_field_id: Option<String>,
     pub priority_field_id: Option<String>,
     pub cycle_field_id: Option<String>,
+    /// A number field. Absent in mappings saved before it existed.
+    #[serde(default)]
+    pub estimate_field_id: Option<String>,
 }
 
 /// What a status option means to pard.
@@ -324,6 +328,7 @@ pub struct ProjectInfo {
     pub status_field_name: Option<String>,
     pub priority_field_name: Option<String>,
     pub cycle_field_name: Option<String>,
+    pub estimate_field_name: Option<String>,
     pub status_options: Vec<MappedStatusOption>,
     pub priority_options: Vec<MappedPriorityOption>,
     /// The cycle field's iterations, oldest first.
@@ -332,4 +337,7 @@ pub struct ProjectInfo {
     pub fields_loaded: bool,
     /// The repositories linked to the Project, once read.
     pub repositories: Vec<RepoRef>,
+    /// A Project created or adapted in pard and not settled yet, or the last such change GitHub
+    /// refused. The fields above already show it (the overlay).
+    pub write: Option<ItemWrite>,
 }
