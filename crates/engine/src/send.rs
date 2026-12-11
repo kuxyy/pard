@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Timestamp;
 use crate::db::{DbError, Storage};
-use crate::github::{Github, GithubError, ItemFieldChange, Usage};
+use crate::github::{Github, GithubError, ItemFieldChange, RateReading, Usage};
 use crate::model::{ProjectFieldType, ProjectInfo};
 use crate::replica::write_queue::{self, MutationId, Next, Response};
 use crate::replica::{self, Changed, overlay};
@@ -249,6 +249,8 @@ pub(crate) struct Sent {
     pub(crate) next_wake: Option<Timestamp>,
     /// Sends that will be tried again (the network, a refused token), and storage failures.
     pub(crate) failed: Vec<SyncError>,
+    /// The rate-limit readings that said something new, taken after each write.
+    pub(crate) readings: Vec<RateReading>,
 }
 
 /// The first wait after a failed send; each next one doubles, up to [`MAX_BACKOFF_MS`].
@@ -370,6 +372,13 @@ async fn send_each(
             })
             .await;
         budget.record_write(now);
+        // Each answer's headers say what is left: a limit emptied by this write holds the next
+        // one (`write_held_until`) instead of sending it into a rate limit.
+        for reading in github.rate_limits() {
+            if budget.observe(reading) {
+                sent.readings.push(reading);
+            }
+        }
         match answer {
             Ok(confirmed) => {
                 budget.record(now, confirmed.usage);

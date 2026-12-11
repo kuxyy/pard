@@ -91,10 +91,9 @@ impl RealGithub {
         let answer = self
             .graphql(PROJECT_QUERY, serde_json::json!({ "id": project_id }))
             .await?;
-        if !answer.status.is_success() {
-            return Err(error_for(answer.status, &answer.headers, project_id));
-        }
-        let layout = parse_project_layout(&answer.body, project_id)?;
+        let layout = read_graphql(&answer, project_id, |body| {
+            parse_project_layout(body, project_id)
+        })?;
         self.remember_layout(project_id, Some(layout.value.clone()));
         Ok(layout)
     }
@@ -200,6 +199,24 @@ pub(crate) fn error_for(status: StatusCode, headers: &HeaderMap, what: &str) -> 
         }
         other => GithubError::Unexpected(format!("{what}: HTTP {}", other.as_u16())),
     }
+}
+
+/// Reads a GraphQL answer with `parse`, after its status: a failed status is [`error_for`]. A
+/// `RATE_LIMITED` error in a `200` gets its wait from the headers, as a `429` would.
+fn read_graphql<T>(
+    answer: &Answer,
+    what: &str,
+    parse: impl FnOnce(&str) -> Result<T, GithubError>,
+) -> Result<T, GithubError> {
+    if !answer.status.is_success() {
+        return Err(error_for(answer.status, &answer.headers, what));
+    }
+    parse(&answer.body).map_err(|error| match error {
+        GithubError::RateLimited { .. } => {
+            error_for(StatusCode::TOO_MANY_REQUESTS, &answer.headers, what)
+        }
+        other => other,
+    })
 }
 
 /// Reads the `x-ratelimit-*` headers. `None` when one is missing or the limit is neither REST
@@ -417,8 +434,8 @@ fn parse_graphql<T: serde::de::DeserializeOwned>(body: &str, what: &str) -> Resu
         {
             Err(GithubError::NotFound(what.to_string()))
         }
-        // The hourly points ran out: GitHub answers `200` with this error. Wait for the reset,
-        // which the headers give.
+        // The hourly points ran out: GitHub answers `200` with this error. The reset is in the
+        // headers, which `read_graphql` adds.
         (_, Some(errors))
             if errors
                 .iter()
@@ -1204,10 +1221,7 @@ impl Github for RealGithub {
                     serde_json::Value::Null,
                 )
                 .await?;
-            if !answer.status.is_success() {
-                return Err(error_for(answer.status, &answer.headers, "the viewer"));
-            }
-            parse_viewer(&answer.body)
+            read_graphql(&answer, "the viewer", parse_viewer)
         })
     }
 
@@ -1291,10 +1305,7 @@ impl Github for RealGithub {
         Box::pin(async move {
             let variables = serde_json::json!({ "after": after, "first_page": after.is_none() });
             let answer = self.graphql(AVAILABLE_QUERY, variables).await?;
-            if !answer.status.is_success() {
-                return Err(error_for(answer.status, &answer.headers, "the viewer"));
-            }
-            parse_available(&answer.body)
+            read_graphql(&answer, "the viewer", parse_available)
         })
     }
 
@@ -1349,14 +1360,9 @@ impl Github for RealGithub {
                 "after": query.after,
             });
             let answer = self.graphql(LINKS_QUERY, variables).await?;
-            if !answer.status.is_success() {
-                return Err(error_for(
-                    answer.status,
-                    &answer.headers,
-                    &query.repo.full_name(),
-                ));
-            }
-            parse_links(&answer.body, &query.repo)
+            read_graphql(&answer, &query.repo.full_name(), |body| {
+                parse_links(body, &query.repo)
+            })
         })
     }
 
@@ -1367,10 +1373,9 @@ impl Github for RealGithub {
         Box::pin(async move {
             let (query, variables) = item_field_mutation(&change);
             let answer = self.graphql(&query, variables).await?;
-            if !answer.status.is_success() {
-                return Err(error_for(answer.status, &answer.headers, &change.item_id));
-            }
-            parse_item_mutation(&answer.body, &change)
+            read_graphql(&answer, &change.item_id, |body| {
+                parse_item_mutation(body, &change)
+            })
         })
     }
 
@@ -1961,6 +1966,28 @@ mod tests {
             parse_viewer(body).unwrap_err(),
             GithubError::RateLimited { .. }
         ));
+    }
+
+    /// GitHub answers `200` with a `RATE_LIMITED` error when the hourly points run out; the
+    /// reset is only in the headers.
+    #[test]
+    fn an_exhausted_graphql_limit_waits_for_the_reset_its_headers_give() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-ratelimit-resource", HeaderValue::from_static("graphql"));
+        headers.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
+        headers.insert("x-ratelimit-reset", HeaderValue::from_static("1796778000"));
+        let answer = Answer {
+            status: StatusCode::OK,
+            headers,
+            body: r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#.into(),
+        };
+        assert_eq!(
+            read_graphql(&answer, "the viewer", parse_viewer).unwrap_err(),
+            GithubError::RateLimited {
+                retry_after_secs: None,
+                reset_at: Some(Timestamp(1_796_778_000_000)),
+            }
+        );
     }
 
     #[test]

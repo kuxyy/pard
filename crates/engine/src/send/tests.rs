@@ -709,3 +709,32 @@ async fn a_send_cut_by_a_database_error_goes_again_before_the_later_ones() {
         );
     }
 }
+
+/// ADR-0011: the GraphQL limit runs out in the middle of a batch of writes. The headers of each
+/// write's answer say so, and the next write waits for the reset instead of being sent into a
+/// rate limit.
+#[tokio::test]
+async fn writes_stop_when_a_write_empties_the_graphql_limit() {
+    use crate::github::{RateReading, RateResource};
+    let w = world(5).await;
+    let reset = Timestamp(START.0 + 3_600_000);
+    w.github.set_rate_limit_after_writes(
+        3,
+        RateReading {
+            resource: RateResource::Graphql,
+            limit: 5_000,
+            remaining: 0,
+            used: 5_000,
+            reset_at: reset,
+        },
+    );
+    for n in 1..=5 {
+        set(&w.engine, n, FieldRole::Priority, Some("Alta"));
+    }
+
+    let held = w.engine.advance(Attention::Background).await;
+
+    assert_eq!(writes(&w.github), 3);
+    assert_eq!(held.failed, [], "no write ran into the limit");
+    assert_eq!(shown(&w.engine, 4).write, Some(ItemWrite::Pending));
+}

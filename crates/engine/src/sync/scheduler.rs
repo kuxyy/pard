@@ -387,7 +387,8 @@ impl Scheduler {
         let now = self.clock.now();
         let sent =
             crate::send::send_due(self.github.as_ref(), storage, now, &mut self.budget).await;
-        let fresh = self.observe_rate_limits();
+        let mut fresh = sent.readings.clone();
+        fresh.extend(self.observe_rate_limits());
         Self::save_usage(&storage.cache, now, sent.spent, fresh);
         sent
     }

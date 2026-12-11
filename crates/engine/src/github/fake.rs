@@ -47,6 +47,11 @@ struct State {
     available_page: Option<usize>,
     /// What `rate_limits` answers, as set by the test.
     rates: BTreeMap<RateResource, RateReading>,
+    /// Readings that take effect once this many writes went through, as a write's headers
+    /// would bring them.
+    rates_after_writes: Vec<(usize, RateReading)>,
+    /// Writes that went through.
+    writes_done: usize,
     /// Repositories whose issues and links reads fail with this error until cleared.
     failing: BTreeMap<RepoRef, GithubError>,
 }
@@ -87,6 +92,12 @@ impl FakeGithub {
     /// Sets what the `x-ratelimit-*` headers say about one limit from now on.
     pub fn set_rate_limit(&self, reading: RateReading) {
         self.lock().rates.insert(reading.resource, reading);
+    }
+
+    /// Sets what the headers say about one limit once `writes` writes in all went through.
+    #[cfg(test)]
+    pub(crate) fn set_rate_limit_after_writes(&self, writes: usize, reading: RateReading) {
+        self.lock().rates_after_writes.push((writes, reading));
     }
 
     /// Makes every issues, comments and links read of `repo` fail with `error` (a rate limit, say), or
@@ -534,6 +545,17 @@ impl Github for FakeGithub {
             }
             let usage = Usage::graphql(MUTATION_POINTS);
             state.calls.push(("set_item_field", usage));
+            state.writes_done += 1;
+            let done = state.writes_done;
+            let now_due: Vec<RateReading> = state
+                .rates_after_writes
+                .iter()
+                .filter(|(after, _)| *after == done)
+                .map(|(_, reading)| *reading)
+                .collect();
+            for reading in now_due {
+                state.rates.insert(reading.resource, reading);
+            }
             let now = state
                 .clock
                 .as_ref()
