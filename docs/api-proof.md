@@ -152,6 +152,26 @@ Consequences for milestone 3:
 - The Budget counts **1 write per batched HTTP request** (and 1 primary GraphQL point), matching how GitHub counts both primary and secondary limits.
 - Partial failures are settled per alias using `errors[].path[0]`: valid aliases confirm and bad aliases reject (or retry on `RESOURCE_LIMITS_EXCEEDED` / `RATE_LIMITED`) independently.
 
+### REST vs GraphQL for bulk Project writes
+
+Checked against GitHub's [REST Projects v2 items docs](https://docs.github.com/en/rest/projects/items) and [REST](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) / [GraphQL](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api) rate-limit docs on 2026-12-11.
+
+REST has equivalents for both operations, under `/users/{username}/projectsV2/{project_number}/items` (and `/orgs/{org}/...`):
+- **Add item:** `POST .../items` with `{ "type": "Issue", "id": <database_id> }` (or `owner`/`repo`/`number`). Accepts **one item per HTTP request** (no bulk/array endpoint).
+- **Set field values:** `PATCH .../items/{item_id}` with `{ "fields": [{ "id": <field_id>, "value": <option_id|value|null> }] }`. Can update multiple fields on **one** item per request, but cannot batch across items.
+
+Adding **300 issues** to a Project, side by side:
+
+| Dimension | REST (`POST .../items`, 1/req) | GraphQL unbatched (1/req) | GraphQL aliased batch (20/req) |
+|---|---|---|---|
+| HTTP requests | 300 | 300 | **15** |
+| Primary limit (separate 5,000/h buckets) | 300 `core` requests (6%) | 300 `graphql` points (6%) | **15 `graphql` points (0.3%)** |
+| Secondary points/min (5 pts/write; separate buckets) | 1,500 / 900 (exceeds cap) | 1,500 / 2,000 (75%) | **75 / 2,000 (3.75%)** |
+| Shared content limit (80/min, 500/h across REST + GraphQL + web) | 300 requests | 300 requests | **15 requests** |
+| Time under ADR-0011 half share (40/min, 250/h) | **> 60 min** | **> 60 min** | **~36 s** (measured ~2.4 s × 15) |
+
+**Fastest path for 300 issues:** **GraphQL with aliased batching (20 per request)** is ~100× faster than REST under ADR-0011 (~36 s vs > 1 h). Because GitHub's 80/min and 500/h content-generating limit is shared across REST, GraphQL and the website, moving writes to REST neither avoids that cap nor adds batching, and REST's per-minute secondary budget is also tighter (900 points/min vs GraphQL's 2,000 points/min, at 5 points per write either way). REST `PATCH .../items/{item_id}` only matches GraphQL when updating multiple fields of a single item in one request; across multiple items, GraphQL aliases win on every limit.
+
 ## Part 2
 
 Milestone 6. Not done yet. Questions to answer:
