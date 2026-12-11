@@ -135,6 +135,23 @@ Milestone 3, slice 4. Done on 2026-12-11 with `scripts/proof/comment_writes.rs` 
 | Delete twice? | The first `deleteIssueComment` answers only `clientMutationId`, and the list no longer has the comment. The second answers a `NOT_FOUND` error, which the adapter maps to `NotFound` and the Sender takes as done. |
 | Cost? | 1 GraphQL point per write, as in the issue writes above; the lookup is 1 REST request. |
 
+## Aliased mutations (batching)
+
+Milestone 3 ([ADR-0011](adr/0011-budget-covers-secondary-limits.md) decision 5). Done on 2026-12-11 with `scripts/proof/aliased_mutations.rs` (`cargo run -p engine --example aliased_mutations`), run twice against a throwaway Project linked to `kuxyy/pard` and test issues #1, #2 and #3 (Status toggled between `Todo` and `In Progress` only; never `Done`). Each run removed all 3 items and deleted the throwaway Project at the end (`throwaway Project still present: false`).
+
+| Question | Answer |
+|---|---|
+| How many primary GraphQL points does one request with several aliased mutations cost? | **1 point** per request, regardless of alias count (measured via `x-ratelimit-used` and `GET /rate_limit` on batches of 3 `addProjectV2ItemById`, 3 `deleteProjectV2Item`, 5 mixed with partial failures, and 10, 20, 25 and 50 `updateProjectV2ItemFieldValue`). |
+| How does an aliased batch count against secondary limits (5 points/request and 80/min / 500/h content limit)? | **Per HTTP request, not per alias.** GitHub's [GraphQL rate-limit docs](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api) charge 5 secondary points per "GraphQL request with mutations" (2,000 points/min) and cap "content-generating requests" at 80/min and 500/h. In run 2, 5 sequential requests of 20 aliased `updateProjectV2ItemFieldValue` each (**100 mutations in 14.7 s**) all answered `200 OK` with no `403`/`429` and no `retry-after`. |
+| What is the largest batch GitHub accepts (with the full `ITEM_FRAGMENTS` selection)? | **~36 aliases** before GitHub's per-query resource budget stops execution. Measured latencies: 3 aliases = 575–792 ms (3/3 OK), 10 = 1,371 ms (10/10 OK), 20 = 2,097–2,958 ms across 5 runs (20/20 OK), 25 = 3,292 ms (25/25 OK), 50 = 4,173 ms (**failed at alias 37**: `m0..m35` succeeded, `m36` failed mid-field-resolution and `m37..m49` returned `null` with `type: "RESOURCE_LIMITS_EXCEEDED"`). The Sender caps batches at **20** aliases (~2.4 s, ~45% margin below the observed ceiling). |
+| Does one bad alias fail the whole request, and how does the response report it? | **No.** A 5-alias batch with 2 invalid node IDs (`I_nonexistent_id` on `addProjectV2ItemById` and `PVTI_nonexistent_id` on `updateProjectV2ItemFieldValue`) answered `200 OK`: the 3 valid aliases applied and returned their items in `data.m0`, `data.m2`, `data.m4`; the 2 invalid aliases returned `data.m1: null` and `data.m3: null`, with `errors` carrying `path: ["m1"]` and `path: ["m3"]`, `type: "NOT_FOUND"`, and `message`. Deep field errors (as seen on `m36` above) still have the alias name as `path[0]`. |
+
+Consequences for milestone 3:
+
+- Batching 20 `addProjectV2ItemById` or `updateProjectV2ItemFieldValue` mutations per GraphQL request turns a 300-issue bulk add from 300 requests (> 1 h under ADR-0011's 250/h share) into **15 requests** (~36 s, 15 primary points, 15 content-generating requests — well inside ADR-0011's 40/min and 250/h shares).
+- The Budget counts **1 write per batched HTTP request** (and 1 primary GraphQL point), matching how GitHub counts both primary and secondary limits.
+- Partial failures are settled per alias using `errors[].path[0]`: valid aliases confirm and bad aliases reject (or retry on `RESOURCE_LIMITS_EXCEEDED` / `RATE_LIMITED`) independently.
+
 ## Part 2
 
 Milestone 6. Not done yet. Questions to answer:
@@ -153,6 +170,6 @@ Milestone 6. Not done yet. Questions to answer:
 | Does the mutation response bring the whole object, with `updatedAt`, so the cache can be updated without a re-fetch? | For issues, comments and Project items: yes, with the right selection, and the `updatedAt` matches the next read ([issue writes](#issue-writes)). Deletes return nothing. PRs and documents not checked yet. |
 | How much does reading the `docs/` tree cost, and how much does `createCommitOnBranch` cost and accept per call? | — |
 | Can a create (issue, comment) that timed out have created the object? | Yes, observed for a comment cut by a client timeout. GitHub has no idempotency key, and `clientMutationId` does not deduplicate ([issue writes](#issue-writes)). |
-| How does one GraphQL request with several mutations (aliases) count against the secondary limits? | Primary: two aliased mutations cost 1 point ([issue writes](#issue-writes)). Secondary: not measurable without provoking a `403`. The docs charge 5 points per "GraphQL request with mutations" and don't say whether each aliased mutation counts toward the 80 per minute content limit. |
+| How does one GraphQL request with several mutations (aliases) count against the secondary limits? | **1 primary point and 1 content-generating request** (5 secondary points) per HTTP request, not per alias ([aliased mutations](#aliased-mutations), 2026-12-11). 5 requests × 20 aliased `updateProjectV2ItemFieldValue` (100 mutations in 14.7 s) all answered `200 OK`. Batches hit `RESOURCE_LIMITS_EXCEEDED` around 36 aliases (at 50); 20 is safe (~2.4 s). Partial failures answer `200 OK` with per-alias `data.<alias>: null` and `errors[].path[0]` naming the failed alias. |
 | Which scopes does the token need besides `repo` and `project` (`workflow`, `notifications`)? | — |
 | Do merge, re-run and `workflow_dispatch` work with an OAuth device-flow token? | — |
