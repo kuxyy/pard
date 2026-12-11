@@ -900,6 +900,59 @@ p {
   color: var(--text-secondary);
 }
 
+/* Comments below the description (docs/design.md › Component measurements, Comments). */
+.detail-comments {
+  margin-top: 40px;
+}
+
+.detail-section-heading {
+  margin: 0 0 12px;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 500;
+}
+
+.comment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.comment {
+  padding: 12px 16px;
+  border: 0.5px solid var(--border-default);
+  border-radius: 6px;
+  background: var(--bg-panel);
+}
+
+.comment-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.comment-author {
+  font-weight: 500;
+}
+
+/* The normal style (15 px, 22 px), lined up with the login. */
+.markdown.comment-body {
+  margin-top: 6px;
+  padding-left: 26px;
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.markdown.comment-body > :last-child {
+  margin-bottom: 0;
+}
+
 /* Rendered Markdown: the large style for long descriptions (docs/design.md › Typography). */
 .markdown {
   max-width: 760px;

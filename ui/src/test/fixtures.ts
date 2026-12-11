@@ -6,7 +6,7 @@ import type {
   MappedStatusOptionView,
   ProjectFieldView,
 } from "../ipc/bindings.ts";
-import type { Project, ProjectItem } from "../store/store.ts";
+import type { Comment, Project, ProjectItem } from "../store/store.ts";
 
 /** Issue `number` of kuxyy/pard, open, with nothing set. */
 export function issue(number: number, extra: Partial<IssueView> = {}): IssueView {
@@ -22,6 +22,22 @@ export function issue(number: number, extra: Partial<IssueView> = {}): IssueView
     updated_at: "2026-12-09T00:00:00Z",
     sub_issues: [],
     blocked_by: [],
+    ...extra,
+  };
+}
+
+/** Comment `id` on issue `number` of kuxyy/pard, written at minute `minute` of 2026-12-09. */
+export function comment(id: number, number: number, minute: number, extra: Partial<Comment> = {}): Comment {
+  const at = `2026-12-09T${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}:00Z`;
+  return {
+    node_id: `IC_${id}`,
+    repo: "kuxyy/pard",
+    issue_number: number,
+    author_login: "octo",
+    author_avatar_url: "",
+    body: `Comment ${id}`,
+    created_at: at,
+    updated_at: at,
     ...extra,
   };
 }

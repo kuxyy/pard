@@ -46,6 +46,7 @@ test("an issue takes Status and Priority from the first chosen Project that hold
       item(2, "PVT_b", { status: "Todo" }),
     ],
     projects: [],
+    comments: [],
   });
   const issues = listIssues(store, ["PVT_a", "PVT_b"]);
   assert.deepEqual(
@@ -138,6 +139,7 @@ test("an issue reads status, priority and cycle through its Project's mapped fie
       item(4, "PVT_gone", { Status: "Done", Priority: "Urgent" }),
     ],
     projects: [PORTUGUESE, unreadProject("PVT_unread")],
+    comments: [],
   });
   const issues = listIssues(store, ["PVT_pt", "PVT_unread", "PVT_gone"]);
   assert.deepEqual(
@@ -156,6 +158,7 @@ test("a Project with no priority or cycle field gives its issues none, whatever 
     issues: [issue(1)],
     project_items: [item(1, "PVT_x", { Status: "Todo", Priority: "P0", Iteration: "Cycle 4" })],
     projects: [project("PVT_x", "No priority", { status: [["Todo", "Todo"]], priorityName: null })],
+    comments: [],
   });
   const [first] = listIssues(store, ["PVT_x"]);
   assert.deepEqual([first?.status, first?.priority, first?.cycle, first?.level], ["Todo", null, null, "none"]);
@@ -254,6 +257,7 @@ test("mapped priority options order the priority menu by level", () => {
       item(3, "PVT_pt", { Prioridade: "Alta" }),
     ],
     projects: [PORTUGUESE],
+    comments: [],
   });
   assert.deepEqual(facets(listIssues(store, ["PVT_pt"])).priorities, ["Urgente", "Alta", "Baixa"]);
 });

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { loadStore } from "../store/store.ts";
-import { issue, item, project } from "../test/fixtures.ts";
+import { comment, issue, item, project } from "../test/fixtures.ts";
 import { buildRows, listIssues } from "./issue-list.ts";
 import { detailAction, initial, issueDetail, labelColor, longDate, stepOpen } from "./issue-detail.ts";
 
@@ -19,6 +19,7 @@ test("the detail takes Status and Priority from the first chosen Project and lis
       item(1, "PVT_a", { status: "In progress", Priority: "P0", Iteration: "Cycle 4", Notes: " " }),
     ],
     projects: [],
+    comments: [],
   });
   const detail = issueDetail(store, "kuxyy/pard#1", chosen("PVT_a", "PVT_b"));
   assert.ok(detail);
@@ -58,6 +59,7 @@ test("the detail reads the first Project's mapped fields and names each Project 
       item(1, "PVT_untitled", { Status: "Todo" }),
     ],
     projects: [portuguese],
+    comments: [],
   });
   const sources = [
     { id: "PVT_pt", title: "Old title" },
@@ -100,6 +102,7 @@ test("an issue from a repository not chosen, in a chosen Project, has its full d
     ],
     project_items: [{ ...item(5, "PVT_a", { Status: "Todo", Priority: "P1" }), content_id: "I_other_5" }],
     projects: [project("PVT_a", "Roadmap", { status: [["Todo", "Todo"]], priority: [["P1", "High"]] })],
+    comments: [],
   });
   const rows = buildRows(listIssues(store, ["PVT_a"]));
   assert.deepEqual(
@@ -141,6 +144,7 @@ test("the detail names linked issues the store holds and marks the others", () =
     ],
     project_items: [],
     projects: [],
+    comments: [],
   });
   const detail = issueDetail(store, "kuxyy/pard#1", []);
   assert.ok(detail);
@@ -154,7 +158,7 @@ test("the detail names linked issues the store holds and marks the others", () =
 });
 
 test("an issue the store no longer holds has no detail", () => {
-  assert.equal(issueDetail(loadStore({ issues: [issue(1)], project_items: [], projects: [] }), "kuxyy/pard#2", []), null);
+  assert.equal(issueDetail(loadStore({ issues: [issue(1)], project_items: [], projects: [], comments: [] }), "kuxyy/pard#2", []), null);
 });
 
 test("J/K in the detail walk the list order, stop at the ends and do nothing outside the list", () => {
@@ -162,6 +166,7 @@ test("J/K in the detail walk the list order, stop at the ends and do nothing out
     issues: [issue(1), issue(2), issue(3)],
     project_items: [item(1, "PVT_a", { Status: "Todo" }), item(2, "PVT_a", { Status: "Done" })],
     projects: [],
+    comments: [],
   });
   // Todo: #1; Done: #2; No status: #3.
   const rows = buildRows(listIssues(store, ["PVT_a"]));
@@ -188,4 +193,19 @@ test("the detail's keys: Esc goes back, J/K step, nothing while typing or with a
 test("the detail's date has the year", () => {
   assert.equal(longDate("2026-12-09T15:00:00Z", "UTC"), "Dec 9, 2026");
   assert.equal(longDate("not a date"), "");
+});
+
+test("the detail lists its issue's comments oldest first, and none of another issue's", () => {
+  const store = loadStore({
+    issues: [issue(1), issue(2)],
+    project_items: [],
+    projects: [],
+    comments: [comment(2, 1, 30), comment(1, 1, 10), comment(3, 2, 5)],
+  });
+  assert.deepEqual(
+    issueDetail(store, "kuxyy/pard#1", [])?.comments.map((c) => c.node_id),
+    ["IC_1", "IC_2"],
+  );
+  assert.deepEqual(issueDetail(store, "kuxyy/pard#2", [])?.comments.map((c) => c.node_id), ["IC_3"]);
+  assert.deepEqual(issueDetail(loadStore({ issues: [issue(1)], project_items: [], projects: [], comments: [] }), "kuxyy/pard#1", [])?.comments, []);
 });
