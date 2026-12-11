@@ -44,6 +44,27 @@ export const commands = {
 	 * queued, when the issue has no item in that Project or the option is not the field's.
 	 */
 	setIssueField: (issueId: string, projectId: string, role: FieldRoleView, optionId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_issue_field", { issueId, projectId, role, optionId }, options),
+	/**
+	 * The signed-in user's login: asked of GitHub once, then kept. The UI marks the viewer's own
+	 * comments with it.
+	 */
+	viewer: (options?: InvokeOptions) => __TAURI_INVOKE<string>("viewer", undefined, options),
+	/** The text left in an issue's comment box (`issue_id` is its `node_id`); empty when none. */
+	commentDraft: (issueId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("comment_draft", { issueId }, options),
+	/** Keeps the text of an issue's comment box, so it survives closing the detail and restarting. */
+	setCommentDraft: (issueId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_comment_draft", { issueId, body }, options),
+	/**
+	 * Posts a comment on an issue. `local_id` (`pending:…`) is the id the UI gave the comment it
+	 * already shows; GitHub's answer replaces it. Clears the issue's draft.
+	 */
+	postComment: (issueId: string, localId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("post_comment", { issueId, localId, body }, options),
+	/**
+	 * Replaces the body of one of the viewer's comments. Answers whether a change was queued:
+	 * `false` when the comment already shows that text.
+	 */
+	editComment: (commentId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("edit_comment", { commentId, body }, options),
+	/** Deletes one of the viewer's comments. Answers whether a change was queued. */
+	deleteComment: (commentId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_comment", { commentId }, options),
 };
 
 /** Events */
@@ -153,7 +174,13 @@ export type Changed = {
  *  A comment on an issue. Its issue is `repo` and `issue_number`, so the UI finds it by key
  *  (`owner/name#12`).
  */
-export type CommentView = {
+export type CommentView = CommentView_Serialize | CommentView_Deserialize;
+
+/**
+ *  A comment on an issue. Its issue is `repo` and `issue_number`, so the UI finds it by key
+ *  (`owner/name#12`).
+ */
+export type CommentView_Deserialize = {
 	node_id: string,
 	/**  `owner/name`. */
 	repo: string,
@@ -167,7 +194,57 @@ export type CommentView = {
 	/**  GitHub's ISO 8601 UTC text. */
 	created_at: string,
 	updated_at: string,
+	/**
+	 *  Where a post, edit or delete made in pard stands while it is not settled, or the last one
+	 *  GitHub refused.
+	 */
+	write?: CommentWriteView | null,
 };
+
+/**
+ *  A comment on an issue. Its issue is `repo` and `issue_number`, so the UI finds it by key
+ *  (`owner/name#12`).
+ */
+export type CommentView_Serialize = {
+	node_id: string,
+	/**  `owner/name`. */
+	repo: string,
+	issue_number: number,
+	/**  `ghost` when the account was deleted. */
+	author_login: string,
+	/**  Empty when GitHub sent none. */
+	author_avatar_url: string,
+	/**  Markdown. */
+	body: string,
+	/**  GitHub's ISO 8601 UTC text. */
+	created_at: string,
+	updated_at: string,
+	/**
+	 *  Where a post, edit or delete made in pard stands while it is not settled, or the last one
+	 *  GitHub refused.
+	 */
+	write: CommentWriteView | null,
+};
+
+/**  Where a comment written in pard stands. */
+export type CommentWriteView = 
+/**  Not answered by GitHub yet. */
+{ state: "Pending" } | 
+/**
+ *  GitHub could not be reached, or a post whose answer was lost was not found there: it is
+ *  sent again later.
+ */
+{ state: "Retrying"; error: string } | 
+/**
+ *  A post was sent and its answer never came: pard is looking for it on GitHub before
+ *  sending it again.
+ */
+{ state: "Unconfirmed" } | 
+/**
+ *  GitHub refused it. A refused post leaves the list (its text is back in the box); a
+ *  refused edit or delete shows GitHub's comment again.
+ */
+{ state: "Rejected"; reason: string };
 
 /**
  *  What the user sees while signing in: the code is already in the clipboard and the page is
@@ -439,7 +516,7 @@ export type SnapshotView_Deserialize = {
 	/**  The chosen Projects, in source order. */
 	projects: ProjectView_Deserialize[],
 	/**  The chosen repositories' issue comments, by issue and then oldest first. */
-	comments: CommentView[],
+	comments: CommentView_Deserialize[],
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
@@ -449,7 +526,7 @@ export type SnapshotView_Serialize = {
 	/**  The chosen Projects, in source order. */
 	projects: ProjectView_Serialize[],
 	/**  The chosen repositories' issue comments, by issue and then oldest first. */
-	comments: CommentView[],
+	comments: CommentView_Serialize[],
 };
 
 /**  Repositories as `owner/name`, Projects by `node_id` with their title. */
