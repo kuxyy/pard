@@ -17,6 +17,7 @@ import {
   listAction,
   listIssues,
   moveFocus,
+  neighbour,
   NO_CYCLE,
   NO_FILTERS,
   NO_PRIORITY,
@@ -38,6 +39,7 @@ import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { writeNote, type FieldRole } from "./field-edit.ts";
+import { isRefusedNew } from "./new-issue.ts";
 
 interface Props {
   store: Store;
@@ -63,6 +65,13 @@ interface Props {
   onCreate: () => void;
   /** `Shift+C` in the detail: closes or reopens the open issue. */
   onToggleState: (key: string) => void;
+  /**
+   * `Enter` on a new issue GitHub refused, focused in the list or open in the detail: the
+   * new-issue form again. `next` is where the focus goes if it leaves the list.
+   */
+  onReopen: (key: string, next: string | null) => void;
+  /** `Delete` on the focused or open issue: discards it if it is a new one GitHub refused. */
+  onDiscard: (key: string, next: string | null) => void;
   /** While an editor or the new-issue form has the keys, the list and the detail have none. */
   keysOff: boolean;
   /** An issue to focus, such as one just created; a new value moves the focus to it. */
@@ -98,6 +107,8 @@ export function IssueList({
   onEditIssue,
   onCreate,
   onToggleState,
+  onReopen,
+  onDiscard,
   keysOff,
   reveal,
   empty,
@@ -207,6 +218,8 @@ export function IssueList({
       if (keysOff) return;
       const target = e.target instanceof HTMLElement ? e.target : null;
       if (open !== null) {
+        // A focused button or link keeps its own Enter.
+        if ((target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement) && e.key === "Enter") return;
         const action = detailAction(e, isTyping(target));
         if (action === null) return;
         e.preventDefault();
@@ -224,6 +237,10 @@ export function IssueList({
         }
         if (action === "toggle-state") {
           onToggleState(open);
+          return;
+        }
+        if (action === "reopen" || action === "discard") {
+          (action === "reopen" ? onReopen : onDiscard)(open, neighbour(rows, open));
           return;
         }
         if (action === "comment") {
@@ -260,7 +277,12 @@ export function IssueList({
           scroller.current?.focus();
           break;
         case "open":
-          if (activeKey !== null) onOpen(activeKey);
+          if (activeRow?.kind !== "issue") break;
+          if (isRefusedNew(activeRow.item.issue)) onReopen(activeRow.item.key, neighbour(rows, activeRow.item.key));
+          else onOpen(activeRow.item.key);
+          break;
+        case "discard":
+          if (activeKey !== null) onDiscard(activeKey, neighbour(rows, activeKey));
           break;
         case "edit":
           if (activeKey !== null) onEditIssue(activeKey);
@@ -303,6 +325,9 @@ export function IssueList({
     onEditIssue,
     onCreate,
     onToggleState,
+    onReopen,
+    onDiscard,
+    activeRow,
     keysOff,
   ]);
 

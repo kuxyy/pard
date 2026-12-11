@@ -20,6 +20,9 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   set_issue_state: true,
   create_issue: null,
   last_issue_repo: null,
+  // A refused new issue: as it was made (`null`: not refused), and its discard.
+  refused_create: null,
+  discard_issue: null,
   // The comment box: who the viewer is, an empty draft, and writes that were queued.
   viewer: "kuxyy",
   comment_draft: "",

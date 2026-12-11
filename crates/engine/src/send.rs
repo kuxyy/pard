@@ -345,6 +345,20 @@ pub struct NewIssueProject {
     pub priority: Option<String>,
 }
 
+/// A new issue GitHub refused, as it was made: what the new-issue form needs to show it again
+/// (decision log 2026-12-11, a refused create).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedCreate {
+    pub repo: RepoRef,
+    pub title: String,
+    pub body: String,
+    /// The Project it was going into, with the status and priority picked. A pick on a field the
+    /// Project no longer maps to that role comes back empty.
+    pub project: Option<NewIssueProject>,
+    /// GitHub's reason.
+    pub reason: String,
+}
+
 /// A change the user makes, for [`crate::Engine::execute`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -369,13 +383,18 @@ pub enum Action {
     /// Creates an issue in `repo`, and puts it into `project` when given (ADR-0013 decision 5).
     /// `temporary_id` names it until GitHub answers: the UI chooses it, so the issue it shows
     /// at once is the one the engine shows; it starts with `new-`.
+    /// `replaces` names a refused new issue this one is made again from: it leaves the queue in
+    /// the same step.
     CreateIssue {
         temporary_id: String,
         repo: RepoRef,
         title: String,
         body: String,
         project: Option<NewIssueProject>,
+        replaces: Option<String>,
     },
+    /// Discards a new issue GitHub refused, with its text and the steps that depended on it.
+    DiscardCreate { issue_id: String },
     /// Posts a comment on an issue of the chosen sources. `local_id` is the id the comment
     /// carries until GitHub gives it one, chosen by the UI so its own copy and the engine's are
     /// the same comment; it must start with `pending:`. Clears the issue's comment draft.
@@ -408,6 +427,8 @@ pub enum ActionError {
     UnknownIssue(String),
     #[error("the issue is not created on GitHub yet; try again once it has its number")]
     NotCreatedYet(String),
+    #[error("{0} is not a new issue GitHub refused")]
+    NotRefused(String),
     #[error("an issue needs a title")]
     EmptyTitle,
     #[error("{0} cannot name a new issue: it must start with new- and be unused")]
@@ -636,6 +657,7 @@ pub(crate) fn propose_create(
     title: String,
     body: String,
     project: Option<(&ProjectInfo, Option<String>, Option<String>)>,
+    replaces: Option<String>,
 ) -> Result<Changed, ActionError> {
     if title.trim().is_empty() {
         return Err(ActionError::EmptyTitle);
@@ -647,12 +669,19 @@ pub(crate) fn propose_create(
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     let entries = write_queue::entries(&storage.state)?;
-    let used = overlay::parse(&entries)
+    let parsed = overlay::parse(&entries);
+    let used = parsed
         .iter()
         .any(|(_, m)| m.ids().contains(&temporary_id.as_str()));
     if !well_formed || used {
         return Err(ActionError::BadTemporaryId(temporary_id));
     }
+    let replaced = replaces
+        .map(|old| match refused_chain(&parsed, &old) {
+            Some(chain) => Ok((old, chain)),
+            None => Err(ActionError::NotRefused(old)),
+        })
+        .transpose()?;
     let mut chain = vec![Mutation::CreateIssue {
         issue_id: temporary_id.clone(),
         repo,
@@ -689,8 +718,157 @@ pub(crate) fn propose_create(
         changed.project_items.push(item_id);
     }
     let payloads = chain.iter().map(to_payload).collect::<Result<_, _>>()?;
-    write_queue::enqueue_all(&storage.state, payloads)?;
+    let removed = match replaced {
+        Some((old, refused)) => {
+            let gone = refused.changed(&old);
+            changed.issues.extend(gone.issues);
+            changed.project_items.extend(gone.project_items);
+            refused.ids
+        }
+        None => Vec::new(),
+    };
+    write_queue::enqueue_all_and_remove(&storage.state, payloads, removed)?;
     Ok(changed)
+}
+
+/// The entries of a create GitHub refused: the create and the steps that depended on it.
+struct RefusedChain {
+    ids: Vec<MutationId>,
+    /// Whether it was going into a Project: its item shows nothing more once it leaves.
+    has_item: bool,
+}
+
+impl RefusedChain {
+    /// What its leaving changes for the UI: the issue `issue_id`, and its item.
+    fn changed(&self, issue_id: &str) -> Changed {
+        Changed {
+            issues: vec![issue_id.to_string()],
+            project_items: if self.has_item {
+                vec![new_item_id(issue_id)]
+            } else {
+                Vec::new()
+            },
+            ..Changed::default()
+        }
+    }
+}
+
+/// The create of `issue_id` GitHub refused, with its chain; `None` when that create is not
+/// refused (still queued or sent), or `issue_id` is not a new issue at all.
+fn refused_chain(
+    parsed: &[(write_queue::Entry, Mutation)],
+    issue_id: &str,
+) -> Option<RefusedChain> {
+    let refused = parsed.iter().any(|(entry, mutation)| {
+        entry.state == write_queue::EntryState::Rejected
+            && matches!(mutation, Mutation::CreateIssue { issue_id: id, .. } if id == issue_id)
+    });
+    if !refused {
+        return None;
+    }
+    let item = new_item_id(issue_id);
+    let mut chain = RefusedChain {
+        ids: Vec::new(),
+        has_item: false,
+    };
+    for (entry, mutation) in parsed {
+        let ids = mutation.ids();
+        if ids.contains(&issue_id) || ids.contains(&item.as_str()) {
+            chain.ids.push(entry.id);
+            chain.has_item |= mutation.item_id() == Some(item.as_str());
+        }
+    }
+    Some(chain)
+}
+
+/// Every entry of a refused create's chain: kept across a restart, so the text typed is never
+/// lost (decision log 2026-12-11, a refused create). The other refusals are forgotten on open.
+pub(crate) fn refused_creates(parsed: &[(write_queue::Entry, Mutation)]) -> Vec<MutationId> {
+    parsed
+        .iter()
+        .filter(|(entry, _)| entry.state == write_queue::EntryState::Rejected)
+        .filter_map(|(_, mutation)| match mutation {
+            Mutation::CreateIssue { issue_id, .. } => refused_chain(parsed, issue_id),
+            _ => None,
+        })
+        .flat_map(|chain| chain.ids)
+        .collect()
+}
+
+/// Discards the refused new issue `issue_id` with its chain (Delete on it).
+pub(crate) fn discard_create(storage: &Storage, issue_id: &str) -> Result<Changed, ActionError> {
+    let entries = write_queue::entries(&storage.state)?;
+    let chain = refused_chain(&overlay::parse(&entries), issue_id)
+        .ok_or_else(|| ActionError::NotRefused(issue_id.to_string()))?;
+    write_queue::enqueue_all_and_remove(&storage.state, Vec::new(), chain.ids.clone())?;
+    Ok(chain.changed(issue_id))
+}
+
+/// The refused new issue `issue_id` as it was made, for the form; `None` unless GitHub refused
+/// its create. `role_of(project_id, field_id)` says which role a Project's field plays now
+/// (`None`: none, or the Project is no longer chosen).
+pub(crate) fn refused_create(
+    storage: &Storage,
+    issue_id: &str,
+    role_of: impl Fn(&str, &str) -> Option<FieldRole>,
+) -> Result<Option<RefusedCreate>, DbError> {
+    let entries = write_queue::entries(&storage.state)?;
+    let parsed = overlay::parse(&entries);
+    if refused_chain(&parsed, issue_id).is_none() {
+        return Ok(None);
+    }
+    let item = new_item_id(issue_id);
+    let mut made = None;
+    let mut project: Option<NewIssueProject> = None;
+    for (entry, mutation) in &parsed {
+        match mutation {
+            Mutation::CreateIssue {
+                issue_id: id,
+                repo,
+                title,
+                body,
+                ..
+            } if id == issue_id => {
+                made = Some(RefusedCreate {
+                    repo: repo.clone(),
+                    title: title.clone(),
+                    body: body.clone(),
+                    project: None,
+                    reason: entry.error.clone().unwrap_or_default(),
+                });
+            }
+            Mutation::AddToProject {
+                project_id,
+                item_id,
+                ..
+            } if *item_id == item => {
+                project = Some(NewIssueProject {
+                    project_id: project_id.clone(),
+                    status: None,
+                    priority: None,
+                });
+            }
+            Mutation::SetItemOption {
+                project_id,
+                item_id,
+                field_id,
+                target,
+                ..
+            } if *item_id == item => {
+                let Some(project) = project.as_mut() else {
+                    continue;
+                };
+                let option = target.as_ref().map(|t| t.id.clone());
+                match role_of(project_id, field_id) {
+                    Some(FieldRole::Status) => project.status = option,
+                    Some(FieldRole::Priority) => project.priority = option,
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(made.map(|made| RefusedCreate { project, ..made }))
 }
 
 /// Sends again every entry a crash or a database error left `unknown` whose mutation is

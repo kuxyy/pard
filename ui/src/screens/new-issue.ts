@@ -1,5 +1,5 @@
-import type { NewIssueProjectView_Deserialize, ProjectSourceView } from "../ipc/bindings.ts";
-import { NEW_ISSUE_PREFIX, projectById, type Issue, type Project, type ProjectItem, type Store } from "../store/store.ts";
+import type { NewIssueProjectView_Deserialize, ProjectSourceView, RefusedCreateView_Serialize } from "../ipc/bindings.ts";
+import { isNew, NEW_ISSUE_PREFIX, projectById, type Issue, type Project, type ProjectItem, type Store } from "../store/store.ts";
 
 // The new-issue form (docs/prd.md › Keyboard: C; ADR-0013 decision 5). Pure: the form only
 // renders what these functions return.
@@ -142,5 +142,56 @@ export function withNewIssue(store: Store, issueId: string, draft: NewIssueDraft
   };
   const items = new Map(store.items);
   items.set(item.node_id, item);
+  return { ...store, issues, items };
+}
+
+/** Whether the issue is a new one GitHub refused: `Enter` makes it again, `Delete` discards it. */
+export function isRefusedNew(issue: Pick<Issue, "node_id" | "write">): boolean {
+  return isNew(issue) && issue.write?.state === "Rejected";
+}
+
+/**
+ * The form opened again on a refused new issue (decision log 2026-12-11, a refused create): what
+ * it was made with and GitHub's reason. Creating from it replaces it; discarding the form
+ * discards it.
+ */
+export interface NewIssueStart {
+  /** The refused issue's temporary `node_id`. */
+  replaces: string;
+  repo: string;
+  title: string;
+  body: string;
+  /** The Project it was going into, with the status and priority picked. */
+  projectId: string | null;
+  statusId: string | null;
+  priorityId: string | null;
+  reason: string;
+}
+
+/** The form's start from what `refused_create` answers for the issue `issueId`. */
+export function refusedStart(issueId: string, made: RefusedCreateView_Serialize): NewIssueStart {
+  return {
+    replaces: issueId,
+    repo: made.repo,
+    title: made.title,
+    body: made.body,
+    projectId: made.project_id,
+    statusId: made.status_option_id,
+    priorityId: made.priority_option_id,
+    reason: made.reason,
+  };
+}
+
+/** The repositories the form offers: a refused issue's own comes first when no longer chosen. */
+export function startRepos(repos: readonly string[], start: NewIssueStart | null): readonly string[] {
+  return start === null || repos.includes(start.repo) ? repos : [start.repo, ...repos];
+}
+
+/** The store without the new issue `issueId` and its item: it was discarded or made again. */
+export function withoutNewIssue(store: Store, issueId: string): Store {
+  const issues = new Map(store.issues);
+  issues.delete(issueId);
+  const items = new Map(store.items);
+  items.delete(temporaryItemId(issueId));
   return { ...store, issues, items };
 }

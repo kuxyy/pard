@@ -9,13 +9,17 @@ import {
   defaultStatus,
   draftProblem,
   hasTypedText,
+  isRefusedNew,
   priorityChoices,
   projectArgument,
+  refusedStart,
   repoChoices,
+  startRepos,
   statusChoices,
   targetProject,
   temporaryId,
   withNewIssue,
+  withoutNewIssue,
   type NewIssueDraft,
 } from "./new-issue.ts";
 
@@ -103,4 +107,51 @@ test("a new issue shows at once with number 0, a temporary key and its item", ()
   const alone = withNewIssue(store, "new-2", { ...draft, project: null });
   assert.equal(alone.items.size, 0);
   assert.equal(projectArgument({ ...draft, project: null }), null);
+});
+
+test("only a new issue GitHub refused is made again or discarded", () => {
+  const refused = { node_id: "new-1", write: { state: "Rejected" as const, reason: "no" } };
+  assert.equal(isRefusedNew(refused), true);
+  assert.equal(isRefusedNew({ ...refused, write: { state: "Pending" as const } }), false);
+  assert.equal(isRefusedNew({ ...refused, node_id: "I_1" }), false, "an issue on GitHub");
+});
+
+test("a refused issue opens the form with what it was made with, on its repository", () => {
+  const start = refusedStart("new-1", {
+    repo: "kuxyy/gone",
+    title: "Crash",
+    body: "Steps",
+    project_id: "PVT_a",
+    status_option_id: "PVT_a_status_0",
+    priority_option_id: null,
+    reason: "Issues are disabled",
+  });
+  assert.deepEqual(start, {
+    replaces: "new-1",
+    repo: "kuxyy/gone",
+    title: "Crash",
+    body: "Steps",
+    projectId: "PVT_a",
+    statusId: "PVT_a_status_0",
+    priorityId: null,
+    reason: "Issues are disabled",
+  });
+  assert.deepEqual(startRepos(["kuxyy/pard"], start), ["kuxyy/gone", "kuxyy/pard"], "no longer chosen");
+  assert.deepEqual(startRepos(["kuxyy/gone"], start), ["kuxyy/gone"]);
+  assert.deepEqual(startRepos(["kuxyy/pard"], null), ["kuxyy/pard"]);
+});
+
+test("a discarded new issue leaves the store with its item", () => {
+  const empty = loadStore({ issues: [], project_items: [], projects: [roadmap], comments: [] });
+  const draft: NewIssueDraft = {
+    repo: "kuxyy/pard",
+    title: "Crash",
+    body: "",
+    project: roadmap,
+    statusId: null,
+    priorityId: null,
+  };
+  const store = withoutNewIssue(withNewIssue(empty, "new-1", draft), "new-1");
+  assert.equal(store.issues.size, 0);
+  assert.equal(store.items.size, 0);
 });
