@@ -44,6 +44,23 @@ export const commands = {
 	 * queued, when the issue has no item in that Project or the option is not the field's.
 	 */
 	setIssueField: (issueId: string, projectId: string, role: FieldRoleView, optionId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_issue_field", { issueId, projectId, role, optionId }, options),
+	/**
+	 * Changes an issue's title, body or both (`null` leaves one as it is). Like `set_issue_field`:
+	 * never waits on GitHub, answers whether a change was queued, and fails with nothing queued
+	 * for an empty title or an issue GitHub does not have yet.
+	 */
+	editIssue: (issueId: string, title: string | null, body: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("edit_issue", { issueId, title, body }, options),
+	/** Closes or reopens an issue. Like `set_issue_field`. */
+	setIssueState: (issueId: string, issueState: IssueStateView, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_issue_state", { issueId, issueState }, options),
+	/**
+	 * Creates an issue in `repo` (`owner/name`), and puts it into `project` when given. The UI
+	 * names it with `temporary_id` (`new-` and letters, digits, `-` or `_`): the issue shows at once
+	 * under that id with number 0, and `issueCreated` tells when it has GitHub's. Fails, with
+	 * nothing queued, for an empty title, a used or malformed id, or a Project not chosen.
+	 */
+	createIssue: (temporaryId: string, repo: string, title: string, body: string, project: NewIssueProjectView_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_issue", { temporaryId, repo, title, body, project }, options),
+	/** The repository the last issue created in pard went to (`owner/name`), if any. */
+	lastIssueRepo: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("last_issue_repo", undefined, options),
 };
 
 /** Events */
@@ -51,6 +68,7 @@ export const events = {
 	authChanged: makeEvent<AuthChanged_Serialize, AuthChanged_Deserialize>("auth-changed"),
 	changed: makeEvent<Changed, Changed>("changed"),
 	initialReadProgress: makeEvent<InitialReadProgress_Serialize, InitialReadProgress_Deserialize>("initial-read-progress"),
+	issueCreated: makeEvent<IssueCreated, IssueCreated>("issue-created"),
 	syncStatus: makeEvent<SyncStatus, SyncStatus>("sync-status"),
 };
 
@@ -259,13 +277,34 @@ export type InitialReadView_Serialize = {
 	items: number,
 };
 
+/**
+ *  An issue created in pard took GitHub's `node_id`: the UI moves what pointed at the temporary
+ *  one (the open detail, the focus). Sent before the `changed` that removes the temporary one.
+ */
+export type IssueCreated = {
+	temporary_id: string,
+	node_id: string,
+};
+
 export type IssueStateView = "Open" | "Closed";
 
-/**  An issue in the UI's store, keyed by `node_id`; people know it as `repo#number`. */
-export type IssueView = {
+/**
+ *  An issue in the UI's store, keyed by `node_id`; people know it as `repo#number`. An issue
+ *  created in pard and not confirmed yet has the temporary `node_id` the UI gave it (`new-…`)
+ *  and number 0.
+ */
+export type IssueView = IssueView_Serialize | IssueView_Deserialize;
+
+/**
+ *  An issue in the UI's store, keyed by `node_id`; people know it as `repo#number`. An issue
+ *  created in pard and not confirmed yet has the temporary `node_id` the UI gave it (`new-…`)
+ *  and number 0.
+ */
+export type IssueView_Deserialize = {
 	node_id: string,
 	/**  `owner/name`. */
 	repo: string,
+	/**  0 until GitHub confirms an issue created in pard. */
 	number: number,
 	title: string,
 	/**  Markdown. */
@@ -279,9 +318,44 @@ export type IssueView = {
 	sub_issues: string[],
 	/**  `node_id`s. */
 	blocked_by: string[],
+	/**
+	 *  The latest change made in pard to its title, body or state, or its creation, while it is
+	 *  not settled, or the last one GitHub refused.
+	 */
+	write?: ItemWriteView | null,
 };
 
-/**  Where the latest change made in pard to a Project item stands. */
+/**
+ *  An issue in the UI's store, keyed by `node_id`; people know it as `repo#number`. An issue
+ *  created in pard and not confirmed yet has the temporary `node_id` the UI gave it (`new-…`)
+ *  and number 0.
+ */
+export type IssueView_Serialize = {
+	node_id: string,
+	/**  `owner/name`. */
+	repo: string,
+	/**  0 until GitHub confirms an issue created in pard. */
+	number: number,
+	title: string,
+	/**  Markdown. */
+	body: string,
+	state: IssueStateView,
+	labels: LabelView[],
+	assignees: AssigneeView[],
+	/**  GitHub's ISO 8601 UTC text. */
+	updated_at: string,
+	/**  `node_id`s. */
+	sub_issues: string[],
+	/**  `node_id`s. */
+	blocked_by: string[],
+	/**
+	 *  The latest change made in pard to its title, body or state, or its creation, while it is
+	 *  not settled, or the last one GitHub refused.
+	 */
+	write: ItemWriteView | null,
+};
+
+/**  Where the latest change made in pard to a Project item or an issue stands. */
 export type ItemWriteView = 
 /**  Not answered by GitHub yet. */
 { state: "Pending" } | 
@@ -307,6 +381,32 @@ export type MappedStatusOptionView = {
 	id: string,
 	name: string,
 	meaning: StatusMeaningView,
+};
+
+/**
+ *  The Project a new issue goes into, with its status and priority (option ids of the mapped
+ *  fields; `null` leaves one empty).
+ */
+export type NewIssueProjectView = NewIssueProjectView_Serialize | NewIssueProjectView_Deserialize;
+
+/**
+ *  The Project a new issue goes into, with its status and priority (option ids of the mapped
+ *  fields; `null` leaves one empty).
+ */
+export type NewIssueProjectView_Deserialize = {
+	project_id: string,
+	status_option_id?: string | null,
+	priority_option_id?: string | null,
+};
+
+/**
+ *  The Project a new issue goes into, with its status and priority (option ids of the mapped
+ *  fields; `null` leaves one empty).
+ */
+export type NewIssueProjectView_Serialize = {
+	project_id: string,
+	status_option_id: string | null,
+	priority_option_id: string | null,
 };
 
 /**  How the UI draws priority (a preference kept by the engine). */
@@ -406,6 +506,11 @@ export type ProjectView_Deserialize = {
 	/**  The cycle field's iterations, oldest first. */
 	iterations: FieldIterationView[],
 	fields_loaded: boolean,
+	/**
+	 *  The repositories linked to the Project (`owner/name`): a new issue in one of them goes
+	 *  into it.
+	 */
+	repositories: string[],
 };
 
 /**
@@ -427,6 +532,11 @@ export type ProjectView_Serialize = {
 	/**  The cycle field's iterations, oldest first. */
 	iterations: FieldIterationView[],
 	fields_loaded: boolean,
+	/**
+	 *  The repositories linked to the Project (`owner/name`): a new issue in one of them goes
+	 *  into it.
+	 */
+	repositories: string[],
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
@@ -434,7 +544,7 @@ export type SnapshotView = SnapshotView_Serialize | SnapshotView_Deserialize;
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
 export type SnapshotView_Deserialize = {
-	issues: IssueView[],
+	issues: IssueView_Deserialize[],
 	project_items: ProjectItemView_Deserialize[],
 	/**  The chosen Projects, in source order. */
 	projects: ProjectView_Deserialize[],
@@ -444,7 +554,7 @@ export type SnapshotView_Deserialize = {
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
 export type SnapshotView_Serialize = {
-	issues: IssueView[],
+	issues: IssueView_Serialize[],
 	project_items: ProjectItemView_Serialize[],
 	/**  The chosen Projects, in source order. */
 	projects: ProjectView_Serialize[],
