@@ -105,6 +105,7 @@ Single-letter keys, following the conventions keyboard-driven issue trackers alr
 - `C` creates, `E` edits, `Enter` opens, `Esc` goes back.
 - `J`/`K` or arrows move, `X` selects, `Shift` extends the selection.
 - `S` changes status, `P` changes priority, `L` changes labels, `A` assigns.
+- `R` writes a comment on the open issue. In a text box, `Ctrl+Enter` (`Cmd+Enter` on macOS) sends and `Esc` leaves, keeping the draft.
 - `G` followed by a letter jumps between screens.
 - `/` focuses search, `Ctrl+K` opens the palette.
 - Bulk actions apply to the selection.

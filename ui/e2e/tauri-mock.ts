@@ -9,13 +9,20 @@ export function failure(message: string): Failure {
   return { $error: message };
 }
 
-/** What the preference, mapping and field commands answer when a test does not say. */
+/** What the preference, mapping, field and comment commands answer when a test does not say. */
 const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   priority_icons: "Lines",
   set_priority_icons: null,
   set_project_mapping: null,
   // A change was queued; `false` when the engine already showed that value.
   set_issue_field: true,
+  // The comment box: who the viewer is, an empty draft, and writes that were queued.
+  viewer: "kuxyy",
+  comment_draft: "",
+  set_comment_draft: null,
+  post_comment: null,
+  edit_comment: true,
+  delete_comment: true,
 };
 
 /** One command call the page made, with its arguments. */
@@ -143,6 +150,7 @@ export function commentView(id: number, number: number, body = `Comment ${id}`, 
     body,
     created_at: at,
     updated_at: at,
+    write: null,
   };
 }
 

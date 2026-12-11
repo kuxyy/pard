@@ -1,5 +1,5 @@
 import type {
-  CommentView,
+  CommentView_Serialize,
   Entity,
   IssueView,
   ProjectItemView_Serialize,
@@ -12,7 +12,7 @@ export type ProjectItem = ProjectItemView_Serialize;
 export type Project = ProjectView_Serialize;
 export type Snapshot = SnapshotView_Serialize;
 /** A comment on an issue; its issue is `repo` and `issue_number`. */
-export type Comment = CommentView;
+export type Comment = CommentView_Serialize;
 
 /**
  * The workspace entities in memory (ADR-0006): loaded once from the engine's `snapshot`, then
@@ -121,13 +121,22 @@ export function itemsOfIssue(store: Store, nodeId: string): readonly ProjectItem
  * repository and number, so it is found whether or not the issue arrived first.
  */
 export function commentsOfIssue(store: Store, key: string): readonly Comment[] {
-  return index(byIssueKey, store.comments, groupByIssueKey).get(key) ?? [];
+  // Only the open issue's comments are asked for, once per change: one pass over the map costs
+  // less than grouping every issue's comments again after each comment written or read.
+  const perIssue = index(byIssueKey, store.comments, () => new Map<string, Comment[]>());
+  let found = perIssue.get(key);
+  if (found === undefined) {
+    found = issueComments(store.comments, key);
+    perIssue.set(key, found);
+  }
+  return found;
 }
 
 // Indexes are built on first use and kept while the map they index is the same object: a patch
 // makes a new map, so they never go stale.
 const byKey = new WeakMap<ReadonlyMap<string, IssueView>, Map<string, IssueView>>();
 const byIssue = new WeakMap<ReadonlyMap<string, ProjectItem>, Map<string, ProjectItem[]>>();
+// By issue key, filled as issues are asked for.
 const byIssueKey = new WeakMap<ReadonlyMap<string, Comment>, Map<string, Comment[]>>();
 
 function index<K extends object, V>(cache: WeakMap<K, V>, source: K, build: (source: K) => V): V {
@@ -150,18 +159,17 @@ function groupByIssue(items: ReadonlyMap<string, ProjectItem>): Map<string, Proj
   return groups;
 }
 
-/** Comments by issue key, each issue's oldest first (by `created_at`, then id). */
-function groupByIssueKey(comments: ReadonlyMap<string, Comment>): Map<string, Comment[]> {
-  const groups = new Map<string, Comment[]>();
+/** The comments on the issue `key`, oldest first (by `created_at`, then id). */
+function issueComments(comments: ReadonlyMap<string, Comment>, key: string): Comment[] {
+  const hash = key.lastIndexOf("#");
+  const repo = key.slice(0, hash);
+  const number = Number(key.slice(hash + 1));
+  const found: Comment[] = [];
   for (const comment of comments.values()) {
-    const key = issueKey({ repo: comment.repo, number: comment.issue_number });
-    const group = groups.get(key);
-    if (group) group.push(comment);
-    else groups.set(key, [comment]);
+    if (comment.issue_number === number && comment.repo === repo) found.push(comment);
   }
   // ISO 8601 UTC text sorts as time. A patch adds new comments at the end of the map.
   const older = (a: Comment, b: Comment) =>
     a.created_at === b.created_at ? a.node_id.localeCompare(b.node_id) : a.created_at < b.created_at ? -1 : 1;
-  for (const group of groups.values()) group.sort(older);
-  return groups;
+  return found.sort(older);
 }

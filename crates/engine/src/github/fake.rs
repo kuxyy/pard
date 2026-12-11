@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use super::{
-    AvailablePage, AvailableProject, AvailableRepo, BoxFuture, COMMENTS_PER_PAGE, CommentsPage,
-    CommentsQuery, Conditional, Github, GithubError, ISSUES_PER_PAGE, IssuesPage, IssuesQuery,
-    ItemFieldChange, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS,
-    Metered, PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, RateReading,
+    AvailablePage, AvailableProject, AvailableRepo, BoxFuture, COMMENTS_PER_PAGE, CommentEdit,
+    CommentsPage, CommentsQuery, Conditional, Github, GithubError, ISSUES_PER_PAGE,
+    IssueCommentsQuery, IssuesPage, IssuesQuery, ItemFieldChange, LINKS_PAGE_POINTS,
+    LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewComment,
+    PROJECT_ITEMS_PER_PAGE, PostedComment, ProjectItemsPage, ProjectItemsQuery, RateReading,
     RateResource, Usage, Viewer,
 };
 use crate::clock::Clock;
@@ -54,6 +55,11 @@ struct State {
     writes_done: usize,
     /// Repositories whose issues and links reads fail with this error until cleared.
     failing: BTreeMap<RepoRef, GithubError>,
+    /// The next this many writes are carried out, but their answer is lost: the client gets
+    /// `NoAnswer`, as after a timeout (api-proof.md › Issue writes).
+    lost_answers: usize,
+    /// Counts the comments writes created, for their ids.
+    last_comment_id: u64,
 }
 
 #[derive(Debug, Default)]
@@ -214,6 +220,36 @@ impl FakeGithub {
     /// refusal). A failed write changes nothing and is charged nothing.
     pub fn fail_next_writes(&self, errors: Vec<GithubError>) {
         self.lock().write_failures.extend(errors);
+    }
+
+    /// Makes the next `count` writes go through on GitHub while their answer is lost: the client
+    /// gets `NoAnswer`, as after a timeout. Charged like a write that answered.
+    pub fn lose_next_answers(&self, count: usize) {
+        self.lock().lost_answers += count;
+    }
+
+    /// The issue comments GitHub holds on `repo#issue`, oldest first.
+    pub fn comments_on(&self, repo: &RepoRef, issue: u64) -> Vec<Comment> {
+        let state = self.lock();
+        let mut comments: Vec<Comment> = state
+            .repos
+            .get(repo)
+            .map(|r| {
+                r.comments
+                    .values()
+                    .filter(|c| c.issue_number == issue)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        comments
+            .sort_by(|a, b| (&a.created_at, a.database_id).cmp(&(&b.created_at, b.database_id)));
+        comments
+    }
+
+    /// An issue as GitHub holds it now.
+    pub fn issue(&self, repo: &RepoRef, number: u64) -> Option<RemoteIssue> {
+        self.lock().repos.get(repo)?.issues.get(&number).cloned()
     }
 
     /// How many times a read returned the issue or Project item `node_id`.
@@ -624,6 +660,162 @@ impl Github for FakeGithub {
                 usage,
             })
         })
+    }
+
+    fn add_comment(
+        &self,
+        new: NewComment,
+    ) -> BoxFuture<'_, Result<Metered<PostedComment>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let (usage, lost) = state.begin_write("add_comment")?;
+            let now = state.now()?;
+            let viewer = state.viewer.clone().ok_or(GithubError::Unauthorized)?;
+            state.last_comment_id += 1;
+            let id = 9_000 + state.last_comment_id;
+            let repo = state
+                .repos
+                .get_mut(&new.repo)
+                .ok_or_else(|| GithubError::NotFound(new.repo.full_name()))?;
+            let issue = repo
+                .issues
+                .get_mut(&new.issue_number)
+                .filter(|i| i.node_id == new.issue_id)
+                .ok_or_else(|| GithubError::NotFound(new.issue_id.clone()))?;
+            // A comment moves its issue's `updatedAt` (api-proof.md › Issue writes).
+            issue.updated_at.clone_from(&now);
+            let comment = Comment {
+                node_id: format!("IC_{id}"),
+                database_id: id,
+                repo: new.repo.clone(),
+                issue_number: new.issue_number,
+                author_login: viewer.login,
+                author_avatar_url: "https://avatars.githubusercontent.com/u/2".into(),
+                body: new.body,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            };
+            repo.comments
+                .insert(comment.node_id.clone(), comment.clone());
+            if lost {
+                return Err(GithubError::NoAnswer("timed out".into()));
+            }
+            Ok(Metered {
+                value: PostedComment {
+                    comment,
+                    issue_id: new.issue_id,
+                    issue_updated_at: now,
+                },
+                usage,
+            })
+        })
+    }
+
+    fn update_comment(
+        &self,
+        edit: CommentEdit,
+    ) -> BoxFuture<'_, Result<Metered<Comment>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let (usage, lost) = state.begin_write("update_comment")?;
+            let now = state.now()?;
+            let comment = state
+                .repos
+                .values_mut()
+                .find_map(|r| r.comments.get_mut(&edit.comment_id))
+                .ok_or_else(|| GithubError::NotFound(edit.comment_id.clone()))?;
+            comment.body = edit.body;
+            // Like GitHub's: a comment's issue keeps its `updatedAt` on an edit.
+            comment.updated_at = now;
+            let comment = comment.clone();
+            if lost {
+                return Err(GithubError::NoAnswer("timed out".into()));
+            }
+            Ok(Metered {
+                value: comment,
+                usage,
+            })
+        })
+    }
+
+    fn delete_comment(
+        &self,
+        comment_id: String,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let (usage, lost) = state.begin_write("delete_comment")?;
+            let now = state.now()?;
+            let repo = state
+                .repos
+                .values_mut()
+                .find(|r| r.comments.contains_key(&comment_id))
+                .ok_or_else(|| GithubError::NotFound(comment_id.clone()))?;
+            let Some(gone) = repo.comments.remove(&comment_id) else {
+                return Err(GithubError::NotFound(comment_id));
+            };
+            // A delete moves the issue's `updatedAt` (api-proof.md › Issue writes).
+            if let Some(issue) = repo.issues.get_mut(&gone.issue_number) {
+                issue.updated_at = now;
+            }
+            if lost {
+                return Err(GithubError::NoAnswer("timed out".into()));
+            }
+            Ok(Metered { value: (), usage })
+        })
+    }
+
+    fn list_comments_of_issue(
+        &self,
+        query: IssueCommentsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Vec<Comment>>, GithubError>> {
+        Box::pin(async move {
+            self.scripted_failure("list_comments_of_issue", &query.repo)?;
+            let usage = Usage::rest(1);
+            self.charge("list_comments_of_issue", usage);
+            let comments: Vec<Comment> = self
+                .comments_on(&query.repo, query.issue_number)
+                .into_iter()
+                .filter(|c| {
+                    query
+                        .since
+                        .as_deref()
+                        .is_none_or(|s| c.updated_at.as_str() >= s)
+                })
+                .collect();
+            self.lock()
+                .read_ids
+                .extend(comments.iter().map(|c| c.node_id.clone()));
+            Ok(Metered {
+                value: comments,
+                usage,
+            })
+        })
+    }
+}
+
+impl State {
+    /// A write starts: the next scripted failure, if any, else it is charged and counted.
+    /// Returns what it costs and whether its answer is to be lost.
+    fn begin_write(&mut self, name: &'static str) -> Result<(Usage, bool), GithubError> {
+        if let Some(error) = self.write_failures.pop_front() {
+            self.calls.push((name, Usage::NONE));
+            return Err(error);
+        }
+        let usage = Usage::graphql(MUTATION_POINTS);
+        self.calls.push((name, usage));
+        self.writes_done += 1;
+        let lost = self.lost_answers > 0;
+        self.lost_answers = self.lost_answers.saturating_sub(1);
+        Ok((usage, lost))
+    }
+
+    /// GitHub's time, for what a write stamps.
+    fn now(&self) -> Result<String, GithubError> {
+        self.clock
+            .as_ref()
+            .map(|c| c.now().to_iso())
+            .ok_or_else(|| GithubError::Unexpected("the fake has no clock to write".into()))
     }
 }
 
