@@ -30,7 +30,7 @@ function listed(
   priority: string | null = null,
   cycle: string | null = null,
 ): ListIssue {
-  return { issue, key: `${issue.repo}#${issue.number}`, status, priority, cycle, level: priorityLevel(priority) };
+  return { issue, key: `${issue.repo}#${issue.number}`, status, priority, cycle, level: priorityLevel(priority), write: null };
 }
 
 const label = (name: string) => ({ name, color: "d73a4a" });
@@ -333,9 +333,12 @@ test("letters move and open only outside fields; the text filter has its own Esc
     ...mods,
   });
   assert.deepEqual(
-    ["j", "J", "ArrowDown", "k", "K", "ArrowUp", "Enter", "/", "x"].map((k) => listAction(key(k), null, "")),
-    ["down", "down", "down", "up", "up", "up", "open", "search", null],
+    ["j", "J", "ArrowDown", "k", "K", "ArrowUp", "Enter", "/", "s", "S", "p", "P", "x"].map((k) =>
+      listAction(key(k), null, ""),
+    ),
+    ["down", "down", "down", "up", "up", "up", "open", "search", "status", "status", "priority", "priority", null],
   );
+  assert.equal(listAction(key("s"), "search", ""), null, "S types into the filter");
   assert.equal(listAction(key("j", { ctrlKey: true }), null, ""), null);
   // Typing in the text filter.
   assert.equal(listAction(key("j"), "search", "pr"), null);

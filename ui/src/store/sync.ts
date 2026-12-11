@@ -23,6 +23,11 @@ export interface StoreSync {
   load: () => Promise<void>;
   /** A `changed { entity, ids }` event: fetches those ids and patches the store. */
   changed: (entity: Entity, ids: string[]) => Promise<void>;
+  /**
+   * A change the user just made, shown at once without waiting for the queue (ADR-0005 point
+   * 1). The engine's `changed` for it follows and replaces it with the engine's copy.
+   */
+  edit: (change: (store: Store) => Store) => void;
   /** Stops publishing; what is still running is dropped. */
   stop: () => void;
 }
@@ -65,6 +70,9 @@ export function storeSync(source: StoreSource, publish: (state: StoreState) => v
         const fetched = await source.fetch(entity, ids);
         set({ ...state, store: applyFetched(state.store, entity, ids, fetched), problem: null });
       }),
+    edit: (change) => {
+      if (state.loaded) set({ ...state, store: change(state.store) });
+    },
     stop: () => {
       stopped = true;
     },

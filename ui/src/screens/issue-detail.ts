@@ -1,4 +1,4 @@
-import type { IssueStateView, IssueView, ProjectSourceView } from "../ipc/bindings.ts";
+import type { IssueStateView, IssueView, ItemWriteView, ProjectSourceView } from "../ipc/bindings.ts";
 import { issueById, issueByKey, issueKey, projectById, type Store } from "../store/store.ts";
 import {
   mappedFields,
@@ -47,6 +47,8 @@ export interface IssueDetail {
   /** The markers of `status` and `priority`, by the Project's option meanings and levels. */
   statusTone: StatusTone | null;
   priorityLevel: PriorityLevel;
+  /** The latest change made in pard to the first Project's item, while unsettled or refused. */
+  write: ItemWriteView | null;
   /** In source order. The first Project's list leaves out its status, priority and cycle fields. */
   projects: ProjectFields[];
   subIssues: Related[];
@@ -90,6 +92,7 @@ export function issueDetail(store: Store, key: string, sources: readonly Project
     cycle: first.cycle,
     statusTone: first.status === null ? null : projectStatusTone(first.project, first.status),
     priorityLevel: projectPriorityLevel(first.project, first.priority),
+    write: items[0]?.write ?? null,
     projects,
     subIssues: issue.sub_issues.map((id) => related(store, id)),
     blockedBy: issue.blocked_by.map((id) => related(store, id)),
@@ -114,7 +117,7 @@ export function stepOpen(rows: readonly Row[], key: string, step: number): strin
 }
 
 /** What a key press does in the detail; `null` lets the browser have it (arrows scroll). */
-export type DetailAction = "back" | "next" | "previous";
+export type DetailAction = "back" | "next" | "previous" | "status" | "priority";
 
 /** The detail's keys. Single letters never fire while typing in a field. */
 export function detailAction(
@@ -131,6 +134,12 @@ export function detailAction(
     case "k":
     case "K":
       return "previous";
+    case "s":
+    case "S":
+      return "status";
+    case "p":
+    case "P":
+      return "priority";
     default:
       return null;
   }

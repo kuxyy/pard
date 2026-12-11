@@ -37,6 +37,7 @@ import { Avatar } from "./Avatar.tsx";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
+import { writeNote, type FieldRole } from "./field-edit.ts";
 
 interface Props {
   store: Store;
@@ -44,6 +45,11 @@ interface Props {
   projectOrder: readonly string[];
   /** `Enter` (or a double click) on an issue, with its key `owner/name#12`; also `J`/`K` in the detail. */
   onOpen: (key: string) => void;
+  /**
+   * `S` or `P` on the focused issue, or on the open one in the detail: opens its status or
+   * priority menu under `anchor` (the row, or the detail's field).
+   */
+  onEditField: (key: string, role: FieldRole, anchor: Element | null) => void;
   /**
    * The issue open in the detail, or `null`. While one is open the list is covered but kept,
    * with its filters, focus and scroll, and it turns `J`/`K` into the next or previous issue in
@@ -70,7 +76,17 @@ const ANY = "\u0000any";
  * virtualized (only the rows in view are in the DOM). `J`/`K` or the arrows move, `Enter` opens,
  * `/` goes to the text filter and `Esc` clears it, then leaves it.
  */
-export function IssueList({ store, projectOrder, onOpen, open, onClose, empty, priorityIcons, onPriorityIcons }: Props) {
+export function IssueList({
+  store,
+  projectOrder,
+  onOpen,
+  onEditField,
+  open,
+  onClose,
+  empty,
+  priorityIcons,
+  onPriorityIcons,
+}: Props) {
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [focused, setFocused] = useState<string | null>(open);
   // The focus follows the open issue, also one opened from a link, so going back lands on it.
@@ -124,20 +140,24 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose, empty, p
   }, [covered]);
 
   // The focused issue stays in view, with its group header when it is the group's first. Only a
-  // focus change scrolls: new data alone must not pull the view back.
-  const revealed = useRef<string | null>(null);
+  // focus change scrolls, or the user's own change moving the focused issue to another group:
+  // new data alone must not pull the view back. Worked out while rendering, so the rows render
+  // once, at the new scroll; the layout effect below moves the scroller there.
+  const [revealed, setRevealed] = useState<{ key: string | null; group: string | null }>({ key: null, group: null });
+  const activeGroup = activeRow?.kind === "issue" ? activeRow.group : null;
+  if (viewport > 0 && (activeKey !== revealed.key || activeGroup !== revealed.group)) {
+    const moved = activeGroup !== revealed.group && activeRow?.kind === "issue" && activeRow.item.write?.state === "Pending";
+    setRevealed({ key: activeKey, group: activeGroup });
+    if ((activeKey !== revealed.key || moved) && active >= 0) {
+      const from = rows[active - 1]?.kind === "group" ? active - 1 : active;
+      const top = revealScroll(offsets, from, active, scrollTop, viewport);
+      if (top !== scrollTop) setScrollTop(top);
+    }
+  }
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!el || activeKey === revealed.current) return;
-    revealed.current = activeKey;
-    if (active < 0) return;
-    const from = rows[active - 1]?.kind === "group" ? active - 1 : active;
-    const top = revealScroll(offsets, from, active, el.scrollTop, el.clientHeight);
-    if (top !== el.scrollTop) {
-      el.scrollTop = top;
-      setScrollTop(top);
-    }
-  }, [activeKey, active, rows, offsets]);
+    if (el && el.scrollTop !== scrollTop) el.scrollTop = scrollTop;
+  }, [scrollTop]);
 
   // A new filter starts again from the top, on the first issue that passes it.
   const filter = useCallback((change: Partial<Filters>) => {
@@ -156,6 +176,11 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose, empty, p
         e.preventDefault();
         if (action === "back") {
           onClose();
+          return;
+        }
+        if (action === "status" || action === "priority") {
+          const role = action === "status" ? "Status" : "Priority";
+          onEditField(open, role, document.querySelector(`.issue-detail [data-edit="${role}"]`));
           return;
         }
         const next = stepOpen(rows, open, action === "next" ? 1 : -1);
@@ -185,6 +210,14 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose, empty, p
         case "open":
           if (activeKey !== null) onOpen(activeKey);
           break;
+        case "status":
+        case "priority":
+          if (activeKey !== null) {
+            // The focus stays on this issue when the change moves it to another group.
+            setFocused(activeKey);
+            onEditField(activeKey, action === "status" ? "Status" : "Priority", document.getElementById(rowId(active)));
+          }
+          break;
         case "search":
           search.current?.focus();
           search.current?.select();
@@ -199,7 +232,7 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose, empty, p
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [rows, activeKey, filters.text, onOpen, filter, open, onClose]);
+  }, [rows, activeKey, active, filters.text, onOpen, onEditField, filter, open, onClose]);
 
   const { start, end } = visibleRange(offsets, scrollTop, viewport, OVERSCAN);
   const rendered: { row: Row; index: number }[] = [];
@@ -346,6 +379,7 @@ interface RowProps {
 function IssueRow({ id, item, group, position, total, top, active, date, priorityIcons, onFocus, onOpen }: RowProps) {
   const { issue, priority } = item;
   const assignees = issue.assignees.map((a) => a.login).join(", ");
+  const note = writeNote(item.write);
   return (
     <div
       id={id}
@@ -353,7 +387,7 @@ function IssueRow({ id, item, group, position, total, top, active, date, priorit
       role="option"
       aria-selected={active}
       aria-label={`${item.key} ${issue.title}`}
-      aria-description={group}
+      aria-description={note === null ? group : `${group}. ${note.text}`}
       aria-posinset={position}
       aria-setsize={total}
       data-key={item.key}
@@ -372,6 +406,7 @@ function IssueRow({ id, item, group, position, total, top, active, date, priorit
         {numberLabel(issue)}
       </span>
       <span className="issue-title">{issue.title}</span>
+      {note !== null && <span className={`write-mark ${note.kind}`} title={note.text} aria-hidden="true" />}
       <span className="issue-date">{date}</span>
       {issue.assignees.length > 0 && (
         <span className="row-assignees" title={assignees} aria-label={`Assigned to ${assignees}`}>

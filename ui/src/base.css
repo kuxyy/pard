@@ -1296,3 +1296,132 @@ p {
 .empty-state .button {
   margin-top: 8px;
 }
+
+/*
+ * Status and priority menu (docs/design.md › Menu with search, Field menu): 210 px wide, a 36 px
+ * search on top, 32 px options, under the focused row or the detail's field.
+ */
+.menu.field-menu {
+  position: fixed;
+  right: auto;
+  padding: 0;
+  overflow: hidden;
+}
+
+.field-menu-search {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: none;
+  border-bottom: 0.5px solid var(--border-default);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+}
+
+.field-menu-search::placeholder {
+  color: var(--text-muted);
+}
+
+.field-menu-search:focus {
+  outline: none;
+}
+
+.field-menu-list {
+  max-height: calc(8 * 32px);
+  padding: 4px;
+  overflow-y: auto;
+}
+
+.field-menu-empty {
+  padding: 8px 6px;
+  font-size: 13px;
+}
+
+/* Said instead of the menu when S or P cannot open it, in the same place. */
+.field-note {
+  position: fixed;
+  z-index: 10;
+  box-sizing: border-box;
+  max-width: 280px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0.5px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* The detail's status and priority: the value itself opens the menu; its hover hangs outside. */
+.side-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
+  margin: -2px -6px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font-family: var(--font-ui);
+  font-size: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-edit:hover {
+  background: var(--bg-hover);
+}
+
+.side-edit:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+/*
+ * A change made in pard (docs/design.md › Write state): a 6 px ring while GitHub has not
+ * confirmed it, a 6 px dot in `danger` when GitHub refused it. On the row before the date; in
+ * the detail, a 12 px line under the priority, aligned with the values.
+ */
+.write-mark {
+  flex: none;
+  box-sizing: border-box;
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.write-mark.sending {
+  border: 1.5px solid var(--text-secondary);
+}
+
+.write-mark.refused {
+  background: var(--danger);
+}
+
+/* The mark hangs in the gap left of the values' column, so the text starts on it. */
+.write-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 0 84px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.write-note.refused {
+  color: var(--danger);
+}
+
+.write-note .write-mark {
+  margin-top: 6px;
+}

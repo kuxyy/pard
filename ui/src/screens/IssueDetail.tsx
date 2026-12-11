@@ -8,12 +8,15 @@ import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { labelColor, longDate, type IssueDetail as Detail, type Related } from "./issue-detail.ts";
+import { writeNote, type FieldRole } from "./field-edit.ts";
 
 interface Props {
   detail: Detail;
   /** Opens a linked issue the store holds, by key. */
   onOpen: (key: string) => void;
   onBack: () => void;
+  /** A click on the status or priority value: opens its menu under it (`S` and `P` do too). */
+  onEdit: (role: FieldRole, anchor: Element) => void;
   priorityIcons: PriorityIconsView;
 }
 
@@ -38,8 +41,9 @@ const COMPONENTS: Components = {
  * fields, labels, links and the update date on the side. `Esc` goes back and `J`/`K` walk the
  * list's order; the list owns those keys, since it knows the order.
  */
-export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
+export function IssueDetail({ detail, onOpen, onBack, onEdit, priorityIcons }: Props) {
   const { issue, key, status, priority, cycle, projects } = detail;
+  const note = writeNote(detail.write);
   const scroller = useRef<HTMLDivElement>(null);
 
   // A new issue starts at its top, with the keys on the page.
@@ -85,19 +89,29 @@ export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
         <div className="side-group" aria-label="Properties">
           <h2 className="side-heading">Properties</h2>
           <Field name="Status">
-            {status === null || detail.statusTone === null ? (
-              <span className="secondary">No status</span>
-            ) : (
-              <>
-                <StatusIcon tone={detail.statusTone} />
-                {status}
-              </>
-            )}
+            <EditButton role="Status" value={status ?? "No status"} onEdit={onEdit}>
+              {status === null || detail.statusTone === null ? (
+                <span className="secondary">No status</span>
+              ) : (
+                <>
+                  <StatusIcon tone={detail.statusTone} />
+                  {status}
+                </>
+              )}
+            </EditButton>
           </Field>
           <Field name="Priority">
-            <PriorityIcon level={detail.priorityLevel} style={priorityIcons} />
-            {priority ?? <span className="secondary">No priority</span>}
+            <EditButton role="Priority" value={priority ?? "No priority"} onEdit={onEdit}>
+              <PriorityIcon level={detail.priorityLevel} style={priorityIcons} />
+              {priority ?? <span className="secondary">No priority</span>}
+            </EditButton>
           </Field>
+          {note !== null && (
+            <p className={`write-note ${note.kind}`} role={note.kind === "refused" ? "alert" : "status"}>
+              <span className={`write-mark ${note.kind}`} aria-hidden="true" />
+              {note.text}
+            </p>
+          )}
           {cycle !== null && <Field name="Cycle">{cycle}</Field>}
           <Field name="Assignees">
             {issue.assignees.length === 0 ? (
@@ -149,6 +163,33 @@ export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
         <Links name="Blocked by" links={detail.blockedBy} onOpen={onOpen} />
       </aside>
     </section>
+  );
+}
+
+/** The status or priority value: a quiet button that opens its menu, as `S` or `P` does. */
+function EditButton({
+  role,
+  value,
+  onEdit,
+  children,
+}: {
+  role: FieldRole;
+  value: string;
+  onEdit: (role: FieldRole, anchor: Element) => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className="side-edit"
+      data-edit={role}
+      aria-label={`${role}: ${value}. Change`}
+      aria-haspopup="dialog"
+      aria-keyshortcuts={role === "Status" ? "S" : "P"}
+      onClick={(e) => onEdit(role, e.currentTarget)}
+    >
+      {children}
+    </button>
   );
 }
 

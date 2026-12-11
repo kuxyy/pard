@@ -1,0 +1,184 @@
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { PriorityIcon } from "../icons/PriorityIcon.tsx";
+import { StatusIcon } from "../icons/StatusIcon.tsx";
+import type { PriorityIconsView } from "../ipc/bindings.ts";
+import { filterChoices, type EditTarget, type FieldChoice } from "./field-edit.ts";
+
+/** Where the menu or the note opens: under this box, or above it when there is no room below. */
+export interface Anchor {
+  left: number;
+  top: number;
+  bottom: number;
+}
+
+/** docs/design.md › Menu with search: 210 px wide, 36 px search, 32 px options, 4 px padding. */
+const WIDTH = 210;
+const SEARCH = 36;
+const OPTION = 32;
+const PADDING = 4;
+/** Options shown before the list scrolls. */
+const VISIBLE = 8;
+const GAP = 4;
+const MARGIN = 8;
+
+/** The menu's top-left corner: under the anchor, or above it when it would leave the window. */
+export function placeMenu(anchor: Anchor, height: number, view: { width: number; height: number }) {
+  const below = anchor.bottom + GAP;
+  const top = below + height <= view.height - MARGIN ? below : Math.max(MARGIN, anchor.top - GAP - height);
+  const left = Math.max(MARGIN, Math.min(anchor.left, view.width - WIDTH - MARGIN));
+  return { top, left };
+}
+
+interface MenuProps {
+  target: EditTarget;
+  anchor: Anchor;
+  priorityIcons: PriorityIconsView;
+  onPick: (choice: FieldChoice) => void;
+  /** Esc, Tab or a click outside: closes with nothing changed. */
+  onClose: () => void;
+}
+
+/**
+ * The status or priority menu (Figma `75:2342`, `77:2802`): a search field on top, then the
+ * Project's options in its order with their icons and a check on the current one. Typing
+ * filters, `↑`/`↓` move, `Enter` picks, `Esc` closes.
+ */
+export function FieldMenu({ target, anchor, priorityIcons, onPick, onClose }: MenuProps) {
+  const [text, setText] = useState("");
+  const shown = filterChoices(target.choices, text);
+  const [at, setAt] = useState(() => Math.max(0, target.choices.indexOf(target.current)));
+  const active = Math.min(at, shown.length - 1);
+  const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const what = target.role === "Status" ? "status" : "priority";
+  const listId = `field-menu-${what}`;
+
+  const height = SEARCH + 2 * PADDING + OPTION * Math.min(Math.max(target.choices.length, 1), VISIBLE);
+  const place = placeMenu(anchor, height, { width: window.innerWidth, height: window.innerHeight });
+
+  // The active option stays in view while the arrows move.
+  useLayoutEffect(() => {
+    list.current?.querySelector<HTMLElement>(`[data-at="${active}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+
+  // A click anywhere else closes it.
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (e.target instanceof Node && !root.current?.contains(e.target)) onClose();
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [onClose]);
+
+  // The focus stays in the search field, where the list's and the detail's keys do nothing.
+  const onKey = (e: KeyboardEvent) => {
+    switch (e.key) {
+      case "ArrowDown":
+        e.preventDefault();
+        if (shown.length > 0) setAt((active + 1) % shown.length);
+        break;
+      case "ArrowUp":
+        e.preventDefault();
+        if (shown.length > 0) setAt((active - 1 + shown.length) % shown.length);
+        break;
+      case "Enter": {
+        e.preventDefault();
+        const choice = shown[active];
+        if (choice) onPick(choice);
+        break;
+      }
+      case "Escape":
+      case "Tab":
+        e.preventDefault();
+        onClose();
+        break;
+    }
+  };
+
+  return (
+    <div
+      ref={root}
+      className="menu field-menu"
+      role="dialog"
+      aria-label={`Set ${what} of ${target.key}`}
+      style={{ top: place.top, left: place.left }}
+      onKeyDown={onKey}
+    >
+      <input
+        className="field-menu-search"
+        role="combobox"
+        aria-label={`Find a ${what}`}
+        aria-expanded="true"
+        aria-controls={listId}
+        aria-activedescendant={shown.length > 0 ? `${listId}-${active}` : undefined}
+        placeholder={target.role === "Status" ? "Change status…" : "Change priority…"}
+        autoFocus
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          setAt(0);
+        }}
+      />
+      <div ref={list} id={listId} className="field-menu-list" role="listbox" aria-label={target.fieldName}>
+        {shown.length === 0 ? (
+          // eslint-disable-next-line pard/empty-state -- a line in the menu's list, not a screen
+          <div className="field-menu-empty secondary">No matches</div>
+        ) : (
+          shown.map((choice, index) => (
+            <div
+              key={choice.id ?? "none"}
+              id={`${listId}-${index}`}
+              data-at={index}
+              role="option"
+              aria-selected={index === active}
+              aria-checked={choice === target.current}
+              className={index === active ? "option active" : "option"}
+              onMouseEnter={() => setAt(index)}
+              // The search keeps the focus, so the keys keep working after a hover.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onPick(choice)}
+            >
+              {choice.tone !== null && <StatusIcon tone={choice.tone} />}
+              {choice.level !== null && <PriorityIcon level={choice.level} style={priorityIcons} />}
+              <span className="option-label">{choice.name}</span>
+              <span className="spacer" />
+              {choice === target.current && <span className="menu-check" aria-hidden="true" />}
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** How long a note stays when nothing else closes it. */
+export const NOTE_MS = 4000;
+
+/**
+ * A one-line note where the menu would open, when `S` or `P` cannot open it (the issue is in no
+ * chosen Project, the Project has no such field) or the engine refused the change. Any key, a
+ * click or `NOTE_MS` close it; the key still does what it does.
+ */
+export function FieldNote({ text, anchor, onClose }: { text: string; anchor: Anchor; onClose: () => void }) {
+  const place = placeMenu(anchor, SEARCH, { width: window.innerWidth, height: window.innerHeight });
+  useEffect(() => {
+    const timer = setTimeout(onClose, NOTE_MS);
+    // Added after the key that opened it has passed.
+    const close = () => onClose();
+    const listen = setTimeout(() => {
+      window.addEventListener("keydown", close, true);
+      window.addEventListener("mousedown", close, true);
+    });
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(listen);
+      window.removeEventListener("keydown", close, true);
+      window.removeEventListener("mousedown", close, true);
+    };
+  }, [onClose]);
+  return (
+    <p className="field-note" role="status" style={{ top: place.top, left: place.left }}>
+      {text}
+    </p>
+  );
+}
