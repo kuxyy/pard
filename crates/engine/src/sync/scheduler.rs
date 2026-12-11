@@ -528,6 +528,23 @@ mod tests {
         w.scheduler.set_scopes(scopes);
     }
 
+    /// Gives the issues of the first `repos` repositories the update dates of a real repository,
+    /// a minute apart the day before, as `with_comments` does. In `world`, every issue is updated
+    /// at minute 0: 300 issues in one second fill three pages exactly, and such a list is read
+    /// again in full on every read until a newer change (architecture.md › Sync).
+    fn spread_issues(w: &World, repos: usize, issues: u64) {
+        for r in 0..repos {
+            for n in 1..=issues {
+                let mut i = issue(n, 0);
+                i.repo = repo(r);
+                i.node_id = format!("I_{r}_{n}");
+                let minute = n % (24 * 60);
+                i.updated_at = format!("2026-12-08T{:02}:{:02}:00Z", minute / 60, minute % 60);
+                w.github.put_issue(i);
+            }
+        }
+    }
+
     /// Comment `id` on issue `n` of repository `r`, updated at `minute`.
     fn comment_on(r: usize, id: u64, n: u64, minute: u32) -> crate::model::Comment {
         let mut c = comment(id, n, minute);
@@ -901,6 +918,7 @@ mod tests {
             GRAPHQL_PER_MINUTE, REST_PER_MINUTE, WRITES_PER_HOUR, WRITES_PER_MINUTE,
         };
         let mut w = world_with_projects(10, 300, 3, 300, 10);
+        spread_issues(&w, 10, 300);
         with_comments(&mut w, 10, 300, 2);
         w.github.set_clock(w.clock.clone());
         w.github.put_project(project_layout(

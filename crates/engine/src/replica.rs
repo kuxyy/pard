@@ -77,6 +77,7 @@ impl Changed {
             &mut self.project_items,
             &mut self.links,
             &mut self.projects,
+            &mut self.comments,
         ] {
             let mut seen = std::collections::HashSet::new();
             ids.retain(|id| seen.insert(id.clone()));
@@ -623,6 +624,9 @@ fn bad_text(
 pub(crate) struct Cursor {
     pub(crate) since: Option<String>,
     pub(crate) etag: Option<String>,
+    /// The page `etag` belongs to, when it is not page 1: the issues and comments Readers keep
+    /// the last page's ETag (architecture.md › Sync).
+    pub(crate) etag_page: Option<u32>,
 }
 
 pub(crate) fn load_cursor(
@@ -633,12 +637,13 @@ pub(crate) fn load_cursor(
     cache.call(move |c| {
         let cursor = c
             .query_row(
-                "SELECT since, etag FROM read_cursor WHERE reader = ?1 AND scope = ?2",
+                "SELECT since, etag, etag_page FROM read_cursor WHERE reader = ?1 AND scope = ?2",
                 params![reader, scope],
                 |r| {
                     Ok(Cursor {
                         since: r.get(0)?,
                         etag: r.get(1)?,
+                        etag_page: r.get(2)?,
                     })
                 },
             )
@@ -673,9 +678,11 @@ pub(crate) fn save_cursor(
 ) -> Result<(), DbError> {
     cache.call(move |c| {
         c.execute(
-            "INSERT INTO read_cursor (reader, scope, since, etag) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (reader, scope) DO UPDATE SET since = excluded.since, etag = excluded.etag",
-            params![reader, scope, cursor.since, cursor.etag],
+            "INSERT INTO read_cursor (reader, scope, since, etag, etag_page)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (reader, scope) DO UPDATE SET
+                 since = excluded.since, etag = excluded.etag, etag_page = excluded.etag_page",
+            params![reader, scope, cursor.since, cursor.etag, cursor.etag_page],
         )?;
         Ok(())
     })
@@ -686,6 +693,35 @@ mod tests {
     use super::*;
     use crate::db::Storage;
     use crate::github::fake::scenario::issue;
+
+    /// ADR-0008 decision 1: each id once. A comment edited while a read pages through the list
+    /// shows up on two pages.
+    #[test]
+    fn dedup_keeps_each_id_once_in_every_entity() {
+        let twice = |ids: &[&str]| -> Vec<String> {
+            ids.iter().chain(ids).map(|id| (*id).to_string()).collect()
+        };
+        let mut changed = Changed {
+            issues: twice(&["I_1", "I_2"]),
+            project_items: twice(&["PVTI_1"]),
+            links: twice(&["I_3"]),
+            projects: twice(&["PVT_1"]),
+            comments: twice(&["IC_1", "IC_2"]),
+        };
+
+        changed.dedup();
+
+        assert_eq!(
+            changed,
+            Changed {
+                issues: vec!["I_1".into(), "I_2".into()],
+                project_items: vec!["PVTI_1".into()],
+                links: vec!["I_3".into()],
+                projects: vec!["PVT_1".into()],
+                comments: vec!["IC_1".into(), "IC_2".into()],
+            }
+        );
+    }
 
     #[test]
     fn only_new_or_newer_issues_come_back_as_changed() {
@@ -867,6 +903,7 @@ mod tests {
         let cursor = Cursor {
             since: Some("2026-12-09T10:00:00Z".into()),
             etag: Some("\"1\"".into()),
+            etag_page: Some(3),
         };
         save_cursor(&storage.cache, "issues", "a/b".into(), cursor.clone()).unwrap();
         assert_eq!(

@@ -8,19 +8,22 @@
 //! tell which issues to read again (an edited comment does not move its issue's `updated_at`).
 //!
 //! - First read: no cursor, so every comment, page by page.
-//! - Then: `since` = the latest `updated_at` seen, inclusive, so the newest comment comes back once
-//!   more; the Replica ignores a copy that is not newer, so it makes no event.
-//! - The ETag of the first page is sent back as `If-None-Match`.
+//! - Then: `since` = the latest `updated_at` listed, inclusive, so the newest comment comes back
+//!   once more; the Replica ignores a copy that is not newer, so it makes no event. Comments on
+//!   pull requests are left out but still move `since`, or a run of them would be listed again on
+//!   every read.
+//! - `since` and the ETag kept (the last page's, sent back as `If-None-Match`) follow
+//!   `sync::Listing`, shared with the issues Reader.
 //!
 //! Known gap: a deleted comment leaves no trace in the list, so it stays in the cache until the
 //! cache is rebuilt.
 
 use crate::db::Writer;
-use crate::github::{CommentsQuery, Conditional, Github};
+use crate::github::{COMMENTS_PER_PAGE, CommentsQuery, Conditional, Github};
 use crate::model::RepoRef;
 use crate::replica::{self, Cursor};
 
-use super::{OnPage, Read, SoFar, SyncError};
+use super::{Listing, OnPage, Read, SoFar, SyncError};
 
 pub(crate) const READER: &str = "comments";
 
@@ -34,9 +37,15 @@ pub(crate) async fn read(
 ) -> Result<Read, SyncError> {
     let cursor = replica::load_cursor(cache, READER, repo.full_name())?;
     let mut result = Read::default();
-    let mut latest = cursor.since.clone();
-    let mut first_etag = None;
-    let mut page = 1;
+    let mut listing = Listing::new(cursor.since.clone());
+    let mut last_etag;
+    // The page the kept ETag belongs to is asked first; if it changed, the read starts over
+    // from page 1.
+    let mut resume = cursor
+        .etag
+        .clone()
+        .map(|e| (cursor.etag_page.unwrap_or(1), e));
+    let mut page = resume.as_ref().map_or(1, |(p, _)| *p);
     let mut so_far = SoFar::default();
     loop {
         let answer = github
@@ -44,7 +53,7 @@ pub(crate) async fn read(
                 repo: repo.clone(),
                 since: cursor.since.clone(),
                 page,
-                etag: if page == 1 { cursor.etag.clone() } else { None },
+                etag: resume.as_ref().map(|(_, e)| e.clone()),
             })
             .await?;
         result.usage = result.usage.plus(answer.usage);
@@ -52,15 +61,18 @@ pub(crate) async fn read(
             Conditional::NotModified => return Ok(result),
             Conditional::Modified { value, etag } => (value, etag),
         };
-        if page == 1 {
-            first_etag = etag;
-        }
-        if let Some(newest) = comments_page.comments.iter().map(|c| &c.updated_at).max()
-            && latest.as_ref().is_none_or(|l| newest > l)
-        {
-            latest = Some(newest.clone());
+        if resume.take().is_some_and(|_| page > 1) {
+            page = 1;
+            continue;
         }
         let has_next = comments_page.has_next;
+        listing.page(
+            &comments_page.listed,
+            comments_page.newest,
+            has_next,
+            COMMENTS_PER_PAGE,
+        );
+        last_etag = etag;
         so_far.page(
             comments_page.comments.len(),
             comments_page.last_page,
@@ -75,9 +87,11 @@ pub(crate) async fn read(
         }
         page += 1;
     }
+    let etag_page = listing.etag_page();
     let next = Cursor {
-        since: latest,
-        etag: first_etag,
+        since: listing.next_since(),
+        etag: last_etag.filter(|_| etag_page.is_some()),
+        etag_page: etag_page.filter(|&p| p > 1),
     };
     replica::save_cursor(cache, READER, repo.full_name(), next)?;
     Ok(result)
@@ -218,6 +232,164 @@ mod tests {
             stored[1],
             ("IC_2".to_string(), "Edited on GitHub".to_string())
         );
+    }
+
+    /// A comment on pull request 900, at `minute`. GitHub lists it with the issue comments.
+    fn pull_request_comment(id: u64, minute: u32) -> crate::model::Comment {
+        let mut c = comment(id, 900, minute);
+        c.node_id = format!("PRC_{id}");
+        c
+    }
+
+    /// Regression: a full first page of pull request comments left `since` where it was and kept
+    /// the page's ETag. The new issue comment landed on page 2, page 1 kept its ETag, and every
+    /// later read was a `304`: the repository's comments were never read again.
+    #[tokio::test]
+    async fn a_full_page_of_pull_request_comments_does_not_hide_a_new_issue_comment() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = FakeGithub::signed_in("octo");
+        github.put_repo(repo());
+        for id in 1..=100 {
+            github.put_pull_request_comment(pull_request_comment(id, u32::try_from(id).unwrap()));
+        }
+        let first = read_once(&github, &storage).await;
+        assert!(
+            first.changed.is_empty(),
+            "pull request comments are left out"
+        );
+        let cursor = replica::load_cursor(&storage.cache, READER, repo().full_name()).unwrap();
+        assert_eq!(
+            (cursor.since, cursor.etag),
+            (Some(at(100)), None),
+            "they still move `since`, and a full page keeps no ETag"
+        );
+
+        github.put_comment(comment(101, 4, 200));
+        let after = read_once(&github, &storage).await;
+
+        assert_eq!(after.changed.comments, ["IC_101"]);
+        assert_eq!(after.usage, Usage::rest(1));
+    }
+
+    /// Regression: 100 comments written in the same second fill page 1 at every `since` from that
+    /// second, so its ETag never changes while new comments land on page 2. Such a page is read
+    /// again each time instead, at one request: `since` is inclusive, so nothing is skipped.
+    #[tokio::test]
+    async fn a_full_page_written_in_one_second_does_not_hide_the_comment_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = FakeGithub::signed_in("octo");
+        github.put_repo(repo());
+        for id in 1..=100 {
+            github.put_comment(comment(id, id % 10 + 1, 10));
+        }
+        read_once(&github, &storage).await;
+        let again = read_once(&github, &storage).await;
+        assert_eq!(
+            again,
+            Read {
+                changed: Changed::default(),
+                usage: Usage::rest(1)
+            },
+            "the full page is read again, with no event"
+        );
+
+        github.put_comment(comment(101, 4, 20));
+        let after = read_once(&github, &storage).await;
+
+        assert_eq!(after.changed.comments, ["IC_101"]);
+        assert_eq!(after.usage, Usage::rest(2), "page 1, then page 2");
+        let cursor = replica::load_cursor(&storage.cache, READER, repo().full_name()).unwrap();
+        assert_eq!(cursor.since, Some(at(20)));
+        read_once(&github, &storage).await;
+        assert_eq!(
+            read_once(&github, &storage).await,
+            Read::default(),
+            "once `since` moves on, the reads settle into free 304s"
+        );
+    }
+
+    /// `since` is inclusive: a comment written in the same second as the newest one read, after the
+    /// read, is still read, and the reads still settle into free 304s.
+    #[tokio::test]
+    async fn a_comment_in_the_same_second_as_since_is_read_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = github_with(3);
+        read_once(&github, &storage).await;
+        read_once(&github, &storage).await;
+
+        github.put_comment(comment(4, 2, 3));
+        let after = read_once(&github, &storage).await;
+
+        assert_eq!(after.changed.comments, ["IC_4"]);
+        let next = read_once(&github, &storage).await;
+        assert!(next.changed.is_empty(), "read once, not again");
+        assert_eq!(read_once(&github, &storage).await, Read::default());
+    }
+
+    /// 150 comments written in one second hold `since` there, so every read lists two pages. The
+    /// last page has room left, so its ETag is kept and the reads settle into free `304`s. Any
+    /// change lands on that page; the read then starts over from page 1.
+    #[tokio::test]
+    async fn a_list_held_in_one_second_settles_into_free_304s_on_its_last_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = FakeGithub::signed_in("octo");
+        github.put_repo(repo());
+        for id in 1..=150 {
+            github.put_comment(comment(id, id % 10 + 1, 10));
+        }
+        read_once(&github, &storage).await;
+        assert_eq!(read_once(&github, &storage).await.usage, Usage::rest(2));
+        let cursor = replica::load_cursor(&storage.cache, READER, repo().full_name()).unwrap();
+        assert_eq!(cursor.etag_page, Some(2));
+        assert_eq!(read_once(&github, &storage).await, Read::default());
+
+        github.put_comment(comment(151, 4, 20));
+        let after = read_once(&github, &storage).await;
+
+        assert_eq!(after.changed.comments, ["IC_151"]);
+        assert_eq!(
+            after.usage,
+            Usage::rest(3),
+            "page 2 changed, then pages 1 and 2 again"
+        );
+    }
+
+    /// Pages are numbered over a list sorted by `updated_at`. A comment edited on a page already
+    /// read moves to the end, the rest shift back by one, and the comment that opened the next
+    /// page lands on the page already read: this read misses it. The edited comment shows up
+    /// twice, so `since` stays at the newest comment of the page it was first on, and the next
+    /// read gets the missed one.
+    #[tokio::test]
+    async fn a_comment_edited_during_a_read_does_not_hide_the_one_it_shifts() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = github_with(250);
+
+        let first = read(&github, &storage.cache, &repo(), &|so_far| {
+            if so_far.pages == 1 {
+                let mut edited = comment(50, 1, 300);
+                edited.body = "Edited during the read".into();
+                github.put_comment(edited);
+            }
+        })
+        .await
+        .unwrap();
+
+        assert!(
+            !first.changed.comments.contains(&"IC_101".to_string()),
+            "the shift hides comment 101 from this read"
+        );
+        let cursor = replica::load_cursor(&storage.cache, READER, repo().full_name()).unwrap();
+        assert_eq!(cursor.since, Some(at(100)), "page 1's newest, not 300");
+
+        let after = read_once(&github, &storage).await;
+
+        assert!(after.changed.comments.contains(&"IC_101".to_string()));
+        assert_eq!(bodies(&storage).len(), 250);
     }
 
     /// The known gap (architecture.md › Sync): GitHub's list says nothing of a deleted comment.

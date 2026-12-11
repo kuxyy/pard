@@ -61,11 +61,14 @@ struct Repo {
     issues: BTreeMap<u64, RemoteIssue>,
     /// Issue `node_id` → its sub-issues and the issues blocking it.
     links: BTreeMap<String, RemoteIssueLinks>,
-    /// Bumped on every change, so an ETag from before the change no longer matches.
-    version: u64,
-    /// Issue comments by `node_id`, with their own version for the comments list's ETag.
+    /// Pull requests by number: GitHub lists them with the issues, and the adapter leaves them
+    /// out.
+    pull_requests: BTreeMap<u64, RemoteIssue>,
+    /// Issue comments by `node_id`.
     comments: BTreeMap<String, Comment>,
-    comments_version: u64,
+    /// Comments on pull requests by `node_id`: GitHub lists them with the issue comments, and the
+    /// adapter leaves them out.
+    pull_request_comments: BTreeMap<String, Comment>,
 }
 
 impl FakeGithub {
@@ -127,7 +130,15 @@ impl FakeGithub {
         let mut state = self.lock();
         let repo = state.repos.entry(issue.repo.clone()).or_default();
         repo.issues.insert(issue.number, issue);
-        repo.version += 1;
+    }
+
+    /// Creates or replaces a pull request. GitHub lists it among the repository's issues, where
+    /// it takes room on a page; the adapter leaves it out.
+    #[cfg(test)]
+    pub(crate) fn put_pull_request(&self, pull_request: RemoteIssue) {
+        let mut state = self.lock();
+        let repo = state.repos.entry(pull_request.repo.clone()).or_default();
+        repo.pull_requests.insert(pull_request.number, pull_request);
     }
 
     /// Creates or replaces a comment, as if someone wrote or edited it on GitHub. Like GitHub,
@@ -137,7 +148,16 @@ impl FakeGithub {
         let mut state = self.lock();
         let repo = state.repos.entry(comment.repo.clone()).or_default();
         repo.comments.insert(comment.node_id.clone(), comment);
-        repo.comments_version += 1;
+    }
+
+    /// Creates or replaces a comment on a pull request. GitHub lists it among the repository's
+    /// issue comments, where it takes room on a page; the adapter leaves it out.
+    #[cfg(test)]
+    pub(crate) fn put_pull_request_comment(&self, comment: Comment) {
+        let mut state = self.lock();
+        let repo = state.repos.entry(comment.repo.clone()).or_default();
+        repo.pull_request_comments
+            .insert(comment.node_id.clone(), comment);
     }
 
     /// Deletes a comment, as if someone deleted it on GitHub.
@@ -146,7 +166,6 @@ impl FakeGithub {
         let mut state = self.lock();
         if let Some(repo) = state.repos.get_mut(repo) {
             repo.comments.remove(node_id);
-            repo.comments_version += 1;
         }
     }
 
@@ -241,22 +260,6 @@ impl FakeGithub {
     }
 }
 
-fn etag(version: u64, query: &IssuesQuery) -> String {
-    format!(
-        "\"{version}:{}:{}\"",
-        query.since.as_deref().unwrap_or(""),
-        query.page
-    )
-}
-
-fn comments_etag(version: u64, query: &CommentsQuery) -> String {
-    format!(
-        "\"c{version}:{}:{}\"",
-        query.since.as_deref().unwrap_or(""),
-        query.page
-    )
-}
-
 impl Github for FakeGithub {
     fn viewer(&self) -> BoxFuture<'_, Result<Metered<Viewer>, GithubError>> {
         Box::pin(async move {
@@ -285,29 +288,39 @@ impl Github for FakeGithub {
             let answer = {
                 let state = self.lock();
                 state.repos.get(&query.repo).map(|repo| {
-                    let current = etag(repo.version, &query);
-                    if query.etag.as_deref() == Some(current.as_str()) {
-                        return Conditional::NotModified;
-                    }
-                    let mut matching: Vec<&RemoteIssue> = repo
+                    // `true` for a pull request.
+                    let mut matching: Vec<(&RemoteIssue, bool)> = repo
                         .issues
                         .values()
-                        .filter(|i| {
+                        .map(|i| (i, false))
+                        .chain(repo.pull_requests.values().map(|p| (p, true)))
+                        .filter(|(i, _)| {
                             query
                                 .since
                                 .as_deref()
                                 .is_none_or(|s| i.updated_at.as_str() >= s)
                         })
                         .collect();
-                    matching
-                        .sort_by(|a, b| (&a.updated_at, a.number).cmp(&(&b.updated_at, b.number)));
+                    matching.sort_by(|(a, _), (b, _)| {
+                        (&a.updated_at, a.number).cmp(&(&b.updated_at, b.number))
+                    });
                     let page = usize::try_from(query.page.max(1) - 1).unwrap_or(usize::MAX);
                     let start = page.saturating_mul(ISSUES_PER_PAGE);
-                    let issues: Vec<RemoteIssue> = matching
+                    let listed: Vec<(&RemoteIssue, bool)> = matching
                         .iter()
                         .skip(start)
                         .take(ISSUES_PER_PAGE)
-                        .map(|i| (*i).clone())
+                        .copied()
+                        .collect();
+                    // Like GitHub, the ETag hashes what the page holds, nothing behind it.
+                    let current = listed_etag(&listed);
+                    if query.etag.as_deref() == Some(current.as_str()) {
+                        return Conditional::NotModified;
+                    }
+                    let issues = listed
+                        .iter()
+                        .filter(|(_, pull_request)| !pull_request)
+                        .map(|(i, _)| (*i).clone())
                         .collect();
                     let has_next = matching.len() > start.saturating_add(ISSUES_PER_PAGE);
                     let last_page = has_next
@@ -316,6 +329,8 @@ impl Github for FakeGithub {
                     Conditional::Modified {
                         value: IssuesPage {
                             issues,
+                            listed: listed.iter().map(|(i, _)| i.node_id.clone()).collect(),
+                            newest: listed.iter().map(|(i, _)| i.updated_at.clone()).max(),
                             has_next,
                             last_page,
                         },
@@ -361,38 +376,48 @@ impl Github for FakeGithub {
             let answer = {
                 let state = self.lock();
                 state.repos.get(&query.repo).map(|repo| {
-                    let current = comments_etag(repo.comments_version, &query);
-                    if query.etag.as_deref() == Some(current.as_str()) {
-                        return Conditional::NotModified;
-                    }
-                    let mut matching: Vec<&Comment> = repo
+                    // `true` for a comment on a pull request.
+                    let mut matching: Vec<(&Comment, bool)> = repo
                         .comments
                         .values()
-                        .filter(|c| {
+                        .map(|c| (c, false))
+                        .chain(repo.pull_request_comments.values().map(|c| (c, true)))
+                        .filter(|(c, _)| {
                             query
                                 .since
                                 .as_deref()
                                 .is_none_or(|s| c.updated_at.as_str() >= s)
                         })
                         .collect();
-                    matching.sort_by(|a, b| {
+                    matching.sort_by(|(a, _), (b, _)| {
                         (&a.updated_at, a.database_id).cmp(&(&b.updated_at, b.database_id))
                     });
                     let page = usize::try_from(query.page.max(1) - 1).unwrap_or(usize::MAX);
                     let start = page.saturating_mul(COMMENTS_PER_PAGE);
-                    let comments: Vec<Comment> = matching
+                    let listed: Vec<(&Comment, bool)> = matching
                         .iter()
                         .skip(start)
                         .take(COMMENTS_PER_PAGE)
-                        .map(|c| (*c).clone())
+                        .copied()
                         .collect();
+                    // Like GitHub, the ETag hashes what the page holds, nothing behind it.
+                    let current = listed_etag(&listed);
+                    if query.etag.as_deref() == Some(current.as_str()) {
+                        return Conditional::NotModified;
+                    }
                     let has_next = matching.len() > start.saturating_add(COMMENTS_PER_PAGE);
                     let last_page = has_next
                         .then(|| u32::try_from(matching.len().div_ceil(COMMENTS_PER_PAGE)).ok())
                         .flatten();
                     Conditional::Modified {
                         value: CommentsPage {
-                            comments,
+                            comments: listed
+                                .iter()
+                                .filter(|(_, on_pull_request)| !on_pull_request)
+                                .map(|(c, _)| (*c).clone())
+                                .collect(),
+                            listed: listed.iter().map(|(c, _)| c.node_id.clone()).collect(),
+                            newest: listed.iter().map(|(c, _)| c.updated_at.clone()).max(),
                             has_next,
                             last_page,
                         },
@@ -600,6 +625,14 @@ impl Github for FakeGithub {
             })
         })
     }
+}
+
+/// A weak ETag over what a page of issues or comments listed, stable across runs.
+fn listed_etag<T: std::fmt::Debug>(listed: &[T]) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    format!("{listed:?}").hash(&mut hasher);
+    format!("W/\"{:016x}\"", hasher.finish())
 }
 
 /// A weak ETag over a page's items and their issues, stable across runs.
