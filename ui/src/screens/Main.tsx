@@ -9,6 +9,7 @@ import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
 import { initialReadPercent, initialReadRunning, initialReadText } from "./initial-read.ts";
+import { useCommentWrites } from "./use-comment-writes.ts";
 
 /**
  * What the sync reported since the app started: the last `syncStatus`, the ids `changed` named
@@ -77,6 +78,7 @@ export function Main({
   // Where the focus goes back when the menu closes: the list, or the detail's field.
   const returnTo = useRef<HTMLElement | null>(null);
   const { store: current, edit: editStore, refresh } = store;
+  const commentWrites = useCommentWrites(store);
   const editField = useCallback(
     (key: string, role: FieldRole, anchor: Element | null) => {
       returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -163,6 +165,7 @@ export function Main({
             onBack={onCloseIssue}
             onEdit={(role, anchor) => editField(openIssue, role, anchor)}
             priorityIcons={priorityIcons}
+            commentWrites={commentWrites}
           />
         )}
       </div>

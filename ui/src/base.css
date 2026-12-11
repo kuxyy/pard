@@ -953,6 +953,139 @@ p {
   margin-bottom: 0;
 }
 
+/* The viewer's own comments: Edit and Delete at the end of the head, quiet until hovered. */
+.comment-actions {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.comment-action {
+  height: 18px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.comment-action:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.comment-action:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+/* A comment's write state: the mark after the date, a mini line under the body. */
+.comment-head .write-mark {
+  margin-left: 2px;
+}
+
+.comment-note {
+  margin: 6px 0 0 26px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.comment-note.refused {
+  color: var(--danger);
+}
+
+.comment-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 0 26px;
+  font-size: 13px;
+}
+
+.comment-confirm > span {
+  flex: 1;
+}
+
+.button.secondary.danger {
+  color: var(--danger);
+}
+
+/*
+ * The comment box (the kit's comment subsection, 113:6259): a 24 px avatar, 24 px from a box on
+ * `bg/panel` with the button in its bottom right corner.
+ */
+.comment-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+  margin-top: 24px;
+}
+
+.comment-box-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.comment-compose {
+  display: flex;
+  flex-direction: column;
+  border: 0.5px solid var(--border-default);
+  border-radius: 6px;
+  background: var(--bg-panel);
+}
+
+.comment-compose:focus-within {
+  border-color: var(--accent);
+}
+
+.comment-compose.editing {
+  margin-top: 6px;
+}
+
+.comment-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 96px;
+  padding: 12px 16px 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.comment-input::placeholder {
+  color: var(--text-muted);
+}
+
+.comment-input:focus {
+  outline: none;
+}
+
+.comment-compose-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px 12px;
+}
+
+.comment-keys {
+  margin-right: auto;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.comment-box .comment-note {
+  margin-left: 0;
+}
+
 /* Rendered Markdown: the large style for long descriptions (docs/design.md › Typography). */
 .markdown {
   max-width: 760px;

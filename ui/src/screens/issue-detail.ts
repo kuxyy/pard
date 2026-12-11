@@ -128,7 +128,7 @@ export function stepOpen(rows: readonly Row[], key: string, step: number): strin
 }
 
 /** What a key press does in the detail; `null` lets the browser have it (arrows scroll). */
-export type DetailAction = "back" | "next" | "previous" | "status" | "priority";
+export type DetailAction = "back" | "next" | "previous" | "status" | "priority" | "comment";
 
 /** The detail's keys. Single letters never fire while typing in a field. */
 export function detailAction(
@@ -151,6 +151,10 @@ export function detailAction(
     case "p":
     case "P":
       return "priority";
+    // R for reply: C is the PRD's create.
+    case "r":
+    case "R":
+      return "comment";
     default:
       return null;
   }
