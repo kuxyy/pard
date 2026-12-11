@@ -705,6 +705,11 @@ pub(crate) const MAX_BACKOFF_MS: i64 = 5 * 60_000;
 pub(crate) const FIRST_LOOKUP_MS: i64 = 5_000;
 pub(crate) const SECOND_LOOKUP_MS: i64 = 30_000;
 
+/// The lookup takes issues created up to this long before the send: GitHub's `created_at` comes
+/// from its clock, the send time from this computer's, and a clock ahead must not hide the issue
+/// (and send it twice). The exact title, body, author and repository still have to match.
+pub(crate) const LOOKUP_CLOCK_MARGIN_MS: i64 = 60_000;
+
 /// What the UI says while a create is looked up, and when it is sent again.
 pub(crate) const LOOKING_UP: &str = "GitHub did not answer; checking whether it created the issue";
 pub(crate) const SENDING_AGAIN: &str =
@@ -1034,7 +1039,7 @@ async fn look_up(
     let found = github
         .find_created_issue(CreatedIssueQuery {
             repo: repo.clone(),
-            created_since: Timestamp(sent_at).to_iso(),
+            created_since: Timestamp(sent_at - LOOKUP_CLOCK_MARGIN_MS).to_iso(),
             title: title.clone(),
             body: body.clone(),
         })

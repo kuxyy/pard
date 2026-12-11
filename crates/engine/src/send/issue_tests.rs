@@ -497,6 +497,23 @@ async fn a_create_github_shows_late_is_found_at_the_second_look() {
     assert_eq!(issue(&w.engine, "I_3").unwrap().write, None);
 }
 
+/// This computer's clock is ahead of GitHub's: the issue's `created_at` is before the send time
+/// pard noted, and it is still found, not sent twice.
+#[tokio::test]
+async fn a_create_is_found_when_this_clock_is_ahead_of_githubs() {
+    let w = world(1).await;
+    w.github.lose_next_answers(1);
+    w.github.set_clock_behind(20_000);
+    create(&w.engine, false);
+    w.engine.advance(Attention::Focused).await;
+
+    w.clock.advance(5_000);
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(created_on_github(&w), 1);
+    assert_eq!(issue(&w.engine, "I_3").unwrap().write, None);
+}
+
 /// The create never reached GitHub: looked up at 5 s and 30 s, not found, then sent once more.
 #[tokio::test]
 async fn a_create_not_found_is_sent_again_once() {

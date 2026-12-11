@@ -61,6 +61,7 @@ struct State {
     /// A new issue shows in `find_created_issue` only this long after its create, as GitHub's
     /// list lags (api-proof.md › Issue writes).
     lookup_lag_ms: i64,
+    clock_behind_ms: i64,
 }
 
 #[derive(Debug, Default)]
@@ -232,6 +233,12 @@ impl FakeGithub {
     /// A created issue shows in `find_created_issue` only `ms` after its create.
     pub fn set_lookup_lag(&self, ms: i64) {
         self.lock().lookup_lag_ms = ms;
+    }
+
+    /// GitHub's clock is `ms` behind pard's: a created issue's `created_at` is that much earlier
+    /// than the time pard sent it.
+    pub fn set_clock_behind(&self, ms: i64) {
+        self.lock().clock_behind_ms = ms;
     }
 
     /// An issue as GitHub holds it now, by `node_id`.
@@ -726,6 +733,7 @@ impl Github for FakeGithub {
                 updated_at: now.clone(),
             };
             repo.issues.insert(number, issue.clone());
+            let at = crate::clock::Timestamp(at.0 - state.clock_behind_ms);
             state.created.insert(issue.node_id.clone(), (at, login));
             state.answer(issue)
         })
