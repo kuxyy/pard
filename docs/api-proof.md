@@ -111,6 +111,17 @@ Milestone 3, slice 1. Done on 2026-12-11 with `scripts/proof/set_item_field.rs` 
 | How precise is the item's `updatedAt`? | Whole seconds. Two writes less than a second apart return the same `updatedAt`, so the confirmed answer replaces a stored copy with the same date (the cache's newer-only rule stays for reads). Clearing a field that is already empty does not move it. |
 | Does a whole number read the same from both APIs? | REST sends a JSON number and GraphQL a `Float`; both are kept without `.0` (`number_text`). The test Project has no number field now, so this rests on the earlier REST check and the GraphQL schema. |
 
+## Issue writes through the adapter
+
+Milestone 3, slice 3. Done on 2026-12-11 with `scripts/proof/issue_edit_create.rs` (`cargo run -p engine --example issue_edit_create`), through the real adapter: #1's title and body edited, #3 closed and reopened, one issue created (#10), added to the test Project with Status `In Progress` and priority `Urgente`, then looked up. Everything was undone: #1 and #3 read as before, and #10 left the Project and was deleted with `deleteIssue`.
+
+| Question | Answer |
+|---|---|
+| Do the adapter's answers equal a REST read? | Yes, for each edit (one text at a time), the close, the reopen and the create: title, body, state and `updated_at` match `GET /repos/kuxyy/pard/issues/{n}` at the first read. |
+| What does each cost? | 1 GraphQL point per mutation. The first create also reads the repository's id (1 point), kept for later creates. A lookup is 1 REST request. |
+| Is `addProjectV2ItemById` safe to send twice? | Yes: a second add of the same issue answered the same item. The Sender treats it as idempotent. |
+| Does the lookup find a create? | Yes, by exact title and body, author and `since`: found at its first try, about 8 s after the send in this run (the earlier proof found it at 4 s, missed it at 0 s and 2 s). The same query with another title found nothing. |
+
 ## Part 2
 
 Milestone 6. Not done yet. Questions to answer:
