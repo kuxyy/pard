@@ -30,6 +30,7 @@
 //! Conflicts): if GitHub changed the field since, GitHub's value wins and the entry is rejected
 //! with a reason that says so; if GitHub already holds the target, nothing is sent.
 
+pub(crate) mod batch;
 pub(crate) mod comments;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -979,20 +980,20 @@ pub(crate) async fn send_due(
 }
 
 /// GitHub's answer to one mutation: the object it wrote, to confirm.
-enum Answer {
+pub(super) enum Answer {
     Issue(Metered<crate::model::RemoteIssue>),
     Item(Metered<crate::model::RemoteProjectItem>),
 }
 
 impl Answer {
-    fn usage(&self) -> Usage {
+    pub(super) fn usage(&self) -> Usage {
         match self {
             Answer::Issue(m) => m.usage,
             Answer::Item(m) => m.usage,
         }
     }
 
-    fn into_response(self) -> Response {
+    pub(super) fn into_response(self) -> Response {
         match self {
             Answer::Issue(m) => Response::Issue(m.value),
             Answer::Item(m) => Response::ProjectItem(m.value),
@@ -1001,7 +1002,7 @@ impl Answer {
 }
 
 /// Sends one mutation to GitHub.
-async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Answer, GithubError> {
+pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Answer, GithubError> {
     match mutation.clone() {
         Mutation::SetItemOption {
             project_id,
@@ -1135,6 +1136,9 @@ async fn send_each(
             }
             Mutation::DeleteComment(delete) => {
                 comments::delete(github, storage, budget, sent, entry, delete).await?
+            }
+            other if batch::is_batchable(&other) => {
+                batch::send_batch(github, storage, budget, sent, entry, other).await?
             }
             other => send_one(github, storage, budget, sent, entry, other).await?,
         };
@@ -1429,7 +1433,7 @@ async fn look_up(
 /// GitHub confirmed `mutation` (entry `id`) with `response`: the three confirmation steps. A
 /// created issue or added item hands GitHub's id to every later entry that named its temporary
 /// one, in step 1.
-fn confirm(
+pub(super) fn confirm(
     storage: &Storage,
     id: MutationId,
     mutation: &Mutation,
@@ -1486,7 +1490,7 @@ fn confirm(
 /// Compares GitHub's value, as last read, with the entry (architecture.md › Conflicts). True
 /// when the entry is settled without a call: removed because GitHub already holds the target,
 /// or rejected because GitHub changed the field since the base value. False: send it.
-fn settled_without_sending(
+pub(super) fn settled_without_sending(
     storage: &Storage,
     id: MutationId,
     mutation: &Mutation,
@@ -1607,7 +1611,7 @@ fn forget_older_refusals(
 /// compared with what GitHub held before it, not with a value GitHub never had
 /// (architecture.md › Conflicts). A refused create or add refuses the later entries that name
 /// what it would have made: there is nothing on GitHub for them to change.
-fn reject(
+pub(super) fn reject(
     storage: &Storage,
     id: MutationId,
     mutation: &Mutation,

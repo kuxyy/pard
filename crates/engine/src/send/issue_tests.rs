@@ -314,8 +314,7 @@ async fn a_new_issue_shows_at_once_then_takes_githubs_number() {
         [
             "create_issue",
             "add_to_project",
-            "set_item_field",
-            "set_item_field"
+            "batch_project_item_writes"
         ]
     );
     assert_eq!(
@@ -473,9 +472,7 @@ async fn a_create_with_no_answer_is_looked_up_and_found() {
             "create_issue",
             "find_created_issue",
             "add_to_project",
-            "set_item_field",
-            "set_item_field",
-            "set_item_field"
+            "batch_project_item_writes"
         ]
     );
     assert_eq!(created_on_github(&w), 1);

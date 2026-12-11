@@ -330,6 +330,16 @@ pub struct ProjectAdd {
     pub content_id: String,
 }
 
+/// One Project item mutation in an aliased GraphQL batch ([`Github::batch_project_item_writes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchItemMutation {
+    Add(ProjectAdd),
+    SetField(ItemFieldChange),
+}
+
+/// Per-alias outcomes of [`Github::batch_project_item_writes`], in input order.
+pub type BatchItemResults = Vec<Result<RemoteProjectItem, GithubError>>;
+
 /// Looks for an issue a create may have made although its answer never came: one by the
 /// signed-in user, in `repo`, created at or after `created_since`, with exactly this title and
 /// body (decision log, 2026-12-11).
@@ -471,6 +481,19 @@ pub trait Github: Send + Sync {
         &self,
         add: ProjectAdd,
     ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>>;
+
+    /// Sends several Project item mutations (`addProjectV2ItemById`,
+    /// `updateProjectV2ItemFieldValue`, `clearProjectV2ItemFieldValue`) as aliases in one GraphQL
+    /// request. Costs [`MUTATION_POINTS`] (1 primary point and 1 content-generating request)
+    /// regardless of batch size (api-proof.md › Aliased mutations).
+    ///
+    /// A request-level failure (`Network`, `NoAnswer`, `RateLimited`, `Unauthorized`, HTTP 5xx)
+    /// returns `Err`; otherwise each entry in the returned `Vec` matches the input at the same
+    /// index (`Ok(item)` or `Err(per_alias_error)`).
+    fn batch_project_item_writes(
+        &self,
+        mutations: Vec<BatchItemMutation>,
+    ) -> BoxFuture<'_, Result<Metered<BatchItemResults>, GithubError>>;
 
     /// The issue a create left without an answer, if GitHub shows it. 1 REST request (the
     /// newest issues by the signed-in user), plus finding the user's login the first time.
