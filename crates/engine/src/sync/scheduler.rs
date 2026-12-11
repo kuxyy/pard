@@ -415,7 +415,7 @@ mod tests {
     use crate::db::Storage;
     use crate::github::FakeGithub;
     use crate::github::fake::scenario::{comment, issue, project_item};
-    use crate::sync::budget::HOUR_MS;
+    use crate::sync::budget::{HOUR_MS, MINUTE_MS};
 
     const START: Timestamp = Timestamp(1_796_774_400_000); // 2026-12-09 00:00 UTC
 
@@ -818,16 +818,100 @@ mod tests {
         assert!(w.clock.now().0 - edited_at.0 <= 30_000);
     }
 
+    /// The user sets the status of the first `count` items of the first Project at once, as a
+    /// bulk action would (milestone 4): one write queue entry each, made on the value the cache
+    /// shows.
+    fn bulk_status_change(w: &World, count: u64) {
+        use crate::replica::write_queue;
+        use crate::send::{Mutation, OptionValue};
+        for n in 1..=count {
+            let item_id = format!("PVTI_{}_{n}", project(0));
+            let base = w
+                .storage
+                .cache_reader
+                .call(|c| crate::replica::read_item(c, &item_id))
+                .unwrap()
+                .and_then(|item| item.fields.get("Status").cloned());
+            let mutation = Mutation::SetItemOption {
+                project_id: project(0),
+                item_id,
+                field_id: "F_Status".into(),
+                field_name: "Status".into(),
+                target: Some(OptionValue {
+                    id: "O_In Progress".into(),
+                    name: "In Progress".into(),
+                }),
+                base,
+            };
+            write_queue::enqueue(&w.storage.state, serde_json::to_string(&mutation).unwrap())
+                .unwrap();
+        }
+    }
+
+    /// What the app spent in the last minute and the last hour, from what each send and read
+    /// returned, with the writes counted apart: the peaks ADR-0011 halves.
+    #[derive(Default)]
+    struct Peaks {
+        spent: std::collections::VecDeque<(Timestamp, Usage, usize)>,
+        minute: Usage,
+        writes_minute: usize,
+        writes_hour: usize,
+    }
+
+    impl Peaks {
+        fn add(&mut self, at: Timestamp, usage: Usage, writes: usize) {
+            self.spent.push_back((at, usage, writes));
+            while self
+                .spent
+                .front()
+                .is_some_and(|(t, ..)| t.0 <= at.0 - HOUR_MS)
+            {
+                self.spent.pop_front();
+            }
+            let (mut minute, mut writes_minute, mut writes_hour) = (Usage::NONE, 0, 0);
+            for (t, usage, writes) in &self.spent {
+                writes_hour += writes;
+                if t.0 > at.0 - MINUTE_MS {
+                    minute = minute.plus(*usage);
+                    writes_minute += writes;
+                }
+            }
+            self.minute.rest_requests = self.minute.rest_requests.max(minute.rest_requests);
+            self.minute.graphql_points = self.minute.graphql_points.max(minute.graphql_points);
+            self.writes_minute = self.writes_minute.max(writes_minute);
+            self.writes_hour = self.writes_hour.max(writes_hour);
+        }
+    }
+
     /// ADR-0004 point 5: a day of use against FakeGithub stays under 30% of each limit.
     /// 10 repositories of 300 open issues, with their links and 2 comments per issue, and 3
     /// Projects of 300 items; 8 focused hours with an agent change every 2 minutes, then 16 hours
     /// in the background with one every 10. Every other change moves a Project item; the others
     /// rotate between editing an issue, writing a comment (which moves its issue too) and editing
     /// a comment.
+    ///
+    /// ADR-0011: two hours in, the user changes the status of 100 issues at once. The writes go
+    /// through the Sender with the same Budget as the reads, as `Engine::advance` runs them, and
+    /// every minute and hour stays under half of GitHub's secondary limits: 450 REST requests
+    /// and 1,000 GraphQL points a minute, 40 writes a minute and 250 an hour.
     #[tokio::test]
     async fn a_simulated_day_stays_under_30_percent_of_each_limit() {
+        use crate::github::fake::scenario::{project as project_layout, single_select};
+        use crate::sync::budget::{
+            GRAPHQL_PER_MINUTE, REST_PER_MINUTE, WRITES_PER_HOUR, WRITES_PER_MINUTE,
+        };
         let mut w = world_with_projects(10, 300, 3, 300, 10);
         with_comments(&mut w, 10, 300, 2);
+        w.github.set_clock(w.clock.clone());
+        w.github.put_project(project_layout(
+            &project(0),
+            "Roadmap",
+            vec![single_select("Status", &["Todo", "In Progress", "Done"])],
+        ));
+        let burst_at = START.0 + 2 * HOUR_MS;
+        let mut burst_done = false;
+        let mut peaks = Peaks::default();
+        let mut written = 0_usize;
         let target = Budget::target();
         let day_end = START.0 + 24 * 60 * 60_000;
         let mut next_edit = START.0 + 60_000;
@@ -871,10 +955,26 @@ mod tests {
                 }
                 next_edit += if focused { 2 * 60_000 } else { 10 * 60_000 };
             }
+            if !burst_done && now.0 >= burst_at {
+                bulk_status_change(&w, 100);
+                burst_done = true;
+                wake = now;
+            }
             if now >= wake {
+                let before = w.github.calls().len();
+                let sent = w.scheduler.send(&w.storage).await;
+                assert!(sent.failed.is_empty(), "{:?}", sent.failed);
+                let writes = w.github.calls()[before..]
+                    .iter()
+                    .filter(|c| **c == "set_item_field")
+                    .count();
+                written += writes;
                 let advanced = w.scheduler.advance(&w.storage, attention).await;
                 assert!(advanced.failed.is_empty());
-                wake = advanced.next_wake;
+                peaks.add(now, sent.spent.plus(advanced.spent), writes);
+                wake = sent
+                    .next_wake
+                    .map_or(advanced.next_wake, |w| w.min(advanced.next_wake));
                 issue_events += advanced.changed.issues.len();
                 item_events += advanced.changed.project_items.len();
                 comment_events += advanced.changed.comments.len();
@@ -897,7 +997,23 @@ mod tests {
                 && peak.graphql_points <= target.graphql_points,
             "peak hour {peak:?} is over the target {target:?}"
         );
+        assert_eq!(written, 100, "the bulk change went out whole");
+        assert!(
+            peaks.minute.rest_requests <= REST_PER_MINUTE
+                && peaks.minute.graphql_points <= GRAPHQL_PER_MINUTE,
+            "peak minute {:?}",
+            peaks.minute
+        );
+        assert_eq!(
+            peaks.writes_minute, WRITES_PER_MINUTE,
+            "the burst fills its minutes"
+        );
+        assert!(peaks.writes_hour <= WRITES_PER_HOUR);
         // Printed with --nocapture, to follow the margin as Readers are added.
-        println!("simulated day: {edits} changes, peak hour {peak:?}, target {target:?}");
+        println!(
+            "simulated day: {edits} changes, peak hour {peak:?}, target {target:?}, peak minute \
+             {:?} and {} writes",
+            peaks.minute, peaks.writes_minute
+        );
     }
 }
