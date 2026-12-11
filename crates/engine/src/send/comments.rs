@@ -32,7 +32,7 @@ use crate::clock::Timestamp;
 use crate::db::{DbError, Storage};
 use crate::github::{CommentEdit, Github, GithubError, IssueCommentsQuery, NewComment};
 use crate::local::{self, draft};
-use crate::model::RepoRef;
+use crate::model::{Comment, RepoRef};
 use crate::replica::write_queue::{self, EntryState, Response};
 use crate::replica::{self, Changed};
 use crate::sync::SyncError;
@@ -225,7 +225,7 @@ fn own_comment(
     parsed: &[(write_queue::Entry, Mutation)],
     comment_id: &str,
     viewer: &str,
-) -> Result<Option<(crate::model::Comment, String)>, ActionError> {
+) -> Result<Option<(Comment, String)>, ActionError> {
     let comment = storage
         .cache_reader
         .call(|c| replica::read_comment(c, comment_id))?
@@ -341,18 +341,8 @@ pub(crate) async fn look_up(
 ) -> Result<Flow, DbError> {
     sent.changed.comments.push(post.local_id.clone());
     let sent_at = post.sent_at.unwrap_or(post.queued_at);
-    let since = Timestamp(sent_at.0 - CLOCK_SLACK_MS).to_iso();
-    let in_cache = storage.cache_reader.call(|c| {
-        replica::find_posted(
-            c,
-            &post.repo,
-            post.issue_number,
-            &post.author_login,
-            &post.body,
-            &since,
-        )
-    })?;
-    if let Some(found) = in_cache.into_iter().next() {
+    let since = lookup_since(&post);
+    if let Some(found) = found_in_cache(storage, &post)? {
         return confirm_found(storage, sent, entry, post, found);
     }
     let answer = github
@@ -445,12 +435,60 @@ pub(crate) async fn look_up(
     Ok(Flow::Next)
 }
 
+/// The lookup's lower bound: the first send, or the queue time, minus [`CLOCK_SLACK_MS`].
+fn lookup_since(post: &Post) -> String {
+    Timestamp(post.sent_at.unwrap_or(post.queued_at).0 - CLOCK_SLACK_MS).to_iso()
+}
+
+/// The comment a lost post made, if a read already brought it: the viewer's, on the same issue,
+/// with the identical body, created after the send (with [`CLOCK_SLACK_MS`]).
+fn found_in_cache(storage: &Storage, post: &Post) -> Result<Option<Comment>, DbError> {
+    let since = lookup_since(post);
+    let found = storage.cache_reader.call(|c| {
+        replica::find_posted(
+            c,
+            &post.repo,
+            post.issue_number,
+            &post.author_login,
+            &post.body,
+            &since,
+        )
+    })?;
+    Ok(found.into_iter().next())
+}
+
+/// After a comments read: every lost post (`unknown`) that the read brought is settled at once
+/// as found, by the lookup's rule, so the comment never shows twice (the pending one and
+/// GitHub's) until its lookup is due. Returns what changed; settling one lets the entries behind
+/// it go at the next send.
+pub(crate) fn settle_read(storage: &Storage) -> Result<Changed, DbError> {
+    let mut changed = Changed::default();
+    for entry in write_queue::entries(&storage.state)? {
+        if entry.state != EntryState::Unknown {
+            continue;
+        }
+        let Some(Mutation::PostComment(post)) = Mutation::parse(&entry.payload) else {
+            continue;
+        };
+        let Some(found) = found_in_cache(storage, &post)? else {
+            continue;
+        };
+        let response = Response::CommentPosted {
+            local_id: post.local_id,
+            comment: found,
+        };
+        changed.extend(response.changed());
+        write_queue::confirm(storage, entry.id, response)?;
+    }
+    Ok(changed)
+}
+
 fn confirm_found(
     storage: &Storage,
     sent: &mut Sent,
     entry: Sending,
     post: Post,
-    found: crate::model::Comment,
+    found: Comment,
 ) -> Result<Flow, DbError> {
     confirm(
         storage,

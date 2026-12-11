@@ -406,6 +406,19 @@ impl Engine {
         // Writes first: a change the user made goes out before a long read.
         let sent = scheduler.send(&self.storage).await;
         let mut advanced = scheduler.advance(&self.storage, attention).await;
+        let mut sent = sent;
+        if !advanced.changed.comments.is_empty() {
+            // A lost post the read just brought is settled now, not at its lookup, so it
+            // never shows twice; the writes held behind it may go at once.
+            match send::comments::settle_read(&self.storage) {
+                Ok(settled) if !settled.is_empty() => {
+                    sent.changed.extend(settled);
+                    sent.next_wake = Some(self.clock.now());
+                }
+                Ok(_) => {}
+                Err(error) => sent.failed.push(sync::SyncError::Db(error)),
+            }
+        }
         advanced.spent = advanced.spent.plus(sent.spent);
         let mut changed = sent.changed;
         changed.extend(advanced.changed);
