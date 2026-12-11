@@ -8,7 +8,7 @@ import {
   type ReactNode,
   type UIEvent,
 } from "react";
-import { projectById, type Project, type Store } from "../store/store.ts";
+import { issueByKey, projectById, type Project, type Store } from "../store/store.ts";
 import {
   buildRows,
   facets,
@@ -81,6 +81,11 @@ interface Props {
   /** The priority icon style (a preference), and its change from the Display menu. */
   priorityIcons: PriorityIconsView;
   onPriorityIcons: (icons: PriorityIconsView) => void;
+}
+
+/** Whether a key press lands on something with its own Enter: a button, a link or a summary. */
+function focusesControl(target: HTMLElement | null): boolean {
+  return target?.closest("button, a, summary") != null;
 }
 
 /** Rows rendered above and below the viewport, so a fast scroll shows no gap. */
@@ -158,6 +163,13 @@ export function IssueList({
   const activeRow = rows[active];
   const activeKey = activeRow?.kind === "issue" ? activeRow.item.key : null;
   const now = useMemo(() => new Date(), []);
+  const refusedNew = useCallback(
+    (key: string) => {
+      const issue = issueByKey(store, key);
+      return issue !== undefined && isRefusedNew(issue);
+    },
+    [store],
+  );
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -218,10 +230,12 @@ export function IssueList({
       if (keysOff) return;
       const target = e.target instanceof HTMLElement ? e.target : null;
       if (open !== null) {
-        // A focused button or link keeps its own Enter.
-        if ((target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement) && e.key === "Enter") return;
         const action = detailAction(e, isTyping(target));
         if (action === null) return;
+        // Enter and Delete are only taken on a new issue GitHub refused: elsewhere a focused
+        // button, link or <summary> keeps its own Enter.
+        const reopenOrDiscard = action === "reopen" || action === "discard";
+        if (reopenOrDiscard && (focusesControl(target) || !refusedNew(open))) return;
         e.preventDefault();
         if (action === "back") {
           onClose();
@@ -239,7 +253,7 @@ export function IssueList({
           onToggleState(open);
           return;
         }
-        if (action === "reopen" || action === "discard") {
+        if (reopenOrDiscard) {
           (action === "reopen" ? onReopen : onDiscard)(open, neighbour(rows, open));
           return;
         }
@@ -328,6 +342,7 @@ export function IssueList({
     onReopen,
     onDiscard,
     activeRow,
+    refusedNew,
     keysOff,
   ]);
 
