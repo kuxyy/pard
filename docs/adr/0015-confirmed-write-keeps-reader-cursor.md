@@ -15,7 +15,7 @@ Point 6 already covers what the cursor move was for: when the next read brings t
 ## Decision
 
 1. A confirmed write writes GitHub's answer to the cache and removes the queue entry. It does not touch any Reader's cursor.
-2. The next periodic read may bring the written object again. It costs nothing extra (the read runs anyway) and makes no event (point 6).
+2. The next periodic read may bring the written object again. The write changed the object on GitHub, so that read's `ETag` no longer matches: it answers `200` (one REST request) instead of a free `304`. That is the read that runs anyway, with no request added for the write, and it makes no event (point 6).
 3. The answer to pard's own write replaces a stored copy with the same `updatedAt`, since GitHub's `updatedAt` counts whole seconds and two writes in one second share it (`scripts/proof/set_item_field.rs`). Reads keep the strictly-newer rule.
 
 ## Alternatives considered
@@ -26,4 +26,4 @@ Point 6 already covers what the cursor move was for: when the next read brings t
 ## Consequences
 
 - No read is made because of a write: the "no re-fetch" test (`a_confirmed_write_lands_in_the_cache_and_is_never_read_again`) checks it.
-- A later read repeats the written object at no extra cost and with no event (`a_later_read_of_the_written_item_reports_nothing`).
+- A later read repeats the written object with no event (`a_later_read_of_the_written_item_reports_nothing`); it costs the regular read's request, a `200` where nothing else changed would have been a free `304`.
