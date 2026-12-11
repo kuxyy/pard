@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use super::{FIRST_LOOKUP_MS, SECOND_LOOKUP_MS};
-use crate::clock::{FakeClock, Timestamp};
+use crate::clock::{Clock, FakeClock, Timestamp};
 use crate::github::fake::scenario::{comment, issue, repo};
 use crate::github::{FakeGithub, GithubError, MUTATION_POINTS, Usage};
 use crate::model::{Comment, CommentWrite};
@@ -329,6 +329,67 @@ async fn a_lost_post_a_read_already_brought_is_found_in_the_cache() {
     let (comments, writes) = shown(&w.engine);
     assert_eq!(ids(&comments), ["IC_1", "IC_2", "IC_9001"]);
     assert_eq!(writes, []);
+}
+
+/// A comments read that brings the lost post settles it at once, by the lookup's rule, so the
+/// comment never shows twice (the pending one and GitHub's). The post queued after it still waits
+/// for it, then goes at the next `advance`, which is due at once.
+#[tokio::test]
+async fn a_comments_read_that_brings_a_lost_post_settles_it_at_once() {
+    let w = world().await;
+    // The comments read is due right after the send, in the same `advance`.
+    w.clock.advance(30_000);
+    post(&w.engine, "a", "Looks good");
+    post(&w.engine, "b", "And one more thing");
+    w.github.lose_next_answers(1);
+
+    let read = w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(read.failed.len(), 1, "the lost answer is reported");
+    assert_eq!(count(&w.github, "add_comment"), 1, "the second post waited");
+    assert_eq!(count(&w.github, "list_comments_of_issue"), 0);
+    assert!(read.changed.comments.contains(&"pending:a".to_string()));
+    assert!(read.changed.comments.contains(&"IC_9001".to_string()));
+    let (comments, writes) = shown(&w.engine);
+    assert_eq!(ids(&comments), ["IC_1", "IC_2", "IC_9001", "pending:b"]);
+    assert_eq!(writes, [("pending:b".into(), CommentWrite::Pending)]);
+    assert_eq!(
+        read.next_wake,
+        w.clock.now(),
+        "the post behind it goes at once"
+    );
+
+    let sent = w.engine.advance(Attention::Focused).await;
+    assert_eq!(sent.failed, []);
+    assert_eq!(count(&w.github, "add_comment"), 2);
+    assert_eq!(
+        on_github(&w.github),
+        ["Comment 1", "Comment 2", "Looks good", "And one more thing"]
+    );
+    assert_eq!(queue_len(&w.engine), 0);
+}
+
+/// Only the viewer's comment with the identical body settles a lost post: someone else's copy
+/// of the text does not.
+#[tokio::test]
+async fn a_read_of_someone_elses_identical_comment_does_not_settle_a_lost_post() {
+    let w = world().await;
+    w.clock.advance(30_000);
+    post(&w.engine, "a", "Looks good");
+    w.github
+        .fail_next_writes(vec![GithubError::NoAnswer("timed out".into())]);
+    let mut copy = comment(50, 1, 0);
+    copy.author_login = "someone".into();
+    copy.body = "Looks good".into();
+    copy.created_at = w.clock.now().to_iso();
+    copy.updated_at = w.clock.now().to_iso();
+    w.github.put_comment(copy);
+
+    w.engine.advance(Attention::Focused).await;
+
+    let (comments, writes) = shown(&w.engine);
+    assert_eq!(ids(&comments), ["IC_1", "IC_2", "IC_50", "pending:a"]);
+    assert_eq!(writes, [("pending:a".into(), CommentWrite::Unconfirmed)]);
 }
 
 /// Not found at about 5 s nor at about 30 s: the post never reached GitHub, so it is sent

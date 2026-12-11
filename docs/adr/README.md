@@ -32,6 +32,7 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 
 | Date | Decision | Detail |
 |---|---|---|
+| 2026-12-11 | A comments read that brings a lost post (the viewer's comment on the same issue, identical body, created after the send) settles it at once as found, by the lookup's rule, instead of waiting for the lookup, so the comment never shows twice. The strict order behind a lost post stays. | [architecture.md](../architecture.md#how-the-code-is-today) |
 | 2026-12-11 | `R` (reply) focuses the comment box from the issue detail; `C` stays the PRD's create. In the box `Ctrl+Enter` (`Cmd+Enter` on macOS) posts and `Esc` leaves keeping the text, which is the issue's draft in `state.db`. | [architecture.md](../architecture.md#how-the-code-is-today) |
 | 2026-12-11 | A post whose answer was lost holds every write queued after it until it settles (found, refused, or sent again after two lookups), so a resend never lands after a later comment. Chosen over letting other targets' writes pass it; the cost is up to about 30 s of held writes after a lost answer. | [architecture.md](../architecture.md#how-the-code-is-today) |
 | 2026-12-11 | The lookup of a lost post looks in the cache first, then in the issue's comments on GitHub, for the viewer's identical body created at or after the send minus one minute, since GitHub stamps `createdAt` with its own clock in whole seconds. | [api-proof.md](../api-proof.md#comment-writes) |
