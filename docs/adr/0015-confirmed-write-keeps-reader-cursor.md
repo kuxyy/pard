@@ -1,7 +1,7 @@
 # ADR-0015: A confirmed write does not move a Reader's cursor
 
 - **Date:** 2026-12-11
-- **Status:** Proposed. Would partially supersede [ADR-0005](0005-optimistic-writes-without-refetch.md) (point 3, the cursor).
+- **Status:** Accepted (2026-12-11). Partially supersedes [ADR-0005](0005-optimistic-writes-without-refetch.md) (point 3, the cursor).
 
 ## Context
 

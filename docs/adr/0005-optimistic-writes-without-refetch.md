@@ -1,7 +1,7 @@
 # ADR-0005: Optimistic writes, with no re-fetch after confirmation
 
 - **Date:** 2026-12-08
-- **Status:** Accepted. Partially superseded by [ADR-0008](0008-engine-facade-and-replica.md) (points 1 and 4).
+- **Status:** Accepted. Partially superseded by [ADR-0008](0008-engine-facade-and-replica.md) (points 1 and 4) and [ADR-0015](0015-confirmed-write-keeps-reader-cursor.md) (point 3, the cursor).
 
 ## Context
 

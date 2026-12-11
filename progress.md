@@ -37,7 +37,7 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 ## In progress in milestone 3
 
 - Done on `kuxyy/m3`: the write path (Sender, overlay, rollback, retry with backoff, recover, no re-fetch test) with status and priority changes from `S`/`P` menus; issue comments read and shown in the detail; the API proof of issue writes ([api-proof.md](docs/api-proof.md#issue-writes)).
-- Proposed, waiting for the owner: [ADR-0015](docs/adr/0015-confirmed-write-keeps-reader-cursor.md) (a confirmed write does not move a Reader's cursor).
+- Accepted 2026-12-11: [ADR-0015](docs/adr/0015-confirmed-write-keeps-reader-cursor.md) (a confirmed write does not move a Reader's cursor).
 - Decided 2026-12-11: a timed-out create is looked up by exact text before resending.
 - Next slices: edit and create issues (`E`, `C`, the new issue into the Project), post comments, then Project writes (ADR-0013). Before the auto-add slice the owner turns on "Auto-add to project" by hand in "teste marco 0" (ADR-0013 decision 7).
 

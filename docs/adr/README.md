@@ -17,7 +17,7 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 | [ADR-0002: Tauri 2 with a Rust engine and a React UI](0002-tauri-with-rust-engine.md) | Accepted (2026-12-08) |
 | [ADR-0003: SQLite in two files: a disposable cache and local state](0003-sqlite-cache-and-local-state.md) | Accepted (2026-12-08), amended by ADR-0008 |
 | [ADR-0004: GitHub's rate limit is a budget with a 30% target](0004-rate-limit-budget.md) | Accepted (2026-12-08), partially superseded by ADR-0011 |
-| [ADR-0005: Optimistic writes, with no re-fetch after confirmation](0005-optimistic-writes-without-refetch.md) | Accepted (2026-12-08), partially superseded by ADR-0008 |
+| [ADR-0005: Optimistic writes, with no re-fetch after confirmation](0005-optimistic-writes-without-refetch.md) | Accepted (2026-12-08), partially superseded by ADR-0008 and ADR-0015 |
 | [ADR-0006: The UI reads from an in-memory store, patched by engine events](0006-ui-reads-from-memory.md) | Accepted (2026-12-08) |
 | [ADR-0007: Documents are Markdown files in the repository, edited in a rich editor](0007-documents-as-markdown-in-repo.md) | Accepted (2026-12-09), partially superseded by ADR-0012 |
 | [ADR-0008: A passive engine behind a small facade, and a Replica that overlays pending mutations](0008-engine-facade-and-replica.md) | Accepted (2026-12-09) |
@@ -26,7 +26,7 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 | [ADR-0011: The rate-limit budget also covers GitHub's secondary limits](0011-budget-covers-secondary-limits.md) | Accepted (2026-12-09) |
 | [ADR-0012: Documents are sent with `createCommitOnBranch`](0012-documents-sent-with-create-commit-on-branch.md) | Accepted (2026-12-09) |
 | [ADR-0013: The Project is the home of the workflow, and pard adds new issues to it](0013-project-is-the-home-of-the-workflow.md) | Accepted (2026-12-10) |
-| [ADR-0015: A confirmed write does not move a Reader's cursor](0015-confirmed-write-keeps-reader-cursor.md) | Proposed (2026-12-11) |
+| [ADR-0015: A confirmed write does not move a Reader's cursor](0015-confirmed-write-keeps-reader-cursor.md) | Accepted (2026-12-11) |
 
 ## Decision log
 
