@@ -244,6 +244,22 @@ pub struct AvailablePage {
     pub end_cursor: Option<String>,
 }
 
+/// Sets or clears a single-select field of a Project item: GraphQL
+/// `updateProjectV2ItemFieldValue` with `singleSelectOptionId`, or `clearProjectV2ItemFieldValue`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemFieldChange {
+    pub project_id: String,
+    pub item_id: String,
+    pub field_id: String,
+    /// `None` clears the field.
+    pub option_id: Option<String>,
+}
+
+/// What one GraphQL mutation costs of the hourly limit: 1 point, measured on every mutation of
+/// the Project proof (api-proof.md › Create and adapt Projects). A mutation cannot ask for
+/// `rateLimit { cost }`.
+pub const MUTATION_POINTS: u32 = 1;
+
 /// The port. Methods grow with the Readers and the Sender that need them.
 pub trait Github: Send + Sync {
     /// Who the token belongs to. GraphQL `viewer { login }`, 1 point.
@@ -284,4 +300,12 @@ pub trait Github: Send + Sync {
     /// The latest `x-ratelimit-*` reading of each limit, from any answer so far (failed ones
     /// included). Empty until the first answer. Costs nothing: no call is made.
     fn rate_limits(&self) -> Vec<RateReading>;
+
+    /// Sets or clears a single-select field of a Project item, and answers the item as it is
+    /// now, with every field the cache keeps (ADR-0005 point 3): the Sender writes it to the
+    /// cache and never reads the item again. [`MUTATION_POINTS`] GraphQL points.
+    fn set_item_field(
+        &self,
+        change: ItemFieldChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>>;
 }

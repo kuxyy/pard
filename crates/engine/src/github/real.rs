@@ -24,9 +24,9 @@ use serde::Deserialize;
 
 use super::{
     AvailablePage, AvailableProject, AvailableRepo, BoxFuture, Conditional, Github, GithubError,
-    ISSUES_PER_PAGE, IssuesPage, IssuesQuery, LINKS_PER_PAGE, LinksPage, LinksQuery, Metered,
-    PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage,
-    Viewer,
+    ISSUES_PER_PAGE, IssuesPage, IssuesQuery, ItemFieldChange, LINKS_PER_PAGE, LinksPage,
+    LinksQuery, MUTATION_POINTS, Metered, PROJECT_ITEMS_PER_PAGE, ProjectItemsPage,
+    ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
 };
 use crate::clock::Timestamp;
 use crate::model::{
@@ -193,6 +193,10 @@ pub(crate) fn error_for(status: StatusCode, headers: &HeaderMap, what: &str) -> 
     match status {
         StatusCode::UNAUTHORIZED => GithubError::Unauthorized,
         StatusCode::NOT_FOUND => GithubError::NotFound(what.to_string()),
+        // GitHub's own trouble (502 and 503 happen): worth trying again, like a lost network.
+        other if other.is_server_error() => {
+            GithubError::Network(format!("{what}: HTTP {}", other.as_u16()))
+        }
         other => GithubError::Unexpected(format!("{what}: HTTP {}", other.as_u16())),
     }
 }
@@ -343,6 +347,18 @@ fn parse_graphql<T: serde::de::DeserializeOwned>(body: &str, what: &str) -> Resu
                 .any(|e| e.kind.as_deref() == Some("NOT_FOUND")) =>
         {
             Err(GithubError::NotFound(what.to_string()))
+        }
+        // The hourly points ran out: GitHub answers `200` with this error. Wait for the reset,
+        // which the headers give.
+        (_, Some(errors))
+            if errors
+                .iter()
+                .any(|e| e.kind.as_deref() == Some("RATE_LIMITED")) =>
+        {
+            Err(GithubError::RateLimited {
+                retry_after_secs: None,
+                reset_at: None,
+            })
         }
         (_, Some(errors)) if !errors.is_empty() => Err(GithubError::Unexpected(
             errors
@@ -916,10 +932,163 @@ fn field_text(field: &RestFieldValue) -> Option<String> {
         "single_select" => raw(value.get("name")?),
         "iteration" => raw(value.get("title")?),
         "text" => raw(value),
-        "number" => value.as_number().map(ToString::to_string),
+        "number" => value.as_number().map(number_text),
         "date" => value.as_str()?.get(..10).map(str::to_string),
         _ => None,
     }
+}
+
+/// A Project number field as text: `3`, `2.5`. A whole number never shows `.0`, whether GitHub
+/// sent it as an integer (REST) or a float (GraphQL's `Float`), so both reads agree.
+pub(crate) fn number_text(number: &serde_json::Number) -> String {
+    match number.as_f64() {
+        Some(f) if number.is_f64() && f.fract() == 0.0 && f.abs() < 1e15 => format!("{f:.0}"),
+        _ => number.to_string(),
+    }
+}
+
+/// `updateProjectV2ItemFieldValue` with a single-select option. Sent with [`ITEM_FRAGMENTS`].
+pub(crate) const SET_OPTION_MUTATION: &str =
+    "mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+  answer: updateProjectV2ItemFieldValue(input: {
+    projectId: $project, itemId: $item, fieldId: $field, value: { singleSelectOptionId: $option }
+  }) { projectV2Item { ...item } }
+}";
+
+/// `clearProjectV2ItemFieldValue`. Sent with [`ITEM_FRAGMENTS`].
+pub(crate) const CLEAR_FIELD_MUTATION: &str = "mutation($project: ID!, $item: ID!, $field: ID!) {
+  answer: clearProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field }) {
+    projectV2Item { ...item }
+  }
+}";
+
+/// The item as both mutations answer it: every field the cache keeps, that is its content's
+/// id, `updatedAt` and the values of the Project's own fields (those the REST read asks for with
+/// `fields[]`). 100 field values cover any Project: GitHub allows 50 fields per Project.
+pub(crate) const ITEM_FRAGMENTS: &str = "fragment item on ProjectV2Item {
+  id updatedAt
+  content { __typename ... on Issue { id } ... on PullRequest { id } }
+  fieldValues(first: 100) { nodes {
+    ... on ProjectV2ItemFieldSingleSelectValue { name field { ...common } }
+    ... on ProjectV2ItemFieldIterationValue { title field { ...common } }
+    ... on ProjectV2ItemFieldTextValue { text field { ...common } }
+    ... on ProjectV2ItemFieldNumberValue { number field { ...common } }
+    ... on ProjectV2ItemFieldDateValue { date field { ...common } }
+  } }
+}
+fragment common on ProjectV2FieldCommon { name dataType }";
+
+/// The mutation for `change`, with its variables.
+pub(crate) fn item_field_mutation(change: &ItemFieldChange) -> (String, serde_json::Value) {
+    let mut variables = serde_json::json!({
+        "project": change.project_id,
+        "item": change.item_id,
+        "field": change.field_id,
+    });
+    let mutation = match &change.option_id {
+        Some(option) => {
+            variables["option"] = serde_json::Value::String(option.clone());
+            SET_OPTION_MUTATION
+        }
+        None => CLEAR_FIELD_MUTATION,
+    };
+    (format!("{mutation}\n{ITEM_FRAGMENTS}"), variables)
+}
+
+#[derive(Deserialize)]
+struct ItemMutationData {
+    answer: Option<ItemMutationAnswer>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemMutationAnswer {
+    project_v2_item: Option<GqlItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlItem {
+    id: String,
+    updated_at: String,
+    content: Option<GqlContent>,
+    field_values: GqlFieldValues,
+}
+
+#[derive(Deserialize)]
+struct GqlContent {
+    #[serde(rename = "__typename")]
+    typename: String,
+    id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GqlFieldValues {
+    nodes: Vec<GqlFieldValue>,
+}
+
+/// One field value; the fields not asked for (title, labels, assignees...) come as `{}`.
+#[derive(Deserialize)]
+struct GqlFieldValue {
+    field: Option<GqlFieldName>,
+    name: Option<String>,
+    title: Option<String>,
+    text: Option<String>,
+    number: Option<serde_json::Number>,
+    date: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlFieldName {
+    name: String,
+    data_type: String,
+}
+
+/// The item a field mutation answered, with its fields as text by name, like the REST read
+/// (`field_text`): only the Project's own fields, a date as `YYYY-MM-DD`.
+pub(crate) fn parse_item_mutation(
+    body: &str,
+    change: &ItemFieldChange,
+) -> Result<Metered<RemoteProjectItem>, GithubError> {
+    let data: ItemMutationData = parse_graphql(body, &change.item_id)?;
+    let item = data
+        .answer
+        .and_then(|a| a.project_v2_item)
+        .ok_or_else(|| GithubError::Unexpected(format!("{} came back empty", change.item_id)))?;
+    let fields = item
+        .field_values
+        .nodes
+        .into_iter()
+        .filter_map(|v| {
+            let field = v.field?;
+            if !PROJECT_FIELD_TYPES.contains(&field.data_type.as_str()) {
+                return None;
+            }
+            let text = match field.data_type.as_str() {
+                "SINGLE_SELECT" => v.name,
+                "ITERATION" => v.title,
+                "TEXT" => v.text,
+                "NUMBER" => v.number.as_ref().map(number_text),
+                "DATE" => v.date.and_then(|d| d.get(..10).map(str::to_string)),
+                _ => None,
+            }?;
+            Some((field.name, text))
+        })
+        .collect();
+    Ok(Metered {
+        value: RemoteProjectItem {
+            node_id: item.id,
+            project_id: change.project_id.clone(),
+            content_id: item
+                .content
+                .filter(|c| c.typename != "DraftIssue")
+                .and_then(|c| c.id),
+            fields,
+            updated_at: item.updated_at,
+        },
+        usage: Usage::graphql(MUTATION_POINTS),
+    })
 }
 
 /// A page of Project items, and the issues their `content` carries.
@@ -1082,6 +1251,20 @@ impl Github for RealGithub {
                 ));
             }
             parse_links(&answer.body, &query.repo)
+        })
+    }
+
+    fn set_item_field(
+        &self,
+        change: ItemFieldChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = item_field_mutation(&change);
+            let answer = self.graphql(&query, variables).await?;
+            if !answer.status.is_success() {
+                return Err(error_for(answer.status, &answer.headers, &change.item_id));
+            }
+            parse_item_mutation(&answer.body, &change)
         })
     }
 
@@ -1600,6 +1783,113 @@ mod tests {
         assert_eq!(
             parse_viewer(body).unwrap_err(),
             GithubError::Unexpected("Resource not accessible".into())
+        );
+    }
+
+    #[test]
+    fn an_exhausted_graphql_limit_is_a_rate_limit_not_a_refusal() {
+        let body = r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#;
+        assert!(matches!(
+            parse_viewer(body).unwrap_err(),
+            GithubError::RateLimited { .. }
+        ));
+    }
+
+    #[test]
+    fn githubs_own_trouble_is_worth_trying_again() {
+        let none = HeaderMap::new();
+        assert!(matches!(
+            error_for(StatusCode::BAD_GATEWAY, &none, "PVTI_1"),
+            GithubError::Network(_)
+        ));
+        assert!(matches!(
+            error_for(StatusCode::UNPROCESSABLE_ENTITY, &none, "PVTI_1"),
+            GithubError::Unexpected(_)
+        ));
+    }
+
+    #[test]
+    fn a_whole_number_reads_the_same_from_rest_and_graphql() {
+        let number = |json: &str| number_text(&serde_json::from_str(json).unwrap());
+        assert_eq!(number("3"), "3");
+        assert_eq!(number("3.0"), "3");
+        assert_eq!(number("2.5"), "2.5");
+        assert_eq!(number("-1"), "-1");
+    }
+
+    fn change(option: Option<&str>) -> ItemFieldChange {
+        ItemFieldChange {
+            project_id: "PVT_kwHOBnx0ls4BvHsF".into(),
+            item_id: "PVTI_1".into(),
+            field_id: "PVTSSF_priority".into(),
+            option_id: option.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_field_mutation_sets_an_option_or_clears_the_field() {
+        let (query, variables) = item_field_mutation(&change(Some("79628723")));
+        assert!(query.contains("updateProjectV2ItemFieldValue"));
+        assert!(query.contains("singleSelectOptionId: $option"));
+        assert!(query.contains("fragment item on ProjectV2Item"));
+        assert_eq!(variables["option"], "79628723");
+        assert_eq!(variables["item"], "PVTI_1");
+
+        let (query, variables) = item_field_mutation(&change(None));
+        assert!(query.contains("clearProjectV2ItemFieldValue"));
+        assert!(!query.contains("$option"));
+        assert_eq!(variables.get("option"), None);
+    }
+
+    /// The answer's shape, trimmed from `scripts/proof/set_item_field.rs` on the test Project.
+    #[test]
+    fn a_field_mutation_answers_the_item_with_the_projects_own_fields() {
+        let body = r#"{"data":{"answer":{"projectV2Item":{
+          "id":"PVTI_1","updatedAt":"2026-12-10T15:00:01Z",
+          "content":{"__typename":"Issue","id":"I_kwDOQ"},
+          "fieldValues":{"nodes":[
+            {"text":"Issue 1","field":{"name":"Title","dataType":"TITLE"}},
+            {},
+            {"name":"In Progress","field":{"name":"Status","dataType":"SINGLE_SELECT"}},
+            {"name":"Alta","field":{"name":"Prioridade","dataType":"SINGLE_SELECT"}},
+            {"title":"Ciclo 1","field":{"name":"Ciclo","dataType":"ITERATION"}},
+            {"text":"a note","field":{"name":"Notes","dataType":"TEXT"}},
+            {"number":3.0,"field":{"name":"Estimate","dataType":"NUMBER"}},
+            {"date":"2026-12-31","field":{"name":"Due","dataType":"DATE"}}
+          ]}}}}}"#;
+        let item = parse_item_mutation(body, &change(Some("x"))).unwrap();
+        assert_eq!(item.usage, Usage::graphql(MUTATION_POINTS));
+        let item = item.value;
+        assert_eq!(item.node_id, "PVTI_1");
+        assert_eq!(item.project_id, "PVT_kwHOBnx0ls4BvHsF");
+        assert_eq!(item.content_id.as_deref(), Some("I_kwDOQ"));
+        assert_eq!(item.updated_at, "2026-12-10T15:00:01Z");
+        let fields: Vec<(&str, &str)> = item
+            .fields
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("Ciclo", "Ciclo 1"),
+                ("Due", "2026-12-31"),
+                ("Estimate", "3"),
+                ("Notes", "a note"),
+                ("Prioridade", "Alta"),
+                ("Status", "In Progress"),
+            ],
+            "the title and other issue fields are left out, as in the REST read"
+        );
+    }
+
+    #[test]
+    fn a_refused_field_mutation_says_why() {
+        let body = r#"{"data":{"answer":null},"errors":[{"type":"FORBIDDEN",
+          "message":"Resource not accessible by integration"}]}"#;
+        assert_eq!(
+            parse_item_mutation(body, &change(None)).unwrap_err(),
+            GithubError::Unexpected("Resource not accessible by integration".into())
         );
     }
 }

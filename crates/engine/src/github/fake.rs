@@ -1,26 +1,40 @@
 //! An in-memory GitHub for tests and the simulated day. No network, no real rate limit:
 //! it charges each call what GitHub would and keeps the total.
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
 
 use super::{
     AvailablePage, AvailableProject, AvailableRepo, BoxFuture, Conditional, Github, GithubError,
-    ISSUES_PER_PAGE, IssuesPage, IssuesQuery, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage,
-    LinksQuery, Metered, PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, RateReading,
-    RateResource, Usage, Viewer,
+    ISSUES_PER_PAGE, IssuesPage, IssuesQuery, ItemFieldChange, LINKS_PAGE_POINTS, LINKS_PER_PAGE,
+    LinksPage, LinksQuery, MUTATION_POINTS, Metered, PROJECT_ITEMS_PER_PAGE, ProjectItemsPage,
+    ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
 };
+use crate::clock::Clock;
 use crate::model::{
     IssueState, RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
 };
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct FakeGithub {
     state: Mutex<State>,
 }
 
-#[derive(Debug, Default)]
+impl std::fmt::Debug for FakeGithub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeGithub").finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
 struct State {
+    /// Stamps the `updated_at` of what a write changes, as GitHub's clock would.
+    clock: Option<Arc<dyn Clock>>,
+    /// The next writes fail with these errors, in order; then writes work again.
+    write_failures: VecDeque<GithubError>,
+    /// The `node_id` of every issue and Project item a read returned, in order: what was read
+    /// of each object (ADR-0005 point 3: a confirmed write is never read again).
+    read_ids: Vec<String>,
     viewer: Option<Viewer>,
     calls: Vec<(&'static str, Usage)>,
     repos: BTreeMap<RepoRef, Repo>,
@@ -135,6 +149,36 @@ impl FakeGithub {
         let mut state = self.lock();
         state.projects.remove(id);
         state.project_meta.remove(id);
+    }
+
+    /// Writes stamp `updated_at` with this clock's time, as GitHub does with its own.
+    pub fn set_clock(&self, clock: Arc<dyn Clock>) {
+        self.lock().clock = Some(clock);
+    }
+
+    /// Makes the next writes fail with `errors`, one each, in order (a network failure, a
+    /// refusal). A failed write changes nothing and is charged nothing.
+    pub fn fail_next_writes(&self, errors: Vec<GithubError>) {
+        self.lock().write_failures.extend(errors);
+    }
+
+    /// How many times a read returned the issue or Project item `node_id`.
+    pub fn reads_of(&self, node_id: &str) -> usize {
+        self.lock()
+            .read_ids
+            .iter()
+            .filter(|id| *id == node_id)
+            .count()
+    }
+
+    /// A Project item as GitHub holds it now.
+    pub fn project_item(&self, project_id: &str, item_id: &str) -> Option<RemoteProjectItem> {
+        self.lock()
+            .projects
+            .get(project_id)?
+            .iter()
+            .find(|i| i.node_id == item_id)
+            .cloned()
     }
 
     /// Everything spent so far.
@@ -252,6 +296,10 @@ impl Github for FakeGithub {
                 Some(modified) => {
                     let usage = Usage::rest(1);
                     self.charge("list_issues", usage);
+                    if let Conditional::Modified { value, .. } = &modified {
+                        let ids = value.issues.iter().map(|i| i.node_id.clone());
+                        self.lock().read_ids.extend(ids);
+                    }
                     Ok(Metered {
                         value: modified,
                         usage,
@@ -347,6 +395,11 @@ impl Github for FakeGithub {
             }
             let usage = Usage::rest(1);
             self.charge("list_project_items", usage);
+            let ids = page.items.iter().map(|i| i.node_id.clone());
+            let ids: Vec<String> = ids
+                .chain(page.issues.iter().map(|i| i.node_id.clone()))
+                .collect();
+            self.lock().read_ids.extend(ids);
             Ok(Metered {
                 value: Conditional::Modified {
                     value: page,
@@ -363,6 +416,63 @@ impl Github for FakeGithub {
 
     fn rate_limits(&self) -> Vec<RateReading> {
         self.lock().rates.values().copied().collect()
+    }
+
+    fn set_item_field(
+        &self,
+        change: ItemFieldChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            if let Some(error) = state.write_failures.pop_front() {
+                state.calls.push(("set_item_field", Usage::NONE));
+                return Err(error);
+            }
+            let usage = Usage::graphql(MUTATION_POINTS);
+            state.calls.push(("set_item_field", usage));
+            let now = state
+                .clock
+                .as_ref()
+                .map(|c| c.now().to_iso())
+                .ok_or_else(|| GithubError::Unexpected("the fake has no clock to write".into()))?;
+            let field = state
+                .project_meta
+                .get(&change.project_id)
+                .and_then(|p| p.fields.iter().find(|f| f.id == change.field_id))
+                .cloned()
+                .ok_or_else(|| GithubError::NotFound(change.field_id.clone()))?;
+            let value = match &change.option_id {
+                Some(id) => Some(
+                    field
+                        .options
+                        .iter()
+                        .find(|o| &o.id == id)
+                        .map(|o| o.name.clone())
+                        // What GitHub says about an option the field does not have.
+                        .ok_or_else(|| {
+                            GithubError::Unexpected(format!(
+                                "The single select option Id does not belong to the field {}",
+                                field.name
+                            ))
+                        })?,
+                ),
+                None => None,
+            };
+            let item = state
+                .projects
+                .get_mut(&change.project_id)
+                .and_then(|items| items.iter_mut().find(|i| i.node_id == change.item_id))
+                .ok_or_else(|| GithubError::NotFound(change.item_id.clone()))?;
+            match value {
+                Some(value) => item.fields.insert(field.name, value),
+                None => item.fields.remove(&field.name),
+            };
+            item.updated_at = now;
+            Ok(Metered {
+                value: item.clone(),
+                usage,
+            })
+        })
     }
 }
 

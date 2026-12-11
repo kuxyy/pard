@@ -33,6 +33,12 @@ pub(crate) const REST_REQUESTS_PER_HOUR: u32 = 5_000;
 /// a line in the decision log if the app needs more (docs/roadmap/01-read-engine.md).
 pub(crate) const TARGET_PERCENT: u32 = 30;
 
+/// The app's own writes (content-generating requests) in any minute and any hour: half of
+/// GitHub's secondary limits of 80 and 500, so the owner's agents keep the other half
+/// (ADR-0011 point 2). Every mutation counts, to be safe.
+pub(crate) const WRITES_PER_MINUTE: usize = 40;
+pub(crate) const WRITES_PER_HOUR: usize = 250;
+
 /// The most an interval is stretched, so nothing stops being read.
 const MAX_STRETCH: i64 = 16;
 
@@ -40,9 +46,45 @@ const MAX_STRETCH: i64 = 16;
 pub(crate) struct Budget {
     spent: VecDeque<(Timestamp, Usage)>,
     readings: BTreeMap<RateResource, RateReading>,
+    /// When each write of the last hour was sent, oldest first.
+    writes: VecDeque<Timestamp>,
 }
 
 impl Budget {
+    /// Counts one write sent at `at`, for the pacing of [`Budget::write_held_until`].
+    pub(crate) fn record_write(&mut self, at: Timestamp) {
+        self.writes.push_back(at);
+    }
+
+    /// Until when the next write must wait: the minute or the hour already holds the app's
+    /// share of writes, or nothing is left of the GraphQL limit. `None` when it may go now.
+    pub(crate) fn write_held_until(&mut self, now: Timestamp) -> Option<Timestamp> {
+        while self
+            .writes
+            .front()
+            .is_some_and(|at| at.0 <= now.0 - HOUR_MS)
+        {
+            self.writes.pop_front();
+        }
+        // The window frees when enough of its oldest writes leave it.
+        let frees = |window_ms: i64, share: usize| {
+            let inside: Vec<&Timestamp> = self
+                .writes
+                .iter()
+                .filter(|at| at.0 > now.0 - window_ms)
+                .collect();
+            let over = (inside.len() + 1).checked_sub(share)?;
+            over.checked_sub(1)
+                .and_then(|at| inside.get(at))
+                .map(|at| Timestamp(at.0 + window_ms))
+        };
+        let minute = frees(MINUTE_MS, WRITES_PER_MINUTE);
+        let hour = frees(HOUR_MS, WRITES_PER_HOUR);
+        minute
+            .max(hour)
+            .max(self.held_until(RateResource::Graphql, now))
+    }
+
     pub(crate) fn record(&mut self, at: Timestamp, usage: Usage) {
         if usage != Usage::NONE {
             self.spent.push_back((at, usage));
@@ -302,5 +344,56 @@ mod tests {
                 rest_requests: 1_500
             }
         );
+    }
+
+    #[test]
+    fn writes_stay_under_half_of_the_content_limits() {
+        let mut budget = Budget::default();
+        let start = Timestamp(HOUR_MS);
+        for n in 0..39 {
+            budget.record_write(Timestamp(start.0 + n));
+        }
+        assert_eq!(
+            budget.write_held_until(Timestamp(start.0 + 39)),
+            None,
+            "39 sent, one more fits"
+        );
+        budget.record_write(Timestamp(start.0 + 39));
+        assert_eq!(
+            budget.write_held_until(Timestamp(start.0 + 40)),
+            Some(Timestamp(start.0 + MINUTE_MS)),
+            "40 in the minute: until the first leaves it"
+        );
+        assert_eq!(
+            budget.write_held_until(Timestamp(start.0 + MINUTE_MS)),
+            None
+        );
+
+        // 250 in the hour, spread so no minute is full.
+        let mut budget = Budget::default();
+        for n in 0..250 {
+            budget.record_write(Timestamp(start.0 + n * 10_000));
+        }
+        let after = Timestamp(start.0 + 250 * 10_000);
+        assert_eq!(
+            budget.write_held_until(after),
+            Some(Timestamp(start.0 + HOUR_MS)),
+            "the hour holds 250: until the first leaves it"
+        );
+    }
+
+    #[test]
+    fn writes_wait_while_the_graphql_limit_is_empty() {
+        let mut budget = Budget::default();
+        let now = Timestamp(HOUR_MS);
+        let reset = Timestamp(now.0 + 600_000);
+        budget.observe(RateReading {
+            resource: RateResource::Graphql,
+            limit: 5_000,
+            remaining: 0,
+            used: 5_000,
+            reset_at: reset,
+        });
+        assert_eq!(budget.write_held_until(now), Some(reset));
     }
 }

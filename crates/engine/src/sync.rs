@@ -3,7 +3,7 @@
 //! Readers never write SQL: they hand what they read to the Replica. The Scheduler decides when
 //! each Reader runs, within the Budget, one `advance` at a time.
 
-mod budget;
+pub(crate) mod budget;
 pub(crate) mod issues;
 mod links;
 mod project_items;

@@ -65,6 +65,17 @@ Consequences for milestone 3:
 - `copyProjectV2` exists in the schema (`{ projectId, ownerId, title, includeDraftIssues }`) but was not called to keep the proof to one throwaway Project. Read in GitHub's docs, not tested: a copy, or a Project made from a template, keeps the configured workflows except auto-add. Since a new Project already starts with six workflows on, copying a template adds nothing pard needs.
 - A second check on 2026-12-10 confirmed it independently: introspection finds no workflow mutation besides `deleteProjectV2Workflow`, no create, update or copy input carries workflow settings, the REST API has no workflow endpoint (`GET users/{login}/projectsV2/{n}/workflows` is 404), and GitHub's docs describe turning workflows on only in the web UI.
 
+## Field writes
+
+Milestone 3, slice 1. Done on 2026-12-11 with `scripts/proof/set_item_field.rs` (`cargo run -p engine --example set_item_field`) on the test Project "teste marco 0": the priority of issue #1's item was set to `Urgente`, cleared, and put back to what it was (empty). Status was not touched.
+
+| Question | Answer |
+|---|---|
+| Does the answer of `updateProjectV2ItemFieldValue` and `clearProjectV2ItemFieldValue` carry everything the cache keeps for the item? | Yes. Asking `projectV2Item { id updatedAt content { id } fieldValues(first: 100) }` with each value type's text and its field's `name` and `dataType`, and keeping the Project's own field types as the REST read does, gives the same item as a REST read of the Project right after: same fields (`Ciclo`, `Prioridade`, `Status`) and the same `updated_at`, after each of the three writes. So the Sender writes the answer to the cache and never reads the item again (ADR-0005 point 3). |
+| What does a field write cost? | 1 GraphQL point each, as in the Project proof above. |
+| How precise is the item's `updatedAt`? | Whole seconds. Two writes less than a second apart return the same `updatedAt`, so the confirmed answer replaces a stored copy with the same date (the cache's newer-only rule stays for reads). Clearing a field that is already empty does not move it. |
+| Does a whole number read the same from both APIs? | REST sends a JSON number and GraphQL a `Float`; both are kept without `.0` (`number_text`). The test Project has no number field now, so this rests on the earlier REST check and the GraphQL schema. |
+
 ## Part 2
 
 Milestone 6. Not done yet. Questions to answer:

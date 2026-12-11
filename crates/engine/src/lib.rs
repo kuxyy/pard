@@ -9,6 +9,7 @@ pub mod github;
 mod mapping;
 pub mod model;
 mod replica;
+mod send;
 mod sync;
 
 use std::collections::BTreeMap;
@@ -17,6 +18,7 @@ use std::sync::Arc;
 
 pub use db::DbError;
 pub use replica::{Changed, Entity};
+pub use send::{Action, ActionError, FieldRole};
 pub use sync::{Attention, InitialPhase, InitialRead, InitialReadListener};
 
 use clock::{Clock, Timestamp};
@@ -145,9 +147,9 @@ const AVAILABLE_MAX_PAGES: usize = 10;
 /// later.
 const BUSY_RETRY_MS: i64 = 1_000;
 
-/// The engine facade (ADR-0008). `execute` and `subscribe` arrive with the features that need
-/// them; until then the app turns `Advanced::changed` into `changed { entity, ids }` events
-/// itself ([`Changed::by_entity`]).
+/// The engine facade (ADR-0008). `subscribe` arrives with the feature that needs it; until then
+/// the app turns `Advanced::changed`, and what `execute` returns, into `changed { entity, ids }`
+/// events itself ([`Changed::by_entity`]).
 pub struct Engine {
     storage: db::Storage,
     github: Arc<dyn Github>,
@@ -169,6 +171,7 @@ impl Engine {
         })?;
         let storage = db::Storage::open(&cfg.data_dir)?;
         replica::write_queue::recover(&storage)?;
+        send::resume(&storage)?;
         let sources = load_sources(&storage.state)?;
         let mut scheduler =
             Scheduler::new(deps.github.clone(), deps.clock.clone(), sources.scopes());
@@ -247,8 +250,21 @@ impl Engine {
         })
     }
 
-    /// Runs every read that is due and says when to call again (ADR-0008 decision 1). One runs
-    /// at a time: a second call returns at once with no work.
+    /// Takes a change the user made (ADR-0008 decision 1): never touches the network, returns
+    /// once the write queue entry is in `state.db`, with what now shows something else. The
+    /// Sender sends it at the next `advance`; the app wakes it.
+    pub fn execute(&self, action: Action) -> Result<Changed, ActionError> {
+        let Action::SetField { project_id, .. } = &action;
+        let sources = self.sources()?;
+        let project = self
+            .read_projects(&sources.projects, Some(std::slice::from_ref(project_id)))?
+            .pop()
+            .ok_or_else(|| ActionError::ProjectNotChosen(project_id.clone()))?;
+        send::propose(&self.storage, &project, action)
+    }
+
+    /// Sends the due writes, then runs every read that is due, and says when to call again
+    /// (ADR-0008 decision 1). One runs at a time: a second call returns at once with no work.
     pub async fn advance(&self, attention: Attention) -> Advanced {
         let Ok(mut scheduler) = self.scheduler.try_lock() else {
             return Advanced {
@@ -258,7 +274,21 @@ impl Engine {
                 failed: Vec::new(),
             };
         };
-        let advanced = scheduler.advance(&self.storage, attention).await;
+        // Writes first: a change the user made goes out before a long read.
+        let sent = scheduler.send(&self.storage).await;
+        let mut advanced = scheduler.advance(&self.storage, attention).await;
+        advanced.spent = advanced.spent.plus(sent.spent);
+        let mut changed = sent.changed;
+        changed.extend(advanced.changed);
+        changed.dedup();
+        advanced.changed = changed;
+        if let Some(wake) = sent.next_wake {
+            advanced.next_wake = advanced.next_wake.min(wake);
+        }
+        let sending = sent.failed.into_iter().map(|error| Failure {
+            what: "changes sent to GitHub".to_string(),
+            cause: failure_cause(error),
+        });
         if !advanced.changed.projects.is_empty() {
             // A title learned from GitHub names a Project the picker left unnamed. Only the
             // names of scopes depend on it, so a failure here costs nothing else.
@@ -275,11 +305,9 @@ impl Engine {
                 .into_iter()
                 .map(|(scope, error)| Failure {
                     what: scheduler.describe(&scope),
-                    cause: match error {
-                        sync::SyncError::Github(e) => FailureCause::Github(e),
-                        sync::SyncError::Db(e) => FailureCause::Storage(e.to_string()),
-                    },
+                    cause: failure_cause(error),
                 })
+                .chain(sending)
                 .collect(),
         }
     }
@@ -344,6 +372,13 @@ impl Engine {
     fn read(&self, only: Option<&[String]>, part: Part) -> Result<Snapshot, DbError> {
         let sources = self.sources()?;
         let repos: Vec<String> = sources.repos.iter().map(RepoRef::full_name).collect();
+        // The queue before the cache: an entry confirmed in between is then in the cache, and
+        // one proposed in between comes with its own `changed`.
+        let pending = if matches!(part, Part::All | Part::ProjectItems) {
+            replica::overlay::parse(&replica::write_queue::entries(&self.storage.state)?)
+        } else {
+            Vec::new()
+        };
         let mut snapshot = self.storage.cache_reader.call(|c| {
             Ok(Snapshot {
                 issues: if matches!(part, Part::All | Part::Issues) {
@@ -359,6 +394,7 @@ impl Engine {
                 projects: Vec::new(),
             })
         })?;
+        replica::overlay::apply(&mut snapshot.project_items, &pending);
         if matches!(part, Part::All | Part::Projects) {
             snapshot.projects = self.read_projects(&sources.projects, only)?;
         }
@@ -443,6 +479,13 @@ impl Engine {
     /// What was spent of each limit in the last hour, for Settings.
     pub async fn spent_last_hour(&self) -> Usage {
         self.scheduler.lock().await.spent_last_hour()
+    }
+}
+
+fn failure_cause(error: sync::SyncError) -> FailureCause {
+    match error {
+        sync::SyncError::Github(e) => FailureCause::Github(e),
+        sync::SyncError::Db(e) => FailureCause::Storage(e.to_string()),
     }
 }
 
@@ -998,6 +1041,7 @@ mod tests {
                 content_id: r.content_id,
                 fields: r.fields,
                 updated_at: r.updated_at,
+                write: None,
             })
         );
 
@@ -1467,8 +1511,8 @@ mod tests {
         {
             let storage = db::Storage::open(dir.path()).unwrap();
             let id = write_queue::enqueue(&storage.state, "set title".into()).unwrap();
-            write_queue::take_next(&storage.state).unwrap();
-            let response: Response = crate::github::fake::scenario::issue(1, 0);
+            write_queue::take_next(&storage.state, START).unwrap();
+            let response = Response::Issue(crate::github::fake::scenario::issue(1, 0));
             write_queue::mark_confirmed(&storage.state, id, response).unwrap();
         }
 

@@ -1050,6 +1050,7 @@ mod tests {
             ]
             .into(),
             updated_at: "2026-12-09T00:00:00Z".into(),
+            write: None,
         }
     }
 

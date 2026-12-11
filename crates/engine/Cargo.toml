@@ -37,5 +37,9 @@ path = "../../scripts/proof/db_matches_site.rs"
 name = "project_setup"
 path = "../../scripts/proof/project_setup.rs"
 
+[[example]]
+name = "set_item_field"
+path = "../../scripts/proof/set_item_field.rs"
+
 [lints]
 workspace = true

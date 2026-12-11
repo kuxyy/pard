@@ -46,7 +46,7 @@ A rule goes into prose here only if nothing can enforce it. If something can, it
 
 Never disable or work around a rule. An exception goes in place, with the reason written next to it. If a rule looks wrong, say so.
 
-*Enforced today: lint and format, dependencies point inward, IPC only through generated types, colors and fonts only through semantic tokens, empty states through `<EmptyState>`, no `unwrap`, `expect` or direct clock reads. The 30% test arrives with the sync (milestone 1) and the no re-fetch test with the writes (milestone 3).*
+*Enforced today: lint and format, dependencies point inward, IPC only through generated types, colors and fonts only through semantic tokens, empty states through `<EmptyState>`, no `unwrap`, `expect` or direct clock reads, and a confirmed write is never re-fetched (`a_confirmed_write_lands_in_the_cache_and_is_never_read_again` in `crates/engine/src/send/tests.rs`). The 30% test arrives with the sync (milestone 1).*
 
 ## Docs
 

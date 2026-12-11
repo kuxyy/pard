@@ -126,6 +126,21 @@ pub struct ProjectItem {
     pub content_id: Option<String>,
     pub fields: std::collections::BTreeMap<String, String>,
     pub updated_at: String,
+    /// A change made in pard and not settled yet, or the last one GitHub refused. `fields`
+    /// already show a pending change (the overlay, ADR-0008 decision 2).
+    pub write: Option<ItemWrite>,
+}
+
+/// Where the latest change made in pard to a Project item stands, for the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ItemWrite {
+    /// Waiting to be sent, or sent and not answered yet.
+    Pending,
+    /// GitHub could not be reached: it is sent again later, with a growing wait.
+    Retrying { error: String },
+    /// GitHub refused it, or changed the field first: the field shows GitHub's value again.
+    /// Kept until the next change to the item or the next start.
+    Rejected { reason: String },
 }
 
 /// The type of a Project's own field. Fields that belong to the issue (title, assignees,
