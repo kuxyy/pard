@@ -183,6 +183,31 @@ pub(crate) fn enqueue_all(
     })
 }
 
+/// Adds mutations as `pending`, in this order, and takes the entries `removed` out of the queue,
+/// in one transaction: a refused create made again leaves as its new create comes in.
+pub(crate) fn enqueue_all_and_remove(
+    state: &Writer,
+    payloads: Vec<String>,
+    removed: Vec<MutationId>,
+) -> Result<Vec<MutationId>, DbError> {
+    state.call(move |c| {
+        let tx = c.transaction()?;
+        for id in &removed {
+            tx.execute("DELETE FROM write_queue WHERE id = ?1", [id.0])?;
+        }
+        let mut ids = Vec::with_capacity(payloads.len());
+        for payload in payloads {
+            tx.execute(
+                "INSERT INTO write_queue (state, payload) VALUES ('pending', ?1)",
+                [payload],
+            )?;
+            ids.push(MutationId(tx.last_insert_rowid()));
+        }
+        tx.commit()?;
+        Ok(ids)
+    })
+}
+
 /// What [`take_next`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Next {
@@ -250,6 +275,67 @@ pub(crate) fn take_next(state: &Writer, now: Timestamp) -> Result<Next, DbError>
         };
         tx.commit()?;
         Ok(next)
+    })
+}
+
+/// One consecutive `pending` entry taken alongside the head entry to travel in the same batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Taken {
+    pub(crate) id: MutationId,
+    pub(crate) payload: String,
+    pub(crate) attempts: u32,
+}
+
+/// Takes up to `limit` consecutive `pending` entries right after `after_id` that are due at `now`
+/// and satisfy `accept(&payload)`, marking them `sending` in one transaction. Stops at the first
+/// entry that is `unknown`, waiting (`not_before > now`), or rejected by `accept`, so queue order
+/// is preserved.
+pub(crate) fn take_consecutive(
+    state: &Writer,
+    after_id: MutationId,
+    now: Timestamp,
+    limit: usize,
+    mut accept: impl FnMut(&str) -> bool + Send + 'static,
+) -> Result<Vec<Taken>, DbError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    state.call(move |c| {
+        let tx = c.transaction()?;
+        let rows: Vec<(MutationId, String, u32, Timestamp, bool)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, payload, attempts, not_before, state FROM write_queue
+                 WHERE state IN ('pending', 'unknown') AND id > ?1
+                 ORDER BY id LIMIT ?2",
+            )?;
+            let mapped = stmt.query_map(params![after_id.0, limit as i64], |r| {
+                Ok((
+                    MutationId(r.get(0)?),
+                    r.get::<_, String>(1)?,
+                    r.get::<_, u32>(2)?,
+                    Timestamp(r.get(3)?),
+                    r.get::<_, String>(4)? == "pending",
+                ))
+            })?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut taken = Vec::new();
+        for (id, payload, attempts, not_before, is_pending) in rows {
+            if !is_pending || not_before > now || !accept(&payload) {
+                break;
+            }
+            tx.execute(
+                "UPDATE write_queue SET state = 'sending' WHERE id = ?1",
+                [id.0],
+            )?;
+            taken.push(Taken {
+                id,
+                payload,
+                attempts,
+            });
+        }
+        tx.commit()?;
+        Ok(taken)
     })
 }
 
@@ -674,12 +760,18 @@ pub(crate) struct Recovered {
     pub(crate) unknown: usize,
 }
 
-/// Runs on open, before anything is sent. Refusals from the last run are forgotten.
+/// Runs on open, before anything is sent. Refusals from the last run are forgotten, except a
+/// refused create and its chain: the text typed stays until the user makes it again or discards
+/// it (`send::refused_creates`).
 pub(crate) fn recover(storage: &Storage) -> Result<Recovered, DbError> {
-    storage.state.call(|c| {
-        c.execute("DELETE FROM write_queue WHERE state = 'rejected'", [])?;
-        Ok(())
-    })?;
+    let entries = entries(&storage.state)?;
+    let kept = crate::send::refused_creates(&super::overlay::parse(&entries));
+    let forgotten: Vec<MutationId> = entries
+        .iter()
+        .filter(|e| e.state == EntryState::Rejected && !kept.contains(&e.id))
+        .map(|e| e.id)
+        .collect();
+    enqueue_all_and_remove(&storage.state, Vec::new(), forgotten)?;
     let (finished, unknown) = finish_halfway(storage)?;
     Ok(Recovered {
         finished: finished.len(),

@@ -3,7 +3,7 @@
 //! ADR-0013 decision 5, decision log 2026-12-11).
 
 use super::tests::{START, World, field, item_id, open, queue_len, set, world};
-use super::{Action, ActionError, FieldRole, LOOKING_UP, NewIssueProject};
+use super::{Action, ActionError, FieldRole, LOOKING_UP, NewIssueProject, RefusedCreate};
 use crate::github::GithubError;
 use crate::github::fake::scenario::repo;
 use crate::model::{Issue, IssueState, ItemWrite, ProjectItem};
@@ -59,8 +59,19 @@ fn create(engine: &Engine, into_project: bool) -> Changed {
                 status: Some("O_Todo".into()),
                 priority: Some("O_Alta".into()),
             }),
+            replaces: None,
         })
         .unwrap()
+}
+
+const DISABLED: &str = "Issues are disabled for this repo";
+
+/// Creates `new-1` into the Project, and GitHub refuses it.
+async fn refused(w: &World) {
+    w.github
+        .fail_next_writes(vec![GithubError::Unexpected(DISABLED.into())]);
+    create(&w.engine, true);
+    w.engine.advance(Attention::Focused).await;
 }
 
 /// The writes and lookups since call `from`: the regular reads are left out.
@@ -303,8 +314,7 @@ async fn a_new_issue_shows_at_once_then_takes_githubs_number() {
         [
             "create_issue",
             "add_to_project",
-            "set_item_field",
-            "set_item_field"
+            "batch_project_item_writes"
         ]
     );
     assert_eq!(
@@ -462,9 +472,7 @@ async fn a_create_with_no_answer_is_looked_up_and_found() {
             "create_issue",
             "find_created_issue",
             "add_to_project",
-            "set_item_field",
-            "set_item_field",
-            "set_item_field"
+            "batch_project_item_writes"
         ]
     );
     assert_eq!(created_on_github(&w), 1);
@@ -655,6 +663,7 @@ async fn a_new_issue_is_not_changed_before_it_exists() {
         title: "Other".into(),
         body: String::new(),
         project: None,
+        replaces: None,
     });
     assert!(
         matches!(again, Err(ActionError::BadTemporaryId(_))),
@@ -666,6 +675,7 @@ async fn a_new_issue_is_not_changed_before_it_exists() {
         title: "Other".into(),
         body: String::new(),
         project: None,
+        replaces: None,
     });
     assert!(
         matches!(bad, Err(ActionError::BadTemporaryId(_))),
@@ -680,4 +690,170 @@ async fn a_project_shows_its_linked_repositories() {
     let w = world(1).await;
     let projects = w.engine.snapshot().unwrap().projects;
     assert_eq!(projects[0].repositories, [repo()]);
+}
+
+/// Decision log 2026-12-11 (a refused create): the form comes back with everything the issue was
+/// made with, and GitHub's reason. Only for a create GitHub refused.
+#[tokio::test]
+async fn a_refused_create_is_read_back_for_the_form() {
+    let w = world(1).await;
+    assert_eq!(w.engine.refused_create("new-1").unwrap(), None);
+    create(&w.engine, true);
+    assert_eq!(
+        w.engine.refused_create("new-1").unwrap(),
+        None,
+        "not refused yet"
+    );
+    w.github
+        .fail_next_writes(vec![GithubError::Unexpected(DISABLED.into())]);
+
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(
+        w.engine.refused_create("new-1").unwrap(),
+        Some(RefusedCreate {
+            repo: repo(),
+            title: "Crash on start".into(),
+            body: "Steps".into(),
+            project: Some(NewIssueProject {
+                project_id: "P".into(),
+                status: Some("O_Todo".into()),
+                priority: Some("O_Alta".into()),
+            }),
+            reason: DISABLED.into(),
+        })
+    );
+    assert_eq!(w.engine.refused_create("I_1").unwrap(), None);
+}
+
+/// Nothing typed is lost on restart: a refused create and its chain stay in `state.db`, while
+/// the other refusals are still forgotten on open.
+#[tokio::test]
+async fn a_refused_create_outlives_a_restart_and_other_refusals_do_not() {
+    let w = world(1).await;
+    w.github.fail_next_writes(vec![
+        GithubError::Unexpected("Issue is locked".into()),
+        GithubError::Unexpected(DISABLED.into()),
+    ]);
+    edit(&w.engine, 1, Some("Locked"), None);
+    create(&w.engine, true);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(queue_len(&w.engine), 1 + 4);
+    let World {
+        dir,
+        github,
+        clock,
+        engine,
+    } = w;
+    drop(engine);
+
+    let engine = open(&dir, &github, &clock);
+
+    assert_eq!(issue(&engine, "I_1").unwrap().write, None);
+    assert_eq!(
+        issue(&engine, "new-1").unwrap().write,
+        Some(ItemWrite::Rejected {
+            reason: DISABLED.into()
+        })
+    );
+    let back = engine.refused_create("new-1").unwrap().unwrap();
+    assert_eq!(back.project.unwrap().priority.as_deref(), Some("O_Alta"));
+    assert_eq!(queue_len(&engine), 4);
+}
+
+/// Delete on a refused new issue: it leaves with its chain and its text. A create not refused,
+/// and an issue on GitHub, cannot be discarded.
+#[tokio::test]
+async fn a_refused_create_is_discarded_with_its_chain() {
+    let w = world(1).await;
+    create(&w.engine, true);
+    for id in ["new-1", "I_1", "new-9"] {
+        let early = w.engine.execute(Action::DiscardCreate {
+            issue_id: id.into(),
+        });
+        assert!(
+            matches!(early, Err(ActionError::NotRefused(_))),
+            "{early:?}"
+        );
+    }
+    assert_eq!(queue_len(&w.engine), 4);
+    w.github
+        .fail_next_writes(vec![GithubError::Unexpected(DISABLED.into())]);
+    w.engine.advance(Attention::Focused).await;
+
+    let changed = w
+        .engine
+        .execute(Action::DiscardCreate {
+            issue_id: "new-1".into(),
+        })
+        .unwrap();
+
+    assert_eq!(changed.issues, ["new-1"]);
+    assert_eq!(changed.project_items, ["new-1:item"]);
+    assert_eq!(issue(&w.engine, "new-1"), None);
+    assert_eq!(w.engine.refused_create("new-1").unwrap(), None);
+    assert_eq!(queue_len(&w.engine), 0);
+}
+
+/// Created again from the form: a new create, and the refused one leaves the queue in the same
+/// step, so the issue never shows twice and a crash keeps one or the other.
+#[tokio::test]
+async fn a_create_made_again_replaces_the_refused_one() {
+    let w = world(1).await;
+    refused(&w).await;
+    let calls = w.github.calls().len();
+
+    let changed = w
+        .engine
+        .execute(Action::CreateIssue {
+            temporary_id: "new-2".into(),
+            repo: repo(),
+            title: "Crash on start".into(),
+            body: "Steps".into(),
+            project: Some(NewIssueProject {
+                project_id: "P".into(),
+                status: Some("O_Backlog".into()),
+                priority: None,
+            }),
+            replaces: Some("new-1".into()),
+        })
+        .unwrap();
+
+    assert_eq!(changed.issues, ["new-2", "new-1"]);
+    assert_eq!(changed.project_items, ["new-2:item", "new-1:item"]);
+    assert_eq!(issue(&w.engine, "new-1"), None);
+    assert_eq!(
+        issue(&w.engine, "new-2").unwrap().write,
+        Some(ItemWrite::Pending)
+    );
+    assert_eq!(queue_len(&w.engine), 3);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(
+        calls_since(&w, calls),
+        ["create_issue", "add_to_project", "set_item_field"]
+    );
+    assert_eq!(created_on_github(&w), 1);
+    assert_eq!(queue_len(&w.engine), 0);
+}
+
+/// Only a refused create can be replaced; otherwise nothing is queued.
+#[tokio::test]
+async fn only_a_refused_create_is_replaced() {
+    let w = world(1).await;
+    create(&w.engine, false);
+    for replaced in ["new-1", "I_1"] {
+        let again = w.engine.execute(Action::CreateIssue {
+            temporary_id: "new-2".into(),
+            repo: repo(),
+            title: "Other".into(),
+            body: String::new(),
+            project: None,
+            replaces: Some(replaced.into()),
+        });
+        assert!(
+            matches!(again, Err(ActionError::NotRefused(_))),
+            "{again:?}"
+        );
+    }
+    assert_eq!(queue_len(&w.engine), 1);
 }

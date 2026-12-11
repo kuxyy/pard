@@ -139,7 +139,11 @@ export type DetailAction =
   | "create"
   /** `Shift+C`: closes an open issue, reopens a closed one. */
   | "toggle-state"
-  | "comment";
+  | "comment"
+  /** `Enter`: a new issue GitHub refused opens in the new-issue form again. */
+  | "reopen"
+  /** `Delete`: discards a new issue GitHub refused, after asking. */
+  | "discard";
 
 /** The detail's keys. Single letters never fire while typing in a field. */
 export function detailAction(
@@ -173,6 +177,10 @@ export function detailAction(
     case "r":
     case "R":
       return "comment";
+    case "Enter":
+      return "reopen";
+    case "Delete":
+      return "discard";
     default:
       return null;
   }

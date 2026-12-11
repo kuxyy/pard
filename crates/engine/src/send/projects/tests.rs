@@ -168,10 +168,9 @@ async fn the_chain_goes_out_in_order_and_hands_githubs_ids_on() {
             "create_field",
             "create_field",
             "link_repository",
-            "add_to_project",
-            "add_to_project",
-            "add_to_project"
-        ]
+            "batch_project_item_writes"
+        ],
+        "the adds go in one aliased request (send::batch)"
     );
     assert_eq!(queue_len(&w.engine), 0);
     let id = created_id(&w);
@@ -755,20 +754,12 @@ async fn the_open_issues_of_a_repository_not_read_yet_are_added_after_its_first_
         .collect();
     assert_eq!(items, ["I_1", "I_2", "I_3", "I_W1"]);
     assert_eq!(queue_len(&w.engine), 0);
-    let adds = w
-        .github
-        .calls()
-        .iter()
-        .filter(|c| **c == "add_to_project")
-        .count();
-    assert_eq!(adds, 4, "each issue added once");
+    let calls = w.github.calls().len();
     w.clock.advance(10 * 60_000);
     w.engine.advance(Attention::Focused).await;
-    let adds = w
-        .github
-        .calls()
-        .iter()
-        .filter(|c| **c == "add_to_project")
-        .count();
-    assert_eq!(adds, 4, "nothing waits any more");
+    assert_eq!(
+        calls_since(&w, calls),
+        [] as [&str; 0],
+        "nothing waits any more"
+    );
 }

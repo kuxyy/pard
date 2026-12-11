@@ -195,6 +195,10 @@ test("the detail's keys: Esc goes back, J/K step, nothing while typing or with a
   assert.equal(detailAction({ ...keys, key: "r" }, false), "comment");
   assert.equal(detailAction({ ...keys, key: "R" }, false), "comment");
   assert.equal(detailAction({ ...keys, key: "r" }, true), null);
+  // Enter and Delete act on a new issue GitHub refused; never while typing.
+  assert.equal(detailAction({ ...keys, key: "Enter" }, false), "reopen");
+  assert.equal(detailAction({ ...keys, key: "Delete" }, false), "discard");
+  assert.equal(detailAction({ ...keys, key: "Delete" }, true), null);
 });
 
 test("the detail's date has the year", () => {

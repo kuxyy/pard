@@ -14,6 +14,7 @@
 //! run (1 point), and the answer is kept in memory.
 
 pub mod auth;
+mod batch;
 mod comment_writes;
 mod project_writes;
 
@@ -25,11 +26,12 @@ use reqwest::header::{self, HeaderMap};
 use serde::Deserialize;
 
 use super::{
-    AvailablePage, AvailableProject, AvailableRepo, BoxFuture, COMMENTS_PER_PAGE, CommentsPage,
-    CommentsQuery, Conditional, CreatedIssueQuery, Github, GithubError, ISSUES_PER_PAGE, IssueEdit,
-    IssuesPage, IssuesQuery, ItemFieldChange, LINKS_PER_PAGE, LinksPage, LinksQuery,
-    MUTATION_POINTS, Metered, NewIssue, PROJECT_ITEMS_PER_PAGE, ProjectAdd, ProjectItemsPage,
-    ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
+    AvailablePage, AvailableProject, AvailableRepo, BatchItemMutation, BatchItemResults, BoxFuture,
+    COMMENTS_PER_PAGE, CommentsPage, CommentsQuery, Conditional, CreatedIssueQuery, Github,
+    GithubError, ISSUES_PER_PAGE, IssueEdit, IssuesPage, IssuesQuery, ItemFieldChange,
+    LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewIssue,
+    PROJECT_ITEMS_PER_PAGE, ProjectAdd, ProjectItemsPage, ProjectItemsQuery, RateReading,
+    RateResource, Usage, Viewer,
 };
 use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use super::{
@@ -1858,6 +1860,19 @@ impl Github for RealGithub {
             let query = format!("{ADD_ITEM_MUTATION}\n{ITEM_FRAGMENTS}");
             let answer = self.graphql_write(&query, variables).await?;
             comment_writes::read_write(&answer, &add.content_id, |body| parse_add_item(body, &add))
+        })
+    }
+
+    fn batch_project_item_writes(
+        &self,
+        mutations: Vec<BatchItemMutation>,
+    ) -> BoxFuture<'_, Result<Metered<BatchItemResults>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = batch::build_request(&mutations);
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, "project item batch", |body| {
+                batch::parse_response(body, &mutations)
+            })
         })
     }
 

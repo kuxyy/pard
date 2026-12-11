@@ -362,31 +362,51 @@ async fn a_write_cut_by_a_crash_while_sending_is_sent_again() {
 }
 
 /// ADR-0011: the app's writes stay under 40 per minute, and the rest wait for the minute to
-/// free.
+/// free. Uses single-request writes (`SetIssueState`) because field changes batch 20 per request.
 #[tokio::test]
 async fn writes_are_paced_under_the_secondary_limits() {
+    use crate::model::IssueState;
     let w = world(45).await;
     for n in 1..=45 {
-        set(&w.engine, n, FieldRole::Priority, Some("Alta"));
+        w.engine
+            .execute(Action::SetIssueState {
+                issue_id: format!("I_{n}"),
+                state: IssueState::Closed,
+            })
+            .unwrap();
     }
+    let state_writes = || {
+        w.github
+            .calls()
+            .iter()
+            .filter(|c| **c == "set_issue_state")
+            .count()
+    };
 
     // In the background the reads wait 5 minutes, so the wake shown is the Sender's.
     let first = w.engine.advance(Attention::Background).await;
-    assert_eq!(writes(&w.github), WRITES_PER_MINUTE);
+    assert_eq!(state_writes(), WRITES_PER_MINUTE);
     assert_eq!(first.next_wake, Timestamp(START.0 + 60_000));
-    assert_eq!(shown(&w.engine, 45).write, Some(ItemWrite::Pending));
+    let last = w
+        .engine
+        .fetch(Entity::Issues, &["I_45".into()])
+        .unwrap()
+        .issues
+        .pop()
+        .unwrap();
+    assert_eq!(last.write, Some(ItemWrite::Pending));
 
     w.clock.advance(30_000);
     w.engine.advance(Attention::Focused).await;
     assert_eq!(
-        writes(&w.github),
+        state_writes(),
         WRITES_PER_MINUTE,
         "the minute is still full"
     );
 
     w.clock.advance(30_000);
     w.engine.advance(Attention::Focused).await;
-    assert_eq!(writes(&w.github), 45);
+    assert_eq!(state_writes(), 45);
     assert_eq!(queue_len(&w.engine), 0);
 }
 
@@ -685,9 +705,15 @@ async fn a_confirmation_cut_by_a_database_error_is_finished_at_the_next_advance(
 /// sends it again before anything queued after it, so the order holds.
 #[tokio::test]
 async fn a_send_cut_by_a_database_error_goes_again_before_the_later_ones() {
+    use crate::model::IssueState;
     let w = world(2).await;
     set(&w.engine, 1, FieldRole::Status, Some("Done"));
-    set(&w.engine, 2, FieldRole::Status, Some("Done"));
+    w.engine
+        .execute(Action::SetIssueState {
+            issue_id: "I_2".into(),
+            state: IssueState::Closed,
+        })
+        .unwrap();
     crate::replica::write_queue::take_next(&w.engine.storage.state, START).unwrap();
     w.github
         .fail_next_writes(vec![GithubError::Network("offline".into())]);
@@ -702,17 +728,26 @@ async fn a_send_cut_by_a_database_error_goes_again_before_the_later_ones() {
         }),
         "the stuck change went first"
     );
-    assert_eq!(shown(&w.engine, 2).write, Some(ItemWrite::Pending));
+    let issue2 = w
+        .engine
+        .fetch(Entity::Issues, &["I_2".into()])
+        .unwrap()
+        .issues
+        .pop()
+        .unwrap();
+    assert_eq!(issue2.write, Some(ItemWrite::Pending));
 
     w.clock.advance(2_000);
     w.engine.advance(Attention::Focused).await;
     assert_eq!(queue_len(&w.engine), 0);
-    for n in 1..=2 {
-        assert_eq!(
-            w.github.project_item("P", &item_id(n)).unwrap().fields["Status"],
-            "Done"
-        );
-    }
+    assert_eq!(
+        w.github.project_item("P", &item_id(1)).unwrap().fields["Status"],
+        "Done"
+    );
+    assert_eq!(
+        w.github.issue_by_id("I_2").unwrap().state,
+        IssueState::Closed
+    );
 }
 
 /// ADR-0011: the GraphQL limit runs out in the middle of a batch of writes. The headers of each
@@ -721,6 +756,7 @@ async fn a_send_cut_by_a_database_error_goes_again_before_the_later_ones() {
 #[tokio::test]
 async fn writes_stop_when_a_write_empties_the_graphql_limit() {
     use crate::github::{RateReading, RateResource};
+    use crate::model::IssueState;
     let w = world(5).await;
     let reset = Timestamp(START.0 + 3_600_000);
     w.github.set_rate_limit_after_writes(
@@ -734,12 +770,30 @@ async fn writes_stop_when_a_write_empties_the_graphql_limit() {
         },
     );
     for n in 1..=5 {
-        set(&w.engine, n, FieldRole::Priority, Some("Alta"));
+        w.engine
+            .execute(Action::SetIssueState {
+                issue_id: format!("I_{n}"),
+                state: IssueState::Closed,
+            })
+            .unwrap();
     }
 
     let held = w.engine.advance(Attention::Background).await;
 
-    assert_eq!(writes(&w.github), 3);
+    let state_writes = w
+        .github
+        .calls()
+        .iter()
+        .filter(|c| **c == "set_issue_state")
+        .count();
+    assert_eq!(state_writes, 3);
     assert_eq!(held.failed, [], "no write ran into the limit");
-    assert_eq!(shown(&w.engine, 4).write, Some(ItemWrite::Pending));
+    let issue4 = w
+        .engine
+        .fetch(Entity::Issues, &["I_4".into()])
+        .unwrap()
+        .issues
+        .pop()
+        .unwrap();
+    assert_eq!(issue4.write, Some(ItemWrite::Pending));
 }

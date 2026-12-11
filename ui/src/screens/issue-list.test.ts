@@ -11,6 +11,7 @@ import {
   listAction,
   listIssues,
   moveFocus,
+  neighbour,
   NO_CYCLE,
   NO_FILTERS,
   NO_PRIORITY,
@@ -322,6 +323,10 @@ test("focus moves between issues, skips group headers and stops at the ends", ()
   assert.equal(moveFocus(rows, "kuxyy/pard#99", 1), "kuxyy/pard#1");
   assert.equal(moveFocus([], null, 1), null);
 
+  assert.equal(neighbour(rows, "kuxyy/pard#1"), "kuxyy/pard#2", "the next one");
+  assert.equal(neighbour(rows, "kuxyy/pard#3"), "kuxyy/pard#2", "the last one: the previous one");
+  assert.equal(neighbour(buildRows([listed(issue(1), "Todo")]), "kuxyy/pard#1"), null, "the only one");
+
   assert.equal(focusIndex(rows, "kuxyy/pard#2"), 3);
   assert.equal(focusIndex(rows, "gone#1"), 1);
   assert.equal(focusIndex(rows, null), 1);
@@ -361,6 +366,8 @@ test("E edits the focused issue and C creates one; Shift+C is not the list's", (
   assert.equal(listAction(key("e"), null, ""), "edit");
   assert.equal(listAction(key("E"), null, ""), "edit");
   assert.equal(listAction(key("c"), null, ""), "create");
+  assert.equal(listAction(key("Delete"), null, ""), "discard");
+  assert.equal(listAction(key("Delete"), "search", ""), null, "Delete edits the filter");
   assert.equal(listAction(key("C"), null, ""), "create", "Caps Lock");
   assert.equal(listAction(key("C", true), null, ""), null);
   assert.equal(listAction(key("c"), "search", ""), null, "C types into the filter");

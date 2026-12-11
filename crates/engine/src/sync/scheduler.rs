@@ -984,7 +984,7 @@ mod tests {
                 assert!(sent.failed.is_empty(), "{:?}", sent.failed);
                 let writes = w.github.calls()[before..]
                     .iter()
-                    .filter(|c| **c == "set_item_field")
+                    .filter(|c| matches!(**c, "set_item_field" | "batch_project_item_writes"))
                     .count();
                 written += writes;
                 let advanced = w.scheduler.advance(&w.storage, attention).await;
@@ -1015,16 +1015,25 @@ mod tests {
                 && peak.graphql_points <= target.graphql_points,
             "peak hour {peak:?} is over the target {target:?}"
         );
-        assert_eq!(written, 100, "the bulk change went out whole");
+        let expected_batches = 100_usize.div_ceil(crate::send::batch::MAX_BATCH_SIZE);
+        assert_eq!(written, expected_batches, "100 changes sent in 5 batches");
+        assert!(
+            crate::replica::write_queue::entries(&w.storage.state)
+                .unwrap()
+                .is_empty(),
+            "the bulk change went out whole"
+        );
         assert!(
             peaks.minute.rest_requests <= REST_PER_MINUTE
                 && peaks.minute.graphql_points <= GRAPHQL_PER_MINUTE,
             "peak minute {:?}",
             peaks.minute
         );
-        assert_eq!(
-            peaks.writes_minute, WRITES_PER_MINUTE,
-            "the burst fills its minutes"
+        assert!(
+            peaks.writes_minute <= WRITES_PER_MINUTE,
+            "peak writes/min {} over {}",
+            peaks.writes_minute,
+            WRITES_PER_MINUTE
         );
         assert!(peaks.writes_hour <= WRITES_PER_HOUR);
         // Printed with --nocapture, to follow the margin as Readers are added.

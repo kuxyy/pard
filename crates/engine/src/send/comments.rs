@@ -208,7 +208,8 @@ pub(crate) fn propose(
         | Action::SetIssueState { .. }
         | Action::CreateIssue { .. }
         | Action::CreateProject { .. }
-        | Action::AddProjectField { .. } => Ok(Changed::default()),
+        | Action::AddProjectField { .. }
+        | Action::DiscardCreate { .. } => Ok(Changed::default()),
     }
 }
 

@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use super::{
-    AvailablePage, AvailableProject, AvailableRepo, BoxFuture, COMMENTS_PER_PAGE, CommentEdit,
-    CommentsPage, CommentsQuery, Conditional, CreatedIssueQuery, Github, GithubError,
-    ISSUES_PER_PAGE, IssueCommentsQuery, IssueEdit, IssuesPage, IssuesQuery, ItemFieldChange,
-    LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewComment,
-    NewIssue, PROJECT_ITEMS_PER_PAGE, PostedComment, ProjectAdd, ProjectItemsPage,
-    ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
+    AvailablePage, AvailableProject, AvailableRepo, BatchItemMutation, BatchItemResults, BoxFuture,
+    COMMENTS_PER_PAGE, CommentEdit, CommentsPage, CommentsQuery, Conditional, CreatedIssueQuery,
+    Github, GithubError, ISSUES_PER_PAGE, IssueCommentsQuery, IssueEdit, IssuesPage, IssuesQuery,
+    ItemFieldChange, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS,
+    Metered, NewComment, NewIssue, PROJECT_ITEMS_PER_PAGE, PostedComment, ProjectAdd,
+    ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
 };
 use super::{
     CreatedProject, CreatedProjectQuery, FieldOptions, NewField, NewProject, RepositoryLink,
@@ -40,6 +40,8 @@ struct State {
     clock: Option<Arc<dyn Clock>>,
     /// The next writes fail with these errors, in order; then writes work again.
     write_failures: VecDeque<GithubError>,
+    /// Per-alias failures for the next `batch_project_item_writes` call, keyed by alias index.
+    batch_alias_failures: VecDeque<BTreeMap<usize, GithubError>>,
     /// The `node_id` of every issue and Project item a read returned, in order: what was read
     /// of each object (ADR-0005 point 3: a confirmed write is never read again).
     read_ids: Vec<String>,
@@ -234,6 +236,18 @@ impl FakeGithub {
     /// refusal). A failed write changes nothing and is charged nothing.
     pub fn fail_next_writes(&self, errors: Vec<GithubError>) {
         self.lock().write_failures.extend(errors);
+    }
+
+    /// Makes specific aliases (by 0-based index) fail inside the next `batch_project_item_writes`
+    /// call while the other aliases in the same batch still run.
+    #[cfg(test)]
+    pub(crate) fn fail_next_batch_aliases(
+        &self,
+        failures: impl IntoIterator<Item = (usize, GithubError)>,
+    ) {
+        self.lock()
+            .batch_alias_failures
+            .push_back(failures.into_iter().collect());
     }
 
     /// Makes the next `count` writes go through on GitHub while their answer is lost: the client
@@ -651,40 +665,7 @@ impl Github for FakeGithub {
         Box::pin(async move {
             let mut state = self.lock();
             let now = state.begin_write("set_item_field")?;
-            let field = state
-                .project_meta
-                .get(&change.project_id)
-                .and_then(|p| p.fields.iter().find(|f| f.id == change.field_id))
-                .cloned()
-                .ok_or_else(|| GithubError::NotFound(change.field_id.clone()))?;
-            let value = match &change.option_id {
-                Some(id) => Some(
-                    field
-                        .options
-                        .iter()
-                        .find(|o| &o.id == id)
-                        .map(|o| o.name.clone())
-                        // What GitHub says about an option the field does not have.
-                        .ok_or_else(|| {
-                            GithubError::Unexpected(format!(
-                                "The single select option Id does not belong to the field {}",
-                                field.name
-                            ))
-                        })?,
-                ),
-                None => None,
-            };
-            let item = state
-                .projects
-                .get_mut(&change.project_id)
-                .and_then(|items| items.iter_mut().find(|i| i.node_id == change.item_id))
-                .ok_or_else(|| GithubError::NotFound(change.item_id.clone()))?;
-            match value {
-                Some(value) => item.fields.insert(field.name, value),
-                None => item.fields.remove(&field.name),
-            };
-            item.updated_at = now;
-            let item = item.clone();
+            let item = state.apply_item_field(&change, &now)?;
             state.answer(item)
         })
     }
@@ -782,33 +763,32 @@ impl Github for FakeGithub {
         Box::pin(async move {
             let mut state = self.lock();
             let now = state.begin_write("add_to_project")?;
-            let items = state
-                .projects
-                .get_mut(&add.project_id)
-                .ok_or_else(|| GithubError::NotFound(add.project_id.clone()))?;
-            let item = match items
-                .iter()
-                .find(|i| i.content_id.as_deref() == Some(add.content_id.as_str()))
-            {
-                // GitHub answers the item already there.
-                Some(existing) => existing.clone(),
-                None => {
-                    let item = RemoteProjectItem {
-                        node_id: format!(
-                            "PVTI_{}_{}",
-                            add.project_id,
-                            add.content_id.trim_start_matches("I_")
-                        ),
-                        project_id: add.project_id.clone(),
-                        content_id: Some(add.content_id.clone()),
-                        fields: BTreeMap::new(),
-                        updated_at: now,
-                    };
-                    items.push(item.clone());
-                    item
-                }
-            };
+            let item = state.apply_add(&add, &now)?;
             state.answer(item)
+        })
+    }
+
+    fn batch_project_item_writes(
+        &self,
+        mutations: Vec<BatchItemMutation>,
+    ) -> BoxFuture<'_, Result<Metered<BatchItemResults>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let now = state.begin_write("batch_project_item_writes")?;
+            let mut alias_failures = state.batch_alias_failures.pop_front().unwrap_or_default();
+            let mut results = Vec::with_capacity(mutations.len());
+            for (i, mutation) in mutations.iter().enumerate() {
+                if let Some(error) = alias_failures.remove(&i) {
+                    results.push(Err(error));
+                    continue;
+                }
+                let result = match mutation {
+                    BatchItemMutation::Add(add) => state.apply_add(add, &now),
+                    BatchItemMutation::SetField(change) => state.apply_item_field(change, &now),
+                };
+                results.push(result);
+            }
+            state.answer(results)
         })
     }
 
@@ -1028,6 +1008,76 @@ impl Github for FakeGithub {
 }
 
 impl State {
+    fn apply_item_field(
+        &mut self,
+        change: &ItemFieldChange,
+        now: &str,
+    ) -> Result<RemoteProjectItem, GithubError> {
+        let field = self
+            .project_meta
+            .get(&change.project_id)
+            .and_then(|p| p.fields.iter().find(|f| f.id == change.field_id))
+            .cloned()
+            .ok_or_else(|| GithubError::NotFound(change.field_id.clone()))?;
+        let value = match &change.option_id {
+            Some(id) => Some(
+                field
+                    .options
+                    .iter()
+                    .find(|o| &o.id == id)
+                    .map(|o| o.name.clone())
+                    // What GitHub says about an option the field does not have.
+                    .ok_or_else(|| {
+                        GithubError::Unexpected(format!(
+                            "The single select option Id does not belong to the field {}",
+                            field.name
+                        ))
+                    })?,
+            ),
+            None => None,
+        };
+        let item = self
+            .projects
+            .get_mut(&change.project_id)
+            .and_then(|items| items.iter_mut().find(|i| i.node_id == change.item_id))
+            .ok_or_else(|| GithubError::NotFound(change.item_id.clone()))?;
+        match value {
+            Some(value) => item.fields.insert(field.name, value),
+            None => item.fields.remove(&field.name),
+        };
+        item.updated_at = now.to_string();
+        Ok(item.clone())
+    }
+
+    fn apply_add(&mut self, add: &ProjectAdd, now: &str) -> Result<RemoteProjectItem, GithubError> {
+        let items = self
+            .projects
+            .get_mut(&add.project_id)
+            .ok_or_else(|| GithubError::NotFound(add.project_id.clone()))?;
+        match items
+            .iter()
+            .find(|i| i.content_id.as_deref() == Some(add.content_id.as_str()))
+        {
+            // GitHub answers the item already there.
+            Some(existing) => Ok(existing.clone()),
+            None => {
+                let item = RemoteProjectItem {
+                    node_id: format!(
+                        "PVTI_{}_{}",
+                        add.project_id,
+                        add.content_id.trim_start_matches("I_")
+                    ),
+                    project_id: add.project_id.clone(),
+                    content_id: Some(add.content_id.clone()),
+                    fields: BTreeMap::new(),
+                    updated_at: now.to_string(),
+                };
+                items.push(item.clone());
+                Ok(item)
+            }
+        }
+    }
+
     /// A comment write starts ([`State::begin_write`]). Returns what it costs and whether its
     /// answer is to be lost.
     fn begin_comment_write(&mut self, name: &'static str) -> Result<(Usage, bool), GithubError> {

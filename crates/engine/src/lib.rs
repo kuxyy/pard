@@ -20,7 +20,7 @@ use std::sync::Arc;
 pub use db::DbError;
 pub use replica::{Changed, Created, Entity};
 pub use send::projects::{MissingField, ProjectCreated};
-pub use send::{Action, ActionError, FieldRole, NewIssueProject};
+pub use send::{Action, ActionError, FieldRole, NewIssueProject, RefusedCreate};
 pub use sync::{Attention, InitialPhase, InitialRead, InitialReadListener};
 
 use clock::{Clock, Timestamp};
@@ -307,6 +307,7 @@ impl Engine {
                 title,
                 body,
                 project,
+                replaces,
             } => {
                 let chosen = project
                     .map(|p| Ok::<_, ActionError>((self.chosen_project(&p.project_id)?, p)))
@@ -320,10 +321,12 @@ impl Engine {
                     chosen
                         .as_ref()
                         .map(|(info, p)| (info, p.status.clone(), p.priority.clone())),
+                    replaces,
                 )?;
                 self.set_preference(LAST_ISSUE_REPO_KEY, &repo.full_name())?;
                 Ok(changed)
             }
+            Action::DiscardCreate { issue_id } => send::discard_create(&self.storage, &issue_id),
             comment @ (Action::PostComment { .. }
             | Action::EditComment { .. }
             | Action::DeleteComment { .. }) => {
@@ -349,6 +352,24 @@ impl Engine {
                 send::projects::propose_add_field(&self.storage, &project, field, self.clock.now())
             }
         }
+    }
+
+    /// A new issue GitHub refused, as it was made, for the new-issue form; `None` unless GitHub
+    /// refused its create (decision log 2026-12-11, a refused create). Its status and priority
+    /// come back as the chosen Project maps them now.
+    pub fn refused_create(&self, issue_id: &str) -> Result<Option<RefusedCreate>, DbError> {
+        let sources = self.sources()?;
+        let projects = self.read_projects(&sources.projects, None)?;
+        send::refused_create(&self.storage, issue_id, |project_id, field_id| {
+            let mapping = &projects.iter().find(|p| p.id == project_id)?.mapping;
+            if mapping.status_field_id.as_deref() == Some(field_id) {
+                Some(FieldRole::Status)
+            } else if mapping.priority_field_id.as_deref() == Some(field_id) {
+                Some(FieldRole::Priority)
+            } else {
+                None
+            }
+        })
     }
 
     /// The repository the last issue created in pard went to, if any (ADR-0013 decision 5).
