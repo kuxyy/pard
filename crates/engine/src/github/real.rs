@@ -337,12 +337,16 @@ struct RestComment {
 }
 
 /// Reads a page of `GET /repos/{owner}/{repo}/issues/comments`, leaving comments on pull requests
-/// out: they are told apart only by the `/pull/` in their `html_url`.
-pub(crate) fn parse_comments(body: &str, repo: &RepoRef) -> Result<Vec<Comment>, GithubError> {
+/// out of `comments`: they are told apart only by the `/pull/` in their `html_url`. They still
+/// count in `listed` and `newest`. `has_next` and `last_page` come from the `Link` header, so
+/// they are left `false` and `None` here.
+pub(crate) fn parse_comments(body: &str, repo: &RepoRef) -> Result<CommentsPage, GithubError> {
     let unexpected =
         |e: String| GithubError::Unexpected(format!("comments of {}: {e}", repo.full_name()));
     let comments: Vec<RestComment> =
         serde_json::from_str(body).map_err(|e| unexpected(e.to_string()))?;
+    let listed = comments.len();
+    let newest = comments.iter().map(|c| &c.updated_at).max().cloned();
     let mut parsed = Vec::with_capacity(comments.len());
     for c in comments {
         if c.html_url.contains("/pull/") {
@@ -370,7 +374,13 @@ pub(crate) fn parse_comments(body: &str, repo: &RepoRef) -> Result<Vec<Comment>,
             updated_at: c.updated_at,
         });
     }
-    Ok(parsed)
+    Ok(CommentsPage {
+        comments: parsed,
+        listed,
+        newest,
+        has_next: false,
+        last_page: None,
+    })
 }
 
 /// The path and query of one page of a repository's issue comments, oldest update first.
@@ -1268,14 +1278,14 @@ impl Github for RealGithub {
                     &query.repo.full_name(),
                 ));
             }
-            let comments = parse_comments(&answer.body, &query.repo)?;
+            let page = parse_comments(&answer.body, &query.repo)?;
             let link = header_text(&answer.headers, "link");
             Ok(Metered {
                 value: Conditional::Modified {
                     value: CommentsPage {
-                        comments,
                         has_next: has_next_page(link),
                         last_page: last_page(link),
+                        ..page
                     },
                     etag: header_text(&answer.headers, "etag").map(str::to_string),
                 },
@@ -1479,7 +1489,7 @@ mod tests {
            "issue_url":"https://api.github.com/repos/kuxyy/pard/issues/3",
            "html_url":"https://github.com/kuxyy/pard/issues/3#issuecomment-11"},
           {"id":12,"node_id":"IC_12","body":"On a PR","created_at":"2026-12-09T10:00:00Z",
-           "updated_at":"2026-12-09T10:00:00Z","user":{"login":"bot"},
+           "updated_at":"2026-12-09T13:00:00Z","user":{"login":"bot"},
            "issue_url":"https://api.github.com/repos/kuxyy/pard/issues/4",
            "html_url":"https://github.com/kuxyy/pard/pull/4#issuecomment-12"},
           {"id":13,"node_id":"IC_13","body":null,"created_at":"2026-12-09T12:00:00Z",
@@ -1487,7 +1497,8 @@ mod tests {
            "issue_url":"https://api.github.com/repos/kuxyy/pard/issues/3",
            "html_url":"https://github.com/kuxyy/pard/issues/3#issuecomment-13"}
         ]"#;
-        let comments = parse_comments(body, &repo()).unwrap();
+        let page = parse_comments(body, &repo()).unwrap();
+        let comments = &page.comments;
         assert_eq!(
             comments[0],
             Comment {
@@ -1503,6 +1514,11 @@ mod tests {
             }
         );
         assert_eq!(comments.len(), 2, "the pull request's comment is left out");
+        assert_eq!(
+            (page.listed, page.newest.as_deref()),
+            (3, Some("2026-12-09T13:00:00Z")),
+            "but it is counted, so the page's size and `since` see it"
+        );
         assert_eq!(
             (comments[1].author_login.as_str(), comments[1].body.as_str()),
             ("ghost", "")

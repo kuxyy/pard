@@ -182,10 +182,18 @@ pub struct CommentsQuery {
     pub etag: Option<String>,
 }
 
-/// One page of comments, oldest update first. Comments on pull requests are already left out.
+/// One page of comments, oldest update first. Comments on pull requests are already left out of
+/// `comments`, but still counted in `listed` and `newest`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommentsPage {
     pub comments: Vec<Comment>,
+    /// How many comments GitHub listed on the page, those on pull requests included. A page
+    /// that listed `COMMENTS_PER_PAGE` is full, and its ETag stays the same when a comment lands
+    /// on the page behind it.
+    pub listed: usize,
+    /// The newest `updated_at` GitHub listed on the page, those on pull requests included, so
+    /// `since` moves past them too.
+    pub newest: Option<String>,
     pub has_next: bool,
     /// The page number of the `Link` header's `rel="last"`, as for issues.
     pub last_page: Option<u32>,
