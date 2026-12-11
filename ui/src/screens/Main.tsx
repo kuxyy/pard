@@ -124,6 +124,7 @@ export function Main({
           {plural(sources.projects.length, "Project", "Projects")}.
         </p>
         <p>
+          {/* eslint-disable-next-line pard/empty-state -- a part of the sync status line, under the list */}
           {store.loaded ? `${plural(store.store.issues.size, "issue", "issues")} loaded.` : "Loading issues…"}
         </p>
         {store.problem !== null && (
@@ -138,7 +139,8 @@ export function Main({
             <p>
               {last
                 ? `Last read: ${plural(last.rest_requests, "REST request", "REST requests")}, ${plural(last.graphql_points, "GraphQL point", "GraphQL points")}.`
-                : "Waiting for the first read."}
+                : // eslint-disable-next-line pard/empty-state -- a part of the sync status line, under the list
+                  "Waiting for the first read."}
             </p>
             <p>{plural(changedIds, "id changed", "ids changed")} since start.</p>
           </>

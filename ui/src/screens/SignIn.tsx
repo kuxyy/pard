@@ -88,6 +88,7 @@ function Waiting({ code }: { code: DeviceCodeView }) {
         {`${hostAndPath(code.verification_uri)} opened in your browser; paste it there and approve.`}
       </p>
       <p className="link mono">{code.verification_uri}</p>
+      {/* eslint-disable-next-line pard/empty-state -- the last step of the centered sign-in, not a screen */}
       <p className="secondary">Waiting for GitHub…</p>
     </section>
   );

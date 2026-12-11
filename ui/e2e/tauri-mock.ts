@@ -76,6 +76,8 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
           state.calls.push({ cmd, args });
           if (!(cmd in state.answers)) throw new Error(`no mock for the command ${cmd}`);
           const answer = state.answers[cmd];
+          // A command that never answers, to see a loading state.
+          if (answer !== null && typeof answer === "object" && "$pending" in answer) return new Promise(() => {});
           if (answer !== null && typeof answer === "object" && "$error" in answer) {
             throw (answer as Failure).$error;
           }
@@ -95,6 +97,9 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
     });
   }, answers);
 }
+
+/** An answer that never arrives: the command stays pending. */
+export const PENDING = { $pending: true };
 
 /** Changes what `cmd` answers from now on. */
 export async function answer(page: Page, cmd: string, value: unknown): Promise<void> {

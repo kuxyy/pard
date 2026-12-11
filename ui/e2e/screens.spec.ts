@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, projectView, tokenRgb } from "./tauri-mock.ts";
+import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, PENDING, projectView, tokenRgb } from "./tauri-mock.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -125,6 +125,32 @@ test("the sources list starts with nothing checked and marks private, archived a
   // First run: nothing to go back to.
   await expect(page.getByRole("button", { name: /Back/ })).toHaveCount(0);
   await page.screenshot({ path: "test-results/sources.png" });
+});
+
+test("while the sources load, the empty state sits in the middle of the list's area", async ({ page }) => {
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    auth_state: true,
+    sources: NO_SOURCES,
+    available_sources: PENDING,
+    snapshot: EMPTY_SNAPSHOT,
+    fetch: EMPTY_SNAPSHOT,
+  });
+  await page.goto("/");
+  const loading = page.getByRole("region", { name: "Loading what you can sync" });
+  await expect(loading.getByRole("heading", { name: "Loading what you can sync" })).toBeVisible();
+  // Centered in the area the list will fill, not a line in its top-left corner.
+  const area = await page.locator(".options-area").boundingBox();
+  const title = await loading.getByRole("heading").boundingBox();
+  expect(area && title).toBeTruthy();
+  if (area && title) {
+    // Inside the area, its middle near the area's middle.
+    expect(title.y).toBeGreaterThanOrEqual(area.y);
+    expect(title.y + title.height).toBeLessThanOrEqual(area.y + area.height);
+    expect(Math.abs(title.y + title.height / 2 - (area.y + area.height / 2))).toBeLessThan(area.height / 4);
+    expect(title.x).toBeGreaterThan(area.x + area.width / 4);
+  }
+  await page.screenshot({ path: "test-results/sources-loading.png" });
 });
 
 test("sources already chosen start checked", async ({ page }) => {

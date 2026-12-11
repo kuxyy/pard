@@ -228,6 +228,13 @@ p {
   padding: 4px;
 }
 
+/* Holds an empty state where the list will be, so it is centered in the same area. */
+.options-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
 .options:focus-visible {
   outline: 1px solid var(--accent);
 }

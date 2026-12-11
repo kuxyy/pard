@@ -39,13 +39,14 @@ A rule goes into prose here only if nothing can enforce it. If something can, it
 | Dependencies point inward (`ui` → `app` → `engine`) | architecture test over `cargo metadata` |
 | IPC only through generated types | CI regenerates the types and fails on any diff; ESLint forbids `invoke(` outside `ui/src/ipc/` |
 | Colors and fonts only through semantic tokens | ESLint forbids literal colors outside the tokens file; a test checks that every theme has every token and passes WCAG AA contrast |
+| Empty, loading and waiting screens use `<EmptyState>` | ESLint `pard/empty-state` flags such text written into a block element |
 | No `unwrap`, `expect` or direct clock reads outside tests | clippy `unwrap_used`, `expect_used`, `disallowed-methods` |
 | A confirmed write is never re-fetched | engine test with `FakeGithub` |
 | A simulated day stays under 30% of each rate limit | engine test with `FakeGithub` |
 
 Never disable or work around a rule. An exception goes in place, with the reason written next to it. If a rule looks wrong, say so.
 
-*Enforced today: lint and format, dependencies point inward, IPC only through generated types, colors and fonts only through semantic tokens, no `unwrap`, `expect` or direct clock reads. The 30% test arrives with the sync (milestone 1) and the no re-fetch test with the writes (milestone 3).*
+*Enforced today: lint and format, dependencies point inward, IPC only through generated types, colors and fonts only through semantic tokens, empty states through `<EmptyState>`, no `unwrap`, `expect` or direct clock reads. The 30% test arrives with the sync (milestone 1) and the no re-fetch test with the writes (milestone 3).*
 
 ## Docs
 

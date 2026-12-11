@@ -71,6 +71,7 @@ export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
         </p>
         <div className="markdown" aria-label="Description">
           {issue.body.trim() === "" ? (
+            // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
             <p className="secondary">No description.</p>
           ) : (
             <Markdown remarkPlugins={PLUGINS} rehypePlugins={HTML_PLUGINS} components={COMPONENTS}>

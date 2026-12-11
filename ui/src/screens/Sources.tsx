@@ -11,6 +11,7 @@ import {
   type SourceItem,
 } from "./sources-list.ts";
 import { ProjectMapping } from "./ProjectMapping.tsx";
+import { EmptyState } from "./EmptyState.tsx";
 
 type Load =
   | { name: "loading" }
@@ -168,7 +169,11 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
         </kbd>
       </span>
 
-      {load.name === "loading" && <p className="secondary">Loading what you can sync…</p>}
+      {load.name === "loading" && (
+        <div className="options-area">
+          <EmptyState title="Loading what you can sync" text="Your repositories and Projects show up here in a moment." />
+        </div>
+      )}
       {load.name === "failed" && (
         <div className="stack-left">
           <p className="problem" role="alert">
