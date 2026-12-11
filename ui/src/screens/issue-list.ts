@@ -366,6 +366,17 @@ export function moveFocus(rows: readonly Row[], key: string | null, step: number
   return issueRows[next]?.item.key ?? null;
 }
 
+/**
+ * Where the focus goes when the issue `key` leaves the list: the next issue, else the previous
+ * one; `null` when it was the only one.
+ */
+export function neighbour(rows: readonly Row[], key: string): string | null {
+  const next = moveFocus(rows, key, 1);
+  if (next !== null && next !== key) return next;
+  const previous = moveFocus(rows, key, -1);
+  return previous !== null && previous !== key ? previous : null;
+}
+
 /** What a key press does on the list; `null` lets the browser have it. */
 export type ListAction =
   | "down"
@@ -377,7 +388,9 @@ export type ListAction =
   | "status"
   | "priority"
   | "edit"
-  | "create";
+  | "create"
+  /** `Delete`: discards a new issue GitHub refused, after asking. */
+  | "discard";
 
 /**
  * The list's keys. `field` says where the key was pressed: the text filter, another form control
@@ -421,6 +434,8 @@ export function listAction(
     case "C":
       // Shift+C closes or reopens in the detail; on the list it does nothing yet.
       return e.shiftKey === true ? null : "create";
+    case "Delete":
+      return "discard";
     default:
       return null;
   }

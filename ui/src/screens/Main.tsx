@@ -9,17 +9,21 @@ import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
 import { initialReadPercent, initialReadRunning, initialReadText } from "./initial-read.ts";
-import { issueByKey, issueKey } from "../store/store.ts";
+import { issueById, issueByKey, issueKey } from "../store/store.ts";
 import { cannotWrite, textChange, toggled, withState, withText } from "./issue-edit.ts";
-import { NewIssue } from "./NewIssue.tsx";
+import { ConfirmDiscard, NewIssue } from "./NewIssue.tsx";
 import {
   chosenProjects,
+  isRefusedNew,
   projectArgument,
+  refusedStart,
   repoChoices,
   temporaryId,
   temporaryItemId,
   withNewIssue,
+  withoutNewIssue,
   type NewIssueDraft,
+  type NewIssueStart,
 } from "./new-issue.ts";
 import { useCommentWrites } from "./use-comment-writes.ts";
 
@@ -197,9 +201,11 @@ export function Main({
     [current, editStore, refresh],
   );
 
-  // C: the new-issue form, over the list or the detail.
-  const [creating, setCreating] = useState(false);
-  const startCreate = useCallback(() => setCreating(true), []);
+  // C: the new-issue form, over the list or the detail. Opened again on a refused new issue, it
+  // starts with what that issue was made with, and `next` is where the list's focus goes if
+  // the form discards it.
+  const [creating, setCreating] = useState<{ start: NewIssueStart | null; next: string | null } | null>(null);
+  const startCreate = useCallback(() => setCreating({ start: null, next: null }), []);
   const [lastRepo, setLastRepo] = useState<string | null>(null);
   useEffect(() => {
     commands.lastIssueRepo().then(setLastRepo, () => {});
@@ -210,13 +216,71 @@ export function Main({
   const [created, setCreated] = useState<string | null>(null);
   const reveal = created === null ? null : (follow(created) ?? null);
   const create = (draft: NewIssueDraft) => {
-    setCreating(false);
+    // Made again from a refused one: that one leaves in the same step (decision log 2026-12-11).
+    const replaces = creating?.start?.replaces ?? null;
+    setCreating(null);
     const id = temporaryId();
     const title = draft.title.trim();
-    const engineHasIt = editStore((s) => withNewIssue(s, id, draft));
+    const engineHasIt = editStore((s) =>
+      withNewIssue(replaces === null ? s : withoutNewIssue(s, replaces), id, draft),
+    );
     setLastRepo(draft.repo);
-    if (openIssue === null) setCreated(issueKey({ repo: draft.repo, number: 0, node_id: id }));
-    commands.createIssue(id, draft.repo, title, draft.body, projectArgument(draft)).then(
+    const key = issueKey({ repo: draft.repo, number: 0, node_id: id });
+    const replacedOpen = replaces !== null && detail?.issue.node_id === replaces;
+    if (openIssue === null || replacedOpen) setCreated(key);
+    // The refused issue was open in the detail: the detail shows the one made from it.
+    if (replacedOpen) onOpenIssue(key);
+    commands.createIssue(id, draft.repo, title, draft.body, projectArgument(draft), replaces).then(
+      () => engineHasIt(),
+      (e: unknown) => {
+        engineHasIt();
+        const gone = replaces === null ? [] : [replaces];
+        refresh("Issues", [id, ...gone]);
+        refresh("ProjectItems", [id, ...gone].map(temporaryItemId));
+        say(problemText(e));
+      },
+    );
+  };
+
+  // Enter on a new issue GitHub refused: the form again, with what it was made with.
+  const reopen = useCallback(
+    (key: string, next: string | null) => {
+      const issue = issueByKey(current, key);
+      if (issue === undefined || !isRefusedNew(issue)) return;
+      commands.refusedCreate(issue.node_id).then(
+        (made) => {
+          if (made !== null) setCreating({ start: refusedStart(issue.node_id, made), next });
+        },
+        (e: unknown) => say(problemText(e)),
+      );
+    },
+    [current],
+  );
+
+  // Delete on a new issue GitHub refused: asks, then discards it and its text.
+  const [discarding, setDiscarding] = useState<{ key: string; next: string | null } | null>(null);
+  const askDiscard = useCallback(
+    (key: string, next: string | null) => {
+      const issue = issueByKey(current, key);
+      if (issue === undefined || !isRefusedNew(issue)) return;
+      returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setDiscarding({ key, next });
+    },
+    [current],
+  );
+  const keepIt = () => {
+    setDiscarding(null);
+    returnTo.current?.focus();
+  };
+  const discard = (key: string, next: string | null) => {
+    setDiscarding(null);
+    const issue = issueByKey(current, key);
+    if (issue === undefined) return;
+    const id = issue.node_id;
+    const engineHasIt = editStore((s) => withoutNewIssue(s, id));
+    if (openIssue === key) onCloseIssue();
+    setCreated(next);
+    commands.discardIssue(id).then(
       () => engineHasIt(),
       (e: unknown) => {
         engineHasIt();
@@ -225,6 +289,13 @@ export function Main({
         say(problemText(e));
       },
     );
+  };
+  // Leaving the form opened on a refused issue discards that issue: the form asked first.
+  const cancelCreate = () => {
+    const from = creating;
+    setCreating(null);
+    const replaced = from?.start == null ? undefined : issueById(current, from.start.replaces);
+    if (from !== null && replaced !== undefined) discard(issueKey(replaced), from.next);
   };
 
   return (
@@ -252,7 +323,9 @@ export function Main({
           onEditIssue={editIssue}
           onCreate={startCreate}
           onToggleState={toggleState}
-          keysOff={creating || editingText}
+          onReopen={reopen}
+          onDiscard={askDiscard}
+          keysOff={creating !== null || discarding !== null || editingText}
           reveal={reveal}
           priorityIcons={priorityIcons}
           onPriorityIcons={onPriorityIcons}
@@ -293,14 +366,18 @@ export function Main({
             onToggleState={() => toggleState(openIssue)}
           />
         )}
-        {creating && (
+        {creating !== null && (
           <NewIssue
             repos={repos}
             projects={projects}
             lastRepo={lastRepo}
+            start={creating.start}
             onCreate={create}
-            onCancel={() => setCreating(false)}
+            onCancel={cancelCreate}
           />
+        )}
+        {discarding !== null && (
+          <ConfirmDiscard onDiscard={() => discard(discarding.key, discarding.next)} onCancel={keepIt} />
         )}
       </div>
       {editing?.plan.kind === "menu" && (

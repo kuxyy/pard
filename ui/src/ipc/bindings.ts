@@ -55,10 +55,19 @@ export const commands = {
 	/**
 	 * Creates an issue in `repo` (`owner/name`), and puts it into `project` when given. The UI
 	 * names it with `temporary_id` (`new-` and letters, digits, `-` or `_`): the issue shows at once
-	 * under that id with number 0, and `issueCreated` tells when it has GitHub's. Fails, with
-	 * nothing queued, for an empty title, a used or malformed id, or a Project not chosen.
+	 * under that id with number 0, and `issueCreated` tells when it has GitHub's. `replaces` names
+	 * a refused new issue it is made again from: that one leaves in the same step. Fails, with
+	 * nothing queued, for an empty title, a used or malformed id, a Project not chosen, or a
+	 * `replaces` that is not a refused new issue.
 	 */
-	createIssue: (temporaryId: string, repo: string, title: string, body: string, project: NewIssueProjectView_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_issue", { temporaryId, repo, title, body, project }, options),
+	createIssue: (temporaryId: string, repo: string, title: string, body: string, project: NewIssueProjectView_Deserialize | null, replaces: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_issue", { temporaryId, repo, title, body, project, replaces }, options),
+	/** The new issue `issue_id` as it was made, if GitHub refused its create; `null` otherwise. */
+	refusedCreate: (issueId: string, options?: InvokeOptions) => __TAURI_INVOKE<RefusedCreateView_Serialize | null>("refused_create", { issueId }, options),
+	/**
+	 * Discards a new issue GitHub refused, with its text. The UI hears `changed` for it. Fails,
+	 * with nothing changed, for an issue that is not a refused new one.
+	 */
+	discardIssue: (issueId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_issue", { issueId }, options),
 	/** The repository the last issue created in pard went to (`owner/name`), if any. */
 	lastIssueRepo: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("last_issue_repo", undefined, options),
 	/**
@@ -614,6 +623,46 @@ export type ProjectView_Serialize = {
 	 *  into it.
 	 */
 	repositories: string[],
+};
+
+/**
+ *  A new issue GitHub refused, as it was made: for the new-issue form, which opens again with
+ *  it so it can be corrected and created again.
+ */
+export type RefusedCreateView = RefusedCreateView_Serialize | RefusedCreateView_Deserialize;
+
+/**
+ *  A new issue GitHub refused, as it was made: for the new-issue form, which opens again with
+ *  it so it can be corrected and created again.
+ */
+export type RefusedCreateView_Deserialize = {
+	/**  `owner/name`. */
+	repo: string,
+	title: string,
+	body: string,
+	/**  The Project it was going into, with the status and priority picked (option ids). */
+	project_id?: string | null,
+	status_option_id?: string | null,
+	priority_option_id?: string | null,
+	/**  GitHub's reason. */
+	reason: string,
+};
+
+/**
+ *  A new issue GitHub refused, as it was made: for the new-issue form, which opens again with
+ *  it so it can be corrected and created again.
+ */
+export type RefusedCreateView_Serialize = {
+	/**  `owner/name`. */
+	repo: string,
+	title: string,
+	body: string,
+	/**  The Project it was going into, with the status and priority picked (option ids). */
+	project_id: string | null,
+	status_option_id: string | null,
+	priority_option_id: string | null,
+	/**  GitHub's reason. */
+	reason: string,
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */

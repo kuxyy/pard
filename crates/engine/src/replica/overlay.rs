@@ -112,7 +112,7 @@ pub(crate) fn added_items(parsed: &[(Entry, Mutation)]) -> Vec<ProjectItem> {
 }
 
 /// Issues created in pard that GitHub has not confirmed: unsettled ones, and refused ones so the
-/// UI can say why (and the text typed is not lost) until the next start. Each comes with the
+/// UI can say why, and the text typed is not lost, until they are made again or discarded. Each comes with the
 /// Projects a pending add puts it in.
 pub(crate) fn created_issues(parsed: &[(Entry, Mutation)]) -> Vec<(Issue, Vec<String>)> {
     parsed

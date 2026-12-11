@@ -206,7 +206,8 @@ pub(crate) fn propose(
         Action::SetField { .. }
         | Action::EditIssue { .. }
         | Action::SetIssueState { .. }
-        | Action::CreateIssue { .. } => Ok(Changed::default()),
+        | Action::CreateIssue { .. }
+        | Action::DiscardCreate { .. } => Ok(Changed::default()),
     }
 }
 

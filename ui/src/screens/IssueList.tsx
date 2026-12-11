@@ -8,7 +8,7 @@ import {
   type ReactNode,
   type UIEvent,
 } from "react";
-import { projectById, type Project, type Store } from "../store/store.ts";
+import { issueByKey, projectById, type Project, type Store } from "../store/store.ts";
 import {
   buildRows,
   facets,
@@ -17,6 +17,7 @@ import {
   listAction,
   listIssues,
   moveFocus,
+  neighbour,
   NO_CYCLE,
   NO_FILTERS,
   NO_PRIORITY,
@@ -38,6 +39,7 @@ import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { writeNote, type FieldRole } from "./field-edit.ts";
+import { isRefusedNew } from "./new-issue.ts";
 
 interface Props {
   store: Store;
@@ -63,6 +65,13 @@ interface Props {
   onCreate: () => void;
   /** `Shift+C` in the detail: closes or reopens the open issue. */
   onToggleState: (key: string) => void;
+  /**
+   * `Enter` on a new issue GitHub refused, focused in the list or open in the detail: the
+   * new-issue form again. `next` is where the focus goes if it leaves the list.
+   */
+  onReopen: (key: string, next: string | null) => void;
+  /** `Delete` on the focused or open issue: discards it if it is a new one GitHub refused. */
+  onDiscard: (key: string, next: string | null) => void;
   /** While an editor or the new-issue form has the keys, the list and the detail have none. */
   keysOff: boolean;
   /** An issue to focus, such as one just created; a new value moves the focus to it. */
@@ -72,6 +81,11 @@ interface Props {
   /** The priority icon style (a preference), and its change from the Display menu. */
   priorityIcons: PriorityIconsView;
   onPriorityIcons: (icons: PriorityIconsView) => void;
+}
+
+/** Whether a key press lands on something with its own Enter: a button, a link or a summary. */
+function focusesControl(target: HTMLElement | null): boolean {
+  return target?.closest("button, a, summary") != null;
 }
 
 /** Rows rendered above and below the viewport, so a fast scroll shows no gap. */
@@ -98,6 +112,8 @@ export function IssueList({
   onEditIssue,
   onCreate,
   onToggleState,
+  onReopen,
+  onDiscard,
   keysOff,
   reveal,
   empty,
@@ -147,6 +163,13 @@ export function IssueList({
   const activeRow = rows[active];
   const activeKey = activeRow?.kind === "issue" ? activeRow.item.key : null;
   const now = useMemo(() => new Date(), []);
+  const refusedNew = useCallback(
+    (key: string) => {
+      const issue = issueByKey(store, key);
+      return issue !== undefined && isRefusedNew(issue);
+    },
+    [store],
+  );
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -209,6 +232,10 @@ export function IssueList({
       if (open !== null) {
         const action = detailAction(e, isTyping(target));
         if (action === null) return;
+        // Enter and Delete are only taken on a new issue GitHub refused: elsewhere a focused
+        // button, link or <summary> keeps its own Enter.
+        const reopenOrDiscard = action === "reopen" || action === "discard";
+        if (reopenOrDiscard && (focusesControl(target) || !refusedNew(open))) return;
         e.preventDefault();
         if (action === "back") {
           onClose();
@@ -224,6 +251,10 @@ export function IssueList({
         }
         if (action === "toggle-state") {
           onToggleState(open);
+          return;
+        }
+        if (reopenOrDiscard) {
+          (action === "reopen" ? onReopen : onDiscard)(open, neighbour(rows, open));
           return;
         }
         if (action === "comment") {
@@ -260,7 +291,12 @@ export function IssueList({
           scroller.current?.focus();
           break;
         case "open":
-          if (activeKey !== null) onOpen(activeKey);
+          if (activeRow?.kind !== "issue") break;
+          if (isRefusedNew(activeRow.item.issue)) onReopen(activeRow.item.key, neighbour(rows, activeRow.item.key));
+          else onOpen(activeRow.item.key);
+          break;
+        case "discard":
+          if (activeKey !== null) onDiscard(activeKey, neighbour(rows, activeKey));
           break;
         case "edit":
           if (activeKey !== null) onEditIssue(activeKey);
@@ -303,6 +339,10 @@ export function IssueList({
     onEditIssue,
     onCreate,
     onToggleState,
+    onReopen,
+    onDiscard,
+    activeRow,
+    refusedNew,
     keysOff,
   ]);
 

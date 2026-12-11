@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useRef, useState, useMemo } from "react";
 import type { Project } from "../store/store.ts";
 import { IssueEditor } from "./IssueEditor.tsx";
 import {
@@ -7,10 +7,12 @@ import {
   draftProblem,
   hasTypedText,
   priorityChoices,
+  startRepos,
   statusChoices,
   targetProject,
   type NewIssueChoice,
   type NewIssueDraft,
+  type NewIssueStart,
 } from "./new-issue.ts";
 
 interface Props {
@@ -20,6 +22,11 @@ interface Props {
   projects: readonly Project[];
   /** The repository the last issue went to, if any. */
   lastRepo: string | null;
+  /**
+   * A new issue GitHub refused, to make again: the form starts with what it was made with and
+   * says why GitHub refused it. `null` for a new form.
+   */
+  start: NewIssueStart | null;
   onCreate: (draft: NewIssueDraft) => void;
   onCancel: () => void;
 }
@@ -31,12 +38,16 @@ const NONE = "";
  * The new-issue form (`C`; Figma `96:4315`): a dialog over the list with the repository, the
  * title, a plain Markdown description and, when a chosen Project links the repository, its
  * status and priority. `Ctrl+Enter` creates, `Esc` leaves and asks first when text would be lost.
+ * Opened again on a refused issue, leaving always asks: it discards that issue too.
  */
-export function NewIssue({ repos, projects, lastRepo, onCreate, onCancel }: Props) {
-  const [repo, setRepo] = useState(() => defaultRepo(repos, projects, lastRepo) ?? "");
+export function NewIssue({ repos: chosen, projects, lastRepo, start, onCreate, onCancel }: Props) {
+  const repos = startRepos(chosen, start);
+  const [repo, setRepo] = useState(() => start?.repo ?? defaultRepo(repos, projects, lastRepo) ?? "");
   const project = useMemo(() => targetProject(repo, projects), [repo, projects]);
   // The picks, kept per Project: a repository in another Project starts on that one's defaults.
-  const [picks, setPicks] = useState<Record<string, { status: string | null; priority: string | null }>>({});
+  const [picks, setPicks] = useState<Record<string, { status: string | null; priority: string | null }>>(() =>
+    start?.projectId == null ? {} : { [start.projectId]: { status: start.statusId, priority: start.priorityId } },
+  );
   const pick = project === null ? null : (picks[project.id] ?? { status: defaultStatus(project), priority: null });
   const setPick = (change: Partial<{ status: string | null; priority: string | null }>) => {
     if (project === null || pick === null) return;
@@ -74,13 +85,18 @@ export function NewIssue({ repos, projects, lastRepo, onCreate, onCancel }: Prop
           </span>
           <span>New issue</span>
         </header>
+        {start !== null && (
+          <p className="problem new-issue-refused" role="alert">
+            GitHub refused this issue: {start.reason}
+          </p>
+        )}
         <IssueEditor
-          title=""
-          body=""
+          title={start?.title ?? ""}
+          body={start?.body ?? ""}
           label="New issue"
           saveText="Create issue"
           discardText="Discard this issue?"
-          changed={hasTypedText}
+          changed={start === null ? hasTypedText : () => true}
           problem={(title) => draftProblem({ repo, title })}
           onSave={(title, body) => onCreate(draft(title, body))}
           onCancel={onCancel}
@@ -139,5 +155,39 @@ function ChoiceSelect({
         </option>
       ))}
     </select>
+  );
+}
+
+/**
+ * `Delete` on a new issue GitHub refused: asks before discarding it and its text. The focus
+ * starts on Discard (`Enter`); `Esc` or Cancel keeps it.
+ */
+export function ConfirmDiscard({ onDiscard, onCancel }: { onDiscard: () => void; onCancel: () => void }) {
+  const discard = useRef<HTMLButtonElement>(null);
+  useEffect(() => discard.current?.focus(), []);
+  return (
+    <div className="dialog-backdrop">
+      <div
+        className="confirm-discard"
+        role="alertdialog"
+        aria-modal="true"
+        aria-label="Discard this new issue?"
+        onKeyDown={(e) => {
+          if (e.key !== "Escape") return;
+          e.preventDefault();
+          e.stopPropagation();
+          onCancel();
+        }}
+      >
+        <span>Discard this new issue? GitHub refused it, and its text is lost.</span>
+        <span className="spacer" />
+        <button type="button" className="button tertiary" onClick={onCancel}>
+          Cancel <kbd className="key">Esc</kbd>
+        </button>
+        <button ref={discard} type="button" className="button secondary" onClick={onDiscard}>
+          Discard <kbd className="key">Enter</kbd>
+        </button>
+      </div>
+    </div>
   );
 }

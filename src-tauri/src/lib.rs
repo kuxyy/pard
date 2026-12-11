@@ -991,9 +991,12 @@ pub struct NewIssueProjectView {
 
 /// Creates an issue in `repo` (`owner/name`), and puts it into `project` when given. The UI
 /// names it with `temporary_id` (`new-` and letters, digits, `-` or `_`): the issue shows at once
-/// under that id with number 0, and `issueCreated` tells when it has GitHub's. Fails, with
-/// nothing queued, for an empty title, a used or malformed id, or a Project not chosen.
+/// under that id with number 0, and `issueCreated` tells when it has GitHub's. `replaces` names
+/// a refused new issue it is made again from: that one leaves in the same step. Fails, with
+/// nothing queued, for an empty title, a used or malformed id, a Project not chosen, or a
+/// `replaces` that is not a refused new issue.
 #[tauri::command]
+#[expect(clippy::too_many_arguments, reason = "one argument per IPC parameter")]
 async fn create_issue(
     app: AppHandle,
     state: State<'_, App>,
@@ -1002,6 +1005,7 @@ async fn create_issue(
     title: String,
     body: String,
     project: Option<NewIssueProjectView>,
+    replaces: Option<String>,
 ) -> Result<(), String> {
     let (owner, name) = repo
         .split_once('/')
@@ -1019,9 +1023,65 @@ async fn create_issue(
                 status: p.status_option_id,
                 priority: p.priority_option_id,
             }),
+            replaces,
         },
     )
     .map(|_| ())
+}
+
+/// A new issue GitHub refused, as it was made: for the new-issue form, which opens again with
+/// it so it can be corrected and created again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct RefusedCreateView {
+    /// `owner/name`.
+    pub repo: String,
+    pub title: String,
+    pub body: String,
+    /// The Project it was going into, with the status and priority picked (option ids).
+    pub project_id: Option<String>,
+    pub status_option_id: Option<String>,
+    pub priority_option_id: Option<String>,
+    /// GitHub's reason.
+    pub reason: String,
+}
+
+impl From<engine::RefusedCreate> for RefusedCreateView {
+    fn from(r: engine::RefusedCreate) -> Self {
+        let project = r.project;
+        Self {
+            repo: r.repo.full_name(),
+            title: r.title,
+            body: r.body,
+            project_id: project.as_ref().map(|p| p.project_id.clone()),
+            status_option_id: project.as_ref().and_then(|p| p.status.clone()),
+            priority_option_id: project.and_then(|p| p.priority),
+            reason: r.reason,
+        }
+    }
+}
+
+/// The new issue `issue_id` as it was made, if GitHub refused its create; `null` otherwise.
+#[tauri::command]
+async fn refused_create(
+    state: State<'_, App>,
+    issue_id: String,
+) -> Result<Option<RefusedCreateView>, String> {
+    state
+        .engine
+        .refused_create(&issue_id)
+        .map(|r| r.map(RefusedCreateView::from))
+        .map_err(|e| e.to_string())
+}
+
+/// Discards a new issue GitHub refused, with its text. The UI hears `changed` for it. Fails,
+/// with nothing changed, for an issue that is not a refused new one.
+#[tauri::command]
+async fn discard_issue(
+    app: AppHandle,
+    state: State<'_, App>,
+    issue_id: String,
+) -> Result<(), String> {
+    queued(&app, &state, engine::Action::DiscardCreate { issue_id }).map(|_| ())
 }
 
 /// The repository the last issue created in pard went to (`owner/name`), if any.
@@ -1151,6 +1211,8 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             edit_issue,
             set_issue_state,
             create_issue,
+            refused_create,
+            discard_issue,
             last_issue_repo,
             comments::viewer,
             comments::comment_draft,
@@ -1256,6 +1318,8 @@ mod tests {
             "createIssue",
             "lastIssueRepo",
             "issueCreated",
+            "refusedCreate",
+            "discardIssue",
         ] {
             assert!(text.contains(name), "{name} is in the bindings");
         }
@@ -1545,6 +1609,33 @@ mod tests {
                 json
             );
         }
+    }
+
+    #[test]
+    fn a_refused_create_reaches_the_form_with_its_picks() {
+        let view = RefusedCreateView::from(engine::RefusedCreate {
+            repo: RepoRef::new("kuxyy", "pard"),
+            title: "Crash".into(),
+            body: "Steps".into(),
+            project: Some(engine::NewIssueProject {
+                project_id: "P".into(),
+                status: Some("O_Todo".into()),
+                priority: None,
+            }),
+            reason: "Issues are disabled".into(),
+        });
+        assert_eq!(
+            view,
+            RefusedCreateView {
+                repo: "kuxyy/pard".into(),
+                title: "Crash".into(),
+                body: "Steps".into(),
+                project_id: Some("P".into()),
+                status_option_id: Some("O_Todo".into()),
+                priority_option_id: None,
+                reason: "Issues are disabled".into(),
+            }
+        );
     }
 
     #[test]

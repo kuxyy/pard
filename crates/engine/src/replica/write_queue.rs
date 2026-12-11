@@ -154,6 +154,31 @@ pub(crate) fn enqueue_all(
     })
 }
 
+/// Adds mutations as `pending`, in this order, and takes the entries `removed` out of the queue,
+/// in one transaction: a refused create made again leaves as its new create comes in.
+pub(crate) fn enqueue_all_and_remove(
+    state: &Writer,
+    payloads: Vec<String>,
+    removed: Vec<MutationId>,
+) -> Result<Vec<MutationId>, DbError> {
+    state.call(move |c| {
+        let tx = c.transaction()?;
+        for id in &removed {
+            tx.execute("DELETE FROM write_queue WHERE id = ?1", [id.0])?;
+        }
+        let mut ids = Vec::with_capacity(payloads.len());
+        for payload in payloads {
+            tx.execute(
+                "INSERT INTO write_queue (state, payload) VALUES ('pending', ?1)",
+                [payload],
+            )?;
+            ids.push(MutationId(tx.last_insert_rowid()));
+        }
+        tx.commit()?;
+        Ok(ids)
+    })
+}
+
 /// What [`take_next`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Next {
@@ -554,12 +579,18 @@ pub(crate) struct Recovered {
     pub(crate) unknown: usize,
 }
 
-/// Runs on open, before anything is sent. Refusals from the last run are forgotten.
+/// Runs on open, before anything is sent. Refusals from the last run are forgotten, except a
+/// refused create and its chain: the text typed stays until the user makes it again or discards
+/// it (`send::refused_creates`).
 pub(crate) fn recover(storage: &Storage) -> Result<Recovered, DbError> {
-    storage.state.call(|c| {
-        c.execute("DELETE FROM write_queue WHERE state = 'rejected'", [])?;
-        Ok(())
-    })?;
+    let entries = entries(&storage.state)?;
+    let kept = crate::send::refused_creates(&super::overlay::parse(&entries));
+    let forgotten: Vec<MutationId> = entries
+        .iter()
+        .filter(|e| e.state == EntryState::Rejected && !kept.contains(&e.id))
+        .map(|e| e.id)
+        .collect();
+    enqueue_all_and_remove(&storage.state, Vec::new(), forgotten)?;
     let (finished, unknown) = finish_halfway(storage)?;
     Ok(Recovered {
         finished: finished.len(),
