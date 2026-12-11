@@ -30,6 +30,10 @@ name = "read_issues"
 path = "../../scripts/proof/read_issues.rs"
 
 [[example]]
+name = "read_comments"
+path = "../../scripts/proof/read_comments.rs"
+
+[[example]]
 name = "db_matches_site"
 path = "../../scripts/proof/db_matches_site.rs"
 
