@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { answer, calls, EMPTY_SNAPSHOT, emit, issueView, itemView, manySnapshot, mockIpc, ROADMAP } from "./tauri-mock.ts";
+import { medianOf, timeKey } from "./timing.ts";
 
 // E edits an issue's title and description, Shift+C closes or reopens it, and C creates one
 // (docs/prd.md › Keyboard; ADR-0013 decision 5). Everything shows at once and the engine sends
@@ -304,41 +305,37 @@ test("with 2,000 issues a new issue and an edit show in under 50 ms", async ({ p
   await page.goto("/");
   await expect(selected(page)).toBeVisible();
 
-  // Timed in the page: from the Ctrl+Enter keydown to the change in the DOM.
-  const timed = async (shown: string) => {
-    await page.evaluate((shown) => {
-      const w = window as unknown as Record<string, number>;
-      delete w.__shownAt;
-      window.addEventListener("keydown", () => (w.__enterAt = performance.now()), { capture: true, once: true });
-      const observer = new MutationObserver(() => {
-        if (document.querySelector(shown) === null) return;
-        observer.disconnect();
-        w.__shownAt = performance.now();
-      });
-      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-    }, shown);
-    await page.keyboard.press("Control+Enter");
-    await page.waitForFunction(() => "__shownAt" in window, undefined, { polling: "raf" });
-    return page.evaluate(() => {
-      const w = window as unknown as Record<string, number>;
-      return (w.__shownAt ?? 0) - (w.__enterAt ?? 0);
-    });
-  };
-
+  // Timed in the page: from the Ctrl+Enter keydown to the change in the DOM. Each run saves
+  // another title, and creates another issue.
   await page.keyboard.press("Enter");
-  await page.keyboard.press("e");
-  await page.keyboard.press("Control+a");
-  await page.keyboard.type("Edited title");
-  const edited = await timed(".issue-detail h1.detail-title");
-  console.log(`edit with 2,000 issues: ${edited.toFixed(1)} ms from Ctrl+Enter to the new title in the DOM (Vite dev server)`);
+  const edited = await medianOf("edit with 2,000 issues, Ctrl+Enter to the new title in the DOM", async (run) => {
+    const title = `Edited title ${run}`;
+    await page.keyboard.press("e");
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type(title);
+    return timeKey(
+      page,
+      "Control+Enter",
+      (title) => document.querySelector(".issue-detail h1.detail-title")?.textContent === title,
+      title,
+    );
+  });
   expect(edited).toBeLessThan(50);
-  await expect(detail(page).getByRole("heading", { level: 1 })).toHaveText("Edited title");
+  await expect(detail(page).getByRole("heading", { level: 1 })).toHaveText("Edited title 4");
 
   await page.keyboard.press("Escape");
-  await page.keyboard.press("c");
-  await page.keyboard.type("Brand new issue");
-  const created = await timed('[data-key^="kuxyy/pard#new-"]');
-  console.log(`create with 2,000 issues: ${created.toFixed(1)} ms from Ctrl+Enter to the new row in the DOM (Vite dev server)`);
+  const created = await medianOf("create with 2,000 issues, Ctrl+Enter to the new row in the DOM", async (run) => {
+    const title = `Brand new issue ${run}`;
+    await page.keyboard.press("c");
+    await page.keyboard.type(title);
+    return timeKey(
+      page,
+      "Control+Enter",
+      (title) =>
+        [...document.querySelectorAll('[data-key^="kuxyy/pard#new-"]')].some((row) => row.textContent?.includes(title)),
+      title,
+    );
+  });
   expect(created).toBeLessThan(50);
   await expect(selected(page)).toHaveAttribute("data-key", /^kuxyy\/pard#new-/);
 });

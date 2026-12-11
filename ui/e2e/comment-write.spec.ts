@@ -11,6 +11,7 @@ import {
   mockIpc,
   tokenRgb,
 } from "./tauri-mock.ts";
+import { medianOf, timeKey } from "./timing.ts";
 
 // The comment box in the issue detail (milestone 3): R focuses it, Ctrl+Enter posts, Esc leaves
 // keeping the draft; the viewer's own comments are edited in place and deleted after a question.
@@ -243,27 +244,22 @@ test("with 2,000 issues and 6,000 comments a posted comment shows in under 50 ms
   const open = page.getByRole("region", { name: `Issue ${key}` });
   await expect(open).toBeVisible();
   await page.keyboard.press("r");
-  await page.keyboard.type("Timed comment");
 
-  // Timed in the page: from the Ctrl+Enter keydown to the new comment in the DOM.
-  await page.evaluate(() => {
-    const w = window as unknown as Record<string, number>;
-    window.addEventListener("keydown", () => (w.__postAt = performance.now()), { capture: true, once: true });
-    const shown = () =>
-      [...document.querySelectorAll(".issue-detail .comment")].some((c) => c.textContent?.includes("Timed comment"));
-    const observer = new MutationObserver(() => {
-      if (!shown()) return;
-      observer.disconnect();
-      w.__shownAt = performance.now();
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-  });
-  await page.keyboard.press(`${mod}+Enter`);
-  await page.waitForFunction(() => "__shownAt" in window, undefined, { polling: "raf" });
-  const shown = await page.evaluate(() => {
-    const w = window as unknown as Record<string, number>;
-    return (w.__shownAt ?? 0) - (w.__postAt ?? 0);
-  });
-  console.log(`post a comment with 2,000 issues and 6,000 comments: ${shown.toFixed(1)} ms from Ctrl+Enter to the comment in the DOM (Vite dev server)`);
-  expect(shown).toBeLessThan(50);
+  // Timed in the page: from the Ctrl+Enter keydown to the new comment in the DOM. The box
+  // keeps the focus after a post, so each run types and posts another comment.
+  const median = await medianOf(
+    "post a comment with 2,000 issues and 6,000 comments, Ctrl+Enter to the comment in the DOM",
+    async (run) => {
+      const text = `Timed comment ${run}`;
+      await expect(open.getByRole("textbox", { name: "Comment" })).toBeFocused();
+      await page.keyboard.type(text);
+      return timeKey(
+        page,
+        `${mod}+Enter`,
+        (text) => [...document.querySelectorAll(".issue-detail .comment")].some((c) => c.textContent?.includes(text)),
+        text,
+      );
+    },
+  );
+  expect(median).toBeLessThan(50);
 });

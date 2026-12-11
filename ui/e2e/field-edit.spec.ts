@@ -12,6 +12,7 @@ import {
   ROADMAP,
   tokenRgb,
 } from "./tauri-mock.ts";
+import { medianOf, timeKey } from "./timing.ts";
 
 // S and P set the status and priority of an issue in its first chosen Project (docs/prd.md ›
 // Keyboard), shown at once and sent by the engine in the background (ADR-0005).
@@ -249,33 +250,27 @@ test("with 2,000 issues a status change shows in under 50 ms", async ({ page }) 
   await withSnapshot(page, manySnapshot(2000));
   await page.goto("/");
   await expect(selected(page)).toBeVisible();
-  const key = await selected(page).getAttribute("data-key");
-  await page.keyboard.press("s");
-  await page.keyboard.type("done");
-  await expect(menuOptions(page)).toHaveText(["Done"]);
+  const key = (await selected(page).getAttribute("data-key")) ?? "";
 
-  // Timed in the page: from the Enter keydown to the focused row's new status in the DOM.
-  await page.evaluate((key) => {
-    const w = window as unknown as Record<string, number>;
-    window.addEventListener("keydown", () => (w.__enterAt = performance.now()), { capture: true, once: true });
-    const done = () => document.querySelector(`[data-key="${key}"]`)?.getAttribute("aria-description")?.startsWith("Done");
-    const observer = new MutationObserver(() => {
-      if (!done()) return;
-      observer.disconnect();
-      w.__shownAt = performance.now();
-    });
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true });
-  }, key);
-  await page.keyboard.press("Enter");
-  await page.waitForFunction(() => "__shownAt" in window, undefined, { polling: "raf" });
-  const shown = await page.evaluate(() => {
-    const w = window as unknown as Record<string, number>;
-    return (w.__shownAt ?? 0) - (w.__enterAt ?? 0);
+  // Timed in the page: from the Enter keydown to the focused row's new status in the DOM. Each
+  // run moves the issue to the status it does not have, Done or Todo.
+  const median = await medianOf("set a status with 2,000 issues, Enter to the new value in the DOM", async () => {
+    const now = (await selected(page).getAttribute("aria-description")) ?? "";
+    const target = now.startsWith("Done") ? "Todo" : "Done";
+    await page.keyboard.press("s");
+    await page.keyboard.type(target.toLowerCase());
+    await expect(menuOptions(page)).toHaveText([target]);
+    return timeKey(
+      page,
+      "Enter",
+      ({ key, target }) =>
+        document.querySelector(`[data-key="${key}"]`)?.getAttribute("aria-description")?.startsWith(target) === true,
+      { key, target },
+    );
   });
-  console.log(`set a status with 2,000 issues: ${shown.toFixed(1)} ms from Enter to the new value in the DOM (Vite dev server)`);
-  expect(shown).toBeLessThan(50);
+  expect(median).toBeLessThan(50);
   // The focus followed the issue to its new group, in view.
-  await expect(selected(page)).toHaveAttribute("data-key", key ?? "");
+  await expect(selected(page)).toHaveAttribute("data-key", key);
   await expect(selected(page)).toBeInViewport();
 });
 
