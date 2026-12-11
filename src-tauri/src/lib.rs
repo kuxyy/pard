@@ -107,6 +107,8 @@ pub enum Entity {
     Links,
     /// Projects whose title, fields or mapping changed: fetched as Projects.
     Projects,
+    /// Issue comments written or edited: fetched as comments.
+    Comments,
 }
 
 impl Entity {
@@ -116,6 +118,7 @@ impl Entity {
             engine::Entity::ProjectItems => Entity::ProjectItems,
             engine::Entity::Links => Entity::Links,
             engine::Entity::Projects => Entity::Projects,
+            engine::Entity::Comments => Entity::Comments,
         }
     }
 
@@ -125,6 +128,7 @@ impl Entity {
             Entity::ProjectItems => engine::Entity::ProjectItems,
             Entity::Links => engine::Entity::Links,
             Entity::Projects => engine::Entity::Projects,
+            Entity::Comments => engine::Entity::Comments,
         }
     }
 }
@@ -396,6 +400,25 @@ pub struct ProjectItemView {
     pub updated_at: String,
 }
 
+/// A comment on an issue. Its issue is `repo` and `issue_number`, so the UI finds it by key
+/// (`owner/name#12`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct CommentView {
+    pub node_id: String,
+    /// `owner/name`.
+    pub repo: String,
+    pub issue_number: u32,
+    /// `ghost` when the account was deleted.
+    pub author_login: String,
+    /// Empty when GitHub sent none.
+    pub author_avatar_url: String,
+    /// Markdown.
+    pub body: String,
+    /// GitHub's ISO 8601 UTC text.
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 /// The store's entities: all of them from `snapshot`, the ids asked for from `fetch`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Type)]
 pub struct SnapshotView {
@@ -403,6 +426,8 @@ pub struct SnapshotView {
     pub project_items: Vec<ProjectItemView>,
     /// The chosen Projects, in source order.
     pub projects: Vec<ProjectView>,
+    /// The chosen repositories' issue comments, by issue and then oldest first.
+    pub comments: Vec<CommentView>,
 }
 
 impl SnapshotView {
@@ -457,6 +482,20 @@ impl SnapshotView {
                 .projects
                 .into_iter()
                 .map(ProjectView::from_engine)
+                .collect(),
+            comments: snapshot
+                .comments
+                .into_iter()
+                .map(|c| CommentView {
+                    node_id: c.node_id,
+                    repo: c.repo.full_name(),
+                    issue_number: u32::try_from(c.issue_number).unwrap_or(u32::MAX),
+                    author_login: c.author_login,
+                    author_avatar_url: c.author_avatar_url,
+                    body: c.body,
+                    created_at: c.created_at,
+                    updated_at: c.updated_at,
+                })
                 .collect(),
         }
     }
@@ -1128,6 +1167,17 @@ mod tests {
             issues: vec![issue(7)],
             project_items: vec![item(7)],
             projects: vec![project()],
+            comments: vec![engine::model::Comment {
+                node_id: "IC_1".into(),
+                database_id: 1,
+                repo: engine::model::RepoRef::new("kuxyy", "pard"),
+                issue_number: 7,
+                author_login: "octo".into(),
+                author_avatar_url: "https://avatars.githubusercontent.com/u/2".into(),
+                body: "Looks good".into(),
+                created_at: "2026-12-09T10:00:00Z".into(),
+                updated_at: "2026-12-09T11:00:00Z".into(),
+            }],
         });
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(
@@ -1198,6 +1248,16 @@ mod tests {
                     }],
                     "fields_loaded": true,
                 }],
+                "comments": [{
+                    "node_id": "IC_1",
+                    "repo": "kuxyy/pard",
+                    "issue_number": 7,
+                    "author_login": "octo",
+                    "author_avatar_url": "https://avatars.githubusercontent.com/u/2",
+                    "body": "Looks good",
+                    "created_at": "2026-12-09T10:00:00Z",
+                    "updated_at": "2026-12-09T11:00:00Z",
+                }],
             })
         );
     }
@@ -1209,6 +1269,7 @@ mod tests {
             Entity::ProjectItems,
             Entity::Links,
             Entity::Projects,
+            Entity::Comments,
         ] {
             assert_eq!(Entity::from_engine(entity.to_engine()), entity);
         }
@@ -1222,6 +1283,20 @@ mod tests {
             issues: (1..=2_000).map(issue).collect(),
             project_items: (1..=2_000).map(item).collect(),
             projects: vec![project()],
+            comments: (1..=6_000)
+                .map(|id| engine::model::Comment {
+                    node_id: format!("IC_{id}"),
+                    database_id: id,
+                    repo: engine::model::RepoRef::new("kuxyy", "pard"),
+                    issue_number: id % 2_000 + 1,
+                    author_login: "octo".into(),
+                    author_avatar_url: "https://avatars.githubusercontent.com/u/2".into(),
+                    body: "A comment of about two hundred characters, as agents write them. "
+                        .repeat(3),
+                    created_at: "2026-12-09T10:00:00Z".into(),
+                    updated_at: "2026-12-09T10:00:00Z".into(),
+                })
+                .collect(),
         };
         #[expect(
             clippy::disallowed_methods,
@@ -1231,7 +1306,7 @@ mod tests {
         let json = serde_json::to_string(&SnapshotView::from_engine(snapshot)).unwrap();
         let elapsed = started.elapsed();
         println!(
-            "snapshot of 2,000 issues and 2,000 items as JSON: {} KiB in {elapsed:?}",
+            "snapshot of 2,000 issues, 2,000 items and 6,000 comments as JSON: {} KiB in {elapsed:?}",
             json.len() / 1024
         );
         assert!(elapsed.as_millis() < 1_000, "{elapsed:?}");
