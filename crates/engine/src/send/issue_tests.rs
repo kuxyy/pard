@@ -384,6 +384,39 @@ async fn a_refused_create_refuses_its_chain_and_keeps_the_text() {
     assert_eq!(calls_since(&w, calls), ["create_issue"], "never sent again");
 }
 
+/// The steps of a refused create are refused with it, at once: when the Budget holds the next
+/// write, the new item is not left showing in the Project meanwhile.
+#[tokio::test]
+async fn a_refused_create_takes_its_item_away_at_once() {
+    let w = world(39).await;
+    for n in 1..=39 {
+        set(&w.engine, n, FieldRole::Priority, Some("Alta"));
+    }
+    create(&w.engine, true);
+    w.github.fail_next_writes(
+        std::iter::repeat_with(|| GithubError::Unexpected("refused".into()))
+            .take(40)
+            .collect(),
+    );
+
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(
+        calls_since(&w, 0)
+            .iter()
+            .filter(|c| **c == "add_to_project")
+            .count(),
+        0,
+        "the 40th write of the minute was the create"
+    );
+    assert_eq!(item(&w.engine, "new-1:item"), None);
+    assert_eq!(
+        queue_len(&w.engine),
+        40 + 3,
+        "kept as refusals until the next start"
+    );
+}
+
 /// Decision log 2026-12-11: GitHub created the issue but the answer never came back. It is not
 /// sent again: it is looked up by its exact text 5 s after the send and found, and the steps
 /// after it, and a change queued after it, wait until then.
