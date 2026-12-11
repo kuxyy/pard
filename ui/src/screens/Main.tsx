@@ -93,11 +93,20 @@ export function Main({
     closeEditing();
     if (choice === target.current) return;
     // Shown at once; the engine queues it and answers with `changed` (ADR-0005).
-    editStore((s) => withChange(s, target, choice));
-    commands.setIssueField(target.issueId, target.projectId, target.role, choice.id).catch((e: unknown) => {
-      refresh("ProjectItems", [target.itemId]);
-      setEditing((now) => now ?? { plan: { kind: "note", text: problemText(e) }, anchor });
-    });
+    const engineHasIt = editStore((s) => withChange(s, target, choice));
+    commands.setIssueField(target.issueId, target.projectId, target.role, choice.id).then(
+      (queued) => {
+        engineHasIt();
+        // The engine already showed that value (the menu was opened on an older one): no
+        // `changed` follows, so the item is fetched again to drop the pending mark.
+        if (!queued) refresh("ProjectItems", [target.itemId]);
+      },
+      (e: unknown) => {
+        engineHasIt();
+        refresh("ProjectItems", [target.itemId]);
+        setEditing((now) => now ?? { plan: { kind: "note", text: problemText(e) }, anchor });
+      },
+    );
   };
 
   return (

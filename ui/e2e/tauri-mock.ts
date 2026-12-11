@@ -14,7 +14,8 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   priority_icons: "Lines",
   set_priority_icons: null,
   set_project_mapping: null,
-  set_issue_field: null,
+  // A change was queued; `false` when the engine already showed that value.
+  set_issue_field: true,
 };
 
 /** One command call the page made, with its arguments. */

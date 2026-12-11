@@ -873,8 +873,9 @@ async fn set_project_mapping(
 
 /// Sets an issue's status or priority in a chosen Project: an option of the mapped field, or
 /// `null` to clear it. Never waits on GitHub: the UI hears `changed` for the item at once, and
-/// the change is sent in the background (ADR-0005). Fails, with nothing queued, when the issue
-/// has no item in that Project or the option is not the field's.
+/// the change is sent in the background (ADR-0005). Answers whether a change was queued: `false`
+/// when the engine already shows that value, and then no `changed` follows. Fails, with nothing
+/// queued, when the issue has no item in that Project or the option is not the field's.
 #[tauri::command]
 async fn set_issue_field(
     app: AppHandle,
@@ -883,7 +884,7 @@ async fn set_issue_field(
     project_id: String,
     role: FieldRoleView,
     option_id: Option<String>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let changed = state
         .engine
         .execute(engine::Action::SetField {
@@ -893,10 +894,13 @@ async fn set_issue_field(
             option_id,
         })
         .map_err(|e| e.to_string())?;
+    if changed.is_empty() {
+        return Ok(false);
+    }
     emit_changed(&app, &changed);
     // The Sender runs in `advance`.
     state.wake.notify_one();
-    Ok(())
+    Ok(true)
 }
 
 fn emit_changed(app: &AppHandle, changed: &engine::Changed) {

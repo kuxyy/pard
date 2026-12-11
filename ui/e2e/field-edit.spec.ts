@@ -275,3 +275,27 @@ test("with 2,000 issues a status change shows in under 50 ms", async ({ page }) 
   await expect(selected(page)).toHaveAttribute("data-key", key ?? "");
   await expect(selected(page)).toBeInViewport();
 });
+
+test("picking the value the item already has never leaves it saving", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await focusRow(page, 1);
+  await page.keyboard.press("s");
+  await expect(menu(page).getByRole("option", { selected: true })).toHaveText("Todo");
+
+  // While the menu is open, a read brings the item in Done (an agent moved it).
+  const done = { issues: [], project_items: [itemView(1, "PVT_roadmap", { Status: "Done", Priority: "P1" })], projects: [] };
+  await answer(page, "fetch", done);
+  await emit(page, "changed", { entity: "ProjectItems", ids: ["PVTI_PVT_roadmap_1"] });
+  await expect(selected(page)).toHaveAttribute("aria-description", "Done");
+
+  // The menu still thinks Todo; the user picks Done, which the engine already shows: nothing
+  // is queued, so no `changed` follows.
+  await answer(page, "set_issue_field", false);
+  await page.keyboard.type("done");
+  await page.keyboard.press("Enter");
+
+  await expect(selected(page)).toHaveAttribute("aria-description", "Done");
+  await expect(selected(page).locator(".write-mark")).toHaveCount(0);
+  expect((await calls(page, "fetch")).at(-1)?.args).toEqual({ entity: "ProjectItems", ids: ["PVTI_PVT_roadmap_1"] });
+});

@@ -6,8 +6,11 @@ import { INITIAL_STATE, storeSync, type StoreState, type StoreSync } from "./syn
 
 /** The store, and the two ways a screen changes it: a change made now, and a fetch again. */
 export interface StoreHandle extends StoreState {
-  /** Shows a change the user just made at once (see `StoreSync.edit`). */
-  edit: (change: (store: Store) => Store) => void;
+  /**
+   * Shows a change the user just made at once (see `StoreSync.edit`). Call what it returns once
+   * the engine's command answered.
+   */
+  edit: (change: (store: Store) => Store) => () => void;
   /** Fetches these ids again, as a `changed` event would: to undo an `edit` the engine refused. */
   refresh: (entity: Entity, ids: string[]) => void;
 }
@@ -35,7 +38,7 @@ export function useStore(sourcesKey: string | null): StoreHandle {
 
   useEvent(events.changed, (c) => void sync.current?.changed(c.entity, c.ids));
 
-  const edit = useCallback((change: (store: Store) => Store) => sync.current?.edit(change), []);
+  const edit = useCallback((change: (store: Store) => Store) => sync.current?.edit(change) ?? (() => {}), []);
   const refresh = useCallback((entity: Entity, ids: string[]) => void sync.current?.changed(entity, ids), []);
   return { ...state, edit, refresh };
 }

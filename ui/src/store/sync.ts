@@ -25,9 +25,11 @@ export interface StoreSync {
   changed: (entity: Entity, ids: string[]) => Promise<void>;
   /**
    * A change the user just made, shown at once without waiting for the queue (ADR-0005 point
-   * 1). The engine's `changed` for it follows and replaces it with the engine's copy.
+   * 1). Until the engine holds it, a `load` or `fetch` answer cannot take it back: it is applied
+   * again on every answer to a load or fetch asked before the returned function is called. Call
+   * it once the engine's command answered; from then on the engine's copy replaces the edit.
    */
-  edit: (change: (store: Store) => Store) => void;
+  edit: (change: (store: Store) => Store) => () => void;
   /** Stops publishing; what is still running is dropped. */
   stop: () => void;
 }
@@ -41,6 +43,12 @@ export function storeSync(source: StoreSource, publish: (state: StoreState) => v
   let state = INITIAL_STATE;
   let stopped = false;
   let queue: Promise<void> = Promise.resolve();
+  type Change = (store: Store) => Store;
+  // Edits the engine may not hold yet, oldest first.
+  let unsettled: { change: Change }[] = [];
+  // For the load or fetch running now: the edits to apply again on its answer.
+  let replay: { change: Change }[] = [];
+  const withEdits = (store: Store) => replay.reduce((s, e) => e.change(s), store);
 
   const set = (next: StoreState) => {
     state = next;
@@ -49,10 +57,13 @@ export function storeSync(source: StoreSource, publish: (state: StoreState) => v
   const enqueue = (work: () => Promise<void>): Promise<void> => {
     queue = queue.then(async () => {
       if (stopped) return;
+      replay = [...unsettled];
       try {
         await work();
       } catch (e) {
         set({ ...state, problem: problemText(e) });
+      } finally {
+        replay = [];
       }
     });
     return queue;
@@ -62,16 +73,23 @@ export function storeSync(source: StoreSource, publish: (state: StoreState) => v
     load: () =>
       enqueue(async () => {
         const snapshot = await source.snapshot();
-        set({ store: loadStore(snapshot), loaded: true, problem: null });
+        set({ store: withEdits(loadStore(snapshot)), loaded: true, problem: null });
       }),
     changed: (entity, ids) =>
       enqueue(async () => {
         if (ids.length === 0) return;
         const fetched = await source.fetch(entity, ids);
-        set({ ...state, store: applyFetched(state.store, entity, ids, fetched), problem: null });
+        set({ ...state, store: withEdits(applyFetched(state.store, entity, ids, fetched)), problem: null });
       }),
     edit: (change) => {
-      if (state.loaded) set({ ...state, store: change(state.store) });
+      if (!state.loaded) return () => {};
+      const edit = { change };
+      unsettled.push(edit);
+      replay.push(edit);
+      set({ ...state, store: change(state.store) });
+      return () => {
+        unsettled = unsettled.filter((e) => e !== edit);
+      };
     },
     stop: () => {
       stopped = true;

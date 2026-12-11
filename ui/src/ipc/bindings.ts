@@ -39,10 +39,11 @@ export const commands = {
 	/**
 	 * Sets an issue's status or priority in a chosen Project: an option of the mapped field, or
 	 * `null` to clear it. Never waits on GitHub: the UI hears `changed` for the item at once, and
-	 * the change is sent in the background (ADR-0005). Fails, with nothing queued, when the issue
-	 * has no item in that Project or the option is not the field's.
+	 * the change is sent in the background (ADR-0005). Answers whether a change was queued: `false`
+	 * when the engine already shows that value, and then no `changed` follows. Fails, with nothing
+	 * queued, when the issue has no item in that Project or the option is not the field's.
 	 */
-	setIssueField: (issueId: string, projectId: string, role: FieldRoleView, optionId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_issue_field", { issueId, projectId, role, optionId }, options),
+	setIssueField: (issueId: string, projectId: string, role: FieldRoleView, optionId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_issue_field", { issueId, projectId, role, optionId }, options),
 };
 
 /** Events */

@@ -255,7 +255,7 @@ test("a fetched comment is edited in place, a new one joins its issue and a miss
   assert.equal(applyFetched(after, "Issues", ["I_1"], { issues: [issue(1)], project_items: [], projects: [], comments: [] }).comments, after.comments);
 });
 
-test("an edit shows at once, and the engine's copy that follows replaces it", async () => {
+test("an edit shows at once, and once the engine holds it the engine's copy replaces it", async () => {
   const engine = fakeEngine();
   const states: StoreState[] = [];
   const sync = storeSync(engine.source, (s) => states.push(s));
@@ -266,14 +266,62 @@ test("an edit shows at once, and the engine's copy that follows replaces it", as
   const loading = sync.load();
   (await asked(engine)).resolve(SNAPSHOT);
   await loading;
+  const engineHasIt = sync.edit((s) => ({ ...s, issues: new Map([...s.issues].map(([id, i]) => [id, { ...i, title: `${i.title}!` }])) }));
+  assert.equal(issueById(states.at(-1)?.store ?? EMPTY_STORE, "I_1")?.title, "Issue 1!", "without waiting for the engine");
+  engineHasIt();
   const changing = sync.changed("Issues", ["I_2"]);
-  await settle();
-  sync.edit((s) => ({ ...s, issues: new Map([...s.issues].map(([id, i]) => [id, { ...i, title: `${i.title}!` }])) }));
-  assert.equal(issueById(states.at(-1)?.store ?? EMPTY_STORE, "I_1")?.title, "Issue 1!", "without waiting for the fetch");
 
   (await asked(engine)).resolve({ issues: [issue(2, "From the engine")], project_items: [], projects: [], comments: [] });
   await changing;
   const last = states.at(-1)?.store ?? EMPTY_STORE;
   assert.equal(issueById(last, "I_2")?.title, "From the engine");
   assert.equal(issueById(last, "I_1")?.title, "Issue 1!");
+});
+
+/** The user sets item 1's status, as `withChange` does: shown at once, waiting for GitHub. */
+const setStatus = (status: string) => (s: ReturnType<typeof loadStore>) => {
+  const items = new Map(s.items);
+  const old = items.get("PVTI_P_1");
+  if (old) items.set(old.node_id, { ...old, fields: { ...old.fields, Status: status }, write: { state: "Pending" } });
+  return { ...s, items };
+};
+const statusOf = (state: StoreState | undefined) => state?.store.items.get("PVTI_P_1")?.fields.Status;
+const itemsAnswer = (status: string): Snapshot => ({ issues: [], project_items: [item(1, status)], projects: [], comments: [] });
+
+test("a fetch asked before an edit does not take the edit back", async () => {
+  const engine = fakeEngine();
+  let state: StoreState | undefined;
+  const sync = storeSync(engine.source, (s) => (state = s));
+  void sync.load();
+  (await asked(engine)).resolve(SNAPSHOT);
+  // A periodic read changed the item; its fetch is on the way when the user picks Done.
+  const reading = sync.changed("ProjectItems", ["PVTI_P_1"]);
+  await settle();
+  const engineHasIt = sync.edit(setStatus("Done"));
+  assert.equal(statusOf(state), "Done");
+
+  (await asked(engine)).resolve(itemsAnswer("Todo"));
+  await reading;
+  assert.equal(statusOf(state), "Done", "the older answer did not flicker it back");
+
+  // Once the engine holds the change, its copy is the one shown, whatever it says.
+  engineHasIt();
+  const after = sync.changed("ProjectItems", ["PVTI_P_1"]);
+  (await asked(engine)).resolve(itemsAnswer("Todo"));
+  await after;
+  assert.equal(statusOf(state), "Todo");
+});
+
+test("a fetch asked after an edit but before the engine took it keeps the edit too", async () => {
+  const engine = fakeEngine();
+  let state: StoreState | undefined;
+  const sync = storeSync(engine.source, (s) => (state = s));
+  const loading = sync.load();
+  (await asked(engine)).resolve(SNAPSHOT);
+  await loading;
+  sync.edit(setStatus("Done"));
+  const reading = sync.changed("ProjectItems", ["PVTI_P_1"]);
+  (await asked(engine)).resolve(itemsAnswer("Todo"));
+  await reading;
+  assert.equal(statusOf(state), "Done");
 });
