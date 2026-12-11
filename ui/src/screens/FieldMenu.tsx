@@ -103,6 +103,11 @@ export function FieldMenu({ target, anchor, priorityIcons, onPick, onClose }: Me
       aria-label={`Set ${what} of ${target.key}`}
       style={{ top: place.top, left: place.left }}
       onKeyDown={onKey}
+      // The search keeps the focus on any click inside the menu (an option, "No matches", the
+      // padding), so its keys keep working; a click in the search itself places the caret.
+      onMouseDown={(e) => {
+        if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+      }}
     >
       <input
         className="field-menu-search"
@@ -131,11 +136,11 @@ export function FieldMenu({ target, anchor, priorityIcons, onPick, onClose }: Me
               data-at={index}
               role="option"
               aria-selected={index === active}
-              aria-checked={choice === target.current}
+              // role="option" takes no aria-checked (WAI-ARIA 1.2): the current value says so
+              // in its name, as the check says it on screen.
+              aria-label={choice === target.current ? `${choice.name}, current value` : undefined}
               className={index === active ? "option active" : "option"}
               onMouseEnter={() => setAt(index)}
-              // The search keeps the focus, so the keys keep working after a hover.
-              onMouseDown={(e) => e.preventDefault()}
               onClick={() => onPick(choice)}
             >
               {choice.tone !== null && <StatusIcon tone={choice.tone} />}

@@ -69,7 +69,9 @@ test("S on the focused row opens the status menu, and Enter changes the status a
   await expect(menu(page).getByRole("combobox")).toBeFocused();
   // The Project's options in its order, then the clearing option, with a check on the current one.
   await expect(menuOptions(page)).toHaveText(["Backlog", "Todo", "In progress", "Done", "No status"]);
-  await expect(menu(page).getByRole("option", { checked: true })).toHaveText("Todo");
+  // role="option" takes no aria-checked (WAI-ARIA 1.2): the current value is in its name.
+  await expect(menu(page).locator("[aria-checked]")).toHaveCount(0);
+  await expect(menu(page).getByRole("option", { name: "Todo, current value", exact: true })).toHaveText("Todo");
   await expect(menu(page).getByRole("option", { selected: true })).toHaveText("Todo");
   // design.md › Menu with search: 210 px wide, a 36 px search, 32 px options.
   expect((await menu(page).boundingBox())?.width).toBe(210);
@@ -124,7 +126,8 @@ test("P sets the priority, Esc closes with nothing changed and the focus goes ba
 
   await page.keyboard.press("p");
   await expect(menuOptions(page)).toHaveText(["No priority", "P0", "P1", "P2", "P3"]);
-  await expect(menu(page).getByRole("option", { checked: true })).toHaveText("No priority");
+  await expect(menu(page).getByRole("option", { name: "No priority, current value", exact: true })).toBeVisible();
+  await expect(menu(page).getByRole("option", { name: "P0", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(menu(page)).toHaveCount(0);
   await expect(issues(page)).toBeFocused();
@@ -298,4 +301,24 @@ test("picking the value the item already has never leaves it saving", async ({ p
   await expect(selected(page)).toHaveAttribute("aria-description", "Done");
   await expect(selected(page).locator(".write-mark")).toHaveCount(0);
   expect((await calls(page, "fetch")).at(-1)?.args).toEqual({ entity: "ProjectItems", ids: ["PVTI_PVT_roadmap_1"] });
+});
+
+test("a click inside the menu but on no option keeps the keys in the menu", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await focusRow(page, 1);
+  await page.keyboard.press("Enter");
+  await expect(detail(page)).toBeVisible();
+  await page.keyboard.press("s");
+  await page.keyboard.type("zzz");
+  const empty = menu(page).getByText("No matches");
+  await expect(empty).toBeVisible();
+
+  await empty.click();
+
+  await expect(menu(page).getByRole("combobox")).toBeFocused();
+  // Esc closes the menu, not the detail behind it.
+  await page.keyboard.press("Escape");
+  await expect(menu(page)).toHaveCount(0);
+  await expect(detail(page)).toBeVisible();
 });
