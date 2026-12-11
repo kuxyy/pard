@@ -77,6 +77,7 @@ impl Changed {
             &mut self.project_items,
             &mut self.links,
             &mut self.projects,
+            &mut self.comments,
         ] {
             let mut seen = std::collections::HashSet::new();
             ids.retain(|id| seen.insert(id.clone()));
@@ -686,6 +687,35 @@ mod tests {
     use super::*;
     use crate::db::Storage;
     use crate::github::fake::scenario::issue;
+
+    /// ADR-0008 decision 1: each id once. A comment edited while a read pages through the list
+    /// shows up on two pages.
+    #[test]
+    fn dedup_keeps_each_id_once_in_every_entity() {
+        let twice = |ids: &[&str]| -> Vec<String> {
+            ids.iter().chain(ids).map(|id| (*id).to_string()).collect()
+        };
+        let mut changed = Changed {
+            issues: twice(&["I_1", "I_2"]),
+            project_items: twice(&["PVTI_1"]),
+            links: twice(&["I_3"]),
+            projects: twice(&["PVT_1"]),
+            comments: twice(&["IC_1", "IC_2"]),
+        };
+
+        changed.dedup();
+
+        assert_eq!(
+            changed,
+            Changed {
+                issues: vec!["I_1".into(), "I_2".into()],
+                project_items: vec!["PVTI_1".into()],
+                links: vec!["I_3".into()],
+                projects: vec!["PVT_1".into()],
+                comments: vec!["IC_1".into(), "IC_2".into()],
+            }
+        );
+    }
 
     #[test]
     fn only_new_or_newer_issues_come_back_as_changed() {
