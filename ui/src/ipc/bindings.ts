@@ -36,6 +36,13 @@ export const commands = {
 	 * `changed` of that Project and fetches it.
 	 */
 	setProjectMapping: (projectId: string, mapping: ProjectMappingView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_project_mapping", { projectId, mapping }, options),
+	/**
+	 * Sets an issue's status or priority in a chosen Project: an option of the mapped field, or
+	 * `null` to clear it. Never waits on GitHub: the UI hears `changed` for the item at once, and
+	 * the change is sent in the background (ADR-0005). Fails, with nothing queued, when the issue
+	 * has no item in that Project or the option is not the field's.
+	 */
+	setIssueField: (issueId: string, projectId: string, role: FieldRoleView, optionId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_issue_field", { issueId, projectId, role, optionId }, options),
 };
 
 /** Events */
@@ -194,6 +201,9 @@ export type FieldOptionView = {
 	name: string,
 };
 
+/**  Which of pard's fields a change sets, through the Project's mapping. */
+export type FieldRoleView = "Status" | "Priority";
+
 export type InitialPhaseView = 
 /**  Never fully read and not being read now (not due yet, or its last try failed). */
 "Waiting" | "Reading" | "Done";
@@ -270,6 +280,15 @@ export type IssueView = {
 	blocked_by: string[],
 };
 
+/**  Where the latest change made in pard to a Project item stands. */
+export type ItemWriteView = 
+/**  Not answered by GitHub yet. */
+{ state: "Pending" } | 
+/**  GitHub could not be reached; it is sent again later. */
+{ state: "Retrying"; error: string } | 
+/**  GitHub refused it, or changed the field first: the field shows GitHub's value again. */
+{ state: "Rejected"; reason: string };
+
 /**  An issue's label. */
 export type LabelView = {
 	name: string,
@@ -314,8 +333,11 @@ export type ProjectItemView_Deserialize = {
 	project_id: string,
 	/**  The issue's `node_id`; `null` for a draft item. */
 	content_id?: string | null,
+	/**  A pending change already shows here. */
 	fields: { [key in string]: string },
 	updated_at: string,
+	/**  The latest change made in pard, while it is not settled, or the last one GitHub refused. */
+	write?: ItemWriteView | null,
 };
 
 /**  A Project item: its issue's field values (Status, Priority, ...) by field name. */
@@ -324,8 +346,11 @@ export type ProjectItemView_Serialize = {
 	project_id: string,
 	/**  The issue's `node_id`; `null` for a draft item. */
 	content_id: string | null,
+	/**  A pending change already shows here. */
 	fields: { [key in string]: string },
 	updated_at: string,
+	/**  The latest change made in pard, while it is not settled, or the last one GitHub refused. */
+	write: ItemWriteView | null,
 };
 
 /**  Which field ids play status, priority and cycle; `null` when none does. */

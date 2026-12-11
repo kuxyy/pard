@@ -26,11 +26,16 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 | [ADR-0011: The rate-limit budget also covers GitHub's secondary limits](0011-budget-covers-secondary-limits.md) | Accepted (2026-12-09) |
 | [ADR-0012: Documents are sent with `createCommitOnBranch`](0012-documents-sent-with-create-commit-on-branch.md) | Accepted (2026-12-09) |
 | [ADR-0013: The Project is the home of the workflow, and pard adds new issues to it](0013-project-is-the-home-of-the-workflow.md) | Accepted (2026-12-10) |
+| [ADR-0015: A confirmed write does not move a Reader's cursor](0015-confirmed-write-keeps-reader-cursor.md) | Proposed (2026-12-11) |
 
 ## Decision log
 
 | Date | Decision | Detail |
 |---|---|---|
+| 2026-12-11 | A create (issue or comment) whose answer never arrived is `unknown`, never resent blindly: before resending, the Sender looks it up by exact text (by the user, on the same target, created after the send, with the identical title or body). No marker goes into bodies; two identical creates sent seconds apart may be taken as one. Owner's choice over an invisible `<!-- pard:… -->` marker. | [api-proof.md](../api-proof.md#issue-writes) |
+| 2026-12-11 | `S` and `P` act on the issue's item in the first chosen Project, in source order, that holds it: the one whose status and priority the list and the detail show (ADR-0013). An issue in no chosen Project, or a Project with no such field, gets a short note where the menu would open. | [architecture.md](../architecture.md#how-the-code-is-today) |
+| 2026-12-11 | The UI puts the user's own status or priority change in its store before the engine's `changed` arrives, so the new value shows within one render; the engine's copy then replaces it, and a refused command fetches the item again. | [architecture.md](../architecture.md#how-the-code-is-today) |
+| 2026-12-11 | A change GitHub refused, or that GitHub's own newer value beat, stays on its item with the reason until the next change to that item or the next start, so the row and the detail can say why the value went back. | [architecture.md](../architecture.md#how-the-code-is-today) |
 | 2026-12-10 | Each chosen Project's field mapping lives in `state.db` (`project_mapping`): detected once on the first read, changed only by the user (`set_project_mapping`), so it survives re-reads and a deleted cache. Fields, options and iterations go to `cache.db` (v7) from the query that already finds the Project, so detection costs no extra call, even on a `304`. | [architecture.md](../architecture.md#how-the-code-is-today) |
 | 2026-12-10 | Status is the built-in `Status` field and cycle the first iteration field; priority is a single select named so in several languages, else one whose options name priorities. Priority levels fall back to option order (top is most urgent) and an unknown status name means todo. | [architecture.md](../architecture.md#how-the-code-is-today) |
 | 2026-12-10 | A discreet line under each chosen Project in the sources picker names its status, priority and cycle fields, each changed from a keyboard menu with `None`. A missing one reads "not found" and never blocks Save. | [architecture.md](../architecture.md#how-the-code-is-today) |

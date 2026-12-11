@@ -16,19 +16,46 @@
 //!
 //! [`recover`] runs on open: it finishes every `confirmed` entry, and turns every `sending` entry
 //! into `unknown`, because GitHub may or may not have received it. Nothing is sent twice.
+//!
+//! A `rejected` entry stays, out of the overlay, so the UI can say why, until the next change to
+//! the same object or the next start ([`recover`] removes it).
 
 use rusqlite::{OptionalExtension, params};
 
+use super::Newer;
+use crate::clock::Timestamp;
 use crate::db::{DbError, Storage, Writer};
-use crate::model::RemoteIssue;
+use crate::model::{RemoteIssue, RemoteProjectItem};
 
 /// The id of a write queue entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MutationId(pub(crate) i64);
 
 /// What GitHub returned for a confirmed mutation: the object as it is now. Stored as JSON in
-/// `response_body`, so recovery can apply it without asking GitHub again.
-pub(crate) type Response = RemoteIssue;
+/// `response_body`, so recovery can apply it without asking GitHub again. Untagged: each kind
+/// has fields the others lack.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Response {
+    Issue(RemoteIssue),
+    ProjectItem(RemoteProjectItem),
+}
+
+impl Response {
+    fn node_id(&self) -> &str {
+        match self {
+            Response::Issue(i) => &i.node_id,
+            Response::ProjectItem(i) => &i.node_id,
+        }
+    }
+
+    fn updated_at(&self) -> &str {
+        match self {
+            Response::Issue(i) => &i.updated_at,
+            Response::ProjectItem(i) => &i.updated_at,
+        }
+    }
+}
 
 fn to_sql_error(e: serde_json::Error) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(e))
@@ -56,11 +83,8 @@ impl EntryState {
     }
 }
 
-/// Adds a mutation as `pending`. `payload` is opaque here; the Sender defines it (milestone 3).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "called by Engine::execute from milestone 3 on")
-)]
+/// Adds a mutation as `pending`. `payload` is opaque here; the Sender defines it
+/// (`send::Mutation`).
 pub(crate) fn enqueue(state: &Writer, payload: String) -> Result<MutationId, DbError> {
     state.call(move |c| {
         c.execute(
@@ -71,38 +95,141 @@ pub(crate) fn enqueue(state: &Writer, payload: String) -> Result<MutationId, DbE
     })
 }
 
-/// Takes the oldest `pending` entry and marks it `sending`, in one transaction.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "called by the Sender from milestone 3 on")
-)]
-pub(crate) fn take_next(state: &Writer) -> Result<Option<(MutationId, String)>, DbError> {
-    state.call(|c| {
+/// What [`take_next`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// The oldest `pending` entry, now `sending`, with its payload and how many sends failed.
+    Due {
+        id: MutationId,
+        payload: String,
+        attempts: u32,
+    },
+    /// The oldest `pending` entry waits until then (a backoff); the ones after it wait too, so
+    /// the queue keeps its order.
+    Wait(Timestamp),
+    Empty,
+}
+
+/// Takes the oldest `pending` entry and marks it `sending`, in one transaction, if its wait is
+/// over at `now`.
+pub(crate) fn take_next(state: &Writer, now: Timestamp) -> Result<Next, DbError> {
+    state.call(move |c| {
         let tx = c.transaction()?;
         let next = tx
             .query_row(
-                "SELECT id, payload FROM write_queue WHERE state = 'pending' ORDER BY id LIMIT 1",
+                "SELECT id, payload, attempts, not_before FROM write_queue
+                 WHERE state = 'pending' ORDER BY id LIMIT 1",
                 [],
-                |r| Ok((MutationId(r.get(0)?), r.get::<_, String>(1)?)),
+                |r| {
+                    Ok((
+                        MutationId(r.get(0)?),
+                        r.get::<_, String>(1)?,
+                        r.get::<_, u32>(2)?,
+                        Timestamp(r.get(3)?),
+                    ))
+                },
             )
             .optional()?;
-        if let Some((id, _)) = &next {
-            tx.execute(
-                "UPDATE write_queue SET state = 'sending' WHERE id = ?1",
-                [id.0],
-            )?;
-        }
+        let next = match next {
+            None => Next::Empty,
+            Some((_, _, _, not_before)) if not_before > now => Next::Wait(not_before),
+            Some((id, payload, attempts, _)) => {
+                tx.execute(
+                    "UPDATE write_queue SET state = 'sending' WHERE id = ?1",
+                    [id.0],
+                )?;
+                Next::Due {
+                    id,
+                    payload,
+                    attempts,
+                }
+            }
+        };
         tx.commit()?;
         Ok(next)
     })
 }
 
+/// A send failed but may work later (the network, a rate limit): the entry is `pending` again,
+/// waits until `not_before`, and keeps `error` for the UI. `attempts` is the new count of
+/// failed sends.
+pub(crate) fn retry_later(
+    state: &Writer,
+    id: MutationId,
+    attempts: u32,
+    error: String,
+    not_before: Timestamp,
+) -> Result<(), DbError> {
+    state.call(move |c| {
+        c.execute(
+            "UPDATE write_queue SET state = 'pending', attempts = ?2, error = ?3, not_before = ?4
+             WHERE id = ?1",
+            params![id.0, attempts, error, not_before.0],
+        )?;
+        Ok(())
+    })
+}
+
+/// GitHub refused the entry, or changed the field first: it leaves the overlay and keeps
+/// `reason` for the UI.
+pub(crate) fn reject(state: &Writer, id: MutationId, reason: String) -> Result<(), DbError> {
+    state.call(move |c| {
+        c.execute(
+            "UPDATE write_queue SET state = 'rejected', error = ?2 WHERE id = ?1",
+            params![id.0, reason],
+        )?;
+        Ok(())
+    })
+}
+
+/// An entry as the overlay and the UI see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Entry {
+    pub(crate) id: MutationId,
+    pub(crate) state: EntryState,
+    pub(crate) payload: String,
+    pub(crate) attempts: u32,
+    pub(crate) error: Option<String>,
+}
+
+/// Every entry, oldest first.
+pub(crate) fn entries(state: &Writer) -> Result<Vec<Entry>, DbError> {
+    state.call(|c| {
+        let mut stmt = c.prepare_cached(
+            "SELECT id, state, payload, attempts, error FROM write_queue ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let text: String = r.get(1)?;
+            Ok(Entry {
+                id: MutationId(r.get(0)?),
+                // The schema's CHECK allows only the five states.
+                state: EntryState::parse(&text).unwrap_or(EntryState::Unknown),
+                payload: r.get(2)?,
+                attempts: r.get(3)?,
+                error: r.get(4)?,
+            })
+        })?;
+        rows.collect()
+    })
+}
+
+/// Sends `unknown` entries again: for a mutation that sets a value, sending it twice does no
+/// harm.
+pub(crate) fn resend(state: &Writer, ids: Vec<MutationId>) -> Result<(), DbError> {
+    state.call(move |c| {
+        let tx = c.transaction()?;
+        for id in &ids {
+            tx.execute(
+                "UPDATE write_queue SET state = 'pending' WHERE id = ?1 AND state = 'unknown'",
+                [id.0],
+            )?;
+        }
+        tx.commit()
+    })
+}
+
 /// Step 1: the entry becomes `confirmed` and keeps the response, so steps 2 and 3 can be
 /// finished after a crash without asking GitHub again.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "called by the Sender from milestone 3 on")
-)]
 pub(crate) fn mark_confirmed(
     state: &Writer,
     id: MutationId,
@@ -115,16 +242,23 @@ pub(crate) fn mark_confirmed(
              SET state = 'confirmed', response_node_id = ?2, response_updated_at = ?3,
                  response_body = ?4
              WHERE id = ?1",
-            params![id.0, response.node_id, response.updated_at, body],
+            params![id.0, response.node_id(), response.updated_at(), body],
         )?;
         Ok(())
     })
 }
 
-/// Step 2: upsert of the response into `cache.db`, only if it is newer than what is stored
-/// (ADR-0005 point 6). Returns whether the row changed. Repeating it changes nothing.
+/// Step 2: upsert of the response into `cache.db`, unless what is stored is newer (ADR-0005
+/// point 6; a copy with the same date replaces it, see `Newer::OrSame`). Returns whether the
+/// row was written. Repeating it changes nothing.
 pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool, DbError> {
-    Ok(!super::apply_issues(cache, vec![response])?.is_empty())
+    let changed = match response {
+        Response::Issue(issue) => super::upsert_issues(cache, vec![issue], Newer::OrSame)?,
+        Response::ProjectItem(item) => {
+            super::upsert_project_items(cache, vec![item], Newer::OrSame)?
+        }
+    };
+    Ok(!changed.is_empty())
 }
 
 /// Step 3: the entry leaves the queue.
@@ -136,10 +270,6 @@ pub(crate) fn remove(state: &Writer, id: MutationId) -> Result<(), DbError> {
 }
 
 /// The three steps in order, for the Sender once GitHub confirms.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "called by the Sender from milestone 3 on")
-)]
 pub(crate) fn confirm(
     storage: &Storage,
     id: MutationId,
@@ -159,9 +289,10 @@ pub(crate) struct Recovered {
     pub(crate) unknown: usize,
 }
 
-/// Runs on open, before anything is sent.
+/// Runs on open, before anything is sent. Refusals from the last run are forgotten.
 pub(crate) fn recover(storage: &Storage) -> Result<Recovered, DbError> {
     let unknown = storage.state.call(|c| {
+        c.execute("DELETE FROM write_queue WHERE state = 'rejected'", [])?;
         c.execute(
             "UPDATE write_queue SET state = 'unknown' WHERE state = 'sending'",
             [],
@@ -193,13 +324,7 @@ pub(crate) fn recover(storage: &Storage) -> Result<Recovered, DbError> {
 }
 
 /// The state of an entry, or `None` once it has left the queue.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read by the Sender and the overlay from milestone 3 on"
-    )
-)]
+#[cfg(test)]
 pub(crate) fn state_of(state: &Writer, id: MutationId) -> Result<Option<EntryState>, DbError> {
     state.call(move |c| {
         let text = c
@@ -219,7 +344,17 @@ mod tests {
         let mut issue = crate::github::fake::scenario::issue(1, 0);
         issue.updated_at = updated_at.to_string();
         issue.title = title.to_string();
-        issue
+        Response::Issue(issue)
+    }
+
+    const NOW: Timestamp = Timestamp(1_796_774_400_000);
+
+    /// The oldest due entry, as the Sender takes it.
+    fn take(state: &Writer) -> Option<(MutationId, String)> {
+        match take_next(state, NOW).unwrap() {
+            Next::Due { id, payload, .. } => Some((id, payload)),
+            Next::Wait(_) | Next::Empty => None,
+        }
     }
 
     fn cached(storage: &Storage) -> Option<(String, String)> {
@@ -256,10 +391,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let id = enqueue(&storage.state, "set title".into()).unwrap();
-        assert_eq!(
-            take_next(&storage.state).unwrap(),
-            Some((id, "set title".into()))
-        );
+        assert_eq!(take(&storage.state), Some((id, "set title".into())));
 
         confirm(&storage, id, response("2026-12-09T10:00:00Z", "New")).unwrap();
 
@@ -272,7 +404,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let id = enqueue(&storage.state, "set title".into()).unwrap();
-        take_next(&storage.state).unwrap();
+        take(&storage.state);
         mark_confirmed(&storage.state, id, response("2026-12-09T10:00:00Z", "New")).unwrap();
 
         let (storage, recovered) = crash_and_reopen(storage, dir.path());
@@ -286,7 +418,7 @@ mod tests {
         );
         assert_eq!(cached(&storage).unwrap().1, "New", "not lost");
         assert_eq!(queue_len(&storage), 0);
-        assert_eq!(take_next(&storage.state).unwrap(), None, "not sent again");
+        assert_eq!(take(&storage.state), None, "not sent again");
     }
 
     #[test]
@@ -294,7 +426,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let id = enqueue(&storage.state, "set title".into()).unwrap();
-        take_next(&storage.state).unwrap();
+        take(&storage.state);
         let confirmed = response("2026-12-09T10:00:00Z", "New");
         mark_confirmed(&storage.state, id, confirmed.clone()).unwrap();
         assert!(apply_response(&storage.cache, confirmed).unwrap());
@@ -307,7 +439,7 @@ mod tests {
             Some(("2026-12-09T10:00:00Z".into(), "New".into()))
         );
         assert_eq!(queue_len(&storage), 0);
-        assert_eq!(take_next(&storage.state).unwrap(), None);
+        assert_eq!(take(&storage.state), None);
     }
 
     #[test]
@@ -315,7 +447,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let id = enqueue(&storage.state, "create issue".into()).unwrap();
-        take_next(&storage.state).unwrap();
+        take(&storage.state);
 
         let (storage, recovered) = crash_and_reopen(storage, dir.path());
 
@@ -330,11 +462,7 @@ mod tests {
             state_of(&storage.state, id).unwrap(),
             Some(EntryState::Unknown)
         );
-        assert_eq!(
-            take_next(&storage.state).unwrap(),
-            None,
-            "not sent again blindly"
-        );
+        assert_eq!(take(&storage.state), None, "not sent again blindly");
     }
 
     #[test]
@@ -345,11 +473,8 @@ mod tests {
 
         let (storage, _) = crash_and_reopen(storage, dir.path());
 
-        assert_eq!(
-            take_next(&storage.state).unwrap(),
-            Some((id, "set title".into()))
-        );
-        assert_eq!(take_next(&storage.state).unwrap(), None);
+        assert_eq!(take(&storage.state), Some((id, "set title".into())));
+        assert_eq!(take(&storage.state), None);
     }
 
     #[test]
@@ -359,12 +484,92 @@ mod tests {
         // A read brought a newer version before the confirmation was applied.
         apply_response(&storage.cache, response("2026-12-09T11:00:00Z", "Newer")).unwrap();
         let id = enqueue(&storage.state, "set title".into()).unwrap();
-        take_next(&storage.state).unwrap();
+        take(&storage.state);
 
         confirm(&storage, id, response("2026-12-09T10:00:00Z", "Older")).unwrap();
 
         assert_eq!(cached(&storage).unwrap().1, "Newer");
         assert_eq!(queue_len(&storage), 0);
+    }
+
+    #[test]
+    fn a_retried_entry_waits_its_turn_and_holds_back_the_ones_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let first = enqueue(&storage.state, "first".into()).unwrap();
+        enqueue(&storage.state, "second".into()).unwrap();
+        take(&storage.state);
+        let later = Timestamp(NOW.0 + 2_000);
+        retry_later(&storage.state, first, 1, "offline".into(), later).unwrap();
+
+        assert_eq!(take_next(&storage.state, NOW).unwrap(), Next::Wait(later));
+        assert_eq!(
+            take_next(&storage.state, later).unwrap(),
+            Next::Due {
+                id: first,
+                payload: "first".into(),
+                attempts: 1
+            },
+            "the same entry, first, once its wait is over"
+        );
+        let all = entries(&storage.state).unwrap();
+        assert_eq!(all[0].error.as_deref(), Some("offline"));
+        assert_eq!(all[0].state, EntryState::Sending);
+    }
+
+    #[test]
+    fn a_rejected_entry_keeps_its_reason_until_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let id = enqueue(&storage.state, "set".into()).unwrap();
+        take(&storage.state);
+        reject(&storage.state, id, "no permission".into()).unwrap();
+
+        assert_eq!(take(&storage.state), None, "never sent again");
+        let all = entries(&storage.state).unwrap();
+        assert_eq!(all[0].state, EntryState::Rejected);
+        assert_eq!(all[0].error.as_deref(), Some("no permission"));
+
+        let (storage, _) = crash_and_reopen(storage, dir.path());
+        assert_eq!(queue_len(&storage), 0);
+    }
+
+    #[test]
+    fn an_unknown_entry_can_be_sent_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let id = enqueue(&storage.state, "set".into()).unwrap();
+        take(&storage.state);
+        let (storage, _) = crash_and_reopen(storage, dir.path());
+
+        resend(&storage.state, vec![id]).unwrap();
+
+        assert_eq!(take(&storage.state), Some((id, "set".into())));
+    }
+
+    #[test]
+    fn a_confirmed_project_item_is_finished_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let id = enqueue(&storage.state, "set".into()).unwrap();
+        take(&storage.state);
+        let item = crate::github::fake::scenario::project_item("P", 1, "Done", 5);
+        mark_confirmed(&storage.state, id, Response::ProjectItem(item)).unwrap();
+
+        let (storage, recovered) = crash_and_reopen(storage, dir.path());
+
+        assert_eq!(recovered.finished, 1);
+        let status: String = storage
+            .cache
+            .call(|c| {
+                c.query_row(
+                    "SELECT fields ->> '$.Status' FROM project_item WHERE node_id = 'PVTI_P_1'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(status, "Done");
     }
 
     #[test]

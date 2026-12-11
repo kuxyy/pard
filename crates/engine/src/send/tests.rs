@@ -1,0 +1,528 @@
+//! The write path through the facade, with `FakeGithub` and a fake clock (ADR-0005,
+//! ADR-0008, ADR-0011).
+
+use std::sync::Arc;
+
+use super::{Action, ActionError, FieldRole};
+use crate::clock::{FakeClock, Timestamp};
+use crate::github::fake::scenario::{issue, project, project_item, repo, single_select};
+use crate::github::{FakeGithub, GithubError, MUTATION_POINTS, Usage};
+use crate::model::{ItemWrite, ProjectItem, ProjectMapping};
+use crate::sync::budget::WRITES_PER_MINUTE;
+use crate::{Attention, Changed, Config, Deps, Engine, Entity, Sources};
+
+/// 2026-12-09 10:00 UTC: the scenario's items were last changed at midnight.
+const START: Timestamp = Timestamp(1_796_774_400_000 + 10 * 3_600_000);
+
+struct World {
+    dir: tempfile::TempDir,
+    github: Arc<FakeGithub>,
+    clock: Arc<FakeClock>,
+    engine: Engine,
+}
+
+/// Project P with Status and a priority called `Prioridade`. Issues 1 to `issues` are in it,
+/// with Status `Todo` and priority `Baixa`; issue `issues + 1` is not. Everything was read once.
+async fn world(issues: u64) -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    let clock = Arc::new(FakeClock::at(START));
+    github.set_clock(clock.clone());
+    github.put_project(project(
+        "P",
+        "teste marco 0",
+        vec![
+            single_select("Status", &["Backlog", "Todo", "In Progress", "Done"]),
+            single_select("Prioridade", &["Urgente", "Alta", "Média", "Baixa"]),
+        ],
+    ));
+    for n in 1..=issues + 1 {
+        github.put_issue(issue(n, 0));
+    }
+    for n in 1..=issues {
+        let mut item = project_item("P", n, "Todo", 0);
+        item.fields.insert("Prioridade".into(), "Baixa".into());
+        github.put_project_item(item);
+    }
+    let engine = open(&dir, &github, &clock);
+    engine
+        .set_sources(Sources {
+            repos: vec![repo()],
+            projects: vec!["P".into()],
+        })
+        .await
+        .unwrap();
+    let first = engine.advance(Attention::Focused).await;
+    assert_eq!(first.failed, []);
+    World {
+        dir,
+        github,
+        clock,
+        engine,
+    }
+}
+
+fn open(dir: &tempfile::TempDir, github: &Arc<FakeGithub>, clock: &Arc<FakeClock>) -> Engine {
+    Engine::open(
+        Config {
+            data_dir: dir.path().to_path_buf(),
+        },
+        Deps {
+            github: github.clone(),
+            clock: clock.clone(),
+        },
+    )
+    .unwrap()
+}
+
+fn set(engine: &Engine, n: u64, role: FieldRole, option: Option<&str>) -> Changed {
+    engine
+        .execute(Action::SetField {
+            issue_id: format!("I_{n}"),
+            project_id: "P".into(),
+            role,
+            option_id: option.map(|o| format!("O_{o}")),
+        })
+        .unwrap()
+}
+
+fn item_id(n: u64) -> String {
+    format!("PVTI_P_{n}")
+}
+
+/// Item `n` as the UI sees it.
+fn shown(engine: &Engine, n: u64) -> ProjectItem {
+    let fetched = engine
+        .fetch(Entity::ProjectItems, &[item_id(n)])
+        .unwrap()
+        .project_items;
+    let from_snapshot = engine
+        .snapshot()
+        .unwrap()
+        .project_items
+        .into_iter()
+        .find(|i| i.node_id == item_id(n))
+        .unwrap();
+    assert_eq!(
+        fetched,
+        std::slice::from_ref(&from_snapshot),
+        "fetch and snapshot agree"
+    );
+    from_snapshot
+}
+
+fn field(item: &ProjectItem, name: &str) -> Option<String> {
+    item.fields.get(name).cloned()
+}
+
+fn writes(github: &FakeGithub) -> usize {
+    github
+        .calls()
+        .iter()
+        .filter(|c| **c == "set_item_field")
+        .count()
+}
+
+fn queue_len(engine: &Engine) -> i64 {
+    engine
+        .storage
+        .state
+        .call(|c| c.query_row("SELECT count(*) FROM write_queue", [], |r| r.get(0)))
+        .unwrap()
+}
+
+/// ADR-0005 point 1 and ADR-0008 decision 1: the change shows and `changed` names it before
+/// GitHub is called at all.
+#[tokio::test]
+async fn a_change_shows_at_once_and_names_what_changed_before_github_answers() {
+    let w = world(2).await;
+    let calls = w.github.calls().len();
+
+    let changed = set(&w.engine, 1, FieldRole::Status, Some("In Progress"));
+
+    assert_eq!(changed.project_items, [item_id(1)]);
+    assert!(changed.issues.is_empty());
+    let item = shown(&w.engine, 1);
+    assert_eq!(field(&item, "Status").as_deref(), Some("In Progress"));
+    assert_eq!(item.write, Some(ItemWrite::Pending));
+    assert_eq!(
+        w.github.calls().len(),
+        calls,
+        "execute never touches the network"
+    );
+    let remote = w.github.project_item("P", &item_id(1)).unwrap();
+    assert_eq!(remote.fields["Status"], "Todo", "GitHub has not heard yet");
+    assert_eq!(shown(&w.engine, 2).write, None, "other items are untouched");
+}
+
+/// ADR-0005 point 3, AGENTS.md's "a confirmed write is never re-fetched": GitHub's answer goes
+/// to the cache, the entry leaves the queue, and nothing reads the item again for it.
+#[tokio::test]
+async fn a_confirmed_write_lands_in_the_cache_and_is_never_read_again() {
+    let w = world(2).await;
+    set(&w.engine, 1, FieldRole::Priority, Some("Alta"));
+    let reads = w.github.reads_of(&item_id(1));
+    let calls = w.github.calls().len();
+
+    let sent = w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(sent.failed, []);
+    assert_eq!(&w.github.calls()[calls..], ["set_item_field"]);
+    assert_eq!(sent.spent, Usage::graphql(MUTATION_POINTS));
+    assert_eq!(sent.changed.project_items, [item_id(1)]);
+    assert_eq!(queue_len(&w.engine), 0);
+    let item = shown(&w.engine, 1);
+    assert_eq!(field(&item, "Prioridade").as_deref(), Some("Alta"));
+    assert_eq!(item.write, None);
+    assert_eq!(
+        item.updated_at,
+        START.to_iso(),
+        "GitHub's answer, with its date"
+    );
+    assert_eq!(
+        w.github.project_item("P", &item_id(1)).unwrap().fields["Prioridade"],
+        "Alta"
+    );
+
+    // Until the Project's regular read is due, nothing at all is asked of GitHub.
+    for _ in 0..2 {
+        w.clock.advance(10_000);
+        let idle = w.engine.advance(Attention::Focused).await;
+        assert!(idle.changed.is_empty());
+    }
+    assert_eq!(&w.github.calls()[calls..], ["set_item_field"]);
+    assert_eq!(w.github.reads_of(&item_id(1)), reads, "no read of the item");
+}
+
+/// ADR-0005 point 4: GitHub refuses, the field shows its value again and the UI learns why.
+#[tokio::test]
+async fn a_refused_write_rolls_back_and_says_why() {
+    let w = world(2).await;
+    w.github.fail_next_writes(vec![GithubError::Unexpected(
+        "Resource not accessible by integration".into(),
+    )]);
+    set(&w.engine, 1, FieldRole::Priority, Some("Alta"));
+
+    let refused = w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(refused.changed.project_items, [item_id(1)]);
+    assert_eq!(refused.failed, [], "a refusal is not a failed read");
+    let item = shown(&w.engine, 1);
+    assert_eq!(field(&item, "Prioridade").as_deref(), Some("Baixa"));
+    assert_eq!(
+        item.write,
+        Some(ItemWrite::Rejected {
+            reason: "Resource not accessible by integration".into()
+        })
+    );
+
+    // Never sent again; the next change replaces the refusal.
+    w.clock.advance(60_000);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(writes(&w.github), 1);
+    set(&w.engine, 1, FieldRole::Priority, Some("Urgente"));
+    assert_eq!(shown(&w.engine, 1).write, Some(ItemWrite::Pending));
+}
+
+/// ADR-0005 point 5: the network fails, the change stays shown and is sent again later, with a
+/// growing wait driven by the clock.
+#[tokio::test]
+async fn a_network_failure_keeps_the_change_and_retries_with_growing_backoff() {
+    let w = world(2).await;
+    let offline = || GithubError::Network("connection reset".into());
+    w.github.fail_next_writes(vec![offline(), offline()]);
+    set(&w.engine, 1, FieldRole::Status, Some("In Progress"));
+
+    let first = w.engine.advance(Attention::Focused).await;
+    assert_eq!(first.next_wake, Timestamp(START.0 + 2_000));
+    assert_eq!(first.failed.len(), 1);
+    assert_eq!(first.failed[0].what, "changes sent to GitHub");
+    let item = shown(&w.engine, 1);
+    assert_eq!(field(&item, "Status").as_deref(), Some("In Progress"));
+    assert_eq!(
+        item.write,
+        Some(ItemWrite::Retrying {
+            error: "could not reach GitHub: connection reset".into()
+        })
+    );
+
+    w.clock.advance(1_999);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(writes(&w.github), 1, "not before its wait is over");
+
+    w.clock.advance(1);
+    let second = w.engine.advance(Attention::Focused).await;
+    assert_eq!(writes(&w.github), 2);
+    assert_eq!(
+        second.next_wake,
+        Timestamp(START.0 + 2_000 + 4_000),
+        "twice as long"
+    );
+
+    w.clock.advance(4_000);
+    let third = w.engine.advance(Attention::Focused).await;
+    assert_eq!(writes(&w.github), 3);
+    assert_eq!(third.failed, []);
+    assert_eq!(shown(&w.engine, 1).write, None);
+    assert_eq!(queue_len(&w.engine), 0);
+}
+
+#[test]
+fn the_wait_doubles_up_to_five_minutes() {
+    let waits: Vec<i64> = (1..=10).map(super::backoff).collect();
+    assert_eq!(
+        waits,
+        [
+            2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000, 300_000, 300_000
+        ]
+    );
+}
+
+/// ADR-0005 point 6: the next periodic read brings the item with the `updatedAt` already
+/// stored, and nothing is reported.
+#[tokio::test]
+async fn a_later_read_of_the_written_item_reports_nothing() {
+    let w = world(2).await;
+    set(&w.engine, 1, FieldRole::Status, Some("Done"));
+    w.engine.advance(Attention::Focused).await;
+    let calls = w.github.calls().len();
+
+    w.clock.advance(30_000);
+    let read = w.engine.advance(Attention::Focused).await;
+
+    assert!(
+        w.github.calls()[calls..].contains(&"list_project_items"),
+        "the regular read ran"
+    );
+    assert!(read.changed.is_empty(), "{:?}", read.changed);
+    assert_eq!(
+        field(&shown(&w.engine, 1), "Status").as_deref(),
+        Some("Done")
+    );
+}
+
+/// A queued change is in `state.db`: it survives a restart and is sent once.
+#[tokio::test]
+async fn a_queued_write_survives_a_restart_and_is_sent_once() {
+    let w = world(2).await;
+    set(&w.engine, 1, FieldRole::Status, Some("In Progress"));
+    let World {
+        dir,
+        github,
+        clock,
+        engine,
+    } = w;
+    drop(engine);
+
+    let engine = open(&dir, &github, &clock);
+    assert_eq!(
+        field(&shown(&engine, 1), "Status").as_deref(),
+        Some("In Progress"),
+        "shown again before it is sent"
+    );
+    engine.advance(Attention::Focused).await;
+    engine.advance(Attention::Focused).await;
+
+    assert_eq!(writes(&github), 1);
+    assert_eq!(
+        github.project_item("P", &item_id(1)).unwrap().fields["Status"],
+        "In Progress"
+    );
+    assert_eq!(shown(&engine, 1).write, None);
+}
+
+/// A crash while sending leaves the entry `unknown`. Setting a field twice does no harm, so it
+/// is sent again.
+#[tokio::test]
+async fn a_write_cut_by_a_crash_while_sending_is_sent_again() {
+    let w = world(2).await;
+    set(&w.engine, 1, FieldRole::Status, Some("In Progress"));
+    // The Sender took it, then the process died before GitHub answered.
+    crate::replica::write_queue::take_next(&w.engine.storage.state, START).unwrap();
+    let World {
+        dir,
+        github,
+        clock,
+        engine,
+    } = w;
+    drop(engine);
+
+    let engine = open(&dir, &github, &clock);
+    engine.advance(Attention::Focused).await;
+
+    assert_eq!(writes(&github), 1);
+    assert_eq!(
+        github.project_item("P", &item_id(1)).unwrap().fields["Status"],
+        "In Progress"
+    );
+}
+
+/// ADR-0011: the app's writes stay under 40 per minute, and the rest wait for the minute to
+/// free.
+#[tokio::test]
+async fn writes_are_paced_under_the_secondary_limits() {
+    let w = world(45).await;
+    for n in 1..=45 {
+        set(&w.engine, n, FieldRole::Priority, Some("Alta"));
+    }
+
+    // In the background the reads wait 5 minutes, so the wake shown is the Sender's.
+    let first = w.engine.advance(Attention::Background).await;
+    assert_eq!(writes(&w.github), WRITES_PER_MINUTE);
+    assert_eq!(first.next_wake, Timestamp(START.0 + 60_000));
+    assert_eq!(shown(&w.engine, 45).write, Some(ItemWrite::Pending));
+
+    w.clock.advance(30_000);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(
+        writes(&w.github),
+        WRITES_PER_MINUTE,
+        "the minute is still full"
+    );
+
+    w.clock.advance(30_000);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(writes(&w.github), 45);
+    assert_eq!(queue_len(&w.engine), 0);
+}
+
+/// architecture.md › Conflicts: GitHub changed the field after the change was made and before
+/// it was sent. GitHub's value wins, nothing is sent, and the app says so.
+#[tokio::test]
+async fn a_field_github_changed_first_keeps_githubs_value() {
+    let w = world(2).await;
+    w.clock.advance(30_000);
+    w.github
+        .fail_next_writes(vec![GithubError::Network("offline".into())]);
+    set(&w.engine, 1, FieldRole::Status, Some("In Progress"));
+    // An agent moves the issue on GitHub; this advance's read brings it in.
+    let mut moved = project_item("P", 1, "Done", 0);
+    moved.fields.insert("Prioridade".into(), "Baixa".into());
+    moved.updated_at = Timestamp(START.0 + 20_000).to_iso();
+    w.github.put_project_item(moved);
+    w.engine.advance(Attention::Focused).await;
+
+    w.clock.advance(2_000);
+    let settled = w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(writes(&w.github), 1, "only the send that failed");
+    assert_eq!(settled.changed.project_items, [item_id(1)]);
+    let item = shown(&w.engine, 1);
+    assert_eq!(field(&item, "Status").as_deref(), Some("Done"));
+    assert_eq!(
+        item.write,
+        Some(ItemWrite::Rejected {
+            reason: "Status was changed on GitHub to Done first".into()
+        })
+    );
+}
+
+/// ADR-0008 decision 3: a change GitHub already holds is not sent.
+#[tokio::test]
+async fn a_change_github_already_holds_is_not_sent() {
+    let w = world(2).await;
+    w.clock.advance(30_000);
+    w.github
+        .fail_next_writes(vec![GithubError::Network("offline".into())]);
+    set(&w.engine, 1, FieldRole::Status, Some("Done"));
+    let mut same = project_item("P", 1, "Done", 0);
+    same.fields.insert("Prioridade".into(), "Baixa".into());
+    same.updated_at = Timestamp(START.0 + 20_000).to_iso();
+    w.github.put_project_item(same);
+    w.engine.advance(Attention::Focused).await;
+
+    w.clock.advance(2_000);
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(writes(&w.github), 1, "only the send that failed");
+    assert_eq!(queue_len(&w.engine), 0);
+    let item = shown(&w.engine, 1);
+    assert_eq!(
+        (field(&item, "Status").as_deref(), item.write),
+        (Some("Done"), None)
+    );
+}
+
+#[tokio::test]
+async fn clearing_a_field_removes_its_value() {
+    let w = world(2).await;
+    set(&w.engine, 1, FieldRole::Priority, None);
+    assert_eq!(field(&shown(&w.engine, 1), "Prioridade"), None);
+
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(field(&shown(&w.engine, 1), "Prioridade"), None);
+    let remote = w.github.project_item("P", &item_id(1)).unwrap();
+    assert!(!remote.fields.contains_key("Prioridade"));
+}
+
+#[tokio::test]
+async fn the_value_already_shown_queues_nothing() {
+    let w = world(2).await;
+    assert_eq!(
+        set(&w.engine, 1, FieldRole::Status, Some("Todo")),
+        Changed::default()
+    );
+    assert_eq!(queue_len(&w.engine), 0);
+}
+
+#[tokio::test]
+async fn an_action_that_cannot_apply_says_why_and_queues_nothing() {
+    let w = world(2).await;
+    let act = |issue: u64, project: &str, role, option: Option<&str>| {
+        w.engine.execute(Action::SetField {
+            issue_id: format!("I_{issue}"),
+            project_id: project.into(),
+            role,
+            option_id: option.map(str::to_string),
+        })
+    };
+
+    assert!(matches!(
+        act(3, "P", FieldRole::Status, Some("O_Done")),
+        Err(ActionError::NotInProject { .. })
+    ));
+    assert!(matches!(
+        act(1, "Q", FieldRole::Status, Some("O_Done")),
+        Err(ActionError::ProjectNotChosen(p)) if p == "Q"
+    ));
+    assert!(matches!(
+        act(1, "P", FieldRole::Status, Some("O_Alta")),
+        Err(ActionError::UnknownOption { field, .. }) if field == "Status"
+    ));
+    w.engine
+        .set_project_mapping(
+            "P",
+            ProjectMapping {
+                status_field_id: Some("F_Status".into()),
+                priority_field_id: None,
+                cycle_field_id: None,
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        act(1, "P", FieldRole::Priority, Some("O_Alta")),
+        Err(ActionError::NoField(FieldRole::Priority))
+    ));
+    assert_eq!(queue_len(&w.engine), 0);
+}
+
+/// GitHub's `updatedAt` counts whole seconds (seen in `scripts/proof/set_item_field.rs`): two
+/// changes confirmed in the same second carry the same date, and the second one must still
+/// reach the cache.
+#[tokio::test]
+async fn two_changes_confirmed_in_the_same_second_keep_the_last() {
+    let w = world(2).await;
+    set(&w.engine, 1, FieldRole::Priority, Some("Alta"));
+    w.engine.advance(Attention::Focused).await;
+    set(&w.engine, 1, FieldRole::Priority, Some("Urgente"));
+    w.clock.advance(500);
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(writes(&w.github), 2);
+    let item = shown(&w.engine, 1);
+    assert_eq!(
+        (field(&item, "Prioridade").as_deref(), item.write),
+        (Some("Urgente"), None)
+    );
+}

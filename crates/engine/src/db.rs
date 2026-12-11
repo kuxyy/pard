@@ -142,6 +142,11 @@ const STATE_MIGRATIONS: &[&str] = &[
     // A Project's name for people, from the picker or learned on the first read. Empty for a
     // repository, or until known.
     "ALTER TABLE source ADD COLUMN title TEXT NOT NULL DEFAULT '';",
+    // The Sender (milestone 3): how many sends failed on the network, the last error (or why
+    // GitHub refused it), and when the entry may be sent again (ms since the epoch).
+    "ALTER TABLE write_queue ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE write_queue ADD COLUMN error TEXT;
+     ALTER TABLE write_queue ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").

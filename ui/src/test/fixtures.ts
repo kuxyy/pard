@@ -50,6 +50,7 @@ export function item(number: number, project: string, fields: Record<string, str
     content_id: `I_${number}`,
     fields,
     updated_at: "2026-12-09T00:00:00Z",
+    write: null,
   };
 }
 

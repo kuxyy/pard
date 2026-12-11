@@ -97,8 +97,19 @@ Consequences for milestone 3:
   - A failure before the request left (`reqwest`'s `is_connect()`, DNS) goes back to `pending` and is sent again.
   - A client timeout, a dropped connection after sending, or a `502` or `504` marks the entry `unknown`. A `4xx` rejects it.
   - The "one cheap read" for an `unknown` entry waits about 5 s, then lists the newest issues by the viewer (1 REST request) or the issue's comments with `since` set a minute before the send. It matches the exact title and body, or the exact comment body, created after the send. If it doesn't match, it reads once more about 30 s later before going back to `pending`. The search API is not used: it lags and spends its own limit.
-  - Open question for the owner: matching by exact text can merge two identical creates sent seconds apart. An invisible marker in the body (`<!-- pard:… -->`) would rule that out, but every body would carry it, and agents and the website would see it in the raw Markdown.
+  - Decided by the owner on 2026-12-11: match by exact text, with no marker in bodies ([decision log](adr/README.md#decision-log)).
 - **The Budget should not trust one GraphQL `x-ratelimit-used` reading.** Readings alternate between two counters, so the latest one can be lower than the one before. Keeping the highest `used` (lowest `remaining`) per `reset` window would avoid relaxing the pacing by mistake.
+
+## Field writes
+
+Milestone 3, slice 1. Done on 2026-12-11 with `scripts/proof/set_item_field.rs` (`cargo run -p engine --example set_item_field`) on the test Project "teste marco 0": the priority of issue #1's item was set to `Urgente`, cleared, and put back to what it was (empty). Status was not touched.
+
+| Question | Answer |
+|---|---|
+| Does the answer of `updateProjectV2ItemFieldValue` and `clearProjectV2ItemFieldValue` carry everything the cache keeps for the item? | Yes. Asking `projectV2Item { id updatedAt content { id } fieldValues(first: 100) }` with each value type's text and its field's `name` and `dataType`, and keeping the Project's own field types as the REST read does, gives the same item as a REST read of the Project right after: same fields (`Ciclo`, `Prioridade`, `Status`) and the same `updated_at`, after each of the three writes. So the Sender writes the answer to the cache and never reads the item again (ADR-0005 point 3). |
+| What does a field write cost? | 1 GraphQL point each, as in the Project proof above. |
+| How precise is the item's `updatedAt`? | Whole seconds. Two writes less than a second apart return the same `updatedAt`, so the confirmed answer replaces a stored copy with the same date (the cache's newer-only rule stays for reads). Clearing a field that is already empty does not move it. |
+| Does a whole number read the same from both APIs? | REST sends a JSON number and GraphQL a `Float`; both are kept without `.0` (`number_text`). The test Project has no number field now, so this rests on the earlier REST check and the GraphQL schema. |
 
 ## Part 2
 

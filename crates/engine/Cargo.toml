@@ -45,5 +45,9 @@ path = "../../scripts/proof/project_setup.rs"
 name = "issue_writes"
 path = "../../scripts/proof/issue_writes.rs"
 
+[[example]]
+name = "set_item_field"
+path = "../../scripts/proof/set_item_field.rs"
+
 [lints]
 workspace = true

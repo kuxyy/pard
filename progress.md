@@ -2,7 +2,7 @@
 
 Session summary: current milestone, what is in progress, next step. The official status lives in the GitHub issues; milestones live in the [roadmap](docs/roadmap/README.md). Whoever closes the session updates this file.
 
-Updated on 2026-12-10.
+Updated on 2026-12-11.
 
 ## Current milestone
 
@@ -10,8 +10,8 @@ Updated on 2026-12-10.
 
 ## State of the branches
 
-- Local `main` holds milestones 1 and 2 and ADR-0013.
-- Tests with the whole milestone: 122 Rust (109 engine lib, 3 engine integration, 10 `pard`); UI 64 unit and 37 e2e.
+- Local `main` holds milestones 1 and 2, ADR-0013 and the UI sharpen pass (contrast, filter menus, number column, `/` key chips, `pard/empty-state` lint).
+- Milestone 3 is integrated on the local branch `kuxyy/m3` (from `main`): `kuxyy/m3-proof`, `kuxyy/m3-comments` and `kuxyy/m3-fields` are merged there. Tests: 162 Rust; UI 88 unit and 49 e2e.
 - Not pushed: `origin/main` is still at the end of milestone 0b. The repository is private, so CI minutes cost money; push only when the owner asks, and run the CI checks locally.
 - `feat/1-finish`, `feat/2-list-detail`, `feat/2-ui-polish`, `kuxyy/feat-5-project-api-proof`, `kuxyy/feat-2-finish` and its child branches (`kuxyy/engine-m2`, `kuxyy/ui-m2`, `kuxyy/ui-markdown-html`, `kuxyy/docs-m2`) are in `main` and can be deleted.
 
@@ -34,6 +34,13 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 - Project names stored with the chosen Projects and shown.
 - GitHub's safe HTML subset in Markdown (`rehype-sanitize`'s default schema), so `<details>` works.
 
+## In progress in milestone 3
+
+- Done on `kuxyy/m3`: the write path (Sender, overlay, rollback, retry with backoff, recover, no re-fetch test) with status and priority changes from `S`/`P` menus; issue comments read and shown in the detail; the API proof of issue writes ([api-proof.md](docs/api-proof.md#issue-writes)).
+- Proposed, waiting for the owner: [ADR-0015](docs/adr/0015-confirmed-write-keeps-reader-cursor.md) (a confirmed write does not move a Reader's cursor).
+- Decided 2026-12-11: a timed-out create is looked up by exact text before resending.
+- Next slices: edit and create issues (`E`, `C`, the new issue into the Project), post comments, then Project writes (ADR-0013). Before the auto-add slice the owner turns on "Auto-add to project" by hand in "teste marco 0" (ADR-0013 decision 7).
+
 ## Decided on 2026-12-10, to build in milestone 3
 
 - **Projects as the home of the workflow** ([ADR-0013](docs/adr/0013-project-is-the-home-of-the-workflow.md)): create and adapt Projects, and pard's own auto-add of new issues, with the writes. The API proof is done (issue #5): GitHub's workflows cannot be turned on through the API.
@@ -48,7 +55,7 @@ Postponed by the owner: opening the app on macOS and Linux, the Linux scroll mea
 
 ## Next step
 
-- Milestone 3: [optimistic writes](docs/roadmap/03-optimistic-writes.md).
+- Milestone 3, second wave: edit and create issues, post comments ([roadmap](docs/roadmap/03-optimistic-writes.md)).
 
 ## Notes for the next session
 

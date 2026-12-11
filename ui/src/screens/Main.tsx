@@ -1,7 +1,10 @@
-import { useEffect, useMemo } from "react";
-import type { InitialReadView, PriorityIconsView, SourcesView, SyncStatus } from "../ipc/bindings.ts";
-import type { StoreState } from "../store/sync.ts";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { commands, type InitialReadView, type PriorityIconsView, type SourcesView, type SyncStatus } from "../ipc/bindings.ts";
+import { problemText } from "../ipc/use-event.ts";
+import type { StoreHandle } from "../store/use-store.ts";
 import { IssueList } from "./IssueList.tsx";
+import { FieldMenu, FieldNote, type Anchor } from "./FieldMenu.tsx";
+import { editPlan, withChange, type EditPlan, type EditTarget, type FieldChoice, type FieldRole } from "./field-edit.ts";
 import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
@@ -20,7 +23,7 @@ export interface SyncFeed {
 interface Props {
   sources: SourcesView;
   feed: SyncFeed;
-  store: StoreState;
+  store: StoreHandle;
   onOpenSources: () => void;
   onSignOut: () => void;
   /** The issue open in the detail, by key `owner/name#12`, or `null` for the list. */
@@ -69,6 +72,34 @@ export function Main({
     [store.store, openIssue, sources.projects],
   );
 
+  // S and P (and a click on the detail's status or priority): the menu, or a note saying why not.
+  const [editing, setEditing] = useState<Editing | null>(null);
+  // Where the focus goes back when the menu closes: the list, or the detail's field.
+  const returnTo = useRef<HTMLElement | null>(null);
+  const { store: current, edit: editStore, refresh } = store;
+  const editField = useCallback(
+    (key: string, role: FieldRole, anchor: Element | null) => {
+      returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setEditing({ plan: editPlan(current, key, role, projectOrder), anchor: anchorOf(anchor) });
+    },
+    [current, projectOrder],
+  );
+  const closeEditing = useCallback(() => {
+    setEditing(null);
+    returnTo.current?.focus();
+  }, []);
+  const dismissNote = useCallback(() => setEditing(null), []);
+  const pick = (target: EditTarget, choice: FieldChoice, anchor: Anchor) => {
+    closeEditing();
+    if (choice === target.current) return;
+    // Shown at once; the engine queues it and answers with `changed` (ADR-0005).
+    editStore((s) => withChange(s, target, choice));
+    commands.setIssueField(target.issueId, target.projectId, target.role, choice.id).catch((e: unknown) => {
+      refresh("ProjectItems", [target.itemId]);
+      setEditing((now) => now ?? { plan: { kind: "note", text: problemText(e) }, anchor });
+    });
+  };
+
   return (
     <main className="screen main">
       <header className="bar">
@@ -88,6 +119,7 @@ export function Main({
           store={store.store}
           projectOrder={projectOrder}
           onOpen={onOpenIssue}
+          onEditField={editField}
           open={detail === null ? null : openIssue}
           onClose={onCloseIssue}
           priorityIcons={priorityIcons}
@@ -115,8 +147,29 @@ export function Main({
             )
           }
         />
-        {detail !== null && <IssueDetail detail={detail} onOpen={onOpenIssue} onBack={onCloseIssue} priorityIcons={priorityIcons} />}
+        {detail !== null && openIssue !== null && (
+          <IssueDetail
+            detail={detail}
+            onOpen={onOpenIssue}
+            onBack={onCloseIssue}
+            onEdit={(role, anchor) => editField(openIssue, role, anchor)}
+            priorityIcons={priorityIcons}
+          />
+        )}
       </div>
+      {editing?.plan.kind === "menu" && (
+        <FieldMenu
+          key={`${editing.plan.target.key} ${editing.plan.target.role}`}
+          target={editing.plan.target}
+          anchor={editing.anchor}
+          priorityIcons={priorityIcons}
+          onPick={(choice) => editing.plan.kind === "menu" && pick(editing.plan.target, choice, editing.anchor)}
+          onClose={closeEditing}
+        />
+      )}
+      {editing?.plan.kind === "note" && (
+        <FieldNote text={editing.plan.text} anchor={editing.anchor} onClose={dismissNote} />
+      )}
 
       <section className="status" aria-label="Sync status">
         <p>
@@ -157,6 +210,22 @@ export function Main({
       </section>
     </main>
   );
+}
+
+/** An open status or priority menu, or the note shown instead, and where it opens. */
+interface Editing {
+  plan: EditPlan;
+  anchor: Anchor;
+}
+
+/** The box a menu opens under: the focused row, the detail's field, or the window's middle. */
+function anchorOf(element: Element | null): Anchor {
+  if (element !== null) {
+    const box = element.getBoundingClientRect();
+    return { left: box.left, top: box.top, bottom: box.bottom };
+  }
+  const middle = window.innerHeight / 3;
+  return { left: window.innerWidth / 2 - 105, top: middle, bottom: middle };
 }
 
 /** The first full read of each source, one row per scope, while it runs. */

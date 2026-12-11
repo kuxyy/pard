@@ -1,6 +1,6 @@
 # Milestone 3: Optimistic writes
 
-- **Status:** To do
+- **Status:** In progress
 - **Depends on:** Milestone 2
 
 ## Goal

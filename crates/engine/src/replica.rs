@@ -1,9 +1,10 @@
 //! The Replica: remote values in `cache.db`, pending mutations in the write queue (ADR-0008).
 //!
-//! Today it holds the remote side (`apply_issues`, the Readers' cursors), the reads for the UI's
-//! store (`read_issues`, `read_project_items`) and the write queue. `propose` and the overlay
-//! arrive with the features that need them.
+//! It holds the remote side (`apply_issues`, the Readers' cursors), the reads for the UI's store
+//! (`read_issues`, `read_project_items`), the write queue and the overlay of pending mutations on
+//! Project items. The Sender (`send`) proposes and settles mutations.
 
+pub(crate) mod overlay;
 pub(crate) mod write_queue;
 
 use std::collections::HashMap;
@@ -69,6 +70,19 @@ impl Changed {
             && self.comments.is_empty()
     }
 
+    /// Keeps each id once per entity, in first-seen order.
+    pub(crate) fn dedup(&mut self) {
+        for ids in [
+            &mut self.issues,
+            &mut self.project_items,
+            &mut self.links,
+            &mut self.projects,
+        ] {
+            let mut seen = std::collections::HashSet::new();
+            ids.retain(|id| seen.insert(id.clone()));
+        }
+    }
+
     pub(crate) fn extend(&mut self, other: Changed) {
         self.issues.extend(other.issues);
         self.project_items.extend(other.project_items);
@@ -78,9 +92,37 @@ impl Changed {
     }
 }
 
+/// When a copy from GitHub replaces the stored row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Newer {
+    /// A read: only a newer copy (ADR-0005 point 6), so a repeat makes no event.
+    Strictly,
+    /// The answer to pard's own write: also a copy with the same date. GitHub's `updatedAt`
+    /// counts whole seconds, so two writes in one second share it, and the later answer is the
+    /// one to keep (seen in `scripts/proof/set_item_field.rs`).
+    OrSame,
+}
+
+impl Newer {
+    fn operator(self) -> &'static str {
+        match self {
+            Newer::Strictly => ">",
+            Newer::OrSame => ">=",
+        }
+    }
+}
+
 /// Writes issues read from GitHub, in one transaction. A row changes only if the copy is newer
 /// than the stored one (ADR-0005 point 6), and only the rows that changed come back.
 pub(crate) fn apply_issues(cache: &Writer, issues: Vec<RemoteIssue>) -> Result<Changed, DbError> {
+    upsert_issues(cache, issues, Newer::Strictly)
+}
+
+pub(crate) fn upsert_issues(
+    cache: &Writer,
+    issues: Vec<RemoteIssue>,
+    newer: Newer,
+) -> Result<Changed, DbError> {
     if issues.is_empty() {
         return Ok(Changed::default());
     }
@@ -88,7 +130,7 @@ pub(crate) fn apply_issues(cache: &Writer, issues: Vec<RemoteIssue>) -> Result<C
         let tx = c.transaction()?;
         let mut changed = Vec::new();
         {
-            let mut upsert = tx.prepare_cached(
+            let mut upsert = tx.prepare_cached(&format!(
                 "INSERT INTO issue
                      (node_id, repo, number, title, body, state, labels, assignees, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
@@ -96,9 +138,10 @@ pub(crate) fn apply_issues(cache: &Writer, issues: Vec<RemoteIssue>) -> Result<C
                      repo = excluded.repo, number = excluded.number, title = excluded.title,
                      body = excluded.body, state = excluded.state, labels = excluded.labels,
                      assignees = excluded.assignees, updated_at = excluded.updated_at
-                 WHERE excluded.updated_at > issue.updated_at
+                 WHERE excluded.updated_at {} issue.updated_at
                  RETURNING node_id",
-            )?;
+                newer.operator()
+            ))?;
             for issue in issues {
                 let labels = to_json(&issue.labels)?;
                 let assignees = to_json(&issue.assignees)?;
@@ -186,6 +229,14 @@ pub(crate) fn apply_project_items(
     cache: &Writer,
     items: Vec<RemoteProjectItem>,
 ) -> Result<Changed, DbError> {
+    upsert_project_items(cache, items, Newer::Strictly)
+}
+
+pub(crate) fn upsert_project_items(
+    cache: &Writer,
+    items: Vec<RemoteProjectItem>,
+    newer: Newer,
+) -> Result<Changed, DbError> {
     if items.is_empty() {
         return Ok(Changed::default());
     }
@@ -193,15 +244,16 @@ pub(crate) fn apply_project_items(
         let tx = c.transaction()?;
         let mut changed = Vec::new();
         {
-            let mut upsert = tx.prepare_cached(
+            let mut upsert = tx.prepare_cached(&format!(
                 "INSERT INTO project_item (node_id, project_id, content_id, fields, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (node_id) DO UPDATE SET
                      project_id = excluded.project_id, content_id = excluded.content_id,
                      fields = excluded.fields, updated_at = excluded.updated_at
-                 WHERE excluded.updated_at > project_item.updated_at
+                 WHERE excluded.updated_at {} project_item.updated_at
                  RETURNING node_id",
-            )?;
+                newer.operator()
+            ))?;
             for item in items {
                 let fields = serde_json::to_string(&item.fields)
                     .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
@@ -429,9 +481,48 @@ pub(crate) fn read_project_items(
             content_id: row.get(2)?,
             fields: serde_json::from_str(&fields).map_err(|e| bad_text(3, e))?,
             updated_at: row.get(4)?,
+            write: None,
         });
     }
     Ok(items)
+}
+
+/// One Project item as GitHub last gave it, whatever the chosen sources; `None` when the cache
+/// does not have it.
+pub(crate) fn read_item(conn: &Connection, node_id: &str) -> rusqlite::Result<Option<ProjectItem>> {
+    conn.query_row(
+        "SELECT node_id, project_id, content_id, fields, updated_at FROM project_item
+         WHERE node_id = ?1",
+        [node_id],
+        |row| {
+            let fields: String = row.get(3)?;
+            Ok(ProjectItem {
+                node_id: row.get(0)?,
+                project_id: row.get(1)?,
+                content_id: row.get(2)?,
+                fields: serde_json::from_str(&fields).map_err(|e| bad_text(3, e))?,
+                updated_at: row.get(4)?,
+                write: None,
+            })
+        },
+    )
+    .optional()
+}
+
+/// The `node_id` of the item of `project_id` whose content is the issue `issue_id`, if the
+/// cache has one.
+pub(crate) fn item_of_issue(
+    conn: &Connection,
+    project_id: &str,
+    issue_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT node_id FROM project_item WHERE project_id = ?1 AND content_id = ?2
+         ORDER BY node_id LIMIT 1",
+        [project_id, issue_id],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 /// Replaces a Project's title and fields with the ones read, in one transaction. Comes back as

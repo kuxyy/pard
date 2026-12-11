@@ -382,6 +382,16 @@ impl Scheduler {
         advanced
     }
 
+    /// Sends the due writes (`send::send_due`), paced by the same Budget as the reads.
+    pub(crate) async fn send(&mut self, storage: &Storage) -> crate::send::Sent {
+        let now = self.clock.now();
+        let sent =
+            crate::send::send_due(self.github.as_ref(), storage, now, &mut self.budget).await;
+        let fresh = self.observe_rate_limits();
+        Self::save_usage(&storage.cache, now, sent.spent, fresh);
+        sent
+    }
+
     /// Counts a call made outside the Readers (the sources picker) against the Budget.
     pub(crate) fn record(&mut self, cache: &Writer, usage: Usage) {
         let now = self.clock.now();

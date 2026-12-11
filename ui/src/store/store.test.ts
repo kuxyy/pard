@@ -254,3 +254,26 @@ test("a fetched comment is edited in place, a new one joins its issue and a miss
   // Issues leave the comments alone.
   assert.equal(applyFetched(after, "Issues", ["I_1"], { issues: [issue(1)], project_items: [], projects: [], comments: [] }).comments, after.comments);
 });
+
+test("an edit shows at once, and the engine's copy that follows replaces it", async () => {
+  const engine = fakeEngine();
+  const states: StoreState[] = [];
+  const sync = storeSync(engine.source, (s) => states.push(s));
+  // Before the snapshot there is nothing to edit.
+  sync.edit((s) => ({ ...s, issues: new Map() }));
+  assert.equal(states.length, 0);
+
+  const loading = sync.load();
+  (await asked(engine)).resolve(SNAPSHOT);
+  await loading;
+  const changing = sync.changed("Issues", ["I_2"]);
+  await settle();
+  sync.edit((s) => ({ ...s, issues: new Map([...s.issues].map(([id, i]) => [id, { ...i, title: `${i.title}!` }])) }));
+  assert.equal(issueById(states.at(-1)?.store ?? EMPTY_STORE, "I_1")?.title, "Issue 1!", "without waiting for the fetch");
+
+  (await asked(engine)).resolve({ issues: [issue(2, "From the engine")], project_items: [], projects: [], comments: [] });
+  await changing;
+  const last = states.at(-1)?.store ?? EMPTY_STORE;
+  assert.equal(issueById(last, "I_2")?.title, "From the engine");
+  assert.equal(issueById(last, "I_1")?.title, "Issue 1!");
+});

@@ -1,4 +1,4 @@
-import type { IssueView, PriorityLevelView, StatusMeaningView } from "../ipc/bindings.ts";
+import type { IssueView, ItemWriteView, PriorityLevelView, StatusMeaningView } from "../ipc/bindings.ts";
 import { allIssues, issueKey, itemsOfIssue, projectById, type Project, type ProjectItem, type Store } from "../store/store.ts";
 
 // The issue list (docs/prd.md › Screens): grouped by Project status, filtered by label, priority,
@@ -27,6 +27,8 @@ export interface ListIssue {
   cycle: string | null;
   /** The priority's marker: from the Project's priority options, else from the value's name. */
   level: PriorityLevel;
+  /** The latest change made in pard to that Project's item, while unsettled or refused. */
+  write: ItemWriteView | null;
 }
 
 /** The colour family of a status or priority marker, one of the `status/*` and `priority/*` tokens. */
@@ -98,11 +100,17 @@ export function mappedValues(
  */
 export function listIssues(store: Store, projectOrder: readonly string[]): ListIssue[] {
   return allIssues(store).map((issue) => {
-    const { status, priority, cycle, project } = mappedValues(
-      store,
-      orderedItems(store, issue.node_id, projectOrder)[0],
-    );
-    return { issue, key: issueKey(issue), status, priority, cycle, level: projectPriorityLevel(project, priority) };
+    const item = orderedItems(store, issue.node_id, projectOrder)[0];
+    const { status, priority, cycle, project } = mappedValues(store, item);
+    return {
+      issue,
+      key: issueKey(issue),
+      status,
+      priority,
+      cycle,
+      level: projectPriorityLevel(project, priority),
+      write: item?.write ?? null,
+    };
   });
 }
 
@@ -298,15 +306,20 @@ export function buildRows(issues: readonly ListIssue[], projects: readonly Proje
   let position = 0;
   for (const name of names) {
     const members = groups.get(name) ?? [];
+    // `updated_at` is GitHub's ISO text, ordered as plain text; keys by number through one collator
+    // (a `localeCompare` with options builds one per call: too slow for 2,000 issues).
     members.sort(
       (a, b) =>
-        b.issue.updated_at.localeCompare(a.issue.updated_at) || a.key.localeCompare(b.key, "en", { numeric: true }),
+        (a.issue.updated_at < b.issue.updated_at ? 1 : a.issue.updated_at > b.issue.updated_at ? -1 : 0) ||
+        KEY_ORDER.compare(a.key, b.key),
     );
     rows.push({ kind: "group", name, count: members.length, tone: tone(name) });
     for (const item of members) rows.push({ kind: "issue", item, group: name, position: ++position });
   }
   return rows;
 }
+
+const KEY_ORDER = new Intl.Collator("en", { numeric: true });
 
 /** The issue's short key in the list: the repository's name without the owner, and the number. */
 export function numberLabel(issue: { repo: string; number: number }): string {
@@ -349,7 +362,7 @@ export function moveFocus(rows: readonly Row[], key: string | null, step: number
 }
 
 /** What a key press does on the list; `null` lets the browser have it. */
-export type ListAction = "down" | "up" | "open" | "search" | "leave" | "clear-search";
+export type ListAction = "down" | "up" | "open" | "search" | "leave" | "clear-search" | "status" | "priority";
 
 /**
  * The list's keys. `field` says where the key was pressed: the text filter, another form control
@@ -380,6 +393,12 @@ export function listAction(
       return "open";
     case "/":
       return "search";
+    case "s":
+    case "S":
+      return "status";
+    case "p":
+    case "P":
+      return "priority";
     default:
       return null;
   }
@@ -389,12 +408,26 @@ export function listAction(
 export function shortDate(iso: string, now: Date, timeZone?: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  const year = (d: Date) => new Intl.DateTimeFormat("en", { year: "numeric", timeZone }).format(d);
-  const sameYear = year(date) === year(now);
-  return new Intl.DateTimeFormat("en", {
-    month: "short",
-    day: "numeric",
-    year: sameYear ? undefined : "numeric",
-    timeZone,
-  }).format(date);
+  const year = formatter("year", timeZone);
+  const sameYear = year.format(date) === year.format(now);
+  return formatter(sameYear ? "day" : "day-year", timeZone).format(date);
+}
+
+// Building an `Intl.DateTimeFormat` costs far more than using one, and every visible row asks
+// for its date on each render: one per shape and time zone, kept.
+const FORMATS = {
+  year: { year: "numeric" },
+  day: { month: "short", day: "numeric" },
+  "day-year": { month: "short", day: "numeric", year: "numeric" },
+} as const satisfies Record<string, Intl.DateTimeFormatOptions>;
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function formatter(shape: keyof typeof FORMATS, timeZone: string | undefined): Intl.DateTimeFormat {
+  const key = `${shape} ${timeZone ?? ""}`;
+  let made = formatters.get(key);
+  if (made === undefined) {
+    made = new Intl.DateTimeFormat("en", { ...FORMATS[shape], timeZone });
+    formatters.set(key, made);
+  }
+  return made;
 }

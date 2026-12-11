@@ -9,11 +9,12 @@ export function failure(message: string): Failure {
   return { $error: message };
 }
 
-/** What the preference and mapping commands answer when a test does not say. */
+/** What the preference, mapping and field commands answer when a test does not say. */
 const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   priority_icons: "Lines",
   set_priority_icons: null,
   set_project_mapping: null,
+  set_issue_field: null,
 };
 
 /** One command call the page made, with its arguments. */
@@ -177,14 +178,23 @@ export function issueView(number: number, title = `Issue ${number}`) {
   };
 }
 
+/** Where the latest change made in pard to an item stands, as the engine reports it. */
+export type WriteView = { state: "Pending" } | { state: "Retrying"; error: string } | { state: "Rejected"; reason: string };
+
 /** A Project item of the issue `I_${number}` as `snapshot` and `fetch` return it. */
-export function itemView(number: number, project: string, fields: Record<string, string>) {
+export function itemView(
+  number: number,
+  project: string,
+  fields: Record<string, string>,
+  write: WriteView | null = null,
+) {
   return {
     node_id: `PVTI_${project}_${number}`,
     project_id: project,
     content_id: `I_${number}`,
     fields,
     updated_at: "2026-12-09T00:00:00Z",
+    write,
   };
 }
 

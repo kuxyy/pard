@@ -396,8 +396,49 @@ pub struct ProjectItemView {
     pub project_id: String,
     /// The issue's `node_id`; `null` for a draft item.
     pub content_id: Option<String>,
+    /// A pending change already shows here.
     pub fields: std::collections::BTreeMap<String, String>,
     pub updated_at: String,
+    /// The latest change made in pard, while it is not settled, or the last one GitHub refused.
+    pub write: Option<ItemWriteView>,
+}
+
+/// Where the latest change made in pard to a Project item stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "state")]
+pub enum ItemWriteView {
+    /// Not answered by GitHub yet.
+    Pending,
+    /// GitHub could not be reached; it is sent again later.
+    Retrying { error: String },
+    /// GitHub refused it, or changed the field first: the field shows GitHub's value again.
+    Rejected { reason: String },
+}
+
+impl ItemWriteView {
+    fn from_engine(write: engine::model::ItemWrite) -> Self {
+        match write {
+            engine::model::ItemWrite::Pending => ItemWriteView::Pending,
+            engine::model::ItemWrite::Retrying { error } => ItemWriteView::Retrying { error },
+            engine::model::ItemWrite::Rejected { reason } => ItemWriteView::Rejected { reason },
+        }
+    }
+}
+
+/// Which of pard's fields a change sets, through the Project's mapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum FieldRoleView {
+    Status,
+    Priority,
+}
+
+impl FieldRoleView {
+    fn to_engine(self) -> engine::FieldRole {
+        match self {
+            FieldRoleView::Status => engine::FieldRole::Status,
+            FieldRoleView::Priority => engine::FieldRole::Priority,
+        }
+    }
 }
 
 /// A comment on an issue. Its issue is `repo` and `issue_number`, so the UI finds it by key
@@ -476,6 +517,7 @@ impl SnapshotView {
                     content_id: p.content_id,
                     fields: p.fields,
                     updated_at: p.updated_at,
+                    write: p.write.map(ItemWriteView::from_engine),
                 })
                 .collect(),
             projects: snapshot
@@ -829,14 +871,46 @@ async fn set_project_mapping(
     Ok(())
 }
 
-fn report(app: &AppHandle, advanced: &Advanced) {
-    for (entity, ids) in advanced.changed.by_entity() {
+/// Sets an issue's status or priority in a chosen Project: an option of the mapped field, or
+/// `null` to clear it. Never waits on GitHub: the UI hears `changed` for the item at once, and
+/// the change is sent in the background (ADR-0005). Fails, with nothing queued, when the issue
+/// has no item in that Project or the option is not the field's.
+#[tauri::command]
+async fn set_issue_field(
+    app: AppHandle,
+    state: State<'_, App>,
+    issue_id: String,
+    project_id: String,
+    role: FieldRoleView,
+    option_id: Option<String>,
+) -> Result<(), String> {
+    let changed = state
+        .engine
+        .execute(engine::Action::SetField {
+            issue_id,
+            project_id,
+            role: role.to_engine(),
+            option_id,
+        })
+        .map_err(|e| e.to_string())?;
+    emit_changed(&app, &changed);
+    // The Sender runs in `advance`.
+    state.wake.notify_one();
+    Ok(())
+}
+
+fn emit_changed(app: &AppHandle, changed: &engine::Changed) {
+    for (entity, ids) in changed.by_entity() {
         let _sent = Changed {
             entity: Entity::from_engine(entity),
             ids: ids.to_vec(),
         }
         .emit(app);
     }
+}
+
+fn report(app: &AppHandle, advanced: &Advanced) {
+    emit_changed(app, &advanced.changed);
     let did_something =
         advanced.spent != engine::github::Usage::NONE || !advanced.failed.is_empty();
     if did_something {
@@ -918,7 +992,8 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             fetch,
             priority_icons,
             set_priority_icons,
-            set_project_mapping
+            set_project_mapping,
+            set_issue_field
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
@@ -1089,6 +1164,7 @@ mod tests {
             ]
             .into(),
             updated_at: "2026-12-09T00:00:00Z".into(),
+            write: None,
         }
     }
 
@@ -1205,6 +1281,7 @@ mod tests {
                     "content_id": "I_7",
                     "fields": {"Priority": "P1", "Status": "In progress"},
                     "updated_at": "2026-12-09T00:00:00Z",
+                    "write": null,
                 }],
                 "projects": [{
                     "id": "PVT_roadmap",
@@ -1259,6 +1336,47 @@ mod tests {
                     "updated_at": "2026-12-09T11:00:00Z",
                 }],
             })
+        );
+    }
+
+    #[test]
+    fn an_items_write_state_reaches_the_ui_tagged() {
+        use engine::model::ItemWrite;
+        let cases = [
+            (ItemWrite::Pending, serde_json::json!({"state": "Pending"})),
+            (
+                ItemWrite::Retrying {
+                    error: "offline".into(),
+                },
+                serde_json::json!({"state": "Retrying", "error": "offline"}),
+            ),
+            (
+                ItemWrite::Rejected {
+                    reason: "no access".into(),
+                },
+                serde_json::json!({"state": "Rejected", "reason": "no access"}),
+            ),
+        ];
+        for (write, json) in cases {
+            let mut written = item(7);
+            written.write = Some(write);
+            let view = SnapshotView::from_engine(engine::Snapshot {
+                project_items: vec![written],
+                ..engine::Snapshot::default()
+            });
+            assert_eq!(
+                serde_json::to_value(&view.project_items[0].write).unwrap(),
+                json
+            );
+        }
+    }
+
+    #[test]
+    fn a_field_role_maps_to_the_engine() {
+        assert_eq!(FieldRoleView::Status.to_engine(), engine::FieldRole::Status);
+        assert_eq!(
+            FieldRoleView::Priority.to_engine(),
+            engine::FieldRole::Priority
         );
     }
 
