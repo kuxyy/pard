@@ -7,6 +7,9 @@
 //!              └─ timeout → unknown → one cheap read → confirmed (found) | pending (not found)
 //! ```
 //!
+//! The oldest entry that is `pending` or `unknown` goes first, and the ones after it wait: an
+//! `unknown` create is looked up ([`Next::Unknown`]) before anything queued after it is sent.
+//!
 //! Confirming touches both files, and no transaction is atomic across them in WAL mode. So it
 //! takes three ordered steps, each safe to repeat after a crash:
 //!
@@ -127,12 +130,27 @@ impl EntryState {
 /// Adds a mutation as `pending`. `payload` is opaque here; the Sender defines it
 /// (`send::Mutation`).
 pub(crate) fn enqueue(state: &Writer, payload: String) -> Result<MutationId, DbError> {
+    enqueue_all(state, vec![payload]).map(|ids| ids[0])
+}
+
+/// Adds mutations as `pending`, in this order, in one transaction: a create and the steps that
+/// depend on it are queued together or not at all.
+pub(crate) fn enqueue_all(
+    state: &Writer,
+    payloads: Vec<String>,
+) -> Result<Vec<MutationId>, DbError> {
     state.call(move |c| {
-        c.execute(
-            "INSERT INTO write_queue (state, payload) VALUES ('pending', ?1)",
-            [payload],
-        )?;
-        Ok(MutationId(c.last_insert_rowid()))
+        let tx = c.transaction()?;
+        let mut ids = Vec::with_capacity(payloads.len());
+        for payload in payloads {
+            tx.execute(
+                "INSERT INTO write_queue (state, payload) VALUES ('pending', ?1)",
+                [payload],
+            )?;
+            ids.push(MutationId(tx.last_insert_rowid()));
+        }
+        tx.commit()?;
+        Ok(ids)
     })
 }
 
@@ -145,8 +163,8 @@ pub(crate) enum Next {
         payload: String,
         attempts: u32,
     },
-    /// The oldest `pending` entry waits until then (a backoff); the ones after it wait too, so
-    /// the queue keeps its order.
+    /// The oldest `pending` or `unknown` entry waits until then (a backoff, or the time to look
+    /// up a create or a post); the ones after it wait too, so the queue keeps its order.
     Wait(Timestamp),
     /// The oldest unsettled entry is `unknown` (sent, its answer lost) and its wait is over:
     /// the Sender must find out whether GitHub has it. It stays `unknown` meanwhile, and the
@@ -226,6 +244,57 @@ pub(crate) fn retry_later(
     })
 }
 
+/// Replaces an entry's payload, in whatever state it is: the Sender's note of when it sent a
+/// create, before sending it.
+pub(crate) fn rewrite(state: &Writer, id: MutationId, payload: String) -> Result<(), DbError> {
+    state.call(move |c| {
+        c.execute(
+            "UPDATE write_queue SET payload = ?2 WHERE id = ?1",
+            params![id.0, payload],
+        )?;
+        Ok(())
+    })
+}
+
+/// No answer came for an entry that must not be sent twice blindly (a create): it becomes, or
+/// stays, `unknown` with `payload`, is looked up at `not_before`, and keeps `error` for the UI.
+pub(crate) fn look_up_later(
+    state: &Writer,
+    id: MutationId,
+    payload: String,
+    attempts: u32,
+    error: String,
+    not_before: Timestamp,
+) -> Result<(), DbError> {
+    state.call(move |c| {
+        c.execute(
+            "UPDATE write_queue
+             SET state = 'unknown', payload = ?2, attempts = ?3, error = ?4, not_before = ?5
+             WHERE id = ?1",
+            params![id.0, payload, attempts, error, not_before.0],
+        )?;
+        Ok(())
+    })
+}
+
+/// An `unknown` entry was looked up and not found: it is `pending` again with `payload`, to be
+/// sent again at once, and keeps `error` for the UI.
+pub(crate) fn send_again(
+    state: &Writer,
+    id: MutationId,
+    payload: String,
+    error: String,
+) -> Result<(), DbError> {
+    state.call(move |c| {
+        c.execute(
+            "UPDATE write_queue SET state = 'pending', payload = ?2, error = ?3, not_before = 0
+             WHERE id = ?1",
+            params![id.0, payload, error],
+        )?;
+        Ok(())
+    })
+}
+
 /// GitHub refused the entry, or changed the field first: it leaves the overlay and keeps
 /// `reason` for the UI.
 pub(crate) fn reject(state: &Writer, id: MutationId, reason: String) -> Result<(), DbError> {
@@ -240,12 +309,24 @@ pub(crate) fn reject_and_rewrite(
     reason: String,
     rewrites: Vec<(MutationId, String)>,
 ) -> Result<(), DbError> {
+    reject_all_and_rewrite(state, vec![(id, reason)], rewrites)
+}
+
+/// [`reject_and_rewrite`] for several entries at once: a refused create and the steps that
+/// depended on it.
+pub(crate) fn reject_all_and_rewrite(
+    state: &Writer,
+    rejected: Vec<(MutationId, String)>,
+    rewrites: Vec<(MutationId, String)>,
+) -> Result<(), DbError> {
     state.call(move |c| {
         let tx = c.transaction()?;
-        tx.execute(
-            "UPDATE write_queue SET state = 'rejected', error = ?2 WHERE id = ?1",
-            params![id.0, reason],
-        )?;
+        for (id, reason) in &rejected {
+            tx.execute(
+                "UPDATE write_queue SET state = 'rejected', error = ?2 WHERE id = ?1",
+                params![id.0, reason],
+            )?;
+        }
         for (later, payload) in &rewrites {
             tx.execute(
                 "UPDATE write_queue SET payload = ?2 WHERE id = ?1 AND state <> 'rejected'",
@@ -375,21 +456,41 @@ pub(crate) fn mark_unknown(
 
 /// Step 1: the entry becomes `confirmed` and keeps the response, so steps 2 and 3 can be
 /// finished after a crash without asking GitHub again.
+#[cfg(test)]
 pub(crate) fn mark_confirmed(
     state: &Writer,
     id: MutationId,
     response: Response,
 ) -> Result<(), DbError> {
+    mark_confirmed_and_rewrite(state, id, response, Vec::new())
+}
+
+/// Step 1, and in the same transaction later entries get a new payload: those that named a
+/// created issue or item by its temporary id now name GitHub's, so they never wait on an id
+/// that is gone, even after a crash.
+pub(crate) fn mark_confirmed_and_rewrite(
+    state: &Writer,
+    id: MutationId,
+    response: Response,
+    rewrites: Vec<(MutationId, String)>,
+) -> Result<(), DbError> {
     state.call(move |c| {
         let body = serde_json::to_string(&response).map_err(to_sql_error)?;
-        c.execute(
+        let tx = c.transaction()?;
+        tx.execute(
             "UPDATE write_queue
              SET state = 'confirmed', response_node_id = ?2, response_updated_at = ?3,
                  response_body = ?4
              WHERE id = ?1",
             params![id.0, response.node_id(), response.updated_at(), body],
         )?;
-        Ok(())
+        for (later, payload) in &rewrites {
+            tx.execute(
+                "UPDATE write_queue SET payload = ?2 WHERE id = ?1",
+                params![later.0, payload],
+            )?;
+        }
+        tx.commit()
     })
 }
 
@@ -429,7 +530,17 @@ pub(crate) fn confirm(
     id: MutationId,
     response: Response,
 ) -> Result<(), DbError> {
-    mark_confirmed(&storage.state, id, response.clone())?;
+    confirm_and_rewrite(storage, id, response, Vec::new())
+}
+
+/// [`confirm`], with step 1 rewriting later entries ([`mark_confirmed_and_rewrite`]).
+pub(crate) fn confirm_and_rewrite(
+    storage: &Storage,
+    id: MutationId,
+    response: Response,
+    rewrites: Vec<(MutationId, String)>,
+) -> Result<(), DbError> {
+    mark_confirmed_and_rewrite(&storage.state, id, response.clone(), rewrites)?;
     apply_response(&storage.cache, response)?;
     remove(&storage.state, id)
 }
@@ -754,5 +865,81 @@ mod tests {
             )
         });
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn an_unknown_entry_is_looked_up_before_anything_after_it_is_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let create = enqueue(&storage.state, "create".into()).unwrap();
+        enqueue(&storage.state, "set status".into()).unwrap();
+        take(&storage.state);
+        let later = Timestamp(NOW.0 + 5_000);
+        look_up_later(
+            &storage.state,
+            create,
+            "create, sent".into(),
+            0,
+            "no answer".into(),
+            later,
+        )
+        .unwrap();
+
+        assert_eq!(
+            take_next(&storage.state, NOW).unwrap(),
+            Next::Wait(later),
+            "the entry after it waits too"
+        );
+        assert_eq!(
+            take_next(&storage.state, later).unwrap(),
+            Next::Unknown {
+                id: create,
+                payload: "create, sent".into(),
+                attempts: 0
+            },
+            "looked up, not sent"
+        );
+        assert_eq!(
+            state_of(&storage.state, create).unwrap(),
+            Some(EntryState::Unknown)
+        );
+
+        send_again(&storage.state, create, "create".into(), "not found".into()).unwrap();
+        assert_eq!(take(&storage.state), Some((create, "create".into())));
+    }
+
+    #[test]
+    fn a_chain_is_queued_in_order_in_one_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let ids = enqueue_all(&storage.state, vec!["create".into(), "add".into()]).unwrap();
+        assert_eq!(ids.len(), 2);
+        assert!(ids[0].0 < ids[1].0);
+        let payloads: Vec<String> = entries(&storage.state)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.payload)
+            .collect();
+        assert_eq!(payloads, ["create", "add"]);
+    }
+
+    #[test]
+    fn a_confirmation_hands_the_new_ids_to_later_entries_in_step_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let ids = enqueue_all(&storage.state, vec!["create".into(), "add new-1".into()]).unwrap();
+        take(&storage.state);
+        mark_confirmed_and_rewrite(
+            &storage.state,
+            ids[0],
+            response("2026-12-09T10:00:00Z", "New"),
+            vec![(ids[1], "add I_1".into())],
+        )
+        .unwrap();
+
+        let (storage, _) = crash_and_reopen(storage, dir.path());
+
+        assert_eq!(cached(&storage).unwrap().1, "New");
+        assert_eq!(take(&storage.state), Some((ids[1], "add I_1".into())));
     }
 }

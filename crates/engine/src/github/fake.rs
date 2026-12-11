@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use super::{
     AvailablePage, AvailableProject, AvailableRepo, BoxFuture, COMMENTS_PER_PAGE, CommentEdit,
-    CommentsPage, CommentsQuery, Conditional, Github, GithubError, ISSUES_PER_PAGE,
-    IssueCommentsQuery, IssuesPage, IssuesQuery, ItemFieldChange, LINKS_PAGE_POINTS,
-    LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewComment,
-    PROJECT_ITEMS_PER_PAGE, PostedComment, ProjectItemsPage, ProjectItemsQuery, RateReading,
-    RateResource, Usage, Viewer,
+    CommentsPage, CommentsQuery, Conditional, CreatedIssueQuery, Github, GithubError,
+    ISSUES_PER_PAGE, IssueCommentsQuery, IssueEdit, IssuesPage, IssuesQuery, ItemFieldChange,
+    LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewComment,
+    NewIssue, PROJECT_ITEMS_PER_PAGE, PostedComment, ProjectAdd, ProjectItemsPage,
+    ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
 };
 use crate::clock::Clock;
 use crate::model::{
@@ -60,6 +60,12 @@ struct State {
     lost_answers: usize,
     /// Counts the comments writes created, for their ids.
     last_comment_id: u64,
+    /// When each issue created through `create_issue` was created, by `node_id`, and by whom.
+    created: BTreeMap<String, (crate::clock::Timestamp, String)>,
+    /// A new issue shows in `find_created_issue` only this long after its create, as GitHub's
+    /// list lags (api-proof.md › Issue writes).
+    lookup_lag_ms: i64,
+    clock_behind_ms: i64,
 }
 
 #[derive(Debug, Default)]
@@ -226,6 +232,42 @@ impl FakeGithub {
     /// gets `NoAnswer`, as after a timeout. Charged like a write that answered.
     pub fn lose_next_answers(&self, count: usize) {
         self.lock().lost_answers += count;
+    }
+
+    /// A created issue shows in `find_created_issue` only `ms` after its create.
+    pub fn set_lookup_lag(&self, ms: i64) {
+        self.lock().lookup_lag_ms = ms;
+    }
+
+    /// GitHub's clock is `ms` behind pard's: a created issue's `created_at` is that much earlier
+    /// than the time pard sent it.
+    pub fn set_clock_behind(&self, ms: i64) {
+        self.lock().clock_behind_ms = ms;
+    }
+
+    /// An issue as GitHub holds it now, by `node_id`.
+    pub fn issue_by_id(&self, node_id: &str) -> Option<RemoteIssue> {
+        self.lock()
+            .repos
+            .values()
+            .flat_map(|r| r.issues.values())
+            .find(|i| i.node_id == node_id)
+            .cloned()
+    }
+
+    /// Every issue of `repo` with this title, as GitHub holds them now.
+    pub fn issues_titled(&self, repo: &RepoRef, title: &str) -> Vec<RemoteIssue> {
+        self.lock()
+            .repos
+            .get(repo)
+            .map(|r| {
+                r.issues
+                    .values()
+                    .filter(|i| i.title == title)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The issue comments GitHub holds on `repo#issue`, oldest first.
@@ -600,28 +642,7 @@ impl Github for FakeGithub {
     ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>> {
         Box::pin(async move {
             let mut state = self.lock();
-            if let Some(error) = state.write_failures.pop_front() {
-                state.calls.push(("set_item_field", Usage::NONE));
-                return Err(error);
-            }
-            let usage = Usage::graphql(MUTATION_POINTS);
-            state.calls.push(("set_item_field", usage));
-            state.writes_done += 1;
-            let done = state.writes_done;
-            let now_due: Vec<RateReading> = state
-                .rates_after_writes
-                .iter()
-                .filter(|(after, _)| *after == done)
-                .map(|(_, reading)| *reading)
-                .collect();
-            for reading in now_due {
-                state.rates.insert(reading.resource, reading);
-            }
-            let now = state
-                .clock
-                .as_ref()
-                .map(|c| c.now().to_iso())
-                .ok_or_else(|| GithubError::Unexpected("the fake has no clock to write".into()))?;
+            let now = state.begin_write("set_item_field")?;
             let field = state
                 .project_meta
                 .get(&change.project_id)
@@ -655,8 +676,170 @@ impl Github for FakeGithub {
                 None => item.fields.remove(&field.name),
             };
             item.updated_at = now;
+            let item = item.clone();
+            state.answer(item)
+        })
+    }
+
+    fn edit_issue(
+        &self,
+        edit: IssueEdit,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let now = state.begin_write("edit_issue")?;
+            let issue = state
+                .issue_mut(&edit.issue_id)
+                .ok_or_else(|| GithubError::NotFound(edit.issue_id.clone()))?;
+            if let Some(title) = edit.title {
+                issue.title = title;
+            }
+            if let Some(body) = edit.body {
+                issue.body = body;
+            }
+            issue.updated_at = now;
+            let issue = issue.clone();
+            state.answer(issue)
+        })
+    }
+
+    fn set_issue_state(
+        &self,
+        issue_id: String,
+        to: IssueState,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let now = state.begin_write("set_issue_state")?;
+            let issue = state
+                .issue_mut(&issue_id)
+                .ok_or_else(|| GithubError::NotFound(issue_id.clone()))?;
+            issue.state = to;
+            issue.updated_at = now;
+            let issue = issue.clone();
+            state.answer(issue)
+        })
+    }
+
+    fn create_issue(
+        &self,
+        new: NewIssue,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let now = state.begin_write("create_issue")?;
+            let at = state
+                .clock
+                .as_ref()
+                .map_or(crate::clock::Timestamp(0), |c| c.now());
+            let login = state
+                .viewer
+                .as_ref()
+                .map(|v| v.login.clone())
+                .unwrap_or_default();
+            let Some(repo) = state.repos.get_mut(&new.repo) else {
+                return Err(GithubError::NotFound(new.repo.full_name()));
+            };
+            let number = repo
+                .issues
+                .keys()
+                .chain(repo.pull_requests.keys())
+                .max()
+                .copied()
+                .unwrap_or(0)
+                + 1;
+            // Like the scenario's issues; enough while a test creates in one repository.
+            let issue = RemoteIssue {
+                node_id: format!("I_{number}"),
+                repo: new.repo.clone(),
+                number,
+                title: new.title,
+                body: new.body,
+                state: IssueState::Open,
+                labels: vec![],
+                assignees: vec![],
+                updated_at: now.clone(),
+            };
+            repo.issues.insert(number, issue.clone());
+            let at = crate::clock::Timestamp(at.0 - state.clock_behind_ms);
+            state.created.insert(issue.node_id.clone(), (at, login));
+            state.answer(issue)
+        })
+    }
+
+    fn add_to_project(
+        &self,
+        add: ProjectAdd,
+    ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let now = state.begin_write("add_to_project")?;
+            let items = state
+                .projects
+                .get_mut(&add.project_id)
+                .ok_or_else(|| GithubError::NotFound(add.project_id.clone()))?;
+            let item = match items
+                .iter()
+                .find(|i| i.content_id.as_deref() == Some(add.content_id.as_str()))
+            {
+                // GitHub answers the item already there.
+                Some(existing) => existing.clone(),
+                None => {
+                    let item = RemoteProjectItem {
+                        node_id: format!(
+                            "PVTI_{}_{}",
+                            add.project_id,
+                            add.content_id.trim_start_matches("I_")
+                        ),
+                        project_id: add.project_id.clone(),
+                        content_id: Some(add.content_id.clone()),
+                        fields: BTreeMap::new(),
+                        updated_at: now,
+                    };
+                    items.push(item.clone());
+                    item
+                }
+            };
+            state.answer(item)
+        })
+    }
+
+    fn find_created_issue(
+        &self,
+        query: CreatedIssueQuery,
+    ) -> BoxFuture<'_, Result<Metered<Option<RemoteIssue>>, GithubError>> {
+        Box::pin(async move {
+            self.scripted_failure("find_created_issue", &query.repo)?;
+            let mut state = self.lock();
+            let usage = Usage::rest(1);
+            state.calls.push(("find_created_issue", usage));
+            let now = state.clock.as_ref().map(|c| c.now());
+            let login = state
+                .viewer
+                .as_ref()
+                .map(|v| v.login.clone())
+                .unwrap_or_default();
+            let lag = state.lookup_lag_ms;
+            let shown =
+                |created: crate::clock::Timestamp| now.is_none_or(|now| created.0 + lag <= now.0);
+            let found = state.repos.get(&query.repo).and_then(|repo| {
+                repo.issues
+                    .values()
+                    .filter(|i| i.title == query.title && i.body == query.body)
+                    .find(|i| {
+                        state.created.get(&i.node_id).is_some_and(|(created, by)| {
+                            *by == login
+                                && created.to_iso() >= query.created_since
+                                && shown(*created)
+                        })
+                    })
+                    .cloned()
+            });
+            if let Some(issue) = &found {
+                state.read_ids.push(issue.node_id.clone());
+            }
             Ok(Metered {
-                value: item.clone(),
+                value: found,
                 usage,
             })
         })
@@ -668,7 +851,7 @@ impl Github for FakeGithub {
     ) -> BoxFuture<'_, Result<Metered<PostedComment>, GithubError>> {
         Box::pin(async move {
             let mut state = self.lock();
-            let (usage, lost) = state.begin_write("add_comment")?;
+            let (usage, lost) = state.begin_comment_write("add_comment")?;
             let now = state.now()?;
             let viewer = state.viewer.clone().ok_or(GithubError::Unauthorized)?;
             state.last_comment_id += 1;
@@ -717,7 +900,7 @@ impl Github for FakeGithub {
     ) -> BoxFuture<'_, Result<Metered<Comment>, GithubError>> {
         Box::pin(async move {
             let mut state = self.lock();
-            let (usage, lost) = state.begin_write("update_comment")?;
+            let (usage, lost) = state.begin_comment_write("update_comment")?;
             let now = state.now()?;
             let comment = state
                 .repos
@@ -744,7 +927,7 @@ impl Github for FakeGithub {
     ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
         Box::pin(async move {
             let mut state = self.lock();
-            let (usage, lost) = state.begin_write("delete_comment")?;
+            let (usage, lost) = state.begin_comment_write("delete_comment")?;
             let now = state.now()?;
             let repo = state
                 .repos
@@ -795,19 +978,13 @@ impl Github for FakeGithub {
 }
 
 impl State {
-    /// A write starts: the next scripted failure, if any, else it is charged and counted.
-    /// Returns what it costs and whether its answer is to be lost.
-    fn begin_write(&mut self, name: &'static str) -> Result<(Usage, bool), GithubError> {
-        if let Some(error) = self.write_failures.pop_front() {
-            self.calls.push((name, Usage::NONE));
-            return Err(error);
-        }
-        let usage = Usage::graphql(MUTATION_POINTS);
-        self.calls.push((name, usage));
-        self.writes_done += 1;
+    /// A comment write starts ([`State::begin_write`]). Returns what it costs and whether its
+    /// answer is to be lost.
+    fn begin_comment_write(&mut self, name: &'static str) -> Result<(Usage, bool), GithubError> {
+        self.begin_write(name)?;
         let lost = self.lost_answers > 0;
         self.lost_answers = self.lost_answers.saturating_sub(1);
-        Ok((usage, lost))
+        Ok((Usage::graphql(MUTATION_POINTS), lost))
     }
 
     /// GitHub's time, for what a write stamps.
@@ -825,6 +1002,52 @@ fn listed_etag<T: std::fmt::Debug>(listed: &[T]) -> String {
     let mut hasher = DefaultHasher::new();
     format!("{listed:?}").hash(&mut hasher);
     format!("W/\"{:016x}\"", hasher.finish())
+}
+
+impl State {
+    /// The start of every write: a scripted failure, else the write is charged and counted, and
+    /// the readings due after it take effect. Returns GitHub's time for `updatedAt`.
+    fn begin_write(&mut self, name: &'static str) -> Result<String, GithubError> {
+        if let Some(error) = self.write_failures.pop_front() {
+            self.calls.push((name, Usage::NONE));
+            return Err(error);
+        }
+        self.calls.push((name, Usage::graphql(MUTATION_POINTS)));
+        self.writes_done += 1;
+        let done = self.writes_done;
+        let now_due: Vec<RateReading> = self
+            .rates_after_writes
+            .iter()
+            .filter(|(after, _)| *after == done)
+            .map(|(_, reading)| *reading)
+            .collect();
+        for reading in now_due {
+            self.rates.insert(reading.resource, reading);
+        }
+        self.clock
+            .as_ref()
+            .map(|c| c.now().to_iso())
+            .ok_or_else(|| GithubError::Unexpected("the fake has no clock to write".into()))
+    }
+
+    /// The end of a write that went through: its answer, or `NoAnswer` when the test lost it.
+    fn answer<T>(&mut self, value: T) -> Result<Metered<T>, GithubError> {
+        if self.lost_answers > 0 {
+            self.lost_answers -= 1;
+            return Err(GithubError::NoAnswer("timed out waiting for GitHub".into()));
+        }
+        Ok(Metered {
+            value,
+            usage: Usage::graphql(MUTATION_POINTS),
+        })
+    }
+
+    fn issue_mut(&mut self, node_id: &str) -> Option<&mut RemoteIssue> {
+        self.repos
+            .values_mut()
+            .flat_map(|r| r.issues.values_mut())
+            .find(|i| i.node_id == node_id)
+    }
 }
 
 /// A weak ETag over a page's items and their issues, stable across runs.
@@ -990,6 +1213,7 @@ pub(crate) mod scenario {
             id: id.to_string(),
             title: title.to_string(),
             fields,
+            repositories: vec![repo()],
         }
     }
 

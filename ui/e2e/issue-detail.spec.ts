@@ -133,7 +133,7 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   await expect(issues(page)).toBeHidden();
 
   await expect(d.getByRole("heading", { level: 1, name: "Fix the sync loop" })).toBeVisible();
-  await expect(d.locator(".detail-meta")).toHaveText("Open");
+  await expect(d.locator(".detail-meta .state-badge")).toHaveText("Open");
   const body = d.getByLabel("Description");
   await expect(body.getByRole("heading", { level: 2, name: "Why" })).toBeVisible();
   await expect(body.locator("strong").first()).toHaveText("stalls");
@@ -494,7 +494,7 @@ test("an issue from a repository not chosen shows its mapped fields and each Pro
   await expect(selected(page)).toHaveAttribute("data-key", "acme/elsewhere#7");
   await page.keyboard.press("Enter");
   const d = detailOf(page, "acme/elsewhere#7");
-  await expect(d.locator(".detail-meta")).toHaveText("Open");
+  await expect(d.locator(".detail-meta .state-badge")).toHaveText("Open");
   await expect(d.getByLabel("Description").locator("strong")).toHaveText("another");
   const side = d.getByRole("complementary", { name: "Fields" });
   const properties = side.getByLabel("Properties");

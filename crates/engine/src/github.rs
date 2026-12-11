@@ -11,7 +11,7 @@ use std::pin::Pin;
 pub use fake::FakeGithub;
 
 use crate::model::{
-    Comment, RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
+    Comment, IssueState, RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
 };
 
 /// A boxed future, so `Github` can be used as `dyn Github`.
@@ -124,6 +124,8 @@ pub enum GithubError {
         /// From `x-ratelimit-reset`.
         reset_at: Option<crate::clock::Timestamp>,
     },
+    /// The request never reached GitHub (no connection, DNS): nothing was done, so it can be
+    /// sent again.
     #[error("could not reach GitHub: {0}")]
     Network(String),
     /// A write left, and no answer came back: a client timeout, a connection dropped after the
@@ -303,6 +305,43 @@ pub struct ItemFieldChange {
     pub option_id: Option<String>,
 }
 
+/// Changes an issue's title, body or both: GraphQL `updateIssue`. `None` leaves a field as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueEdit {
+    pub issue_id: String,
+    pub title: Option<String>,
+    pub body: Option<String>,
+}
+
+/// Creates an issue: GraphQL `createIssue`, without `projectV2Ids` (it would add the item after
+/// answering, so there would be no item to confirm; api-proof.md › Issue writes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewIssue {
+    pub repo: RepoRef,
+    pub title: String,
+    pub body: String,
+}
+
+/// Adds an issue to a Project: GraphQL `addProjectV2ItemById`, which answers the item at once.
+/// Adding an issue already in the Project answers its existing item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectAdd {
+    pub project_id: String,
+    pub content_id: String,
+}
+
+/// Looks for an issue a create may have made although its answer never came: one by the
+/// signed-in user, in `repo`, created at or after `created_since`, with exactly this title and
+/// body (decision log, 2026-12-11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedIssueQuery {
+    pub repo: RepoRef,
+    /// GitHub's ISO 8601 UTC text.
+    pub created_since: String,
+    pub title: String,
+    pub body: String,
+}
+
 /// What one GraphQL mutation costs of the hourly limit: 1 point, measured on every mutation of
 /// the Project proof (api-proof.md › Create and adapt Projects). A mutation cannot ask for
 /// `rateLimit { cost }`.
@@ -402,6 +441,43 @@ pub trait Github: Send + Sync {
         &self,
         change: ItemFieldChange,
     ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>>;
+
+    /// Changes an issue's title or body and answers the issue with every field the cache keeps.
+    /// [`MUTATION_POINTS`] GraphQL points.
+    fn edit_issue(
+        &self,
+        edit: IssueEdit,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>>;
+
+    /// Closes (`closeIssue`, as completed) or reopens (`reopenIssue`) an issue and answers it with
+    /// every field the cache keeps. [`MUTATION_POINTS`] GraphQL points.
+    fn set_issue_state(
+        &self,
+        issue_id: String,
+        state: IssueState,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>>;
+
+    /// Creates an issue and answers it with every field the cache keeps. Not idempotent: GitHub
+    /// has no idempotency key. [`MUTATION_POINTS`] GraphQL points, plus what finding the
+    /// repository's id costs the first time.
+    fn create_issue(
+        &self,
+        new: NewIssue,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>>;
+
+    /// Adds an issue to a Project and answers the item with every field the cache keeps.
+    /// [`MUTATION_POINTS`] GraphQL points.
+    fn add_to_project(
+        &self,
+        add: ProjectAdd,
+    ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>>;
+
+    /// The issue a create left without an answer, if GitHub shows it. 1 REST request (the
+    /// newest issues by the signed-in user), plus finding the user's login the first time.
+    fn find_created_issue(
+        &self,
+        query: CreatedIssueQuery,
+    ) -> BoxFuture<'_, Result<Metered<Option<RemoteIssue>>, GithubError>>;
 
     /// Posts a comment and answers it with every column the cache keeps, plus the issue's new
     /// `updatedAt`. [`MUTATION_POINTS`]. Not idempotent: GitHub has no idempotency key, so a

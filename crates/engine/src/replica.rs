@@ -31,6 +31,16 @@ pub struct Changed {
     pub projects: Vec<String>,
     /// Issue comments written or edited.
     pub comments: Vec<String>,
+    /// Issues created in pard that GitHub confirmed: the temporary `node_id` they were shown
+    /// with, and GitHub's. Both are also in `issues`.
+    pub created: Vec<Created>,
+}
+
+/// An issue created in pard took GitHub's `node_id` (ADR-0008 decision 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Created {
+    pub temporary_id: String,
+    pub node_id: String,
 }
 
 /// What a `changed { entity, ids }` event names (ADR-0006).
@@ -69,6 +79,7 @@ impl Changed {
             && self.links.is_empty()
             && self.projects.is_empty()
             && self.comments.is_empty()
+            && self.created.is_empty()
     }
 
     /// Keeps each id once per entity, in first-seen order.
@@ -83,6 +94,8 @@ impl Changed {
             let mut seen = std::collections::HashSet::new();
             ids.retain(|id| seen.insert(id.clone()));
         }
+        let mut seen = std::collections::HashSet::new();
+        self.created.retain(|c| seen.insert(c.temporary_id.clone()));
     }
 
     pub(crate) fn extend(&mut self, other: Changed) {
@@ -91,6 +104,7 @@ impl Changed {
         self.links.extend(other.links);
         self.projects.extend(other.projects);
         self.comments.extend(other.comments);
+        self.created.extend(other.created);
     }
 }
 
@@ -515,9 +529,47 @@ pub(crate) fn read_issues(
             updated_at: row.get(8)?,
             sub_issues,
             blocked_by,
+            write: None,
         });
     }
     Ok(issues)
+}
+
+/// One issue as GitHub last gave it, whatever the chosen sources; `None` when the cache does not
+/// have it.
+pub(crate) fn read_issue(
+    conn: &Connection,
+    node_id: &str,
+) -> rusqlite::Result<Option<RemoteIssue>> {
+    conn.query_row(
+        "SELECT node_id, repo, number, title, body, state, labels, assignees, updated_at
+         FROM issue WHERE node_id = ?1",
+        [node_id],
+        |row| {
+            let repo: String = row.get(1)?;
+            let repo = repo
+                .split_once('/')
+                .map(|(owner, name)| RepoRef::new(owner, name))
+                .ok_or_else(|| bad_text(1, format!("{repo} is not owner/name")))?;
+            let labels: String = row.get(6)?;
+            let assignees: String = row.get(7)?;
+            Ok(RemoteIssue {
+                node_id: row.get(0)?,
+                repo,
+                number: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                title: row.get(3)?,
+                body: row.get(4)?,
+                state: match row.get_ref(5)?.as_str()? {
+                    "open" => IssueState::Open,
+                    _ => IssueState::Closed,
+                },
+                labels: serde_json::from_str(&labels).map_err(|e| bad_text(6, e))?,
+                assignees: serde_json::from_str(&assignees).map_err(|e| bad_text(7, e))?,
+                updated_at: row.get(8)?,
+            })
+        },
+    )
+    .optional()
 }
 
 /// The comments of `repos` (as `owner/name`), by issue and then oldest first. With `only`, just
@@ -644,9 +696,10 @@ pub(crate) fn apply_project(cache: &Writer, project: RemoteProject) -> Result<Ch
             return Ok(Changed::default());
         }
         tx.execute(
-            "INSERT INTO project (id, title) VALUES (?1, ?2)
-             ON CONFLICT (id) DO UPDATE SET title = excluded.title",
-            params![project.id, project.title],
+            "INSERT INTO project (id, title, repositories) VALUES (?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET
+                 title = excluded.title, repositories = excluded.repositories",
+            params![project.id, project.title, to_json(&project.repositories)?],
         )?;
         tx.execute(
             "DELETE FROM project_field WHERE project_id = ?1",
@@ -678,14 +731,18 @@ pub(crate) fn apply_project(cache: &Writer, project: RemoteProject) -> Result<Ch
 
 /// A Project's title and fields as last read, or `None` if they were never read.
 pub(crate) fn read_project(conn: &Connection, id: &str) -> rusqlite::Result<Option<RemoteProject>> {
-    let title: Option<String> = conn
-        .query_row("SELECT title FROM project WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT title, repositories FROM project WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?;
-    let Some(title) = title else {
+    let Some((title, repositories)) = row else {
         return Ok(None);
     };
+    let repositories: Vec<RepoRef> =
+        serde_json::from_str(&repositories).map_err(|e| bad_text(1, e))?;
     let mut stmt = conn.prepare_cached(
         "SELECT field_id, name, data_type, options, iterations FROM project_field
          WHERE project_id = ?1 ORDER BY position",
@@ -709,6 +766,7 @@ pub(crate) fn read_project(conn: &Connection, id: &str) -> rusqlite::Result<Opti
         id: id.to_string(),
         title,
         fields,
+        repositories,
     }))
 }
 
@@ -816,6 +874,7 @@ mod tests {
             links: twice(&["I_3"]),
             projects: twice(&["PVT_1"]),
             comments: twice(&["IC_1", "IC_2"]),
+            created: vec![],
         };
 
         changed.dedup();
@@ -828,6 +887,7 @@ mod tests {
                 links: vec!["I_3".into()],
                 projects: vec!["PVT_1".into()],
                 comments: vec!["IC_1".into(), "IC_2".into()],
+                created: vec![],
             }
         );
     }

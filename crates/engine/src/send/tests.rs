@@ -12,18 +12,18 @@ use crate::sync::budget::WRITES_PER_MINUTE;
 use crate::{Attention, Changed, Config, Deps, Engine, Entity, Sources};
 
 /// 2026-12-09 10:00 UTC: the scenario's items were last changed at midnight.
-const START: Timestamp = Timestamp(1_796_774_400_000 + 10 * 3_600_000);
+pub(super) const START: Timestamp = Timestamp(1_796_774_400_000 + 10 * 3_600_000);
 
-struct World {
-    dir: tempfile::TempDir,
-    github: Arc<FakeGithub>,
-    clock: Arc<FakeClock>,
-    engine: Engine,
+pub(super) struct World {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) github: Arc<FakeGithub>,
+    pub(super) clock: Arc<FakeClock>,
+    pub(super) engine: Engine,
 }
 
 /// Project P with Status and a priority called `Prioridade`. Issues 1 to `issues` are in it,
 /// with Status `Todo` and priority `Baixa`; issue `issues + 1` is not. Everything was read once.
-async fn world(issues: u64) -> World {
+pub(super) async fn world(issues: u64) -> World {
     let dir = tempfile::tempdir().unwrap();
     let github = Arc::new(FakeGithub::signed_in("octo"));
     let clock = Arc::new(FakeClock::at(START));
@@ -62,7 +62,11 @@ async fn world(issues: u64) -> World {
     }
 }
 
-fn open(dir: &tempfile::TempDir, github: &Arc<FakeGithub>, clock: &Arc<FakeClock>) -> Engine {
+pub(super) fn open(
+    dir: &tempfile::TempDir,
+    github: &Arc<FakeGithub>,
+    clock: &Arc<FakeClock>,
+) -> Engine {
     Engine::open(
         Config {
             data_dir: dir.path().to_path_buf(),
@@ -75,7 +79,7 @@ fn open(dir: &tempfile::TempDir, github: &Arc<FakeGithub>, clock: &Arc<FakeClock
     .unwrap()
 }
 
-fn set(engine: &Engine, n: u64, role: FieldRole, option: Option<&str>) -> Changed {
+pub(super) fn set(engine: &Engine, n: u64, role: FieldRole, option: Option<&str>) -> Changed {
     engine
         .execute(Action::SetField {
             issue_id: format!("I_{n}"),
@@ -86,12 +90,12 @@ fn set(engine: &Engine, n: u64, role: FieldRole, option: Option<&str>) -> Change
         .unwrap()
 }
 
-fn item_id(n: u64) -> String {
+pub(super) fn item_id(n: u64) -> String {
     format!("PVTI_P_{n}")
 }
 
 /// Item `n` as the UI sees it.
-fn shown(engine: &Engine, n: u64) -> ProjectItem {
+pub(super) fn shown(engine: &Engine, n: u64) -> ProjectItem {
     let fetched = engine
         .fetch(Entity::ProjectItems, &[item_id(n)])
         .unwrap()
@@ -111,11 +115,11 @@ fn shown(engine: &Engine, n: u64) -> ProjectItem {
     from_snapshot
 }
 
-fn field(item: &ProjectItem, name: &str) -> Option<String> {
+pub(super) fn field(item: &ProjectItem, name: &str) -> Option<String> {
     item.fields.get(name).cloned()
 }
 
-fn writes(github: &FakeGithub) -> usize {
+pub(super) fn writes(github: &FakeGithub) -> usize {
     github
         .calls()
         .iter()
@@ -123,7 +127,7 @@ fn writes(github: &FakeGithub) -> usize {
         .count()
 }
 
-fn queue_len(engine: &Engine) -> i64 {
+pub(super) fn queue_len(engine: &Engine) -> i64 {
     engine
         .storage
         .state

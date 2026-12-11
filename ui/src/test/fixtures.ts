@@ -1,15 +1,14 @@
 // Engine answers for the unit tests, in the shapes of src/ipc/bindings.ts.
 
 import type {
-  IssueView,
   MappedPriorityOptionView,
   MappedStatusOptionView,
   ProjectFieldView,
 } from "../ipc/bindings.ts";
-import type { Comment, Project, ProjectItem } from "../store/store.ts";
+import type { Comment, Issue, Project, ProjectItem } from "../store/store.ts";
 
 /** Issue `number` of kuxyy/pard, open, with nothing set. */
-export function issue(number: number, extra: Partial<IssueView> = {}): IssueView {
+export function issue(number: number, extra: Partial<Issue> = {}): Issue {
   return {
     node_id: `I_${number}`,
     repo: "kuxyy/pard",
@@ -22,6 +21,7 @@ export function issue(number: number, extra: Partial<IssueView> = {}): IssueView
     updated_at: "2026-12-09T00:00:00Z",
     sub_issues: [],
     blocked_by: [],
+    write: null,
     ...extra,
   };
 }
@@ -96,6 +96,7 @@ export function project(
     cycleName?: string | null;
     cycles?: readonly string[];
     extraFields?: readonly ProjectFieldView[];
+    repositories?: readonly string[];
   } = {},
 ): Project {
   const status = options.status ?? [];
@@ -124,6 +125,7 @@ export function project(
     priority_options: priority.map(([name, level], at) => ({ id: `${id}_priority_${at}`, name, level })),
     iterations: cycleName === null ? [] : (fields.find((f) => f.data_type === "Iteration")?.iterations ?? []),
     fields_loaded: true,
+    repositories: [...(options.repositories ?? ["kuxyy/pard"])],
   };
 }
 
@@ -141,5 +143,6 @@ export function unreadProject(id: string, title = ""): Project {
     priority_options: [],
     iterations: [],
     fields_loaded: false,
+    repositories: [],
   };
 }

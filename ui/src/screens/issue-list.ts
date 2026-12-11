@@ -1,5 +1,5 @@
-import type { IssueView, ItemWriteView, PriorityLevelView, StatusMeaningView } from "../ipc/bindings.ts";
-import { allIssues, issueKey, itemsOfIssue, projectById, type Project, type ProjectItem, type Store } from "../store/store.ts";
+import type { ItemWriteView, PriorityLevelView, StatusMeaningView } from "../ipc/bindings.ts";
+import { allIssues, issueKey, itemsOfIssue, projectById, type Issue, type Project, type ProjectItem, type Store } from "../store/store.ts";
 
 // The issue list (docs/prd.md › Screens): grouped by Project status, filtered by label, priority,
 // cycle and text, moved through with J/K. Pure: the screen only renders what these functions
@@ -18,7 +18,7 @@ export const CLOSED = "Closed";
 
 /** An issue as the list shows it. */
 export interface ListIssue {
-  issue: IssueView;
+  issue: Issue;
   /** `owner/name#12`: what focus and `onOpen` use. */
   key: string;
   /** From the first chosen Project that holds the issue; `null` when none sets it. */
@@ -27,7 +27,10 @@ export interface ListIssue {
   cycle: string | null;
   /** The priority's marker: from the Project's priority options, else from the value's name. */
   level: PriorityLevel;
-  /** The latest change made in pard to that Project's item, while unsettled or refused. */
+  /**
+   * The latest change made in pard to the issue (title, body, state, creation), else to that
+   * Project's item, while unsettled or refused.
+   */
   write: ItemWriteView | null;
 }
 
@@ -109,7 +112,8 @@ export function listIssues(store: Store, projectOrder: readonly string[]): ListI
       priority,
       cycle,
       level: projectPriorityLevel(project, priority),
-      write: item?.write ?? null,
+      // The issue's own change (title, body, state, creation) first, else its item's.
+      write: issue.write ?? item?.write ?? null,
     };
   });
 }
@@ -323,7 +327,8 @@ const KEY_ORDER = new Intl.Collator("en", { numeric: true });
 
 /** The issue's short key in the list: the repository's name without the owner, and the number. */
 export function numberLabel(issue: { repo: string; number: number }): string {
-  return `${issue.repo.slice(issue.repo.indexOf("/") + 1)}#${issue.number}`;
+  // A new issue shows `#new` until GitHub gives it its number.
+  return `${issue.repo.slice(issue.repo.indexOf("/") + 1)}#${issue.number === 0 ? "new" : issue.number}`;
 }
 
 /**
@@ -362,14 +367,24 @@ export function moveFocus(rows: readonly Row[], key: string | null, step: number
 }
 
 /** What a key press does on the list; `null` lets the browser have it. */
-export type ListAction = "down" | "up" | "open" | "search" | "leave" | "clear-search" | "status" | "priority";
+export type ListAction =
+  | "down"
+  | "up"
+  | "open"
+  | "search"
+  | "leave"
+  | "clear-search"
+  | "status"
+  | "priority"
+  | "edit"
+  | "create";
 
 /**
  * The list's keys. `field` says where the key was pressed: the text filter, another form control
  * (a filter menu), or neither. Single letters never fire while typing in a field.
  */
 export function listAction(
-  e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean },
+  e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey?: boolean },
   field: "search" | "control" | null,
   searchText: string,
 ): ListAction | null {
@@ -399,6 +414,13 @@ export function listAction(
     case "p":
     case "P":
       return "priority";
+    case "e":
+    case "E":
+      return "edit";
+    case "c":
+    case "C":
+      // Shift+C closes or reopens in the detail; on the list it does nothing yet.
+      return e.shiftKey === true ? null : "create";
     default:
       return null;
   }

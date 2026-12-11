@@ -27,11 +27,16 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 | [ADR-0012: Documents are sent with `createCommitOnBranch`](0012-documents-sent-with-create-commit-on-branch.md) | Accepted (2026-12-09) |
 | [ADR-0013: The Project is the home of the workflow, and pard adds new issues to it](0013-project-is-the-home-of-the-workflow.md) | Accepted (2026-12-10) |
 | [ADR-0015: A confirmed write does not move a Reader's cursor](0015-confirmed-write-keeps-reader-cursor.md) | Accepted (2026-12-11) |
+| [ADR-0016: Creating an issue is a chain of queue entries with temporary ids](0016-issue-create-is-a-chain-of-queue-entries.md) | Proposed (2026-12-11) |
 
 ## Decision log
 
 | Date | Decision | Detail |
 |---|---|---|
+| 2026-12-11 | `Shift+C` in the issue detail closes an open issue and reopens a closed one, with a button beside the state doing the same; it reads the Shift key, not the letter's case, so Caps Lock and `C` alone (create) never close an issue. Proposed by the milestone 3 slice 3 worker. | [architecture.md](../architecture.md#how-the-code-is-today) |
+| 2026-12-11 | `E` edits the title and a plain Markdown body in the detail (on the list it opens the detail to edit); each changed text is its own write, so a conflict on one keeps the other. `Ctrl+Enter` saves; `Esc` leaves at once with nothing changed and asks first otherwise. | [architecture.md](../architecture.md#how-the-code-is-today) |
+| 2026-12-11 | No answer at all (a client timeout, a dropped connection after sending, a `502` or `504`) is `GithubError::NoAnswer`: a create becomes `unknown` and is looked up, as a post does; any other write, which sets a value, is sent again like a network failure. The lookup takes issues created up to 60 s before the send, since GitHub's clock and this computer's may differ. | [api-proof.md](../api-proof.md#issue-writes-through-the-adapter) |
+| 2026-12-11 | The new-issue form starts on the first chosen Project's only linked repository, else the last one an issue went to (`state.db` preference `last_issue_repo`), else the first; a Project's linked repositories go to `cache.db` (schema 10) from the layout query. A refused create stays in the list with its text and GitHub's reason until the next start. | [architecture.md](../architecture.md#how-the-code-is-today) |
 | 2026-12-11 | A comments read that brings a lost post (the viewer's comment on the same issue, identical body, created after the send) settles it at once as found, by the lookup's rule, instead of waiting for the lookup, so the comment never shows twice. The strict order behind a lost post stays. | [architecture.md](../architecture.md#how-the-code-is-today) |
 | 2026-12-11 | `R` (reply) focuses the comment box from the issue detail; `C` stays the PRD's create. In the box `Ctrl+Enter` (`Cmd+Enter` on macOS) posts and `Esc` leaves keeping the text, which is the issue's draft in `state.db`. | [architecture.md](../architecture.md#how-the-code-is-today) |
 | 2026-12-11 | A post whose answer was lost holds every write queued after it until it settles (found, refused, or sent again after two lookups), so a resend never lands after a later comment. Chosen over letting other targets' writes pass it; the cost is up to about 30 s of held writes after a lost answer. | [architecture.md](../architecture.md#how-the-code-is-today) |

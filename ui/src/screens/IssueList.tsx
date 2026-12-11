@@ -57,6 +57,16 @@ interface Props {
    */
   open: string | null;
   onClose: () => void;
+  /** `E` on the focused issue, or on the open one in the detail: its title and description. */
+  onEditIssue: (key: string) => void;
+  /** `C`, on the list or in the detail: the new-issue form. */
+  onCreate: () => void;
+  /** `Shift+C` in the detail: closes or reopens the open issue. */
+  onToggleState: (key: string) => void;
+  /** While an editor or the new-issue form has the keys, the list and the detail have none. */
+  keysOff: boolean;
+  /** An issue to focus, such as one just created; a new value moves the focus to it. */
+  reveal: string | null;
   /** Shown in the middle of the list while the sources hold no issue. */
   empty: ReactNode;
   /** The priority icon style (a preference), and its change from the Display menu. */
@@ -85,6 +95,11 @@ export function IssueList({
   onEditField,
   open,
   onClose,
+  onEditIssue,
+  onCreate,
+  onToggleState,
+  keysOff,
+  reveal,
   empty,
   priorityIcons,
   onPriorityIcons,
@@ -96,6 +111,11 @@ export function IssueList({
   if (open !== followed) {
     setFollowed(open);
     if (open !== null) setFocused(open);
+  }
+  const [revealKey, setRevealKey] = useState(reveal);
+  if (reveal !== revealKey) {
+    setRevealKey(reveal);
+    if (reveal !== null) setFocused(reveal);
   }
   const covered = open !== null;
   const [scrollTop, setScrollTop] = useState(0);
@@ -140,6 +160,13 @@ export function IssueList({
 
   useEffect(() => scroller.current?.focus(), []);
 
+  // Back from the new-issue form over the list: the keys return to the list.
+  const wasOff = useRef(keysOff);
+  useEffect(() => {
+    if (wasOff.current && !keysOff && !covered) scroller.current?.focus();
+    wasOff.current = keysOff;
+  }, [keysOff, covered]);
+
   // Back from the detail: the keys return to the list, at the scroll it had.
   const wasCovered = useRef(covered);
   useEffect(() => {
@@ -177,6 +204,7 @@ export function IssueList({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (keysOff) return;
       const target = e.target instanceof HTMLElement ? e.target : null;
       if (open !== null) {
         const action = detailAction(e, isTyping(target));
@@ -184,6 +212,18 @@ export function IssueList({
         e.preventDefault();
         if (action === "back") {
           onClose();
+          return;
+        }
+        if (action === "edit") {
+          onEditIssue(open);
+          return;
+        }
+        if (action === "create") {
+          onCreate();
+          return;
+        }
+        if (action === "toggle-state") {
+          onToggleState(open);
           return;
         }
         if (action === "comment") {
@@ -222,6 +262,12 @@ export function IssueList({
         case "open":
           if (activeKey !== null) onOpen(activeKey);
           break;
+        case "edit":
+          if (activeKey !== null) onEditIssue(activeKey);
+          break;
+        case "create":
+          onCreate();
+          break;
         case "status":
         case "priority":
           if (activeKey !== null) {
@@ -244,7 +290,21 @@ export function IssueList({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [rows, activeKey, active, filters.text, onOpen, onEditField, filter, open, onClose]);
+  }, [
+    rows,
+    activeKey,
+    active,
+    filters.text,
+    onOpen,
+    onEditField,
+    filter,
+    open,
+    onClose,
+    onEditIssue,
+    onCreate,
+    onToggleState,
+    keysOff,
+  ]);
 
   const { start, end } = visibleRange(offsets, scrollTop, viewport, OVERSCAN);
   const rendered: { row: Row; index: number }[] = [];

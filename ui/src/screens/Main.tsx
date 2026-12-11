@@ -9,6 +9,18 @@ import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
 import { initialReadPercent, initialReadRunning, initialReadText } from "./initial-read.ts";
+import { issueByKey, issueKey } from "../store/store.ts";
+import { cannotWrite, textChange, toggled, withState, withText } from "./issue-edit.ts";
+import { NewIssue } from "./NewIssue.tsx";
+import {
+  chosenProjects,
+  projectArgument,
+  repoChoices,
+  temporaryId,
+  temporaryItemId,
+  withNewIssue,
+  type NewIssueDraft,
+} from "./new-issue.ts";
 import { useCommentWrites } from "./use-comment-writes.ts";
 
 /**
@@ -35,6 +47,11 @@ interface Props {
   onCloseIssue: () => void;
   priorityIcons: PriorityIconsView;
   onPriorityIcons: (icons: PriorityIconsView) => void;
+  /**
+   * Where a key points now (`followKey`): a new issue's temporary key becomes its real one once
+   * GitHub answers; `undefined` when the issue is gone.
+   */
+  follow: (key: string) => string | undefined;
 }
 
 /** The start screen: the issue list, with what is synced and how the sync is doing below it. */
@@ -49,6 +66,7 @@ export function Main({
   onCloseIssue,
   priorityIcons,
   onPriorityIcons,
+  follow,
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
@@ -111,6 +129,104 @@ export function Main({
     );
   };
 
+  // A note where the menu would open: why an edit, a close or a create could not be made.
+  const say = (text: string) => setEditing({ plan: { kind: "note", text }, anchor: anchorOf(null) });
+
+  // E: the open issue's title and description in the editor (docs/prd.md › Keyboard).
+  const [textEditing, setTextEditing] = useState<string | null>(null);
+  const editingText = textEditing !== null && textEditing === openIssue;
+  const editIssue = useCallback(
+    (key: string) => {
+      const issue = issueByKey(current, key);
+      if (issue === undefined) return;
+      const why = cannotWrite(issue);
+      if (why !== null) {
+        setEditing({ plan: { kind: "note", text: why }, anchor: anchorOf(null) });
+        return;
+      }
+      if (openIssue !== key) onOpenIssue(key);
+      setTextEditing(key);
+    },
+    [current, openIssue, onOpenIssue],
+  );
+  const saveText = (title: string, body: string) => {
+    setTextEditing(null);
+    const issue = detail?.issue;
+    if (issue === undefined) return;
+    const change = textChange(issue, title, body);
+    if (change === null) return;
+    // Shown at once; the engine queues it and answers with `changed` (ADR-0005).
+    const engineHasIt = editStore((s) => withText(s, issue.node_id, change));
+    commands.editIssue(issue.node_id, change.title, change.body).then(
+      (queued) => {
+        engineHasIt();
+        if (!queued) refresh("Issues", [issue.node_id]);
+      },
+      (e: unknown) => {
+        engineHasIt();
+        refresh("Issues", [issue.node_id]);
+        say(problemText(e));
+      },
+    );
+  };
+
+  // Shift+C in the detail, or its button: closes an open issue, reopens a closed one.
+  const toggleState = useCallback(
+    (key: string) => {
+      const issue = issueByKey(current, key);
+      if (issue === undefined) return;
+      const why = cannotWrite(issue);
+      if (why !== null) {
+        setEditing({ plan: { kind: "note", text: why }, anchor: anchorOf(null) });
+        return;
+      }
+      const state = toggled(issue.state);
+      const engineHasIt = editStore((s) => withState(s, issue.node_id, state));
+      commands.setIssueState(issue.node_id, state).then(
+        (queued) => {
+          engineHasIt();
+          if (!queued) refresh("Issues", [issue.node_id]);
+        },
+        (e: unknown) => {
+          engineHasIt();
+          refresh("Issues", [issue.node_id]);
+          setEditing({ plan: { kind: "note", text: problemText(e) }, anchor: anchorOf(null) });
+        },
+      );
+    },
+    [current, editStore, refresh],
+  );
+
+  // C: the new-issue form, over the list or the detail.
+  const [creating, setCreating] = useState(false);
+  const startCreate = useCallback(() => setCreating(true), []);
+  const [lastRepo, setLastRepo] = useState<string | null>(null);
+  useEffect(() => {
+    commands.lastIssueRepo().then(setLastRepo, () => {});
+  }, []);
+  const projects = useMemo(() => chosenProjects(current, sources.projects), [current, sources.projects]);
+  const repos = useMemo(() => repoChoices(sources.repos, projects), [sources.repos, projects]);
+  // The issue just created, focused in the list: its temporary key, then its real one.
+  const [created, setCreated] = useState<string | null>(null);
+  const reveal = created === null ? null : (follow(created) ?? null);
+  const create = (draft: NewIssueDraft) => {
+    setCreating(false);
+    const id = temporaryId();
+    const title = draft.title.trim();
+    const engineHasIt = editStore((s) => withNewIssue(s, id, draft));
+    setLastRepo(draft.repo);
+    if (openIssue === null) setCreated(issueKey({ repo: draft.repo, number: 0, node_id: id }));
+    commands.createIssue(id, draft.repo, title, draft.body, projectArgument(draft)).then(
+      () => engineHasIt(),
+      (e: unknown) => {
+        engineHasIt();
+        refresh("Issues", [id]);
+        refresh("ProjectItems", [temporaryItemId(id)]);
+        say(problemText(e));
+      },
+    );
+  };
+
   return (
     <main className="screen main">
       <header className="bar">
@@ -133,6 +249,11 @@ export function Main({
           onEditField={editField}
           open={detail === null ? null : openIssue}
           onClose={onCloseIssue}
+          onEditIssue={editIssue}
+          onCreate={startCreate}
+          onToggleState={toggleState}
+          keysOff={creating || editingText}
+          reveal={reveal}
           priorityIcons={priorityIcons}
           onPriorityIcons={onPriorityIcons}
           empty={
@@ -166,6 +287,19 @@ export function Main({
             onEdit={(role, anchor) => editField(openIssue, role, anchor)}
             priorityIcons={priorityIcons}
             commentWrites={commentWrites}
+            editing={editingText}
+            onSaveText={saveText}
+            onCancelEdit={() => setTextEditing(null)}
+            onToggleState={() => toggleState(openIssue)}
+          />
+        )}
+        {creating && (
+          <NewIssue
+            repos={repos}
+            projects={projects}
+            lastRepo={lastRepo}
+            onCreate={create}
+            onCancel={() => setCreating(false)}
           />
         )}
       </div>

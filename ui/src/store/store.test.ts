@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import type { IssueView } from "../ipc/bindings.ts";
 import {
   allIssues,
   applyFetched,
@@ -12,15 +11,17 @@ import {
   itemsOfIssue,
   allProjects,
   commentsOfIssue,
+  followKey,
   loadStore,
   projectById,
+  type Issue,
   type ProjectItem,
   type Snapshot,
 } from "./store.ts";
 import { storeSync, type StoreState } from "./sync.ts";
 import { comment, issue as fixtureIssue, item as fixtureItem, project, unreadProject } from "../test/fixtures.ts";
 
-function issue(number: number, title = `Issue ${number}`): IssueView {
+function issue(number: number, title = `Issue ${number}`): Issue {
   return fixtureIssue(number, { title });
 }
 
@@ -35,7 +36,7 @@ const SNAPSHOT: Snapshot = {
   comments: [],
 };
 
-const titles = (issues: IssueView[]) => issues.map((i) => i.title);
+const titles = (issues: Issue[]) => issues.map((i) => i.title);
 
 test("loading holds exactly the snapshot, in its order", () => {
   const store = loadStore(SNAPSHOT);
@@ -324,4 +325,23 @@ test("a fetch asked after an edit but before the engine took it keeps the edit t
   (await asked(engine)).resolve(itemsAnswer("Todo"));
   await reading;
   assert.equal(statusOf(state), "Done");
+});
+
+test("a new issue has a temporary key, and keys follow it once GitHub gives it a number", () => {
+  const draft = fixtureIssue(0, { node_id: "new-1", title: "Crash" });
+  assert.equal(issueKey(draft), "kuxyy/pard#new-1");
+  const before = loadStore({ issues: [issue(1), draft], project_items: [], projects: [], comments: [] });
+  const renamed = new Map<string, string>();
+  assert.equal(followKey(before, "kuxyy/pard#new-1", renamed), "kuxyy/pard#new-1");
+  assert.equal(followKey(before, "kuxyy/pard#1", renamed), "kuxyy/pard#1");
+
+  // GitHub answered with I_7; the store has it once its fetch arrived.
+  renamed.set("new-1", "I_7");
+  const between = loadStore({ issues: [issue(1)], project_items: [], projects: [], comments: [] });
+  assert.equal(followKey(between, "kuxyy/pard#new-1", renamed), "kuxyy/pard#new-1", "waits for the fetch");
+  const after = loadStore({ issues: [issue(1), issue(7, "Crash")], project_items: [], projects: [], comments: [] });
+  assert.equal(followKey(after, "kuxyy/pard#new-1", renamed), "kuxyy/pard#7");
+
+  assert.equal(followKey(after, "kuxyy/pard#new-2", renamed), undefined, "a refused one that left");
+  assert.equal(followKey(after, "kuxyy/pard#3", renamed), undefined);
 });

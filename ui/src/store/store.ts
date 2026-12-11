@@ -1,12 +1,14 @@
 import type {
   CommentView_Serialize,
   Entity,
-  IssueView,
+  IssueView_Serialize,
   ProjectItemView_Serialize,
   ProjectView_Serialize,
   SnapshotView_Serialize,
 } from "../ipc/bindings.ts";
 
+/** An issue, as the engine sends it. */
+export type Issue = IssueView_Serialize;
 export type ProjectItem = ProjectItemView_Serialize;
 /** A chosen Project: its fields, the mapping of status, priority and cycle, and their options. */
 export type Project = ProjectView_Serialize;
@@ -22,7 +24,7 @@ export type Comment = CommentView_Serialize;
  */
 export interface Store {
   /** By `node_id`, in the order the engine gave them (repository, then number). */
-  readonly issues: ReadonlyMap<string, IssueView>;
+  readonly issues: ReadonlyMap<string, Issue>;
   /** By `node_id`. */
   readonly items: ReadonlyMap<string, ProjectItem>;
   /** By `id`, in source order. */
@@ -82,7 +84,7 @@ function patch<T>(
 }
 
 /** Every issue, in repository and number order for what the snapshot loaded; new ones at the end. */
-export function allIssues(store: Store): IssueView[] {
+export function allIssues(store: Store): Issue[] {
   return [...store.issues.values()];
 }
 
@@ -97,17 +99,40 @@ export function projectById(store: Store, id: string): Project | undefined {
 }
 
 /** An issue by `node_id`, the id events carry. */
-export function issueById(store: Store, nodeId: string): IssueView | undefined {
+export function issueById(store: Store, nodeId: string): Issue | undefined {
   return store.issues.get(nodeId);
 }
 
-/** How people name an issue: `owner/name#12`. */
-export function issueKey(issue: Pick<IssueView, "repo" | "number">): string {
-  return `${issue.repo}#${issue.number}`;
+/** How people name an issue: `owner/name#12`; `owner/name#new-…` until GitHub gives it a number. */
+export function issueKey(issue: Pick<Issue, "repo" | "number" | "node_id">): string {
+  return issue.number === 0 ? `${issue.repo}#${issue.node_id}` : `${issue.repo}#${issue.number}`;
+}
+
+/** The prefix of the `node_id` the UI gives an issue it creates, until GitHub answers. */
+export const NEW_ISSUE_PREFIX = "new-";
+
+/** Whether the issue was created in pard and GitHub has not given it its number yet. */
+export function isNew(issue: Pick<Issue, "node_id">): boolean {
+  return issue.node_id.startsWith(NEW_ISSUE_PREFIX);
+}
+
+/**
+ * Where a key the UI holds (the open issue, the focused row) points now: itself while the store
+ * has it; for a new issue GitHub confirmed (`renamed`: temporary id → GitHub's `node_id`), its
+ * new key once the store has it, and itself until then; `undefined` when the issue is gone.
+ */
+export function followKey(store: Store, key: string, renamed: ReadonlyMap<string, string>): string | undefined {
+  if (issueByKey(store, key) !== undefined) return key;
+  const temporary = key.slice(key.indexOf("#") + 1);
+  if (!temporary.startsWith(NEW_ISSUE_PREFIX)) return undefined;
+  const nodeId = renamed.get(temporary);
+  if (nodeId === undefined) return undefined;
+  const created = issueById(store, nodeId);
+  return created === undefined ? key : issueKey(created);
 }
 
 /** An issue by its key, `owner/name#12`. */
-export function issueByKey(store: Store, key: string): IssueView | undefined {
+export function issueByKey(store: Store, key: string): Issue | undefined {
   return index(byKey, store.issues, (issues) => new Map([...issues.values()].map((i) => [issueKey(i), i]))).get(key);
 }
 
@@ -134,7 +159,7 @@ export function commentsOfIssue(store: Store, key: string): readonly Comment[] {
 
 // Indexes are built on first use and kept while the map they index is the same object: a patch
 // makes a new map, so they never go stale.
-const byKey = new WeakMap<ReadonlyMap<string, IssueView>, Map<string, IssueView>>();
+const byKey = new WeakMap<ReadonlyMap<string, Issue>, Map<string, Issue>>();
 const byIssue = new WeakMap<ReadonlyMap<string, ProjectItem>, Map<string, ProjectItem[]>>();
 // By issue key, filled as issues are asked for.
 const byIssueKey = new WeakMap<ReadonlyMap<string, Comment>, Map<string, Comment[]>>();

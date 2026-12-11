@@ -157,18 +157,30 @@ impl PriorityIconsView {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum IssueStateView {
     Open,
     Closed,
 }
 
-/// An issue in the UI's store, keyed by `node_id`; people know it as `repo#number`.
+impl IssueStateView {
+    fn to_engine(self) -> engine::model::IssueState {
+        match self {
+            IssueStateView::Open => engine::model::IssueState::Open,
+            IssueStateView::Closed => engine::model::IssueState::Closed,
+        }
+    }
+}
+
+/// An issue in the UI's store, keyed by `node_id`; people know it as `repo#number`. An issue
+/// created in pard and not confirmed yet has the temporary `node_id` the UI gave it (`new-…`)
+/// and number 0.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct IssueView {
     pub node_id: String,
     /// `owner/name`.
     pub repo: String,
+    /// 0 until GitHub confirms an issue created in pard.
     pub number: u32,
     pub title: String,
     /// Markdown.
@@ -182,6 +194,9 @@ pub struct IssueView {
     pub sub_issues: Vec<String>,
     /// `node_id`s.
     pub blocked_by: Vec<String>,
+    /// The latest change made in pard to its title, body or state, or its creation, while it is
+    /// not settled, or the last one GitHub refused.
+    pub write: Option<ItemWriteView>,
 }
 
 /// An issue's label.
@@ -292,6 +307,9 @@ pub struct ProjectView {
     /// The cycle field's iterations, oldest first.
     pub iterations: Vec<FieldIterationView>,
     pub fields_loaded: bool,
+    /// The repositories linked to the Project (`owner/name`): a new issue in one of them goes
+    /// into it.
+    pub repositories: Vec<String>,
 }
 
 impl ProjectMappingView {
@@ -386,6 +404,7 @@ impl ProjectView {
                 .collect(),
             iterations: p.iterations.into_iter().map(iteration_view).collect(),
             fields_loaded: p.fields_loaded,
+            repositories: p.repositories.iter().map(RepoRef::full_name).collect(),
         }
     }
 }
@@ -404,7 +423,7 @@ pub struct ProjectItemView {
     pub write: Option<ItemWriteView>,
 }
 
-/// Where the latest change made in pard to a Project item stands.
+/// Where the latest change made in pard to a Project item or an issue stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "state")]
 pub enum ItemWriteView {
@@ -510,6 +529,7 @@ impl SnapshotView {
                     updated_at: i.updated_at,
                     sub_issues: i.sub_issues,
                     blocked_by: i.blocked_by,
+                    write: i.write.map(ItemWriteView::from_engine),
                 })
                 .collect(),
             project_items: snapshot
@@ -557,6 +577,14 @@ impl SnapshotView {
 pub struct Changed {
     pub entity: Entity,
     pub ids: Vec<String>,
+}
+
+/// An issue created in pard took GitHub's `node_id`: the UI moves what pointed at the temporary
+/// one (the open detail, the focus). Sent before the `changed` that removes the temporary one.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct IssueCreated {
+    pub temporary_id: String,
+    pub node_id: String,
 }
 
 /// After each `advance` that read something or failed: for the sync status in Settings.
@@ -912,7 +940,120 @@ async fn set_issue_field(
     Ok(true)
 }
 
+/// Changes an issue's title, body or both (`null` leaves one as it is). Like `set_issue_field`:
+/// never waits on GitHub, answers whether a change was queued, and fails with nothing queued
+/// for an empty title or an issue GitHub does not have yet.
+#[tauri::command]
+async fn edit_issue(
+    app: AppHandle,
+    state: State<'_, App>,
+    issue_id: String,
+    title: Option<String>,
+    body: Option<String>,
+) -> Result<bool, String> {
+    queued(
+        &app,
+        &state,
+        engine::Action::EditIssue {
+            issue_id,
+            title,
+            body,
+        },
+    )
+}
+
+/// Closes or reopens an issue. Like `set_issue_field`.
+#[tauri::command]
+async fn set_issue_state(
+    app: AppHandle,
+    state: State<'_, App>,
+    issue_id: String,
+    issue_state: IssueStateView,
+) -> Result<bool, String> {
+    queued(
+        &app,
+        &state,
+        engine::Action::SetIssueState {
+            issue_id,
+            state: issue_state.to_engine(),
+        },
+    )
+}
+
+/// The Project a new issue goes into, with its status and priority (option ids of the mapped
+/// fields; `null` leaves one empty).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+pub struct NewIssueProjectView {
+    pub project_id: String,
+    pub status_option_id: Option<String>,
+    pub priority_option_id: Option<String>,
+}
+
+/// Creates an issue in `repo` (`owner/name`), and puts it into `project` when given. The UI
+/// names it with `temporary_id` (`new-` and letters, digits, `-` or `_`): the issue shows at once
+/// under that id with number 0, and `issueCreated` tells when it has GitHub's. Fails, with
+/// nothing queued, for an empty title, a used or malformed id, or a Project not chosen.
+#[tauri::command]
+async fn create_issue(
+    app: AppHandle,
+    state: State<'_, App>,
+    temporary_id: String,
+    repo: String,
+    title: String,
+    body: String,
+    project: Option<NewIssueProjectView>,
+) -> Result<(), String> {
+    let (owner, name) = repo
+        .split_once('/')
+        .ok_or_else(|| format!("{repo} is not owner/name"))?;
+    queued(
+        &app,
+        &state,
+        engine::Action::CreateIssue {
+            temporary_id,
+            repo: RepoRef::new(owner, name),
+            title,
+            body,
+            project: project.map(|p| engine::NewIssueProject {
+                project_id: p.project_id,
+                status: p.status_option_id,
+                priority: p.priority_option_id,
+            }),
+        },
+    )
+    .map(|_| ())
+}
+
+/// The repository the last issue created in pard went to (`owner/name`), if any.
+#[tauri::command]
+async fn last_issue_repo(state: State<'_, App>) -> Result<Option<String>, String> {
+    state
+        .engine
+        .last_issue_repo()
+        .map(|r| r.map(|r| r.full_name()))
+        .map_err(|e| e.to_string())
+}
+
+/// Runs an action: on a change, the UI hears `changed` at once and the Sender wakes.
+fn queued(app: &AppHandle, state: &App, action: engine::Action) -> Result<bool, String> {
+    let changed = state.engine.execute(action).map_err(|e| e.to_string())?;
+    if changed.is_empty() {
+        return Ok(false);
+    }
+    emit_changed(app, &changed);
+    // The Sender runs in `advance`.
+    state.wake.notify_one();
+    Ok(true)
+}
+
 fn emit_changed(app: &AppHandle, changed: &engine::Changed) {
+    for created in &changed.created {
+        let _sent = IssueCreated {
+            temporary_id: created.temporary_id.clone(),
+            node_id: created.node_id.clone(),
+        }
+        .emit(app);
+    }
     for (entity, ids) in changed.by_entity() {
         let _sent = Changed {
             entity: Entity::from_engine(entity),
@@ -1007,6 +1148,10 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             set_priority_icons,
             set_project_mapping,
             set_issue_field,
+            edit_issue,
+            set_issue_state,
+            create_issue,
+            last_issue_repo,
             comments::viewer,
             comments::comment_draft,
             comments::set_comment_draft,
@@ -1018,7 +1163,8 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             AuthChanged,
             Changed,
             SyncStatus,
-            InitialReadProgress
+            InitialReadProgress,
+            IssueCreated
         ])
 }
 
@@ -1105,6 +1251,11 @@ mod tests {
             "changed",
             "syncStatus",
             "initialReadProgress",
+            "editIssue",
+            "setIssueState",
+            "createIssue",
+            "lastIssueRepo",
+            "issueCreated",
         ] {
             assert!(text.contains(name), "{name} is in the bindings");
         }
@@ -1169,6 +1320,7 @@ mod tests {
             updated_at: "2026-12-09T00:00:00Z".into(),
             sub_issues: vec![format!("I_{}", n + 1)],
             blocked_by: vec![],
+            write: None,
         }
     }
 
@@ -1240,6 +1392,7 @@ mod tests {
             }],
             iterations: vec![cycle],
             fields_loaded: true,
+            repositories: vec![RepoRef::new("kuxyy", "pard")],
         }
     }
 
@@ -1294,6 +1447,7 @@ mod tests {
                     "updated_at": "2026-12-09T00:00:00Z",
                     "sub_issues": ["I_8"],
                     "blocked_by": [],
+                    "write": null,
                 }],
                 "project_items": [{
                     "node_id": "PVTI_7",
@@ -1344,6 +1498,7 @@ mod tests {
                         "duration": 7,
                     }],
                     "fields_loaded": true,
+                    "repositories": ["kuxyy/pard"],
                 }],
                 "comments": [{
                     "node_id": "IC_1",

@@ -53,5 +53,9 @@ path = "../../scripts/proof/set_item_field.rs"
 name = "comment_writes"
 path = "../../scripts/proof/comment_writes.rs"
 
+[[example]]
+name = "issue_edit_create"
+path = "../../scripts/proof/issue_edit_create.rs"
+
 [lints]
 workspace = true

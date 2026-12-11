@@ -25,10 +25,10 @@ use serde::Deserialize;
 
 use super::{
     AvailablePage, AvailableProject, AvailableRepo, BoxFuture, COMMENTS_PER_PAGE, CommentsPage,
-    CommentsQuery, Conditional, Github, GithubError, ISSUES_PER_PAGE, IssuesPage, IssuesQuery,
-    ItemFieldChange, LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS, Metered,
-    PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage,
-    Viewer,
+    CommentsQuery, Conditional, CreatedIssueQuery, Github, GithubError, ISSUES_PER_PAGE, IssueEdit,
+    IssuesPage, IssuesQuery, ItemFieldChange, LINKS_PER_PAGE, LinksPage, LinksQuery,
+    MUTATION_POINTS, Metered, NewIssue, PROJECT_ITEMS_PER_PAGE, ProjectAdd, ProjectItemsPage,
+    ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
 };
 use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use crate::clock::Timestamp;
@@ -50,6 +50,10 @@ pub struct RealGithub {
     layouts: Mutex<HashMap<String, ProjectLayout>>,
     /// The latest `x-ratelimit-*` reading of each limit.
     rates: Mutex<BTreeMap<RateResource, RateReading>>,
+    /// Repository `owner/name` → its `node_id`, which `createIssue` takes. Found once per run.
+    repo_ids: Mutex<HashMap<String, String>>,
+    /// The signed-in user's login, which the lookup of a create lists by. Found once per run.
+    login: Mutex<Option<String>>,
 }
 
 impl RealGithub {
@@ -59,6 +63,8 @@ impl RealGithub {
             token: RwLock::new(token),
             layouts: Mutex::new(HashMap::new()),
             rates: Mutex::new(BTreeMap::new()),
+            repo_ids: Mutex::new(HashMap::new()),
+            login: Mutex::new(None),
         }
     }
 
@@ -173,6 +179,47 @@ impl RealGithub {
         };
         self.observe(&answer);
         Ok(answer)
+    }
+
+    /// A repository's `node_id`, from memory or from one GraphQL query (1 point).
+    async fn repo_id(&self, repo: &RepoRef) -> Result<Metered<String>, GithubError> {
+        let key = repo.full_name();
+        if let Some(id) = self
+            .repo_ids
+            .lock()
+            .ok()
+            .and_then(|ids| ids.get(&key).cloned())
+        {
+            return Ok(Metered {
+                value: id,
+                usage: Usage::NONE,
+            });
+        }
+        let variables = serde_json::json!({ "owner": repo.owner, "name": repo.name });
+        let answer = self.graphql(REPO_ID_QUERY, variables).await?;
+        let id = read_graphql(&answer, &key, |body| parse_repo_id(body, &key))?;
+        if let Ok(mut ids) = self.repo_ids.lock() {
+            ids.insert(key, id.value.clone());
+        }
+        Ok(id)
+    }
+
+    /// The signed-in user's login, from memory or from `viewer` (1 point).
+    async fn login(&self) -> Result<Metered<String>, GithubError> {
+        if let Some(login) = self.login.lock().ok().and_then(|l| l.clone()) {
+            return Ok(Metered {
+                value: login,
+                usage: Usage::NONE,
+            });
+        }
+        let viewer = self.viewer().await?;
+        if let Ok(mut login) = self.login.lock() {
+            *login = Some(viewer.value.login.clone());
+        }
+        Ok(Metered {
+            value: viewer.value.login,
+            usage: viewer.usage,
+        })
     }
 
     /// Keeps the answer's rate-limit reading, if it has one.
@@ -773,6 +820,7 @@ pub(crate) const PROJECT_QUERY: &str = "query($id: ID!) {
       number
       title
       owner { __typename ... on User { login } ... on Organization { login } }
+      repositories(first: 100) { nodes { nameWithOwner } }
       fields(first: 100) {
         nodes {
           ... on ProjectV2FieldCommon { id databaseId name dataType }
@@ -804,6 +852,25 @@ struct ProjectNode {
     title: Option<String>,
     owner: Option<ProjectOwner>,
     fields: Option<ProjectFields>,
+    #[serde(default)]
+    repositories: Option<ProjectRepositories>,
+}
+
+#[derive(Deserialize)]
+struct ProjectRepositories {
+    nodes: Vec<Option<GqlRepoName>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlRepoName {
+    name_with_owner: String,
+}
+
+/// `owner/name` as a repository.
+fn repo_ref(name_with_owner: &str) -> Option<RepoRef> {
+    let (owner, name) = name_with_owner.split_once('/')?;
+    (!owner.is_empty() && !name.is_empty()).then(|| RepoRef::new(owner, name))
 }
 
 #[derive(Deserialize)]
@@ -946,6 +1013,14 @@ pub(crate) fn parse_project_layout(
                 id: project_id.to_string(),
                 title: node.title.unwrap_or_default(),
                 fields: own.into_iter().filter_map(project_field).collect(),
+                repositories: node
+                    .repositories
+                    .map(|r| r.nodes)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| repo_ref(&r.name_with_owner))
+                    .collect(),
             },
         },
         usage: Usage::graphql(data.rate_limit.cost),
@@ -1200,6 +1275,15 @@ pub(crate) fn parse_item_mutation(
         .answer
         .and_then(|a| a.project_v2_item)
         .ok_or_else(|| GithubError::Unexpected(format!("{} came back empty", change.item_id)))?;
+    Ok(Metered {
+        value: item_from_gql(item, &change.project_id),
+        usage: Usage::graphql(MUTATION_POINTS),
+    })
+}
+
+/// An item as a GraphQL mutation answered it ([`ITEM_FRAGMENTS`]), with its fields as text by
+/// name like the REST read (`field_text`): only the Project's own fields, a date as `YYYY-MM-DD`.
+fn item_from_gql(item: GqlItem, project_id: &str) -> RemoteProjectItem {
     let fields = item
         .field_values
         .nodes
@@ -1220,19 +1304,294 @@ pub(crate) fn parse_item_mutation(
             Some((field.name, text))
         })
         .collect();
+    RemoteProjectItem {
+        node_id: item.id,
+        project_id: project_id.to_string(),
+        content_id: item
+            .content
+            .filter(|c| c.typename != "DraftIssue")
+            .and_then(|c| c.id),
+        fields,
+        updated_at: item.updated_at,
+    }
+}
+
+/// An issue as every issue mutation answers it: every column of the cache's `issue` table
+/// (api-proof.md › Issue writes). 100 labels and assignees: GitHub allows 10 assignees, and a
+/// repository rarely has more labels on one issue.
+pub(crate) const ISSUE_FRAGMENT: &str = "fragment issue on Issue {
+  id number title body state updatedAt
+  repository { nameWithOwner }
+  labels(first: 100) { nodes { name color } }
+  assignees(first: 100) { nodes { login avatarUrl } }
+}";
+
+/// `updateIssue` with only the fields given. Sent with [`ISSUE_FRAGMENT`].
+pub(crate) const UPDATE_ISSUE_MUTATION: &str = "mutation($input: UpdateIssueInput!) {
+  answer: updateIssue(input: $input) { issue { ...issue } }
+}";
+
+/// `closeIssue` as completed. Sent with [`ISSUE_FRAGMENT`].
+pub(crate) const CLOSE_ISSUE_MUTATION: &str = "mutation($id: ID!) {
+  answer: closeIssue(input: { issueId: $id, stateReason: COMPLETED }) { issue { ...issue } }
+}";
+
+/// `reopenIssue`. Sent with [`ISSUE_FRAGMENT`].
+pub(crate) const REOPEN_ISSUE_MUTATION: &str = "mutation($id: ID!) {
+  answer: reopenIssue(input: { issueId: $id }) { issue { ...issue } }
+}";
+
+/// `createIssue` without `projectV2Ids`. Sent with [`ISSUE_FRAGMENT`].
+pub(crate) const CREATE_ISSUE_MUTATION: &str = "mutation($input: CreateIssueInput!) {
+  answer: createIssue(input: $input) { issue { ...issue } }
+}";
+
+/// `addProjectV2ItemById`, answering the item like the field mutations. Sent with
+/// [`ITEM_FRAGMENTS`].
+pub(crate) const ADD_ITEM_MUTATION: &str = "mutation($project: ID!, $content: ID!) {
+  answer: addProjectV2ItemById(input: { projectId: $project, contentId: $content }) {
+    item { ...item }
+  }
+}";
+
+/// A repository's `node_id`, for `createIssue`.
+pub(crate) const REPO_ID_QUERY: &str = "query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { id }
+  rateLimit { cost }
+}";
+
+/// The mutation and variables of an edit of title or body: only the fields given are sent, so
+/// a field left out keeps its value.
+pub(crate) fn edit_issue_mutation(edit: &IssueEdit) -> (String, serde_json::Value) {
+    let mut input = serde_json::json!({ "id": edit.issue_id });
+    if let Some(title) = &edit.title {
+        input["title"] = serde_json::Value::String(title.clone());
+    }
+    if let Some(body) = &edit.body {
+        input["body"] = serde_json::Value::String(body.clone());
+    }
+    (
+        format!("{UPDATE_ISSUE_MUTATION}\n{ISSUE_FRAGMENT}"),
+        serde_json::json!({ "input": input }),
+    )
+}
+
+/// The mutation and variables that close or reopen an issue.
+pub(crate) fn issue_state_mutation(
+    issue_id: &str,
+    state: IssueState,
+) -> (String, serde_json::Value) {
+    let mutation = match state {
+        IssueState::Closed => CLOSE_ISSUE_MUTATION,
+        IssueState::Open => REOPEN_ISSUE_MUTATION,
+    };
+    (
+        format!("{mutation}\n{ISSUE_FRAGMENT}"),
+        serde_json::json!({ "id": issue_id }),
+    )
+}
+
+/// The mutation and variables that create an issue in the repository `repo_id`.
+pub(crate) fn create_issue_mutation(repo_id: &str, new: &NewIssue) -> (String, serde_json::Value) {
+    (
+        format!("{CREATE_ISSUE_MUTATION}\n{ISSUE_FRAGMENT}"),
+        serde_json::json!({ "input": {
+            "repositoryId": repo_id,
+            "title": new.title,
+            "body": new.body,
+        } }),
+    )
+}
+
+#[derive(Deserialize)]
+struct IssueMutationData {
+    answer: Option<IssueMutationAnswer>,
+}
+
+#[derive(Deserialize)]
+struct IssueMutationAnswer {
+    issue: Option<GqlIssue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlIssue {
+    id: String,
+    number: u64,
+    title: String,
+    body: Option<String>,
+    state: String,
+    updated_at: String,
+    repository: GqlRepoName,
+    labels: Option<GqlNodes<GqlLabel>>,
+    assignees: Option<GqlNodes<GqlAssignee>>,
+}
+
+#[derive(Deserialize)]
+struct GqlNodes<T> {
+    nodes: Vec<Option<T>>,
+}
+
+#[derive(Deserialize)]
+struct GqlLabel {
+    name: String,
+    color: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlAssignee {
+    login: String,
+    avatar_url: Option<String>,
+}
+
+/// The issue an issue mutation answered, as the REST read gives it: state in lowercase, labels
+/// with their color, assignees with their avatar.
+pub(crate) fn parse_issue_mutation(
+    body: &str,
+    what: &str,
+) -> Result<Metered<RemoteIssue>, GithubError> {
+    let data: IssueMutationData = parse_graphql(body, what)?;
+    let issue = data
+        .answer
+        .and_then(|a| a.issue)
+        .ok_or_else(|| GithubError::Unexpected(format!("{what} came back empty")))?;
+    let repo = repo_ref(&issue.repository.name_with_owner).ok_or_else(|| {
+        GithubError::Unexpected(format!(
+            "{} is not owner/name",
+            issue.repository.name_with_owner
+        ))
+    })?;
     Ok(Metered {
-        value: RemoteProjectItem {
-            node_id: item.id,
-            project_id: change.project_id.clone(),
-            content_id: item
-                .content
-                .filter(|c| c.typename != "DraftIssue")
-                .and_then(|c| c.id),
-            fields,
-            updated_at: item.updated_at,
+        value: RemoteIssue {
+            node_id: issue.id,
+            repo,
+            number: issue.number,
+            title: issue.title,
+            body: issue.body.unwrap_or_default(),
+            state: issue_state(&issue.state.to_lowercase()),
+            labels: issue
+                .labels
+                .map(|l| l.nodes)
+                .unwrap_or_default()
+                .into_iter()
+                .flatten()
+                .map(|l| Label {
+                    name: l.name,
+                    color: l.color.unwrap_or_default(),
+                })
+                .collect(),
+            assignees: issue
+                .assignees
+                .map(|a| a.nodes)
+                .unwrap_or_default()
+                .into_iter()
+                .flatten()
+                .map(|a| Assignee {
+                    login: a.login,
+                    avatar_url: a.avatar_url.unwrap_or_default(),
+                })
+                .collect(),
+            updated_at: issue.updated_at,
         },
         usage: Usage::graphql(MUTATION_POINTS),
     })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RepoIdData {
+    repository: Option<RepoIdNode>,
+}
+
+#[derive(Deserialize)]
+struct RepoIdNode {
+    id: String,
+}
+
+pub(crate) fn parse_repo_id(body: &str, what: &str) -> Result<Metered<String>, GithubError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Data {
+        #[serde(flatten)]
+        repo: RepoIdData,
+        rate_limit: RateLimitCost,
+    }
+    let data: Data = parse_graphql(body, what)?;
+    let id = data
+        .repo
+        .repository
+        .ok_or_else(|| GithubError::NotFound(what.to_string()))?
+        .id;
+    Ok(Metered {
+        value: id,
+        usage: Usage::graphql(data.rate_limit.cost),
+    })
+}
+
+#[derive(Deserialize)]
+struct AddItemData {
+    answer: Option<AddItemAnswer>,
+}
+
+#[derive(Deserialize)]
+struct AddItemAnswer {
+    item: Option<GqlItem>,
+}
+
+/// The item `addProjectV2ItemById` answered, read like the field mutations' (`item_from_gql`).
+pub(crate) fn parse_add_item(
+    body: &str,
+    add: &ProjectAdd,
+) -> Result<Metered<RemoteProjectItem>, GithubError> {
+    let data: AddItemData = parse_graphql(body, &add.content_id)?;
+    let item = data
+        .answer
+        .and_then(|a| a.item)
+        .ok_or_else(|| GithubError::Unexpected(format!("{} came back empty", add.content_id)))?;
+    Ok(Metered {
+        value: item_from_gql(item, &add.project_id),
+        usage: Usage::graphql(MUTATION_POINTS),
+    })
+}
+
+/// The path of the newest issues the user `login` created in `query`'s repository, updated
+/// since the send: one page of 30 is enough for the few issues created in a minute.
+pub(crate) fn created_issues_path(query: &CreatedIssueQuery, login: &str) -> String {
+    format!(
+        "repos/{}/{}/issues?creator={login}&state=all&sort=created&direction=desc&per_page=30&since={}",
+        query.repo.owner, query.repo.name, query.created_since
+    )
+}
+
+#[derive(Deserialize)]
+struct RestCreated {
+    node_id: String,
+    title: String,
+    body: Option<String>,
+    created_at: String,
+    pull_request: Option<serde_json::Value>,
+}
+
+/// The issue on the page that `query` made: created at or after its send, with exactly its
+/// title and body (an empty body comes back as `null`).
+pub(crate) fn find_created(
+    body: &str,
+    query: &CreatedIssueQuery,
+) -> Result<Option<RemoteIssue>, GithubError> {
+    let listed: Vec<RestCreated> = serde_json::from_str(body).map_err(|e| {
+        GithubError::Unexpected(format!("issues of {}: {e}", query.repo.full_name()))
+    })?;
+    let Some(found) = listed.iter().find(|i| {
+        i.pull_request.is_none()
+            && i.created_at >= query.created_since
+            && i.title == query.title
+            && i.body.as_deref().unwrap_or("") == query.body
+    }) else {
+        return Ok(None);
+    };
+    let page = parse_issues(body, &query.repo)?;
+    Ok(page.issues.into_iter().find(|i| i.node_id == found.node_id))
 }
 
 /// A page of Project items, and the issues their `content` carries.
@@ -1430,9 +1789,93 @@ impl Github for RealGithub {
     ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>> {
         Box::pin(async move {
             let (query, variables) = item_field_mutation(&change);
-            let answer = self.graphql(&query, variables).await?;
-            read_graphql(&answer, &change.item_id, |body| {
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &change.item_id, |body| {
                 parse_item_mutation(body, &change)
+            })
+        })
+    }
+
+    fn edit_issue(
+        &self,
+        edit: IssueEdit,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = edit_issue_mutation(&edit);
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &edit.issue_id, |body| {
+                parse_issue_mutation(body, &edit.issue_id)
+            })
+        })
+    }
+
+    fn set_issue_state(
+        &self,
+        issue_id: String,
+        state: IssueState,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = issue_state_mutation(&issue_id, state);
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &issue_id, |body| {
+                parse_issue_mutation(body, &issue_id)
+            })
+        })
+    }
+
+    fn create_issue(
+        &self,
+        new: NewIssue,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let repo_id = self.repo_id(&new.repo).await?;
+            let (query, variables) = create_issue_mutation(&repo_id.value, &new);
+            let what = new.repo.full_name();
+            let answer = self.graphql_write(&query, variables).await?;
+            let created = comment_writes::read_write(&answer, &what, |body| {
+                parse_issue_mutation(body, &what)
+            })?;
+            Ok(Metered {
+                value: created.value,
+                usage: created.usage.plus(repo_id.usage),
+            })
+        })
+    }
+
+    fn add_to_project(
+        &self,
+        add: ProjectAdd,
+    ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>> {
+        Box::pin(async move {
+            let variables = serde_json::json!({
+                "project": add.project_id,
+                "content": add.content_id,
+            });
+            let query = format!("{ADD_ITEM_MUTATION}\n{ITEM_FRAGMENTS}");
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &add.content_id, |body| parse_add_item(body, &add))
+        })
+    }
+
+    fn find_created_issue(
+        &self,
+        query: CreatedIssueQuery,
+    ) -> BoxFuture<'_, Result<Metered<Option<RemoteIssue>>, GithubError>> {
+        Box::pin(async move {
+            let login = self.login().await?;
+            let answer = self
+                .rest_get(&created_issues_path(&query, &login.value), None)
+                .await?;
+            if !answer.status.is_success() {
+                return Err(error_for(
+                    answer.status,
+                    &answer.headers,
+                    &query.repo.full_name(),
+                ));
+            }
+            Ok(Metered {
+                value: find_created(&answer.body, &query)?,
+                usage: login.usage.plus(Usage::rest(1)),
             })
         })
     }
@@ -1817,6 +2260,7 @@ mod tests {
     /// options and iterations the query asks for.
     const LAYOUT: &str = r#"{"data":{"node":{"number":1,"title":"teste marco 0",
           "owner":{"__typename":"User","login":"kuxyy"},
+          "repositories":{"nodes":[{"nameWithOwner":"kuxyy/pard"},null,{"nameWithOwner":"kuxyy/site"}]},
           "fields":{"nodes":[
             {"id":"F_title","databaseId":457776128,"name":"Title","dataType":"TITLE"},
             {"id":"F_status","databaseId":457776130,"name":"Status","dataType":"SINGLE_SELECT",
@@ -1854,6 +2298,16 @@ mod tests {
             parse_project_layout(missing, "PVT_1").unwrap_err(),
             GithubError::NotFound("PVT_1".into())
         );
+    }
+
+    #[test]
+    fn a_project_layout_carries_the_linked_repositories() {
+        let project = parse_project_layout(LAYOUT, "PVT_1").unwrap().value.project;
+        assert_eq!(
+            project.repositories,
+            [RepoRef::new("kuxyy", "pard"), RepoRef::new("kuxyy", "site")]
+        );
+        assert!(PROJECT_QUERY.contains("repositories(first: 100) { nodes { nameWithOwner } }"));
     }
 
     #[test]
@@ -1918,6 +2372,7 @@ mod tests {
                 id: "PVT_1".into(),
                 title: String::new(),
                 fields: vec![],
+                repositories: vec![],
             },
         };
         let query = ProjectItemsQuery {
@@ -2219,6 +2674,167 @@ mod tests {
         assert_eq!(
             parse_item_mutation(body, &change(None)).unwrap_err(),
             GithubError::Unexpected("Resource not accessible by integration".into())
+        );
+    }
+
+    fn issue_answer(name: &str) -> String {
+        format!(
+            r#"{{"data":{{"answer":{{"issue":{{
+                "id":"I_7","number":7,"title":"Crash","body":null,"state":"CLOSED",
+                "updatedAt":"2026-12-11T10:00:00Z",
+                "repository":{{"nameWithOwner":"kuxyy/pard"}},
+                "labels":{{"nodes":[{{"name":"bug","color":"d73a4a"}},null]}},
+                "assignees":{{"nodes":[{{"login":"octo","avatarUrl":"https://a/1"}}]}}
+            }}}}}},"extensions":{{"name":"{name}"}}}}"#
+        )
+    }
+
+    #[test]
+    fn an_issue_mutation_answers_every_cached_field() {
+        let answered = parse_issue_mutation(&issue_answer("closeIssue"), "I_7").unwrap();
+        assert_eq!(answered.usage, Usage::graphql(MUTATION_POINTS));
+        assert_eq!(
+            answered.value,
+            RemoteIssue {
+                node_id: "I_7".into(),
+                repo: RepoRef::new("kuxyy", "pard"),
+                number: 7,
+                title: "Crash".into(),
+                body: String::new(),
+                state: IssueState::Closed,
+                labels: vec![Label {
+                    name: "bug".into(),
+                    color: "d73a4a".into()
+                }],
+                assignees: vec![Assignee {
+                    login: "octo".into(),
+                    avatar_url: "https://a/1".into()
+                }],
+                updated_at: "2026-12-11T10:00:00Z".into(),
+            }
+        );
+        // Every issue mutation asks for the same fields.
+        for (query, _) in [
+            edit_issue_mutation(&IssueEdit {
+                issue_id: "I_7".into(),
+                title: Some("T".into()),
+                body: None,
+            }),
+            issue_state_mutation("I_7", IssueState::Open),
+            create_issue_mutation(
+                "R_1",
+                &NewIssue {
+                    repo: RepoRef::new("kuxyy", "pard"),
+                    title: "T".into(),
+                    body: String::new(),
+                },
+            ),
+        ] {
+            assert!(query.ends_with(ISSUE_FRAGMENT), "{query}");
+        }
+    }
+
+    #[test]
+    fn an_edit_sends_only_the_texts_it_changes() {
+        let (_, title_only) = edit_issue_mutation(&IssueEdit {
+            issue_id: "I_7".into(),
+            title: Some("New".into()),
+            body: None,
+        });
+        assert_eq!(
+            title_only,
+            serde_json::json!({ "input": { "id": "I_7", "title": "New" } })
+        );
+        let (closing, vars) = issue_state_mutation("I_7", IssueState::Closed);
+        assert!(closing.contains("closeIssue"));
+        assert_eq!(vars, serde_json::json!({ "id": "I_7" }));
+        assert!(
+            issue_state_mutation("I_7", IssueState::Open)
+                .0
+                .contains("reopenIssue")
+        );
+    }
+
+    #[test]
+    fn a_create_names_no_project() {
+        let (query, vars) = create_issue_mutation(
+            "R_1",
+            &NewIssue {
+                repo: RepoRef::new("kuxyy", "pard"),
+                title: "T".into(),
+                body: "B".into(),
+            },
+        );
+        // api-proof.md › Issue writes: with projectV2Ids the item is added later, unseen.
+        assert!(!query.contains("projectV2Ids"));
+        assert_eq!(
+            vars,
+            serde_json::json!({ "input": { "repositoryId": "R_1", "title": "T", "body": "B" } })
+        );
+    }
+
+    #[test]
+    fn an_added_item_is_read_like_a_field_change() {
+        let body = r#"{"data":{"answer":{"item":{
+            "id":"PVTI_9","updatedAt":"2026-12-11T10:00:00Z",
+            "content":{"__typename":"Issue","id":"I_7"},
+            "fieldValues":{"nodes":[]}
+        }}}}"#;
+        let add = ProjectAdd {
+            project_id: "PVT_1".into(),
+            content_id: "I_7".into(),
+        };
+        let item = parse_add_item(body, &add).unwrap().value;
+        assert_eq!(item.node_id, "PVTI_9");
+        assert_eq!(item.project_id, "PVT_1");
+        assert_eq!(item.content_id.as_deref(), Some("I_7"));
+    }
+
+    #[test]
+    fn a_created_issue_is_found_only_by_its_exact_text_after_the_send() {
+        let query = CreatedIssueQuery {
+            repo: RepoRef::new("kuxyy", "pard"),
+            created_since: "2026-12-11T10:00:00Z".into(),
+            title: "Crash".into(),
+            body: String::new(),
+        };
+        assert_eq!(
+            created_issues_path(&query, "octo"),
+            "repos/kuxyy/pard/issues?creator=octo&state=all&sort=created&direction=desc\
+             &per_page=30&since=2026-12-11T10:00:00Z"
+        );
+        let listed = |title: &str, body: &str, created: &str, pr: bool| {
+            serde_json::json!({
+                "node_id": "I_7", "number": 7, "title": title, "body": body,
+                "state": "open", "created_at": created, "updated_at": created,
+                "labels": [], "assignees": [],
+                "pull_request": if pr { serde_json::json!({}) } else { serde_json::Value::Null },
+            })
+        };
+        let page = |item| serde_json::Value::Array(vec![item]).to_string();
+        let found = |item| {
+            find_created(&page(item), &query)
+                .unwrap()
+                .map(|i| i.node_id)
+        };
+
+        assert_eq!(
+            found(listed("Crash", "", "2026-12-11T10:00:04Z", false)).as_deref(),
+            Some("I_7")
+        );
+        let older = listed("Crash", "", "2026-12-11T09:59:59Z", false);
+        assert_eq!(found(older), None, "made before the send");
+        assert_eq!(
+            found(listed("Crash!", "", "2026-12-11T10:00:04Z", false)),
+            None
+        );
+        assert_eq!(
+            found(listed("Crash", "x", "2026-12-11T10:00:04Z", false)),
+            None
+        );
+        assert_eq!(
+            found(listed("Crash", "", "2026-12-11T10:00:04Z", true)),
+            None
         );
     }
 }

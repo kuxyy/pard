@@ -16,6 +16,10 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   set_project_mapping: null,
   // A change was queued; `false` when the engine already showed that value.
   set_issue_field: true,
+  edit_issue: true,
+  set_issue_state: true,
+  create_issue: null,
+  last_issue_repo: null,
   // The comment box: who the viewer is, an empty draft, and writes that were queued.
   viewer: "kuxyy",
   comment_draft: "",
@@ -184,6 +188,7 @@ export function issueView(number: number, title = `Issue ${number}`) {
     updated_at: "2026-12-09T00:00:00Z",
     sub_issues: [] as string[],
     blocked_by: [] as string[],
+    write: null as WriteView | null,
   };
 }
 
@@ -226,6 +231,7 @@ export function projectView(
     cycles?: string[];
     extraFields?: { id: string; name: string; data_type: string }[];
     fieldsLoaded?: boolean;
+    repositories?: string[];
   } = {},
 ) {
   const status = options.status ?? [];
@@ -269,6 +275,7 @@ export function projectView(
     priority_options: priority.map(([name, level], at) => ({ id: `${id}_priority_${at}`, name, level })),
     iterations,
     fields_loaded: options.fieldsLoaded ?? true,
+    repositories: options.repositories ?? ["kuxyy/pard"],
   };
 }
 

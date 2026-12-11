@@ -1,4 +1,4 @@
-import type { IssueStateView, IssueView, ItemWriteView, ProjectSourceView } from "../ipc/bindings.ts";
+import type { IssueStateView, ItemWriteView, ProjectSourceView } from "../ipc/bindings.ts";
 import {
   commentsOfIssue,
   issueById,
@@ -6,6 +6,7 @@ import {
   issueKey,
   projectById,
   type Comment,
+  type Issue,
   type Store,
 } from "../store/store.ts";
 import {
@@ -20,8 +21,8 @@ import {
   type StatusTone,
 } from "./issue-list.ts";
 
-// The issue detail (docs/prd.md › Screens 3), read-only for now. Pure: the screen only renders
-// what these functions return.
+// The issue detail (docs/prd.md › Screens 3). Pure: the screen only renders what these functions
+// return.
 
 /** A field of a Project item, as the side panel shows it. */
 export interface FieldValue {
@@ -46,7 +47,7 @@ export interface Related {
 }
 
 export interface IssueDetail {
-  issue: IssueView;
+  issue: Issue;
   key: string;
   /** From the first chosen Project that holds the issue, through its mapping, as in the list. */
   status: string | null;
@@ -128,11 +129,21 @@ export function stepOpen(rows: readonly Row[], key: string, step: number): strin
 }
 
 /** What a key press does in the detail; `null` lets the browser have it (arrows scroll). */
-export type DetailAction = "back" | "next" | "previous" | "status" | "priority" | "comment";
+export type DetailAction =
+  | "back"
+  | "next"
+  | "previous"
+  | "status"
+  | "priority"
+  | "edit"
+  | "create"
+  /** `Shift+C`: closes an open issue, reopens a closed one. */
+  | "toggle-state"
+  | "comment";
 
 /** The detail's keys. Single letters never fire while typing in a field. */
 export function detailAction(
-  e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean },
+  e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey?: boolean },
   typing: boolean,
 ): DetailAction | null {
   if (e.ctrlKey || e.metaKey || e.altKey || typing) return null;
@@ -151,6 +162,13 @@ export function detailAction(
     case "p":
     case "P":
       return "priority";
+    case "e":
+    case "E":
+      return "edit";
+    case "c":
+    case "C":
+      // By the Shift key, not the letter's case: Caps Lock must not close an issue.
+      return e.shiftKey === true ? "toggle-state" : "create";
     // R for reply: C is the PRD's create.
     case "r":
     case "R":

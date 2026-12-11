@@ -103,7 +103,7 @@ impl Mutation {
             Mutation::PostComment(p) => Some(&p.local_id),
             Mutation::EditComment(e) => Some(&e.comment_id),
             Mutation::DeleteComment(d) => Some(&d.comment_id),
-            Mutation::SetItemOption { .. } => None,
+            _ => None,
         }
     }
 }
@@ -203,7 +203,10 @@ pub(crate) fn propose(
             )?;
             Ok(comments_changed(comment_id))
         }
-        Action::SetField { .. } => Ok(Changed::default()),
+        Action::SetField { .. }
+        | Action::EditIssue { .. }
+        | Action::SetIssueState { .. }
+        | Action::CreateIssue { .. } => Ok(Changed::default()),
     }
 }
 

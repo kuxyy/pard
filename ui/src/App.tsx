@@ -6,7 +6,7 @@ import { Sources } from "./screens/Sources.tsx";
 import { Main, type SyncFeed } from "./screens/Main.tsx";
 import { isEmpty } from "./screens/sources-list.ts";
 import { useStore } from "./store/use-store.ts";
-import { issueByKey } from "./store/store.ts";
+import { followKey } from "./store/store.ts";
 import { GO_TIMEOUT_MS, goKey, isTyping, type Jump } from "./keys.ts";
 
 type Screen =
@@ -71,11 +71,20 @@ export function App() {
   useEvent(events.initialReadProgress, (p) => setFeed((f) => ({ ...f, initial: p.reads })));
   useEvent(events.changed, (c) => setFeed((f) => ({ ...f, changedIds: f.changedIds + c.ids.length })));
 
+  // New issues GitHub confirmed: their temporary id, and GitHub's `node_id`.
+  const [renamed, setRenamed] = useState<ReadonlyMap<string, string>>(new Map());
+  useEvent(events.issueCreated, (c) => setRenamed((m) => new Map(m).set(c.temporary_id, c.node_id)));
+  const follow = useCallback((key: string) => followKey(store.store, key, renamed), [store.store, renamed]);
+
   // The issue open in the detail, by key; `null` shows the list.
   const [openKey, setOpenKey] = useState<string | null>(null);
   const closeIssue = useCallback(() => setOpenKey(null), []);
-  // An open issue a `changed` patch removed from the store: back to the list.
-  if (openKey !== null && store.loaded && issueByKey(store.store, openKey) === undefined) setOpenKey(null);
+  // An open issue a `changed` patch removed from the store: back to the list. A new issue GitHub
+  // confirmed stays open under its real key.
+  if (openKey !== null && store.loaded) {
+    const now = follow(openKey);
+    if (now !== openKey) setOpenKey(now ?? null);
+  }
 
   // G followed by a letter jumps between screens (src/keys.ts).
   const jump = (to: Jump) => {
@@ -122,6 +131,7 @@ export function App() {
           onCloseIssue={closeIssue}
           priorityIcons={priorityIcons}
           onPriorityIcons={changePriorityIcons}
+          follow={follow}
         />
       );
   }
