@@ -83,3 +83,4 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 | 2026-12-09 | The design has its own identity; the Figma Community kit is only a reference for structure and measurements. | [design.md](../design.md) |
 | 2026-12-08 | The scope becomes a PRD and splits into `prd.md`, `roadmap/`, `architecture.md`, `api-proof.md` and ADRs. | [docs/README.md](../README.md) |
 | 2026-12-08 | The scope grows to PRs, Actions, Releases, the inbox and documents (milestones 6 to 11). | [roadmap/](../roadmap/README.md) |
+| 2026-12-11 | Auto-add covers every open issue of a Project's linked repositories, the ones that existed before included, paced by the write budget. Creating pard's default Project offers, in the same step and checked by default, to add the repositories' open issues. Decided by the owner. | [ADR-0013](0013-project-is-the-home-of-the-workflow.md) |
