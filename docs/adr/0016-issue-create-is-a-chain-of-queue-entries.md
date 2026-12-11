@@ -1,7 +1,7 @@
 # ADR-0016: Creating an issue is a chain of queue entries with temporary ids
 
 - **Date:** 2026-12-11
-- **Status:** Proposed (draft by the milestone 3 slice 3 worker; the owner decides).
+- **Status:** Accepted (2026-12-11).
 
 ## Context
 

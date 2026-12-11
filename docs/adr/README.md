@@ -27,7 +27,7 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 | [ADR-0012: Documents are sent with `createCommitOnBranch`](0012-documents-sent-with-create-commit-on-branch.md) | Accepted (2026-12-09) |
 | [ADR-0013: The Project is the home of the workflow, and pard adds new issues to it](0013-project-is-the-home-of-the-workflow.md) | Accepted (2026-12-10) |
 | [ADR-0015: A confirmed write does not move a Reader's cursor](0015-confirmed-write-keeps-reader-cursor.md) | Accepted (2026-12-11) |
-| [ADR-0016: Creating an issue is a chain of queue entries with temporary ids](0016-issue-create-is-a-chain-of-queue-entries.md) | Proposed (2026-12-11) |
+| [ADR-0016: Creating an issue is a chain of queue entries with temporary ids](0016-issue-create-is-a-chain-of-queue-entries.md) | Accepted (2026-12-11) |
 
 ## Decision log
 
