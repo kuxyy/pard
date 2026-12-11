@@ -224,6 +224,67 @@ pub(crate) fn take_next(state: &Writer, now: Timestamp) -> Result<Next, DbError>
     })
 }
 
+/// One consecutive `pending` entry taken alongside the head entry to travel in the same batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Taken {
+    pub(crate) id: MutationId,
+    pub(crate) payload: String,
+    pub(crate) attempts: u32,
+}
+
+/// Takes up to `limit` consecutive `pending` entries right after `after_id` that are due at `now`
+/// and satisfy `accept(&payload)`, marking them `sending` in one transaction. Stops at the first
+/// entry that is `unknown`, waiting (`not_before > now`), or rejected by `accept`, so queue order
+/// is preserved.
+pub(crate) fn take_consecutive(
+    state: &Writer,
+    after_id: MutationId,
+    now: Timestamp,
+    limit: usize,
+    mut accept: impl FnMut(&str) -> bool + Send + 'static,
+) -> Result<Vec<Taken>, DbError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    state.call(move |c| {
+        let tx = c.transaction()?;
+        let rows: Vec<(MutationId, String, u32, Timestamp, bool)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, payload, attempts, not_before, state FROM write_queue
+                 WHERE state IN ('pending', 'unknown') AND id > ?1
+                 ORDER BY id LIMIT ?2",
+            )?;
+            let mapped = stmt.query_map(params![after_id.0, limit as i64], |r| {
+                Ok((
+                    MutationId(r.get(0)?),
+                    r.get::<_, String>(1)?,
+                    r.get::<_, u32>(2)?,
+                    Timestamp(r.get(3)?),
+                    r.get::<_, String>(4)? == "pending",
+                ))
+            })?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut taken = Vec::new();
+        for (id, payload, attempts, not_before, is_pending) in rows {
+            if !is_pending || not_before > now || !accept(&payload) {
+                break;
+            }
+            tx.execute(
+                "UPDATE write_queue SET state = 'sending' WHERE id = ?1",
+                [id.0],
+            )?;
+            taken.push(Taken {
+                id,
+                payload,
+                attempts,
+            });
+        }
+        tx.commit()?;
+        Ok(taken)
+    })
+}
+
 /// A send failed but may work later (the network, a rate limit): the entry is `pending` again,
 /// waits until `not_before`, and keeps `error` for the UI. `attempts` is the new count of
 /// failed sends.
