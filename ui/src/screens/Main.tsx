@@ -123,7 +123,7 @@ export function Main({
           Syncing {plural(sources.repos.length, "repository", "repositories")} and{" "}
           {plural(sources.projects.length, "Project", "Projects")}.
         </p>
-        <p className="secondary mono">
+        <p>
           {store.loaded ? `${plural(store.store.issues.size, "issue", "issues")} loaded.` : "Loading issues…"}
         </p>
         {store.problem !== null && (
@@ -135,12 +135,12 @@ export function Main({
           !readingInList && <InitialRead reads={initial} />
         ) : (
           <>
-            <p className="secondary mono">
+            <p>
               {last
                 ? `Last read: ${plural(last.rest_requests, "REST request", "REST requests")}, ${plural(last.graphql_points, "GraphQL point", "GraphQL points")}.`
                 : "Waiting for the first read."}
             </p>
-            <p className="secondary mono">{plural(changedIds, "id changed", "ids changed")} since start.</p>
+            <p>{plural(changedIds, "id changed", "ids changed")} since start.</p>
           </>
         )}
         {last && last.failures.length > 0 && (

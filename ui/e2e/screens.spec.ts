@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, projectView } from "./tauri-mock.ts";
+import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, projectView, tokenRgb } from "./tauri-mock.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -383,6 +383,12 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
   await option(page, "Roadmap").click();
   await expect(option(page, "Roadmap")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText("Fields detected on first read")).toBeVisible();
+  // Text people read is never in text/muted (below AA): the headings, notes and hints.
+  const secondary = await tokenRgb(page, "--text-secondary");
+  await expect(page.getByText("Fields detected on first read")).toHaveCSS("color", secondary);
+  await expect(missing).toHaveCSS("color", secondary);
+  await expect(page.locator(".group-header").first()).toHaveCSS("color", secondary);
+  await expect(page.locator(".note").first()).toHaveCSS("color", secondary);
   await page.screenshot({ path: "test-results/sources-mapping.png" });
 
   // One click opens the fields that can play priority; picking one saves it at once.

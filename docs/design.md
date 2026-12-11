@@ -78,7 +78,7 @@ Verified against the sources on 2026-12-09. Values marked * are derived (see bel
 | `bg/selected` | Selected row or item | `#262D3A`* | `#3D475E`* | `#D9DEE2`* | `#504945` | `#D5C4A1` |
 | `text/primary` | Main text | `#BFBDB6` | `#CCCAC2` | `#5C6166` | `#EBDBB2` | `#3C3836` |
 | `text/secondary` | Supporting text, metadata | `#92949A`* | `#A3A6AA`* | `#6B737D`* | `#A89984` | `#665C54` |
-| `text/muted` | Placeholder, disabled | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
+| `text/muted` | Placeholder, disabled, decoration (never text to read: about 3:1, below AA) | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
 | `border/default` | Dividers, outlines | `#1B1F29` | `#171B24` | `#EAEDEF`* | `#3C3836` | `#EBDBB2` |
 | `border/strong` | Field outline | `#2E3645`* | `#47536C`* | `#C9D0D6`* | `#504945` | `#D5C4A1` |
 | `accent` | Primary action, focus, selection | `#E6B450` | `#FFCC66` | `#F29718` | `#FABD2F` | `#D79921` |
@@ -310,6 +310,9 @@ Taken from the reference kit on 2026-12-05. Colors always come from the tokens a
 - **Description HTML** (2026-12-10): `<details>` has a 0.5 px `border/default` outline, 6 px corners, 8 × 12 px padding and a `bg/panel` background; `<summary>` is weight 500 in `text/secondary`, `text/primary` when hovered or open, with a 1 px `accent` focus ring. `<kbd>` is in the mono font at 0.85em, with a 0.5 px `border/strong` outline and 3 px corners.
 - **Project field mapping** (sources picker, 2026-12-10): a 12 px line under each chosen Project, aligned with its name, reading `Status: <field> · Priority: <field> · Cycle: <field>`, each role a quiet button in `text/secondary`. A role with no field reads `not found` in `text/muted` with a dotted underline and a tooltip. One click opens a menu of `None` and the compatible fields (arrows, `Enter` or `Space`, `Esc`). Before the first read the line says `Fields detected on first read`.
 - **Empty state:** a drawing of stacked issue rows in the theme's tokens, a 20 px title, a `normal` line in `text/secondary` and, when there is one, the action or the progress below, centered in the list area. The first read is shown there while no issue is loaded.
+- **Filter bar** (2026-12-10): the label, priority and cycle menus look like the Display button beside them (`bg/elevated`, `border/strong`, 4 px corners, weight 500, 32 px), with a 4 px chevron in `text/secondary` instead of the system arrow.
+- **Sync status** (2026-12-10): one `mini` line in `text/secondary` under the list, its parts 16 px apart and wrapping; problems and the initial read take their own lines.
+- **Issue detail column** (2026-12-10): the breadcrumbs, title, state and description share the description's 760 px measure, so the key hint ends where the text does. The key is shown once, in the breadcrumbs. A field name sits on its value's 18 px line, and a link row's hover padding hangs outside its heading's edge.
 - **Checkbox** (`62:1963`): 14 × 14 px, 3 px corners. **Toggle** (`22:1232`): 30 × 20 px. **Filter button:** 24 px.
 
 ## What to change in Figma

@@ -67,12 +67,11 @@ export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
         </nav>
         <h1 className="detail-title">{issue.title}</h1>
         <p className="detail-meta">
-          <span className="mono secondary">{key}</span>
           <span className={issue.state === "Open" ? "state-badge open" : "state-badge closed"}>{issue.state}</span>
         </p>
         <div className="markdown" aria-label="Description">
           {issue.body.trim() === "" ? (
-            <p className="muted">No description.</p>
+            <p className="secondary">No description.</p>
           ) : (
             <Markdown remarkPlugins={PLUGINS} rehypePlugins={HTML_PLUGINS} components={COMPONENTS}>
               {issue.body}
@@ -86,7 +85,7 @@ export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
           <h2 className="side-heading">Properties</h2>
           <Field name="Status">
             {status === null || detail.statusTone === null ? (
-              <span className="muted">No status</span>
+              <span className="secondary">No status</span>
             ) : (
               <>
                 <StatusIcon tone={detail.statusTone} />
@@ -96,12 +95,12 @@ export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
           </Field>
           <Field name="Priority">
             <PriorityIcon level={detail.priorityLevel} style={priorityIcons} />
-            {priority ?? <span className="muted">No priority</span>}
+            {priority ?? <span className="secondary">No priority</span>}
           </Field>
           {cycle !== null && <Field name="Cycle">{cycle}</Field>}
           <Field name="Assignees">
             {issue.assignees.length === 0 ? (
-              <span className="muted">Unassigned</span>
+              <span className="secondary">Unassigned</span>
             ) : (
               <ul className="assignee-list">
                 {issue.assignees.map((a) => (
@@ -115,7 +114,7 @@ export function IssueDetail({ detail, onOpen, onBack, priorityIcons }: Props) {
           </Field>
           <Field name="Labels">
             {issue.labels.length === 0 ? (
-              <span className="muted">None</span>
+              <span className="secondary">None</span>
             ) : (
               <ul className="labels">
                 {issue.labels.map((l) => (
@@ -169,7 +168,7 @@ function Links({ name, links, onOpen }: { name: string; links: Related[]; onOpen
       <ul className="side-links">
         {links.map((l) =>
           l.key === null ? (
-            <li key={l.nodeId} className="muted">
+            <li key={l.nodeId} className="secondary">
               Not in the chosen sources
             </li>
           ) : (

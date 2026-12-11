@@ -263,3 +263,19 @@ export function manySnapshot(count: number) {
 function pick(values: readonly string[], n: number): string {
   return values[n % values.length] ?? "";
 }
+
+/**
+ * A color token as the browser computes it (`rgb(...)`), to compare with an element's color.
+ * Text people read uses `text/secondary` at the faintest: `text/muted` is about 3:1 on the
+ * window background, below AA, and is kept for placeholders, disabled text and decoration.
+ */
+export async function tokenRgb(page: Page, token: string): Promise<string> {
+  return page.evaluate((name) => {
+    const probe = document.createElement("span");
+    probe.style.color = `var(${name})`;
+    document.body.append(probe);
+    const rgb = getComputedStyle(probe).color;
+    probe.remove();
+    return rgb;
+  }, token);
+}

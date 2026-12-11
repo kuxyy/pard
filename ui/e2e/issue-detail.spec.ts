@@ -9,6 +9,7 @@ import {
   manySnapshot,
   mockIpc,
   projectView,
+  tokenRgb,
 } from "./tauri-mock.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
@@ -129,7 +130,7 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   await expect(issues(page)).toBeHidden();
 
   await expect(d.getByRole("heading", { level: 1, name: "Fix the sync loop" })).toBeVisible();
-  await expect(d.locator(".detail-meta")).toHaveText(/kuxyy\/pard#1\s*Open/);
+  await expect(d.locator(".detail-meta")).toHaveText("Open");
   const body = d.getByLabel("Description");
   await expect(body.getByRole("heading", { level: 2, name: "Why" })).toBeVisible();
   await expect(body.locator("strong").first()).toHaveText("stalls");
@@ -173,6 +174,10 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   await expect(side).toContainText("IterationCycle 4");
   await expect(side.getByLabel("Sub-issues")).toContainText("pard#2Write the list docs");
   await expect(side.getByLabel("Sub-issues")).toContainText("Not in the chosen sources");
+  // Text people read is never in text/muted (below AA): the key hint and the notes.
+  const secondary = await tokenRgb(page, "--text-secondary");
+  await expect(side.getByText("Not in the chosen sources")).toHaveCSS("color", secondary);
+  await expect(d.locator(".detail-hint")).toHaveCSS("color", secondary);
   await expect(side.getByLabel("Blocked by")).toContainText("pard#3Sync status bar");
   await expect(side).toContainText("UpdatedDec 8, 2026");
   // The fields sit in titled sections on the page, not in a panel of their own.
@@ -471,7 +476,7 @@ test("an issue from a repository not chosen shows its mapped fields and each Pro
   await expect(selected(page)).toHaveAttribute("data-key", "acme/elsewhere#7");
   await page.keyboard.press("Enter");
   const d = detailOf(page, "acme/elsewhere#7");
-  await expect(d.locator(".detail-meta")).toHaveText(/acme\/elsewhere#7\s*Open/);
+  await expect(d.locator(".detail-meta")).toHaveText("Open");
   await expect(d.getByLabel("Description").locator("strong")).toHaveText("another");
   const side = d.getByRole("complementary", { name: "Fields" });
   const properties = side.getByLabel("Properties");

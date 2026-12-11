@@ -162,7 +162,7 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
         }}
       />
 
-      {load.name === "loading" && <p className="muted">Loading what you can sync…</p>}
+      {load.name === "loading" && <p className="secondary">Loading what you can sync…</p>}
       {load.name === "failed" && (
         <div className="stack-left">
           <p className="problem" role="alert">
@@ -225,7 +225,7 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
         <div className="group-header" aria-hidden="true">
           {title}
         </div>
-        {items.length === 0 && <div className="muted row-note">{empty}</div>}
+        {items.length === 0 && <div className="secondary row-note">{empty}</div>}
         {items.map((item) => {
           const checked = chosen.has(item.key);
           return [
@@ -267,7 +267,7 @@ function mappingLineFor(
 ) {
   if (project === undefined || !project.fields_loaded) {
     return (
-      <div key={key} className="mapping muted">
+      <div key={key} className="mapping">
         Fields detected on first read
       </div>
     );

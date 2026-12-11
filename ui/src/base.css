@@ -41,10 +41,6 @@ body {
   color: var(--text-secondary);
 }
 
-.muted {
-  color: var(--text-muted);
-}
-
 .problem {
   color: var(--danger);
 }
@@ -242,7 +238,7 @@ p {
 
 .group-header {
   padding: 8px 6px 4px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.4;
   font-weight: 500;
@@ -282,7 +278,7 @@ p {
 }
 
 .note {
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
 }
 
@@ -295,13 +291,24 @@ p {
   flex-wrap: wrap;
   align-items: center;
   padding: 0 8px 6px 30px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.4;
 }
 
 .mapping-role {
   position: relative;
+}
+
+/* The first role's text lines up with the Project's name: the button's padding hangs outside. */
+.mapping-part:first-child .mapping-button {
+  margin-left: -3px;
+}
+
+/* A flex item drops its leading space, so the dot gets its room from padding. */
+.mapping-separator {
+  padding: 0 4px;
+  color: var(--text-muted);
 }
 
 .mapping-button {
@@ -326,7 +333,7 @@ p {
 }
 
 .mapping-button.missing {
-  color: var(--text-muted);
+  color: var(--text-secondary);
   text-decoration: underline dotted;
   text-underline-offset: 2px;
 }
@@ -457,9 +464,27 @@ p {
   max-width: 320px;
 }
 
-.filter-menu {
+.filters .filter-menu {
   width: auto;
-  padding: 0 8px;
+  padding: 0 28px 0 12px;
+  border-radius: 4px;
+  appearance: none;
+  background-color: var(--bg-elevated);
+  /* A 4 px chevron drawn from two half-squares, in the token color. */
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--text-secondary) 50%),
+    linear-gradient(135deg, var(--text-secondary) 50%, transparent 50%);
+  background-position:
+    calc(100% - 16px) 55%,
+    calc(100% - 12px) 55%;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.filters .filter-menu:hover {
+  background-color: var(--bg-hover);
 }
 
 .filter-count {
@@ -684,7 +709,7 @@ p {
 
 .menu-heading {
   padding: 6px 6px 4px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.4;
   font-weight: 500;
@@ -718,12 +743,21 @@ p {
   transform: rotate(45deg);
 }
 
-/* The sync status sits under the list. */
+/* The sync status sits under the list: one quiet line that wraps, problems on their own line. */
 .main .status {
   flex: none;
-  gap: 2px;
-  font-size: 13px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  color: var(--text-secondary);
+  font-size: 12px;
   line-height: 1.4;
+}
+
+.main .status > .problem,
+.main .status > .failures,
+.main .status > .initial-read {
+  flex-basis: 100%;
 }
 
 /* The list and the detail share this area: the detail covers the list, which keeps its state. */
@@ -757,6 +791,10 @@ p {
 
 .detail-main:focus {
   outline: none;
+}
+
+.detail-main > * {
+  max-width: 760px;
 }
 
 .detail-crumbs {
@@ -793,7 +831,7 @@ p {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 
 .detail-hint .key + .key {
@@ -1041,11 +1079,13 @@ p {
 .side-name {
   color: var(--text-secondary);
   font-size: 12px;
+  line-height: 18px;
   overflow-wrap: anywhere;
 }
 
 .side-value {
   display: flex;
+  min-height: 18px;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
@@ -1104,7 +1144,8 @@ p {
 .side-link {
   display: flex;
   gap: 6px;
-  width: 100%;
+  width: calc(100% + 8px);
+  margin: 0 -4px;
   padding: 2px 4px;
   border: none;
   border-radius: 4px;

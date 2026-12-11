@@ -88,7 +88,7 @@ function Waiting({ code }: { code: DeviceCodeView }) {
         {`${hostAndPath(code.verification_uri)} opened in your browser; paste it there and approve.`}
       </p>
       <p className="link mono">{code.verification_uri}</p>
-      <p className="muted">Waiting for GitHub…</p>
+      <p className="secondary">Waiting for GitHub…</p>
     </section>
   );
 }
