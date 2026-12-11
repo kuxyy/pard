@@ -14,6 +14,7 @@
 //! run (1 point), and the answer is kept in memory.
 
 pub mod auth;
+mod comment_writes;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, RwLock};
@@ -29,6 +30,7 @@ use super::{
     PROJECT_ITEMS_PER_PAGE, ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage,
     Viewer,
 };
+use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use crate::clock::Timestamp;
 use crate::model::{
     Assignee, Comment, FieldIteration, FieldOption, IssueState, Label, ProjectField,
@@ -134,6 +136,41 @@ impl RealGithub {
             .header(header::USER_AGENT, USER_AGENT)
             .json(&serde_json::json!({ "query": query, "variables": variables }));
         let answer = send(request).await?;
+        self.observe(&answer);
+        Ok(answer)
+    }
+
+    /// A GraphQL write: waits at most WRITE_TIMEOUT_SECS for its answer, and tells a request
+    /// that never left (Network) from one whose answer was lost (NoAnswer).
+    async fn graphql_write(
+        &self,
+        query: &str,
+        variables: serde_json::Value,
+    ) -> Result<Answer, GithubError> {
+        let request = self
+            .http
+            .post(format!("{API}/graphql"))
+            .bearer_auth(self.token())
+            .header(header::USER_AGENT, USER_AGENT)
+            .timeout(std::time::Duration::from_secs(
+                comment_writes::WRITE_TIMEOUT_SECS,
+            ))
+            .json(&serde_json::json!({ "query": query, "variables": variables }));
+        let response = request
+            .send()
+            .await
+            .map_err(|e| comment_writes::unanswered(e.is_connect(), e.to_string()))?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response
+            .text()
+            .await
+            .map_err(|e| GithubError::NoAnswer(e.to_string()))?;
+        let answer = Answer {
+            status,
+            headers,
+            body,
+        };
         self.observe(&answer);
         Ok(answer)
     }
@@ -1396,6 +1433,64 @@ impl Github for RealGithub {
             let answer = self.graphql(&query, variables).await?;
             read_graphql(&answer, &change.item_id, |body| {
                 parse_item_mutation(body, &change)
+            })
+        })
+    }
+
+    fn add_comment(
+        &self,
+        new: NewComment,
+    ) -> BoxFuture<'_, Result<Metered<PostedComment>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = comment_writes::add_comment_request(&new);
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &new.issue_id, |body| {
+                comment_writes::parse_posted(body, &new)
+            })
+        })
+    }
+
+    fn update_comment(
+        &self,
+        edit: CommentEdit,
+    ) -> BoxFuture<'_, Result<Metered<Comment>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = comment_writes::update_comment_request(&edit);
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &edit.comment_id, |body| {
+                comment_writes::parse_edited(body, &edit)
+            })
+        })
+    }
+
+    fn delete_comment(
+        &self,
+        comment_id: String,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = comment_writes::delete_comment_request(&comment_id);
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &comment_id, |body| {
+                comment_writes::parse_deleted(body, &comment_id)
+            })
+        })
+    }
+
+    fn list_comments_of_issue(
+        &self,
+        query: IssueCommentsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Vec<Comment>>, GithubError>> {
+        Box::pin(async move {
+            let what = format!("{}#{}", query.repo.full_name(), query.issue_number);
+            let answer = self
+                .rest_get(&comment_writes::issue_comments_path(&query), None)
+                .await?;
+            if !answer.status.is_success() {
+                return Err(error_for(answer.status, &answer.headers, &what));
+            }
+            Ok(Metered {
+                value: parse_comments(&answer.body, &query.repo)?.comments,
+                usage: Usage::rest(1),
             })
         })
     }

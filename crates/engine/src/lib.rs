@@ -6,6 +6,7 @@
 pub mod clock;
 mod db;
 pub mod github;
+mod local;
 mod mapping;
 pub mod model;
 mod replica;
@@ -23,7 +24,7 @@ pub use sync::{Attention, InitialPhase, InitialRead, InitialReadListener};
 
 use clock::{Clock, Timestamp};
 use github::{AvailablePage, Github, GithubError, Usage};
-use model::{Comment, Issue, ProjectInfo, ProjectItem, ProjectMapping, RepoRef};
+use model::{Comment, CommentWrite, Issue, ProjectInfo, ProjectItem, ProjectMapping, RepoRef};
 use rusqlite::OptionalExtension;
 use sync::{Scheduler, Scope};
 
@@ -105,6 +106,15 @@ pub enum OpenError {
     Db(#[from] DbError),
 }
 
+/// Errors from [`Engine::viewer`].
+#[derive(Debug, thiserror::Error)]
+pub enum ViewerError {
+    #[error(transparent)]
+    Github(#[from] GithubError),
+    #[error(transparent)]
+    Db(#[from] DbError),
+}
+
 /// A read that failed during [`Engine::advance`]. It is tried again at its next interval.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
@@ -140,8 +150,12 @@ pub struct Snapshot {
     pub project_items: Vec<ProjectItem>,
     /// The chosen Projects, in source order, with their fields and mapping.
     pub projects: Vec<ProjectInfo>,
-    /// The comments of the chosen repositories' issues, by issue and then oldest first.
+    /// The comments of the chosen repositories' issues, by issue and then oldest first, with
+    /// the comment writes not confirmed yet applied: a post shows at the end of its issue under
+    /// the id the UI gave it.
     pub comments: Vec<Comment>,
+    /// Where each comment written in pard and not settled stands, by comment id.
+    pub comment_writes: BTreeMap<String, CommentWrite>,
 }
 
 /// At most this many pages of repositories (100 each) are listed for the picker.
@@ -258,13 +272,46 @@ impl Engine {
     /// once the write queue entry is in `state.db`, with what now shows something else. The
     /// Sender sends it at the next `advance`; the app wakes it.
     pub fn execute(&self, action: Action) -> Result<Changed, ActionError> {
-        let Action::SetField { project_id, .. } = &action;
+        let Action::SetField { project_id, .. } = &action else {
+            return send::comments::propose(&self.storage, action, self.clock.now());
+        };
         let sources = self.sources()?;
         let project = self
             .read_projects(&sources.projects, Some(std::slice::from_ref(project_id)))?
             .pop()
             .ok_or_else(|| ActionError::ProjectNotChosen(project_id.clone()))?;
         send::propose(&self.storage, &project, action)
+    }
+
+    /// The signed-in user's login: kept in `state.db` once learned, asked of GitHub (1 point,
+    /// counted in the Budget) the first time. Writing comments needs it: a post shows it as the
+    /// author, and only the viewer's own comments can be edited or deleted.
+    pub async fn viewer(&self) -> Result<String, ViewerError> {
+        if let Some(login) = local::viewer_login(&self.storage.state)? {
+            return Ok(login);
+        }
+        let viewer = self.github.viewer().await?;
+        self.scheduler
+            .lock()
+            .await
+            .record(&self.storage.cache, viewer.usage);
+        local::save_viewer_login(&self.storage.state, viewer.value.login.clone())?;
+        Ok(viewer.value.login)
+    }
+
+    /// The text in the comment box of the issue `issue_id` (its `node_id`), kept across closing
+    /// the detail and restarting; empty when there is none.
+    pub fn comment_draft(&self, issue_id: &str) -> Result<String, DbError> {
+        local::draft::load(&self.storage.state, local::draft::comment_key(issue_id))
+    }
+
+    /// Keeps the text of an issue's comment box; a blank one removes the draft.
+    pub fn set_comment_draft(&self, issue_id: &str, body: String) -> Result<(), DbError> {
+        local::draft::save(
+            &self.storage.state,
+            local::draft::comment_key(issue_id),
+            body,
+        )
     }
 
     /// Sends the due writes, then runs every read that is due, and says when to call again
@@ -380,7 +427,7 @@ impl Engine {
         let repos: Vec<String> = sources.repos.iter().map(RepoRef::full_name).collect();
         // The queue before the cache: an entry confirmed in between is then in the cache, and
         // one proposed in between comes with its own `changed`.
-        let pending = if matches!(part, Part::All | Part::ProjectItems) {
+        let pending = if matches!(part, Part::All | Part::ProjectItems | Part::Comments) {
             replica::overlay::parse(&replica::write_queue::entries(&self.storage.state)?)
         } else {
             Vec::new()
@@ -403,9 +450,14 @@ impl Engine {
                 } else {
                     Vec::new()
                 },
+                comment_writes: BTreeMap::new(),
             })
         })?;
         replica::overlay::apply(&mut snapshot.project_items, &pending);
+        if matches!(part, Part::All | Part::Comments) {
+            snapshot.comment_writes =
+                replica::comment_overlay::apply(&mut snapshot.comments, &pending, only);
+        }
         if matches!(part, Part::All | Part::Projects) {
             snapshot.projects = self.read_projects(&sources.projects, only)?;
         }

@@ -164,6 +164,23 @@ pub enum ItemWrite {
     Rejected { reason: String },
 }
 
+/// Where a comment written, edited or deleted in pard stands, for the UI. The comment already
+/// shows the change (the overlay); a post not settled yet has the id the UI chose for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommentWrite {
+    /// Waiting to be sent, or sent and not answered yet.
+    Pending,
+    /// GitHub could not be reached, or a lost post was not found there: it is sent again later.
+    Retrying { error: String },
+    /// A post was sent and its answer never came: pard is looking for it on GitHub before
+    /// sending it again, and holds the changes queued after it meanwhile.
+    Unconfirmed,
+    /// GitHub refused it: an edit or a delete shows GitHub's comment again; a refused post leaves
+    /// the list and its text goes back to the comment box. Kept until the next change to the
+    /// comment (or post on the issue) or the next start.
+    Rejected { reason: String },
+}
+
 /// The type of a Project's own field. Fields that belong to the issue (title, assignees,
 /// labels, repository and so on) are left out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

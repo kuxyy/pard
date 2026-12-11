@@ -20,6 +20,8 @@
 //! Conflicts): if GitHub changed the field since, GitHub's value wins and the entry is rejected
 //! with a reason that says so; if GitHub already holds the target, nothing is sent.
 
+pub(crate) mod comments;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -58,37 +60,52 @@ pub(crate) enum Mutation {
         /// The field's value when the change was made; `None` when it was empty.
         base: Option<String>,
     },
+    /// Posts a comment on an issue (`send::comments`).
+    PostComment(comments::Post),
+    /// Replaces the body of one of the viewer's comments.
+    EditComment(comments::Edit),
+    /// Deletes one of the viewer's comments.
+    DeleteComment(comments::Delete),
 }
 
 impl Mutation {
-    /// The Project item it changes.
-    pub(crate) fn item_id(&self) -> &str {
+    /// The Project item it changes, if it changes one.
+    pub(crate) fn item_id(&self) -> Option<&str> {
         match self {
-            Mutation::SetItemOption { item_id, .. } => item_id,
+            Mutation::SetItemOption { item_id, .. } => Some(item_id),
+            Mutation::PostComment(_) | Mutation::EditComment(_) | Mutation::DeleteComment(_) => {
+                None
+            }
         }
     }
 
     /// Applies the change to an item's fields, as the overlay shows it.
     pub(crate) fn apply(&self, fields: &mut BTreeMap<String, String>) {
-        match self {
-            Mutation::SetItemOption {
-                field_name, target, ..
-            } => match target {
+        if let Mutation::SetItemOption {
+            field_name, target, ..
+        } = self
+        {
+            match target {
                 Some(option) => {
                     fields.insert(field_name.clone(), option.name.clone());
                 }
                 None => {
                     fields.remove(field_name);
                 }
-            },
+            }
         }
     }
 
-    /// Whether sending it twice does no harm: true for every mutation that sets a value. An
-    /// entry left `sending` by a crash is then simply sent again.
+    /// Whether sending it twice does no harm: true for every mutation that sets a value, and for
+    /// a delete (a second one finds nothing). An entry left `sending` by a crash is then simply
+    /// sent again. A post is not: GitHub would make a second comment, so a lost one is looked
+    /// up first (`comments::look_up`).
     pub(crate) fn is_idempotent(&self) -> bool {
         match self {
-            Mutation::SetItemOption { .. } => true,
+            Mutation::SetItemOption { .. }
+            | Mutation::EditComment(_)
+            | Mutation::DeleteComment(_) => true,
+            Mutation::PostComment(_) => false,
         }
     }
 
@@ -125,6 +142,18 @@ pub enum Action {
         role: FieldRole,
         option_id: Option<String>,
     },
+    /// Posts a comment on an issue of the chosen sources. `local_id` is the id the comment
+    /// carries until GitHub gives it one, chosen by the UI so its own copy and the engine's are
+    /// the same comment; it must start with `pending:`. Clears the issue's comment draft.
+    PostComment {
+        issue_id: String,
+        local_id: String,
+        body: String,
+    },
+    /// Replaces the body of one of the viewer's comments.
+    EditComment { comment_id: String, body: String },
+    /// Deletes one of the viewer's comments.
+    DeleteComment { comment_id: String },
 }
 
 /// Why an action was not taken. Nothing was queued.
@@ -141,6 +170,18 @@ pub enum ActionError {
     NoField(FieldRole),
     #[error("{option_id} is not an option of the field {field}")]
     UnknownOption { option_id: String, field: String },
+    #[error("the issue {0} is not in the local copy")]
+    UnknownIssue(String),
+    #[error("the comment {0} is not in the local copy, or is not posted yet")]
+    UnknownComment(String),
+    #[error("a comment needs some text")]
+    EmptyComment,
+    #[error("only your own comments can be changed here")]
+    NotYourComment,
+    #[error("pard does not know yet who you are on GitHub; try again after the next sync")]
+    ViewerUnknown,
+    #[error("{0} is not an id pard can give a new comment")]
+    BadLocalId(String),
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -157,7 +198,11 @@ pub(crate) fn propose(
         project_id: _,
         role,
         option_id,
-    } = action;
+    } = action
+    else {
+        // Comment actions need no Project: `Engine::execute` sends them to `comments::propose`.
+        return Ok(Changed::default());
+    };
     let field_id = match role {
         FieldRole::Status => project.mapping.status_field_id.as_ref(),
         FieldRole::Priority => project.mapping.priority_field_id.as_ref(),
@@ -205,7 +250,9 @@ pub(crate) fn propose(
     }
     // A new change replaces the last refusal shown for the item.
     for (entry, mutation) in &parsed {
-        if entry.state == write_queue::EntryState::Rejected && mutation.item_id() == item.node_id {
+        if entry.state == write_queue::EntryState::Rejected
+            && mutation.item_id() == Some(item.node_id.as_str())
+        {
             write_queue::remove(&storage.state, entry.id)?;
         }
     }
@@ -264,7 +311,7 @@ pub(crate) fn backoff(attempts: u32) -> i64 {
 }
 
 /// What GitHub's answer means for the entry.
-enum Outcome {
+pub(crate) enum Outcome {
     Retry {
         not_before: Timestamp,
         attempts: u32,
@@ -273,7 +320,7 @@ enum Outcome {
 }
 
 /// A failed send: tried again later, or refused for good.
-fn classify(error: &GithubError, now: Timestamp, attempts: u32) -> Outcome {
+pub(crate) fn classify(error: &GithubError, now: Timestamp, attempts: u32) -> Outcome {
     match error {
         GithubError::Network(_) | GithubError::Unauthorized => {
             let attempts = attempts.saturating_add(1);
@@ -326,85 +373,185 @@ async fn send_each(
 ) -> Result<(), DbError> {
     // What a database error left halfway in this run goes first, in its place in the queue.
     let (finished, _) = write_queue::finish_halfway(storage)?;
-    sent.changed.project_items.extend(finished);
+    for response in finished {
+        sent.changed.extend(response.changed());
+    }
     resume(storage)?;
     loop {
         if let Some(until) = budget.write_held_until(now) {
             sent.next_wake = Some(until);
             return Ok(());
         }
-        let (id, payload, attempts) = match write_queue::take_next(&storage.state, now)? {
+        let (id, payload, attempts, unknown) = match write_queue::take_next(&storage.state, now)? {
             Next::Empty => return Ok(()),
             Next::Wait(until) => {
                 sent.next_wake = Some(until);
                 return Ok(());
             }
+            Next::Unknown {
+                id,
+                payload,
+                attempts,
+            } => (id, payload, attempts, true),
             Next::Due {
                 id,
                 payload,
                 attempts,
-            } => (id, payload, attempts),
+            } => (id, payload, attempts, false),
         };
         let Some(mutation) = Mutation::parse(&payload) else {
             write_queue::reject(&storage.state, id, "pard cannot read this change".into())?;
             continue;
         };
-        sent.changed
-            .project_items
-            .push(mutation.item_id().to_string());
-        if settled_without_sending(storage, id, &mutation)? {
-            continue;
+        let entry = Sending { id, attempts, now };
+        let flow = match mutation {
+            Mutation::PostComment(post) if unknown => {
+                comments::look_up(github, storage, budget, sent, entry, post).await?
+            }
+            // Only a post stays `unknown` (`resume`); anything else is safe to send again.
+            _ if unknown => {
+                write_queue::resend(&storage.state, vec![id])?;
+                Flow::Next
+            }
+            Mutation::PostComment(post) => {
+                comments::post(github, storage, budget, sent, entry, post).await?
+            }
+            Mutation::EditComment(edit) => {
+                comments::edit(github, storage, budget, sent, entry, edit).await?
+            }
+            Mutation::DeleteComment(delete) => {
+                comments::delete(github, storage, budget, sent, entry, delete).await?
+            }
+            set @ Mutation::SetItemOption { .. } => {
+                send_item_option(github, storage, budget, sent, entry, set).await?
+            }
+        };
+        if flow == Flow::Stop {
+            return Ok(());
         }
-        let refused = mutation.clone();
-        let Mutation::SetItemOption {
+    }
+}
+
+/// The entry being sent: its id, how many sends failed before, and the time of this `advance`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sending {
+    pub(crate) id: MutationId,
+    pub(crate) attempts: u32,
+    pub(crate) now: Timestamp,
+}
+
+/// Whether the Sender goes on with the next entry or stops for now (the entry waits, and the
+/// ones after it too).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Flow {
+    Next,
+    Stop,
+}
+
+/// After every write call: counts it for the secondary limits and reads the headers its answer
+/// brought, so a limit emptied by this write holds the next one (`write_held_until`) instead of
+/// sending it into a rate limit.
+pub(crate) fn after_write(
+    github: &dyn Github,
+    budget: &mut Budget,
+    now: Timestamp,
+    sent: &mut Sent,
+) {
+    budget.record_write(now);
+    for reading in github.rate_limits() {
+        if budget.observe(reading) {
+            sent.readings.push(reading);
+        }
+    }
+}
+
+/// Counts what a call that answered spent.
+pub(crate) fn spend(budget: &mut Budget, now: Timestamp, sent: &mut Sent, usage: Usage) {
+    budget.record(now, usage);
+    sent.spent = sent.spent.plus(usage);
+}
+
+/// A failed send that may work later: the entry waits and is sent again; the queue stops.
+pub(crate) fn retry(
+    storage: &Storage,
+    sent: &mut Sent,
+    entry: Sending,
+    error: GithubError,
+    not_before: Timestamp,
+    attempts: u32,
+) -> Result<Flow, DbError> {
+    write_queue::retry_later(
+        &storage.state,
+        entry.id,
+        attempts,
+        error.to_string(),
+        not_before,
+    )?;
+    sent.next_wake = Some(not_before);
+    sent.failed.push(SyncError::Github(error));
+    Ok(Flow::Stop)
+}
+
+/// What GitHub's error means for an entry that is safe to send again: a lost answer is treated
+/// like the network.
+pub(crate) fn classify_idempotent(error: &GithubError, now: Timestamp, attempts: u32) -> Outcome {
+    match error {
+        GithubError::NoAnswer(message) => {
+            classify(&GithubError::Network(message.clone()), now, attempts)
+        }
+        other => classify(other, now, attempts),
+    }
+}
+
+async fn send_item_option(
+    github: &dyn Github,
+    storage: &Storage,
+    budget: &mut Budget,
+    sent: &mut Sent,
+    entry: Sending,
+    mutation: Mutation,
+) -> Result<Flow, DbError> {
+    let id = entry.id;
+    let Mutation::SetItemOption {
+        project_id,
+        item_id,
+        field_id,
+        target,
+        ..
+    } = mutation.clone()
+    else {
+        return Ok(Flow::Next);
+    };
+    sent.changed.project_items.push(item_id.clone());
+    if settled_without_sending(storage, id, &mutation)? {
+        return Ok(Flow::Next);
+    }
+    let answer = github
+        .set_item_field(ItemFieldChange {
             project_id,
             item_id,
             field_id,
-            target,
-            ..
-        } = mutation;
-        let answer = github
-            .set_item_field(ItemFieldChange {
-                project_id,
-                item_id,
-                field_id,
-                option_id: target.map(|t| t.id),
-            })
-            .await;
-        budget.record_write(now);
-        // Each answer's headers say what is left: a limit emptied by this write holds the next
-        // one (`write_held_until`) instead of sending it into a rate limit.
-        for reading in github.rate_limits() {
-            if budget.observe(reading) {
-                sent.readings.push(reading);
-            }
+            option_id: target.map(|t| t.id),
+        })
+        .await;
+    after_write(github, budget, entry.now, sent);
+    match answer {
+        Ok(confirmed) => {
+            spend(budget, entry.now, sent, confirmed.usage);
+            write_queue::confirm(storage, id, Response::ProjectItem(confirmed.value))?;
+            forget_older_refusals(storage, id, &mutation)?;
+            Ok(Flow::Next)
         }
-        match answer {
-            Ok(confirmed) => {
-                budget.record(now, confirmed.usage);
-                sent.spent = sent.spent.plus(confirmed.usage);
-                write_queue::confirm(storage, id, Response::ProjectItem(confirmed.value))?;
-                forget_older_refusals(storage, id, &refused)?;
+        Err(error) => match classify_idempotent(&error, entry.now, entry.attempts) {
+            Outcome::Rejected(reason) => {
+                reject(storage, id, &mutation, reason)?;
+                Ok(Flow::Next)
             }
-            Err(error) => match classify(&error, now, attempts) {
-                Outcome::Rejected(reason) => reject(storage, id, &refused, reason)?,
-                Outcome::Retry {
-                    not_before,
-                    attempts,
-                } => {
-                    write_queue::retry_later(
-                        &storage.state,
-                        id,
-                        attempts,
-                        error.to_string(),
-                        not_before,
-                    )?;
-                    sent.next_wake = Some(not_before);
-                    sent.failed.push(SyncError::Github(error));
-                    return Ok(());
-                }
-            },
-        }
+            Outcome::Retry {
+                not_before,
+                attempts,
+            } => retry(storage, sent, entry, error, not_before, attempts),
+        },
     }
 }
 
@@ -422,7 +569,10 @@ fn settled_without_sending(
         target,
         base,
         ..
-    } = mutation;
+    } = mutation
+    else {
+        return Ok(false);
+    };
     let Some(remote) = storage
         .cache_reader
         .call(|c| replica::read_item(c, item_id))?
@@ -455,15 +605,18 @@ fn forget_older_refusals(
 ) -> Result<(), DbError> {
     let Mutation::SetItemOption {
         item_id, field_id, ..
-    } = mutation;
+    } = mutation
+    else {
+        return Ok(());
+    };
     for entry in write_queue::entries(&storage.state)? {
-        let same_field = Mutation::parse(&entry.payload).is_some_and(|m| {
-            let Mutation::SetItemOption {
+        let same_field = Mutation::parse(&entry.payload).is_some_and(|m| match m {
+            Mutation::SetItemOption {
                 item_id: other_item,
                 field_id: other_field,
                 ..
-            } = m;
-            &other_item == item_id && &other_field == field_id
+            } => &other_item == item_id && &other_field == field_id,
+            _ => false,
         });
         if entry.id.0 < id.0 && entry.state == write_queue::EntryState::Rejected && same_field {
             write_queue::remove(&storage.state, entry.id)?;
@@ -488,7 +641,10 @@ fn reject(
         target,
         base,
         ..
-    } = mutation;
+    } = mutation
+    else {
+        return write_queue::reject(&storage.state, id, reason);
+    };
     let on_top = target.as_ref().map(|t| t.name.as_str());
     let mut rewrites = Vec::new();
     for entry in write_queue::entries(&storage.state)? {
@@ -517,11 +673,15 @@ fn reject(
             target: later_target,
             base: base.clone(),
         };
-        let payload = serde_json::to_string(&rebased)
-            .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?;
-        rewrites.push((entry.id, payload));
+        rewrites.push((entry.id, to_payload(&rebased)?));
     }
     write_queue::reject_and_rewrite(&storage.state, id, reason, rewrites)
+}
+
+/// A mutation as the write queue keeps it.
+pub(crate) fn to_payload(mutation: &Mutation) -> Result<String, DbError> {
+    serde_json::to_string(mutation)
+        .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))
 }
 
 #[cfg(test)]
