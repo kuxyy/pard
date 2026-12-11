@@ -48,9 +48,14 @@ export const NO_PRIORITY = "";
 export const NO_CYCLE = "";
 export const NO_FILTERS: Filters = { text: "", label: null, priority: null, cycle: null };
 
+/**
+ * A list row. An issue row carries its group's name and its place among all the issues (from 1),
+ * because the list is virtualized: a screen reader hears them from the option itself, since the
+ * group header may not be in the DOM and is hidden from it anyway (a listbox holds only options).
+ */
 export type Row =
   | { kind: "group"; name: string; count: number; tone: StatusTone }
-  | { kind: "issue"; item: ListIssue };
+  | { kind: "issue"; item: ListIssue; group: string; position: number };
 
 /** Height of each row kind, in px (docs/design.md › Component measurements). */
 export const GROUP_HEIGHT = 36;
@@ -290,6 +295,7 @@ export function buildRows(issues: readonly ListIssue[], projects: readonly Proje
     return ba - bb || pa - pb || a.localeCompare(b);
   });
   const rows: Row[] = [];
+  let position = 0;
   for (const name of names) {
     const members = groups.get(name) ?? [];
     members.sort(
@@ -297,9 +303,24 @@ export function buildRows(issues: readonly ListIssue[], projects: readonly Proje
         b.issue.updated_at.localeCompare(a.issue.updated_at) || a.key.localeCompare(b.key, "en", { numeric: true }),
     );
     rows.push({ kind: "group", name, count: members.length, tone: tone(name) });
-    for (const item of members) rows.push({ kind: "issue", item });
+    for (const item of members) rows.push({ kind: "issue", item, group: name, position: ++position });
   }
   return rows;
+}
+
+/** The issue's short key in the list: the repository's name without the owner, and the number. */
+export function numberLabel(issue: { repo: string; number: number }): string {
+  return `${issue.repo.slice(issue.repo.indexOf("/") + 1)}#${issue.number}`;
+}
+
+/**
+ * The width of the number column, in characters of the mono font: the longest short key among
+ * all the issues, so the titles start on one line and a filter never moves them.
+ */
+export function numberWidth(issues: readonly ListIssue[]): number {
+  let width = 0;
+  for (const i of issues) width = Math.max(width, numberLabel(i.issue).length);
+  return width;
 }
 
 export function rowHeight(row: Row): number {

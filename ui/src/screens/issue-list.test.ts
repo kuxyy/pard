@@ -15,6 +15,8 @@ import {
   NO_CYCLE,
   NO_FILTERS,
   NO_PRIORITY,
+  numberLabel,
+  numberWidth,
   priorityLevel,
   shortDate,
   statusTone,
@@ -55,6 +57,25 @@ test("an issue takes Status and Priority from the first chosen Project that hold
     ],
   );
   assert.equal(listIssues(store, ["PVT_b", "PVT_a"])[0]?.status, "Done");
+});
+
+test("each issue row knows its group and its place among all issues, for screen readers", () => {
+  const rows = buildRows([listed(issue(1), "Done"), listed(issue(2), "Todo"), listed(issue(3), "Todo")]);
+  assert.deepEqual(
+    rows.flatMap((r) => (r.kind === "issue" ? [[r.item.key, r.group, r.position]] : [])),
+    [
+      ["kuxyy/pard#2", "Todo", 1],
+      ["kuxyy/pard#3", "Todo", 2],
+      ["kuxyy/pard#1", "Done", 3],
+    ],
+  );
+});
+
+test("the number column fits the longest short key, without the owner", () => {
+  assert.equal(numberLabel({ repo: "acme/elsewhere", number: 9 }), "elsewhere#9");
+  const issues = [listed(issue(1)), listed({ ...issue(12), repo: "acme/elsewhere" })];
+  assert.equal(numberWidth(issues), "elsewhere#12".length);
+  assert.equal(numberWidth([]), 0);
 });
 
 test("groups follow the status order, hide empty ones and end with No status and Closed", () => {

@@ -461,7 +461,27 @@ p {
 }
 
 .filter-text {
+  flex: 1;
   max-width: 320px;
+}
+
+/* A search field with its key in a chip on the right, shown while the field is empty and idle. */
+.search {
+  position: relative;
+  display: block;
+}
+
+.search-key {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.search .field:focus + .search-key,
+.search .field:not(:placeholder-shown) + .search-key {
+  display: none;
 }
 
 .filters .filter-menu {
@@ -567,8 +587,10 @@ p {
   background: var(--bg-selected);
 }
 
+/* One column for every number (set from the longest one), so the titles start on one line. */
 .issue-number {
   flex: none;
+  min-width: var(--number-width);
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: 12px;

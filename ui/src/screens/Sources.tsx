@@ -149,18 +149,24 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
         <p className="secondary">Choose what to sync. Nothing is chosen until you check it.</p>
       </header>
 
-      <input
-        ref={search}
-        className="field"
-        type="search"
-        placeholder="Search repositories and Projects  /"
-        aria-label="Search sources"
-        value={query}
-        onChange={(e) => {
-          setQuery(e.target.value);
-          setActive(0);
-        }}
-      />
+      <span className="search">
+        <input
+          ref={search}
+          className="field"
+          type="search"
+          placeholder="Search repositories and Projects"
+          aria-label="Search sources"
+          aria-keyshortcuts="/"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActive(0);
+          }}
+        />
+        <kbd className="key search-key" aria-hidden="true">
+          /
+        </kbd>
+      </span>
 
       {load.name === "loading" && <p className="secondary">Loading what you can sync…</p>}
       {load.name === "failed" && (

@@ -98,9 +98,14 @@ test("/ focuses the text filter, letters type there, and Esc clears it, then lea
   await page.goto("/");
   const filter = page.getByRole("searchbox", { name: "Filter by title" });
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
+  // The key shows in a chip while the field is empty and idle, not typed into the placeholder.
+  await expect(filter).toHaveAttribute("placeholder", "Filter by title");
+  const key = page.locator(".filters .search-key");
+  await expect(key).toBeVisible();
 
   await page.keyboard.press("/");
   await expect(filter).toBeFocused();
+  await expect(key).toBeHidden();
   await page.keyboard.type("SYNC jk");
   await expect(filter).toHaveValue("SYNC jk");
   await expect(selected(page)).toHaveCount(0); // nothing matches "sync jk"
@@ -306,6 +311,15 @@ test("a Project's mapping drives the list: its Status order, Prioridade icons, t
   await expect(row("kuxyy/pard#2").locator(".priority-icon")).toHaveClass(/high/);
   await expect(row("kuxyy/pard#3").locator(".priority-icon")).toHaveClass(/low/);
   await expect(row("acme/elsewhere#9")).toContainText("elsewhere#9");
+  // One number column: titles start on one line whatever the repository's name.
+  const titleX = async (key: string) => (await row(key).locator(".issue-title").boundingBox())?.x;
+  // Within half a pixel: `ch` and the glyphs round differently.
+  expect(await titleX("kuxyy/pard#1")).toBeCloseTo((await titleX("acme/elsewhere#9")) ?? 0, 0);
+  // The listbox exposes only options: headers are hidden, each option says its group and place.
+  await expect(issues(page).locator(".group-row").first()).toHaveAttribute("aria-hidden", "true");
+  await expect(row("acme/elsewhere#9")).toHaveAttribute("aria-description", "Doing");
+  await expect(row("acme/elsewhere#9")).toHaveAttribute("aria-posinset", "2");
+  await expect(row("acme/elsewhere#9")).toHaveAttribute("aria-setsize", "5");
   await expect(row("acme/elsewhere#9").locator(".priority-icon")).toHaveClass(/medium/);
 
   // Assignees: 14 px avatars after the date, the initial without a picture; the row stays 44 px.

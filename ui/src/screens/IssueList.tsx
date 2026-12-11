@@ -20,6 +20,8 @@ import {
   NO_CYCLE,
   NO_FILTERS,
   NO_PRIORITY,
+  numberLabel,
+  numberWidth,
   rowHeight,
   shortDate,
   type Filters,
@@ -94,6 +96,7 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose, empty, p
   const issues = useMemo(() => listIssues(store, projectOrder), [store, projectOrder]);
   const menus = useMemo(() => facets(issues, projects), [issues, projects]);
   const shown = useMemo(() => filterIssues(issues, filters), [issues, filters]);
+  const numberChars = useMemo(() => numberWidth(issues), [issues]);
   const rows = useMemo(() => buildRows(shown, projects), [shown, projects]);
   const offsets = useMemo(() => rowOffsets(rows.map(rowHeight)), [rows]);
   const active = focusIndex(rows, focused);
@@ -210,15 +213,21 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose, empty, p
     // the list out of the focus order and the accessibility tree.
     <section className={covered ? "issue-list covered" : "issue-list"} aria-label="Issue list">
       <div className="filters">
-        <input
-          ref={search}
-          className="field filter-text"
-          type="search"
-          placeholder="Filter by title  /"
-          aria-label="Filter by title"
-          value={filters.text}
-          onChange={(e) => filter({ text: e.target.value })}
-        />
+        <span className="search filter-text">
+          <input
+            ref={search}
+            className="field"
+            type="search"
+            placeholder="Filter by title"
+            aria-label="Filter by title"
+            aria-keyshortcuts="/"
+            value={filters.text}
+            onChange={(e) => filter({ text: e.target.value })}
+          />
+          <kbd className="key search-key" aria-hidden="true">
+            /
+          </kbd>
+        </span>
         <select
           className="field filter-menu"
           aria-label="Filter by label"
@@ -281,10 +290,14 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose, empty, p
           ) : (
             <EmptyState title="No matches" text="No issues match the filters." />
           ))}
-        <div className="issue-rows" style={{ height: offsets[rows.length] ?? 0 }}>
+        <div
+          className="issue-rows"
+          style={{ height: offsets[rows.length] ?? 0, ["--number-width" as string]: `${numberChars}ch` }}
+        >
           {rendered.map(({ row, index }) =>
             row.kind === "group" ? (
-              <div key={`g:${row.name}`} className="group-row" style={{ top: offsets[index] }}>
+              // Hidden from screen readers: each option says its group (see `Row`).
+              <div key={`g:${row.name}`} className="group-row" aria-hidden="true" style={{ top: offsets[index] }}>
                 <StatusIcon tone={row.tone} />
                 <span className="group-name">{row.name}</span>
                 <span className="group-count">{row.count}</span>
@@ -294,6 +307,9 @@ export function IssueList({ store, projectOrder, onOpen, open, onClose, empty, p
                 key={row.item.key}
                 id={rowId(index)}
                 item={row.item}
+                group={row.group}
+                position={row.position}
+                total={shown.length}
                 top={offsets[index] ?? 0}
                 active={index === active}
                 date={shortDate(row.item.issue.updated_at, now)}
@@ -316,6 +332,9 @@ function rowId(index: number): string {
 interface RowProps {
   id: string;
   item: ListIssue;
+  group: string;
+  position: number;
+  total: number;
   top: number;
   active: boolean;
   date: string;
@@ -324,10 +343,9 @@ interface RowProps {
   onOpen: () => void;
 }
 
-function IssueRow({ id, item, top, active, date, priorityIcons, onFocus, onOpen }: RowProps) {
+function IssueRow({ id, item, group, position, total, top, active, date, priorityIcons, onFocus, onOpen }: RowProps) {
   const { issue, priority } = item;
   const assignees = issue.assignees.map((a) => a.login).join(", ");
-  const repoName = issue.repo.slice(issue.repo.indexOf("/") + 1);
   return (
     <div
       id={id}
@@ -335,6 +353,9 @@ function IssueRow({ id, item, top, active, date, priorityIcons, onFocus, onOpen 
       role="option"
       aria-selected={active}
       aria-label={`${item.key} ${issue.title}`}
+      aria-description={group}
+      aria-posinset={position}
+      aria-setsize={total}
       data-key={item.key}
       style={{ top }}
       onClick={onFocus}
@@ -348,7 +369,7 @@ function IssueRow({ id, item, top, active, date, priorityIcons, onFocus, onOpen 
         <PriorityIcon level={item.level} style={priorityIcons} />
       </span>
       <span className="issue-number">
-        {repoName}#{issue.number}
+        {numberLabel(issue)}
       </span>
       <span className="issue-title">{issue.title}</span>
       <span className="issue-date">{date}</span>
