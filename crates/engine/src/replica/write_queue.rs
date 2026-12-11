@@ -309,8 +309,24 @@ pub(crate) struct Recovered {
 
 /// Runs on open, before anything is sent. Refusals from the last run are forgotten.
 pub(crate) fn recover(storage: &Storage) -> Result<Recovered, DbError> {
-    let unknown = storage.state.call(|c| {
+    storage.state.call(|c| {
         c.execute("DELETE FROM write_queue WHERE state = 'rejected'", [])?;
+        Ok(())
+    })?;
+    let (finished, unknown) = finish_halfway(storage)?;
+    Ok(Recovered {
+        finished: finished.len(),
+        unknown,
+    })
+}
+
+/// Finishes what was left halfway: every `confirmed` entry (steps 2 and 3), and every `sending`
+/// entry becomes `unknown`. On open after a crash ([`recover`]), and at the start of every send
+/// in a run, after a database error cut a send or a confirmation short: the Sender runs one
+/// send at a time, so no entry is `sending` between two of them. Returns the objects of the
+/// finished entries and how many became `unknown`.
+pub(crate) fn finish_halfway(storage: &Storage) -> Result<(Vec<String>, usize), DbError> {
+    let unknown = storage.state.call(|c| {
         c.execute(
             "UPDATE write_queue SET state = 'unknown' WHERE state = 'sending'",
             [],
@@ -333,12 +349,13 @@ pub(crate) fn recover(storage: &Storage) -> Result<Recovered, DbError> {
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
     })?;
-    let finished = confirmed.len();
+    let mut finished = Vec::new();
     for (id, response) in confirmed {
+        finished.push(response.node_id().to_string());
         apply_response(&storage.cache, response)?;
         remove(&storage.state, id)?;
     }
-    Ok(Recovered { finished, unknown })
+    Ok((finished, unknown))
 }
 
 /// The state of an entry, or `None` once it has left the queue.

@@ -645,3 +645,67 @@ async fn a_later_change_does_not_hide_the_error_holding_the_item() {
         })
     );
 }
+
+/// A database error between the confirmation's steps (`SQLITE_BUSY`, a full disk) leaves the
+/// entry `confirmed` in this run. The next `advance` finishes it, without a restart and without
+/// asking GitHub again.
+#[tokio::test]
+async fn a_confirmation_cut_by_a_database_error_is_finished_at_the_next_advance() {
+    use crate::replica::write_queue::{self, Next, Response};
+    let w = world(2).await;
+    set(&w.engine, 1, FieldRole::Status, Some("Done"));
+    let state = &w.engine.storage.state;
+    let Next::Due { id, .. } = write_queue::take_next(state, START).unwrap() else {
+        panic!("the change is due");
+    };
+    let mut answer = project_item("P", 1, "Done", 0);
+    answer.fields.insert("Prioridade".into(), "Baixa".into());
+    answer.updated_at = START.to_iso();
+    // Step 1 went through; step 2 failed with the database error.
+    write_queue::mark_confirmed(state, id, Response::ProjectItem(answer)).unwrap();
+
+    let next = w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(next.failed, []);
+    assert_eq!(writes(&w.github), 0, "GitHub is not asked again");
+    assert_eq!(queue_len(&w.engine), 0);
+    let item = shown(&w.engine, 1);
+    assert_eq!(
+        (field(&item, "Status").as_deref(), item.write),
+        (Some("Done"), None)
+    );
+}
+
+/// A database error after an entry was taken leaves it `sending` in this run. The next `advance`
+/// sends it again before anything queued after it, so the order holds.
+#[tokio::test]
+async fn a_send_cut_by_a_database_error_goes_again_before_the_later_ones() {
+    let w = world(2).await;
+    set(&w.engine, 1, FieldRole::Status, Some("Done"));
+    set(&w.engine, 2, FieldRole::Status, Some("Done"));
+    crate::replica::write_queue::take_next(&w.engine.storage.state, START).unwrap();
+    w.github
+        .fail_next_writes(vec![GithubError::Network("offline".into())]);
+
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(writes(&w.github), 1, "one send, then the queue waits");
+    assert_eq!(
+        shown(&w.engine, 1).write,
+        Some(ItemWrite::Retrying {
+            error: "could not reach GitHub: offline".into()
+        }),
+        "the stuck change went first"
+    );
+    assert_eq!(shown(&w.engine, 2).write, Some(ItemWrite::Pending));
+
+    w.clock.advance(2_000);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(queue_len(&w.engine), 0);
+    for n in 1..=2 {
+        assert_eq!(
+            w.github.project_item("P", &item_id(n)).unwrap().fields["Status"],
+            "Done"
+        );
+    }
+}

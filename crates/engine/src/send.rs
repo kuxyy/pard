@@ -226,8 +226,9 @@ pub(crate) fn propose(
     })
 }
 
-/// Sends again every entry a crash left `unknown` whose mutation is idempotent. Runs on open,
-/// after `write_queue::recover`.
+/// Sends again every entry a crash or a database error left `unknown` whose mutation is
+/// idempotent, in its place in the queue. Runs on open, after `write_queue::recover`, and at the
+/// start of every send.
 pub(crate) fn resume(storage: &Storage) -> Result<(), DbError> {
     let ids = write_queue::entries(&storage.state)?
         .into_iter()
@@ -304,6 +305,10 @@ pub(crate) async fn send_due(
 ) -> Sent {
     let mut sent = Sent::default();
     if let Err(error) = send_each(github, storage, now, budget, &mut sent).await {
+        // The entry it cut short is finished at the next send (`write_queue::finish_halfway`):
+        // soon, not at the readers' next wake.
+        let soon = Timestamp(now.0 + FIRST_BACKOFF_MS);
+        sent.next_wake = Some(sent.next_wake.map_or(soon, |wake| wake.min(soon)));
         sent.failed.push(SyncError::Db(error));
     }
     sent.changed.dedup();
@@ -317,6 +322,10 @@ async fn send_each(
     budget: &mut Budget,
     sent: &mut Sent,
 ) -> Result<(), DbError> {
+    // What a database error left halfway in this run goes first, in its place in the queue.
+    let (finished, _) = write_queue::finish_halfway(storage)?;
+    sent.changed.project_items.extend(finished);
+    resume(storage)?;
     loop {
         if let Some(until) = budget.write_held_until(now) {
             sent.next_wake = Some(until);
