@@ -10,6 +10,8 @@ import type { PriorityIconsView } from "../ipc/bindings.ts";
 import type { Comment } from "../store/store.ts";
 import { labelColor, longDate, type IssueDetail as Detail, type Related } from "./issue-detail.ts";
 import { writeNote, type FieldRole } from "./field-edit.ts";
+import { hasEdits } from "./issue-edit.ts";
+import { IssueEditor } from "./IssueEditor.tsx";
 
 interface Props {
   detail: Detail;
@@ -19,6 +21,14 @@ interface Props {
   /** A click on the status or priority value: opens its menu under it (`S` and `P` do too). */
   onEdit: (role: FieldRole, anchor: Element) => void;
   priorityIcons: PriorityIconsView;
+  /** The title and description are in the editor (`E`). */
+  editing: boolean;
+  /** `Ctrl+Enter` in the editor. */
+  onSaveText: (title: string, body: string) => void;
+  /** `Esc` in the editor, or the discard confirmed. */
+  onCancelEdit: () => void;
+  /** The close or reopen button; `Shift+C` does the same. */
+  onToggleState: () => void;
 }
 
 // GitHub-flavoured Markdown with GitHub's safe HTML subset: rehype-raw parses the raw HTML, then
@@ -42,18 +52,40 @@ const COMPONENTS: Components = {
  * fields, labels, links and the update date on the side. `Esc` goes back and `J`/`K` walk the
  * list's order; the list owns those keys, since it knows the order.
  */
-export function IssueDetail({ detail, onOpen, onBack, onEdit, priorityIcons }: Props) {
+export function IssueDetail({
+  detail,
+  onOpen,
+  onBack,
+  onEdit,
+  priorityIcons,
+  editing,
+  onSaveText,
+  onCancelEdit,
+  onToggleState,
+}: Props) {
   const { issue, key, status, priority, cycle, projects } = detail;
   const note = writeNote(detail.write);
+  const issueNote = writeNote(issue.write);
   const scroller = useRef<HTMLDivElement>(null);
 
-  // A new issue starts at its top, with the keys on the page.
+  // A new issue starts at its top, with the keys on the page; opened to edit (`E` on the list),
+  // the editor has them.
+  const editingNow = useRef(editing);
+  useEffect(() => {
+    editingNow.current = editing;
+  });
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
     el.scrollTop = 0;
-    el.focus();
+    if (!editingNow.current) el.focus();
   }, [key]);
+  // Out of the editor, the keys go back to the page.
+  const wasEditing = useRef(editing);
+  useEffect(() => {
+    if (wasEditing.current && !editing) scroller.current?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
 
   return (
     <section className="issue-detail" aria-label={`Issue ${key}`}>
@@ -65,25 +97,59 @@ export function IssueDetail({ detail, onOpen, onBack, onEdit, priorityIcons }: P
           <span aria-hidden="true">›</span>
           <span className="mono">{key}</span>
           <span className="spacer" />
-          <span className="detail-hint">
-            <kbd className="key">J</kbd>
-            <kbd className="key">K</kbd> next, previous <kbd className="key">Esc</kbd> back
-          </span>
-        </nav>
-        <h1 className="detail-title">{issue.title}</h1>
-        <p className="detail-meta">
-          <span className={issue.state === "Open" ? "state-badge open" : "state-badge closed"}>{issue.state}</span>
-        </p>
-        <div className="markdown" aria-label="Description">
-          {issue.body.trim() === "" ? (
-            // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
-            <p className="secondary">No description.</p>
-          ) : (
-            <Markdown remarkPlugins={PLUGINS} rehypePlugins={HTML_PLUGINS} components={COMPONENTS}>
-              {issue.body}
-            </Markdown>
+          {!editing && (
+            <span className="detail-hint">
+              <kbd className="key">E</kbd> edit <kbd className="key">J</kbd>
+              <kbd className="key">K</kbd> next, previous <kbd className="key">Esc</kbd> back
+            </span>
           )}
-        </div>
+        </nav>
+        {editing ? (
+          <IssueEditor
+            key={`edit ${key}`}
+            title={issue.title}
+            body={issue.body}
+            label={`Edit ${key}`}
+            saveText="Save"
+            discardText="Discard your changes?"
+            changed={(title, body) => hasEdits(issue, title, body)}
+            problem={(title) => (title.trim() === "" ? "An issue needs a title." : null)}
+            onSave={onSaveText}
+            onCancel={onCancelEdit}
+          />
+        ) : (
+          <>
+            <h1 className="detail-title">{issue.title}</h1>
+            <p className="detail-meta">
+              <span className={issue.state === "Open" ? "state-badge open" : "state-badge closed"}>{issue.state}</span>
+              <button
+                type="button"
+                className="button tertiary state-toggle"
+                aria-keyshortcuts="Shift+C"
+                onClick={onToggleState}
+              >
+                {issue.state === "Open" ? "Close issue" : "Reopen issue"} <kbd className="key">Shift</kbd>
+                <kbd className="key">C</kbd>
+              </button>
+              {issueNote !== null && (
+                <span className={`write-note inline ${issueNote.kind}`} role={issueNote.kind === "refused" ? "alert" : "status"}>
+                  <span className={`write-mark ${issueNote.kind}`} aria-hidden="true" />
+                  {issueNote.text}
+                </span>
+              )}
+            </p>
+            <div className="markdown" aria-label="Description">
+              {issue.body.trim() === "" ? (
+                // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
+                <p className="secondary">No description.</p>
+              ) : (
+                <Markdown remarkPlugins={PLUGINS} rehypePlugins={HTML_PLUGINS} components={COMPONENTS}>
+                  {issue.body}
+                </Markdown>
+              )}
+            </div>
+          </>
+        )}
         <Comments key={key} comments={detail.comments} />
       </div>
 

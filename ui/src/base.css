@@ -1478,3 +1478,177 @@ p {
 .write-note .write-mark {
   margin-top: 6px;
 }
+
+/* The close or reopen button beside the state, and the issue's own write note on that line. */
+.state-toggle {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.write-note.inline {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+}
+
+.write-note.inline .write-mark {
+  margin-top: 0;
+}
+
+/*
+ * The title and description editor (E), and the new-issue form's body: plain Markdown text, on
+ * the detail's 760 px measure. The title keeps the detail title's style.
+ */
+.issue-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.editor-title,
+.editor-body {
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+}
+
+.editor-title {
+  height: 44px;
+  padding: 0 12px;
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 600;
+}
+
+.editor-body {
+  min-height: 280px;
+  padding: 10px 12px;
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.editor-title::placeholder,
+.editor-body::placeholder {
+  color: var(--text-muted);
+}
+
+.editor-title:focus,
+.editor-body:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.editor-actions,
+.editor-ask {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.editor-ask {
+  padding: 8px 10px;
+  border: 0.5px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.issue-editor .problem {
+  margin: 0;
+  font-size: 12px;
+}
+
+/*
+ * The new-issue form (Figma 96:4315): a 750 px dialog near the top of the window, over the list
+ * or the detail, which stay visible around it, as in the kit. Borderless fields, as in the kit.
+ */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 13vh;
+}
+
+.new-issue {
+  box-sizing: border-box;
+  width: min(750px, calc(100vw - 48px));
+  padding: 12px 16px 14px;
+  border: 0.5px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+}
+
+.new-issue-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.new-issue .editor-title,
+.new-issue .editor-body {
+  border: none;
+  background: transparent;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.new-issue .editor-title {
+  height: 32px;
+  font-size: 18px;
+}
+
+.new-issue .editor-body {
+  min-height: 110px;
+  font-size: 13px;
+  line-height: 20px;
+  padding-top: 0;
+}
+
+.new-issue-chips {
+  display: flex;
+  gap: 6px;
+}
+
+/* A 24 px property chip (design.md › Property chips) holding a native menu. */
+.chip-select {
+  height: 24px;
+  padding: 0 8px;
+  border: 0.5px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chip-select:hover {
+  background: var(--bg-hover);
+}
+
+.chip-select:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.new-issue .editor-actions {
+  padding-top: 12px;
+  border-top: 0.5px solid var(--border-default);
+}
+
+.new-issue-note {
+  min-width: 0;
+}

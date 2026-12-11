@@ -212,3 +212,13 @@ test("the detail lists its issue's comments oldest first, and none of another is
   assert.deepEqual(issueDetail(store, "kuxyy/pard#2", [])?.comments.map((c) => c.node_id), ["IC_3"]);
   assert.deepEqual(issueDetail(loadStore({ issues: [issue(1)], project_items: [], projects: [], comments: [] }), "kuxyy/pard#1", [])?.comments, []);
 });
+
+test("E edits, C creates and Shift+C closes or reopens, whatever Caps Lock says", () => {
+  const press = (key: string, shiftKey = false) => ({ ...keys, key, shiftKey });
+  assert.equal(detailAction(press("e"), false), "edit");
+  assert.equal(detailAction(press("c"), false), "create");
+  assert.equal(detailAction(press("C", true), false), "toggle-state");
+  assert.equal(detailAction(press("C"), false), "create", "Caps Lock alone");
+  assert.equal(detailAction(press("c", true), false), "toggle-state", "Shift with Caps Lock");
+  assert.equal(detailAction(press("C", true), true), null, "never while typing");
+});

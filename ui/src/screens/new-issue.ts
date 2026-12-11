@@ -1,0 +1,146 @@
+import type { NewIssueProjectView_Deserialize, ProjectSourceView } from "../ipc/bindings.ts";
+import { NEW_ISSUE_PREFIX, projectById, type Issue, type Project, type ProjectItem, type Store } from "../store/store.ts";
+
+// The new-issue form (docs/prd.md › Keyboard: C; ADR-0013 decision 5). Pure: the form only
+// renders what these functions return.
+
+/** One option of the form's status or priority menu; `id` is `null` for "No status"/"No priority". */
+export interface NewIssueChoice {
+  id: string | null;
+  name: string;
+}
+
+/**
+ * The repositories a new issue can go to: the chosen repositories, then those linked to the
+ * chosen Projects, each once, in that order.
+ */
+export function repoChoices(repos: readonly string[], projects: readonly Project[]): string[] {
+  return [...new Set([...repos, ...projects.flatMap((p) => p.repositories)])];
+}
+
+/** The chosen Projects the store holds, in source order. */
+export function chosenProjects(store: Store, sources: readonly ProjectSourceView[]): Project[] {
+  return sources.flatMap((s) => {
+    const project = projectById(store, s.id);
+    return project === undefined ? [] : [project];
+  });
+}
+
+/**
+ * The repository the form starts on: the first chosen Project's only linked repository, else the
+ * one the last issue went to, else the first choice (ADR-0013 decision 5). `null` with no choice.
+ */
+export function defaultRepo(choices: readonly string[], projects: readonly Project[], lastUsed: string | null): string | null {
+  const only = projects[0]?.repositories.length === 1 ? projects[0].repositories[0] : undefined;
+  if (only !== undefined && choices.includes(only)) return only;
+  if (lastUsed !== null && choices.includes(lastUsed)) return lastUsed;
+  return choices[0] ?? null;
+}
+
+/**
+ * The Project a new issue in `repo` goes into: the first chosen one, in source order, that links
+ * the repository. `null`: it is created without a Project.
+ */
+export function targetProject(repo: string, projects: readonly Project[]): Project | null {
+  return projects.find((p) => p.repositories.includes(repo)) ?? null;
+}
+
+/** The status menu: the Project's mapped options in its order, then "No status". */
+export function statusChoices(project: Project): NewIssueChoice[] {
+  return [...project.status_options.map((o) => ({ id: o.id, name: o.name })), { id: null, name: "No status" }];
+}
+
+/** The priority menu: "No priority", then the Project's mapped options in its order. */
+export function priorityChoices(project: Project): NewIssueChoice[] {
+  return [{ id: null, name: "No priority" }, ...project.priority_options.map((o) => ({ id: o.id, name: o.name }))];
+}
+
+/** The status a new issue starts with: the option meaning Todo, else the first one. */
+export function defaultStatus(project: Project): string | null {
+  const todo = project.status_options.find((o) => o.meaning === "Todo");
+  return (todo ?? project.status_options[0])?.id ?? null;
+}
+
+/** What the form sends, once its title is set. */
+export interface NewIssueDraft {
+  repo: string;
+  title: string;
+  body: string;
+  /** `null`: no chosen Project links the repository. */
+  project: Project | null;
+  statusId: string | null;
+  priorityId: string | null;
+}
+
+/** Why the form cannot create the issue yet; `null` when it can. */
+export function draftProblem(draft: Pick<NewIssueDraft, "repo" | "title">): string | null {
+  if (draft.repo === "") return "Choose a repository.";
+  if (draft.title.trim() === "") return "An issue needs a title.";
+  return null;
+}
+
+/** Whether cancelling would drop text the user typed. */
+export function hasTypedText(title: string, body: string): boolean {
+  return title.trim() !== "" || body.trim() !== "";
+}
+
+/** A temporary id for a new issue: `new-` and a random UUID, unique in this app. */
+export function temporaryId(random: () => string = () => crypto.randomUUID()): string {
+  return `${NEW_ISSUE_PREFIX}${random()}`;
+}
+
+/** The temporary id of a new issue's item, as the engine gives it (`model::new_item_id`). */
+export function temporaryItemId(issueId: string): string {
+  return `${issueId}:item`;
+}
+
+/** The Project part of the `create_issue` command. */
+export function projectArgument(draft: NewIssueDraft): NewIssueProjectView_Deserialize | null {
+  return draft.project === null
+    ? null
+    : { project_id: draft.project.id, status_option_id: draft.statusId, priority_option_id: draft.priorityId };
+}
+
+/**
+ * The store as it is once the issue is created: the new issue, number 0 and a pending write, and
+ * its item in the Project with its status and priority, at once, before the engine answers. The
+ * engine then shows the same ids until GitHub answers.
+ */
+export function withNewIssue(store: Store, issueId: string, draft: NewIssueDraft): Store {
+  const issue: Issue = {
+    node_id: issueId,
+    repo: draft.repo,
+    number: 0,
+    title: draft.title.trim(),
+    body: draft.body,
+    state: "Open",
+    labels: [],
+    assignees: [],
+    updated_at: "",
+    sub_issues: [],
+    blocked_by: [],
+    write: { state: "Pending" },
+  };
+  const issues = new Map(store.issues);
+  issues.set(issueId, issue);
+  const project = draft.project;
+  if (project === null) return { ...store, issues };
+  const fields: Record<string, string> = {};
+  const name = (options: readonly { id: string; name: string }[], id: string | null) =>
+    options.find((o) => o.id === id)?.name ?? null;
+  const status = name(project.status_options, draft.statusId);
+  const priority = name(project.priority_options, draft.priorityId);
+  if (project.status_field_name !== null && status !== null) fields[project.status_field_name] = status;
+  if (project.priority_field_name !== null && priority !== null) fields[project.priority_field_name] = priority;
+  const item: ProjectItem = {
+    node_id: temporaryItemId(issueId),
+    project_id: project.id,
+    content_id: issueId,
+    fields,
+    updated_at: "",
+    write: { state: "Pending" },
+  };
+  const items = new Map(store.items);
+  items.set(item.node_id, item);
+  return { ...store, issues, items };
+}

@@ -1,8 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import type { IssueView } from "../ipc/bindings.ts";
-import { loadStore } from "../store/store.ts";
+import { loadStore, type Issue } from "../store/store.ts";
 import { issue, item, project, unreadProject } from "../test/fixtures.ts";
 import {
   buildRows,
@@ -25,7 +24,7 @@ import {
 } from "./issue-list.ts";
 
 function listed(
-  issue: IssueView,
+  issue: Issue,
   status: string | null = null,
   priority: string | null = null,
   cycle: string | null = null,
@@ -355,6 +354,29 @@ test("letters move and open only outside fields; the text filter has its own Esc
   assert.equal(listAction(key("j"), "control", ""), null);
   assert.equal(listAction(key("ArrowDown"), "control", ""), null);
   assert.equal(listAction(key("Escape"), "control", ""), "leave");
+});
+
+test("E edits the focused issue and C creates one; Shift+C is not the list's", () => {
+  const key = (k: string, shiftKey = false) => ({ key: k, ctrlKey: false, metaKey: false, altKey: false, shiftKey });
+  assert.equal(listAction(key("e"), null, ""), "edit");
+  assert.equal(listAction(key("E"), null, ""), "edit");
+  assert.equal(listAction(key("c"), null, ""), "create");
+  assert.equal(listAction(key("C"), null, ""), "create", "Caps Lock");
+  assert.equal(listAction(key("C", true), null, ""), null);
+  assert.equal(listAction(key("c"), "search", ""), null, "C types into the filter");
+});
+
+test("a new issue reads #new, and its own change shows before its item's", () => {
+  assert.equal(numberLabel({ repo: "kuxyy/pard", number: 0 }), "pard#new");
+  const store = loadStore({
+    issues: [issue(1, { write: { state: "Rejected", reason: "locked" } }), issue(2)],
+    project_items: [{ ...item(1, "PVT_a", { Status: "Todo" }), write: { state: "Pending" } }, { ...item(2, "PVT_a", {}), write: { state: "Pending" } }],
+    projects: [],
+    comments: [],
+  });
+  const [first, second] = listIssues(store, ["PVT_a"]);
+  assert.deepEqual(first?.write, { state: "Rejected", reason: "locked" });
+  assert.deepEqual(second?.write, { state: "Pending" });
 });
 
 test("the date shows month and day, and the year only when it is not the current one", () => {
