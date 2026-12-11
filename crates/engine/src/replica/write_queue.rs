@@ -173,12 +173,30 @@ pub(crate) fn retry_later(
 /// GitHub refused the entry, or changed the field first: it leaves the overlay and keeps
 /// `reason` for the UI.
 pub(crate) fn reject(state: &Writer, id: MutationId, reason: String) -> Result<(), DbError> {
+    reject_and_rewrite(state, id, reason, Vec::new())
+}
+
+/// [`reject`], and in the same transaction gives later entries a new payload: the Sender's way
+/// to hand a refused entry's base to the changes made on top of it (`send::reject`).
+pub(crate) fn reject_and_rewrite(
+    state: &Writer,
+    id: MutationId,
+    reason: String,
+    rewrites: Vec<(MutationId, String)>,
+) -> Result<(), DbError> {
     state.call(move |c| {
-        c.execute(
+        let tx = c.transaction()?;
+        tx.execute(
             "UPDATE write_queue SET state = 'rejected', error = ?2 WHERE id = ?1",
             params![id.0, reason],
         )?;
-        Ok(())
+        for (later, payload) in &rewrites {
+            tx.execute(
+                "UPDATE write_queue SET payload = ?2 WHERE id = ?1 AND state <> 'rejected'",
+                params![later.0, payload],
+            )?;
+        }
+        tx.commit()
     })
 }
 

@@ -123,7 +123,7 @@ The three issue and Project reads are necessary ([API proof, part 1](api-proof.m
 
 **Writes.** See [ADR-0005](adr/0005-optimistic-writes-without-refetch.md) and [ADR-0008](adr/0008-engine-facade-and-replica.md). Documents are sent with `createCommitOnBranch` ([ADR-0012](adr/0012-documents-sent-with-create-commit-on-branch.md)).
 
-**Conflicts.** Last write wins per field. If GitHub's value differs from the base value saved in the write queue, GitHub's value wins and the app says so. A document in conflict (its `sha` changed since the draft) is never overwritten: the app shows both versions.
+**Conflicts.** Last write wins per field. If GitHub's value differs from the base value saved in the write queue, GitHub's value wins and the app says so. The base is the value shown when the change was made, so a change made on top of an earlier one still in the queue has that one's target as its base. If GitHub refuses the earlier change, every later change to the same field built on it takes the refused change's base, in the same transaction: it is then compared with what GitHub held before the chain, never with a value GitHub did not have, and the item shows GitHub's own reason. Once a later change to the field is confirmed, the earlier refusal leaves the queue. (Recording GitHub's value before the overlay as the base would make the second change of a chain look like a conflict as soon as the first one is confirmed; merging a pending change into the one before it cannot cover a change already being sent.) A document in conflict (its `sha` changed since the draft) is never overwritten: the app shows both versions.
 
 ## How the code is today
 

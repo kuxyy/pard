@@ -526,3 +526,79 @@ async fn two_changes_confirmed_in_the_same_second_keep_the_last() {
         (Some("Urgente"), None)
     );
 }
+
+/// Two changes to one field queued before the first is sent, and GitHub refuses the first for a
+/// reason of its own (here a permission). Nobody touched GitHub: the second change was made on
+/// top of the first, so it inherits the first one's base and goes out as made, instead of failing
+/// with a conflict GitHub never had.
+#[tokio::test]
+async fn a_refused_write_does_not_invent_a_conflict_for_the_next_change_to_its_field() {
+    let w = world(2).await;
+    w.github.fail_next_writes(vec![GithubError::Unexpected(
+        "Resource not accessible by integration".into(),
+    )]);
+    set(&w.engine, 1, FieldRole::Status, Some("In Progress"));
+    set(&w.engine, 1, FieldRole::Status, Some("Done"));
+
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(writes(&w.github), 2, "the second change was sent");
+    let item = shown(&w.engine, 1);
+    assert_eq!(
+        (field(&item, "Status").as_deref(), item.write),
+        (Some("Done"), None)
+    );
+    assert_eq!(queue_len(&w.engine), 0);
+}
+
+/// The same, when GitHub refuses the second change too: the item says GitHub's real reason, not
+/// a conflict.
+#[tokio::test]
+async fn a_change_behind_a_refused_one_shows_githubs_own_reason() {
+    let w = world(2).await;
+    let refused = || GithubError::Unexpected("Resource not accessible by integration".into());
+    w.github.fail_next_writes(vec![refused(), refused()]);
+    set(&w.engine, 1, FieldRole::Status, Some("In Progress"));
+    set(&w.engine, 1, FieldRole::Status, Some("Done"));
+
+    w.engine.advance(Attention::Focused).await;
+
+    let item = shown(&w.engine, 1);
+    assert_eq!(field(&item, "Status").as_deref(), Some("Todo"));
+    assert_eq!(
+        item.write,
+        Some(ItemWrite::Rejected {
+            reason: "Resource not accessible by integration".into()
+        })
+    );
+}
+
+/// GitHub really changed the field before the first of two queued changes was sent: the second
+/// one, made on top of the first, loses to GitHub too, and says so.
+#[tokio::test]
+async fn a_real_conflict_on_the_first_change_also_stops_the_one_behind_it() {
+    let w = world(2).await;
+    w.clock.advance(30_000);
+    w.github
+        .fail_next_writes(vec![GithubError::Network("offline".into())]);
+    set(&w.engine, 1, FieldRole::Status, Some("In Progress"));
+    set(&w.engine, 1, FieldRole::Status, Some("Done"));
+    let mut moved = project_item("P", 1, "Backlog", 0);
+    moved.fields.insert("Prioridade".into(), "Baixa".into());
+    moved.updated_at = Timestamp(START.0 + 20_000).to_iso();
+    w.github.put_project_item(moved);
+    w.engine.advance(Attention::Focused).await;
+
+    w.clock.advance(2_000);
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(writes(&w.github), 1, "only the send that failed");
+    let item = shown(&w.engine, 1);
+    assert_eq!(field(&item, "Status").as_deref(), Some("Backlog"));
+    assert_eq!(
+        item.write,
+        Some(ItemWrite::Rejected {
+            reason: "Status was changed on GitHub to Backlog first".into()
+        })
+    );
+}

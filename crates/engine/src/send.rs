@@ -344,6 +344,7 @@ async fn send_each(
         if settled_without_sending(storage, id, &mutation)? {
             continue;
         }
+        let refused = mutation.clone();
         let Mutation::SetItemOption {
             project_id,
             item_id,
@@ -365,9 +366,10 @@ async fn send_each(
                 budget.record(now, confirmed.usage);
                 sent.spent = sent.spent.plus(confirmed.usage);
                 write_queue::confirm(storage, id, Response::ProjectItem(confirmed.value))?;
+                forget_older_refusals(storage, id, &refused)?;
             }
             Err(error) => match classify(&error, now, attempts) {
-                Outcome::Rejected(reason) => write_queue::reject(&storage.state, id, reason)?,
+                Outcome::Rejected(reason) => reject(storage, id, &refused, reason)?,
                 Outcome::Retry {
                     not_before,
                     attempts,
@@ -420,10 +422,88 @@ fn settled_without_sending(
             Some(value) => format!("{field_name} was changed on GitHub to {value} first"),
             None => format!("{field_name} was cleared on GitHub first"),
         };
-        write_queue::reject(&storage.state, id, reason)?;
+        reject(storage, id, mutation, reason)?;
         return Ok(true);
     }
     Ok(false)
+}
+
+/// A change to a field went through: a refusal of an earlier change to the same field no longer
+/// explains what the item shows, so it leaves the queue.
+fn forget_older_refusals(
+    storage: &Storage,
+    id: MutationId,
+    mutation: &Mutation,
+) -> Result<(), DbError> {
+    let Mutation::SetItemOption {
+        item_id, field_id, ..
+    } = mutation;
+    for entry in write_queue::entries(&storage.state)? {
+        let same_field = Mutation::parse(&entry.payload).is_some_and(|m| {
+            let Mutation::SetItemOption {
+                item_id: other_item,
+                field_id: other_field,
+                ..
+            } = m;
+            &other_item == item_id && &other_field == field_id
+        });
+        if entry.id.0 < id.0 && entry.state == write_queue::EntryState::Rejected && same_field {
+            write_queue::remove(&storage.state, entry.id)?;
+        }
+    }
+    Ok(())
+}
+
+/// Rejects the entry `id` (its `mutation`) with `reason`. The later changes to the same field
+/// that were made on top of it (their base is its target) take its base instead, so they are
+/// compared with what GitHub held before it, not with a value GitHub never had
+/// (architecture.md › Conflicts).
+fn reject(
+    storage: &Storage,
+    id: MutationId,
+    mutation: &Mutation,
+    reason: String,
+) -> Result<(), DbError> {
+    let Mutation::SetItemOption {
+        item_id,
+        field_id,
+        target,
+        base,
+        ..
+    } = mutation;
+    let on_top = target.as_ref().map(|t| t.name.as_str());
+    let mut rewrites = Vec::new();
+    for entry in write_queue::entries(&storage.state)? {
+        if entry.id.0 <= id.0 || entry.state == write_queue::EntryState::Rejected {
+            continue;
+        }
+        let Some(Mutation::SetItemOption {
+            project_id,
+            item_id: later_item,
+            field_id: later_field,
+            field_name,
+            target: later_target,
+            base: later_base,
+        }) = Mutation::parse(&entry.payload)
+        else {
+            continue;
+        };
+        if &later_item != item_id || &later_field != field_id || later_base.as_deref() != on_top {
+            continue;
+        }
+        let rebased = Mutation::SetItemOption {
+            project_id,
+            item_id: later_item,
+            field_id: later_field,
+            field_name,
+            target: later_target,
+            base: base.clone(),
+        };
+        let payload = serde_json::to_string(&rebased)
+            .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?;
+        rewrites.push((entry.id, payload));
+    }
+    write_queue::reject_and_rewrite(&storage.state, id, reason, rewrites)
 }
 
 #[cfg(test)]
