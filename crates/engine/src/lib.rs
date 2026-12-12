@@ -400,8 +400,10 @@ impl Engine {
     }
 
     /// Chooses the status option new issues of a chosen Project get (`None`: the Project's
-    /// default): the new-issue form starts on it, and auto-add sets it on every issue it adds,
-    /// whatever "Item added to project" does (owner, 2026-12-11). Returns the Project as changed.
+    /// first option) while its "Item added to project" is off: the new-issue form starts on it,
+    /// and auto-add sets it on every issue it adds. While that workflow is on, GitHub decides and
+    /// the choice is kept for when it is off (owner, 2026-12-11: one source for the initial
+    /// status). Returns the Project as changed.
     pub fn set_initial_status(
         &self,
         project_id: &str,

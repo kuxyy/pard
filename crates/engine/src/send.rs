@@ -1708,18 +1708,9 @@ pub(super) fn confirm(
     };
     // Only the later entries whose payload holds a renamed id are read and parsed: confirming
     // hundreds of auto-adds must not read the whole queue for each one.
-    let mut later_entries = BTreeMap::new();
-    for (from, _) in &renames {
-        let text = serde_json::to_string(from)
-            .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?;
-        // The id as it shows inside the JSON, without its quotes.
-        let text = text.trim_matches('"').to_string();
-        for entry in write_queue::entries_holding(&storage.state, id, text)? {
-            later_entries.insert(entry.id.0, entry);
-        }
-    }
+    let from: Vec<&str> = renames.iter().map(|(from, _)| from.as_str()).collect();
     let mut rewrites = Vec::new();
-    for entry in later_entries.into_values() {
+    for entry in entries_naming(storage, id, &from)? {
         let Some(mut later) = Mutation::parse(&entry.payload) else {
             continue;
         };
@@ -1767,6 +1758,26 @@ pub(super) fn confirm_answer(
             .call(move |c| crate::auto_add::watch(c, &project_id, &issue_id))?;
     }
     Ok(())
+}
+
+/// The entries after `id` whose payload holds one of `ids`, in queue order: only those are read
+/// and parsed, so settling one entry never reads the whole queue (hundreds of auto-adds).
+fn entries_naming(
+    storage: &Storage,
+    id: MutationId,
+    ids: &[&str],
+) -> Result<Vec<write_queue::Entry>, DbError> {
+    let mut found = BTreeMap::new();
+    for named in ids {
+        let text = serde_json::to_string(named)
+            .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?;
+        // The id as it shows inside the JSON, without its quotes.
+        let text = text.trim_matches('"').to_string();
+        for entry in write_queue::entries_holding(&storage.state, id, text)? {
+            found.insert(entry.id.0, entry);
+        }
+    }
+    Ok(found.into_values().collect())
 }
 
 /// Compares GitHub's value, as last read, with the entry (architecture.md › Conflicts). True
@@ -1956,10 +1967,8 @@ pub(crate) fn settle_read_adds(storage: &Storage) -> Result<Changed, DbError> {
 /// would have made, without a call or a refusal.
 fn drop_with_dependents(storage: &Storage, id: MutationId, item_id: &str) -> Result<(), DbError> {
     let mut gone = vec![id];
-    for entry in write_queue::entries(&storage.state)? {
-        if entry.id.0 > id.0
-            && Mutation::parse(&entry.payload).is_some_and(|later| later.ids().contains(&item_id))
-        {
+    for entry in entries_naming(storage, id, &[item_id])? {
+        if Mutation::parse(&entry.payload).is_some_and(|later| later.ids().contains(&item_id)) {
             gone.push(entry.id);
         }
     }
@@ -1977,8 +1986,9 @@ fn give_way(
 ) -> Result<(), DbError> {
     let key = mutation.field_key();
     let on_top = mutation.target_text();
-    for entry in write_queue::entries(&storage.state)? {
-        if entry.id.0 <= id.0 || entry.state == write_queue::EntryState::Rejected {
+    let object: Vec<&str> = key.map(|(object, _)| object).into_iter().collect();
+    for entry in entries_naming(storage, id, &object)? {
+        if entry.state == write_queue::EntryState::Rejected {
             continue;
         }
         let Some(later) = Mutation::parse(&entry.payload) else {
@@ -2023,7 +2033,7 @@ pub(super) fn reject(
 ) -> Result<(), DbError> {
     let key = mutation.field_key();
     let on_top = mutation.target_text();
-    let mut gone: BTreeSet<String> = match mutation {
+    let made: BTreeSet<String> = match mutation {
         Mutation::CreateIssue { issue_id, .. } => [issue_id.clone()].into(),
         Mutation::AddToProject { item_id, .. } => [item_id.clone()].into(),
         _ => BTreeSet::new(),
@@ -2032,10 +2042,47 @@ pub(super) fn reject(
         Mutation::AddToProject { .. } => "not sent: the issue was not added to the Project",
         _ => "not sent: its issue was not created",
     };
+    // Only the entries that name what is refused are read: what it would have made, the object
+    // of its field, and, in turn, the items of the entries refused with it.
+    let mut asked: BTreeSet<String> = made.clone();
+    asked.extend(key.map(|(object, _)| object.to_string()));
+    let mut later = BTreeMap::new();
+    let mut read: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let new: Vec<&str> = asked
+            .iter()
+            .filter(|i| !read.contains(*i))
+            .map(String::as_str)
+            .collect();
+        if new.is_empty() {
+            break;
+        }
+        for entry in entries_naming(storage, id, &new)? {
+            later.insert(entry.id.0, entry);
+        }
+        read.extend(new.iter().map(|i| i.to_string()));
+        // What the entries refused so far would have made names more entries.
+        let mut gone = made.clone();
+        for entry in later.values() {
+            if entry.state == write_queue::EntryState::Rejected {
+                continue;
+            }
+            let Some(m) = Mutation::parse(&entry.payload) else {
+                continue;
+            };
+            if m.ids().iter().any(|i| gone.contains(*i))
+                && let Some(item) = m.item_id()
+            {
+                gone.insert(item.to_string());
+            }
+        }
+        asked.extend(gone);
+    }
+    let mut gone = made;
     let mut rejected = vec![(id, reason)];
     let mut rewrites = Vec::new();
-    for entry in write_queue::entries(&storage.state)? {
-        if entry.id.0 <= id.0 || entry.state == write_queue::EntryState::Rejected {
+    for entry in later.into_values() {
+        if entry.state == write_queue::EntryState::Rejected {
             continue;
         }
         let Some(later) = Mutation::parse(&entry.payload) else {
