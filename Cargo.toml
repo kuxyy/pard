@@ -16,3 +16,17 @@ unwrap_used = "deny"
 expect_used = "deny"
 # Architecture rule 9: methods listed in clippy.toml.
 disallowed_methods = "deny"
+
+# Keep test execution fast (especially the 24h simulated-day test) with minimal compile-time impact.
+[profile.test]
+opt-level = 1
+
+# Keep SQLite and JSON fast in dev/test builds without slowing workspace incremental compiles.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
+
+[profile.dev.package.rusqlite]
+opt-level = 2
+
+[profile.dev.package.serde_json]
+opt-level = 2

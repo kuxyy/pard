@@ -7,14 +7,14 @@
 # Needs: gh signed in with the `project` scope.
 set -euo pipefail
 
-USER_LOGIN=kuxyy
-PROJECT_NUMBER=1                         # "teste marco 0"
-PROJECT_ID=PVT_kwHOBnx0ls4BvHsF
+USER_LOGIN=${USER_LOGIN:-kuxyy}
+PROJECT_NUMBER=${PROJECT_NUMBER:-1}
+PROJECT_ID=${PARD_TEST_PROJECT_ID:?set PARD_TEST_PROJECT_ID}
 # Pick an item and an issue untouched today, or the day filter check proves nothing.
-ITEM_ID=${ITEM_ID:-PVTI_lAHOBnx0ls4BvHsFzhPmZLQ}   # item of issue #1
+ITEM_ID=${PARD_TEST_ITEM_ID:?set PARD_TEST_ITEM_ID}
 ISSUE=${ISSUE:-kuxyy/pard/issues/1}
-STATUS_FIELD=PVTSSF_lAHOBnx0ls4BvHsFzhtJHAI
-STATUS_FIELD_REST_ID=457776130
+STATUS_FIELD=${PARD_TEST_STATUS_FIELD:?set PARD_TEST_STATUS_FIELD}
+STATUS_FIELD_REST_ID=${PARD_TEST_STATUS_FIELD_REST_ID:?set PARD_TEST_STATUS_FIELD_REST_ID}
 # Status options: Todo f75ad846, In Progress 47fc9ee4. Never Done: the Project's built-in
 # workflow closes the issue when Status becomes Done, which also moves the issue's date (seen on
 # 2026-12-10; the issue had to be reopened).

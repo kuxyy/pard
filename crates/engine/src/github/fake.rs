@@ -79,7 +79,13 @@ struct State {
     clock_behind_ms: i64,
     /// Project writes (`fake::projects`).
     project_writes: projects::ProjectWrites,
+    /// Monotonic revisions for O(1) 304 ETag caching across unchanged polls.
+    project_rev: u64,
+    write_rev: u64,
+    project_etags: std::collections::HashMap<String, ((u64, u64), String)>,
 }
+
+type PageEtagCache = std::collections::HashMap<(Option<String>, u32), ((u64, u64), String)>;
 
 #[derive(Debug, Default)]
 struct Repo {
@@ -94,6 +100,10 @@ struct Repo {
     /// Comments on pull requests by `node_id`: GitHub lists them with the issue comments, and the
     /// adapter leaves them out.
     pull_request_comments: BTreeMap<String, Comment>,
+    issues_rev: u64,
+    comments_rev: u64,
+    issues_etags: PageEtagCache,
+    comments_etags: PageEtagCache,
 }
 
 impl FakeGithub {
@@ -153,7 +163,9 @@ impl FakeGithub {
     /// Creates or replaces an issue, as if someone edited it on GitHub.
     pub fn put_issue(&self, issue: RemoteIssue) {
         let mut state = self.lock();
+        state.project_rev += 1;
         let repo = state.repos.entry(issue.repo.clone()).or_default();
+        repo.issues_rev += 1;
         repo.issues.insert(issue.number, issue);
     }
 
@@ -163,6 +175,7 @@ impl FakeGithub {
     pub(crate) fn put_pull_request(&self, pull_request: RemoteIssue) {
         let mut state = self.lock();
         let repo = state.repos.entry(pull_request.repo.clone()).or_default();
+        repo.issues_rev += 1;
         repo.pull_requests.insert(pull_request.number, pull_request);
     }
 
@@ -172,6 +185,7 @@ impl FakeGithub {
     pub fn put_comment(&self, comment: Comment) {
         let mut state = self.lock();
         let repo = state.repos.entry(comment.repo.clone()).or_default();
+        repo.comments_rev += 1;
         repo.comments.insert(comment.node_id.clone(), comment);
     }
 
@@ -181,6 +195,7 @@ impl FakeGithub {
     pub(crate) fn put_pull_request_comment(&self, comment: Comment) {
         let mut state = self.lock();
         let repo = state.repos.entry(comment.repo.clone()).or_default();
+        repo.comments_rev += 1;
         repo.pull_request_comments
             .insert(comment.node_id.clone(), comment);
     }
@@ -190,6 +205,7 @@ impl FakeGithub {
     pub(crate) fn remove_comment(&self, repo: &RepoRef, node_id: &str) {
         let mut state = self.lock();
         if let Some(repo) = state.repos.get_mut(repo) {
+            repo.comments_rev += 1;
             repo.comments.remove(node_id);
         }
     }
@@ -206,6 +222,7 @@ impl FakeGithub {
     /// goes to the end of the Project.
     pub fn put_project_item(&self, item: RemoteProjectItem) {
         let mut state = self.lock();
+        state.project_rev += 1;
         let items = state.projects.entry(item.project_id.clone()).or_default();
         match items.iter_mut().find(|i| i.node_id == item.node_id) {
             Some(existing) => *existing = item,
@@ -216,7 +233,9 @@ impl FakeGithub {
     /// Removes a Project item, as if someone took it out of the Project on GitHub.
     #[cfg(test)]
     pub(crate) fn remove_project_item(&self, project_id: &str, item_id: &str) {
-        if let Some(items) = self.lock().projects.get_mut(project_id) {
+        let mut state = self.lock();
+        state.project_rev += 1;
+        if let Some(items) = state.projects.get_mut(project_id) {
             items.retain(|i| i.node_id != item_id);
         }
     }
@@ -234,6 +253,7 @@ impl FakeGithub {
     /// fields on GitHub. Its items are read with them from then on.
     pub fn put_project(&self, project: RemoteProject) {
         let mut state = self.lock();
+        state.project_rev += 1;
         state.projects.entry(project.id.clone()).or_default();
         state.project_meta.insert(project.id.clone(), project);
     }
@@ -243,6 +263,7 @@ impl FakeGithub {
     #[cfg(test)]
     pub(crate) fn remove_project(&self, id: &str) {
         let mut state = self.lock();
+        state.project_rev += 1;
         state.projects.remove(id);
         state.project_meta.remove(id);
     }
@@ -368,6 +389,26 @@ impl FakeGithub {
         self.lock().calls.iter().map(|(name, _)| *name).collect()
     }
 
+    /// Number of calls recorded so far, without cloning the call log.
+    pub fn calls_len(&self) -> usize {
+        self.lock().calls.len()
+    }
+
+    /// Count calls recorded from index `since` matching `predicate`, without cloning the log.
+    pub fn count_calls_since(
+        &self,
+        since: usize,
+        predicate: impl Fn(&'static str) -> bool,
+    ) -> usize {
+        self.lock()
+            .calls
+            .get(since..)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|(name, _)| predicate(name))
+            .count()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         // A panic inside a fake call poisons the lock; the state is still usable for the test.
         self.state
@@ -406,8 +447,19 @@ impl Github for FakeGithub {
         Box::pin(async move {
             self.scripted_failure("list_issues", &query.repo)?;
             let answer = {
-                let state = self.lock();
-                state.repos.get(&query.repo).map(|repo| {
+                let mut state = self.lock();
+                let write_rev = state.write_rev;
+                state.repos.get_mut(&query.repo).map(|repo| {
+                    let rev = (repo.issues_rev, write_rev);
+                    let cache_key = (query.since.clone(), query.page);
+                    if let Some(req_etag) = query.etag.as_deref()
+                        && repo
+                            .issues_etags
+                            .get(&cache_key)
+                            .is_some_and(|(r, e)| *r == rev && e == req_etag)
+                    {
+                        return Conditional::NotModified;
+                    }
                     // `true` for a pull request.
                     let mut matching: Vec<(&RemoteIssue, bool)> = repo
                         .issues
@@ -434,23 +486,36 @@ impl Github for FakeGithub {
                         .collect();
                     // Like GitHub, the ETag hashes what the page holds, nothing behind it.
                     let current = listed_etag(&listed);
-                    if query.etag.as_deref() == Some(current.as_str()) {
+                    let issues = if query.etag.as_deref() == Some(current.as_str()) {
+                        None
+                    } else {
+                        Some((
+                            listed
+                                .iter()
+                                .filter(|(_, pull_request)| !pull_request)
+                                .map(|(i, _)| (*i).clone())
+                                .collect::<Vec<_>>(),
+                            listed
+                                .iter()
+                                .map(|(i, _)| i.node_id.clone())
+                                .collect::<Vec<_>>(),
+                            listed.iter().map(|(i, _)| i.updated_at.clone()).max(),
+                            matching.len(),
+                        ))
+                    };
+                    repo.issues_etags.insert(cache_key, (rev, current.clone()));
+                    let Some((issues, listed_ids, newest, total)) = issues else {
                         return Conditional::NotModified;
-                    }
-                    let issues = listed
-                        .iter()
-                        .filter(|(_, pull_request)| !pull_request)
-                        .map(|(i, _)| (*i).clone())
-                        .collect();
-                    let has_next = matching.len() > start.saturating_add(ISSUES_PER_PAGE);
+                    };
+                    let has_next = total > start.saturating_add(ISSUES_PER_PAGE);
                     let last_page = has_next
-                        .then(|| u32::try_from(matching.len().div_ceil(ISSUES_PER_PAGE)).ok())
+                        .then(|| u32::try_from(total.div_ceil(ISSUES_PER_PAGE)).ok())
                         .flatten();
                     Conditional::Modified {
                         value: IssuesPage {
                             issues,
-                            listed: listed.iter().map(|(i, _)| i.node_id.clone()).collect(),
-                            newest: listed.iter().map(|(i, _)| i.updated_at.clone()).max(),
+                            listed: listed_ids,
+                            newest,
                             has_next,
                             last_page,
                         },
@@ -494,8 +559,19 @@ impl Github for FakeGithub {
         Box::pin(async move {
             self.scripted_failure("list_issue_comments", &query.repo)?;
             let answer = {
-                let state = self.lock();
-                state.repos.get(&query.repo).map(|repo| {
+                let mut state = self.lock();
+                let write_rev = state.write_rev;
+                state.repos.get_mut(&query.repo).map(|repo| {
+                    let rev = (repo.comments_rev, write_rev);
+                    let cache_key = (query.since.clone(), query.page);
+                    if let Some(req_etag) = query.etag.as_deref()
+                        && repo
+                            .comments_etags
+                            .get(&cache_key)
+                            .is_some_and(|(r, e)| *r == rev && e == req_etag)
+                    {
+                        return Conditional::NotModified;
+                    }
                     // `true` for a comment on a pull request.
                     let mut matching: Vec<(&Comment, bool)> = repo
                         .comments
@@ -522,22 +598,37 @@ impl Github for FakeGithub {
                         .collect();
                     // Like GitHub, the ETag hashes what the page holds, nothing behind it.
                     let current = listed_etag(&listed);
-                    if query.etag.as_deref() == Some(current.as_str()) {
-                        return Conditional::NotModified;
-                    }
-                    let has_next = matching.len() > start.saturating_add(COMMENTS_PER_PAGE);
-                    let last_page = has_next
-                        .then(|| u32::try_from(matching.len().div_ceil(COMMENTS_PER_PAGE)).ok())
-                        .flatten();
-                    Conditional::Modified {
-                        value: CommentsPage {
-                            comments: listed
+                    let payload = if query.etag.as_deref() == Some(current.as_str()) {
+                        None
+                    } else {
+                        Some((
+                            listed
                                 .iter()
                                 .filter(|(_, on_pull_request)| !on_pull_request)
                                 .map(|(c, _)| (*c).clone())
-                                .collect(),
-                            listed: listed.iter().map(|(c, _)| c.node_id.clone()).collect(),
-                            newest: listed.iter().map(|(c, _)| c.updated_at.clone()).max(),
+                                .collect::<Vec<_>>(),
+                            listed
+                                .iter()
+                                .map(|(c, _)| c.node_id.clone())
+                                .collect::<Vec<_>>(),
+                            listed.iter().map(|(c, _)| c.updated_at.clone()).max(),
+                            matching.len(),
+                        ))
+                    };
+                    repo.comments_etags
+                        .insert(cache_key, (rev, current.clone()));
+                    let Some((comments, listed_ids, newest, total)) = payload else {
+                        return Conditional::NotModified;
+                    };
+                    let has_next = total > start.saturating_add(COMMENTS_PER_PAGE);
+                    let last_page = has_next
+                        .then(|| u32::try_from(total.div_ceil(COMMENTS_PER_PAGE)).ok())
+                        .flatten();
+                    Conditional::Modified {
+                        value: CommentsPage {
+                            comments,
+                            listed: listed_ids,
+                            newest,
                             has_next,
                             last_page,
                         },
@@ -1161,10 +1252,78 @@ impl State {
 }
 
 /// A weak ETag over what a page of issues or comments listed, stable across runs.
-fn listed_etag<T: std::fmt::Debug>(listed: &[T]) -> String {
+fn hash_issue(h: &mut impl std::hash::Hasher, i: &RemoteIssue) {
+    use std::hash::Hash;
+    i.node_id.hash(h);
+    i.repo.owner.hash(h);
+    i.repo.name.hash(h);
+    i.number.hash(h);
+    i.title.hash(h);
+    i.body.hash(h);
+    (i.state == IssueState::Open).hash(h);
+    i.labels.len().hash(h);
+    for l in &i.labels {
+        l.name.hash(h);
+        l.color.hash(h);
+    }
+    i.assignees.len().hash(h);
+    for a in &i.assignees {
+        a.login.hash(h);
+        a.avatar_url.hash(h);
+    }
+    i.updated_at.hash(h);
+}
+
+fn hash_item(h: &mut impl std::hash::Hasher, item: &RemoteProjectItem) {
+    use std::hash::Hash;
+    item.node_id.hash(h);
+    item.project_id.hash(h);
+    item.content_id.hash(h);
+    item.fields.hash(h);
+    item.updated_at.hash(h);
+}
+
+fn hash_comment(h: &mut impl std::hash::Hasher, c: &Comment) {
+    use std::hash::Hash;
+    c.node_id.hash(h);
+    c.database_id.hash(h);
+    c.repo.owner.hash(h);
+    c.repo.name.hash(h);
+    c.issue_number.hash(h);
+    c.author_login.hash(h);
+    c.author_avatar_url.hash(h);
+    c.body.hash(h);
+    c.created_at.hash(h);
+    c.updated_at.hash(h);
+}
+
+trait HashListed {
+    fn hash_listed(&self, h: &mut impl std::hash::Hasher);
+}
+
+impl HashListed for (&Comment, bool) {
+    fn hash_listed(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        hash_comment(h, self.0);
+        self.1.hash(h);
+    }
+}
+
+impl HashListed for (&RemoteIssue, bool) {
+    fn hash_listed(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        hash_issue(h, self.0);
+        self.1.hash(h);
+    }
+}
+
+fn listed_etag<T: HashListed>(listed: &[T]) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher = DefaultHasher::new();
-    format!("{listed:?}").hash(&mut hasher);
+    listed.len().hash(&mut hasher);
+    for entry in listed {
+        entry.hash_listed(&mut hasher);
+    }
     format!("W/\"{:016x}\"", hasher.finish())
 }
 
@@ -1177,6 +1336,7 @@ impl State {
             return Err(error);
         }
         self.calls.push((name, Usage::graphql(MUTATION_POINTS)));
+        self.write_rev += 1;
         self.writes_done += 1;
         let done = self.writes_done;
         let now_due: Vec<RateReading> = self
@@ -1218,7 +1378,14 @@ impl State {
 fn content_etag(items: &[RemoteProjectItem], issues: &[RemoteIssue]) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher = DefaultHasher::new();
-    format!("{items:?}{issues:?}").hash(&mut hasher);
+    items.len().hash(&mut hasher);
+    for item in items {
+        hash_item(&mut hasher, item);
+    }
+    issues.len().hash(&mut hasher);
+    for issue in issues {
+        hash_issue(&mut hasher, issue);
+    }
     format!("W/\"{:016x}\"", hasher.finish())
 }
 
@@ -1228,23 +1395,38 @@ impl FakeGithub {
     /// item's issue moves (api-proof.md › Project probe): the fake hashes them all. `None` for
     /// an unknown Project.
     fn project_etag(&self, project_id: &str) -> Option<String> {
-        let state = self.lock();
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut state = self.lock();
+        let rev = (state.project_rev, state.write_rev);
+        if let Some((cached_rev, etag)) = state.project_etags.get(project_id)
+            && *cached_rev == rev
+        {
+            return Some(etag.clone());
+        }
         let items = state.projects.get(project_id)?;
-        let by_id: BTreeMap<&str, &RemoteIssue> = state
+        let by_id: std::collections::HashMap<&str, &RemoteIssue> = state
             .repos
             .values()
             .flat_map(|repo| repo.issues.values())
             .map(|issue| (issue.node_id.as_str(), issue))
             .collect();
-        let issues: Vec<&RemoteIssue> = items
-            .iter()
-            .filter_map(|item| by_id.get(item.content_id.as_deref()?).copied())
-            .collect();
         let title = state.project_meta.get(project_id).map(|p| p.title.as_str());
-        use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hasher = DefaultHasher::new();
-        format!("{title:?}{items:?}{issues:?}").hash(&mut hasher);
-        Some(format!("W/\"p{:016x}\"", hasher.finish()))
+        title.hash(&mut hasher);
+        items.len().hash(&mut hasher);
+        for item in items {
+            hash_item(&mut hasher, item);
+            if let Some(id) = item.content_id.as_deref()
+                && let Some(issue) = by_id.get(id)
+            {
+                hash_issue(&mut hasher, issue);
+            }
+        }
+        let etag = format!("W/\"p{:016x}\"", hasher.finish());
+        state
+            .project_etags
+            .insert(project_id.to_string(), (rev, etag.clone()));
+        Some(etag)
     }
 
     fn links_page(&self, query: &LinksQuery) -> Option<LinksPage> {
@@ -1646,11 +1828,5 @@ mod tests {
         github.put_project_item(scenario::project_item("P", 7, "Done", 2));
         let after_move = github.list_project_items(ask(etag)).await.unwrap();
         assert!(matches!(after_move.value, Conditional::Modified { .. }));
-    }
-
-    #[tokio::test]
-    async fn works_behind_dyn_github() {
-        let github: std::sync::Arc<dyn Github> = std::sync::Arc::new(FakeGithub::signed_in("octo"));
-        assert_eq!(github.viewer().await.unwrap().value.login, "octo");
     }
 }

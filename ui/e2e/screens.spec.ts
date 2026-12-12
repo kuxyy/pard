@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, PENDING, projectView, tokenRgb } from "./tauri-mock.ts";
+import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, PENDING, projectView, tokenRgb, snap } from "./tauri-mock.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -51,14 +51,14 @@ test("signing in shows the code, says it was copied and moves to the sources onc
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "pard" })).toBeVisible();
   await expect(page.getByText("less noise. more progress.")).toBeVisible();
-  await page.screenshot({ path: "test-results/sign-in.png" });
+  await snap(page, "test-results/sign-in.png");
 
   await page.keyboard.press("Enter");
   await expect(page.getByLabel("Your code")).toHaveText("WDJB-MJHT");
   await expect(page.getByText("Copied to the clipboard.")).toBeVisible();
   await expect(page.getByText("github.com/login/device opened in your browser", { exact: false })).toBeVisible();
   await expect(page.getByText("https://github.com/login/device", { exact: true })).toBeVisible();
-  await page.screenshot({ path: "test-results/sign-in-code.png" });
+  await snap(page, "test-results/sign-in-code.png");
   expect(await calls(page, "sign_in")).toHaveLength(1);
 
   await emit(page, "auth-changed", { signed_in: true, problem: null });
@@ -88,7 +88,7 @@ test("a sign-in problem is shown and trying again starts a new sign-in", async (
   await emit(page, "auth-changed", { signed_in: false, problem: "The code expired. Sign in again." });
   await expect(page.getByRole("alert")).toHaveText("The code expired. Sign in again.");
   await expect(page.getByLabel("Your code")).toHaveCount(0);
-  await page.screenshot({ path: "test-results/sign-in-problem.png" });
+  await snap(page, "test-results/sign-in-problem.png");
 
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByLabel("Your code")).toHaveText("WDJB-MJHT");
@@ -124,7 +124,7 @@ test("the sources list starts with nothing checked and marks private, archived a
   await expect(option(page, "Planning 2025")).toContainText("closed");
   // First run: nothing to go back to.
   await expect(page.getByRole("button", { name: /Back/ })).toHaveCount(0);
-  await page.screenshot({ path: "test-results/sources.png" });
+  await snap(page, "test-results/sources.png");
 });
 
 test("while the sources load, the empty state sits in the middle of the list's area", async ({ page }) => {
@@ -150,7 +150,7 @@ test("while the sources load, the empty state sits in the middle of the list's a
     expect(Math.abs(title.y + title.height / 2 - (area.y + area.height / 2))).toBeLessThan(area.height / 4);
     expect(title.x).toBeGreaterThan(area.x + area.width / 4);
   }
-  await page.screenshot({ path: "test-results/sources-loading.png" });
+  await snap(page, "test-results/sources-loading.png");
 });
 
 test("sources already chosen start checked", async ({ page }) => {
@@ -202,7 +202,7 @@ test("Space toggles with the keyboard and Enter saves exactly what was checked",
   await page.keyboard.press("Space"); // and off again
   await expect(page.getByText("2 chosen")).toBeVisible();
   await expect(option(page, "Planning 2025")).toHaveAttribute("aria-selected", "false");
-  await page.screenshot({ path: "test-results/sources-chosen.png" });
+  await snap(page, "test-results/sources-chosen.png");
 
   await page.keyboard.press("Enter");
   await expect(page.getByText("Syncing 1 repository and 1 Project.")).toBeVisible();
@@ -219,7 +219,7 @@ test("a failed list shows the problem and retry loads it", async ({ page }) => {
   await answerBeforeLoad(page, "available_sources", failure("GitHub is unreachable."));
   await page.goto("/");
   await expect(page.getByRole("alert")).toHaveText("GitHub is unreachable.");
-  await page.screenshot({ path: "test-results/sources-error.png" });
+  await snap(page, "test-results/sources-error.png");
 
   await answer(page, "available_sources", AVAILABLE);
   await page.getByRole("button", { name: "Retry" }).click();
@@ -243,7 +243,7 @@ test("the main screen shows the sync spend, failures and changed ids", async ({ 
   await expect(page.getByText("Last read: 3 REST requests, 2 GraphQL points.")).toBeVisible();
   await expect(page.getByRole("list", { name: "Failed reads" })).toHaveText("issues of kuxyy/notes: not found");
   await expect(page.getByText("3 ids changed since start.")).toBeVisible();
-  await page.screenshot({ path: "test-results/main.png" });
+  await snap(page, "test-results/main.png");
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("button", { name: "Sign in with GitHub" })).toBeVisible();
@@ -285,7 +285,7 @@ test("the main screen shows the initial read of each source, then the normal sta
   });
   await expect(list.getByRole("listitem").nth(2)).toContainText("page 1 of 4 · 100 items");
   await expect(page.getByRole("progressbar", { name: "links of kuxyy/pard" })).toHaveAttribute("aria-valuenow", "25");
-  await page.screenshot({ path: "test-results/main-initial-read.png" });
+  await snap(page, "test-results/main-initial-read.png");
 
   await emit(page, "initial-read-progress", {
     reads: reading.map((r) => ({ ...r, phase: "Done" })),
@@ -301,11 +301,11 @@ test("with no issue after the read, the list says so in the middle and opens the
   // Before any read ends, an empty list is still being read.
   const waiting = page.getByRole("listbox", { name: "Issues" }).getByRole("region", { name: "Reading your issues" });
   await expect(waiting).toContainText("Waiting for the first read of your sources.");
-  await page.screenshot({ path: "test-results/main-waiting.png" });
+  await snap(page, "test-results/main-waiting.png");
   await emit(page, "sync-status", { rest_requests: 1, graphql_points: 0, failures: [] });
   const empty = page.getByRole("listbox", { name: "Issues" }).getByRole("region", { name: "No issues" });
   await expect(empty).toContainText("The chosen repositories and Projects have no issues yet.");
-  await page.screenshot({ path: "test-results/main-empty.png" });
+  await snap(page, "test-results/main-empty.png");
   await empty.getByRole("button", { name: /Choose sources/ }).click();
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
 });
@@ -419,7 +419,7 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
   await expect(missing).toHaveCSS("color", secondary);
   await expect(page.locator(".group-header").first()).toHaveCSS("color", secondary);
   await expect(page.locator(".note").first()).toHaveCSS("color", secondary);
-  await page.screenshot({ path: "test-results/sources-mapping.png" });
+  await snap(page, "test-results/sources-mapping.png");
 
   // One click opens the fields that can play priority; picking one saves it at once.
   await pt.getByRole("button", { name: "Priority: Prioridade" }).click();
@@ -427,7 +427,7 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
   await expect(menu.getByRole("menuitemradio")).toHaveText(["None", "Status", "Prioridade", "Área"]);
   await expect(menu.getByRole("menuitemradio", { name: "Prioridade" })).toHaveAttribute("aria-checked", "true");
   await expect(menu.getByRole("menuitemradio", { name: "Prioridade" })).toBeFocused();
-  await page.screenshot({ path: "test-results/sources-mapping-menu.png" });
+  await snap(page, "test-results/sources-mapping-menu.png");
   // The menu keeps its keys: arrows move in it, not in the Sources list.
   await page.keyboard.press("ArrowDown");
   await expect(menu.getByRole("menuitemradio", { name: "Área" })).toBeFocused();
@@ -512,6 +512,31 @@ test("a mapping the engine refuses is shown and the line goes back to what it wa
   await page.getByRole("menu", { name: "Priority" }).getByRole("menuitemradio", { name: "None" }).click();
   await expect(page.getByRole("alert")).toHaveText("state.db is locked");
   await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo · Estimate: not found Add it · Auto-add: on · Initial status: Project default");
+});
+
+test("a failed fetch keeps the cached list usable and the next successful fetch clears the alert", async ({ page }) => {
+  const oneIssue = { issues: [issueView(1, "Keep working")], project_items: [], projects: [] };
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    auth_state: true,
+    sources: { repos: ["kuxyy/pard"], projects: [] },
+    available_sources: AVAILABLE,
+    set_sources: null,
+    sign_out: null,
+    snapshot: oneIssue,
+    fetch: failure("cache.db is busy"),
+  });
+  await page.goto("/");
+  await expect(page.getByRole("option", { name: "kuxyy/pard#1 Keep working" })).toBeVisible();
+
+  await emit(page, "changed", { entity: "Issues", ids: ["I_1"] });
+  await expect(page.getByRole("alert")).toContainText("cache.db is busy");
+  await expect(page.getByRole("option", { name: "kuxyy/pard#1 Keep working" })).toBeVisible();
+
+  await answer(page, "fetch", { issues: [issueView(1, "Updated title")], project_items: [], projects: [] });
+  await emit(page, "changed", { entity: "Issues", ids: ["I_1"] });
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("option", { name: "kuxyy/pard#1 Updated title" })).toBeVisible();
 });
 
 /** Sets an answer before the page's first command runs. */

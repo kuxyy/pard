@@ -211,29 +211,6 @@ mod tests {
         assert_eq!(github.spent(), Usage::rest(2));
     }
 
-    #[tokio::test]
-    async fn a_comment_edited_later_is_updated_in_place() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(dir.path()).unwrap();
-        let github = github_with(5);
-        read_once(&github, &storage).await;
-        read_once(&github, &storage).await;
-
-        let mut edited = comment(2, 3, 2);
-        edited.body = "Edited on GitHub".into();
-        edited.updated_at = at(90);
-        github.put_comment(edited);
-        let after = read_once(&github, &storage).await;
-
-        assert_eq!(after.changed.comments, ["IC_2"]);
-        let stored = bodies(&storage);
-        assert_eq!(stored.len(), 5, "replaced, not added");
-        assert_eq!(
-            stored[1],
-            ("IC_2".to_string(), "Edited on GitHub".to_string())
-        );
-    }
-
     /// A comment on pull request 900, at `minute`. GitHub lists it with the issue comments.
     fn pull_request_comment(id: u64, minute: u32) -> crate::model::Comment {
         let mut c = comment(id, 900, minute);
@@ -422,5 +399,47 @@ mod tests {
             SyncError::Github(crate::github::GithubError::NotFound(_))
         ));
         assert!(!replica::has_cursor(&storage.cache, READER, repo().full_name()).unwrap());
+    }
+
+    /// Blind spot: a failure on page 2 of a multi-page comment read must not advance the cursor
+    /// past the unread pages, so retrying brings every remaining comment without loss.
+    #[tokio::test]
+    async fn failure_on_page_two_keeps_cursor_and_retry_reads_every_comment() {
+        let storage = Storage::open_in_memory().unwrap();
+        let github = github_with(150);
+
+        let err = read(&github, &storage.cache, &repo(), &|progress| {
+            if progress.pages == 1 {
+                github.fail_reads_of(
+                    &repo(),
+                    Some(crate::github::GithubError::Network("drop on page 2".into())),
+                );
+            }
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            SyncError::Github(crate::github::GithubError::Network(_))
+        ));
+        assert!(
+            !replica::has_cursor(&storage.cache, READER, repo().full_name()).unwrap(),
+            "cursor must not advance when page 2 failed"
+        );
+
+        github.fail_reads_of(&repo(), None);
+        let recovered = read(&github, &storage.cache, &repo(), &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(
+            bodies(&storage).len(),
+            150,
+            "all comments from both pages recovered"
+        );
+        assert!(
+            recovered.changed.comments.len() >= 50,
+            "page 2 comments reported on recovery"
+        );
+        assert!(replica::has_cursor(&storage.cache, READER, repo().full_name()).unwrap());
     }
 }

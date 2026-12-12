@@ -15,14 +15,22 @@ type Shown<A> = (arg: A) => boolean;
  * holds. `shown` is sent as source, so it must use only its argument and the page's globals.
  */
 export async function timeKey<A>(page: Page, press: string, shown: Shown<A>, arg: A): Promise<number> {
+  // For chords like `Control+Enter`, anchor on the final key (`Enter`) rather than the modifier
+  // keydown, so Playwright's modifier-to-key IPC delay is not counted as UI latency.
+  const trigger = (press.split("+").at(-1) ?? press).toLowerCase();
   await page.evaluate(
-    ({ source, arg }) => {
+    ({ source, arg, trigger }) => {
       const w = window as unknown as Record<string, number>;
       delete w.__keyAt;
       delete w.__shownAt;
       // The check comes from the test as source: Playwright cannot send a function.
       const check = new Function("arg", `return (${source})(arg);`) as (arg: unknown) => boolean;
-      window.addEventListener("keydown", () => (w.__keyAt = performance.now()), { capture: true, once: true });
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key.toLowerCase() !== trigger) return;
+        window.removeEventListener("keydown", onKey, { capture: true });
+        w.__keyAt = performance.now();
+      };
+      window.addEventListener("keydown", onKey, { capture: true });
       const observer = new MutationObserver(() => {
         if (!check(arg)) return;
         observer.disconnect();
@@ -30,7 +38,7 @@ export async function timeKey<A>(page: Page, press: string, shown: Shown<A>, arg
       });
       observer.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
     },
-    { source: shown.toString(), arg },
+    { source: shown.toString(), arg, trigger },
   );
   await page.keyboard.press(press);
   await page.waitForFunction(() => "__shownAt" in window, undefined, { polling: "raf" });

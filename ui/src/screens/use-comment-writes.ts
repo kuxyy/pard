@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { commands, type IssueView } from "../ipc/bindings.ts";
-import { problemText } from "../ipc/use-event.ts";
 import type { Comment } from "../store/store.ts";
 import type { StoreHandle } from "../store/use-store.ts";
-import { avatarOf, newLocalId, withDeleted, withEdited, withPosted } from "./comment-write.ts";
+import { avatarOf, newLocalId, runCommentWrite, withDeleted, withEdited, withPosted } from "./comment-write.ts";
 
 /** Post, edit and delete comments, shown at once (ADR-0005), and who the viewer is. */
 export interface CommentWrites {
@@ -41,20 +40,9 @@ export function useCommentWrites(handle: StoreHandle): CommentWrites {
 
   const viewerAvatar = useMemo(() => avatarOf(store, viewer), [store, viewer]);
 
-  // A write shown at once: the store holds it until the engine's command answered; a failure
-  // fetches the comment again, so the engine's copy (or nothing) replaces it.
   const write = useCallback(
-    async (change: Parameters<StoreHandle["edit"]>[0], id: string, send: () => Promise<unknown>) => {
-      const engineHasIt = editStore(change);
-      try {
-        await send();
-        engineHasIt();
-      } catch (e: unknown) {
-        engineHasIt();
-        refresh("Comments", [id]);
-        throw new Error(problemText(e), { cause: e });
-      }
-    },
+    (change: Parameters<StoreHandle["edit"]>[0], id: string, send: () => Promise<unknown>) =>
+      runCommentWrite({ edit: editStore, refresh }, change, id, send),
     [editStore, refresh],
   );
 
@@ -76,12 +64,9 @@ export function useCommentWrites(handle: StoreHandle): CommentWrites {
       write(
         (s) => withEdited(s, comment.node_id, body),
         comment.node_id,
-        async () => {
-          // The engine already shows that text: no `changed` follows, so fetch it again.
-          if (!(await commands.editComment(comment.node_id, body))) refresh("Comments", [comment.node_id]);
-        },
+        () => commands.editComment(comment.node_id, body),
       ),
-    [write, refresh],
+    [write],
   );
 
   const remove = useCallback(
@@ -89,11 +74,9 @@ export function useCommentWrites(handle: StoreHandle): CommentWrites {
       write(
         (s) => withDeleted(s, comment.node_id),
         comment.node_id,
-        async () => {
-          if (!(await commands.deleteComment(comment.node_id))) refresh("Comments", [comment.node_id]);
-        },
+        () => commands.deleteComment(comment.node_id),
       ),
-    [write, refresh],
+    [write],
   );
 
   return { viewer, viewerAvatar, post, edit, remove };

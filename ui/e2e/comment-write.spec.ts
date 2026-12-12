@@ -10,6 +10,7 @@ import {
   manySnapshot,
   mockIpc,
   tokenRgb,
+  snap,
 } from "./tauri-mock.ts";
 import { medianOf, timeKey } from "./timing.ts";
 
@@ -84,7 +85,7 @@ test("R focuses the box, Ctrl+Enter posts and the comment shows at once, pending
   // A pending post has no id GitHub knows: it cannot be edited yet.
   await expect(posted.getByRole("button", { name: "Edit" })).toHaveCount(0);
   await detail(page).getByRole("region", { name: "Comments" }).scrollIntoViewIfNeeded();
-  await page.screenshot({ path: "test-results/comment-posted-pending.png" });
+  await snap(page, "test-results/comment-posted-pending.png");
 
   // GitHub confirms: the engine's comment replaces the pending one in place.
   const localId = sent.localId;
@@ -99,42 +100,27 @@ test("R focuses the box, Ctrl+Enter posts and the comment shows at once, pending
   await expect(comments(page).nth(2).getByRole("button", { name: "Edit" })).toBeVisible();
 });
 
-test("Esc leaves the box keeping the text, which is saved as the issue's draft", async ({ page }) => {
-  await signedIn(page);
-  await openIssue1(page);
-  await page.keyboard.press("r");
-  await page.keyboard.type("Half a thought");
-  await page.keyboard.press("Escape");
-
-  await expect(detail(page)).toBeVisible();
-  await expect(box(page)).not.toBeFocused();
-  await expect(box(page)).toHaveValue("Half a thought");
-  await expect.poll(async () => (await calls(page, "set_comment_draft")).at(-1)?.args).toEqual({
-    issueId: "I_1",
-    body: "Half a thought",
-  });
-  // The detail's keys work again: Esc now goes back to the list.
-  await page.keyboard.press("Escape");
-  await expect(detail(page)).toHaveCount(0);
-});
-
-test("the draft left from before is in the box when the detail opens", async ({ page }) => {
+test("an existing draft loads into the box, Esc leaves keeping text and saves on close", async ({ page }) => {
   await signedIn(page, SNAPSHOT, { comment_draft: "Written yesterday" });
   await openIssue1(page);
   await expect(box(page)).toHaveValue("Written yesterday");
   expect((await calls(page, "comment_draft")).at(-1)?.args).toEqual({ issueId: "I_1" });
 
-  // Closing the detail right after typing still keeps the text.
   await page.keyboard.press("r");
   await page.keyboard.press("End");
   await page.keyboard.type(", and today");
   await page.keyboard.press("Escape");
-  await page.keyboard.press("Escape");
-  await expect(detail(page)).toHaveCount(0);
+
+  await expect(detail(page)).toBeVisible();
+  await expect(box(page)).not.toBeFocused();
+  await expect(box(page)).toHaveValue("Written yesterday, and today");
   await expect.poll(async () => (await calls(page, "set_comment_draft")).at(-1)?.args).toEqual({
     issueId: "I_1",
     body: "Written yesterday, and today",
   });
+  // The detail's keys work again: Esc now goes back to the list.
+  await page.keyboard.press("Escape");
+  await expect(detail(page)).toHaveCount(0);
 });
 
 test("a refused post leaves the list and its text comes back to the box with the reason", async ({ page }) => {
@@ -222,7 +208,7 @@ test("delete asks first; Esc keeps the comment, Delete hides it at once", async 
   await comments(page).nth(0).getByRole("button", { name: "Delete" }).click();
   const confirm = comments(page).nth(0).getByRole("group", { name: "Delete this comment?" });
   await expect(confirm.getByRole("button", { name: "Delete" })).toBeFocused();
-  await page.screenshot({ path: "test-results/comment-delete-confirm.png" });
+  await snap(page, "test-results/comment-delete-confirm.png");
   await page.keyboard.press("Escape");
   await expect(confirm).toHaveCount(0);
   await expect(detail(page)).toBeVisible();
@@ -233,6 +219,29 @@ test("delete asks first; Esc keeps the comment, Delete hides it at once", async 
   await expect(comments(page)).toHaveCount(1);
   await expect(comments(page).nth(0)).toContainText("Their take");
   expect((await calls(page, "delete_comment")).at(-1)?.args).toEqual({ commentId: "IC_1" });
+});
+
+test("an edit or delete the engine rejects restores the comment and shows the reason", async ({ page }) => {
+  await signedIn(page, SNAPSHOT, {
+    edit_comment: failure("state.db is locked"),
+    delete_comment: failure("cannot delete"),
+    fetch: { issues: [], project_items: [], projects: [], comments: [MINE] },
+  });
+  await openIssue1(page);
+
+  // Refused edit: rolls back via fetch and shows an alert.
+  await comments(page).nth(0).getByRole("button", { name: "Edit" }).click();
+  await comments(page).nth(0).getByRole("textbox", { name: "Edit comment" }).fill("Lost edit");
+  await page.keyboard.press(`${mod}+Enter`);
+  await expect(comments(page).nth(0)).toContainText("My first take");
+  await expect(page.getByRole("alert")).toContainText("state.db is locked");
+
+  // Refused delete: restores the comment and shows the reason.
+  await comments(page).nth(0).getByRole("button", { name: "Delete" }).click();
+  await page.keyboard.press("Enter");
+  await expect(comments(page)).toHaveCount(2);
+  await expect(comments(page).nth(0)).toContainText("My first take");
+  await expect(page.getByRole("alert")).toContainText("cannot delete");
 });
 
 test("with 2,000 issues and 6,000 comments a posted comment shows in under 50 ms", async ({ page }) => {

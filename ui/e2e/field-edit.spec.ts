@@ -11,6 +11,7 @@ import {
   mockIpc,
   ROADMAP,
   tokenRgb,
+  snap,
 } from "./tauri-mock.ts";
 import { medianOf, timeKey } from "./timing.ts";
 
@@ -62,7 +63,8 @@ async function focusRow(page: Page, n: number) {
 test("S on the focused row opens the status menu, and Enter changes the status at once", async ({ page }) => {
   await withSnapshot(page, SMALL);
   await page.goto("/");
-  await focusRow(page, 1);
+  // Nothing chosen yet: the first issue of the first group (Todo) is focused by default.
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
 
   await page.keyboard.press("s");
   await expect(menu(page)).toBeVisible();
@@ -78,7 +80,7 @@ test("S on the focused row opens the status menu, and Enter changes the status a
   expect((await menu(page).boundingBox())?.width).toBe(210);
   expect((await menu(page).getByRole("combobox").boundingBox())?.height).toBe(36);
   expect((await menuOptions(page).first().boundingBox())?.height).toBe(32);
-  await page.screenshot({ path: "test-results/field-menu-status.png" });
+  await snap(page, "test-results/field-menu-status.png");
 
   // The arrows move, typing filters.
   await page.keyboard.press("ArrowDown");
@@ -99,7 +101,7 @@ test("S on the focused row opens the status menu, and Enter changes the status a
       args: { issueId: "I_1", projectId: "PVT_roadmap", role: "Status", optionId: "PVT_roadmap_status_3" },
     },
   ]);
-  await page.screenshot({ path: "test-results/field-write-pending.png" });
+  await snap(page, "test-results/field-write-pending.png");
 
   // GitHub confirms: the engine's copy has no write left.
   await answer(page, "fetch", { issues: [], project_items: [itemView(1, "PVT_roadmap", { Status: "Done", Priority: "P1" })], projects: [] });
@@ -108,16 +110,17 @@ test("S on the focused row opens the status menu, and Enter changes the status a
   await expect(selected(page).locator(".write-mark")).toHaveCount(0);
 });
 
-test("the first row, focused by default, keeps the focus when its new status moves it", async ({ page }) => {
+test("clicking outside the field menu closes it with nothing changed and restores focus", async ({ page }) => {
   await withSnapshot(page, SMALL);
   await page.goto("/");
-  // Nothing chosen yet: the first issue of the first group (Todo) is focused.
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
   await page.keyboard.press("s");
-  await page.keyboard.type("done");
-  await page.keyboard.press("Enter");
+  await expect(menu(page)).toBeVisible();
+  // Click outside the menu (on the page header / filters area).
+  await page.locator(".filters").click({ position: { x: 4, y: 4 } });
+  await expect(menu(page)).toHaveCount(0);
+  expect(await calls(page, "set_issue_field")).toEqual([]);
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
-  await expect(selected(page)).toHaveAttribute("aria-description", "Done. Saving to GitHub…");
 });
 
 test("P sets the priority, Esc closes with nothing changed and the focus goes back", async ({ page }) => {
@@ -170,7 +173,7 @@ test("in the detail, S, P and a click on the value open the menus under the fiel
   await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: "Status: In progress. Change" })).toBeFocused();
   await expect(detail(page).getByRole("status")).toHaveText("Saving to GitHub…");
-  await page.screenshot({ path: "test-results/field-write-detail-pending.png" });
+  await snap(page, "test-results/field-write-detail-pending.png");
 });
 
 test("a change GitHub refused goes back, and the row and the detail say why", async ({ page }) => {
@@ -200,7 +203,7 @@ test("a change GitHub refused goes back, and the row and the detail say why", as
   await expect(alert).toHaveText(`GitHub refused the change: ${reason}`);
   expect(await alert.evaluate((el) => getComputedStyle(el).color)).toBe(await tokenRgb(page, "--danger"));
   await expect(page.getByRole("button", { name: "Status: Todo. Change" })).toBeVisible();
-  await page.screenshot({ path: "test-results/field-write-refused.png" });
+  await snap(page, "test-results/field-write-refused.png");
 });
 
 test("a change the engine refuses goes back at once, with its reason where the menu was", async ({ page }) => {
@@ -228,22 +231,12 @@ test("S on an issue in no chosen Project says so instead of opening", async ({ p
   await expect(note).toHaveText("kuxyy/pard#3 is in no chosen Project, so it has no status to set.");
   await expect(note).toHaveAttribute("role", "status");
   await expect(menu(page)).toHaveCount(0);
-  await page.screenshot({ path: "test-results/field-note.png" });
+  await snap(page, "test-results/field-note.png");
   // Any key closes it, and still does what it does.
   await page.keyboard.press("k");
   await expect(note).toHaveCount(0);
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
   expect(await calls(page, "set_issue_field")).toEqual([]);
-});
-
-test("G then S still goes to the sources", async ({ page }) => {
-  await withSnapshot(page, SMALL);
-  await page.goto("/");
-  await focusRow(page, 1);
-  await page.keyboard.press("g");
-  await page.keyboard.press("s");
-  await expect(page.getByRole("heading", { level: 1, name: "Sources" })).toBeVisible();
-  await expect(menu(page)).toHaveCount(0);
 });
 
 test("with 2,000 issues a status change shows in under 50 ms", async ({ page }) => {

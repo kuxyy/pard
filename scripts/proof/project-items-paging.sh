@@ -7,9 +7,12 @@
 # Needs: gh signed in with the `project` scope; the test Project holding exactly 2 items.
 set -euo pipefail
 
-PROJECT_ID=PVT_kwHOBnx0ls4BvHsF            # "teste marco 0", user kuxyy, number 1
-NEW_CONTENT=I_kwDOWL260M8AAAABme25nw       # issue #3 of kuxyy/pard, not in the Project
-PAGE="users/kuxyy/projectsV2/1/items?per_page=2&fields[]=457776130"   # a full page
+PROJECT_ID=${PARD_TEST_PROJECT_ID:?set PARD_TEST_PROJECT_ID}
+NEW_CONTENT=${PARD_TEST_CONTENT_ID:?set PARD_TEST_CONTENT_ID}
+USER_LOGIN=${USER_LOGIN:-kuxyy}
+PROJECT_NUMBER=${PROJECT_NUMBER:-1}
+STATUS_FIELD_REST_ID=${PARD_TEST_STATUS_FIELD_REST_ID:?set PARD_TEST_STATUS_FIELD_REST_ID}
+PAGE="users/$USER_LOGIN/projectsV2/$PROJECT_NUMBER/items?per_page=2&fields[]=$STATUS_FIELD_REST_ID"   # a full page
 
 etag() { gh api -i "$1" | grep -i '^etag:' | sed 's/^[^:]*: //' | tr -d '\r'; }
 

@@ -25,8 +25,10 @@ test("a letter without a G, or with no screen, is left to the screen", () => {
   assert.deepEqual(goKey(true, press("j"), false), { pending: false, jump: null, consumed: false });
 });
 
-test("G never fires while typing or with a modifier", () => {
+test("G never fires while typing or with a modifier, and a modifier cancels a pending G", () => {
   assert.deepEqual(goKey(false, press("g"), true), { pending: false, jump: null, consumed: false });
   assert.deepEqual(goKey(true, press("i"), true), { pending: false, jump: null, consumed: false });
   assert.deepEqual(goKey(false, press("g", { ctrlKey: true }), false), { pending: false, jump: null, consumed: false });
+  assert.deepEqual(goKey(true, press("i", { metaKey: true }), false), { pending: false, jump: null, consumed: false });
+  assert.deepEqual(goKey(true, press("s", { altKey: true }), false), { pending: false, jump: null, consumed: false });
 });

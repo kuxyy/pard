@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { commentsOfIssue, loadStore } from "../store/store.ts";
+import { storeSync, type StoreState } from "../store/sync.ts";
 import { comment, issue } from "../test/fixtures.ts";
 import {
   avatarOf,
@@ -13,6 +14,7 @@ import {
   modifierLabel,
   newLocalId,
   newRefusals,
+  runCommentWrite,
   shownComments,
   withDeleted,
   withEdited,
@@ -118,4 +120,56 @@ test("Ctrl+Enter or Cmd+Enter posts, Esc leaves, anything else types", () => {
   assert.equal(boxAction({ ...keys, key: "r" }), null);
   assert.equal(modifierLabel("MacIntel"), "⌘");
   assert.equal(modifierLabel("Win32"), "Ctrl");
+});
+
+test("runCommentWrite releases the Pending overlay before refreshing on a no-op (false) or rejection", async () => {
+  const canonical = comment(1, 1, 10, { body: "Canonical" });
+  let fetchCount = 0;
+  let state: StoreState | undefined;
+  const sync = storeSync(
+    {
+      snapshot: () => Promise.resolve({ issues: [issue(1)], project_items: [], projects: [], comments: [canonical] }),
+      fetch: () => {
+        fetchCount++;
+        return Promise.resolve({ issues: [], project_items: [], projects: [], comments: [canonical] });
+      },
+    },
+    (s) => (state = s),
+  );
+  await sync.load();
+
+  let refreshDone: Promise<void> = Promise.resolve();
+  const handle = {
+    edit: sync.edit,
+    refresh: (entity: "Comments", ids: string[]) => {
+      refreshDone = sync.changed(entity, ids);
+    },
+  };
+
+  // No-op edit (engine returned false): overlay must clear before refresh so canonical copy is not left Pending.
+  await runCommentWrite(handle, (s) => withEdited(s, "IC_1", "Canonical"), "IC_1", () => Promise.resolve(false));
+  await refreshDone;
+  assert.equal(fetchCount, 1);
+  assert.equal(state?.store.comments.get("IC_1")?.write, null);
+  assert.equal(state?.store.comments.get("IC_1")?.body, "Canonical");
+
+  // No-op delete (engine returned false): comment returns without staying deleted.
+  await runCommentWrite(handle, (s) => withDeleted(s, "IC_1"), "IC_1", () => Promise.resolve(false));
+  await refreshDone;
+  assert.equal(fetchCount, 2);
+  assert.equal(state?.store.comments.get("IC_1")?.body, "Canonical");
+
+  // Queued edit (engine returned true): no extra refresh; waits for the engine's changed event.
+  await runCommentWrite(handle, (s) => withEdited(s, "IC_1", "Queued"), "IC_1", () => Promise.resolve(true));
+  assert.equal(fetchCount, 2);
+  assert.deepEqual(state?.store.comments.get("IC_1")?.write, { state: "Pending" });
+
+  // Rejected edit: rolls back via refresh and throws a readable message.
+  await assert.rejects(
+    () => runCommentWrite(handle, (s) => withEdited(s, "IC_1", "Bad"), "IC_1", () => Promise.reject(new Error("locked"))),
+    /locked/,
+  );
+  await refreshDone;
+  assert.equal(fetchCount, 3);
+  assert.equal(state?.store.comments.get("IC_1")?.write, null);
 });

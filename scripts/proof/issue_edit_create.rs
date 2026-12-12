@@ -15,7 +15,7 @@
 //!
 //! Not part of the test suite (AGENTS.md › Tests).
 //!
-//! Run: PARD_TOKEN=<a token with repo and project> cargo run -p engine --example issue_edit_create
+//! Run: PARD_TOKEN=<a token with repo and project> PARD_TEST_PROJECT_ID=<PVT_...> cargo run -p engine --example issue_edit_create
 //! For a quick check, `gh auth token` gives one.
 
 use std::time::Duration;
@@ -28,7 +28,6 @@ use engine::github::{
 use engine::model::{IssueState, ProjectFieldType, RemoteIssue, RepoRef};
 use serde_json::{Value, json};
 
-const PROJECT_ID: &str = "PVT_kwHOBnx0ls4BvHsF"; // "teste marco 0"
 const API: &str = "https://api.github.com";
 /// Every text this proof writes starts with it, so a leftover is easy to find.
 const PREFIX: &str = "[pard proof]";
@@ -36,6 +35,10 @@ const PREFIX: &str = "[pard proof]";
 const STATUS_TO_SET: &str = "In Progress";
 
 type Error = Box<dyn std::error::Error>;
+
+fn project_id() -> Result<String, Error> {
+    std::env::var("PARD_TEST_PROJECT_ID").map_err(|_| "set PARD_TEST_PROJECT_ID".into())
+}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
@@ -162,9 +165,10 @@ async fn run(
     *created = Some(answer.value.clone());
     same &= compare(rest, answer.value.number, &answer.value).await?;
 
+    let pid = project_id()?;
     let item = github
         .add_to_project(ProjectAdd {
-            project_id: PROJECT_ID.into(),
+            project_id: pid.clone(),
             content_id: answer.value.node_id.clone(),
         })
         .await?;
@@ -174,7 +178,7 @@ async fn run(
     );
     let again = github
         .add_to_project(ProjectAdd {
-            project_id: PROJECT_ID.into(),
+            project_id: pid.clone(),
             content_id: answer.value.node_id.clone(),
         })
         .await?;
@@ -187,14 +191,14 @@ async fn run(
     // The first page of items reads the Project's layout, which `cached_project` keeps.
     github
         .list_project_items(ProjectItemsQuery {
-            project_id: PROJECT_ID.into(),
+            project_id: pid.clone(),
             updated_since_day: None,
             after: None,
             etag: None,
         })
         .await?;
     let project = github
-        .cached_project(PROJECT_ID)
+        .cached_project(&pid)
         .ok_or("the Project's layout was not read")?;
     let status = project
         .fields
@@ -219,7 +223,7 @@ async fn run(
         let option = option.ok_or("no option to set")?;
         let set = github
             .set_item_field(ItemFieldChange {
-                project_id: PROJECT_ID.into(),
+                project_id: pid.clone(),
                 item_id: item.value.node_id.clone(),
                 field_id: field.id.clone(),
                 option_id: Some(option.id.clone()),

@@ -47,6 +47,21 @@ export function IssueComments({ issue, comments, writes, markdown, onLeave }: Pr
   const [opened, setOpened] = useState(false);
   if (!opened && deferred === visible) setOpened(true);
   const shown = opened ? visible : deferred;
+  // Kept above CommentItem: an optimistic delete unmounts the row, so a refusal must survive its remount.
+  const [problems, setProblems] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const setProblem = useCallback((id: string, message: string | null) => {
+    setProblems((prev) => {
+      if (message === null) {
+        if (!prev.has(id)) return prev;
+        const next = new Map(prev);
+        next.delete(id);
+        return next;
+      }
+      const next = new Map(prev);
+      next.set(id, message);
+      return next;
+    });
+  }, []);
   return (
     <section className="detail-comments" aria-label="Comments">
       {visible.length > 0 && (
@@ -62,6 +77,8 @@ export function IssueComments({ issue, comments, writes, markdown, onLeave }: Pr
                 own={canChange(c, writes.viewer)}
                 onEdit={writes.edit}
                 onRemove={writes.remove}
+                problem={problems.get(c.node_id) ?? null}
+                onProblem={setProblem}
                 markdown={markdown}
               />
             ))}
@@ -79,28 +96,31 @@ const CommentItem = memo(function CommentItem({
   own,
   onEdit,
   onRemove,
+  problem,
+  onProblem,
   markdown,
 }: {
   comment: Comment;
   own: boolean;
   onEdit: CommentWrites["edit"];
   onRemove: CommentWrites["remove"];
+  problem: string | null;
+  onProblem: (id: string, message: string | null) => void;
   markdown: MarkdownSetup;
 }) {
   const [mode, setMode] = useState<"view" | "edit" | "confirm">("view");
-  const [problem, setProblem] = useState<string | null>(null);
   const note = commentNote(c.write);
   const back = () => setMode("view");
   const save = (body: string) => {
     back();
     if (body.trim() === "" || body === c.body) return;
-    setProblem(null);
-    onEdit(c, body).catch((e: Error) => setProblem(e.message));
+    onProblem(c.node_id, null);
+    onEdit(c, body).catch((e: Error) => onProblem(c.node_id, e.message));
   };
   const remove = () => {
     back();
-    setProblem(null);
-    onRemove(c).catch((e: Error) => setProblem(e.message));
+    onProblem(c.node_id, null);
+    onRemove(c).catch((e: Error) => onProblem(c.node_id, e.message));
   };
   return (
     <li className="comment" aria-label={`Comment by ${c.author_login}`}>

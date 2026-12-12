@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, EMPTY_SNAPSHOT, emit, issueView, itemView, manySnapshot, mockIpc, ROADMAP } from "./tauri-mock.ts";
+import { answer, calls, EMPTY_SNAPSHOT, emit, failure, issueView, itemView, manySnapshot, mockIpc, ROADMAP, snap } from "./tauri-mock.ts";
 import { medianOf, timeKey } from "./timing.ts";
 
 // E edits an issue's title and description, Shift+C closes or reopens it, and C creates one
@@ -56,7 +56,7 @@ test("E on the list opens the issue to edit; Ctrl+Enter saves and the new title 
   await expect(title).toBeFocused();
   await expect(title).toHaveValue("Fix the sync loop");
   await expect(editor(page).getByRole("textbox", { name: "Description" })).toHaveValue("Steps to reproduce");
-  await page.screenshot({ path: "test-results/issue-edit.png" });
+  await snap(page, "test-results/issue-edit.png");
 
   await page.keyboard.press("End");
   await page.keyboard.type(" for good");
@@ -75,7 +75,7 @@ test("E on the list opens the issue to edit; Ctrl+Enter saves and the new title 
       args: { issueId: "I_1", title: "Fix the sync loop for good", body: "Steps to reproduce\n\nIt stops after an hour." },
     },
   ]);
-  await page.screenshot({ path: "test-results/issue-edit-pending.png" });
+  await snap(page, "test-results/issue-edit-pending.png");
 
   // The keys are the detail's again: Esc goes back to the list, where the row shows it too.
   await page.keyboard.press("Escape");
@@ -119,7 +119,7 @@ test("Esc leaves the editor at once when nothing changed, and asks first when it
   const ask = page.getByRole("alertdialog", { name: "Discard your changes?" });
   await expect(ask).toBeVisible();
   await expect(ask.getByRole("button", { name: /Discard/ })).toBeFocused();
-  await page.screenshot({ path: "test-results/issue-edit-discard.png" });
+  await snap(page, "test-results/issue-edit-discard.png");
 
   // Esc goes back to the text, and the detail behind stays open.
   await page.keyboard.press("Escape");
@@ -162,7 +162,7 @@ test("Shift+C closes the open issue and again reopens it; C alone never does", a
   await page.keyboard.press("Shift+C");
   await expect(detail(page).locator(".state-badge")).toHaveText("Closed");
   await expect(detail(page).getByRole("button", { name: /Reopen issue/ })).toBeVisible();
-  await page.screenshot({ path: "test-results/issue-closed.png" });
+  await snap(page, "test-results/issue-closed.png");
   await page.keyboard.press("Shift+C");
   await expect(detail(page).locator(".state-badge")).toHaveText("Open");
   expect((await calls(page, "set_issue_state")).map((c) => c.args)).toEqual([
@@ -198,7 +198,7 @@ test("C opens the new-issue form on the Project's repository with its first stat
   await expect(form(page).getByRole("combobox", { name: "Status" }).locator("option:checked")).toHaveText("Backlog");
   await expect(form(page).getByRole("combobox", { name: "Priority" }).locator("option:checked")).toHaveText("No priority");
   await expect(form(page)).toContainText("Goes into Roadmap.");
-  await page.screenshot({ path: "test-results/new-issue.png" });
+  await snap(page, "test-results/new-issue.png");
 
   await page.keyboard.type("Crash on start");
   await page.keyboard.press("Tab");
@@ -214,7 +214,7 @@ test("C opens the new-issue form on the Project's repository with its first stat
   await expect(created.locator(".write-mark.sending")).toBeVisible();
   await expect(created).toHaveAttribute("aria-selected", "true");
   await expect(issues(page)).toBeFocused();
-  await page.screenshot({ path: "test-results/new-issue-pending.png" });
+  await snap(page, "test-results/new-issue-pending.png");
   const [call] = await calls(page, "create_issue");
   const args = call?.args as Record<string, unknown>;
   expect(String(args.temporaryId)).toMatch(/^new-[0-9a-f-]{36}$/);
@@ -309,7 +309,7 @@ test("the form asks before dropping typed text, needs a title, and says when no 
   await form(page).getByRole("combobox", { name: "Repository" }).selectOption("kuxyy/notes");
   await expect(form(page).getByRole("combobox", { name: "Status" })).toHaveCount(0);
   await expect(form(page)).toContainText("kuxyy/notes is in no chosen Project: the issue is created without one.");
-  await page.screenshot({ path: "test-results/new-issue-no-project.png" });
+  await snap(page, "test-results/new-issue-no-project.png");
   await form(page).getByRole("textbox", { name: "Title" }).fill("Notes issue");
   await page.keyboard.press("Control+Enter");
   expect((await calls(page, "create_issue")).map((c) => (c.args as Record<string, unknown>).project)).toEqual([null]);
@@ -325,6 +325,29 @@ test("the form starts on the last repository used when the Project links several
   await page.keyboard.press("c");
   await expect(form(page).getByRole("combobox", { name: "Repository" })).toHaveValue("kuxyy/notes");
   await expect(form(page)).toContainText("Goes into Roadmap.");
+});
+
+test("C from the detail isolates shortcuts and Esc returns to the detail; IPC create_issue refusal keeps the form", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  await page.keyboard.press("Enter");
+  await expect(detail(page)).toHaveAttribute("aria-label", "Issue kuxyy/pard#1");
+
+  // Open new-issue form from detail; background shortcuts must not navigate away.
+  await page.keyboard.press("c");
+  await expect(form(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(form(page)).toHaveCount(0);
+  await expect(detail(page)).toHaveAttribute("aria-label", "Issue kuxyy/pard#1");
+
+  // Reopen and fail create_issue at IPC: status note is shown and the detail stays intact behind it.
+  await answer(page, "create_issue", failure("disk full"));
+  await page.keyboard.press("c");
+  await form(page).getByRole("textbox", { name: "Title" }).fill("Will fail IPC");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.getByRole("status")).toContainText("disk full");
+  await expect(detail(page)).toHaveAttribute("aria-label", "Issue kuxyy/pard#1");
 });
 
 test("with 2,000 issues a new issue and an edit show in under 50 ms", async ({ page }) => {

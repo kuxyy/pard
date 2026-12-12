@@ -7,21 +7,25 @@
 //!
 //! Not part of the test suite (AGENTS.md › Tests).
 //!
-//! Run: PARD_TOKEN=<a token with the project scope> cargo run -p engine --example set_item_field
+//! Run: PARD_TOKEN=<a token with the project scope> PARD_TEST_PROJECT_ID=<PVT_...> cargo run -p engine --example set_item_field
 //! For a quick check, `gh auth token` gives one.
 
 use engine::github::real::RealGithub;
 use engine::github::{Conditional, Github, ItemFieldChange, ProjectItemsQuery};
 use engine::model::{ProjectFieldType, RemoteProjectItem};
 
-const PROJECT_ID: &str = "PVT_kwHOBnx0ls4BvHsF"; // "teste marco 0"
 const ISSUE_NUMBER: u64 = 1;
 
 type Error = Box<dyn std::error::Error>;
 
+fn project_id() -> Result<String, Error> {
+    std::env::var("PARD_TEST_PROJECT_ID").map_err(|_| "set PARD_TEST_PROJECT_ID".into())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
     let token = std::env::var("PARD_TOKEN").map_err(|_| "set PARD_TOKEN")?;
+    let pid = project_id()?;
     let github = RealGithub::new(token);
 
     let (items, issue_id) = read_items(&github).await?;
@@ -32,7 +36,7 @@ async fn main() -> Result<(), Error> {
         .cloned()
         .ok_or("issue #1 has no item")?;
     let project = github
-        .cached_project(PROJECT_ID)
+        .cached_project(&pid)
         .ok_or("the layout read found no fields")?;
     let priority = project
         .fields
@@ -59,7 +63,7 @@ async fn main() -> Result<(), Error> {
     println!("REST fields before: {:?}", before.fields);
 
     let change = |option_id: Option<String>| ItemFieldChange {
-        project_id: PROJECT_ID.into(),
+        project_id: pid.clone(),
         item_id: before.node_id.clone(),
         field_id: priority.id.clone(),
         option_id,
@@ -100,10 +104,11 @@ async fn read_items(
     let mut items = Vec::new();
     let mut issue = None;
     let mut after = None;
+    let pid = project_id()?;
     loop {
         let page = github
             .list_project_items(ProjectItemsQuery {
-                project_id: PROJECT_ID.into(),
+                project_id: pid.clone(),
                 updated_since_day: None,
                 after: after.take(),
                 etag: None,

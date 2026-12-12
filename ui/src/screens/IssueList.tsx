@@ -286,10 +286,17 @@ export function IssueList({
       e.preventDefault();
       switch (action) {
         case "down":
-        case "up":
-          setFocused(moveFocus(rows, activeKey, action === "down" ? 1 : -1));
+        case "up": {
+          const step = action === "down" ? 1 : -1;
+          // Functional update: two rapid presses before a re-render each step from the previous one.
+          setFocused((prev) => {
+            const current = rows[focusIndex(rows, prev)];
+            const key = current?.kind === "issue" ? current.item.key : null;
+            return moveFocus(rows, key, step);
+          });
           scroller.current?.focus();
           break;
+        }
         case "open":
           if (activeRow?.kind !== "issue") break;
           if (isRefusedNew(activeRow.item.issue)) onReopen(activeRow.item.key, neighbour(rows, activeRow.item.key));

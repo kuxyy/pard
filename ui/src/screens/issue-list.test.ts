@@ -237,15 +237,16 @@ test("the cycle filter keeps any cycle, no cycle or one cycle, and its menu foll
     listed(issue(1), "Todo", null, "Ciclo 3"),
     listed(issue(2), "Todo", null, "Ciclo 1"),
     listed(issue(3), "Todo", null, null),
-    listed(issue(4), "Todo", null, "Old sprint"),
+    listed(issue(4), "Todo", null, "Alpha sprint"),
   ];
   const keys = (cycle: string | null) => filterIssues(issues, { ...NO_FILTERS, cycle }).map((i) => i.issue.number);
   assert.deepEqual(keys(null), [1, 2, 3, 4]);
   assert.deepEqual(keys(NO_CYCLE), [3]);
   assert.deepEqual(keys("Ciclo 1"), [2]);
   assert.deepEqual(keys("Ciclo 2"), []);
-  assert.deepEqual(facets(issues, [PORTUGUESE]).cycles, ["Ciclo 1", "Ciclo 3", "Old sprint"]);
-  assert.deepEqual(facets(issues).cycles, ["Ciclo 1", "Ciclo 3", "Old sprint"]);
+  // Project iterations come first in Project order, before unlisted cycles sorted by name.
+  assert.deepEqual(facets(issues, [PORTUGUESE]).cycles, ["Ciclo 1", "Ciclo 3", "Alpha sprint"]);
+  assert.deepEqual(facets(issues).cycles, ["Alpha sprint", "Ciclo 1", "Ciclo 3"]);
 });
 
 test("mapped priority options order the priority menu by level", () => {

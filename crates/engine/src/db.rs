@@ -235,6 +235,51 @@ impl Storage {
             cache_path,
         })
     }
+
+    /// In-memory `Storage` for tests that do not exercise disk durability, WAL or reopening.
+    /// Uses a unique shared-cache URI per call so `cache` and `cache_reader` see the same DB.
+    #[cfg(test)]
+    pub(crate) fn open_in_memory() -> Result<Storage, DbError> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let cache_uri = format!("file:pard_test_cache_{id}?mode=memory&cache=shared");
+        let state_uri = format!("file:pard_test_state_{id}?mode=memory&cache=shared");
+
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+            | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI;
+
+        let mut cache_conn = Connection::open_with_flags(&cache_uri, flags)?;
+        cache_conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
+        {
+            let tx = cache_conn.transaction()?;
+            tx.execute_batch(CACHE_SCHEMA)?;
+            tx.pragma_update(None, "user_version", CACHE_SCHEMA_VERSION)?;
+            tx.commit()?;
+        }
+
+        let mut state_conn = Connection::open_with_flags(&state_uri, flags)?;
+        state_conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
+        migrate_state(&mut state_conn)?;
+
+        let reader_flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI;
+        let reader_conn = Connection::open_with_flags(&cache_uri, reader_flags)?;
+        reader_conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+
+        let cache = Writer::spawn("cache", cache_conn)?;
+        let state = Writer::spawn("state", state_conn)?;
+        let cache_reader = Reader {
+            conn: Mutex::new(reader_conn),
+        };
+        Ok(Storage {
+            cache,
+            state,
+            cache_reader,
+            cache_path: PathBuf::from(cache_uri),
+        })
+    }
 }
 
 fn configure(conn: &Connection, durability: Durability) -> rusqlite::Result<()> {
@@ -567,6 +612,66 @@ mod tests {
         assert_eq!(user_version(&conn).unwrap(), STATE_MIGRATIONS.len() as i64);
         conn.execute("INSERT INTO preference (key, value) VALUES ('k', 'v')", [])
             .unwrap();
+    }
+
+    /// Blind spot: upgrading an existing populated `state.db` from an older schema version
+    /// preserves existing rows, populates defaults on added columns, and survives reopening.
+    #[test]
+    fn populated_older_state_migrates_preserving_rows_and_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            configure(&conn, Durability::Full).unwrap();
+            for (index, sql) in STATE_MIGRATIONS.iter().take(3).enumerate() {
+                conn.execute_batch(sql).unwrap();
+                conn.pragma_update(None, "user_version", (index + 1) as i64)
+                    .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO preference (key, value) VALUES ('theme', 'ayu-dark')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO source (kind, key) VALUES ('repo', 'kuxyy/pard'), ('project', 'PVT_1')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO write_queue (id, state, payload) VALUES (1, 'pending', '{\"kind\":\"test\"}')",
+                [],
+            )
+            .unwrap();
+        }
+
+        // First open migrates through every remaining migration; second open must be idempotent.
+        for _ in 0..2 {
+            let storage = Storage::open(dir.path()).unwrap();
+            let (ver, pref, sources, queue_row): (i64, String, i64, (String, i64, i64)) = storage
+                .state
+                .call(|c| {
+                    let ver = user_version(c)?;
+                    let pref: String = c.query_row(
+                        "SELECT value FROM preference WHERE key = 'theme'",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    let sources: i64 =
+                        c.query_row("SELECT count(*) FROM source", [], |r| r.get(0))?;
+                    let queue_row: (String, i64, i64) = c.query_row(
+                        "SELECT payload, attempts, not_before FROM write_queue WHERE id = 1",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )?;
+                    Ok((ver, pref, sources, queue_row))
+                })
+                .unwrap();
+            assert_eq!(ver, STATE_MIGRATIONS.len() as i64);
+            assert_eq!(pref, "ayu-dark");
+            assert_eq!(sources, 2);
+            assert_eq!(queue_row, ("{\"kind\":\"test\"}".to_string(), 0, 0));
+        }
     }
 
     #[test]

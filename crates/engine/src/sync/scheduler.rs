@@ -447,7 +447,6 @@ mod tests {
     const START: Timestamp = Timestamp(1_796_774_400_000); // 2026-12-09 00:00 UTC
 
     struct World {
-        _dir: tempfile::TempDir,
         storage: Storage,
         github: Arc<FakeGithub>,
         clock: Arc<FakeClock>,
@@ -478,8 +477,7 @@ mod tests {
         items: u64,
         links_for: usize,
     ) -> World {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(dir.path()).unwrap();
+        let storage = Storage::open_in_memory().unwrap();
         let github = Arc::new(FakeGithub::signed_in("octo"));
         for r in 0..repos {
             for n in 1..=issues {
@@ -505,7 +503,6 @@ mod tests {
             .collect();
         let scheduler = Scheduler::new(github.clone(), clock.clone(), scopes);
         World {
-            _dir: dir,
             storage,
             github,
             clock,
@@ -1050,13 +1047,15 @@ mod tests {
                 wake = now;
             }
             if now >= wake {
-                let before = w.github.calls().len();
+                let before = w.github.calls_len();
                 let sent = w.scheduler.send(&w.storage).await;
                 assert!(sent.failed.is_empty(), "{:?}", sent.failed);
-                let writes = w.github.calls()[before..]
-                    .iter()
-                    .filter(|c| matches!(**c, "set_item_field" | "batch_project_item_writes"))
-                    .count();
+                let writes = w.github.count_calls_since(before, |c| {
+                    matches!(
+                        c,
+                        "set_item_field" | "add_to_project" | "batch_project_item_writes"
+                    )
+                });
                 written += writes;
                 let advanced = w.scheduler.advance(&w.storage, attention).await;
                 assert!(advanced.failed.is_empty());
