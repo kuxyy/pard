@@ -86,4 +86,4 @@ UI (npm, from the repository root):
 
 Open the app: `npx --prefix ui tauri dev` (starts the UI dev server and the window).
 
-CI (`.github/workflows/ci.yml`) runs the Rust checks on Windows, macOS and Linux, fails if the committed bindings differ from the generated ones, and runs the UI checks.
+CI (`.github/workflows/ci.yml`) runs only on pull requests into `main`. It runs the Rust checks on Windows, macOS and Linux, fails if the committed bindings differ from the generated ones, and runs the UI checks.
