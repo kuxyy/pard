@@ -1,4 +1,4 @@
-import type { FieldRoleView, ItemWriteView } from "../ipc/bindings.ts";
+import type { FieldRoleView, ItemWriteView, PriorityLevelView, StatusMeaningView } from "../ipc/bindings.ts";
 import { issueByKey, projectById, type Project, type ProjectItem, type Store } from "../store/store.ts";
 import {
   field,
@@ -11,8 +11,8 @@ import {
   type StatusTone,
 } from "./issue-list.ts";
 
-// Setting an issue's status or priority (docs/prd.md › Keyboard: S and P). Pure: the menu only
-// renders what these functions return.
+// Setting one or many issues' status or priority (docs/prd.md › Keyboard: S and P). Pure: the
+// menu only renders what these functions return.
 
 export type FieldRole = FieldRoleView;
 
@@ -23,9 +23,13 @@ export interface FieldChoice {
   /** The marker: a status icon for the status menu, a priority icon for the priority menu. */
   tone: StatusTone | null;
   level: PriorityLevel | null;
+  /** Semantic status meaning, used to map choices across Projects with different option names. */
+  meaning?: StatusMeaningView | null;
+  /** Semantic priority level view, used to map choices across Projects with different option names. */
+  priorityLevel?: PriorityLevelView | null;
 }
 
-/** Where a change to the issue's status or priority goes. */
+/** Where a change to one issue's status or priority goes. */
 export interface EditTarget {
   issueId: string;
   key: string;
@@ -43,6 +47,58 @@ export interface EditTarget {
 
 /** A target, or why S or P cannot open its menu for this issue. */
 export type EditPlan = { kind: "menu"; target: EditTarget } | { kind: "note"; text: string };
+
+/** One eligible issue in a bulk status or priority edit, with its own Project's options. */
+export interface BulkItemTarget {
+  issueId: string;
+  key: string;
+  itemId: string;
+  projectId: string;
+  projectTitle: string;
+  fieldName: string;
+  /** Current value name on this item, or `null` when unset. */
+  currentValue: string | null;
+  /** This Project's options for `role`, used to resolve the right optionId per Project. */
+  options: readonly ProjectOption[];
+}
+
+interface ProjectOption {
+  id: string;
+  name: string;
+  meaning: StatusMeaningView | null;
+  priorityLevel: PriorityLevelView | null;
+}
+
+/** Where a bulk (or single-issue) status or priority menu goes. */
+export interface BulkEditTarget {
+  /** Human label for the menu's accessible name: `owner/name#1` for one issue, `N issues` for many. */
+  label: string;
+  /** Stable key for React remounting when the target changes. */
+  menuKey: string;
+  role: FieldRole;
+  /** Accessible name of the options list (`Status`, `Priority`, or the Project's field name). */
+  fieldName: string;
+  choices: FieldChoice[];
+  /** Shared current option when all eligible items have the same value; `null` when mixed. */
+  current: FieldChoice | null;
+  items: BulkItemTarget[];
+  /** Selected issues that cannot take this field (no chosen Project, fields not loaded, no field). */
+  skipped: number;
+}
+
+/** A bulk target, or why S or P cannot open its menu for these issues. */
+export type BulkEditPlan = { kind: "menu"; target: BulkEditTarget } | { kind: "note"; text: string };
+
+/** One resolved write for an individual issue in a bulk field change. */
+export interface ResolvedBulkChange {
+  issueId: string;
+  itemId: string;
+  projectId: string;
+  fieldName: string;
+  optionId: string | null;
+  /** Option name in this item's Project (`null` when clearing). */
+  optionName: string | null;
+}
 
 export const NO_PRIORITY_NAME = "No priority";
 
@@ -95,21 +151,264 @@ function statusChoices(project: Project): FieldChoice[] {
       name: o.name,
       tone: projectStatusTone(project, o.name),
       level: null,
+      meaning: o.meaning,
+      priorityLevel: null,
     })),
-    { id: null, name: NO_STATUS, tone: statusTone(NO_STATUS), level: null },
+    { id: null, name: NO_STATUS, tone: statusTone(NO_STATUS), level: null, meaning: null, priorityLevel: null },
   ];
 }
 
 function priorityChoices(project: Project): FieldChoice[] {
   return [
-    { id: null, name: NO_PRIORITY_NAME, tone: null, level: "none" },
+    { id: null, name: NO_PRIORITY_NAME, tone: null, level: "none", meaning: null, priorityLevel: null },
     ...project.priority_options.map((o) => ({
       id: o.id,
       name: o.name,
       tone: null,
       level: projectPriorityLevel(project, o.name),
+      meaning: null,
+      priorityLevel: o.level,
     })),
   ];
+}
+
+function projectOptions(project: Project, role: FieldRole): ProjectOption[] {
+  return role === "Status"
+    ? project.status_options.map((o) => ({ id: o.id, name: o.name, meaning: o.meaning, priorityLevel: null }))
+    : project.priority_options.map((o) => ({ id: o.id, name: o.name, meaning: null, priorityLevel: o.level }));
+}
+
+/**
+ * Plans a bulk (or single-issue) `S` or `P` menu for `keys`.
+ *
+ * - Single issue: preserves the exact single-issue menu and error messages of `editPlan`.
+ * - Multiple issues across one or more Projects: collects all eligible items, deduplicates menu
+ *   choices across their Projects in `projectOrder` order, and marks `current` only when every
+ *   eligible item shares the same value.
+ */
+export function bulkEditPlan(
+  store: Store,
+  keys: readonly string[],
+  role: FieldRole,
+  projectOrder: readonly string[],
+): BulkEditPlan {
+  if (keys.length === 0) return { kind: "note", text: "No issues selected." };
+  if (keys.length === 1) {
+    const key = keys[0] as string;
+    const single = editPlan(store, key, role, projectOrder);
+    if (single.kind === "note") return single;
+    const { target } = single;
+    const project = projectById(store, target.projectId);
+    const item = store.items.get(target.itemId);
+    return {
+      kind: "menu",
+      target: {
+        label: target.key,
+        menuKey: `${target.key} ${role}`,
+        role,
+        fieldName: target.fieldName,
+        choices: target.choices,
+        current: target.current,
+        items: [
+          {
+            issueId: target.issueId,
+            key: target.key,
+            itemId: target.itemId,
+            projectId: target.projectId,
+            projectTitle: target.projectTitle,
+            fieldName: target.fieldName,
+            currentValue: item ? field(item.fields, target.fieldName) : null,
+            options: project ? projectOptions(project, role) : [],
+          },
+        ],
+        skipped: 0,
+      },
+    };
+  }
+
+  const items: BulkItemTarget[] = [];
+  const projectsInvolved = new Map<string, Project>();
+  let skipped = 0;
+  for (const key of keys) {
+    const issue = issueByKey(store, key);
+    if (issue === undefined) {
+      skipped++;
+      continue;
+    }
+    const item = orderedItems(store, issue.node_id, projectOrder)[0];
+    if (item === undefined) {
+      skipped++;
+      continue;
+    }
+    const project = projectById(store, item.project_id);
+    if (project === undefined || !project.fields_loaded) {
+      skipped++;
+      continue;
+    }
+    const fieldName = role === "Status" ? project.status_field_name : project.priority_field_name;
+    const opts = projectOptions(project, role);
+    if (fieldName === null || opts.length === 0) {
+      skipped++;
+      continue;
+    }
+    projectsInvolved.set(project.id, project);
+    items.push({
+      issueId: issue.node_id,
+      key,
+      itemId: item.node_id,
+      projectId: project.id,
+      projectTitle: project.title || "Its Project",
+      fieldName,
+      currentValue: field(item.fields, fieldName),
+      options: opts,
+    });
+  }
+
+  const what = role === "Status" ? "status" : "priority";
+  if (items.length === 0) {
+    return { kind: "note", text: `None of the ${keys.length} selected issues have a ${what} field to set.` };
+  }
+
+  // Order distinct Projects by `projectOrder`, then any others.
+  const orderedProjects = [...projectsInvolved.values()].sort((a, b) => {
+    const ra = projectOrder.indexOf(a.id);
+    const rb = projectOrder.indexOf(b.id);
+    return (ra === -1 ? projectOrder.length : ra) - (rb === -1 ? projectOrder.length : rb);
+  });
+
+  const choices = mergeChoices(orderedProjects, role);
+  const none = choices.find((c) => c.id === null) as FieldChoice;
+  const resolvedCurrents = items.map((it) => {
+    if (it.currentValue === null) return none;
+    return choices.find((c) => c.id !== null && same(c.name, it.currentValue as string)) ?? null;
+  });
+  const firstCurrent = resolvedCurrents[0] ?? null;
+  const current =
+    firstCurrent !== null && resolvedCurrents.every((c) => c === firstCurrent) ? firstCurrent : null;
+  const distinctFieldNames = new Set(items.map((it) => it.fieldName));
+  const fieldName =
+    distinctFieldNames.size === 1
+      ? (items[0]?.fieldName ?? (role === "Status" ? "Status" : "Priority"))
+      : role === "Status"
+        ? "Status"
+        : "Priority";
+
+  return {
+    kind: "menu",
+    target: {
+      label: `${keys.length} issues`,
+      menuKey: `bulk:${keys.length}:${role}:${orderedProjects.map((p) => p.id).join(",")}`,
+      role,
+      fieldName,
+      choices,
+      current,
+      items,
+      skipped,
+    },
+  };
+}
+
+function mergeChoices(projects: readonly Project[], role: FieldRole): FieldChoice[] {
+  const seen = new Set<string>();
+  const nonEmpty: FieldChoice[] = [];
+  for (const project of projects) {
+    const list = role === "Status" ? statusChoices(project) : priorityChoices(project);
+    for (const choice of list) {
+      if (choice.id === null) continue;
+      const key = choice.name.trim().toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        nonEmpty.push(choice);
+      }
+    }
+  }
+  return role === "Status"
+    ? [...nonEmpty, { id: null, name: NO_STATUS, tone: statusTone(NO_STATUS), level: null, meaning: null, priorityLevel: null }]
+    : [{ id: null, name: NO_PRIORITY_NAME, tone: null, level: "none", meaning: null, priorityLevel: null }, ...nonEmpty];
+}
+
+/**
+ * Resolves a picked menu choice to the right `optionId` and `optionName` for each item's own
+ * Project:
+ * 1. Clearing choice (`id === null`) clears every eligible item that is currently set.
+ * 2. Exact option name match (case-insensitive) in the item's Project.
+ * 3. Semantic fallback: same `StatusMeaningView` (for Status) or `PriorityLevelView` (for Priority).
+ * 4. Otherwise skipped (never sends an optionId belonging to another Project).
+ */
+export function resolveBulkChoice(
+  target: BulkEditTarget,
+  choice: FieldChoice,
+): { updates: ResolvedBulkChange[]; unchanged: number; skipped: number } {
+  const updates: ResolvedBulkChange[] = [];
+  let unchanged = 0;
+  let skipped = target.skipped;
+
+  for (const item of target.items) {
+    if (choice.id === null) {
+      if (item.currentValue === null) {
+        unchanged++;
+        continue;
+      }
+      updates.push({
+        issueId: item.issueId,
+        itemId: item.itemId,
+        projectId: item.projectId,
+        fieldName: item.fieldName,
+        optionId: null,
+        optionName: null,
+      });
+      continue;
+    }
+
+    const matched =
+      item.options.find((o) => same(o.name, choice.name)) ??
+      (target.role === "Status" && choice.meaning != null
+        ? item.options.find((o) => o.meaning === choice.meaning)
+        : target.role === "Priority" && choice.priorityLevel != null
+          ? item.options.find((o) => o.priorityLevel === choice.priorityLevel)
+          : undefined);
+
+    if (matched === undefined) {
+      skipped++;
+      continue;
+    }
+    if (item.currentValue !== null && same(item.currentValue, matched.name)) {
+      unchanged++;
+      continue;
+    }
+    updates.push({
+      issueId: item.issueId,
+      itemId: item.itemId,
+      projectId: item.projectId,
+      fieldName: item.fieldName,
+      optionId: matched.id,
+      optionName: matched.name,
+    });
+  }
+
+  return { updates, unchanged, skipped };
+}
+
+/**
+ * Applies all resolved bulk field changes in a single store update (one `Map` clone, one render)
+ * so bulk actions on 50+ issues show immediately within the 50 ms budget (ADR-0005).
+ */
+export function withBulkChanges(store: Store, updates: readonly ResolvedBulkChange[]): Store {
+  if (updates.length === 0) return store;
+  const items = new Map(store.items);
+  let changedAny = false;
+  for (const u of updates) {
+    const item = items.get(u.itemId);
+    if (item === undefined) continue;
+    const fields: Record<string, string> = {};
+    for (const [name, value] of Object.entries(item.fields)) {
+      if (!same(name, u.fieldName)) fields[name] = value;
+    }
+    if (u.optionId !== null && u.optionName !== null) fields[u.fieldName] = u.optionName;
+    items.set(item.node_id, { ...item, fields, write: { state: "Pending" } });
+    changedAny = true;
+  }
+  return changedAny ? { ...store, items } : store;
 }
 
 /** The choices whose name holds `text`, ignoring case and accents; blank keeps them all. */

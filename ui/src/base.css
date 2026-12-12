@@ -632,6 +632,49 @@ input.checkbox:focus-visible {
   font-size: 12px;
 }
 
+/* Bulk selection toolbar: appears under the filters while issues are selected (milestone 4). */
+.selection-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 12px;
+  box-sizing: border-box;
+  border: 0.5px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.selection-count {
+  flex: none;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+.button.selection-action {
+  height: 24px;
+  padding: 0 8px;
+  gap: 5px;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.button.selection-action .key + .key {
+  margin-left: -2px;
+}
+
 .issue-scroller {
   position: relative;
   flex: 1;
@@ -695,6 +738,7 @@ input.checkbox:focus-visible {
   position: absolute;
   inset: 2px 0;
   z-index: -1;
+  border: 1px solid transparent;
   border-radius: 6px;
 }
 
@@ -702,8 +746,30 @@ input.checkbox:focus-visible {
   background: var(--bg-hover);
 }
 
+.issue-row.checked::before {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
 .issue-row.active::before {
   background: var(--bg-selected);
+}
+
+.issue-row.active.checked::before {
+  background: var(--bg-selected);
+  border-color: var(--border-strong);
+}
+
+.row-check {
+  opacity: 0;
+  cursor: pointer;
+}
+
+.issue-row:hover .row-check,
+.issue-row.active .row-check,
+.issue-row.checked .row-check,
+.issue-list.selecting .row-check {
+  opacity: 1;
 }
 
 /* One column for every number (set from the longest one), so the titles start on one line. */

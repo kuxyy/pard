@@ -135,6 +135,8 @@ export type DetailAction =
   | "previous"
   | "status"
   | "priority"
+  | "labels"
+  | "assignees"
   | "edit"
   | "create"
   /** `Shift+C`: closes an open issue, reopens a closed one. */
@@ -166,6 +168,12 @@ export function detailAction(
     case "p":
     case "P":
       return "priority";
+    case "l":
+    case "L":
+      return "labels";
+    case "a":
+    case "A":
+      return "assignees";
     case "e":
     case "E":
       return "edit";

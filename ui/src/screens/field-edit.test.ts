@@ -3,7 +3,17 @@ import assert from "node:assert/strict";
 
 import { loadStore } from "../store/store.ts";
 import { issue, item, project, unreadProject } from "../test/fixtures.ts";
-import { editPlan, filterChoices, withChange, writeNote, type EditTarget } from "./field-edit.ts";
+import {
+  bulkEditPlan,
+  editPlan,
+  filterChoices,
+  resolveBulkChoice,
+  withBulkChanges,
+  withChange,
+  writeNote,
+  type BulkEditTarget,
+  type EditTarget,
+} from "./field-edit.ts";
 import { listIssues } from "./issue-list.ts";
 
 const ROADMAP = project("P1", "Roadmap", {
@@ -160,4 +170,110 @@ test("the write state reads as one line for people", () => {
     kind: "refused",
     text: "GitHub refused the change: no access",
   });
+});
+
+test("bulkEditPlan maps cross-project options by name and semantic meaning/level, skipping unmatched", () => {
+  const projA = project("PA", "Alpha", {
+    status: [
+      ["Backlog", "Backlog"],
+      ["Todo", "Todo"],
+      ["In progress", "InProgress"],
+      ["Done", "Done"],
+    ],
+    priority: [
+      ["P0", "Urgent"],
+      ["P1", "High"],
+    ],
+  });
+  const projB = project("PB", "Beta", {
+    status: [
+      ["To Do", "Todo"],
+      ["Done", "Done"],
+    ],
+    priorityName: "Severity",
+    priority: [
+      ["Critical", "Urgent"],
+      ["High", "High"],
+    ],
+  });
+  const s = loadStore({
+    comments: [],
+    issues: [issue(1), issue(2), issue(3)],
+    project_items: [
+      item(1, "PA", { Status: "Backlog", Priority: "P0" }),
+      item(2, "PB", { Status: "To Do", Severity: "Critical" }),
+      // Issue 3 is in no chosen Project -> skipped.
+    ],
+    projects: [projA, projB],
+  });
+
+  // Status: picking "Done" maps to each Project's own optionId.
+  const statusPlan = bulkEditPlan(s, ["kuxyy/pard#1", "kuxyy/pard#2", "kuxyy/pard#3"], "Status", ["PA", "PB"]);
+  assert.equal(statusPlan.kind, "menu");
+  const statusTarget = (statusPlan as { target: BulkEditTarget }).target;
+  assert.equal(statusTarget.label, "3 issues");
+  assert.equal(statusTarget.current, null, "mixed values -> no current check");
+  assert.equal(statusTarget.skipped, 1, "issue 3 has no Project");
+
+  const doneChoice = statusTarget.choices.find((c) => c.name === "Done");
+  assert.ok(doneChoice);
+  const doneResolved = resolveBulkChoice(statusTarget, doneChoice);
+  assert.equal(doneResolved.skipped, 1);
+  assert.deepEqual(
+    doneResolved.updates.map((u) => [u.issueId, u.projectId, u.optionId, u.optionName]),
+    [
+      ["I_1", "PA", "PA_status_3", "Done"],
+      ["I_2", "PB", "PB_status_1", "Done"],
+    ],
+  );
+
+  // Status: picking "In progress" has no match in PB -> PB item skipped, PA item updated.
+  const wipChoice = statusTarget.choices.find((c) => c.name === "In progress");
+  assert.ok(wipChoice);
+  const wipResolved = resolveBulkChoice(statusTarget, wipChoice);
+  assert.equal(wipResolved.skipped, 2, "issue 3 (no Project) + issue 2 (no InProgress in PB)");
+  assert.deepEqual(
+    wipResolved.updates.map((u) => [u.issueId, u.projectId, u.optionId]),
+    [["I_1", "PA", "PA_status_2"]],
+  );
+
+  // Priority: picking "P1" (High) maps to PB's "High" via semantic level and PB's fieldName "Severity".
+  const prioPlan = bulkEditPlan(s, ["kuxyy/pard#1", "kuxyy/pard#2"], "Priority", ["PA", "PB"]);
+  assert.equal(prioPlan.kind, "menu");
+  const prioTarget = (prioPlan as { target: BulkEditTarget }).target;
+  const p1Choice = prioTarget.choices.find((c) => c.name === "P1");
+  assert.ok(p1Choice);
+  const prioResolved = resolveBulkChoice(prioTarget, p1Choice);
+  assert.equal(prioResolved.skipped, 0);
+  assert.deepEqual(
+    prioResolved.updates.map((u) => [u.issueId, u.projectId, u.fieldName, u.optionId, u.optionName]),
+    [
+      ["I_1", "PA", "Priority", "PA_priority_1", "P1"],
+      ["I_2", "PB", "Severity", "PB_priority_1", "High"],
+    ],
+  );
+
+  // Single-pass optimistic update applies all changes at once and leaves the original store intact.
+  const updated = withBulkChanges(s, prioResolved.updates);
+  assert.equal(updated.items.get("PVTI_PA_1")?.fields.Priority, "P1");
+  assert.deepEqual(updated.items.get("PVTI_PA_1")?.write, { state: "Pending" });
+  assert.equal(updated.items.get("PVTI_PB_2")?.fields.Severity, "High");
+  assert.deepEqual(updated.items.get("PVTI_PB_2")?.write, { state: "Pending" });
+  assert.equal(s.items.get("PVTI_PA_1")?.fields.Priority, "P0");
+});
+
+test("bulkEditPlan shows a note when no selected issue has the field, and checks current when all match", () => {
+  const s = store();
+  const none = bulkEditPlan(s, ["kuxyy/pard#3", "kuxyy/pard#9"], "Status", ["P1"]);
+  assert.deepEqual(none, { kind: "note", text: "None of the 2 selected issues have a status field to set." });
+
+  const sameStatusStore = loadStore({
+    comments: [],
+    issues: [issue(1), issue(2)],
+    project_items: [item(1, "P1", { Status: "Todo" }), item(2, "P1", { Status: "Todo" })],
+    projects: [ROADMAP],
+  });
+  const shared = bulkEditPlan(sameStatusStore, ["kuxyy/pard#1", "kuxyy/pard#2"], "Status", ["P1"]);
+  assert.equal(shared.kind, "menu");
+  assert.equal((shared as { target: BulkEditTarget }).target.current?.name, "Todo");
 });

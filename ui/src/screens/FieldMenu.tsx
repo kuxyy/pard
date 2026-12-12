@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
-import { filterChoices, type EditTarget, type FieldChoice } from "./field-edit.ts";
+import { filterChoices, type BulkEditTarget, type FieldChoice } from "./field-edit.ts";
 
 /** Where the menu or the note opens: under this box, or above it when there is no room below. */
 export interface Anchor {
@@ -30,7 +30,7 @@ export function placeMenu(anchor: Anchor, height: number, view: { width: number;
 }
 
 interface MenuProps {
-  target: EditTarget;
+  target: BulkEditTarget;
   anchor: Anchor;
   priorityIcons: PriorityIconsView;
   onPick: (choice: FieldChoice) => void;
@@ -47,12 +47,12 @@ export function FieldMenu({ target, anchor, priorityIcons, onPick, onClose }: Me
   const what = target.role === "Status" ? "status" : "priority";
   return <ChoiceMenu
     anchor={anchor}
-    title={`Set ${what} of ${target.key}`}
+    title={`Set ${what} of ${target.label}`}
     search={`Find a ${what}`}
     placeholder={target.role === "Status" ? "Change status…" : "Change priority…"}
     field={target.fieldName}
     choices={target.choices}
-    initial={target.choices.indexOf(target.current)}
+    initial={target.current === null ? 0 : target.choices.indexOf(target.current)}
     selected={(choice) => choice === target.current}
     marker={(choice) => <>
       {choice.tone !== null && <StatusIcon tone={choice.tone} />}
@@ -71,6 +71,7 @@ interface ChoiceProps<T> {
   field: string;
   choices: readonly T[];
   initial?: number;
+  empty?: string;
   selected: (choice: T) => boolean;
   marker: (choice: T) => ReactNode;
   onPick: (choice: T) => void;
@@ -78,7 +79,7 @@ interface ChoiceProps<T> {
 }
 
 export function ChoiceMenu<T extends { name: string; id: string | null }>({
-  anchor, title, search, placeholder, field, choices, initial = 0, selected, marker, onPick, onClose,
+  anchor, title, search, placeholder, field, choices, initial = 0, empty = "No matches", selected, marker, onPick, onClose,
 }: ChoiceProps<T>) {
   const listId = `field-menu-${field.toLowerCase().replaceAll(" ", "-")}`;
   const [text, setText] = useState("");
@@ -161,8 +162,7 @@ export function ChoiceMenu<T extends { name: string; id: string | null }>({
       />
       <div ref={list} id={listId} className="field-menu-list" role="listbox" aria-label={field}>
         {shown.length === 0 ? (
-          // eslint-disable-next-line pard/empty-state -- a line in the menu's list, not a screen
-          <div className="field-menu-empty secondary">No matches</div>
+          <div className="field-menu-empty secondary">{text.trim() ? "No matches" : empty}</div>
         ) : (
           shown.map((choice, index) => (
             <div

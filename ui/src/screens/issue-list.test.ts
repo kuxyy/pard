@@ -333,8 +333,8 @@ test("focus moves between issues, skips group headers and stops at the ends", ()
   assert.equal(focusIndex(rows, null), 1);
 });
 
-test("letters move and open only outside fields; the text filter has its own Esc", () => {
-  const key = (k: string, mods: Partial<{ ctrlKey: boolean }> = {}) => ({
+test("letters move, select and open only outside fields; the text filter has its own Esc", () => {
+  const key = (k: string, mods: Partial<{ ctrlKey: boolean; shiftKey: boolean }> = {}) => ({
     key: k,
     ctrlKey: false,
     metaKey: false,
@@ -342,12 +342,37 @@ test("letters move and open only outside fields; the text filter has its own Esc
     ...mods,
   });
   assert.deepEqual(
-    ["j", "J", "ArrowDown", "k", "K", "ArrowUp", "Enter", "/", "s", "S", "p", "P", "x"].map((k) =>
+    ["j", "J", "ArrowDown", "k", "K", "ArrowUp", "Enter", "/", "s", "S", "p", "P", "x", "X", "l", "a", "z"].map((k) =>
       listAction(key(k), null, ""),
     ),
-    ["down", "down", "down", "up", "up", "up", "open", "search", "status", "status", "priority", "priority", null],
+    [
+      "down",
+      "down",
+      "down",
+      "up",
+      "up",
+      "up",
+      "open",
+      "search",
+      "status",
+      "status",
+      "priority",
+      "priority",
+      "toggle-select",
+      "toggle-select",
+      "labels",
+      "assignees",
+      null,
+    ],
   );
+  assert.equal(listAction(key("J", { shiftKey: true }), null, ""), "select-down");
+  assert.equal(listAction(key("ArrowDown", { shiftKey: true }), null, ""), "select-down");
+  assert.equal(listAction(key("K", { shiftKey: true }), null, ""), "select-up");
+  assert.equal(listAction(key("ArrowUp", { shiftKey: true }), null, ""), "select-up");
+  assert.equal(listAction(key("Escape"), null, "", false), null);
+  assert.equal(listAction(key("Escape"), null, "", true), "clear-selection");
   assert.equal(listAction(key("s"), "search", ""), null, "S types into the filter");
+  assert.equal(listAction(key("x"), "search", ""), null, "X types into the filter");
   assert.equal(listAction(key("j", { ctrlKey: true }), null, ""), null);
   // Typing in the text filter.
   assert.equal(listAction(key("j"), "search", "pr"), null);
@@ -362,7 +387,7 @@ test("letters move and open only outside fields; the text filter has its own Esc
   assert.equal(listAction(key("Escape"), "control", ""), "leave");
 });
 
-test("E edits the focused issue and C creates one; Shift+C is not the list's", () => {
+test("E edits the focused issue, C creates one, and Shift+C closes or reopens", () => {
   const key = (k: string, shiftKey = false) => ({ key: k, ctrlKey: false, metaKey: false, altKey: false, shiftKey });
   assert.equal(listAction(key("e"), null, ""), "edit");
   assert.equal(listAction(key("E"), null, ""), "edit");
@@ -370,7 +395,7 @@ test("E edits the focused issue and C creates one; Shift+C is not the list's", (
   assert.equal(listAction(key("Delete"), null, ""), "discard");
   assert.equal(listAction(key("Delete"), "search", ""), null, "Delete edits the filter");
   assert.equal(listAction(key("C"), null, ""), "create", "Caps Lock");
-  assert.equal(listAction(key("C", true), null, ""), null);
+  assert.equal(listAction(key("C", true), null, ""), "toggle-state");
   assert.equal(listAction(key("c"), "search", ""), null, "C types into the filter");
 });
 

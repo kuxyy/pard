@@ -3,7 +3,17 @@ import assert from "node:assert/strict";
 
 import { loadStore } from "../store/store.ts";
 import { issue } from "../test/fixtures.ts";
-import { cannotWrite, editorAction, hasEdits, textChange, toggled, withState, withText } from "./issue-edit.ts";
+import {
+  bulkStatePlan,
+  cannotWrite,
+  editorAction,
+  hasEdits,
+  textChange,
+  toggled,
+  withBulkState,
+  withState,
+  withText,
+} from "./issue-edit.ts";
 
 const press = (key: string, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) => ({
   key,
@@ -52,4 +62,43 @@ test("an edit and a close show at once, waiting for GitHub", () => {
 test("a new issue cannot be changed before GitHub gives it its number", () => {
   assert.equal(cannotWrite(issue(1)), null);
   assert.match(cannotWrite(issue(0, { node_id: "new-1" })) ?? "", /not on GitHub yet/);
+});
+
+test("bulkStatePlan closes when any eligible issue is open, reopens when all are closed, and skips new issues", () => {
+  const s = loadStore({
+    comments: [],
+    issues: [
+      issue(1, { state: "Open" }),
+      issue(2, { state: "Closed" }),
+      issue(3, { state: "Open" }),
+      issue(0, { node_id: "new-1", state: "Open" }),
+    ],
+    project_items: [],
+    projects: [],
+  });
+
+  // Mixed open + closed + new: closes only the open eligible ones (#1 and #3), skips new-1.
+  const mixed = bulkStatePlan(s, ["kuxyy/pard#1", "kuxyy/pard#2", "kuxyy/pard#3", "kuxyy/pard#new-1"]);
+  assert.equal(mixed.state, "Closed");
+  assert.deepEqual(mixed.issueIds, ["I_1", "I_3"]);
+  assert.equal(mixed.skipped, 1);
+  assert.equal(mixed.note, null);
+
+  // Single-pass optimistic update closes both at once.
+  const closed = withBulkState(s, mixed.issueIds, mixed.state);
+  assert.equal(closed.issues.get("I_1")?.state, "Closed");
+  assert.deepEqual(closed.issues.get("I_1")?.write, { state: "Pending" });
+  assert.equal(closed.issues.get("I_3")?.state, "Closed");
+  assert.equal(closed.issues.get("I_2"), s.issues.get("I_2"), "already closed issue untouched");
+
+  // All closed: reopens all of them.
+  const allClosed = bulkStatePlan(closed, ["kuxyy/pard#1", "kuxyy/pard#2"]);
+  assert.equal(allClosed.state, "Open");
+  assert.deepEqual(allClosed.issueIds, ["I_1", "I_2"]);
+  assert.equal(allClosed.skipped, 0);
+
+  // Only a new issue: returns a note and no writes.
+  const onlyNew = bulkStatePlan(s, ["kuxyy/pard#new-1"]);
+  assert.deepEqual(onlyNew.issueIds, []);
+  assert.match(onlyNew.note ?? "", /not on GitHub yet/);
 });

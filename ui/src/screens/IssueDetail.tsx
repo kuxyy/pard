@@ -194,7 +194,7 @@ export function IssueDetail({
             </p>
           )}
           {cycle !== null && <Field name="Cycle">{cycle}</Field>}
-          <Field name="Assignees">
+          <Field name="Assignees" edit="Assignees">
             {issue.assignees.length === 0 ? (
               <span className="secondary">Unassigned</span>
             ) : (
@@ -208,7 +208,7 @@ export function IssueDetail({
               </ul>
             )}
           </Field>
-          <Field name="Labels">
+          <Field name="Labels" edit="Labels">
             {issue.labels.length === 0 ? (
               <span className="secondary">None</span>
             ) : (
@@ -274,11 +274,13 @@ function EditButton({
   );
 }
 
-function Field({ name, children }: { name: string; children: ReactNode }) {
+function Field({ name, edit, children }: { name: string; edit?: string; children: ReactNode }) {
   return (
     <div className="side-field">
       <span className="side-name">{name}</span>
-      <span className="side-value">{children}</span>
+      <span className="side-value" data-edit={edit}>
+        {children}
+      </span>
     </div>
   );
 }

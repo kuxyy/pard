@@ -381,14 +381,22 @@ export function neighbour(rows: readonly Row[], key: string): string | null {
 export type ListAction =
   | "down"
   | "up"
+  | "select-down"
+  | "select-up"
+  | "toggle-select"
+  | "clear-selection"
   | "open"
   | "search"
   | "leave"
   | "clear-search"
   | "status"
   | "priority"
+  | "labels"
+  | "assignees"
   | "edit"
   | "create"
+  /** `Shift+C`: closes open issues, or reopens when all targeted issues are closed. */
+  | "toggle-state"
   /** `Delete`: discards a new issue GitHub refused, after asking. */
   | "discard";
 
@@ -400,6 +408,7 @@ export function listAction(
   e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey?: boolean },
   field: "search" | "control" | null,
   searchText: string,
+  hasSelection = false,
 ): ListAction | null {
   if (e.ctrlKey || e.metaKey || e.altKey) return null;
   if (field === "search") {
@@ -412,11 +421,16 @@ export function listAction(
     case "j":
     case "J":
     case "ArrowDown":
-      return "down";
+      return e.shiftKey === true ? "select-down" : "down";
     case "k":
     case "K":
     case "ArrowUp":
-      return "up";
+      return e.shiftKey === true ? "select-up" : "up";
+    case "x":
+    case "X":
+      return "toggle-select";
+    case "Escape":
+      return hasSelection ? "clear-selection" : null;
     case "Enter":
       return "open";
     case "/":
@@ -427,13 +441,19 @@ export function listAction(
     case "p":
     case "P":
       return "priority";
+    case "l":
+    case "L":
+      return "labels";
+    case "a":
+    case "A":
+      return "assignees";
     case "e":
     case "E":
       return "edit";
     case "c":
     case "C":
-      // Shift+C closes or reopens in the detail; on the list it does nothing yet.
-      return e.shiftKey === true ? null : "create";
+      // By the Shift key, not the letter's case: Caps Lock must not close an issue.
+      return e.shiftKey === true ? "toggle-state" : "create";
     case "Delete":
       return "discard";
     default:
