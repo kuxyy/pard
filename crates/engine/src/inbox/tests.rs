@@ -940,3 +940,41 @@ fn clock_now(clock: &FakeClock) -> i64 {
     use crate::clock::Clock;
     clock.now().0
 }
+
+#[tokio::test]
+async fn a_snooze_after_the_year_9999_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "601",
+        "mention",
+        "Issue",
+        "Far",
+        true,
+        "2026-12-13T06:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    for until_ms in [crate::inbox::LATEST_SNOOZE_MS + 1, i64::MAX] {
+        let refused = engine.execute(Action::SnoozeInbox {
+            state_key: thread_state_key("601"),
+            until_ms,
+        });
+        assert!(
+            matches!(refused, Err(ActionError::Invalid(_))),
+            "{until_ms}"
+        );
+    }
+    engine
+        .execute(Action::SnoozeInbox {
+            state_key: thread_state_key("601"),
+            until_ms: crate::inbox::LATEST_SNOOZE_MS,
+        })
+        .unwrap();
+    assert_eq!(
+        Timestamp(crate::inbox::LATEST_SNOOZE_MS).to_iso(),
+        "9999-12-31T23:59:59Z"
+    );
+}

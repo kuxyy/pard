@@ -74,6 +74,9 @@ pub(crate) fn propose_mark_read(
 
 /// Snoozes a thread or local subject/reason `state_key` until a future UTC deadline (`until_ms`).
 /// Does not mark anything read or change remote subscriptions.
+/// 9999-12-31T23:59:59.999Z: a later deadline has no ISO 8601 date the UI can show.
+pub(crate) const LATEST_SNOOZE_MS: i64 = 253_402_300_799_999;
+
 pub(crate) fn propose_snooze(
     storage: &Storage,
     state_key: String,
@@ -88,6 +91,11 @@ pub(crate) fn propose_snooze(
     if until_ms <= now.0 {
         return Err(ActionError::Invalid(
             "snooze deadline must be in the future".to_string(),
+        ));
+    }
+    if until_ms > LATEST_SNOOZE_MS {
+        return Err(ActionError::Invalid(
+            "snooze deadline must be before the year 10000".to_string(),
         ));
     }
     store::set_snooze(&storage.state, state_key.clone(), until_ms)?;
