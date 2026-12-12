@@ -10,7 +10,7 @@ import {
   toSourcesView,
   withRole,
 } from "./sources-list.ts";
-import { iterationField, project, selectField } from "../test/fixtures.ts";
+import { iterationField, project, selectField, unreadProject } from "../test/fixtures.ts";
 
 const available = {
   repos: [
@@ -89,11 +89,17 @@ test("the mapping line names each role's field and offers the fields that can pl
     "Status: Status [Status, Prioridade, Área]",
     "Priority: Prioridade [Status, Prioridade, Área]",
     "Cycle: Ciclo [Ciclo, Sprint]",
+    "Estimate: not found []",
   ]);
 
   // A role no field plays is "not found".
   const missing = project("PVT_x", "No priority", { status: [["Todo", "Todo"]], priorityName: null });
-  assert.deepEqual(line(missing), ["Status: Status [Status]", "Priority: not found [Status]", "Cycle: not found []"]);
+  assert.deepEqual(line(missing), [
+    "Status: Status [Status]",
+    "Priority: not found [Status]",
+    "Cycle: not found []",
+    "Estimate: not found []",
+  ]);
 
   // Picking a field, or None, changes only that role.
   const picked = withRole(portuguese.mapping, "priority", "PVT_pt_area");
@@ -101,7 +107,41 @@ test("the mapping line names each role's field and offers the fields that can pl
     status_field_id: "PVT_pt_status",
     priority_field_id: "PVT_pt_area",
     cycle_field_id: "PVT_pt_cycle",
+    estimate_field_id: null,
   });
   assert.equal(line(portuguese, picked)[1], "Priority: Área [Status, Prioridade, Área]");
   assert.equal(line(portuguese, withRole(portuguese.mapping, "cycle", null))[2], "Cycle: not found [Ciclo, Sprint]");
+});
+
+test("pard offers to add a field only for a role no field plays, once the fields were read", () => {
+  const plain = project("PVT_x", "Plain", { status: [["Todo", "Todo"]], priorityName: null });
+  const canAdd = (p = plain) =>
+    roleMappings(p)
+      .filter((r) => r.canAdd)
+      .map((r) => r.role);
+  assert.deepEqual(canAdd(), ["priority", "cycle", "estimate"]);
+  // Mapped roles are not offered; status never is.
+  const full = project("PVT_pt", "teste marco 0", { status: [["Todo", "Todo"]], cycleName: "Ciclo", cycles: ["C1"] });
+  assert.deepEqual(canAdd(full), ["estimate"]);
+  // A field with the role's name that plays nothing: adding another would clash on GitHub.
+  const named = project("PVT_y", "Named", {
+    status: [["Todo", "Todo"]],
+    priorityName: null,
+    extraFields: [selectField("PVT_y_est", "estimate", ["S"])],
+  });
+  assert.deepEqual(canAdd(named), ["priority", "cycle"]);
+  // Before the first read nothing is known to be missing.
+  assert.deepEqual(canAdd(unreadProject("PVT_z")), []);
+});
+
+test("a Project being created in pard is listed last among the Projects, noted as such", () => {
+  const initial = { repos: [], projects: [{ id: "new-project-1", title: "pard" }, { id: "PVT_1", title: "Roadmap" }] };
+  const items = sourceItems(available, initial);
+  assert.deepEqual(
+    items.filter((i) => i.kind === "project").map((i) => [i.key, i.label, i.notes]),
+    [
+      ["project:PVT_1", "Roadmap", ["kuxyy", "closed"]],
+      ["project:new-project-1", "pard", ["being created"]],
+    ],
+  );
 });

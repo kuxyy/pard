@@ -94,3 +94,64 @@ pub(crate) async fn add_project_field(
     )
     .map(|_| ())
 }
+
+/// Opens a Project's Workflows page on github.com in the browser, where GitHub's auto-add is
+/// turned on (ADR-0013 decision 8). Only such a page: anything else is refused.
+#[tauri::command]
+pub(crate) async fn open_workflows(app: AppHandle, url: String) -> Result<(), String> {
+    if !is_workflows_page(&url) {
+        return Err(format!(
+            "{url} is not a Project's workflows page on github.com"
+        ));
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+/// `https://github.com/<users|orgs>/<login>/projects/<number>/workflows`.
+fn is_workflows_page(url: &str) -> bool {
+    let Some(path) = url.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    let parts: Vec<&str> = path.split('/').collect();
+    let safe = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    matches!(
+        parts.as_slice(),
+        [kind, login, "projects", number, "workflows"]
+            if (*kind == "users" || *kind == "orgs")
+                && safe(login)
+                && !number.is_empty()
+                && number.chars().all(|c| c.is_ascii_digit())
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_workflows_page;
+
+    #[test]
+    fn only_a_projects_workflows_page_on_github_opens() {
+        assert!(is_workflows_page(
+            "https://github.com/users/kuxyy/projects/12/workflows"
+        ));
+        assert!(is_workflows_page(
+            "https://github.com/orgs/acme-co/projects/3/workflows"
+        ));
+        for other in [
+            "https://github.com/users/kuxyy/projects/12",
+            "http://github.com/users/kuxyy/projects/12/workflows",
+            "https://github.com.evil.io/users/kuxyy/projects/12/workflows",
+            "https://github.com/users/kuxyy/projects/x/workflows",
+            "https://github.com/users/../projects/12/workflows",
+            "file:///etc/passwd",
+        ] {
+            assert!(!is_workflows_page(other), "{other}");
+        }
+    }
+}

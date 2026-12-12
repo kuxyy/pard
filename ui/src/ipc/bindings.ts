@@ -105,6 +105,11 @@ export const commands = {
 	 * Fails, with nothing queued, when the Project has such a field or its fields were not read.
 	 */
 	addProjectField: (projectId: string, field: MissingFieldView, options?: InvokeOptions) => __TAURI_INVOKE<null>("add_project_field", { projectId, field }, options),
+	/**
+	 * Opens a Project's Workflows page on github.com in the browser, where GitHub's auto-add is
+	 * turned on (ADR-0013 decision 8). Only such a page: anything else is refused.
+	 */
+	openWorkflows: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_workflows", { url }, options),
 };
 
 /** Events */

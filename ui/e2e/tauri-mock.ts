@@ -30,6 +30,10 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   post_comment: null,
   edit_comment: true,
   delete_comment: true,
+  // A new Project and a field added to one: queued; the workflows page opened.
+  create_project: null,
+  add_project_field: null,
+  open_workflows: null,
 };
 
 /** One command call the page made, with its arguments. */

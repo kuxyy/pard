@@ -1234,7 +1234,8 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             comments::edit_comment,
             comments::delete_comment,
             projects::create_project,
-            projects::add_project_field
+            projects::add_project_field,
+            projects::open_workflows
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
