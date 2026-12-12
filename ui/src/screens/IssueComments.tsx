@@ -135,10 +135,12 @@ const CommentItem = memo(function CommentItem({
         )}
         {own && mode === "view" && (
           <span className="comment-actions">
-            <button type="button" className="comment-action" onClick={() => setMode("edit")}>
+            <button type="button" className="comment-action" data-command="Edit comment"
+                data-preview={c.body.slice(0, 64)} onClick={() => setMode("edit")}>
               Edit
             </button>
-            <button type="button" className="comment-action" onClick={() => setMode("confirm")}>
+            <button type="button" className="comment-action" data-command="Delete comment"
+                data-preview={c.body.slice(0, 64)} onClick={() => setMode("confirm")}>
               Delete
             </button>
           </span>

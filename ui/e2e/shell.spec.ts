@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { mockIpc } from "./tauri-mock.ts";
 import ayuDark from "../src/themes/ayu-dark.json" with { type: "json" };
+import tauri from "../../src-tauri/tauri.conf.json" with { type: "json" };
 
 /** `#10141C` as the browser reports a computed color: `rgb(16, 20, 28)`. */
 function computed(hex: string): string {
@@ -16,6 +17,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("the shell starts in Ayu Dark with Geist and the header from the engine", async ({ page }) => {
+  expect(tauri.app.windows[0]?.backgroundColor).toBe(ayuDark.colors["bg/app"]);
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("pard");
   await expect(page.getByText("less noise. more progress.")).toBeVisible();

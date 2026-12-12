@@ -12,7 +12,7 @@ pub use fake::FakeGithub;
 
 use crate::model::{
     Comment, IssueState, ProjectField, RemoteIssue, RemoteIssueLinks, RemoteProject,
-    RemoteProjectItem, RepoRef,
+    RemoteProjectItem, RepoIssueOptions, RepoRef,
 };
 
 /// A boxed future, so `Github` can be used as `dyn Github`.
@@ -314,6 +314,39 @@ pub struct IssueEdit {
     pub body: Option<String>,
 }
 
+/// Adds or removes labels on an issue without touching its other labels: GraphQL
+/// `addLabelsToLabelable` or `removeLabelsFromLabelable`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueLabelChange {
+    pub issue_id: String,
+    pub repo: RepoRef,
+    /// Label names (matched case-insensitively against the repository's labels).
+    pub labels: Vec<String>,
+}
+
+/// Adds or removes assignees on an issue without touching its other assignees: GraphQL
+/// `addAssigneesToAssignable` or `removeAssigneesFromAssignable`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueAssigneeChange {
+    pub issue_id: String,
+    pub repo: RepoRef,
+    /// User logins (matched case-insensitively).
+    pub assignees: Vec<String>,
+}
+
+/// One issue label or assignee mutation in an aliased GraphQL batch
+/// ([`Github::batch_issue_writes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchIssueMutation {
+    AddLabels(IssueLabelChange),
+    RemoveLabels(IssueLabelChange),
+    AddAssignees(IssueAssigneeChange),
+    RemoveAssignees(IssueAssigneeChange),
+}
+
+/// Per-alias outcomes of [`Github::batch_issue_writes`], in input order.
+pub type BatchIssueResults = Vec<Result<RemoteIssue, GithubError>>;
+
 /// Creates an issue: GraphQL `createIssue`, without `projectV2Ids` (it would add the item after
 /// answering, so there would be no item to confirm; api-proof.md › Issue writes).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -536,6 +569,10 @@ pub trait Github: Send + Sync {
     /// included). Empty until the first answer. Costs nothing: no call is made.
     fn rate_limits(&self) -> Vec<RateReading>;
 
+    /// What calls that answered an error spent, which their error cannot carry (the id lookups
+    /// of a label or assignee write): each point is handed out once, for the Budget to count.
+    fn take_unreported_usage(&self) -> Usage;
+
     /// Sets or clears a single-select field of a Project item, and answers the item as it is
     /// now, with every field the cache keeps (ADR-0005 point 3): the Sender writes it to the
     /// cache and never reads the item again. [`MUTATION_POINTS`] GraphQL points.
@@ -558,6 +595,56 @@ pub trait Github: Send + Sync {
         issue_id: String,
         state: IssueState,
     ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>>;
+
+    /// Available labels and assignable users of `repo`. 1 GraphQL point the first time; cached
+    /// in memory per run thereafter.
+    fn list_repo_options(
+        &self,
+        repo: RepoRef,
+    ) -> BoxFuture<'_, Result<Metered<RepoIssueOptions>, GithubError>>;
+
+    /// Adds labels to an issue without touching its other labels, and answers the issue with
+    /// every field the cache keeps (ADR-0005 point 3). [`MUTATION_POINTS`] GraphQL points, plus
+    /// resolving repository labels once per run if not cached yet.
+    fn add_issue_labels(
+        &self,
+        change: IssueLabelChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>>;
+
+    /// Removes labels from an issue without touching its other labels, and answers the issue with
+    /// every field the cache keeps. [`MUTATION_POINTS`] GraphQL points.
+    fn remove_issue_labels(
+        &self,
+        change: IssueLabelChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>>;
+
+    /// Adds assignees to an issue without touching its other assignees, and answers the issue
+    /// with every field the cache keeps. [`MUTATION_POINTS`] GraphQL points, plus resolving user
+    /// ids once per run if not cached yet.
+    fn add_issue_assignees(
+        &self,
+        change: IssueAssigneeChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>>;
+
+    /// Removes assignees from an issue without touching its other assignees, and answers the
+    /// issue with every field the cache keeps. [`MUTATION_POINTS`] GraphQL points.
+    fn remove_issue_assignees(
+        &self,
+        change: IssueAssigneeChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>>;
+
+    /// Sends several issue label/assignee mutations (`addLabelsToLabelable`,
+    /// `removeLabelsFromLabelable`, `addAssigneesToAssignable`, `removeAssigneesFromAssignable`)
+    /// as aliases in one GraphQL request. Costs [`MUTATION_POINTS`] (1 primary point and 1
+    /// content-generating request) regardless of batch size, plus any one-time id lookups.
+    ///
+    /// A request-level failure (`Network`, `NoAnswer`, `RateLimited`, `Unauthorized`, HTTP 5xx)
+    /// returns `Err`; otherwise each entry in the returned `Vec` matches the input at the same
+    /// index (`Ok(issue)` or `Err(per_alias_error)`).
+    fn batch_issue_writes(
+        &self,
+        mutations: Vec<BatchIssueMutation>,
+    ) -> BoxFuture<'_, Result<Metered<BatchIssueResults>, GithubError>>;
 
     /// Creates an issue and answers it with every field the cache keeps. Not idempotent: GitHub
     /// has no idempotency key. [`MUTATION_POINTS`] GraphQL points, plus what finding the

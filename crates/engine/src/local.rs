@@ -1,6 +1,8 @@
 //! What only the app knows, besides the write queue and the sources (architecture.md › Data
-//! model, `state.db`): drafts, and who the signed-in user is.
+//! model, `state.db`): drafts, appearance (active theme, fonts, custom themes), and who the
+//! signed-in user is.
 
+pub(crate) mod appearance;
 pub(crate) mod draft;
 
 use rusqlite::OptionalExtension;

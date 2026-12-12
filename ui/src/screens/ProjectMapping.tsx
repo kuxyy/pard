@@ -82,6 +82,7 @@ export function ProjectMapping({
                 type="button"
                 className="mapping-button mapping-add"
                 aria-label={`Add the ${r.label} field`}
+                data-command={`Add the ${r.label} field`}
                 title={`Add the ${r.label} field to this Project on GitHub, with pard's ${ADD_WHAT[r.role]}`}
                 onClick={() => onAdd(r.role as AddableRole)}
               >
@@ -97,7 +98,7 @@ export function ProjectMapping({
           <button
             type="button"
             className="mapping-button"
-            aria-pressed={autoAdd}
+            aria-pressed={autoAdd} data-command="Toggle auto-add"
             title={autoAddTitle(project, autoAdd, chosenRepos)}
             onClick={() => onAutoAdd(!autoAdd)}
           >
@@ -150,7 +151,7 @@ export function ProjectMapping({
             type="button"
             className="mapping-button mapping-link"
             title="Open this Project's Workflows page on github.com, where GitHub's auto-add is turned on"
-            onClick={() => onOpenWorkflows(url)}
+            onClick={() => onOpenWorkflows(url)} data-command="Open GitHub workflows"
           >
             GitHub&apos;s auto-add ↗
           </button>
@@ -285,6 +286,7 @@ function RoleButton({ mapping, noneLabel, heading, title, open, onOpen, onClose,
         className={missing ? "mapping-button missing" : "mapping-button"}
         aria-haspopup="menu"
         aria-expanded={open}
+        data-command={`Change ${label.toLowerCase()}`}
         title={
           title ??
           (missing

@@ -1,0 +1,358 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  buildCommands,
+  filterCommands,
+  firstEnabledIndex,
+  flattenGroups,
+  formatShortcut,
+  groupCommands,
+  isPaletteShortcut,
+  moveActiveIndex,
+  type ActionTarget,
+  type CommandPaletteActions,
+  type PaletteContext,
+} from "./command-palette.ts";
+
+const LIST_CONTEXT: PaletteContext = {
+  screen: "list",
+  activeIssueKey: "kuxyy/pard#42",
+  activeIssueState: "OPEN",
+  selectedCount: 0,
+  visibleIssueCount: 12,
+  hasActiveFilters: false,
+  priorityIcons: "Lines",
+  themeName: "Ayu Dark",
+};
+
+describe("isPaletteShortcut", () => {
+  it("matches Ctrl+K and Cmd+K regardless of case", () => {
+    assert.equal(isPaletteShortcut({ key: "k", ctrlKey: true, metaKey: false, altKey: false }), true);
+    assert.equal(isPaletteShortcut({ key: "K", ctrlKey: false, metaKey: true, altKey: false }), true);
+  });
+
+  it("ignores plain k and chords with Alt or Shift", () => {
+    assert.equal(isPaletteShortcut({ key: "k", ctrlKey: false, metaKey: false, altKey: false }), false);
+    assert.equal(isPaletteShortcut({ key: "k", ctrlKey: true, metaKey: false, altKey: true }), false);
+    assert.equal(isPaletteShortcut({ key: "K", ctrlKey: true, metaKey: false, altKey: false, shiftKey: true }), false);
+    assert.equal(isPaletteShortcut({ key: "j", ctrlKey: true, metaKey: false, altKey: false }), false);
+  });
+});
+
+describe("buildCommands", () => {
+  it("invokes typed callbacks directly for single-issue actions", () => {
+    const calls: string[] = [];
+    const actions: CommandPaletteActions = {
+      onCreateIssue: () => calls.push("create"),
+      onChangeStatus: (t: ActionTarget) => calls.push(`status:${t.kind === "issue" ? t.key : t.count}`),
+      onChangePriority: (t: ActionTarget) => calls.push(`priority:${t.kind === "issue" ? t.key : t.count}`),
+      onChangeLabels: (t: ActionTarget) => calls.push(`labels:${t.kind === "issue" ? t.key : t.count}`),
+      onChangeAssignees: (t: ActionTarget) => calls.push(`assignees:${t.kind === "issue" ? t.key : t.count}`),
+      onOpenIssue: (k) => calls.push(`open:${k}`),
+      onEditIssue: (k) => calls.push(`edit:${k}`),
+      onToggleIssueState: (k) => calls.push(`toggle:${k}`),
+      onCommentIssue: (k) => calls.push(`comment:${k}`),
+      onToggleSelectIssue: (k) => calls.push(`select:${k}`),
+      onSelectAllIssues: () => calls.push("select-all"),
+      onFocusSearch: () => calls.push("search"),
+      onGoToIssues: () => calls.push("go-issues"),
+      onGoToSources: () => calls.push("go-sources"),
+      onNextIssue: () => calls.push("next"),
+      onPreviousIssue: () => calls.push("prev"),
+      onSetPriorityIcons: (style) => calls.push(`icons:${style}`),
+      onSignOut: () => calls.push("sign-out"),
+    };
+
+    const cmds = buildCommands(LIST_CONTEXT, actions);
+    const byId = new Map(cmds.map((c) => [c.id, c]));
+
+    for (const id of [
+      "issue-create",
+      "issue-status",
+      "issue-priority",
+      "issue-labels",
+      "issue-assignees",
+      "issue-open",
+      "issue-edit",
+      "issue-toggle-state",
+      "issue-comment",
+      "issue-select",
+      "issue-select-all",
+      "nav-search",
+      "nav-issues",
+      "nav-sources",
+      "nav-next",
+      "nav-previous",
+      "appearance-priority-icons",
+      "account-sign-out",
+    ]) {
+      const cmd = byId.get(id);
+      assert.ok(cmd, `expected command ${id}`);
+      assert.equal(cmd.disabled, false, `expected ${id} to be enabled`);
+      cmd.run();
+    }
+
+    assert.deepEqual(calls, [
+      "create",
+      "status:kuxyy/pard#42",
+      "priority:kuxyy/pard#42",
+      "labels:kuxyy/pard#42",
+      "assignees:kuxyy/pard#42",
+      "open:kuxyy/pard#42",
+      "edit:kuxyy/pard#42",
+      "toggle:kuxyy/pard#42",
+      "comment:kuxyy/pard#42",
+      "select:kuxyy/pard#42",
+      "select-all",
+      "search",
+      "go-issues",
+      "go-sources",
+      "next",
+      "prev",
+      "icons:Bars",
+      "sign-out",
+    ]);
+  });
+
+  it("promotes bulk actions when issues are selected and avoids duplicate S/P/L/A entries", () => {
+    const targets: ActionTarget[] = [];
+    const actions: CommandPaletteActions = {
+      onChangeStatus: (t) => targets.push(t),
+      onChangePriority: (t) => targets.push(t),
+      onChangeLabels: (t) => targets.push(t),
+      onChangeAssignees: (t) => targets.push(t),
+      onBulkCloseIssues: () => {},
+      onBulkReopenIssues: () => {},
+      onClearSelection: () => {},
+    };
+
+    const cmds = buildCommands({ ...LIST_CONTEXT, selectedCount: 3 }, actions);
+    const groups = groupCommands(cmds);
+    assert.equal(groups[0]?.id, "bulk");
+    assert.equal(groups[0]?.label, "Bulk actions");
+
+    // Single-issue S/P/L/A must not duplicate the bulk S/P/L/A rows.
+    assert.equal(cmds.some((c) => c.id === "issue-status"), false);
+    assert.equal(cmds.some((c) => c.id === "issue-priority"), false);
+    assert.equal(cmds.some((c) => c.id === "issue-labels"), false);
+    assert.equal(cmds.some((c) => c.id === "issue-assignees"), false);
+
+    for (const id of ["bulk-status", "bulk-priority", "bulk-labels", "bulk-assignees"]) {
+      const cmd = cmds.find((c) => c.id === id);
+      assert.ok(cmd);
+      assert.equal(cmd.disabled, false);
+      assert.match(cmd.label, /3 issues/);
+      cmd.run();
+    }
+
+    assert.deepEqual(targets, [
+      { kind: "bulk", count: 3 },
+      { kind: "bulk", count: 3 },
+      { kind: "bulk", count: 3 },
+      { kind: "bulk", count: 3 },
+    ]);
+  });
+
+  it("marks future board, appearance, labels and assignees as Soon when callbacks are omitted", () => {
+    const cmds = buildCommands(LIST_CONTEXT, { onCreateIssue: () => {} });
+    const byId = new Map(cmds.map((c) => [c.id, c]));
+
+    for (const id of ["nav-board", "appearance-theme", "appearance-settings", "issue-labels", "issue-assignees"]) {
+      const cmd = byId.get(id);
+      assert.ok(cmd, `expected ${id}`);
+      assert.equal(cmd.disabled, true);
+      assert.equal(cmd.badge, "Soon");
+    }
+
+    // Enabling future callbacks removes the Soon badge and makes them runnable.
+    let boardOpened = false;
+    let themeOpened = false;
+    const wired = buildCommands(LIST_CONTEXT, {
+      onGoToBoard: () => {
+        boardOpened = true;
+      },
+      onChangeTheme: () => {
+        themeOpened = true;
+      },
+    });
+    const board = wired.find((c) => c.id === "nav-board");
+    const theme = wired.find((c) => c.id === "appearance-theme");
+    assert.equal(board?.disabled, false);
+    assert.equal(board?.badge, undefined);
+    assert.equal(theme?.disabled, false);
+    assert.equal(theme?.badge, undefined);
+    board?.run();
+    theme?.run();
+    assert.equal(boardOpened, true);
+    assert.equal(themeOpened, true);
+  });
+
+  it("adapts detail screen commands, closed state label, refused issue actions and clear filters", () => {
+    let retried: string | null = null;
+    let discarded: string | null = null;
+    let backed = false;
+
+    const detailCmds = buildCommands(
+      {
+        screen: "detail",
+        activeIssueKey: "kuxyy/pard#new",
+        activeIssueState: "CLOSED",
+        activeIssueRefused: true,
+        selectedCount: 0,
+        priorityIcons: "Bars",
+      },
+      {
+        onBackToList: () => {
+          backed = true;
+        },
+        onToggleIssueState: () => {},
+        onReopenRefusedIssue: (k) => {
+          retried = k;
+        },
+        onDiscardRefusedIssue: (k) => {
+          discarded = k;
+        },
+        onTogglePriorityIcons: () => {},
+      },
+    );
+
+    assert.equal(detailCmds.find((c) => c.id === "issue-toggle-state")?.label, "Reopen issue");
+    assert.equal(detailCmds.find((c) => c.id === "appearance-priority-icons")?.label, "Switch priority icons to lines");
+    assert.equal(detailCmds.some((c) => c.id === "issue-open"), false);
+    assert.equal(detailCmds.some((c) => c.id === "nav-search"), false);
+
+    detailCmds.find((c) => c.id === "nav-back")?.run();
+    detailCmds.find((c) => c.id === "issue-retry-refused")?.run();
+    detailCmds.find((c) => c.id === "issue-discard-refused")?.run();
+    assert.equal(backed, true);
+    assert.equal(retried, "kuxyy/pard#new");
+    assert.equal(discarded, "kuxyy/pard#new");
+
+    const withFilters = buildCommands({ ...LIST_CONTEXT, hasActiveFilters: true }, { onClearFilters: () => {} });
+    assert.equal(withFilters.find((c) => c.id === "nav-clear-filters")?.disabled, false);
+  });
+
+  it("disables issue-targeted actions when no issue is active", () => {
+    const cmds = buildCommands(
+      { screen: "list", activeIssueKey: null, selectedCount: 0, visibleIssueCount: 0 },
+      {
+        onCreateIssue: () => {},
+        onChangeStatus: () => {},
+        onEditIssue: () => {},
+        onSelectAllIssues: () => {},
+      },
+    );
+    assert.equal(cmds.find((c) => c.id === "issue-create")?.disabled, false);
+    assert.equal(cmds.find((c) => c.id === "issue-status")?.disabled, true);
+    assert.equal(cmds.find((c) => c.id === "issue-edit")?.disabled, true);
+    assert.equal(cmds.find((c) => c.id === "issue-select-all")?.disabled, true);
+  });
+});
+
+describe("filterCommands and groupCommands", () => {
+  const actions: CommandPaletteActions = {
+    onCreateIssue: () => {},
+    onChangeStatus: () => {},
+    onChangePriority: () => {},
+    onEditIssue: () => {},
+    onToggleIssueState: () => {},
+    onGoToIssues: () => {},
+    onGoToSources: () => {},
+    onFocusSearch: () => {},
+    onTogglePriorityIcons: () => {},
+    onSignOut: () => {},
+  };
+  const all = buildCommands(LIST_CONTEXT, actions);
+
+  it("preserves full order for empty or whitespace queries", () => {
+    assert.deepEqual(
+      filterCommands(all, "   ").map((c) => c.id),
+      all.map((c) => c.id),
+    );
+  });
+
+  it("matches by prefix, multi-word tokens, fuzzy subsequence and shortcuts", () => {
+    const statusMatches = filterCommands(all, "status");
+    assert.equal(statusMatches[0]?.id, "issue-status");
+
+    const fuzzy = filterCommands(all, "cni");
+    assert.ok(fuzzy.some((c) => c.id === "issue-create"));
+
+    const board = filterCommands(all, "kanban");
+    assert.equal(board[0]?.id, "nav-board");
+
+    const shortcut = filterCommands(all, "shift+c");
+    assert.equal(shortcut[0]?.id, "issue-toggle-state");
+
+    const multi = filterCommands(all, "priority bars");
+    assert.equal(multi[0]?.id, "appearance-priority-icons");
+
+    assert.deepEqual(filterCommands(all, "zzzz-no-match"), []);
+  });
+
+  it("promotes the group of the best match first while searching", () => {
+    const filtered = filterCommands(all, "sources");
+    const groups = groupCommands(filtered, true);
+    assert.equal(groups[0]?.id, "navigation");
+    assert.equal(groups[0]?.commands[0]?.id, "nav-sources");
+  });
+
+  it("formats shortcuts cleanly", () => {
+    assert.equal(formatShortcut(["G", "I"]), "G I");
+    assert.equal(formatShortcut(undefined), "");
+  });
+});
+
+describe("keyboard index navigation", () => {
+  it("skips disabled commands and wraps around cleanly", () => {
+    const cmds = buildCommands(LIST_CONTEXT, {
+      onCreateIssue: () => {},
+      onChangeStatus: () => {},
+      onGoToSources: () => {},
+    });
+    const flat = flattenGroups(groupCommands(cmds));
+    const enabledIndices = flat.map((c, i) => (c.disabled ? -1 : i)).filter((i) => i >= 0);
+    assert.ok(enabledIndices.length >= 3);
+
+    const first = firstEnabledIndex(flat);
+    assert.equal(first, enabledIndices[0]);
+
+    // Step forward through every enabled index and wrap back to the first.
+    let cursor = first;
+    for (let i = 1; i < enabledIndices.length; i++) {
+      cursor = moveActiveIndex(flat, cursor, 1);
+      assert.equal(cursor, enabledIndices[i]);
+    }
+    assert.equal(moveActiveIndex(flat, cursor, 1), enabledIndices[0]);
+
+    // Step backward from the first wraps to the last enabled index.
+    assert.equal(moveActiveIndex(flat, first, -1), enabledIndices[enabledIndices.length - 1]);
+  });
+
+  it("returns -1 when empty or every command is disabled", () => {
+    assert.equal(firstEnabledIndex([]), -1);
+    assert.equal(moveActiveIndex([], -1, 1), -1);
+
+    const disabledOnly = buildCommands(LIST_CONTEXT, {});
+    assert.equal(firstEnabledIndex(disabledOnly), -1);
+    assert.equal(moveActiveIndex(disabledOnly, 0, 1), -1);
+    assert.equal(moveActiveIndex(disabledOnly, 0, -1), -1);
+  });
+
+  it("uses singular grammar for 1 selected issue and keeps disabled-only search non-selectable", () => {
+    const cmds = buildCommands(
+      { ...LIST_CONTEXT, selectedCount: 1 },
+      { onChangeStatus: () => {}, onBulkCloseIssues: () => {}, onClearSelection: () => {} },
+    );
+    assert.equal(cmds.find((c) => c.id === "bulk-status")?.label, "Change status for 1 issue");
+    assert.equal(cmds.find((c) => c.id === "bulk-close")?.label, "Close 1 issue");
+    assert.equal(cmds.find((c) => c.id === "bulk-clear")?.subtitle, "1 issue");
+
+    const boardOnly = filterCommands(cmds, "kanban");
+    assert.equal(boardOnly.length, 1);
+    assert.equal(boardOnly[0]?.id, "nav-board");
+    assert.equal(boardOnly[0]?.disabled, true);
+    assert.equal(firstEnabledIndex(boardOnly), -1);
+    assert.equal(moveActiveIndex(boardOnly, -1, 1), -1);
+  });
+});

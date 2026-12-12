@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use super::{
-    AvailablePage, AvailableProject, AvailableRepo, BatchItemMutation, BatchItemResults, BoxFuture,
-    COMMENTS_PER_PAGE, CommentEdit, CommentsPage, CommentsQuery, Conditional, CreatedIssueQuery,
-    Github, GithubError, ISSUES_PER_PAGE, IssueCommentsQuery, IssueEdit, IssuesPage, IssuesQuery,
+    AvailablePage, AvailableProject, AvailableRepo, BatchIssueMutation, BatchIssueResults,
+    BatchItemMutation, BatchItemResults, BoxFuture, COMMENTS_PER_PAGE, CommentEdit, CommentsPage,
+    CommentsQuery, Conditional, CreatedIssueQuery, Github, GithubError, ISSUES_PER_PAGE,
+    IssueAssigneeChange, IssueCommentsQuery, IssueEdit, IssueLabelChange, IssuesPage, IssuesQuery,
     ItemFieldChange, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS,
     Metered, NewComment, NewIssue, PROJECT_ITEMS_PER_PAGE, PostedComment, ProjectAdd,
     ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
@@ -17,8 +18,8 @@ use super::{
 };
 use crate::clock::Clock;
 use crate::model::{
-    Comment, IssueState, ProjectField, RemoteIssue, RemoteIssueLinks, RemoteProject,
-    RemoteProjectItem, RepoRef,
+    Assignee, Comment, IssueState, Label, ProjectField, RemoteIssue, RemoteIssueLinks,
+    RemoteProject, RemoteProjectItem, RepoIssueOptions, RepoRef,
 };
 
 mod projects;
@@ -42,6 +43,10 @@ struct State {
     write_failures: VecDeque<GithubError>,
     /// Per-alias failures for the next `batch_project_item_writes` call, keyed by alias index.
     batch_alias_failures: VecDeque<BTreeMap<usize, GithubError>>,
+    /// What `take_unreported_usage` hands out next.
+    unreported: Usage,
+    /// Lowercase logins GitHub leaves out of an add without an error.
+    unassignable: std::collections::BTreeSet<String>,
     /// The `node_id` of every issue and Project item a read returned, in order: what was read
     /// of each object (ADR-0005 point 3: a confirmed write is never read again).
     read_ids: Vec<String>,
@@ -57,6 +62,8 @@ struct State {
     forgotten: std::collections::BTreeSet<String>,
     /// Pages of `list_available` hold this many repositories (GitHub: 100).
     available_page: Option<usize>,
+    /// Pages of `list_repo_options` hold this many labels/assignees each (GitHub: 100).
+    repo_options_page: Option<usize>,
     /// What `rate_limits` answers, as set by the test.
     rates: BTreeMap<RateResource, RateReading>,
     /// Readings that take effect once this many writes went through, as a write's headers
@@ -100,6 +107,10 @@ struct Repo {
     /// Comments on pull requests by `node_id`: GitHub lists them with the issue comments, and the
     /// adapter leaves them out.
     pull_request_comments: BTreeMap<String, Comment>,
+    /// Optional catalog of labels in the repository (for `list_repo_options` and write lookup).
+    labels: Vec<Label>,
+    /// Optional catalog of assignable users in the repository.
+    assignees: Vec<Assignee>,
     issues_rev: u64,
     comments_rev: u64,
     issues_etags: PageEtagCache,
@@ -121,10 +132,27 @@ impl FakeGithub {
         self.lock().repos.entry(repo).or_default();
     }
 
+    /// Sets the catalog of labels in `repo`, for `list_repo_options` and label validation.
+    pub fn put_repo_labels(&self, repo: RepoRef, labels: Vec<Label>) {
+        self.lock().repos.entry(repo).or_default().labels = labels;
+    }
+
+    /// Sets the catalog of assignable users in `repo`, for `list_repo_options` and validation.
+    pub fn put_repo_assignees(&self, repo: RepoRef, assignees: Vec<Assignee>) {
+        self.lock().repos.entry(repo).or_default().assignees = assignees;
+    }
+
     /// Makes `list_available` page every `size` repositories, to test paging.
     #[cfg(test)]
     pub(crate) fn set_available_page(&self, size: usize) {
         self.lock().available_page = Some(size);
+    }
+
+    /// Makes `list_repo_options` page every `size` labels/assignees, to test independent paging
+    /// and budget accounting.
+    #[cfg(test)]
+    pub(crate) fn set_repo_options_page(&self, size: usize) {
+        self.lock().repo_options_page = Some(size);
     }
 
     /// Sets what the `x-ratelimit-*` headers say about one limit from now on.
@@ -291,6 +319,17 @@ impl FakeGithub {
             .push_back(failures.into_iter().collect());
     }
 
+    /// Makes GitHub leave `login` out of every assignee add, answering no error.
+    pub fn ignore_assignee(&self, login: &str) {
+        self.lock().unassignable.insert(login.to_lowercase());
+    }
+
+    /// Adds to what calls that failed spent, for `take_unreported_usage`.
+    pub fn leave_unreported(&self, usage: Usage) {
+        let mut state = self.lock();
+        state.unreported = state.unreported.plus(usage);
+    }
+
     /// Makes the next `count` writes go through on GitHub while their answer is lost: the client
     /// gets `NoAnswer`, as after a timeout. Charged like a write that answered.
     pub fn lose_next_answers(&self, count: usize) {
@@ -422,6 +461,10 @@ impl FakeGithub {
 }
 
 impl Github for FakeGithub {
+    fn take_unreported_usage(&self) -> Usage {
+        std::mem::replace(&mut self.lock().unreported, Usage::NONE)
+    }
+
     fn viewer(&self) -> BoxFuture<'_, Result<Metered<Viewer>, GithubError>> {
         Box::pin(async move {
             let viewer = self.lock().viewer.clone();
@@ -865,6 +908,161 @@ impl Github for FakeGithub {
         })
     }
 
+    fn list_repo_options(
+        &self,
+        repo: RepoRef,
+    ) -> BoxFuture<'_, Result<Metered<RepoIssueOptions>, GithubError>> {
+        Box::pin(async move {
+            self.scripted_failure("list_repo_options", &repo)?;
+            let mut state = self.lock();
+            let page_size = state.repo_options_page;
+            let Some(repo_state) = state.repos.get(&repo) else {
+                state.calls.push(("list_repo_options", Usage::graphql(1)));
+                return Err(GithubError::NotFound(repo.full_name()));
+            };
+            let mut labels = repo_state.labels.clone();
+            for issue in repo_state.issues.values() {
+                for label in &issue.labels {
+                    if !labels
+                        .iter()
+                        .any(|l| l.name.eq_ignore_ascii_case(&label.name))
+                    {
+                        labels.push(label.clone());
+                    }
+                }
+            }
+            labels.sort_by_key(|a| a.name.to_lowercase());
+
+            let mut assignees = repo_state.assignees.clone();
+            for issue in repo_state.issues.values() {
+                for assignee in &issue.assignees {
+                    if !assignees
+                        .iter()
+                        .any(|a| a.login.eq_ignore_ascii_case(&assignee.login))
+                    {
+                        assignees.push(assignee.clone());
+                    }
+                }
+            }
+            if let Some(viewer) = &state.viewer
+                && !assignees
+                    .iter()
+                    .any(|a| a.login.eq_ignore_ascii_case(&viewer.login))
+            {
+                assignees.push(Assignee {
+                    login: viewer.login.clone(),
+                    avatar_url: String::new(),
+                });
+            }
+            assignees.sort_by_key(|a| a.login.to_lowercase());
+
+            let pages = match page_size.filter(|&s| s > 0) {
+                Some(size) => {
+                    let max_items = size * super::real::issue_fields::REPO_OPTIONS_MAX_PAGES;
+                    let label_pages = labels.len().div_ceil(size).max(1);
+                    let assignee_pages = assignees.len().div_ceil(size).max(1);
+                    labels.truncate(max_items);
+                    assignees.truncate(max_items);
+                    label_pages
+                        .max(assignee_pages)
+                        .min(super::real::issue_fields::REPO_OPTIONS_MAX_PAGES)
+                }
+                None => 1,
+            };
+            let usage = Usage::graphql(pages as u32);
+            state.calls.push(("list_repo_options", usage));
+
+            Ok(Metered {
+                value: RepoIssueOptions {
+                    repo,
+                    labels,
+                    assignees,
+                },
+                usage,
+            })
+        })
+    }
+
+    fn add_issue_labels(
+        &self,
+        change: IssueLabelChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let now = state.begin_write("add_issue_labels")?;
+            let issue = state.apply_add_labels(&change, &now)?;
+            state.answer(issue)
+        })
+    }
+
+    fn remove_issue_labels(
+        &self,
+        change: IssueLabelChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let now = state.begin_write("remove_issue_labels")?;
+            let issue = state.apply_remove_labels(&change, &now)?;
+            state.answer(issue)
+        })
+    }
+
+    fn add_issue_assignees(
+        &self,
+        change: IssueAssigneeChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let now = state.begin_write("add_issue_assignees")?;
+            let issue = state.apply_add_assignees(&change, &now)?;
+            state.answer(issue)
+        })
+    }
+
+    fn remove_issue_assignees(
+        &self,
+        change: IssueAssigneeChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let now = state.begin_write("remove_issue_assignees")?;
+            let issue = state.apply_remove_assignees(&change, &now)?;
+            state.answer(issue)
+        })
+    }
+
+    fn batch_issue_writes(
+        &self,
+        mutations: Vec<BatchIssueMutation>,
+    ) -> BoxFuture<'_, Result<Metered<BatchIssueResults>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let now = state.begin_write("batch_issue_writes")?;
+            let mut alias_failures = state.batch_alias_failures.pop_front().unwrap_or_default();
+            let mut results = Vec::with_capacity(mutations.len());
+            for (i, mutation) in mutations.iter().enumerate() {
+                if let Some(error) = alias_failures.remove(&i) {
+                    results.push(Err(error));
+                    continue;
+                }
+                let result = match mutation {
+                    BatchIssueMutation::AddLabels(change) => state.apply_add_labels(change, &now),
+                    BatchIssueMutation::RemoveLabels(change) => {
+                        state.apply_remove_labels(change, &now)
+                    }
+                    BatchIssueMutation::AddAssignees(change) => {
+                        state.apply_add_assignees(change, &now)
+                    }
+                    BatchIssueMutation::RemoveAssignees(change) => {
+                        state.apply_remove_assignees(change, &now)
+                    }
+                };
+                results.push(result);
+            }
+            state.answer(results)
+        })
+    }
+
     fn create_issue(
         &self,
         new: NewIssue,
@@ -1163,6 +1361,202 @@ impl Github for FakeGithub {
 }
 
 impl State {
+    fn apply_add_labels(
+        &mut self,
+        change: &IssueLabelChange,
+        now: &str,
+    ) -> Result<RemoteIssue, GithubError> {
+        let resolved: Vec<Label> = {
+            let repo = self
+                .repos
+                .get(&change.repo)
+                .ok_or_else(|| GithubError::NotFound(change.repo.full_name()))?;
+            let mut out = Vec::with_capacity(change.labels.len());
+            for name in &change.labels {
+                if let Some(found) = repo
+                    .labels
+                    .iter()
+                    .find(|l| l.name.eq_ignore_ascii_case(name))
+                {
+                    out.push(found.clone());
+                } else if !repo.labels.is_empty() {
+                    return Err(GithubError::NotFound(format!(
+                        "label {name} in {}",
+                        change.repo.full_name()
+                    )));
+                } else {
+                    let from_issues = repo
+                        .issues
+                        .values()
+                        .flat_map(|i| &i.labels)
+                        .find(|l| l.name.eq_ignore_ascii_case(name))
+                        .cloned();
+                    out.push(from_issues.unwrap_or_else(|| Label {
+                        name: name.clone(),
+                        color: String::new(),
+                    }));
+                }
+            }
+            out
+        };
+        self.project_rev += 1;
+        let repo = self
+            .repos
+            .get_mut(&change.repo)
+            .ok_or_else(|| GithubError::NotFound(change.repo.full_name()))?;
+        let issue = repo
+            .issues
+            .values_mut()
+            .find(|i| i.node_id == change.issue_id)
+            .ok_or_else(|| GithubError::NotFound(change.issue_id.clone()))?;
+        for label in resolved {
+            if !issue
+                .labels
+                .iter()
+                .any(|l| l.name.eq_ignore_ascii_case(&label.name))
+            {
+                issue.labels.push(label);
+            }
+        }
+        issue.updated_at = now.to_string();
+        let issue = issue.clone();
+        repo.issues_rev += 1;
+        Ok(issue)
+    }
+
+    fn apply_remove_labels(
+        &mut self,
+        change: &IssueLabelChange,
+        now: &str,
+    ) -> Result<RemoteIssue, GithubError> {
+        if let Some(repo) = self.repos.get(&change.repo)
+            && !repo.labels.is_empty()
+        {
+            for name in &change.labels {
+                if !repo
+                    .labels
+                    .iter()
+                    .any(|l| l.name.eq_ignore_ascii_case(name))
+                {
+                    return Err(GithubError::NotFound(format!(
+                        "label {name} in {}",
+                        change.repo.full_name()
+                    )));
+                }
+            }
+        }
+        self.project_rev += 1;
+        let repo = self
+            .repos
+            .get_mut(&change.repo)
+            .ok_or_else(|| GithubError::NotFound(change.repo.full_name()))?;
+        let issue = repo
+            .issues
+            .values_mut()
+            .find(|i| i.node_id == change.issue_id)
+            .ok_or_else(|| GithubError::NotFound(change.issue_id.clone()))?;
+        issue
+            .labels
+            .retain(|l| !change.labels.iter().any(|r| l.name.eq_ignore_ascii_case(r)));
+        issue.updated_at = now.to_string();
+        let issue = issue.clone();
+        repo.issues_rev += 1;
+        Ok(issue)
+    }
+
+    fn apply_add_assignees(
+        &mut self,
+        change: &IssueAssigneeChange,
+        now: &str,
+    ) -> Result<RemoteIssue, GithubError> {
+        let resolved: Vec<Assignee> = {
+            let repo = self
+                .repos
+                .get(&change.repo)
+                .ok_or_else(|| GithubError::NotFound(change.repo.full_name()))?;
+            let viewer_login = self.viewer.as_ref().map(|v| v.login.as_str());
+            let mut out = Vec::with_capacity(change.assignees.len());
+            for login in &change.assignees {
+                if let Some(found) = repo
+                    .assignees
+                    .iter()
+                    .find(|a| a.login.eq_ignore_ascii_case(login))
+                {
+                    out.push(found.clone());
+                } else if !repo.assignees.is_empty()
+                    && !viewer_login.is_some_and(|v| v.eq_ignore_ascii_case(login))
+                {
+                    return Err(GithubError::NotFound(format!("user {login}")));
+                } else {
+                    let from_issues = repo
+                        .issues
+                        .values()
+                        .flat_map(|i| &i.assignees)
+                        .find(|a| a.login.eq_ignore_ascii_case(login))
+                        .cloned();
+                    out.push(from_issues.unwrap_or_else(|| Assignee {
+                        login: login.clone(),
+                        avatar_url: String::new(),
+                    }));
+                }
+            }
+            out
+        };
+        self.project_rev += 1;
+        let repo = self
+            .repos
+            .get_mut(&change.repo)
+            .ok_or_else(|| GithubError::NotFound(change.repo.full_name()))?;
+        let issue = repo
+            .issues
+            .values_mut()
+            .find(|i| i.node_id == change.issue_id)
+            .ok_or_else(|| GithubError::NotFound(change.issue_id.clone()))?;
+        for assignee in resolved {
+            if self.unassignable.contains(&assignee.login.to_lowercase()) {
+                continue;
+            }
+            if !issue
+                .assignees
+                .iter()
+                .any(|a| a.login.eq_ignore_ascii_case(&assignee.login))
+            {
+                issue.assignees.push(assignee);
+            }
+        }
+        issue.updated_at = now.to_string();
+        let issue = issue.clone();
+        repo.issues_rev += 1;
+        Ok(issue)
+    }
+
+    fn apply_remove_assignees(
+        &mut self,
+        change: &IssueAssigneeChange,
+        now: &str,
+    ) -> Result<RemoteIssue, GithubError> {
+        self.project_rev += 1;
+        let repo = self
+            .repos
+            .get_mut(&change.repo)
+            .ok_or_else(|| GithubError::NotFound(change.repo.full_name()))?;
+        let issue = repo
+            .issues
+            .values_mut()
+            .find(|i| i.node_id == change.issue_id)
+            .ok_or_else(|| GithubError::NotFound(change.issue_id.clone()))?;
+        issue.assignees.retain(|a| {
+            !change
+                .assignees
+                .iter()
+                .any(|r| a.login.eq_ignore_ascii_case(r))
+        });
+        issue.updated_at = now.to_string();
+        let issue = issue.clone();
+        repo.issues_rev += 1;
+        Ok(issue)
+    }
+
     fn apply_item_field(
         &mut self,
         change: &ItemFieldChange,

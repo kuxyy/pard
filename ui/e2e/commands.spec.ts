@@ -1,0 +1,114 @@
+import { test, expect, type Page } from "@playwright/test";
+import { calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, ROADMAP } from "./tauri-mock.ts";
+
+async function start(page: Page, answers: Record<string, unknown> = {}) {
+  await mockIpc(page, {
+    app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
+    auth_state: true,
+    sources: { repos: ["kuxyy/pard"], projects: [{ id: ROADMAP.id, title: ROADMAP.title }] },
+    snapshot: {
+      ...EMPTY_SNAPSHOT,
+      issues: [issueView(1, "First issue"), issueView(2, "Second issue"), issueView(3, "Third issue")],
+      project_items: [1, 2, 3].map((id) => itemView(id, ROADMAP.id, { Status: "Todo" })),
+      projects: [ROADMAP],
+    },
+    fetch: EMPTY_SNAPSHOT,
+    set_issue_field: true,
+    ...answers,
+  });
+  await page.goto("/");
+  await expect(page.locator(".issue-row.active")).toBeVisible();
+  await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
+}
+
+async function command(page: Page, query: string) {
+  await page.keyboard.press("Control+k");
+  const search = page.getByRole("combobox", { name: "Search commands" });
+  await expect(search).toBeFocused();
+  await search.fill(query);
+  await search.press("Enter");
+  await expect(search).toHaveCount(0);
+}
+
+test("palette keeps letter shortcuts inside search and restores list focus on Escape", async ({ page }) => {
+  await start(page);
+  await page.keyboard.press("Meta+k");
+  const search = page.getByRole("combobox", { name: "Search commands" });
+  await expect(search).toBeFocused();
+  await page.keyboard.type("gsx");
+  await expect(search).toHaveValue("gsx");
+  await page.keyboard.press("Tab");
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
+  await command(page, "change status");
+  await expect(page.getByRole("dialog", { name: /Set status of kuxyy/ })).toBeVisible();
+});
+
+test("palette selects filtered issues only and hands focus to the bulk field menu", async ({ page }) => {
+  await start(page);
+  await command(page, "search issues");
+  await page.keyboard.type("ir");
+  await page.keyboard.press("Enter");
+  await command(page, "select all");
+  await command(page, "change status");
+  const field = page.getByRole("combobox", { name: "Find a status" });
+  await expect(field).toBeFocused();
+  await field.fill("In progress");
+  await field.press("Enter");
+  await expect.poll(async () => (await calls(page, "set_issue_field")).map((call) => call.args))
+    .toEqual(expect.arrayContaining(["I_1", "I_3"].map((issueId) => expect.objectContaining({ issueId }))));
+  expect(await calls(page, "set_issue_field")).toHaveLength(2);
+});
+
+test("palette follows the open detail and hands focus to the comment editor", async ({ page }) => {
+  await start(page);
+  await command(page, "open issue");
+  await expect(page.locator(".issue-detail")).toBeVisible();
+  await command(page, "add comment");
+  await expect(page.locator(".comment-box .comment-input")).toBeFocused();
+});
+
+const options = [{
+  repo: "kuxyy/pard",
+  labels: [{ name: "bug", color: "d73a4a" }],
+  assignees: [{ login: "alex", avatar_url: "" }],
+}];
+
+test("L applies a label to the selection with one command and preserves keyboard focus", async ({ page }) => {
+  await start(page, { repo_issue_options: options, change_issue_labels: true });
+  await page.keyboard.press("x");
+  await page.keyboard.press("Shift+ArrowDown");
+  const list = page.getByRole("listbox", { name: "Issues" });
+  await expect(list.getByRole("option", { selected: true })).toHaveCount(2);
+  await page.keyboard.press("l");
+  const label = page.getByRole("combobox", { name: "Find a label" });
+  await expect(label).toBeFocused();
+  await expect(page.getByRole("option", { name: "bug", exact: true })).toBeVisible();
+  await label.press("Enter");
+  await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
+  expect((await calls(page, "change_issue_labels"))[0]?.args).toEqual({
+    issueIds: expect.arrayContaining(["I_1", "I_2"]), add: ["bug"], remove: [],
+  });
+  await command(page, "change labels");
+  await expect(page.getByRole("option", { name: "bug, current value" })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await calls(page, "change_issue_labels")).length).toBe(2);
+  expect((await calls(page, "change_issue_labels"))[1]?.args).toEqual({
+    issueIds: expect.arrayContaining(["I_1", "I_2"]), add: [], remove: ["bug"],
+  });
+});
+
+test("the detail's assignee button and A share optimistic edits and restore focus", async ({ page }) => {
+  await start(page, { repo_issue_options: options, change_issue_assignees: true });
+  await page.keyboard.press("Enter");
+  const button = page.getByRole("button", { name: "Change assignees" });
+  await button.click();
+  await page.getByRole("option", { name: "alex" }).click();
+  await expect(page.locator(".assignee-list")).toContainText("alex");
+  await expect(button).toBeFocused();
+  await page.keyboard.press("a");
+  await expect(page.getByRole("option", { name: "alex, current value" })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Unassigned", { exact: true })).toBeVisible();
+});

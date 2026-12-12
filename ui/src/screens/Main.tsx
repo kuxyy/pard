@@ -1,16 +1,28 @@
+import { NO_FILTERS, type Filters } from "./issue-list.ts";
+import { MembershipMenu, type MembershipTarget } from "./MembershipMenu.tsx";
+import { isPaletteShortcut } from "./command-palette.ts";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { commands, type InitialReadView, type PriorityIconsView, type SourcesView, type SyncStatus } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import type { StoreHandle } from "../store/use-store.ts";
 import { IssueList } from "./IssueList.tsx";
 import { FieldMenu, FieldNote, type Anchor } from "./FieldMenu.tsx";
-import { editPlan, withChange, type EditPlan, type EditTarget, type FieldChoice, type FieldRole } from "./field-edit.ts";
+import {
+  bulkEditPlan,
+  resolveBulkChoice,
+  withBulkChanges,
+  type BulkEditPlan,
+  type BulkEditTarget,
+  type FieldChoice,
+  type FieldRole,
+  type ResolvedBulkChange,
+} from "./field-edit.ts";
 import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
 import { initialReadPercent, initialReadRunning, initialReadText } from "./initial-read.ts";
 import { issueById, issueByKey, issueKey } from "../store/store.ts";
-import { cannotWrite, textChange, toggled, withState, withText } from "./issue-edit.ts";
+import { bulkStatePlan, cannotWrite, textChange, withBulkState, withText } from "./issue-edit.ts";
 import { ConfirmDiscard, NewIssue } from "./NewIssue.tsx";
 import {
   chosenProjects,
@@ -38,6 +50,11 @@ export interface SyncFeed {
 }
 
 interface Props {
+  appearanceOpen: boolean;
+  onAppearance: () => void;
+  themeName: string;
+  board: boolean;
+  onBoardChange: (board: boolean) => void;
   sources: SourcesView;
   feed: SyncFeed;
   store: StoreHandle;
@@ -62,6 +79,8 @@ interface Props {
 
 /** The start screen: the issue list, with what is synced and how the sync is doing below it. */
 export function Main({
+  appearanceOpen, onAppearance, themeName,
+  board, onBoardChange,
   sources,
   feed,
   store,
@@ -92,10 +111,16 @@ export function Main({
   const reading = initialReadRunning(initial);
   // With no issue yet, the first read is shown in the middle of the list, not under it.
   const readingInList = reading && store.store.issues.size === 0;
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const detailProjects = useMemo(() => {
+    const selected = sources.projects.find((p) => p.id === filters.project);
+    return selected ? [selected, ...sources.projects.filter((p) => p !== selected)] : sources.projects;
+  }, [filters.project, sources.projects]);
+  const detailOrder = useMemo(() => detailProjects.map((p) => p.id), [detailProjects]);
   const projectOrder = useMemo(() => sources.projects.map((p) => p.id), [sources.projects]);
   const detail = useMemo(
-    () => (openIssue === null ? null : issueDetail(store.store, openIssue, sources.projects)),
-    [store.store, openIssue, sources.projects],
+    () => (openIssue === null ? null : issueDetail(store.store, openIssue, detailProjects)),
+    [store.store, openIssue, detailProjects],
   );
 
   // S and P (and a click on the detail's status or priority): the menu, or a note saying why not.
@@ -105,35 +130,87 @@ export function Main({
   const { store: current, edit: editStore, refresh } = store;
   const commentWrites = useCommentWrites(store);
   const editField = useCallback(
-    (key: string, role: FieldRole, anchor: Element | null) => {
+    (keys: string[], role: FieldRole, anchor: Element | null, order: readonly string[] = detailOrder) => {
       returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setEditing({ plan: editPlan(current, key, role, projectOrder), anchor: anchorOf(anchor) });
+      setEditing({ plan: bulkEditPlan(current, keys, role, order), anchor: anchorOf(anchor) });
     },
-    [current, projectOrder],
+    [current, detailOrder],
   );
+  const [membership, setMembership] = useState<MembershipTarget | null>(null);
+  const editMembership = useCallback((field: MembershipTarget["field"], keys: string[], anchor: Element | null) => {
+    const issues = keys.flatMap((key) => issueByKey(current, key) ?? []);
+    const why = issues.map(cannotWrite).find((reason) => reason !== null);
+    if (why || !issues.length) {
+      setEditing({ plan: { kind: "note", text: why ?? "Issue no longer available." }, anchor: anchorOf(anchor) });
+      return;
+    }
+    returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setMembership({ field, issues, anchor: anchorOf(anchor) });
+  }, [current]);
   const closeEditing = useCallback(() => {
     setEditing(null);
+    setMembership(null);
     returnTo.current?.focus();
   }, []);
   const dismissNote = useCallback(() => setEditing(null), []);
-  const pick = (target: EditTarget, choice: FieldChoice, anchor: Anchor) => {
+  const pick = (target: BulkEditTarget, choice: FieldChoice, anchor: Anchor) => {
     closeEditing();
-    if (choice === target.current) return;
-    // Shown at once; the engine queues it and answers with `changed` (ADR-0005).
-    const engineHasIt = editStore((s) => withChange(s, target, choice));
-    commands.setIssueField(target.issueId, target.projectId, target.role, choice.id).then(
-      (queued) => {
-        engineHasIt();
-        // The engine already showed that value (the menu was opened on an older one): no
-        // `changed` follows, so the item is fetched again to drop the pending mark.
-        if (!queued) refresh("ProjectItems", [target.itemId]);
-      },
-      (e: unknown) => {
-        engineHasIt();
-        refresh("ProjectItems", [target.itemId]);
-        setEditing((now) => now ?? { plan: { kind: "note", text: problemText(e) }, anchor });
-      },
-    );
+    const { updates, skipped } = resolveBulkChoice(target, choice);
+    submitFields(target.role, updates, skipped, anchor);
+  };
+  const submitFields = (role: FieldRole, updates: ResolvedBulkChange[], skipped: number, anchor: Anchor) => {
+    const what = role === "Status" ? "status" : "priority";
+    if (updates.length === 0) {
+      if (skipped > 0) {
+        setEditing({
+          plan: {
+            kind: "note",
+            text: `Skipped ${plural(skipped, "issue", "issues")} with no matching ${what} option.`,
+          },
+          anchor,
+        });
+      }
+      return;
+    }
+    // Single optimistic store update for all targeted issues (ADR-0005).
+    const engineHasIt = editStore((s) => withBulkChanges(s, updates));
+    void Promise.allSettled(
+      updates.map((u) => commands.setIssueField(u.issueId, u.projectId, role, u.optionId)),
+    ).then((results) => {
+      engineHasIt();
+      const refreshIds: string[] = [];
+      const errors: string[] = [];
+      results.forEach((result, idx) => {
+        const u = updates[idx];
+        if (u === undefined) return;
+        if (result.status === "fulfilled") {
+          // Engine already showed that value: no `changed` follows, so refresh to drop pending mark.
+          if (!result.value) refreshIds.push(u.itemId);
+        } else {
+          refreshIds.push(u.itemId);
+          errors.push(problemText(result.reason));
+        }
+      });
+      if (refreshIds.length > 0) refresh("ProjectItems", refreshIds);
+      if (errors.length > 0) {
+        const text =
+          updates.length === 1
+            ? (errors[0] ?? "Could not update issue.")
+            : `Could not update ${errors.length} of ${updates.length} issues: ${errors[0]}`;
+        setEditing((now) => now ?? { plan: { kind: "note", text }, anchor });
+      } else if (skipped > 0) {
+        setEditing(
+          (now) =>
+            now ?? {
+              plan: {
+                kind: "note",
+                text: `Updated ${plural(updates.length, "issue", "issues")}; ${skipped} skipped (no matching ${what}).`,
+              },
+              anchor,
+            },
+        );
+      }
+    });
   };
 
   // A note where the menu would open: why an edit, a close or a create could not be made.
@@ -177,29 +254,53 @@ export function Main({
     );
   };
 
-  // Shift+C in the detail, or its button: closes an open issue, reopens a closed one.
+  // Shift+C on the list (selected or focused) or in the detail: closes open issues, or reopens
+  // when all targeted issues are closed.
   const toggleState = useCallback(
-    (key: string) => {
-      const issue = issueByKey(current, key);
-      if (issue === undefined) return;
-      const why = cannotWrite(issue);
-      if (why !== null) {
-        setEditing({ plan: { kind: "note", text: why }, anchor: anchorOf(null) });
+    (keys: string[], anchorEl: Element | null = null) => {
+      const anchor = anchorOf(anchorEl);
+      const plan = bulkStatePlan(current, keys);
+      if (plan.note !== null) {
+        setEditing({ plan: { kind: "note", text: plan.note }, anchor });
         return;
       }
-      const state = toggled(issue.state);
-      const engineHasIt = editStore((s) => withState(s, issue.node_id, state));
-      commands.setIssueState(issue.node_id, state).then(
-        (queued) => {
-          engineHasIt();
-          if (!queued) refresh("Issues", [issue.node_id]);
-        },
-        (e: unknown) => {
-          engineHasIt();
-          refresh("Issues", [issue.node_id]);
-          setEditing({ plan: { kind: "note", text: problemText(e) }, anchor: anchorOf(null) });
-        },
-      );
+      if (plan.issueIds.length === 0) return;
+      const engineHasIt = editStore((s) => withBulkState(s, plan.issueIds, plan.state));
+      void Promise.allSettled(plan.issueIds.map((id) => commands.setIssueState(id, plan.state))).then((results) => {
+        engineHasIt();
+        const refreshIds: string[] = [];
+        const errors: string[] = [];
+        results.forEach((result, idx) => {
+          const id = plan.issueIds[idx];
+          if (id === undefined) return;
+          if (result.status === "fulfilled") {
+            if (!result.value) refreshIds.push(id);
+          } else {
+            refreshIds.push(id);
+            errors.push(problemText(result.reason));
+          }
+        });
+        if (refreshIds.length > 0) refresh("Issues", refreshIds);
+        if (errors.length > 0) {
+          const text =
+            plan.issueIds.length === 1
+              ? (errors[0] ?? "Could not update issue.")
+              : `Could not update ${errors.length} of ${plan.issueIds.length} issues: ${errors[0]}`;
+          setEditing((now) => now ?? { plan: { kind: "note", text }, anchor });
+        } else if (plan.skipped > 0) {
+          const verb = plan.state === "Closed" ? "Closed" : "Reopened";
+          setEditing(
+            (now) =>
+              now ?? {
+                plan: {
+                  kind: "note",
+                  text: `${verb} ${plural(plan.issueIds.length, "issue", "issues")}; ${plan.skipped} skipped.`,
+                },
+                anchor,
+              },
+          );
+        }
+      });
     },
     [current, editStore, refresh],
   );
@@ -301,11 +402,27 @@ export function Main({
     if (from !== null && replaced !== undefined) discard(issueKey(replaced), from.next);
   };
 
+  const [palette, setPalette] = useState(false);
+  const busy = appearanceOpen || creating !== null || discarding !== null || editingText || membership !== null || editing?.plan.kind === "menu";
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (!isPaletteShortcut(event) || event.defaultPrevented || busy || palette) return;
+      event.preventDefault();
+      setPalette(true);
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [busy, palette]);
+
   return (
     <main className="screen main">
       <header className="bar">
         <h1 className="title2">pard</h1>
         <span className="spacer" />
+        <button type="button" className="button secondary" disabled={busy} onClick={() => setPalette(true)}>
+          Commands <kbd className="key">Ctrl</kbd><kbd className="key">K</kbd>
+        </button>
+        <button type="button" className="button secondary" disabled={busy} onClick={onAppearance}>Appearance</button>
         <button type="button" className="button secondary" onClick={onOpenSources}>
           Sources <kbd className="key">Ctrl</kbd>
           <kbd className="key">,</kbd>
@@ -317,18 +434,31 @@ export function Main({
 
       <div className="workspace">
         <IssueList
+          onAppearance={onAppearance}
+          themeName={themeName}
+          board={board}
+          onBoardChange={onBoardChange}
+          onMoveStatus={(updates, anchor, skipped) => submitFields("Status", updates, skipped, anchorOf(anchor))}
           store={store.store}
+          filters={filters}
+          setFilters={setFilters}
           projectOrder={projectOrder}
           onOpen={onOpenIssue}
           onEditField={editField}
+          onEditLabels={(keys, el) => editMembership("labels", keys, el)}
+          onEditAssignees={(keys, el) => editMembership("assignees", keys, el)}
           open={detail === null ? null : openIssue}
           onClose={onCloseIssue}
           onEditIssue={editIssue}
           onCreate={startCreate}
           onToggleState={toggleState}
+          palette={palette}
+          onClosePalette={() => setPalette(false)}
+          onOpenSources={onOpenSources}
+          onSignOut={onSignOut}
           onReopen={reopen}
           onDiscard={askDiscard}
-          keysOff={creating !== null || discarding !== null || editingText}
+          keysOff={busy}
           reveal={reveal}
           priorityIcons={priorityIcons}
           onPriorityIcons={onPriorityIcons}
@@ -360,13 +490,14 @@ export function Main({
             detail={detail}
             onOpen={onOpenIssue}
             onBack={onCloseIssue}
-            onEdit={(role, anchor) => editField(openIssue, role, anchor)}
+            onMembership={(field, anchor) => editMembership(field, [openIssue], anchor)}
+            onEdit={(role, anchor) => editField([openIssue], role, anchor)}
             priorityIcons={priorityIcons}
             commentWrites={commentWrites}
             editing={editingText}
             onSaveText={saveText}
             onCancelEdit={() => setTextEditing(null)}
-            onToggleState={() => toggleState(openIssue)}
+            onToggleState={() => toggleState([openIssue], null)}
           />
         )}
         {creating !== null && (
@@ -383,9 +514,10 @@ export function Main({
           <ConfirmDiscard onDiscard={() => discard(discarding.key, discarding.next)} onCancel={keepIt} />
         )}
       </div>
+      {membership && <MembershipMenu target={membership} store={store} onClose={closeEditing} onProblem={say} />}
       {editing?.plan.kind === "menu" && (
         <FieldMenu
-          key={`${editing.plan.target.key} ${editing.plan.target.role}`}
+          key={editing.plan.target.menuKey}
           target={editing.plan.target}
           anchor={editing.anchor}
           priorityIcons={priorityIcons}
@@ -441,7 +573,7 @@ export function Main({
 
 /** An open status or priority menu, or the note shown instead, and where it opens. */
 interface Editing {
-  plan: EditPlan;
+  plan: BulkEditPlan;
   anchor: Anchor;
 }
 

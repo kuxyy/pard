@@ -185,6 +185,10 @@ test("the detail's keys: Esc goes back, J/K step, nothing while typing or with a
   assert.equal(detailAction({ ...keys, key: "k" }, false), "previous");
   assert.equal(detailAction({ ...keys, key: "s" }, false), "status");
   assert.equal(detailAction({ ...keys, key: "P" }, false), "priority");
+  assert.equal(detailAction({ ...keys, key: "l" }, false), "labels");
+  assert.equal(detailAction({ ...keys, key: "A" }, false), "assignees");
+  assert.equal(detailAction({ ...keys, key: "l" }, true), null);
+  assert.equal(detailAction({ ...keys, key: "a" }, true), null);
   assert.equal(detailAction({ ...keys, key: "s" }, true), null);
   // Arrows scroll the description.
   assert.equal(detailAction({ ...keys, key: "ArrowDown" }, false), null);

@@ -6,14 +6,12 @@ Updated on 2026-12-12.
 
 ## Current milestone
 
-4 (bulk actions), not started. Milestones 1 (read engine), 2 (list and detail) and 3 (optimistic writes) are done.
+Milestones 1–4 are implemented. Milestone 5 is implemented and awaits a week of daily use by the owner. See the [roadmap](docs/roadmap/README.md).
 
 ## State of the branches
 
-- Local `main` holds milestones 1 and 2, ADR-0011 (formerly ADR-0013) and the UI sharpen pass (contrast, filter menus, number column, `/` key chips, `pard/empty-state` lint).
-- Milestone 3 is done on the local branch `kuxyy/m3` (from `main`), not yet merged into `main`. Tests: 322 engine and 15 app in Rust; UI 127 unit and 88 e2e.
-- Not pushed: `origin/main` is still at the end of milestone 0b. The repository is private, so CI minutes cost money; push only when the owner asks, and run the CI checks locally.
-- `feat/1-finish`, `feat/2-list-detail`, `feat/2-ui-polish`, `kuxyy/feat-5-project-api-proof`, `kuxyy/feat-2-finish` and its child branches (`kuxyy/engine-m2`, `kuxyy/ui-m2`, `kuxyy/ui-markdown-html`, `kuxyy/docs-m2`) are in `main` and can be deleted.
+- PR #14 merged into `main` at `caa6e12`. The integration branch for milestones 4 and 5 is `kuxyy/m4-m5`.
+- The app is exercised offline against FakeGithub and mocked IPC. No live GitHub write proof was run for milestones 4 and 5.
 
 ## Done in milestone 1
 
@@ -43,10 +41,16 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 - ADRs consolidated on 2026-12-12 into 11 living ADRs ([docs/adr/README.md](docs/adr/README.md)), absorbing the former 0011, 0012, 0015, 0016 and 0017 and renumbering 0013 → 0011.
 - Known gaps: a new Project whose auto-add is turned off before a repository's first read does not get that repository's open issues; a new issue whose status is left to GitHub shows no status until the next read.
 
+## Milestones 4 and 5
+
+- Command palette, keyboard selection, bulk status, priority, issue state, label and assignee actions. Bulk status on 50 of 2,000 issues measured 22.8 ms median in Chromium on Windows.
+- Shared list and board filters, keyboard moves, drag and drop, per-Project workflow targeting and virtualized columns.
+- Live preview of built-in and custom themes, token editing and JSON import with contrast checks. UI and mono fonts are independent. Appearance is stored in `state.db`.
+- New lint coverage for keyboard actions, IPC, semantic tokens and offline boundaries. The UI suite passed 251 unit and 116 browser tests.
+
 ## Next step
 
-- The owner reviews milestone 3 on `kuxyy/m3` and decides when to merge it into `main`; a docs cleanup of the ADRs (one living ADR per subject) waits on that branch.
-- Then milestone 4, bulk actions ([roadmap](docs/roadmap/README.md)). Also proposed: an optional paid server (GitHub App webhooks for always-on automations and settings sync), to write as a draft ADR.
+Use pard for a week in place of Gitsu, covering multiple Projects, offline changes and appearance across restarts. Then proceed to milestone 6, API proof part 2.
 
 ## Notes for the next session
 

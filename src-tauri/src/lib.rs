@@ -135,6 +135,70 @@ impl Entity {
     }
 }
 
+/// A theme created, duplicated or imported by the user, kept in `state.db` (ADR-0009).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UserThemeView {
+    pub name: String,
+    pub kind: String,
+    pub colors: std::collections::BTreeMap<String, String>,
+}
+
+impl UserThemeView {
+    fn from_engine(theme: engine::UserTheme) -> Self {
+        Self {
+            name: theme.name,
+            kind: theme.kind,
+            colors: theme.colors,
+        }
+    }
+
+    fn into_engine(self) -> engine::UserTheme {
+        engine::UserTheme {
+            name: self.name,
+            kind: self.kind,
+            colors: self.colors,
+        }
+    }
+}
+
+/// Appearance preferences: active theme, optional font overrides (`null` for each bundled
+/// default) and user themes, kept in `state.db` (ADR-0009).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AppearanceView {
+    pub theme: String,
+    pub ui_font: Option<String>,
+    pub mono_font: Option<String>,
+    pub themes: Vec<UserThemeView>,
+}
+
+impl AppearanceView {
+    fn from_engine(appearance: engine::Appearance) -> Self {
+        Self {
+            theme: appearance.theme,
+            ui_font: appearance.ui_font,
+            mono_font: appearance.mono_font,
+            themes: appearance
+                .themes
+                .into_iter()
+                .map(UserThemeView::from_engine)
+                .collect(),
+        }
+    }
+
+    fn into_engine(self) -> engine::Appearance {
+        engine::Appearance {
+            theme: self.theme,
+            ui_font: self.ui_font,
+            mono_font: self.mono_font,
+            themes: self
+                .themes
+                .into_iter()
+                .map(UserThemeView::into_engine)
+                .collect(),
+        }
+    }
+}
+
 /// How the UI draws priority (a preference kept by the engine).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum PriorityIconsView {
@@ -214,6 +278,40 @@ pub struct AssigneeView {
     pub login: String,
     /// Empty when GitHub sent none.
     pub avatar_url: String,
+}
+
+/// Available labels and assignable users of a repository (`owner/name`), for the label (`L`)
+/// and assignee (`A`) pickers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct RepoIssueOptionsView {
+    /// `owner/name`.
+    pub repo: String,
+    pub labels: Vec<LabelView>,
+    pub assignees: Vec<AssigneeView>,
+}
+
+impl From<engine::model::RepoIssueOptions> for RepoIssueOptionsView {
+    fn from(o: engine::model::RepoIssueOptions) -> Self {
+        Self {
+            repo: o.repo.full_name(),
+            labels: o
+                .labels
+                .into_iter()
+                .map(|l| LabelView {
+                    name: l.name,
+                    color: l.color,
+                })
+                .collect(),
+            assignees: o
+                .assignees
+                .into_iter()
+                .map(|a| AssigneeView {
+                    login: a.login,
+                    avatar_url: a.avatar_url,
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -888,6 +986,31 @@ async fn set_priority_icons(state: State<'_, App>, icons: PriorityIconsView) -> 
         .map_err(|e| e.to_string())
 }
 
+/// Active theme, optional UI/mono font overrides and user themes, from `state.db` (ADR-0009).
+#[tauri::command]
+async fn appearance(state: State<'_, App>) -> Result<AppearanceView, String> {
+    let appearance = state.engine.appearance().map_err(|e| e.to_string())?;
+    Ok(AppearanceView::from_engine(appearance))
+}
+
+/// Saves the active theme, optional UI/mono font overrides and user themes in `state.db`.
+#[tauri::command]
+async fn set_appearance(state: State<'_, App>, appearance: AppearanceView) -> Result<(), String> {
+    state
+        .engine
+        .set_appearance(appearance.into_engine())
+        .map_err(|e| e.to_string())
+}
+
+/// Installed font family names on this machine, sorted and deduplicated. Runs on a blocking
+/// worker thread so the UI never stalls while font files are scanned.
+#[tauri::command]
+async fn system_fonts() -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(engine::system_fonts)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn set_sources(state: State<'_, App>, sources: SourcesView) -> Result<(), String> {
     let mut repos = Vec::new();
@@ -1008,6 +1131,79 @@ async fn set_issue_state(
             state: issue_state.to_engine(),
         },
     )
+}
+
+/// Adds and/or removes labels on one or many issues without touching their other labels.
+/// Never waits on GitHub: the UI hears `changed` for the affected issues at once, and the
+/// changes are sent in the background (ADR-0005), batched up to 20 per GraphQL request.
+/// Answers whether any change was queued: `false` when every issue already shows the result.
+/// Fails, with nothing queued, if any issue is unknown or not created on GitHub yet, or if a
+/// label appears in both `add` and `remove`.
+#[tauri::command]
+async fn change_issue_labels(
+    app: AppHandle,
+    state: State<'_, App>,
+    issue_ids: Vec<String>,
+    add: Vec<String>,
+    remove: Vec<String>,
+) -> Result<bool, String> {
+    queued(
+        &app,
+        &state,
+        engine::Action::ChangeIssueLabels {
+            issue_ids,
+            add,
+            remove,
+        },
+    )
+}
+
+/// Adds and/or removes assignees (by login) on one or many issues without touching their other
+/// assignees. Never waits on GitHub: the UI hears `changed` for the affected issues at once,
+/// and the changes are sent in the background (ADR-0005), batched up to 20 per GraphQL request.
+/// Answers whether any change was queued: `false` when every issue already shows the result.
+/// Fails, with nothing queued, if any issue is unknown or not created on GitHub yet, or if a
+/// login appears in both `add` and `remove`.
+#[tauri::command]
+async fn change_issue_assignees(
+    app: AppHandle,
+    state: State<'_, App>,
+    issue_ids: Vec<String>,
+    add: Vec<String>,
+    remove: Vec<String>,
+) -> Result<bool, String> {
+    queued(
+        &app,
+        &state,
+        engine::Action::ChangeIssueAssignees {
+            issue_ids,
+            add,
+            remove,
+        },
+    )
+}
+
+/// Available labels and assignable users for each repository in `repos` (`owner/name`).
+/// Asked of GitHub once per repository per run (1 GraphQL point each, counted in the Budget)
+/// and cached in memory thereafter.
+#[tauri::command]
+async fn repo_issue_options(
+    state: State<'_, App>,
+    repos: Vec<String>,
+) -> Result<Vec<RepoIssueOptionsView>, String> {
+    let mut parsed = Vec::with_capacity(repos.len());
+    for full_name in &repos {
+        let (owner, name) = full_name
+            .split_once('/')
+            .ok_or_else(|| format!("{full_name} is not owner/name"))?;
+        parsed.push(RepoRef::new(owner.trim(), name.trim()));
+    }
+    state
+        .engine
+        .repo_options(&parsed)
+        .await
+        .map(|list| list.into_iter().map(RepoIssueOptionsView::from).collect())
+        .map_err(|e| e.to_string())
 }
 
 /// The Project a new issue goes into, with its status and priority (option ids of the mapped
@@ -1237,10 +1433,16 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             fetch,
             priority_icons,
             set_priority_icons,
+            appearance,
+            set_appearance,
+            system_fonts,
             set_project_mapping,
             set_issue_field,
             edit_issue,
             set_issue_state,
+            change_issue_labels,
+            change_issue_assignees,
+            repo_issue_options,
             create_issue,
             refused_create,
             discard_issue,
@@ -1700,6 +1902,68 @@ mod tests {
         assert_eq!(
             FieldRoleView::Priority.to_engine(),
             engine::FieldRole::Priority
+        );
+    }
+
+    #[test]
+    fn appearance_view_maps_to_the_engine_and_serializes_ipc_shape() {
+        let mut colors = std::collections::BTreeMap::new();
+        colors.insert("bg/app".into(), "#10141C".into());
+        colors.insert("text/primary".into(), "#BFBDB6".into());
+        let view = AppearanceView {
+            theme: "Custom".into(),
+            ui_font: Some("Inter".into()),
+            mono_font: None,
+            themes: vec![UserThemeView {
+                name: "Custom".into(),
+                kind: "dark".into(),
+                colors,
+            }],
+        };
+        assert_eq!(
+            AppearanceView::from_engine(view.clone().into_engine()),
+            view
+        );
+        assert_eq!(
+            serde_json::to_value(&view).unwrap(),
+            serde_json::json!({
+                "theme": "Custom",
+                "ui_font": "Inter",
+                "mono_font": null,
+                "themes": [
+                    {
+                        "name": "Custom",
+                        "kind": "dark",
+                        "colors": {
+                            "bg/app": "#10141C",
+                            "text/primary": "#BFBDB6"
+                        }
+                    }
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn repo_issue_options_map_to_the_ui_view() {
+        let view = RepoIssueOptionsView::from(engine::model::RepoIssueOptions {
+            repo: RepoRef::new("kuxyy", "pard"),
+            labels: vec![engine::model::Label {
+                name: "bug".into(),
+                color: "d73a4a".into(),
+            }],
+            assignees: vec![engine::model::Assignee {
+                login: "kuxyy".into(),
+                avatar_url: "https://avatars.githubusercontent.com/u/1".into(),
+            }],
+        });
+        assert_eq!(
+            serde_json::to_value(&view).unwrap(),
+            serde_json::json!({
+                "repo": "kuxyy/pard",
+                "labels": [{ "name": "bug", "color": "d73a4a" }],
+                "assignees": [{ "login": "kuxyy", "avatar_url": "https://avatars.githubusercontent.com/u/1" }],
+            })
         );
     }
 

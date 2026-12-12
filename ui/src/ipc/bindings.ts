@@ -31,6 +31,15 @@ export const commands = {
 	fetch: (entity: Entity, ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<SnapshotView_Serialize>("fetch", { entity, ids }, options),
 	priorityIcons: (options?: InvokeOptions) => __TAURI_INVOKE<PriorityIconsView>("priority_icons", undefined, options),
 	setPriorityIcons: (icons: PriorityIconsView, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_priority_icons", { icons }, options),
+	/** Active theme, optional UI/mono font overrides and user themes, from `state.db` (ADR-0009). */
+	appearance: (options?: InvokeOptions) => __TAURI_INVOKE<AppearanceView_Serialize>("appearance", undefined, options),
+	/** Saves the active theme, optional UI/mono font overrides and user themes in `state.db`. */
+	setAppearance: (appearance: AppearanceView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_appearance", { appearance }, options),
+	/**
+	 * Installed font family names on this machine, sorted and deduplicated. Runs on a blocking
+	 * worker thread so the UI never stalls while font files are scanned.
+	 */
+	systemFonts: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("system_fonts", undefined, options),
 	/**
 	 * Corrects which fields of a Project play status, priority and cycle. The UI hears it as a
 	 * `changed` of that Project and fetches it.
@@ -52,6 +61,30 @@ export const commands = {
 	editIssue: (issueId: string, title: string | null, body: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("edit_issue", { issueId, title, body }, options),
 	/** Closes or reopens an issue. Like `set_issue_field`. */
 	setIssueState: (issueId: string, issueState: IssueStateView, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_issue_state", { issueId, issueState }, options),
+	/**
+	 * Adds and/or removes labels on one or many issues without touching their other labels.
+	 * Never waits on GitHub: the UI hears `changed` for the affected issues at once, and the
+	 * changes are sent in the background (ADR-0005), batched up to 20 per GraphQL request.
+	 * Answers whether any change was queued: `false` when every issue already shows the result.
+	 * Fails, with nothing queued, if any issue is unknown or not created on GitHub yet, or if a
+	 * label appears in both `add` and `remove`.
+	 */
+	changeIssueLabels: (issueIds: string[], add: string[], remove: string[], options?: InvokeOptions) => __TAURI_INVOKE<boolean>("change_issue_labels", { issueIds, add, remove }, options),
+	/**
+	 * Adds and/or removes assignees (by login) on one or many issues without touching their other
+	 * assignees. Never waits on GitHub: the UI hears `changed` for the affected issues at once,
+	 * and the changes are sent in the background (ADR-0005), batched up to 20 per GraphQL request.
+	 * Answers whether any change was queued: `false` when every issue already shows the result.
+	 * Fails, with nothing queued, if any issue is unknown or not created on GitHub yet, or if a
+	 * login appears in both `add` and `remove`.
+	 */
+	changeIssueAssignees: (issueIds: string[], add: string[], remove: string[], options?: InvokeOptions) => __TAURI_INVOKE<boolean>("change_issue_assignees", { issueIds, add, remove }, options),
+	/**
+	 * Available labels and assignable users for each repository in `repos` (`owner/name`).
+	 * Asked of GitHub once per repository per run (1 GraphQL point each, counted in the Budget)
+	 * and cached in memory thereafter.
+	 */
+	repoIssueOptions: (repos: string[], options?: InvokeOptions) => __TAURI_INVOKE<RepoIssueOptionsView[]>("repo_issue_options", { repos }, options),
 	/**
 	 * Creates an issue in `repo` (`owner/name`), and puts it into `project` when given. The UI
 	 * names it with `temporary_id` (`new-` and letters, digits, `-` or `_`): the issue shows at once
@@ -182,6 +215,34 @@ export type AppInfo = {
 	name: string,
 	header: string,
 	version: string,
+};
+
+/**
+ *  Appearance preferences: active theme, optional font overrides (`null` for each bundled
+ *  default) and user themes, kept in `state.db` (ADR-0009).
+ */
+export type AppearanceView = AppearanceView_Serialize | AppearanceView_Deserialize;
+
+/**
+ *  Appearance preferences: active theme, optional font overrides (`null` for each bundled
+ *  default) and user themes, kept in `state.db` (ADR-0009).
+ */
+export type AppearanceView_Deserialize = {
+	theme: string,
+	ui_font?: string | null,
+	mono_font?: string | null,
+	themes: UserThemeView[],
+};
+
+/**
+ *  Appearance preferences: active theme, optional font overrides (`null` for each bundled
+ *  default) and user themes, kept in `state.db` (ADR-0009).
+ */
+export type AppearanceView_Serialize = {
+	theme: string,
+	ui_font: string | null,
+	mono_font: string | null,
+	themes: UserThemeView[],
 };
 
 /**  A user assigned to an issue. */
@@ -770,6 +831,17 @@ export type RefusedCreateView_Serialize = {
 	reason: string,
 };
 
+/**
+ *  Available labels and assignable users of a repository (`owner/name`), for the label (`L`)
+ *  and assignee (`A`) pickers.
+ */
+export type RepoIssueOptionsView = {
+	/**  `owner/name`. */
+	repo: string,
+	labels: LabelView[],
+	assignees: AssigneeView[],
+};
+
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
 export type SnapshotView = SnapshotView_Serialize | SnapshotView_Deserialize;
 
@@ -807,6 +879,13 @@ export type SyncStatus = {
 	graphql_points: number,
 	/**  For people: `issues of kuxyy/pard: …`. */
 	failures: string[],
+};
+
+/**  A theme created, duplicated or imported by the user, kept in `state.db` (ADR-0009). */
+export type UserThemeView = {
+	name: string,
+	kind: string,
+	colors: { [key in string]: string },
 };
 
 /* Tauri Specta runtime */

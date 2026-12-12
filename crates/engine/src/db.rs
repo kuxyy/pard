@@ -167,6 +167,15 @@ const STATE_MIGRATIONS: &[&str] = &[
     // Who asked for the write (`write_queue::Priority`): 0 the user, 1 pard in the background
     // (auto-add). The Sender takes the lowest first, then the oldest.
     "ALTER TABLE write_queue ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;",
+    // User-created or imported themes (ADR-0009, architecture.md › Data model). `colors` is a
+    // JSON object mapping semantic token names to color values; the UI validates tokens and
+    // WCAG AA contrast.
+    "CREATE TABLE theme (
+        position INTEGER NOT NULL,
+        name TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        colors TEXT NOT NULL
+    ) STRICT;",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").

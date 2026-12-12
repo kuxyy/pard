@@ -548,3 +548,17 @@ async function answerBeforeLoad(page: Page, cmd: string, value: unknown): Promis
     [cmd, value] as const,
   );
 }
+
+test("the source palette can search and toggle repositories without saving", async ({ page }) => {
+  await signedIn(page, { repos: ["kuxyy/notes"], projects: [] });
+  await page.goto("/");
+  await page.getByRole("button", { name: /Sources/ }).click();
+  await expect(option(page, "kuxyy/pard")).toHaveAttribute("aria-selected", "false");
+  await page.keyboard.press("Control+k");
+  const query = page.getByRole("combobox", { name: "Search commands" });
+  await query.fill("choose kuxyy/pard");
+  await expect(page.getByRole("listbox", { name: "Commands" })).toContainText("Choose kuxyy/pard");
+  await query.press("Enter");
+  await expect(option(page, "kuxyy/pard")).toHaveAttribute("aria-selected", "true");
+  expect(await calls(page, "set_sources")).toHaveLength(0);
+});

@@ -11,6 +11,9 @@ export function failure(message: string): Failure {
 
 /** What the preference, mapping, field and comment commands answer when a test does not say. */
 const PREFERENCE_DEFAULTS: Record<string, unknown> = {
+  appearance: { theme: "Ayu Dark", ui_font: null, mono_font: null, themes: [] },
+  system_fonts: [],
+  set_appearance: null,
   priority_icons: "Lines",
   set_priority_icons: null,
   set_project_mapping: null,
@@ -71,6 +74,11 @@ declare global {
  * says otherwise.
  */
 export async function mockIpc(page: Page, given: Record<string, unknown>): Promise<void> {
+  // Images in issue bodies and avatars can otherwise bypass the mocked engine entirely.
+  await page.context().route(
+    (url) => url.hostname !== "localhost",
+    (route) => route.abort("internetdisconnected"),
+  );
   const answers = { ...PREFERENCE_DEFAULTS, ...given };
   await page.addInitScript((answers) => {
     let next = 1;
@@ -100,7 +108,11 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
           if (cmd === "plugin:event|unlisten") return null;
           state.calls.push({ cmd, args });
           if (!(cmd in state.answers)) throw new Error(`no mock for the command ${cmd}`);
-          const answer = state.answers[cmd];
+          let answer = state.answers[cmd];
+          if (answer && typeof answer === "object" && "$byIssue" in answer) {
+            const { $byIssue, fallback } = answer as { $byIssue: Record<string, unknown>; fallback: unknown };
+            answer = $byIssue[String(args?.issueId)] ?? fallback;
+          }
           // A command that never answers, to see a loading state.
           if (answer !== null && typeof answer === "object" && "$pending" in answer) return new Promise(() => {});
           if (answer !== null && typeof answer === "object" && "$error" in answer) {
