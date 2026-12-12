@@ -804,3 +804,139 @@ async fn a_notifications_read_failing_on_page_two_keeps_its_cost_and_poll_interv
     let snap = engine.snapshot().unwrap();
     assert!(snap.inbox.iter().any(|r| r.key == "1003"));
 }
+
+#[tokio::test]
+async fn a_mark_read_without_answer_retries_after_a_restart_and_settles_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "401",
+        "mention",
+        "Issue",
+        "Timeout thread",
+        true,
+        "2026-12-13T04:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    github.fail_mark_notification_read(GithubError::NoAnswer("client timeout".into()));
+    engine
+        .execute(Action::MarkInboxRead {
+            key: "401".to_string(),
+            observed_revision: "2026-12-13T04:00:00Z".to_string(),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let row = |engine: &Engine| {
+        engine
+            .snapshot()
+            .unwrap()
+            .inbox
+            .into_iter()
+            .find(|r| r.key == "401")
+            .unwrap()
+    };
+    let timed_out = row(&engine);
+    assert!(!timed_out.unread, "a write without answer stays read");
+    assert!(
+        matches!(timed_out.write, Some(InboxWrite::Retrying { .. })),
+        "{:?}",
+        timed_out.write
+    );
+    assert!(github.notification("401").unwrap().unread);
+
+    // The app closes before the retry and opens again: the write is still queued.
+    drop(engine);
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let reopened = row(&engine);
+    assert!(!reopened.unread);
+    assert!(
+        reopened.write.is_some(),
+        "the queued write survives a restart"
+    );
+
+    for _ in 0..60 {
+        clock.advance(10_000);
+        engine.advance(Attention::Focused).await;
+        if row(&engine).write.is_none() {
+            break;
+        }
+    }
+    let settled = row(&engine);
+    assert_eq!(settled.write, None);
+    assert!(!settled.unread);
+    assert_eq!(
+        github.count_calls_since(0, |c| c == "mark_notification_read"),
+        1,
+        "one PATCH reached GitHub"
+    );
+    assert!(!github.notification("401").unwrap().unread);
+}
+
+#[tokio::test]
+async fn a_snooze_ends_exactly_at_its_deadline_and_wakes_the_engine_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "501",
+        "mention",
+        "Issue",
+        "Snooze clock",
+        true,
+        "2026-12-13T05:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Background).await;
+
+    let deadline = START.0 + 3 * 60_000;
+    engine
+        .execute(Action::SnoozeInbox {
+            state_key: thread_state_key("501"),
+            until_ms: deadline,
+        })
+        .unwrap();
+    let visibility = |engine: &Engine| {
+        engine
+            .snapshot()
+            .unwrap()
+            .inbox
+            .into_iter()
+            .find(|r| r.key == "501")
+            .unwrap()
+            .visibility
+    };
+
+    // In the background the reads wait minutes, but the engine wakes for the deadline.
+    clock.advance(60_000);
+    let adv = engine.advance(Attention::Background).await;
+    assert!(
+        adv.next_wake.0 <= deadline,
+        "next wake {} is after the deadline {deadline}",
+        adv.next_wake.0
+    );
+
+    clock.advance(deadline - 1 - clock_now(&clock));
+    assert_eq!(
+        visibility(&engine),
+        InboxVisibility::Snoozed { until_ms: deadline },
+        "1 ms before the deadline it is still snoozed"
+    );
+
+    // Closed across the deadline: the first snapshot after opening already shows it.
+    drop(engine);
+    clock.advance(1);
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    assert_eq!(visibility(&engine), InboxVisibility::Visible);
+    assert_eq!(
+        github.count_calls_since(0, |c| c == "mark_notification_read"),
+        0
+    );
+}
+
+fn clock_now(clock: &FakeClock) -> i64 {
+    use crate::clock::Clock;
+    clock.now().0
+}
