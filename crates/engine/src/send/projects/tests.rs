@@ -722,6 +722,54 @@ fn every_project_mutation_reads_back_from_its_payload() {
     }
 }
 
+/// Which queued adds are in the background and which entries are the user's.
+fn adds_and_priorities(w: &World) -> Vec<(bool, bool)> {
+    use crate::replica::write_queue;
+    let background = write_queue::background(&w.engine.storage.state).unwrap();
+    write_queue::entries(&w.engine.storage.state)
+        .unwrap()
+        .into_iter()
+        .map(|e| {
+            let add = matches!(
+                super::Mutation::parse(&e.payload),
+                Some(super::Mutation::AddToProject { .. })
+            );
+            (add, background.contains(&e.id))
+        })
+        .collect()
+}
+
+/// A new Project's open-issue adds go in the background, like auto-add's, the ones that waited
+/// for a first read too, while its own chain stays the user's (decision log, 2026-12-11).
+#[tokio::test]
+async fn a_new_projects_adds_go_in_the_background_and_its_chain_as_the_users() {
+    let w = world(2).await;
+    w.github.put_repo(web());
+    let mut other = issue(1, 0);
+    other.node_id = "I_W1".into();
+    other.repo = web();
+    w.github.put_issue(other);
+    w.engine
+        .set_sources(Sources {
+            repos: vec![repo(), web()],
+            projects: vec!["P".into()],
+        })
+        .await
+        .unwrap();
+
+    create(&w.engine, true).unwrap();
+    let queued = adds_and_priorities(&w);
+    assert_eq!(queued.iter().filter(|(add, _)| *add).count(), 3);
+    assert!(
+        queued.iter().all(|(add, background)| add == background),
+        "{queued:?}"
+    );
+
+    // Sends what is queued, reads kuxyy/web, then queues the add of its issue.
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(adds_and_priorities(&w), [(true, true)]);
+}
+
 /// The open issues of a repository pard has not finished reading are added once its first read
 /// ends, so none is left out (owner's decision, 2026-12-11); those already queued are not added
 /// twice.

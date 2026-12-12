@@ -439,6 +439,9 @@ pub(crate) fn propose_create(
     // The open issues of a repository pard has not finished reading are added when its first
     // read ends (`add_waiting_issues`), so none is left out.
     let mut waiting = Vec::new();
+    // The adds go in the background, like auto-add's: a change the user makes meanwhile goes
+    // before them (decision log, 2026-12-11). The chain before them stays the user's.
+    let mut adds = Vec::new();
     if add_open_issues {
         let mut read = Vec::new();
         for repo in &repos {
@@ -452,12 +455,17 @@ pub(crate) fn propose_create(
             changed.issues.push(issue.clone());
             let add = add_to(&id, issue);
             changed.extend(add.changed());
-            chain.push(add);
+            adds.push(add);
         }
     }
     let waiting = serde_json::to_string(&waiting).map_err(json_error)?;
-    let payloads = chain.iter().map(to_payload).collect::<Result<_, _>>()?;
-    write_queue::enqueue_all_and(&storage.state, payloads, move |c| {
+    let user = chain.iter().map(|m| (write_queue::Priority::User, m));
+    let background = adds.iter().map(|m| (write_queue::Priority::Background, m));
+    let payloads = user
+        .chain(background)
+        .map(|(priority, m)| Ok((priority, to_payload(m)?)))
+        .collect::<Result<_, DbError>>()?;
+    write_queue::enqueue_each_and(&storage.state, payloads, move |c| {
         c.execute(
             "INSERT OR IGNORE INTO source (kind, key, title) VALUES ('project', ?1, ?2)",
             (&id, &title),
@@ -553,7 +561,8 @@ pub(crate) fn add_waiting_issues(storage: &Storage) -> Result<Changed, DbError> 
         }
         let payloads = adds.iter().map(to_payload).collect::<Result<_, _>>()?;
         let still = serde_json::to_string(&still).map_err(json_error)?;
-        write_queue::enqueue_all_and(&storage.state, payloads, move |c| {
+        let background = write_queue::Priority::Background;
+        write_queue::enqueue_all_and_at(&storage.state, background, payloads, move |c| {
             if still == "[]" {
                 c.execute("DELETE FROM preference WHERE key = ?1", [&key])?;
             } else {
