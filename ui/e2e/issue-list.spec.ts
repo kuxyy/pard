@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { AVATAR, calls, EMPTY_SNAPSHOT, issueView, itemView, manySnapshot, mockIpc, projectView } from "./tauri-mock.ts";
+import { AVATAR, calls, EMPTY_SNAPSHOT, issueView, itemView, manySnapshot, mockIpc, projectView, snap } from "./tauri-mock.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -71,7 +71,7 @@ test("the list groups issues by status, in order, with counts and hides empty gr
   // Measurements from docs/design.md: 44 px rows, 36 px group headers.
   expect((await row.boundingBox())?.height).toBe(44);
   expect((await issues(page).locator(".group-row").first().boundingBox())?.height).toBe(36);
-  await page.screenshot({ path: "test-results/issue-list.png" });
+  await snap(page, "test-results/issue-list.png");
 });
 
 test("J/K and the arrows move the focus across groups, skipping headers", async ({ page }) => {
@@ -134,7 +134,7 @@ test("/ focuses the text filter, letters type there, and Esc clears it, then lea
   await page.keyboard.press("Backspace");
   await expect.poll(() => rowTexts(page)).toEqual(["[Todo1]", "kuxyy/pard#3", "[In progress1]", "kuxyy/pard#1"]);
   await expect(page.getByText("2 of 6")).toBeVisible();
-  await page.screenshot({ path: "test-results/issue-list-filtered.png" });
+  await snap(page, "test-results/issue-list-filtered.png");
 
   await page.keyboard.press("Escape");
   await expect(filter).toHaveValue("");
@@ -187,7 +187,7 @@ test("2,000 issues keep only the visible rows in the DOM and the focus in view",
   await expect(page.getByText("2000", { exact: true })).toBeVisible();
   const domRows = () => issues(page).locator(".issue-row, .group-row").count();
   expect(await domRows()).toBeLessThan(60);
-  await page.screenshot({ path: "test-results/issue-list-2000.png" });
+  await snap(page, "test-results/issue-list-2000.png");
 
   // Thirty rows down: the focus scrolled into view and the DOM still holds only a window.
   for (let n = 0; n < 30; n++) await page.keyboard.press("j");
@@ -225,7 +225,7 @@ test("the Display menu switches the priority icons between lines and bars and ke
   const menu = page.getByRole("menu", { name: "Display" });
   await expect(menu.getByRole("menuitemradio", { name: "Bars" })).toHaveAttribute("aria-checked", "true");
   await expect(menu.getByRole("menuitemradio", { name: "Bars" })).toBeFocused();
-  await page.screenshot({ path: "test-results/display-menu.png" });
+  await snap(page, "test-results/display-menu.png");
   await page.keyboard.press("ArrowDown");
   await expect(menu.getByRole("menuitemradio", { name: "Lines" })).toBeFocused();
   // The list underneath does not move while the menu has the keys.
@@ -236,7 +236,7 @@ test("the Display menu switches the priority icons between lines and bars and ke
   await expect(icon).toHaveAttribute("data-style", "Lines");
   await expect(page.getByRole("button", { name: "Display" })).toBeFocused();
   expect((await calls(page, "set_priority_icons")).map((c) => c.args)).toEqual([{ icons: "Lines" }]);
-  await page.screenshot({ path: "test-results/issue-list-lines.png" });
+  await snap(page, "test-results/issue-list-lines.png");
 
   // Esc closes without a change; a click picks.
   await page.getByRole("button", { name: "Display" }).click();
@@ -246,7 +246,7 @@ test("the Display menu switches the priority icons between lines and bars and ke
   await menu.getByRole("menuitemradio", { name: "Bars" }).click();
   await expect(icon).toHaveAttribute("data-style", "Bars");
   expect(await calls(page, "set_priority_icons")).toHaveLength(2);
-  await page.screenshot({ path: "test-results/issue-list-bars.png" });
+  await snap(page, "test-results/issue-list-bars.png");
 });
 
 /**
@@ -350,7 +350,7 @@ test("a Project's mapping drives the list: its Status order, Prioridade icons, t
   expect((await row("kuxyy/pard#1").boundingBox())?.height).toBe(44);
   await expect(row("kuxyy/pard#3").getByLabel("Assigned to hubot")).toHaveText("H");
   await expect(row("kuxyy/pard#2").locator(".row-assignees")).toHaveCount(0);
-  await page.screenshot({ path: "test-results/issue-list-mapped.png" });
+  await snap(page, "test-results/issue-list-mapped.png");
 
   // The cycle menu lists the Project's iterations in order, and filters.
   const cycle = page.getByRole("combobox", { name: "Filter by cycle" });

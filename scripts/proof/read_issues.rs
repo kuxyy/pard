@@ -95,9 +95,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await;
     println!("missing repository, links: {:?}", missing_links.err());
 
-    // "teste marco 0", the test Project.
+    let project_id =
+        std::env::var("PARD_TEST_PROJECT_ID").map_err(|_| "set PARD_TEST_PROJECT_ID")?;
     let project = |day: Option<&str>, etag: Option<String>| ProjectItemsQuery {
-        project_id: "PVT_kwHOBnx0ls4BvHsF".into(),
+        project_id: project_id.clone(),
         updated_since_day: day.map(str::to_string),
         after: None,
         etag,

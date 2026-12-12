@@ -1621,6 +1621,11 @@ mod tests {
         assert_eq!(fetched.comments.len(), 1);
         assert_eq!(fetched.comments[0].body, "Edited");
         assert_eq!(
+            engine.snapshot().unwrap().comments.len(),
+            3,
+            "replaced, not added"
+        );
+        assert_eq!(
             engine.fetch(Entity::Comments, &["IC_404".into()]).unwrap(),
             Snapshot::default()
         );

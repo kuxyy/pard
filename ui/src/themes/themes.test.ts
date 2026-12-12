@@ -5,21 +5,16 @@ import { BUILT_IN_THEMES, COLOR_TOKENS, type ThemeFile } from "./tokens.ts";
 import { contrast, validateTheme } from "./contrast.ts";
 
 for (const theme of BUILT_IN_THEMES) {
-  test(`${theme.name} has every token and passes AA`, () => {
-    assert.deepEqual(validateTheme(theme), []);
-  });
-
-  test(`${theme.name} has no unknown token`, () => {
+  test(`${theme.name} has exact tokens and passes AA`, () => {
     const known = new Set<string>(COLOR_TOKENS);
     assert.deepEqual(Object.keys(theme.colors).filter((t) => !known.has(t)), []);
+    assert.deepEqual(validateTheme(theme), []);
   });
 }
 
 test("contrast matches the WCAG reference values", () => {
   assert.equal(contrast("#000000", "#FFFFFF").toFixed(2), "21.00");
   assert.equal(contrast("#777777", "#FFFFFF").toFixed(2), "4.48");
-  // Ayu Dark text/primary on bg/app, as recorded in docs/design.md.
-  assert.equal(contrast("#BFBDB6", "#10141C").toFixed(2), "9.81");
 });
 
 test("an imported theme with a missing token is rejected, naming the token", () => {

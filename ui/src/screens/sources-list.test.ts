@@ -40,18 +40,9 @@ test("the search keeps rows that contain every word, ignoring case", () => {
   assert.equal(filterItems(items, "  ").length, 3);
 });
 
-test("save keeps a chosen source the engine no longer offers", () => {
-  const chosen = chosenKeys({ repos: ["gone/repo"], projects: [{ id: "PVT_1", title: "Roadmap" }] });
-  chosen.add("repo:kuxyy/pard");
-  assert.deepEqual(toSourcesView(chosen), {
-    repos: ["gone/repo", "kuxyy/pard"],
-    projects: [{ id: "PVT_1", title: "" }],
-  });
-});
-
-test("save sends each chosen Project with its title, kept when the engine no longer offers it", () => {
+test("save keeps unavailable sources and refreshes available Project titles", () => {
   const initial = {
-    repos: [],
+    repos: ["gone/repo"],
     projects: [
       { id: "PVT_1", title: "Old roadmap" },
       { id: "PVT_gone", title: "Lost access" },
@@ -65,14 +56,21 @@ test("save sends each chosen Project with its title, kept when the engine no lon
     ],
   });
   const chosen = chosenKeys(initial);
+  chosen.add("repo:kuxyy/pard");
   chosen.add("project:PVT_new");
-  assert.deepEqual(toSourcesView(chosen, titles).projects, [
-    { id: "PVT_1", title: "Roadmap" },
-    { id: "PVT_gone", title: "Lost access" },
-    { id: "PVT_new", title: "Design System" },
-  ]);
-  // Before the list loads, the titles chosen before are kept.
+  assert.deepEqual(toSourcesView(chosen, titles), {
+    repos: ["gone/repo", "kuxyy/pard"],
+    projects: [
+      { id: "PVT_1", title: "Roadmap" },
+      { id: "PVT_gone", title: "Lost access" },
+      { id: "PVT_new", title: "Design System" },
+    ],
+  });
+  // Before the list loads, the titles chosen before are kept; without a title map, titles default to empty.
   assert.deepEqual(toSourcesView(chosenKeys(initial), projectTitles(initial, null)).projects, initial.projects);
+  assert.deepEqual(toSourcesView(chosenKeys({ repos: [], projects: [{ id: "PVT_1", title: "Roadmap" }] })).projects, [
+    { id: "PVT_1", title: "" },
+  ]);
 });
 
 test("the mapping line names each role's field and offers the fields that can play it", () => {

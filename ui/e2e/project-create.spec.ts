@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, projectView } from "./tauri-mock.ts";
+import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, projectView, snap } from "./tauri-mock.ts";
 
 // pard's default Project, created from the sources picker, and a field added to an imported
 // Project (ADR-0011 decisions 2, 4 and 8). The engine's chain is tested in Rust; here only the
@@ -53,7 +53,7 @@ test("checking a repository offers its Project, created by keyboard with an edit
   // GitHub's auto-add is never a step: no link to GitHub here.
   await expect(panel).not.toContainText(/workflows|GitHub's auto-add/i);
   await expect(panel.getByRole("button", { name: /↗/ })).toHaveCount(0);
-  await page.screenshot({ path: "test-results/sources-new-project.png" });
+  await snap(page, "test-results/sources-new-project.png");
 
   // Tab goes from the list to the step; its keys are its own.
   await page.keyboard.press("Tab");
@@ -84,7 +84,7 @@ test("checking a repository offers its Project, created by keyboard with an edit
   });
   const hint = page.getByRole("status", { name: "New Project" });
   await expect(hint).toHaveText("Creating the Project “pard work” on GitHub…");
-  await page.screenshot({ path: "test-results/main-project-creating.png" });
+  await snap(page, "test-results/main-project-creating.png");
 
   // GitHub confirmed it: the hint points to the Project's settings in Sources, not to GitHub.
   const temporaryId = (created?.args as { temporaryId: string }).temporaryId;
@@ -95,7 +95,7 @@ test("checking a repository offers its Project, created by keyboard with an edit
   });
   await expect(hint).toHaveText("Project “pard work” created. How new issues get into it is set in Sources.Open SourcesDismiss");
   await expect(hint.getByRole("button", { name: /Workflows|↗/ })).toHaveCount(0);
-  await page.screenshot({ path: "test-results/main-project-created.png" });
+  await snap(page, "test-results/main-project-created.png");
   await hint.getByRole("button", { name: "Open Sources" }).click();
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
   expect(await calls(page, "open_workflows")).toHaveLength(0);
@@ -206,7 +206,7 @@ test("a field a chosen Project lacks is added only when asked, by click or keybo
   await expect(line).toHaveText(
     "Status: Status · Priority: not found Add it · Cycle: not found Add it · Estimate: not found Add it · Auto-add: on · Initial status: Project default",
   );
-  await page.screenshot({ path: "test-results/sources-add-field.png" });
+  await snap(page, "test-results/sources-add-field.png");
   await line.getByRole("button", { name: "Add the Priority field" }).click();
   expect((await calls(page, "add_project_field")).map((c) => c.args)).toEqual([
     { projectId: "PVT_plain", field: "Priority" },
@@ -303,7 +303,7 @@ test("auto-add is turned off and on per Project from its mapping line", async ({
   await toggle.click();
   const off = line.getByRole("button", { name: "Auto-add: off" });
   await expect(off).toHaveAttribute("aria-pressed", "false");
-  await page.screenshot({ path: "test-results/sources-auto-add-off.png" });
+  await snap(page, "test-results/sources-auto-add-off.png");
 
   // By keyboard: the button keeps its Enter, the list does not save.
   await off.focus();
@@ -361,7 +361,7 @@ test("the initial status for new issues is chosen per Project from its mapping l
     { projectId: "PVT_plan", optionId: "PVT_plan_status_2" },
   ]);
   expect(await calls(page, "set_sources")).toHaveLength(0);
-  await page.screenshot({ path: "test-results/sources-initial-status.png" });
+  await snap(page, "test-results/sources-initial-status.png");
 
   // A refusal goes back to what it was and says why.
   await answer(page, "set_initial_status", failure("state.db is locked"));
@@ -412,7 +412,7 @@ test("while GitHub's Item added to project is on, the initial status is GitHub's
     "GitHub's “Item added to project” sets the initial status; turn it off there to choose it in pard.",
   );
   await expect(note.getByRole("button", { name: "GitHub's auto-add ↗" })).toBeVisible();
-  await page.screenshot({ path: "test-results/sources-initial-status-by-github.png" });
+  await snap(page, "test-results/sources-initial-status-by-github.png");
 
   // Not learned yet: no status named.
   await answer(page, "fetch", { issues: [], project_items: [], projects: [{ ...plan, github_status: null }] });

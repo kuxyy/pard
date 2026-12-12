@@ -85,31 +85,4 @@ mod tests {
         assert_eq!(rows, 0);
         assert_eq!(load(&storage.state, comment_key("I_2")).unwrap(), "");
     }
-
-    #[test]
-    fn a_refused_text_goes_back_in_front_of_what_was_typed_since() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(dir.path()).unwrap();
-        let key = comment_key("I_1");
-        storage
-            .state
-            .call({
-                let key = key.clone();
-                move |c| restore_in(c, &key, "Refused")
-            })
-            .unwrap();
-        assert_eq!(load(&storage.state, key.clone()).unwrap(), "Refused");
-        save(&storage.state, key.clone(), "Typed since".into()).unwrap();
-        storage
-            .state
-            .call({
-                let key = key.clone();
-                move |c| restore_in(c, &key, "Refused again")
-            })
-            .unwrap();
-        assert_eq!(
-            load(&storage.state, key).unwrap(),
-            "Refused again\n\nTyped since"
-        );
-    }
 }

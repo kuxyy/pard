@@ -15,15 +15,9 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("the first screen shows the name and the header from the engine", async ({ page }) => {
+test("the shell starts in Ayu Dark with Geist and the header from the engine", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("pard");
-  await expect(page.getByText("less noise. more progress.")).toBeVisible();
-  await page.screenshot({ path: "test-results/shell.png" });
-});
-
-test("the shell starts in Ayu Dark with Geist", async ({ page }) => {
-  await page.goto("/");
   await expect(page.getByText("less noise. more progress.")).toBeVisible();
   const body = page.locator("body");
   await expect(body).toHaveCSS("background-color", computed(ayuDark.colors["bg/app"]));

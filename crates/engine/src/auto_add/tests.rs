@@ -178,31 +178,6 @@ async fn the_open_issues_the_project_lacks_are_added_with_its_first_status() {
     );
 }
 
-/// Decision 6: with "Item added to project" on, GitHub sets the status, so pard sends only the
-/// add.
-#[tokio::test]
-async fn with_item_added_to_project_on_pard_sets_no_status() {
-    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
-    choose(&w).await;
-
-    step(&w, 0).await;
-    let before = w.github.calls().len();
-    step(&w, 0).await;
-
-    assert_eq!(in_project(&w), ["I_1", "I_2", "I_3"]);
-    assert_eq!(
-        status_on_github(&w, "I_3"),
-        None,
-        "left to GitHub's workflow"
-    );
-    let sent: Vec<&str> = w.github.calls()[before..]
-        .iter()
-        .copied()
-        .filter(|c| !c.starts_with("list_"))
-        .collect();
-    assert_eq!(sent, ["add_to_project"]);
-}
-
 /// Never twice: an add already queued is not queued again on the next sync, and an item that
 /// reached the Project meanwhile (GitHub's own auto-add, say) settles the add without a call.
 #[tokio::test]
@@ -866,8 +841,16 @@ async fn with_item_added_on_github_decides_and_pard_learns_its_status() {
     assert_eq!(p.github_status, None, "not learned yet");
 
     step(&w, 0).await; // queues
+    let before = w.github.calls_len();
     step(&w, 0).await; // sends the add alone
+    assert_eq!(in_project(&w), ["I_1", "I_2", "I_3"]);
     assert_eq!(status_on_github(&w, "I_3"), None, "pard sent no status");
+    let sent: Vec<&str> = w.github.calls()[before..]
+        .iter()
+        .copied()
+        .filter(|c| !c.starts_with("list_"))
+        .collect();
+    assert_eq!(sent, ["add_to_project"]);
     assert_eq!(super_queue_len(&w.engine), 0);
 
     // GitHub's workflow puts Todo on the new item; the next read brings it.

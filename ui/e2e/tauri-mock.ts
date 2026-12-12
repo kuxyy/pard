@@ -372,3 +372,11 @@ export async function tokenRgb(page: Page, token: string): Promise<string> {
     return rgb;
   }, token);
 }
+
+/**
+ * Captures a review screenshot only when `E2E_SCREENSHOTS=1` is set, keeping default E2E runs fast
+ * while preserving every visual review artifact on demand.
+ */
+export async function snap(page: Page, path: string): Promise<void> {
+  if (process.env.E2E_SCREENSHOTS === "1") await page.screenshot({ path });
+}

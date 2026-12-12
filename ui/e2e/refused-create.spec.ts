@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, ROADMAP } from "./tauri-mock.ts";
+import { calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, ROADMAP, snap } from "./tauri-mock.ts";
 
 // A new issue GitHub refused (decision log 2026-12-11, a refused create): Enter on it, in the
 // list or the detail, opens the new-issue form again with what it was made with and GitHub's
@@ -82,7 +82,7 @@ test("Enter on a refused new issue opens the form with what it was made with and
   await expect(form(page).getByRole("combobox", { name: "Priority" }).locator("option:checked")).toHaveText("P1");
   await expect(form(page).getByRole("alert")).toHaveText(`GitHub refused this issue: ${REASON}`);
   expect((await calls(page, "refused_create"))[0]?.args).toEqual({ issueId: "new-refused" });
-  await page.screenshot({ path: "test-results/refused-create-form.png" });
+  await snap(page, "test-results/refused-create-form.png");
 
   await page.keyboard.type("Crash on start, again");
   await page.keyboard.press("Control+Enter");
@@ -143,7 +143,7 @@ test("Delete on a refused new issue asks first; Esc keeps it, Enter discards it 
   await page.keyboard.press("Delete");
   await expect(confirm(page)).toBeVisible();
   await expect(confirm(page).getByRole("button", { name: "Discard" })).toBeFocused();
-  await page.screenshot({ path: "test-results/refused-create-discard.png" });
+  await snap(page, "test-results/refused-create-discard.png");
   await page.keyboard.press("Escape");
 
   await expect(confirm(page)).toHaveCount(0);

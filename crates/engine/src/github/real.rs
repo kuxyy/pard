@@ -2870,7 +2870,7 @@ mod tests {
 
     fn change(option: Option<&str>) -> ItemFieldChange {
         ItemFieldChange {
-            project_id: "PVT_kwHOBnx0ls4BvHsF".into(),
+            project_id: "PVT_test_1".into(),
             item_id: "PVTI_1".into(),
             field_id: "PVTSSF_priority".into(),
             option_id: option.map(str::to_string),
@@ -2912,7 +2912,7 @@ mod tests {
         assert_eq!(item.usage, Usage::graphql(MUTATION_POINTS));
         let item = item.value;
         assert_eq!(item.node_id, "PVTI_1");
-        assert_eq!(item.project_id, "PVT_kwHOBnx0ls4BvHsF");
+        assert_eq!(item.project_id, "PVT_test_1");
         assert_eq!(item.content_id.as_deref(), Some("I_kwDOQ"));
         assert_eq!(item.updated_at, "2026-12-10T15:00:01Z");
         let fields: Vec<(&str, &str)> = item

@@ -142,8 +142,11 @@ function fakeEngine() {
   };
 }
 
-/** Lets every settled promise run its callbacks. */
-const settle = () => new Promise((r) => setTimeout(r, 0));
+/** Lets every settled microtask run its callbacks without real timers. */
+const settle = async () => {
+  await Promise.resolve();
+  await Promise.resolve();
+};
 
 /** The oldest question the engine was asked and has not answered. */
 async function asked(engine: ReturnType<typeof fakeEngine>) {
@@ -176,12 +179,13 @@ test("a change heard before the snapshot arrived is fetched after it", async () 
   assert.equal(issueById(last.store, "I_2")?.title, "Renamed");
 });
 
-test("fetches apply in the order the changes came, whatever the order of the answers", async () => {
+test("fetches serialize in the order the changes came", async () => {
   const engine = fakeEngine();
   let state: StoreState | undefined;
   const sync = storeSync(engine.source, (s) => (state = s));
-  void sync.load();
+  const loading = sync.load();
   (await asked(engine)).resolve(SNAPSHOT);
+  await loading;
   const first = sync.changed("Issues", ["I_1"]);
   const second = sync.changed("Issues", ["I_1"]);
   await settle();
@@ -344,4 +348,59 @@ test("a new issue has a temporary key, and keys follow it once GitHub gives it a
 
   assert.equal(followKey(after, "kuxyy/pard#new-2", renamed), undefined, "a refused one that left");
   assert.equal(followKey(after, "kuxyy/pard#3", renamed), undefined);
+});
+
+test("two overlapping edits settling out of order replay in UI order across a snapshot reload", async () => {
+  const engine = fakeEngine();
+  let state: StoreState | undefined;
+  const sync = storeSync(engine.source, (s) => (state = s));
+  const loading = sync.load();
+  (await asked(engine)).resolve(SNAPSHOT);
+  await loading;
+
+  const doneFirst = sync.edit(setStatus("In progress"));
+  const doneSecond = sync.edit(setStatus("Done"));
+  assert.equal(statusOf(state), "Done");
+
+  // A second snapshot starts while both edits are still in flight; first edit settles before second.
+  const reload = sync.load();
+  doneFirst();
+  (await asked(engine)).resolve(SNAPSHOT);
+  await reload;
+  assert.equal(statusOf(state), "Done", "the second edit still replays over the reloaded snapshot");
+
+  // Once the second edit also settles, the next authoritative fetch wins.
+  doneSecond();
+  const refresh = sync.changed("ProjectItems", ["PVTI_P_1"]);
+  (await asked(engine)).resolve(itemsAnswer("Todo"));
+  await refresh;
+  assert.equal(statusOf(state), "Todo");
+});
+
+test("a failed initial load recovers on retry and stop suppresses queued fetches", async () => {
+  const engine = fakeEngine();
+  const states: StoreState[] = [];
+  const sync = storeSync(engine.source, (s) => states.push(s));
+
+  const failed = sync.load();
+  (await asked(engine)).reject("disk busy");
+  await failed;
+  assert.equal(states.at(-1)?.loaded, false);
+  assert.equal(states.at(-1)?.problem, "disk busy");
+
+  const retry = sync.load();
+  (await asked(engine)).resolve(SNAPSHOT);
+  await retry;
+  assert.equal(states.at(-1)?.loaded, true);
+  assert.equal(states.at(-1)?.problem, null);
+
+  // Queue two changes, stop before the first finishes: the second must never hit the engine.
+  const first = sync.changed("Issues", ["I_1"]);
+  const second = sync.changed("Issues", ["I_2"]);
+  const q = await asked(engine);
+  sync.stop();
+  q.resolve({ issues: [issue(1, "Late")], project_items: [], projects: [], comments: [] });
+  await Promise.all([first, second]);
+  assert.equal(engine.pending.length, 0, "queued fetch suppressed after stop");
+  assert.equal(issueById(states.at(-1)?.store ?? EMPTY_STORE, "I_1")?.title, "Issue 1", "no publish after stop");
 });

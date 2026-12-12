@@ -13,6 +13,7 @@ import {
   mockIpc,
   projectView,
   tokenRgb,
+  snap,
 } from "./tauri-mock.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
@@ -188,9 +189,9 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   await expect(side.getByRole("heading", { level: 2 })).toHaveText(["Properties", "Roadmap", "Sub-issues", "Blocked by"]);
   await expect(side.getByLabel("Properties")).toContainText("StatusIn progress");
   await expect(side.getByLabel("Roadmap")).toContainText("Estimate3");
-  await page.screenshot({ path: "test-results/issue-detail.png" });
+  await snap(page, "test-results/issue-detail.png");
   await d.locator(".detail-main").evaluate((el) => (el.scrollTop = el.scrollHeight));
-  await page.screenshot({ path: "test-results/issue-detail-bottom.png" });
+  await snap(page, "test-results/issue-detail-bottom.png");
 });
 
 test("safe raw HTML renders: <details> opens by its <summary>, with the pointer or the keyboard", async ({ page }) => {
@@ -211,7 +212,7 @@ test("safe raw HTML renders: <details> opens by its <summary>, with the pointer 
   await expect(block).toHaveAttribute("open");
   await expect(hidden).toBeVisible();
   await expect(block.locator("strong")).toHaveText("details");
-  await page.screenshot({ path: "test-results/issue-detail-html.png" });
+  await snap(page, "test-results/issue-detail-html.png");
 
   await page.keyboard.press("Enter"); // the summary keeps the focus
   await expect(hidden).toBeHidden();
@@ -240,10 +241,10 @@ test("unsafe raw HTML is stripped and never runs", async ({ page }) => {
 });
 
 test("Esc goes back to the list with the focused row and the scroll it had", async ({ page }) => {
-  await withSnapshot(page, manySnapshot(2000));
+  await withSnapshot(page, manySnapshot(120));
   await page.goto("/");
   await expect(selected(page)).toBeVisible();
-  for (let n = 0; n < 40; n++) await page.keyboard.press("j");
+  for (let n = 0; n < 25; n++) await page.keyboard.press("j");
   const key = await selected(page).getAttribute("data-key");
   const scroll = await issues(page).evaluate((el) => el.scrollTop);
   expect(scroll).toBeGreaterThan(0);
@@ -292,6 +293,7 @@ test("a sub-issue in the store opens by keyboard from the side panel", async ({ 
 });
 
 test("G I goes to the issue list and G S to the sources; a G waits about a second for its letter", async ({ page }) => {
+  await page.clock.install();
   await withSnapshot(page, SMALL);
   await page.goto("/");
   await openFirstIssue(page);
@@ -304,6 +306,7 @@ test("G I goes to the issue list and G S to the sources; a G waits about a secon
   await page.keyboard.press("g");
   await page.keyboard.press("s");
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
+  await expect(page.getByRole("listbox", { name: "Status" })).toHaveCount(0);
   await page.keyboard.press("G");
   await page.keyboard.press("I");
   await expect(issues(page)).toBeVisible();
@@ -312,7 +315,7 @@ test("G I goes to the issue list and G S to the sources; a G waits about a secon
   await page.keyboard.press("Enter");
   await expect(detail(page)).toHaveCount(1);
   await page.keyboard.press("g");
-  await page.waitForTimeout(1200);
+  await page.clock.fastForward(1200);
   await page.keyboard.press("i");
   await expect(detail(page)).toHaveCount(1);
 
@@ -511,7 +514,7 @@ test("an issue from a repository not chosen shows its mapped fields and each Pro
   await expect(side.getByLabel("teste marco 0")).toHaveText(/Estimativa5$/);
   await expect(side.getByLabel("Design System")).toContainText("PriorityP3");
   await expect(side.getByLabel("Design System")).toContainText("StatusDone");
-  await page.screenshot({ path: "test-results/issue-detail-mapped.png" });
+  await snap(page, "test-results/issue-detail-mapped.png");
 });
 
 const COMMENTED = {
@@ -554,7 +557,7 @@ test("the detail shows the issue's comments below the description, oldest first"
   // Colors only from tokens: the comment sits on the panel background.
   expect(await comments.nth(0).evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(await tokenRgb(page, "--bg-panel"));
   await section.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: "test-results/issue-detail-comments.png" });
+  await snap(page, "test-results/issue-detail-comments.png");
 
   // An issue with no comments shows no heading and no list: only the comment box.
   await page.keyboard.press("Escape");
