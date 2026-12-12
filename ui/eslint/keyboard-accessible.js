@@ -3,6 +3,7 @@
 //    keyboard-managed composite ARIA role (such as role="option"), or onKeyDown + tabIndex.
 // 2. Positive tabIndex values are forbidden (they break natural Tab order).
 // 3. <button> must declare an explicit type ("button", "submit" or "reset").
+// 4. A button can still receive click focus with tabIndex={-1}. Keep it in the accessibility tree.
 
 const NON_INTERACTIVE_TAGS = new Set([
   "div",
@@ -102,6 +103,18 @@ export const keyboardAccessible = {
       JSXOpeningElement(opening) {
         if (opening.name.type !== "JSXIdentifier") return;
         const tag = opening.name.name;
+
+        const hidden = getAttr(opening, "aria-hidden");
+        if (tag === "button" && hidden && (
+          hidden.value === null || staticString(hidden) === "true" ||
+          (hidden.value.type === "JSXExpressionContainer" &&
+            hidden.value.expression.type === "Literal" && hidden.value.expression.value === true)
+        )) {
+          context.report({
+            node: hidden,
+            message: "Remove aria-hidden from the button. For a decorative mark inside a keyboard-managed option, use a span and handle selection on the option.",
+          });
+        }
 
         // 1. Positive tabIndex breaks natural keyboard focus order.
         const tabIndexAttr = getAttr(opening, "tabIndex");

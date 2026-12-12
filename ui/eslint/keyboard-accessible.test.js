@@ -13,6 +13,8 @@ const tester = new RuleTester({
 
 tester.run("keyboard-accessible", keyboardAccessible, {
   valid: [
+    'const mark = <span className="checkbox" aria-hidden="true" />;',
+    'const visible = <button type="button" aria-hidden={false}>Open</button>;',
     'const a = <button type="button" onClick={save}>Save</button>;',
     'const b = <button type="submit">Create</button>;',
     'const c = <button {...props}>Spread</button>;',
@@ -24,6 +26,14 @@ tester.run("keyboard-accessible", keyboardAccessible, {
     'const i = <a href="https://github.com/kuxyy/pard" onClick={stop}>Docs</a>;',
   ],
   invalid: [
+    {
+      code: 'const mark = <button type="button" tabIndex={-1} aria-hidden="true" />;',
+      errors: [{ message: /Remove aria-hidden/ }],
+    },
+    {
+      code: 'const hidden = <button type="button" aria-hidden={true}>Edit</button>;',
+      errors: [{ message: /Remove aria-hidden/ }],
+    },
     {
       code: "const a = <div onClick={open}>Issue #1</div>;",
       errors: [{ message: /Use a <button type="button"> instead of a clickable <div>/ }],

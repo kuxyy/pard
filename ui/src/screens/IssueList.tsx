@@ -1036,9 +1036,7 @@ function IssueRow({
         if (!(e.target instanceof Element && e.target.closest(".row-check"))) onOpen();
       }}
     >
-      <button
-        type="button"
-        tabIndex={-1}
+      <span
         className={`row-check checkbox${checked ? " checked" : ""}`}
         aria-hidden="true"
       />
