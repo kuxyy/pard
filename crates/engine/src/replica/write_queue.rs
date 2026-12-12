@@ -816,10 +816,21 @@ pub(crate) fn enqueue_all_and_at(
     payloads: Vec<String>,
     also: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<()> + Send + 'static,
 ) -> Result<Vec<MutationId>, DbError> {
+    let payloads = payloads.into_iter().map(|p| (priority, p)).collect();
+    enqueue_each_and(state, payloads, also)
+}
+
+/// [`enqueue_all_and`] with a priority per mutation: a new Project's chain goes as the user's,
+/// and the adds of its open issues in the background.
+pub(crate) fn enqueue_each_and(
+    state: &Writer,
+    payloads: Vec<(Priority, String)>,
+    also: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<()> + Send + 'static,
+) -> Result<Vec<MutationId>, DbError> {
     state.call(move |c| {
         let tx = c.transaction()?;
         let mut ids = Vec::with_capacity(payloads.len());
-        for payload in payloads {
+        for (priority, payload) in payloads {
             tx.execute(
                 "INSERT INTO write_queue (state, payload, priority) VALUES ('pending', ?1, ?2)",
                 params![payload, priority.level()],

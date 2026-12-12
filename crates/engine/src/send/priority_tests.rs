@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use super::FieldRole;
 use super::tests::{START, World, field, open, queue_len, set, shown};
+use super::{Action, FieldRole};
 use crate::clock::{FakeClock, Timestamp};
 use crate::github::fake::scenario::{issue, project, project_item, repo, single_select};
 use crate::github::{FakeGithub, RateReading, RateResource};
@@ -16,6 +16,18 @@ use crate::{Attention, Sources};
 /// `advance` reads them and auto-add queues an add and a `Backlog` status for each of them, in the
 /// background, with nothing sent yet.
 async fn queued_adds(outside: u64) -> World {
+    let w = with_outside(outside, true).await;
+    let outside = i64::try_from(outside).unwrap();
+    assert_eq!(
+        queue_len(&w.engine),
+        2 * outside,
+        "an add and a status each"
+    );
+    w
+}
+
+/// [`queued_adds`]'s Project P and issues, read once, with P's auto-add on or off.
+async fn with_outside(outside: u64, auto_add: bool) -> World {
     let dir = tempfile::tempdir().unwrap();
     let github = Arc::new(FakeGithub::signed_in("octo"));
     let clock = Arc::new(FakeClock::at(START));
@@ -42,10 +54,9 @@ async fn queued_adds(outside: u64) -> World {
         })
         .await
         .unwrap();
+    engine.set_auto_add("P", auto_add).unwrap();
     let first = engine.advance(Attention::Focused).await;
     assert_eq!(first.failed, []);
-    let outside = i64::try_from(outside).unwrap();
-    assert_eq!(queue_len(&engine), 2 * outside, "an add and a status each");
     World {
         dir,
         github,
@@ -61,7 +72,12 @@ fn write_requests(w: &World, from: usize) -> usize {
         .filter(|c| {
             matches!(
                 **c,
-                "batch_project_item_writes" | "set_item_field" | "add_to_project"
+                "batch_project_item_writes"
+                    | "set_item_field"
+                    | "add_to_project"
+                    | "create_project"
+                    | "set_field_options"
+                    | "create_field"
             )
         })
         .count()
@@ -168,5 +184,31 @@ async fn background_writes_stop_at_80_percent_of_the_minute_while_user_writes_st
     assert!(
         write_requests(&w, calls) > 0,
         "auto-add goes on once the minute frees"
+    );
+}
+
+#[tokio::test]
+async fn a_user_status_change_goes_before_the_300_adds_a_new_project_queued() {
+    let w = with_outside(300, false).await;
+    w.engine
+        .execute(Action::CreateProject {
+            temporary_id: "new-roadmap".into(),
+            title: "Roadmap".into(),
+            repos: vec![repo()],
+            add_open_issues: true,
+        })
+        .unwrap();
+    set(&w.engine, 1, FieldRole::Status, Some("In Progress"));
+    let calls = w.github.calls().len();
+    // The creation chain (the Project, its Status options, three fields), then one request.
+    graphql_empty_after(&w, 6);
+
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(write_requests(&w, calls), 6);
+    assert_eq!(
+        on_github(&w, 1, "Status").as_deref(),
+        Some("In Progress"),
+        "the user's change went right after the creation chain, before its adds"
     );
 }
