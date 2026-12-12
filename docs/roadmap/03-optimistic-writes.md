@@ -27,7 +27,7 @@ Change issues from the app with the UI responding immediately.
 ## Questions and risks
 
 - Mutations that don't return every field the cache stores. Checked for issue edits, close and reopen, creates, comments and Project field values: each returns them with the right selection ([API proof](../api-proof.md#issue-writes)). Still open: how the Sender recovers a create that timed out (proposed there).
-- Confirm with GitHub's auto-add turned on by hand in the test Project that its items show the `github-project-automation` bot as creator and that editing the workflow changes its `updatedAt` (ADR-0013 decision 7).
+- Whether GitHub's auto-add can be recognized (ADR-0013 decision 7). Answered ([API proof](../api-proof.md#auto-add)): its items show `github-project-automation[bot]` as creator on the REST items page; turning the workflow off and on moves its `updatedAt`, but editing its filter does not, so a filter edit is not seen (decision log, proposed to the owner).
 - Which Project calls the API allows (create with fields and options, link repositories, enable the built-in workflows) and whether the GitHub App's permissions cover them: an API proof before the Project writes.
 
 ## References

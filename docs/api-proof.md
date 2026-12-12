@@ -89,6 +89,20 @@ Done on 2026-12-11 with `scripts/proof/project_create.rs` (`cargo run -p engine 
 | What does a second field with a taken name do? | Refused: `Name has already been taken`. A lost field create is therefore looked up by name before it is sent again. |
 | Linking a repository the Project already has? | Answers the repository, no error. pard still skips it when the cache shows the link. |
 
+### Auto-add
+
+Milestone 3, slice 6 (ADR-0013 decisions 6 and 7). Done on 2026-12-11 (00:54 to 01:13 UTC on the 12th) with `scripts/proof/auto_add.rs` (`cargo run -p engine --example auto_add`) on the test Project "teste marco 0", where the owner turned "Auto-add to project" on by hand (filter `is:issue` on `kuxyy/pard`). The proof created a test issue (#11), polled the Project's REST items every 2 s, then removed the item and deleted the issue; the workflow edits were made by the owner on github.com and read back with `ProjectV2.workflows`.
+
+| Question | Answer |
+|---|---|
+| Does the Project read bring the workflows? | Yes: `workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }` in the layout query, no extra point. "Auto-add to project" read `enabled: true`, `createdAt` = `updatedAt` = `2026-12-12T00:54:20Z`. |
+| Who shows as the creator of an item GitHub's auto-add made? | The REST item (`GET users/{login}/projectsV2/{n}/items`) has `creator` and `created_at`: `creator.login` is `github-project-automation[bot]`, `type` `Bot`. In GraphQL the item's `creator` is `github-project-automation` (`__typename` `Bot`). pard reads the REST page it already reads, so knowing who added an item costs nothing. |
+| How fast? | The issue was created at 00:56:54Z and its item at 00:56:57Z, visible in the REST items 4.9 s after the issue was sent; "Item added to project" set `Todo` on it. One 25 s cycle is enough room. |
+| Can a sub-issue be told apart from the item? | Not from the item: its issue `content` has no `parent_issue_url` key. pard uses the sub-issue links it already reads (`issue_link`). |
+| Does editing the workflow change `updatedAt`? | **No** for an edit of its filter (`is:issue` to `is:issue is:open`): `updatedAt` stayed `00:54:20Z`, read 3 times over 45 s. **Yes** for turning it off and on (about 01:12 UTC): `enabled` read `false` while off, then `true` with `updatedAt` `2026-12-12T01:12:11Z`; `id` (`PWF_lAHOBnx0ls4BvHsFzgg-mlA`) and `createdAt` did not change. |
+
+Consequences: pard learns from the creator and `created_at` of each issue item on the items page, counting only items made after the workflow's `updatedAt`. It forgets what it learned when it sees the workflow off, or with another `id`, `createdAt` or `updatedAt`. A change to the workflow's filter is not observable, so pard keeps what it learned after such an edit; the decision log row of 2026-12-11 proposes this narrower reading of decision 7's "edited" to the owner. The layout, with its workflows, is read again on the links' interval (10 min focused, 1 h in the background), so a workflow turned off is seen within that time.
+
 ## Issue writes
 
 Milestone 3 pre-work ([ADR-0005](adr/0005-optimistic-writes-without-refetch.md), [ADR-0008](adr/0008-engine-facade-and-replica.md)). Done on 2026-12-11 with `scripts/proof/issue_writes.rs` (`cargo run -p engine --example issue_writes`), run twice, against test issues #1 and #3 of `kuxyy/pard` and the test Project "teste marco 0". #3 is the test issue outside the Project, so closing it does not run the Project's "Item closed" workflow. Each run created two issues (#6 to #9) and deleted them at the end with `deleteIssue` (the owner is an admin of the repository; a deleted issue answers `410 Gone` and leaves a gap in the numbers). Everything was undone, and a final read checked it: #1 to #3 have the same title, body, state, labels and assignees, no comment of the proof is left on #1, and the Project has the same 2 items with the same field values. What can't be undone: the issues' `updatedAt` and timeline (edit history, closed and reopened events), #3's `stateReason` is now `REOPENED`, and #1's Project item `updatedAt` moved.
