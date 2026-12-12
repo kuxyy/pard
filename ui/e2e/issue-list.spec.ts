@@ -93,6 +93,25 @@ test("J/K and the arrows move the focus across groups, skipping headers", async 
   await expect(issues(page)).toHaveAttribute("aria-activedescendant", (await selected(page).getAttribute("id")) ?? "");
 });
 
+test("rapid J/K presses in the same tick move one issue per press", async ({ page }) => {
+  await withSnapshot(page, SMALL, ["PVT_roadmap", "PVT_other"]);
+  await page.goto("/");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
+
+  // Dispatch two keydowns synchronously before React re-renders and re-binds the effect.
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", cancelable: true }));
+  });
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", cancelable: true }));
+  });
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
+});
+
 test("/ focuses the text filter, letters type there, and Esc clears it, then leaves it", async ({ page }) => {
   await withSnapshot(page, SMALL, ["PVT_roadmap", "PVT_other"]);
   await page.goto("/");
