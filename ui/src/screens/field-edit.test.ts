@@ -277,3 +277,21 @@ test("bulkEditPlan shows a note when no selected issue has the field, and checks
   assert.equal(shared.kind, "menu");
   assert.equal((shared as { target: BulkEditTarget }).target.current?.name, "Todo");
 });
+
+test("bulk status never guesses between two columns with the same meaning", () => {
+  const data = loadStore({
+    issues: [issue(1), issue(2)], comments: [],
+    project_items: [item(1, "A", {}), item(2, "B", {})],
+    projects: [
+      project("A", "Alpha", { status: [["Working", "InProgress"]] }),
+      project("B", "Beta", { status: [["Building", "InProgress"], ["Review", "InProgress"]] }),
+    ],
+  });
+  const plan = bulkEditPlan(data, ["kuxyy/pard#1", "kuxyy/pard#2"], "Status", ["A", "B"]);
+  assert.ok(plan.kind === "menu");
+  const working = plan.target.choices.find((choice) => choice.name === "Working");
+  assert.ok(working);
+  const result = resolveBulkChoice(plan.target, working);
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(result.updates.map((update) => update.projectId), ["A"]);
+});

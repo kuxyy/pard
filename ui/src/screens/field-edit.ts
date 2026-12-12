@@ -332,7 +332,7 @@ function mergeChoices(projects: readonly Project[], role: FieldRole): FieldChoic
  * Project:
  * 1. Clearing choice (`id === null`) clears every eligible item that is currently set.
  * 2. Exact option name match (case-insensitive) in the item's Project.
- * 3. Semantic fallback: same `StatusMeaningView` (for Status) or `PriorityLevelView` (for Priority).
+ * 3. Semantic fallback only when the meaning or level identifies exactly one option.
  * 4. Otherwise skipped (never sends an optionId belonging to another Project).
  */
 export function resolveBulkChoice(
@@ -360,13 +360,13 @@ export function resolveBulkChoice(
       continue;
     }
 
-    const matched =
-      item.options.find((o) => same(o.name, choice.name)) ??
-      (target.role === "Status" && choice.meaning != null
-        ? item.options.find((o) => o.meaning === choice.meaning)
-        : target.role === "Priority" && choice.priorityLevel != null
-          ? item.options.find((o) => o.priorityLevel === choice.priorityLevel)
-          : undefined);
+    let matched = item.options.find((o) => same(o.name, choice.name));
+    if (!matched) {
+      const alternatives = item.options.filter((option) => target.role === "Status"
+        ? choice.meaning != null && option.meaning === choice.meaning
+        : choice.priorityLevel != null && option.priorityLevel === choice.priorityLevel);
+      if (alternatives.length === 1) matched = alternatives[0];
+    }
 
     if (matched === undefined) {
       skipped++;
