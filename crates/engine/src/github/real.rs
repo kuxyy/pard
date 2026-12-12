@@ -19,7 +19,7 @@ mod comment_writes;
 pub(crate) mod issue_fields;
 mod project_writes;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, RwLock};
 
 use reqwest::StatusCode;
@@ -61,12 +61,48 @@ pub struct RealGithub {
     /// Repository `owner/name` → its `node_id`, which `createIssue` takes. Found once per run.
     repo_ids: Mutex<HashMap<String, String>>,
     /// Repository `owner/name` → its labels and assignable users with GraphQL ids. Found once per
-    /// run (refreshed once if a requested label is missing).
+    /// run, read again when a requested label is missing and after GitHub does not find an id in
+    /// a write ([`RealGithub::forget_ids`]).
     repo_options: Mutex<HashMap<String, issue_fields::CachedRepoOptions>>,
     /// Lowercase user login → GraphQL `node_id`. Filled from `repo_options` and `user(login:)`.
     user_ids: Mutex<HashMap<String, String>>,
     /// The signed-in user's login, which the lookup of a create lists by. Found once per run.
     login: Mutex<Option<String>>,
+    /// Tests only: GraphQL answers given in order instead of asking GitHub.
+    #[cfg(test)]
+    script: Mutex<Option<Script>>,
+}
+
+/// What the id lookups of one request have done so far.
+struct Lookups {
+    /// What they spent, kept when a name is not found.
+    usage: Usage,
+    /// Repositories whose catalog was read for this request: another miss does not read it again.
+    read: BTreeSet<String>,
+    /// Lowercase logins GitHub has no user for.
+    unknown_users: BTreeSet<String>,
+}
+
+impl Lookups {
+    fn new() -> Lookups {
+        Lookups {
+            usage: Usage::NONE,
+            read: BTreeSet::new(),
+            unknown_users: BTreeSet::new(),
+        }
+    }
+
+    fn spend(&mut self, usage: Usage) {
+        self.usage = self.usage.plus(usage);
+    }
+}
+
+/// What a test's adapter answers and was asked.
+#[cfg(test)]
+#[derive(Default)]
+struct Script {
+    answers: std::collections::VecDeque<String>,
+    asked: Vec<serde_json::Value>,
 }
 
 impl RealGithub {
@@ -80,7 +116,26 @@ impl RealGithub {
             repo_options: Mutex::new(HashMap::new()),
             user_ids: Mutex::new(HashMap::new()),
             login: Mutex::new(None),
+            #[cfg(test)]
+            script: Mutex::new(None),
         }
+    }
+
+    /// The next scripted answer, when the test set any. A script that ran out answers an error,
+    /// so a test never reaches the network.
+    #[cfg(test)]
+    fn scripted(&self, variables: &serde_json::Value) -> Option<Result<Answer, GithubError>> {
+        let mut script = self.script.lock().ok()?;
+        let script = script.as_mut()?;
+        script.asked.push(variables.clone());
+        Some(match script.answers.pop_front() {
+            Some(body) => Ok(Answer {
+                status: StatusCode::OK,
+                headers: HeaderMap::new(),
+                body,
+            }),
+            None => Err(GithubError::Unexpected("the script ran out".into())),
+        })
     }
 
     /// After a refresh: the old token stops working.
@@ -150,6 +205,10 @@ impl RealGithub {
         query: &str,
         variables: serde_json::Value,
     ) -> Result<Answer, GithubError> {
+        #[cfg(test)]
+        if let Some(answer) = self.scripted(&variables) {
+            return answer;
+        }
         let request = self
             .http
             .post(format!("{API}/graphql"))
@@ -168,6 +227,10 @@ impl RealGithub {
         query: &str,
         variables: serde_json::Value,
     ) -> Result<Answer, GithubError> {
+        #[cfg(test)]
+        if let Some(answer) = self.scripted(&variables) {
+            return answer;
+        }
         let request = self
             .http
             .post(format!("{API}/graphql"))
@@ -307,17 +370,16 @@ impl RealGithub {
         })
     }
 
-    /// Resolves label names in `repo` to GraphQL label `node_id`s, refreshing the repo's label
-    /// cache once if any name is missing.
+    /// Resolves label names in `repo` to GraphQL label `node_id`s, reading the repository's
+    /// catalog again, once per request, when a name is not in the copy in memory.
     async fn resolve_label_ids(
         &self,
         repo: &RepoRef,
         names: &[String],
-    ) -> Result<Metered<Vec<String>>, GithubError> {
-        let mut usage = Usage::NONE;
-        let cached = self.cached_repo_options(repo, false).await?;
-        usage = usage.plus(cached.usage);
-        let lookup = |opts: &issue_fields::CachedRepoOptions| -> Result<Vec<String>, String> {
+        lookups: &mut Lookups,
+    ) -> Result<Vec<String>, GithubError> {
+        let key = repo.full_name();
+        let lookup = |opts: &issue_fields::CachedRepoOptions| {
             names
                 .iter()
                 .map(|name| {
@@ -325,25 +387,23 @@ impl RealGithub {
                         .iter()
                         .find(|l| l.name.eq_ignore_ascii_case(name))
                         .map(|l| l.id.clone())
-                        .ok_or_else(|| name.clone())
+                        .ok_or_else(|| GithubError::NotFound(format!("label {name} in {key}")))
                 })
-                .collect()
+                .collect::<Result<Vec<_>, _>>()
         };
+        let cached = self.cached_repo_options(repo, false).await?;
+        lookups.spend(cached.usage);
+        if cached.usage != Usage::NONE {
+            lookups.read.insert(key.clone());
+        }
         match lookup(&cached.value) {
-            Ok(ids) => Ok(Metered { value: ids, usage }),
-            Err(_) if cached.usage == Usage::NONE => {
-                // Came from memory: refresh once in case the label was created recently.
+            // Came from memory: the label may have been created since.
+            Err(_) if lookups.read.insert(key.clone()) => {
                 let refreshed = self.cached_repo_options(repo, true).await?;
-                usage = usage.plus(refreshed.usage);
-                let ids = lookup(&refreshed.value).map_err(|missing| {
-                    GithubError::NotFound(format!("label {missing} in {}", repo.full_name()))
-                })?;
-                Ok(Metered { value: ids, usage })
+                lookups.spend(refreshed.usage);
+                lookup(&refreshed.value)
             }
-            Err(missing) => Err(GithubError::NotFound(format!(
-                "label {missing} in {}",
-                repo.full_name()
-            ))),
+            found => found,
         }
     }
 
@@ -353,34 +413,28 @@ impl RealGithub {
         &self,
         repo: &RepoRef,
         logins: &[String],
-    ) -> Result<Metered<Vec<String>>, GithubError> {
-        let mut usage = Usage::NONE;
+        lookups: &mut Lookups,
+    ) -> Result<Vec<String>, GithubError> {
         let mut ids = Vec::with_capacity(logins.len());
         let mut repo_loaded = false;
         for login in logins {
             let key = login.to_lowercase();
-            if let Some(id) = self
-                .user_ids
-                .lock()
-                .ok()
-                .and_then(|users| users.get(&key).cloned())
-            {
+            let what = format!("user {login}");
+            if let Some(id) = self.known_user(&key) {
                 ids.push(id);
                 continue;
             }
             if !repo_loaded {
                 let opts = self.cached_repo_options(repo, false).await?;
-                usage = usage.plus(opts.usage);
+                lookups.spend(opts.usage);
                 repo_loaded = true;
-                if let Some(id) = self
-                    .user_ids
-                    .lock()
-                    .ok()
-                    .and_then(|users| users.get(&key).cloned())
-                {
+                if let Some(id) = self.known_user(&key) {
                     ids.push(id);
                     continue;
                 }
+            }
+            if lookups.unknown_users.contains(&key) {
+                return Err(GithubError::NotFound(what));
             }
             let answer = self
                 .graphql(
@@ -388,18 +442,44 @@ impl RealGithub {
                     serde_json::json!({ "login": login }),
                 )
                 .await?;
-            let what = format!("user {login}");
-            let user = read_graphql(&answer, &what, |body| {
+            let user = match read_graphql(&answer, &what, |body| {
                 issue_fields::parse_user_id(body, login)
-            })?;
-            usage = usage.plus(user.usage);
+            }) {
+                Ok(user) => user,
+                Err(error) => {
+                    if matches!(error, GithubError::NotFound(_)) {
+                        // The answer carries the error alone: the query's one point was spent.
+                        lookups.spend(Usage::graphql(1));
+                        lookups.unknown_users.insert(key);
+                    }
+                    return Err(error);
+                }
+            };
+            lookups.spend(user.usage);
             if let Ok(mut users) = self.user_ids.lock() {
                 users.insert(user.value.login.to_lowercase(), user.value.id.clone());
                 users.insert(key, user.value.id.clone());
             }
             ids.push(user.value.id);
         }
-        Ok(Metered { value: ids, usage })
+        Ok(ids)
+    }
+
+    fn known_user(&self, lowercase_login: &str) -> Option<String> {
+        self.user_ids.lock().ok()?.get(lowercase_login).cloned()
+    }
+
+    /// GitHub did not find an id a write named: a label deleted and made again, or a login taken
+    /// over, keeps its name under a new id. The next write of that name asks again.
+    fn forget_ids(&self, repo: &RepoRef, logins: &[String]) {
+        if let Ok(mut map) = self.repo_options.lock() {
+            map.remove(&repo.full_name());
+        }
+        if let Ok(mut users) = self.user_ids.lock() {
+            for login in logins {
+                users.remove(&login.to_lowercase());
+            }
+        }
     }
 
     /// Keeps the answer's rate-limit reading, if it has one.
@@ -2095,16 +2175,23 @@ impl Github for RealGithub {
         change: IssueLabelChange,
     ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
         Box::pin(async move {
-            let resolved = self.resolve_label_ids(&change.repo, &change.labels).await?;
-            let (query, variables) =
-                issue_fields::add_labels_mutation(&change.issue_id, &resolved.value);
+            let mut lookups = Lookups::new();
+            let ids = self
+                .resolve_label_ids(&change.repo, &change.labels, &mut lookups)
+                .await?;
+            let (query, variables) = issue_fields::add_labels_mutation(&change.issue_id, &ids);
             let answer = self.graphql_write(&query, variables).await?;
             let written = comment_writes::read_write(&answer, &change.issue_id, |body| {
                 issue_fields::parse_labelable_mutation(body, &change.issue_id)
+            })
+            .inspect_err(|error| {
+                if matches!(error, GithubError::NotFound(_)) {
+                    self.forget_ids(&change.repo, &[]);
+                }
             })?;
             Ok(Metered {
                 value: written.value,
-                usage: written.usage.plus(resolved.usage),
+                usage: written.usage.plus(lookups.usage),
             })
         })
     }
@@ -2114,16 +2201,23 @@ impl Github for RealGithub {
         change: IssueLabelChange,
     ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
         Box::pin(async move {
-            let resolved = self.resolve_label_ids(&change.repo, &change.labels).await?;
-            let (query, variables) =
-                issue_fields::remove_labels_mutation(&change.issue_id, &resolved.value);
+            let mut lookups = Lookups::new();
+            let ids = self
+                .resolve_label_ids(&change.repo, &change.labels, &mut lookups)
+                .await?;
+            let (query, variables) = issue_fields::remove_labels_mutation(&change.issue_id, &ids);
             let answer = self.graphql_write(&query, variables).await?;
             let written = comment_writes::read_write(&answer, &change.issue_id, |body| {
                 issue_fields::parse_labelable_mutation(body, &change.issue_id)
+            })
+            .inspect_err(|error| {
+                if matches!(error, GithubError::NotFound(_)) {
+                    self.forget_ids(&change.repo, &[]);
+                }
             })?;
             Ok(Metered {
                 value: written.value,
-                usage: written.usage.plus(resolved.usage),
+                usage: written.usage.plus(lookups.usage),
             })
         })
     }
@@ -2133,18 +2227,23 @@ impl Github for RealGithub {
         change: IssueAssigneeChange,
     ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
         Box::pin(async move {
-            let resolved = self
-                .resolve_assignee_ids(&change.repo, &change.assignees)
+            let mut lookups = Lookups::new();
+            let ids = self
+                .resolve_assignee_ids(&change.repo, &change.assignees, &mut lookups)
                 .await?;
-            let (query, variables) =
-                issue_fields::add_assignees_mutation(&change.issue_id, &resolved.value);
+            let (query, variables) = issue_fields::add_assignees_mutation(&change.issue_id, &ids);
             let answer = self.graphql_write(&query, variables).await?;
             let written = comment_writes::read_write(&answer, &change.issue_id, |body| {
                 issue_fields::parse_assignable_mutation(body, &change.issue_id)
+            })
+            .inspect_err(|error| {
+                if matches!(error, GithubError::NotFound(_)) {
+                    self.forget_ids(&change.repo, &change.assignees);
+                }
             })?;
             Ok(Metered {
                 value: written.value,
-                usage: written.usage.plus(resolved.usage),
+                usage: written.usage.plus(lookups.usage),
             })
         })
     }
@@ -2154,18 +2253,24 @@ impl Github for RealGithub {
         change: IssueAssigneeChange,
     ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
         Box::pin(async move {
-            let resolved = self
-                .resolve_assignee_ids(&change.repo, &change.assignees)
+            let mut lookups = Lookups::new();
+            let ids = self
+                .resolve_assignee_ids(&change.repo, &change.assignees, &mut lookups)
                 .await?;
             let (query, variables) =
-                issue_fields::remove_assignees_mutation(&change.issue_id, &resolved.value);
+                issue_fields::remove_assignees_mutation(&change.issue_id, &ids);
             let answer = self.graphql_write(&query, variables).await?;
             let written = comment_writes::read_write(&answer, &change.issue_id, |body| {
                 issue_fields::parse_assignable_mutation(body, &change.issue_id)
+            })
+            .inspect_err(|error| {
+                if matches!(error, GithubError::NotFound(_)) {
+                    self.forget_ids(&change.repo, &change.assignees);
+                }
             })?;
             Ok(Metered {
                 value: written.value,
-                usage: written.usage.plus(resolved.usage),
+                usage: written.usage.plus(lookups.usage),
             })
         })
     }
@@ -2175,59 +2280,66 @@ impl Github for RealGithub {
         mutations: Vec<BatchIssueMutation>,
     ) -> BoxFuture<'_, Result<Metered<BatchIssueResults>, GithubError>> {
         Box::pin(async move {
-            let mut lookup_usage = Usage::NONE;
+            let mut lookups = Lookups::new();
             let mut outcomes: Vec<Option<Result<RemoteIssue, GithubError>>> =
                 vec![None; mutations.len()];
             let mut resolved_ops = Vec::new();
-            let mut resolved_indices = Vec::new();
+            // Per resolved op: its place in the input, and the names its ids came from.
+            let mut sent_for = Vec::new();
 
             for (idx, mutation) in mutations.into_iter().enumerate() {
-                let res = match mutation {
-                    BatchIssueMutation::AddLabels(change) => self
-                        .resolve_label_ids(&change.repo, &change.labels)
-                        .await
-                        .map(|m| {
-                            lookup_usage = lookup_usage.plus(m.usage);
-                            issue_fields::ResolvedIssueMutation::AddLabels {
+                let (res, repo, logins) = match mutation {
+                    BatchIssueMutation::AddLabels(change) => (
+                        self.resolve_label_ids(&change.repo, &change.labels, &mut lookups)
+                            .await
+                            .map(|label_ids| issue_fields::ResolvedIssueMutation::AddLabels {
                                 issue_id: change.issue_id,
-                                label_ids: m.value,
-                            }
-                        }),
-                    BatchIssueMutation::RemoveLabels(change) => self
-                        .resolve_label_ids(&change.repo, &change.labels)
-                        .await
-                        .map(|m| {
-                            lookup_usage = lookup_usage.plus(m.usage);
-                            issue_fields::ResolvedIssueMutation::RemoveLabels {
-                                issue_id: change.issue_id,
-                                label_ids: m.value,
-                            }
-                        }),
-                    BatchIssueMutation::AddAssignees(change) => self
-                        .resolve_assignee_ids(&change.repo, &change.assignees)
-                        .await
-                        .map(|m| {
-                            lookup_usage = lookup_usage.plus(m.usage);
-                            issue_fields::ResolvedIssueMutation::AddAssignees {
-                                issue_id: change.issue_id,
-                                assignee_ids: m.value,
-                            }
-                        }),
-                    BatchIssueMutation::RemoveAssignees(change) => self
-                        .resolve_assignee_ids(&change.repo, &change.assignees)
-                        .await
-                        .map(|m| {
-                            lookup_usage = lookup_usage.plus(m.usage);
-                            issue_fields::ResolvedIssueMutation::RemoveAssignees {
-                                issue_id: change.issue_id,
-                                assignee_ids: m.value,
-                            }
-                        }),
+                                label_ids,
+                            }),
+                        change.repo,
+                        Vec::new(),
+                    ),
+                    BatchIssueMutation::RemoveLabels(change) => (
+                        self.resolve_label_ids(&change.repo, &change.labels, &mut lookups)
+                            .await
+                            .map(
+                                |label_ids| issue_fields::ResolvedIssueMutation::RemoveLabels {
+                                    issue_id: change.issue_id,
+                                    label_ids,
+                                },
+                            ),
+                        change.repo,
+                        Vec::new(),
+                    ),
+                    BatchIssueMutation::AddAssignees(change) => (
+                        self.resolve_assignee_ids(&change.repo, &change.assignees, &mut lookups)
+                            .await
+                            .map(|assignee_ids| {
+                                issue_fields::ResolvedIssueMutation::AddAssignees {
+                                    issue_id: change.issue_id,
+                                    assignee_ids,
+                                }
+                            }),
+                        change.repo,
+                        change.assignees,
+                    ),
+                    BatchIssueMutation::RemoveAssignees(change) => (
+                        self.resolve_assignee_ids(&change.repo, &change.assignees, &mut lookups)
+                            .await
+                            .map(|assignee_ids| {
+                                issue_fields::ResolvedIssueMutation::RemoveAssignees {
+                                    issue_id: change.issue_id,
+                                    assignee_ids,
+                                }
+                            }),
+                        change.repo,
+                        change.assignees,
+                    ),
                 };
                 match res {
                     Ok(op) => {
                         resolved_ops.push(op);
-                        resolved_indices.push(idx);
+                        sent_for.push((idx, repo, logins));
                     }
                     Err(
                         err @ (GithubError::Network(_)
@@ -2241,7 +2353,7 @@ impl Github for RealGithub {
                 }
             }
 
-            let mut total_usage = lookup_usage;
+            let mut total_usage = lookups.usage;
             if !resolved_ops.is_empty() {
                 let (query, variables) = issue_fields::build_batch_request(&resolved_ops);
                 let answer = self.graphql_write(&query, variables).await?;
@@ -2249,7 +2361,10 @@ impl Github for RealGithub {
                     issue_fields::parse_batch_response(body, &resolved_ops)
                 })?;
                 total_usage = total_usage.plus(parsed.usage);
-                for (idx, result) in resolved_indices.into_iter().zip(parsed.value) {
+                for ((idx, repo, logins), result) in sent_for.into_iter().zip(parsed.value) {
+                    if matches!(result, Err(GithubError::NotFound(_))) {
+                        self.forget_ids(&repo, &logins);
+                    }
                     outcomes[idx] = Some(result);
                 }
             }

@@ -1051,7 +1051,7 @@ pub(crate) fn propose_labels(
         })?
     };
 
-    let mut changes = Vec::new();
+    let (mut adds, mut removes) = (Vec::new(), Vec::new());
     let mut affected = Vec::new();
     for issue in issues {
         let to_add: Vec<Label> = add
@@ -1084,21 +1084,21 @@ pub(crate) fn propose_labels(
             affected.push(issue.node_id.clone());
         }
         if !to_add.is_empty() {
-            changes.push(Mutation::AddIssueLabels {
+            adds.push(Mutation::AddIssueLabels {
                 issue_id: issue.node_id.clone(),
                 repo: issue.repo.clone(),
                 labels: to_add,
             });
         }
         if !to_remove.is_empty() {
-            changes.push(Mutation::RemoveIssueLabels {
+            removes.push(Mutation::RemoveIssueLabels {
                 issue_id: issue.node_id.clone(),
                 repo: issue.repo.clone(),
                 labels: to_remove,
             });
         }
     }
-    queue_multi_issue_changes(storage, &parsed, affected, changes)
+    queue_multi_issue_changes(storage, &parsed, affected, adds, removes)
 }
 
 /// Queues assignee additions and/or removals across one or many issues in a single transaction,
@@ -1127,7 +1127,7 @@ pub(crate) fn propose_assignees(
         })?
     };
 
-    let mut changes = Vec::new();
+    let (mut adds, mut removes) = (Vec::new(), Vec::new());
     let mut affected = Vec::new();
     for issue in issues {
         let to_add: Vec<Assignee> = add
@@ -1160,29 +1160,34 @@ pub(crate) fn propose_assignees(
             affected.push(issue.node_id.clone());
         }
         if !to_add.is_empty() {
-            changes.push(Mutation::AddIssueAssignees {
+            adds.push(Mutation::AddIssueAssignees {
                 issue_id: issue.node_id.clone(),
                 repo: issue.repo.clone(),
                 assignees: to_add,
             });
         }
         if !to_remove.is_empty() {
-            changes.push(Mutation::RemoveIssueAssignees {
+            removes.push(Mutation::RemoveIssueAssignees {
                 issue_id: issue.node_id.clone(),
                 repo: issue.repo.clone(),
                 assignees: to_remove,
             });
         }
     }
-    queue_multi_issue_changes(storage, &parsed, affected, changes)
+    queue_multi_issue_changes(storage, &parsed, affected, adds, removes)
 }
 
+/// Queues every add before the removes: a batch takes one change per issue
+/// ([`batch::send_issue_batch`]), so an issue's two changes side by side would end each batch.
+/// The two never name the same value ([`normalize_delta`]), so their order changes nothing else.
 fn queue_multi_issue_changes(
     storage: &Storage,
     parsed: &[(write_queue::Entry, Mutation)],
     affected: Vec<String>,
-    changes: Vec<Mutation>,
+    mut changes: Vec<Mutation>,
+    removes: Vec<Mutation>,
 ) -> Result<Changed, ActionError> {
+    changes.extend(removes);
     if changes.is_empty() {
         return Ok(Changed::default());
     }

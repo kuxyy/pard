@@ -401,6 +401,55 @@ async fn bulk_labels_and_assignees_batch_20_per_request_preserving_existing_valu
     );
 }
 
+/// A bulk swap (one value added, another removed) queues every add before the removes, so it
+/// still goes 20 per request: interleaved per issue, the second change of an issue would end each
+/// batch, one request per issue.
+#[tokio::test]
+async fn a_bulk_swap_of_labels_or_assignees_still_batches_20_per_request() {
+    let w = world(25).await;
+    w.clock.advance(60_000);
+    let seeded_at = w.clock.now().to_iso();
+    for n in 1..=25u64 {
+        let mut remote = w.github.issue(&repo(), n).unwrap();
+        remote.labels = vec![Label {
+            name: "old".into(),
+            color: "d73a4a".into(),
+        }];
+        remote.assignees = vec![Assignee {
+            login: "alice".into(),
+            avatar_url: String::new(),
+        }];
+        remote.updated_at = seeded_at.clone();
+        w.github.put_issue(remote);
+    }
+    w.engine.advance(Attention::Focused).await;
+    w.clock.advance(1_000);
+
+    let ids: Vec<String> = (1..=25).map(|n| format!("I_{n}")).collect();
+    let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    // 25 adds and 25 removes: 20 + 20 + 10.
+    let three = ["batch_issue_writes"; 3];
+
+    let calls = w.github.calls().len();
+    change_labels(&w.engine, &id_refs, &["new"], &["old"]);
+    let sent = w.engine.advance(Attention::Focused).await;
+    assert_eq!(sent.failed, []);
+    assert_eq!(calls_since(&w, calls), three);
+    assert_eq!(queue_len(&w.engine), 0);
+    assert_eq!(label_names(&issue(&w.engine, "I_25").unwrap()), ["new"]);
+
+    let calls = w.github.calls().len();
+    change_assignees(&w.engine, &id_refs, &["kuxyy"], &["alice"]);
+    let sent = w.engine.advance(Attention::Focused).await;
+    assert_eq!(sent.failed, []);
+    assert_eq!(calls_since(&w, calls), three);
+    assert_eq!(queue_len(&w.engine), 0);
+    assert_eq!(
+        assignee_logins(&issue(&w.engine, "I_25").unwrap()),
+        ["kuxyy"]
+    );
+}
+
 /// Partial failure in a bulk batch rolls back only the refused issue and confirms the others.
 #[tokio::test]
 async fn partial_batch_failure_rolls_back_only_refused_issue() {

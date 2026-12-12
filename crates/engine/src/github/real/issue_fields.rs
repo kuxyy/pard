@@ -642,7 +642,9 @@ fn parse_alias_issue(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{RealGithub, Script};
     use super::*;
+    use crate::github::{BatchIssueMutation, Github, IssueAssigneeChange, IssueLabelChange};
     use crate::model::IssueState;
 
     fn sample_issue_json(id: &str, number: u64, labels: &[&str], assignees: &[&str]) -> String {
@@ -819,5 +821,164 @@ mod tests {
         assert_eq!(parsed.value[0].as_ref().unwrap().node_id, "I_1");
         assert!(matches!(parsed.value[1], Err(GithubError::NotFound(_))));
         assert_eq!(parsed.value[2].as_ref().unwrap().node_id, "I_3");
+    }
+
+    fn scripted(answers: &[String]) -> RealGithub {
+        let github = RealGithub::new("test".into());
+        *github.script.lock().unwrap() = Some(Script {
+            answers: answers.iter().cloned().collect(),
+            asked: Vec::new(),
+        });
+        github
+    }
+
+    fn asked(github: &RealGithub) -> Vec<serde_json::Value> {
+        github
+            .script
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .asked
+            .clone()
+    }
+
+    fn catalog(label_id: &str, user_id: &str) -> String {
+        format!(
+            r#"{{"data":{{"repository":{{
+                "labels":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},
+                    "nodes":[{{"id":"{label_id}","name":"bug","color":"d73a4a"}}]}},
+                "assignableUsers":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},
+                    "nodes":[{{"id":"{user_id}","login":"alice","avatarUrl":null}}]}}
+            }},"rateLimit":{{"cost":1}}}}}}"#
+        )
+    }
+
+    fn not_found(path: &str) -> String {
+        format!(
+            r#"{{"data":{{"{path}":null}},"errors":[
+                {{"type":"NOT_FOUND","path":["{path}"],"message":"Could not resolve to a node"}}]}}"#
+        )
+    }
+
+    fn written(field: &str) -> String {
+        let issue = sample_issue_json("I_1", 1, &["bug"], &["alice"]);
+        format!(r#"{{"data":{{"answer":{{"{field}":{issue}}}}}}}"#)
+    }
+
+    fn labels(issue: &str, name: &str) -> IssueLabelChange {
+        IssueLabelChange {
+            issue_id: issue.into(),
+            repo: RepoRef::new("kuxyy", "pard"),
+            labels: vec![name.into()],
+        }
+    }
+
+    fn assignees(issue: &str, login: &str) -> IssueAssigneeChange {
+        IssueAssigneeChange {
+            issue_id: issue.into(),
+            repo: RepoRef::new("kuxyy", "pard"),
+            assignees: vec![login.into()],
+        }
+    }
+
+    /// A bulk action naming a label GitHub no longer has: the catalog is read once for the whole
+    /// request, not once per issue, and what was read is counted even though every entry is
+    /// refused.
+    #[tokio::test]
+    async fn a_missing_name_is_looked_up_once_per_request_and_counted() {
+        let same = catalog("LA_1", "U_1");
+        let github = scripted(&[same.clone(), same.clone(), same.clone()]);
+        let batch = |name: &str| {
+            ["I_1", "I_2", "I_3"]
+                .map(|id| BatchIssueMutation::AddLabels(labels(id, name)))
+                .to_vec()
+        };
+
+        let first = github.batch_issue_writes(batch("ghost")).await.unwrap();
+        assert!(
+            first
+                .value
+                .iter()
+                .all(|r| matches!(r, Err(GithubError::NotFound(_))))
+        );
+        assert_eq!(asked(&github).len(), 1);
+        assert_eq!(first.usage, Usage::graphql(1));
+
+        // With the catalog in memory, a miss reads it again, once.
+        let second = github.batch_issue_writes(batch("phantom")).await.unwrap();
+        assert_eq!(asked(&github).len(), 2);
+        assert_eq!(second.usage, Usage::graphql(1));
+
+        // The same for a login nobody has: one `user(login:)` for the request.
+        let unknown = r#"{"data":{"user":null,"rateLimit":{"cost":1}},"errors":[
+            {"type":"NOT_FOUND","path":["user"],"message":"Could not resolve to a User"}]}"#
+            .to_string();
+        let github = scripted(&[catalog("LA_1", "U_1"), unknown.clone(), unknown]);
+        let third = github
+            .batch_issue_writes(
+                ["I_1", "I_2"]
+                    .map(|id| BatchIssueMutation::AddAssignees(assignees(id, "ghost")))
+                    .to_vec(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(asked(&github).len(), 2);
+        assert_eq!(third.usage, Usage::graphql(2));
+    }
+
+    /// A label deleted and made again keeps its name under a new id: GitHub not finding the old
+    /// one drops it from memory, so the next write of that name works without a restart.
+    #[tokio::test]
+    async fn a_write_github_cannot_resolve_forgets_the_cached_ids() {
+        let github = scripted(&[
+            catalog("LA_old", "U_old"),
+            not_found("answer"),
+            catalog("LA_new", "U_old"),
+            written("labelable"),
+        ]);
+        let refused = github.add_issue_labels(labels("I_1", "bug")).await;
+        assert!(matches!(refused, Err(GithubError::NotFound(_))));
+        github.add_issue_labels(labels("I_1", "bug")).await.unwrap();
+        assert_eq!(asked(&github)[3]["labelIds"], serde_json::json!(["LA_new"]));
+
+        let github = scripted(&[
+            catalog("LA_1", "U_old"),
+            not_found("answer"),
+            catalog("LA_1", "U_new"),
+            written("assignable"),
+        ]);
+        let refused = github.add_issue_assignees(assignees("I_1", "alice")).await;
+        assert!(matches!(refused, Err(GithubError::NotFound(_))));
+        github
+            .add_issue_assignees(assignees("I_1", "alice"))
+            .await
+            .unwrap();
+        assert_eq!(
+            asked(&github)[3]["assigneeIds"],
+            serde_json::json!(["U_new"])
+        );
+
+        // One alias of a batch not resolved does the same.
+        let issue = sample_issue_json("I_2", 2, &["bug"], &[]);
+        let half = format!(
+            r#"{{"data":{{"m0":null,"m1":{{"labelable":{issue}}}}},"errors":[
+                {{"type":"NOT_FOUND","path":["m0"],"message":"Could not resolve to a node"}}]}}"#
+        );
+        let github = scripted(&[
+            catalog("LA_old", "U_1"),
+            half,
+            catalog("LA_new", "U_1"),
+            written("labelable"),
+        ]);
+        github
+            .batch_issue_writes(vec![
+                BatchIssueMutation::AddLabels(labels("I_1", "bug")),
+                BatchIssueMutation::AddLabels(labels("I_2", "bug")),
+            ])
+            .await
+            .unwrap();
+        github.add_issue_labels(labels("I_1", "bug")).await.unwrap();
+        assert_eq!(asked(&github)[3]["labelIds"], serde_json::json!(["LA_new"]));
     }
 }
