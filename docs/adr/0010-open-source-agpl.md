@@ -1,4 +1,4 @@
-# ADR-0010: Open source under MIT or Apache-2.0, at the user's option
+# ADR-0010: Open source under AGPL-3.0-only
 
 - **Date:** 2026-12-09
 - **Status:** Accepted
@@ -9,7 +9,7 @@ A private repository on GitHub's free plan has 2,000 Actions minutes per month, 
 
 ## Decision
 
-- The repository is licensed under dual MIT or Apache-2.0 at the user's option (the Rust ecosystem convention), with contributions dual-licensed the same way.
+- The repository is licensed under the GNU Affero General Public License v3.0 (`AGPL-3.0-only`), keeping the app open source while preventing closed-source forks and proprietary hosted wrappers of the engine.
 - Pull requests from outside are not accepted yet ([CONTRIBUTING.md](../../CONTRIBUTING.md)).
 - The repository is in English: code, comments, commits, issues and docs. Agents talk to the owner in Brazilian Portuguese, keeping technical terms in English ([AGENTS.md](../../AGENTS.md)).
 - The repository becomes public when the owner decides to publish it.
@@ -17,7 +17,8 @@ A private repository on GitHub's free plan has 2,000 Actions minutes per month, 
 ## Alternatives considered
 
 - **Stay private forever, CI only on Linux for PRs and three OSes on merge:** Windows and macOS bugs show up late. Rejected long-term.
-- **GPL-3.0:** prevents closed forks, but limits reuse of the engine and is not the norm for Rust crates. Rejected.
+- **MIT / Apache-2.0:** standard in the Rust ecosystem, but allows closed-source forks and proprietary commercialization without contributing back. Replaced by AGPL-3.0-only before publishing.
+- **FSL-1.1 / PolyForm Noncommercial:** restricts commercial competition or commercial use directly, but is source-available rather than OSI-approved open source (and noncommercial terms would also block developers from using pard at work). Rejected.
 
 ## Consequences
 
@@ -29,3 +30,4 @@ A private repository on GitHub's free plan has 2,000 Actions minutes per month, 
 ## Amendments
 
 - **2026-12-11:** Clarified that the repository remains private during early milestones (running CI checks locally) until the owner chooses to publish it.
+- **2026-12-12:** Switched the license from dual MIT/Apache-2.0 to `AGPL-3.0-only` while the repository is still private, to prevent closed-source forks and proprietary hosted forks without blocking developers from using pard at work or requiring a commercial license up front.
