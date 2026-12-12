@@ -1831,6 +1831,34 @@ impl Github for RealGithub {
         })
     }
 
+    fn probe_project(
+        &self,
+        project_id: String,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
+        Box::pin(async move {
+            let layout = self.layout(&project_id).await?;
+            let answer = self.rest_get(&layout.value.path, etag.as_deref()).await?;
+            if answer.status == StatusCode::NOT_MODIFIED {
+                return Ok(Metered {
+                    value: Conditional::NotModified,
+                    usage: layout.usage,
+                });
+            }
+            if !answer.status.is_success() {
+                self.remember_layout(&project_id, None);
+                return Err(error_for(answer.status, &answer.headers, &project_id));
+            }
+            Ok(Metered {
+                value: Conditional::Modified {
+                    value: (),
+                    etag: header_text(&answer.headers, "etag").map(str::to_string),
+                },
+                usage: layout.usage.plus(Usage::rest(1)),
+            })
+        })
+    }
+
     fn list_issue_links(
         &self,
         query: LinksQuery,
