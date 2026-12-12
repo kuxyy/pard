@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 12;
+const CACHE_SCHEMA_VERSION: i64 = 13;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -114,6 +114,81 @@ CREATE TABLE rate_usage (
     used INTEGER,
     reset_at INTEGER,
     PRIMARY KEY (hour, resource)
+) STRICT;
+
+-- Actions workflows per repository (milestone 9).
+CREATE TABLE actions_workflow (
+    repo TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    node_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    state TEXT NOT NULL,
+    dispatchable INTEGER NOT NULL DEFAULT 0,
+    html_url TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (repo, id)
+) STRICT;
+
+-- Actions workflow runs per repository. Attempt-first comparison is enforced by storage.
+CREATE TABLE actions_run (
+    repo TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    node_id TEXT NOT NULL,
+    workflow_id INTEGER NOT NULL,
+    workflow_name TEXT NOT NULL,
+    name TEXT NOT NULL,
+    run_number INTEGER NOT NULL,
+    attempt INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    conclusion TEXT,
+    head_sha TEXT NOT NULL,
+    head_branch TEXT NOT NULL,
+    event TEXT NOT NULL,
+    actor_login TEXT NOT NULL,
+    actor_avatar_url TEXT NOT NULL,
+    html_url TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    last_transition_at INTEGER NOT NULL,
+    last_active_observed_at INTEGER,
+    PRIMARY KEY (repo, id)
+) STRICT;
+
+CREATE INDEX actions_run_by_repo_workflow ON actions_run (repo, workflow_id, updated_at DESC);
+
+-- Attempt-scoped jobs for a run. Late attempt-1 jobs stay attached to attempt 1.
+CREATE TABLE actions_job (
+    repo TEXT NOT NULL,
+    run_id INTEGER NOT NULL,
+    run_attempt INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    conclusion TEXT,
+    started_at TEXT,
+    completed_at TEXT,
+    html_url TEXT NOT NULL,
+    steps TEXT NOT NULL,
+    PRIMARY KEY (repo, run_id, run_attempt, id)
+) STRICT;
+
+-- Typed run transitions (failed / stuck) for M8 Inbox consumption.
+CREATE TABLE actions_run_transition (
+    key TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    run_id INTEGER NOT NULL,
+    workflow_id INTEGER NOT NULL,
+    workflow_name TEXT NOT NULL,
+    run_name TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('failed', 'stuck')),
+    occurred_at INTEGER NOT NULL,
+    active INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    head_branch TEXT NOT NULL
 ) STRICT;";
 
 /// `state.db` migrations, in order. `PRAGMA user_version` is the number already applied.
@@ -175,6 +250,18 @@ const STATE_MIGRATIONS: &[&str] = &[
         name TEXT PRIMARY KEY,
         kind TEXT NOT NULL,
         colors TEXT NOT NULL
+    ) STRICT;",
+    // Actions command acceptance status (milestone 9): kept separate from run state in cache.db.
+    "CREATE TABLE actions_command_status (
+        action_id INTEGER PRIMARY KEY,
+        repo TEXT NOT NULL,
+        workflow_id INTEGER,
+        run_id INTEGER,
+        attempt INTEGER,
+        kind TEXT NOT NULL,
+        state TEXT NOT NULL,
+        reason TEXT,
+        updated_at INTEGER NOT NULL
     ) STRICT;",
 ];
 

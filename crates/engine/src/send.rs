@@ -194,6 +194,8 @@ pub(crate) enum Mutation {
     CreateField(projects::NewField),
     /// Links a repository to a Project.
     LinkRepository(projects::Link),
+    /// Actions control command (dispatch, re-run, cancel).
+    Actions(crate::actions::send::ActionsMutation),
 }
 
 impl Mutation {
@@ -432,7 +434,8 @@ impl Mutation {
             | Mutation::CreateProject(_)
             | Mutation::SetFieldOptions(_)
             | Mutation::CreateField(_)
-            | Mutation::LinkRepository(_) => {}
+            | Mutation::LinkRepository(_)
+            | Mutation::Actions(_) => {}
         }
         Some(renamed)
     }
@@ -613,6 +616,10 @@ pub enum ActionError {
     ProjectNotCreatedYet(String),
     #[error("{0} cannot be both added and removed in the same action")]
     ConflictingChange(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
+    NotFound(String),
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -1455,12 +1462,29 @@ pub(crate) fn refused_create(
 /// idempotent, in its place in the queue. Runs on open, after `write_queue::recover`, and at the
 /// start of every send. An `unknown` create stays: it is looked up first.
 pub(crate) fn resume(storage: &Storage) -> Result<(), DbError> {
-    let ids = write_queue::entries(&storage.state)?
-        .into_iter()
-        .filter(|e| e.state == write_queue::EntryState::Unknown)
-        .filter(|e| Mutation::parse(&e.payload).is_some_and(|m| m.is_idempotent()))
-        .map(|e| e.id)
-        .collect();
+    let entries = write_queue::entries(&storage.state)?;
+    let mut ids = Vec::new();
+    for entry in entries {
+        if entry.state != write_queue::EntryState::Unknown {
+            continue;
+        }
+        match Mutation::parse(&entry.payload) {
+            Some(Mutation::Actions(_)) => {
+                // Actions commands whose response was lost on crash are never auto-replayed.
+                write_queue::remove(&storage.state, entry.id)?;
+                crate::actions::storage::update_command_state(
+                    &storage.state,
+                    entry.id.0,
+                    crate::actions::model::ActionsCommandState::Unknown {
+                        reason: "App closed while sending command; outcome is unknown.".into(),
+                    },
+                    Timestamp(0),
+                )?;
+            }
+            Some(m) if m.is_idempotent() => ids.push(entry.id),
+            _ => {}
+        }
+    }
     write_queue::resend(&storage.state, ids)
 }
 
@@ -1692,6 +1716,9 @@ pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Ans
         | Mutation::LinkRepository(_) => Err(GithubError::Unexpected(
             "a Project write is sent by send::projects".into(),
         )),
+        Mutation::Actions(_) => Err(GithubError::Unexpected(
+            "an Actions command is sent by actions::send".into(),
+        )),
     }
 }
 
@@ -1781,6 +1808,56 @@ async fn send_each(
             | Mutation::CreateField(_)
             | Mutation::LinkRepository(_)) => {
                 projects::send(github, storage, budget, sent, entry, project).await?
+            }
+            Mutation::Actions(actions_mut) => {
+                match crate::actions::send::send_actions_mutation(
+                    github,
+                    storage,
+                    entry.id,
+                    &actions_mut,
+                    entry.now,
+                )
+                .await?
+                {
+                    crate::actions::send::ActionsSendOutcome::Accepted { usage, changed } => {
+                        after_write(github, budget, entry.now, sent);
+                        spend(budget, entry.now, sent, usage);
+                        sent.changed.extend(changed);
+                        Flow::Next
+                    }
+                    crate::actions::send::ActionsSendOutcome::Rejected { usage, changed } => {
+                        if usage != Usage::NONE {
+                            after_write(github, budget, entry.now, sent);
+                            spend(budget, entry.now, sent, usage);
+                        }
+                        sent.changed.extend(changed);
+                        Flow::Next
+                    }
+                    crate::actions::send::ActionsSendOutcome::Unknown { changed } => {
+                        sent.changed.extend(changed);
+                        Flow::Next
+                    }
+                    crate::actions::send::ActionsSendOutcome::Retry { err } => {
+                        after_write(github, budget, entry.now, sent);
+                        match classify_idempotent(&err, entry.now, entry.attempts) {
+                            Outcome::Rejected(reason) => {
+                                write_queue::reject(&storage.state, entry.id, reason.clone())?;
+                                crate::actions::storage::update_command_state(
+                                    &storage.state,
+                                    entry.id.0,
+                                    crate::actions::model::ActionsCommandState::Rejected { reason },
+                                    entry.now,
+                                )?;
+                                sent.changed.actions_commands.push(entry.id.0.to_string());
+                                Flow::Next
+                            }
+                            Outcome::Retry {
+                                not_before,
+                                attempts,
+                            } => retry(storage, sent, entry, err, not_before, attempts)?,
+                        }
+                    }
+                }
             }
             other if batch::is_batchable(&other) => {
                 batch::send_batch(github, storage, budget, sent, entry, other).await?
@@ -2372,7 +2449,8 @@ pub(super) fn settled_without_sending(
         | Mutation::CreateProject(_)
         | Mutation::SetFieldOptions(_)
         | Mutation::CreateField(_)
-        | Mutation::LinkRepository(_) => return Ok(false),
+        | Mutation::LinkRepository(_)
+        | Mutation::Actions(_) => return Ok(false),
     };
     if remote == mutation.target_text() {
         write_queue::remove(&storage.state, id)?;

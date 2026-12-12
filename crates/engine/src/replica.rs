@@ -37,6 +37,14 @@ pub struct Changed {
     pub created: Vec<Created>,
     /// Projects created in pard that GitHub confirmed. Both ids are also in `projects`.
     pub created_projects: Vec<crate::send::projects::ProjectCreated>,
+    /// Actions workflows (`repo:id`) that were read or updated.
+    pub actions_workflows: Vec<String>,
+    /// Actions workflow runs (`repo:run_id`) that were read or updated.
+    pub actions_runs: Vec<String>,
+    /// Actions command statuses (`action_id`) that changed.
+    pub actions_commands: Vec<String>,
+    /// Actions run transitions (failed / stuck) for M8 Inbox.
+    pub actions_transitions: Vec<String>,
 }
 
 /// An issue created in pard took GitHub's `node_id` (ADR-0008 decision 2).
@@ -60,6 +68,14 @@ pub enum Entity {
     Projects,
     /// Comment `node_id`s written or edited: fetch them as comments.
     Comments,
+    /// Actions workflows (`repo:id`).
+    ActionsWorkflows,
+    /// Actions runs (`repo:run_id`).
+    ActionsRuns,
+    /// Actions command acceptance statuses (`action_id`).
+    ActionsCommands,
+    /// Actions run transitions (failed / stuck) for M8 Inbox.
+    ActionsTransitions,
 }
 
 impl Changed {
@@ -71,6 +87,13 @@ impl Changed {
             (Entity::Comments, self.comments.as_slice()),
             (Entity::ProjectItems, self.project_items.as_slice()),
             (Entity::Links, self.links.as_slice()),
+            (Entity::ActionsWorkflows, self.actions_workflows.as_slice()),
+            (Entity::ActionsRuns, self.actions_runs.as_slice()),
+            (Entity::ActionsCommands, self.actions_commands.as_slice()),
+            (
+                Entity::ActionsTransitions,
+                self.actions_transitions.as_slice(),
+            ),
         ]
         .into_iter()
         .filter(|(_, ids)| !ids.is_empty())
@@ -84,6 +107,10 @@ impl Changed {
             && self.comments.is_empty()
             && self.created.is_empty()
             && self.created_projects.is_empty()
+            && self.actions_workflows.is_empty()
+            && self.actions_runs.is_empty()
+            && self.actions_commands.is_empty()
+            && self.actions_transitions.is_empty()
     }
 
     /// Keeps each id once per entity, in first-seen order.
@@ -94,6 +121,10 @@ impl Changed {
             &mut self.links,
             &mut self.projects,
             &mut self.comments,
+            &mut self.actions_workflows,
+            &mut self.actions_runs,
+            &mut self.actions_commands,
+            &mut self.actions_transitions,
         ] {
             let mut seen = std::collections::HashSet::new();
             ids.retain(|id| seen.insert(id.clone()));
@@ -113,6 +144,10 @@ impl Changed {
         self.comments.extend(other.comments);
         self.created.extend(other.created);
         self.created_projects.extend(other.created_projects);
+        self.actions_workflows.extend(other.actions_workflows);
+        self.actions_runs.extend(other.actions_runs);
+        self.actions_commands.extend(other.actions_commands);
+        self.actions_transitions.extend(other.actions_transitions);
     }
 }
 
@@ -941,6 +976,7 @@ mod tests {
             comments: twice(&["IC_1", "IC_2"]),
             created: vec![],
             created_projects: vec![],
+            ..Changed::default()
         };
 
         changed.dedup();
@@ -955,6 +991,7 @@ mod tests {
                 comments: vec!["IC_1".into(), "IC_2".into()],
                 created: vec![],
                 created_projects: vec![],
+                ..Changed::default()
             }
         );
     }

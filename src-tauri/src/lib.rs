@@ -2,6 +2,7 @@
 //! token in the OS keychain and drives the engine's time with the `advance` loop.
 //! No business rules and no SQL here; those live in the engine.
 
+mod actions;
 mod comments;
 mod keychain;
 mod projects;
@@ -111,6 +112,10 @@ pub enum Entity {
     Projects,
     /// Issue comments written or edited: fetched as comments.
     Comments,
+    ActionsWorkflows,
+    ActionsRuns,
+    ActionsCommands,
+    ActionsTransitions,
 }
 
 impl Entity {
@@ -121,6 +126,10 @@ impl Entity {
             engine::Entity::Links => Entity::Links,
             engine::Entity::Projects => Entity::Projects,
             engine::Entity::Comments => Entity::Comments,
+            engine::Entity::ActionsWorkflows => Entity::ActionsWorkflows,
+            engine::Entity::ActionsRuns => Entity::ActionsRuns,
+            engine::Entity::ActionsCommands => Entity::ActionsCommands,
+            engine::Entity::ActionsTransitions => Entity::ActionsTransitions,
         }
     }
 
@@ -131,6 +140,10 @@ impl Entity {
             Entity::Links => engine::Entity::Links,
             Entity::Projects => engine::Entity::Projects,
             Entity::Comments => engine::Entity::Comments,
+            Entity::ActionsWorkflows => engine::Entity::ActionsWorkflows,
+            Entity::ActionsRuns => engine::Entity::ActionsRuns,
+            Entity::ActionsCommands => engine::Entity::ActionsCommands,
+            Entity::ActionsTransitions => engine::Entity::ActionsTransitions,
         }
     }
 }
@@ -612,7 +625,7 @@ pub struct CommentView {
 }
 
 /// The store's entities: all of them from `snapshot`, the ids asked for from `fetch`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Type)]
 pub struct SnapshotView {
     pub issues: Vec<IssueView>,
     pub project_items: Vec<ProjectItemView>,
@@ -620,6 +633,26 @@ pub struct SnapshotView {
     pub projects: Vec<ProjectView>,
     /// The chosen repositories' issue comments, by issue and then oldest first.
     pub comments: Vec<CommentView>,
+    /// Actions workflows for the chosen repositories.
+    // Optional in the bindings so snapshots without Actions (older fixtures, other screens) stay
+    // valid; the store reads a missing list as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions_workflows: Vec<actions::ActionsWorkflowView>,
+    /// Actions runs for the chosen repositories (never includes log text).
+    // Optional in the bindings so snapshots without Actions (older fixtures, other screens) stay
+    // valid; the store reads a missing list as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions_runs: Vec<actions::ActionsRunView>,
+    /// Actions command acceptance statuses (separate from run state).
+    // Optional in the bindings so snapshots without Actions (older fixtures, other screens) stay
+    // valid; the store reads a missing list as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions_commands: Vec<actions::ActionsCommandStatusView>,
+    /// Typed Actions run failure/stuck transitions for M8 Inbox.
+    // Optional in the bindings so snapshots without Actions (older fixtures, other screens) stay
+    // valid; the store reads a missing list as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions_transitions: Vec<actions::ActionsRunTransitionView>,
 }
 
 impl SnapshotView {
@@ -695,6 +728,26 @@ impl SnapshotView {
                     created_at: c.created_at,
                     updated_at: c.updated_at,
                 })
+                .collect(),
+            actions_workflows: snapshot
+                .actions_workflows
+                .into_iter()
+                .map(actions::ActionsWorkflowView::from_engine)
+                .collect(),
+            actions_runs: snapshot
+                .actions_runs
+                .into_iter()
+                .map(actions::ActionsRunView::from_engine)
+                .collect(),
+            actions_commands: snapshot
+                .actions_commands
+                .into_iter()
+                .map(actions::ActionsCommandStatusView::from_engine)
+                .collect(),
+            actions_transitions: snapshot
+                .actions_transitions
+                .into_iter()
+                .map(actions::ActionsRunTransitionView::from_engine)
                 .collect(),
         }
     }
@@ -1459,7 +1512,15 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             projects::set_auto_add,
             projects::set_initial_status,
             projects::create_project_checked,
-            projects::decline_project
+            projects::decline_project,
+            actions::actions_request_run_detail,
+            actions::actions_request_log_tail,
+            actions::actions_request_dispatch_schema,
+            actions::actions_run_detail,
+            actions::actions_dispatch_schema,
+            actions::actions_dispatch_workflow,
+            actions::actions_rerun_workflow_run,
+            actions::actions_cancel_workflow_run
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
@@ -1741,6 +1802,10 @@ mod tests {
                 updated_at: "2026-12-09T11:00:00Z".into(),
             }],
             comment_writes: Default::default(),
+            actions_workflows: Vec::new(),
+            actions_runs: Vec::new(),
+            actions_commands: Vec::new(),
+            actions_transitions: Vec::new(),
         });
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(
@@ -1833,6 +1898,7 @@ mod tests {
                     "updated_at": "2026-12-09T11:00:00Z",
                     "write": null,
                 }],
+                // Empty Actions lists are left out; the store reads them as empty.
             })
         );
     }
@@ -1975,6 +2041,10 @@ mod tests {
             Entity::Links,
             Entity::Projects,
             Entity::Comments,
+            Entity::ActionsWorkflows,
+            Entity::ActionsRuns,
+            Entity::ActionsCommands,
+            Entity::ActionsTransitions,
         ] {
             assert_eq!(Entity::from_engine(entity.to_engine()), entity);
         }
@@ -2003,6 +2073,10 @@ mod tests {
                 })
                 .collect(),
             comment_writes: Default::default(),
+            actions_workflows: Vec::new(),
+            actions_runs: Vec::new(),
+            actions_commands: Vec::new(),
+            actions_transitions: Vec::new(),
         };
         #[expect(
             clippy::disallowed_methods,

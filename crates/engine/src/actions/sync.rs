@@ -1,0 +1,671 @@
+//! Actions Readers and on-demand detail fetcher (milestone 9).
+//!
+//! - Workflows Reader: `GET /actions/workflows` with `If-None-Match` (ETag).
+//! - Runs Reader:
+//!   1. Probes `GET /actions/runs` (page 1) with ETag (`304` = 0 cost).
+//!   2. Probes `status=in_progress` and `status=queued` across pages with per-status ETags
+//!      (`304` = 0 cost when unchanged; catches older re-runs that a creation-time cutoff misses).
+//!   3. Follows any previously known active run ID that left the active list via `GET /actions/runs/{id}`
+//!      until it reaches a terminal state.
+//! - On-demand detail execution (called inside `Engine::advance`):
+//!   - Jobs for a selected `(repo, run_id, attempt)`.
+//!   - Bounded log tail for a selected `(repo, job_id, byte_limit)` (kept out of `Snapshot`).
+//!   - Workflow dispatch YAML schema for a selected `(repo, workflow_id, git_ref)`.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Mutex;
+
+use super::dispatch::parse_workflow_dispatch_yaml;
+use super::log_tail::fetch_job_log_tail;
+use super::model::{
+    ActionsRunDetail, DispatchSchemaDemand, LogTailDemand, LogTailState, ReadPhase,
+    RunDetailDemand, WorkflowDispatchSchema, WorkflowJob, WorkflowRun,
+};
+use super::storage;
+use crate::clock::Timestamp;
+use crate::db::Storage;
+use crate::github::{Conditional, Github, RunJobsQuery, Usage, WorkflowRunsQuery, WorkflowsQuery};
+use crate::model::RepoRef;
+use crate::replica::{self, Changed, Cursor};
+use crate::sync::{OnPage, Read, SoFar, SyncError};
+
+pub(crate) const READER_WORKFLOWS: &str = "actions_workflows";
+pub(crate) const READER_RUNS: &str = "actions_runs";
+const READER_RUNS_IN_PROGRESS: &str = "actions_runs_in_progress";
+const READER_RUNS_QUEUED: &str = "actions_runs_queued";
+
+/// Maximum pages fetched in one runs list sweep.
+const MAX_RUNS_PAGES: u32 = 3;
+
+/// Reads a repository's Actions workflows with ETag.
+pub(crate) async fn read_workflows(
+    github: &dyn Github,
+    storage: &Storage,
+    repo: &RepoRef,
+    on_page: OnPage<'_>,
+) -> Result<Read, SyncError> {
+    let scope_key = repo.full_name();
+    let cursor = replica::load_cursor(&storage.cache, READER_WORKFLOWS, scope_key.clone())?;
+    let mut usage = Usage::NONE;
+    let mut so_far = SoFar::default();
+    let mut page_num = 1u32;
+    let mut first_etag: Option<String> = None;
+    let mut all_workflows = Vec::new();
+
+    loop {
+        let etag = if page_num == 1 {
+            cursor.etag.clone()
+        } else {
+            None
+        };
+        let answer = github
+            .list_workflows(WorkflowsQuery {
+                repo: repo.clone(),
+                page: page_num,
+                etag,
+            })
+            .await?;
+        usage = usage.plus(answer.usage);
+        match answer.value {
+            Conditional::NotModified => {
+                return Ok(Read {
+                    changed: Changed::default(),
+                    usage,
+                });
+            }
+            Conditional::Modified { value, etag } => {
+                if page_num == 1 {
+                    first_etag = etag;
+                }
+                so_far.page(value.workflows.len(), None, value.has_next);
+                on_page(so_far);
+                all_workflows.extend(value.workflows);
+                if !value.has_next {
+                    break;
+                }
+                page_num += 1;
+            }
+        }
+    }
+
+    let changed_wf = storage::upsert_workflows(&storage.cache, all_workflows)?;
+    replica::save_cursor(
+        &storage.cache,
+        READER_WORKFLOWS,
+        scope_key,
+        Cursor {
+            since: None,
+            etag: first_etag,
+            etag_page: None,
+        },
+    )?;
+
+    let changed = Changed {
+        actions_workflows: changed_wf,
+        ..Changed::default()
+    };
+    Ok(Read { changed, usage })
+}
+
+/// Reads a repository's Actions runs with ETag, tracks active (`in_progress` + `queued`) runs
+/// across pages (catching older re-runs), and follows previously known active run IDs to terminal.
+pub(crate) async fn read_runs(
+    github: &dyn Github,
+    storage: &Storage,
+    repo: &RepoRef,
+    now: Timestamp,
+    on_page: OnPage<'_>,
+) -> Result<Read, SyncError> {
+    let scope_key = repo.full_name();
+    let known_active_ids: HashSet<u64> = storage::read_active_run_ids(&storage.cache_reader, repo)?
+        .into_iter()
+        .collect();
+
+    let mut usage = Usage::NONE;
+    let mut so_far = SoFar::default();
+    let mut collected: BTreeMap<u64, WorkflowRun> = BTreeMap::new();
+    let mut observed_active_ids: HashSet<u64> = HashSet::new();
+
+    // 1. Probe recent runs list with ETag (page 1, then additional pages up to MAX_RUNS_PAGES).
+    let list_cursor = replica::load_cursor(&storage.cache, READER_RUNS, scope_key.clone())?;
+    let mut page_num = 1u32;
+    let mut first_etag: Option<String> = list_cursor.etag.clone();
+    let mut list_modified = false;
+    loop {
+        let etag = if page_num == 1 {
+            list_cursor.etag.clone()
+        } else {
+            None
+        };
+        let answer = github
+            .list_workflow_runs(WorkflowRunsQuery {
+                repo: repo.clone(),
+                workflow_id: None,
+                status: None,
+                page: page_num,
+                etag,
+            })
+            .await?;
+        usage = usage.plus(answer.usage);
+        match answer.value {
+            Conditional::NotModified => {
+                break;
+            }
+            Conditional::Modified { value, etag } => {
+                list_modified = true;
+                if page_num == 1 {
+                    first_etag = etag;
+                }
+                so_far.page(value.runs.len(), None, value.has_next);
+                on_page(so_far);
+                for run in value.runs {
+                    if run.status.is_active() {
+                        observed_active_ids.insert(run.id);
+                    }
+                    merge_run(&mut collected, run);
+                }
+                if !value.has_next || page_num >= MAX_RUNS_PAGES {
+                    break;
+                }
+                page_num += 1;
+            }
+        }
+    }
+
+    // 2. Track active runs across pages (`in_progress` and `queued`) with per-status ETags.
+    //    This catches older runs that reappeared as attempt 2+ and are beyond page 1.
+    for (status, reader_name) in [
+        ("in_progress", READER_RUNS_IN_PROGRESS),
+        ("queued", READER_RUNS_QUEUED),
+    ] {
+        let active_cursor = replica::load_cursor(&storage.cache, reader_name, scope_key.clone())?;
+        let mut p = 1u32;
+        let mut status_etag = active_cursor.etag.clone();
+        let mut status_modified = false;
+        loop {
+            let etag = if p == 1 {
+                active_cursor.etag.clone()
+            } else {
+                None
+            };
+            let answer = github
+                .list_workflow_runs(WorkflowRunsQuery {
+                    repo: repo.clone(),
+                    workflow_id: None,
+                    status: Some(status.to_string()),
+                    page: p,
+                    etag,
+                })
+                .await?;
+            usage = usage.plus(answer.usage);
+            match answer.value {
+                Conditional::NotModified => {
+                    // Unchanged active set: previously known active runs of this status are
+                    // still active, so record a fresh active observation for them.
+                    break;
+                }
+                Conditional::Modified { value, etag } => {
+                    status_modified = true;
+                    if p == 1 {
+                        status_etag = etag;
+                    }
+                    for run in value.runs {
+                        if run.status.is_active() {
+                            observed_active_ids.insert(run.id);
+                        }
+                        merge_run(&mut collected, run);
+                    }
+                    if !value.has_next {
+                        break;
+                    }
+                    p += 1;
+                }
+            }
+        }
+        if status_modified {
+            replica::save_cursor(
+                &storage.cache,
+                reader_name,
+                scope_key.clone(),
+                Cursor {
+                    since: None,
+                    etag: status_etag,
+                    etag_page: None,
+                },
+            )?;
+        }
+    }
+
+    // 3. Follow known active IDs that were not returned in the active lists (or whose status
+    //    may have reached terminal or stayed active across a 304).
+    for run_id in known_active_ids {
+        if !collected.contains_key(&run_id) {
+            match github.get_workflow_run(repo.clone(), run_id).await {
+                Ok(metered) => {
+                    usage = usage.plus(metered.usage);
+                    merge_run(&mut collected, metered.value);
+                }
+                Err(crate::github::GithubError::NotFound(_)) => {
+                    // Run disappeared remotely; keep cached row readable.
+                }
+                Err(err) => return Err(SyncError::Github(err)),
+            }
+        }
+    }
+
+    let runs_vec: Vec<WorkflowRun> = collected.into_values().collect();
+    let (changed_runs, changed_transitions) = storage::upsert_runs(&storage.cache, runs_vec, now)?;
+
+    if list_modified || list_cursor.etag.is_none() {
+        replica::save_cursor(
+            &storage.cache,
+            READER_RUNS,
+            scope_key,
+            Cursor {
+                since: None,
+                etag: first_etag,
+                etag_page: None,
+            },
+        )?;
+    }
+
+    let changed = Changed {
+        actions_runs: changed_runs,
+        actions_transitions: changed_transitions,
+        ..Changed::default()
+    };
+    Ok(Read { changed, usage })
+}
+
+/// Merges two copies of the same run in memory using attempt-first comparison, then `updated_at`.
+fn merge_run(map: &mut BTreeMap<u64, WorkflowRun>, incoming: WorkflowRun) {
+    match map.get(&incoming.id) {
+        Some(existing)
+            if existing.attempt > incoming.attempt
+                || (existing.attempt == incoming.attempt
+                    && existing.updated_at > incoming.updated_at) => {}
+        _ => {
+            map.insert(incoming.id, incoming);
+        }
+    }
+}
+
+/// In-memory state for on-demand Actions reads (run detail jobs, bounded log tails, dispatch
+/// schemas). Kept out of `Snapshot` so startup never loads log text or job steps.
+#[derive(Debug, Default)]
+pub(crate) struct ActionsDemandHub {
+    inner: Mutex<DemandInner>,
+}
+
+#[derive(Debug, Default)]
+struct DemandInner {
+    next_revision: u64,
+    pending_run_detail: Option<RunDetailDemand>,
+    pending_log_tail: Option<LogTailDemand>,
+    pending_dispatch_schema: Option<DispatchSchemaDemand>,
+    /// Current read phase per `(repo, run_id, attempt)` for jobs.
+    jobs_phase: BTreeMap<(RepoRef, u64, u32), ReadPhase>,
+    /// Transient in-memory log tail state per `(repo, job_id)`.
+    log_tails: BTreeMap<(RepoRef, u64), LogTailState>,
+    /// Resolved dispatch schemas per `(repo, workflow_id, git_ref)`.
+    dispatch_schemas: BTreeMap<(RepoRef, u64, String), (ReadPhase, Option<WorkflowDispatchSchema>)>,
+}
+
+impl ActionsDemandHub {
+    pub(crate) fn request_run_detail(&self, repo: RepoRef, run_id: u64, attempt: u32) -> u64 {
+        let Ok(mut inner) = self.inner.lock() else {
+            return 0;
+        };
+        inner.next_revision += 1;
+        let rev = inner.next_revision;
+        inner
+            .jobs_phase
+            .insert((repo.clone(), run_id, attempt), ReadPhase::Loading);
+        inner.pending_run_detail = Some(RunDetailDemand {
+            revision: rev,
+            repo,
+            run_id,
+            attempt,
+        });
+        rev
+    }
+
+    pub(crate) fn request_log_tail(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+        attempt: u32,
+        job_id: u64,
+        byte_limit: u64,
+    ) -> u64 {
+        let Ok(mut inner) = self.inner.lock() else {
+            return 0;
+        };
+        inner.next_revision += 1;
+        let rev = inner.next_revision;
+        inner
+            .log_tails
+            .insert((repo.clone(), job_id), LogTailState::Loading);
+        inner.pending_log_tail = Some(LogTailDemand {
+            revision: rev,
+            repo,
+            run_id,
+            attempt,
+            job_id,
+            byte_limit,
+        });
+        rev
+    }
+
+    pub(crate) fn request_dispatch_schema(
+        &self,
+        repo: RepoRef,
+        workflow_id: u64,
+        git_ref: String,
+    ) -> u64 {
+        let Ok(mut inner) = self.inner.lock() else {
+            return 0;
+        };
+        inner.next_revision += 1;
+        let rev = inner.next_revision;
+        let key = (repo.clone(), workflow_id, git_ref.clone());
+        let existing_schema = inner
+            .dispatch_schemas
+            .get(&key)
+            .and_then(|(_, s)| s.clone());
+        inner
+            .dispatch_schemas
+            .insert(key, (ReadPhase::Loading, existing_schema));
+        inner.pending_dispatch_schema = Some(DispatchSchemaDemand {
+            revision: rev,
+            repo,
+            workflow_id,
+            git_ref,
+        });
+        rev
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        let Ok(inner) = self.inner.lock() else {
+            return false;
+        };
+        inner.pending_run_detail.is_some()
+            || inner.pending_log_tail.is_some()
+            || inner.pending_dispatch_schema.is_some()
+    }
+
+    pub(crate) fn read_run_detail(
+        &self,
+        storage: &Storage,
+        repo: &RepoRef,
+        run_id: u64,
+        attempt: u32,
+        log_job_id: Option<u64>,
+    ) -> Result<ActionsRunDetail, crate::db::DbError> {
+        let run = storage::read_run(&storage.cache_reader, repo, run_id)?;
+        let jobs = storage::read_jobs(&storage.cache_reader, repo, run_id, attempt)?;
+        let (jobs_read, log_tail) = match self.inner.lock() {
+            Ok(inner) => {
+                let phase = inner
+                    .jobs_phase
+                    .get(&(repo.clone(), run_id, attempt))
+                    .cloned()
+                    .unwrap_or({
+                        if jobs.is_empty() {
+                            ReadPhase::Idle
+                        } else {
+                            ReadPhase::Complete
+                        }
+                    });
+                let tail =
+                    log_job_id.and_then(|jid| inner.log_tails.get(&(repo.clone(), jid)).cloned());
+                (phase, tail)
+            }
+            Err(_) => (ReadPhase::Idle, None),
+        };
+        Ok(ActionsRunDetail {
+            repo: repo.clone(),
+            run_id,
+            attempt,
+            run,
+            jobs,
+            jobs_read,
+            log_job_id,
+            log_tail,
+        })
+    }
+
+    pub(crate) fn read_dispatch_schema(
+        &self,
+        repo: &RepoRef,
+        workflow_id: u64,
+        git_ref: &str,
+    ) -> (ReadPhase, Option<WorkflowDispatchSchema>) {
+        let Ok(inner) = self.inner.lock() else {
+            return (ReadPhase::Idle, None);
+        };
+        inner
+            .dispatch_schemas
+            .get(&(repo.clone(), workflow_id, git_ref.to_string()))
+            .cloned()
+            .unwrap_or((ReadPhase::Idle, None))
+    }
+
+    pub(crate) fn cached_dispatch_schema(
+        &self,
+        repo: &RepoRef,
+        workflow_id: u64,
+        git_ref: &str,
+    ) -> Option<WorkflowDispatchSchema> {
+        self.read_dispatch_schema(repo, workflow_id, git_ref).1
+    }
+
+    /// Executes any pending on-demand Actions reads inside `Engine::advance`.
+    /// Discards late results if the demand revision was superseded while in flight.
+    pub(crate) async fn fulfill_pending(
+        &self,
+        github: &dyn Github,
+        storage: &Storage,
+        now: Timestamp,
+    ) -> (Usage, Changed) {
+        let mut usage = Usage::NONE;
+        let mut changed = Changed::default();
+
+        // 1. Run detail jobs demand
+        let run_demand = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|mut inner| inner.pending_run_detail.take());
+        if let Some(demand) = run_demand {
+            let mut page_num = 1u32;
+            let mut jobs: Vec<WorkflowJob> = Vec::new();
+            let mut failed: Option<String> = None;
+
+            loop {
+                match github
+                    .list_run_jobs(RunJobsQuery {
+                        repo: demand.repo.clone(),
+                        run_id: demand.run_id,
+                        attempt: demand.attempt,
+                        page: page_num,
+                    })
+                    .await
+                {
+                    Ok(metered) => {
+                        usage = usage.plus(metered.usage);
+                        jobs.extend(metered.value.jobs);
+                        if !metered.value.has_next {
+                            break;
+                        }
+                        page_num += 1;
+                    }
+                    Err(err) => {
+                        failed = Some(err.to_string());
+                        break;
+                    }
+                }
+            }
+
+            // Discard if superseded by a newer run detail demand.
+            let superseded = self.inner.lock().ok().is_some_and(|inner| {
+                inner
+                    .pending_run_detail
+                    .as_ref()
+                    .is_some_and(|newer| newer.revision > demand.revision)
+            });
+
+            if !superseded {
+                if !jobs.is_empty()
+                    && let Ok((any_changed, transitions)) = storage::upsert_jobs(
+                        &storage.cache,
+                        demand.repo.clone(),
+                        demand.run_id,
+                        demand.attempt,
+                        jobs,
+                        now,
+                    )
+                {
+                    if any_changed {
+                        changed
+                            .actions_runs
+                            .push(WorkflowRun::store_key(&demand.repo, demand.run_id));
+                    }
+                    changed.actions_transitions.extend(transitions);
+                }
+                if let Ok(mut inner) = self.inner.lock() {
+                    let phase = match failed {
+                        Some(message) => ReadPhase::Failed { message },
+                        None => ReadPhase::Complete,
+                    };
+                    inner
+                        .jobs_phase
+                        .insert((demand.repo, demand.run_id, demand.attempt), phase);
+                }
+            }
+        }
+
+        // 2. Bounded log tail demand
+        let log_demand = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|mut inner| inner.pending_log_tail.take());
+        if let Some(demand) = log_demand {
+            let job = storage::read_job(
+                &storage.cache_reader,
+                &demand.repo,
+                demand.run_id,
+                demand.attempt,
+                demand.job_id,
+            )
+            .ok()
+            .flatten();
+            let (tail_state, tail_usage) = fetch_job_log_tail(
+                github,
+                demand.repo.clone(),
+                demand.job_id,
+                demand.byte_limit,
+                job.as_ref(),
+            )
+            .await;
+            usage = usage.plus(tail_usage);
+
+            let superseded = self.inner.lock().ok().is_some_and(|inner| {
+                inner
+                    .pending_log_tail
+                    .as_ref()
+                    .is_some_and(|newer| newer.revision > demand.revision)
+            });
+            if !superseded && let Ok(mut inner) = self.inner.lock() {
+                inner
+                    .log_tails
+                    .insert((demand.repo.clone(), demand.job_id), tail_state);
+                changed
+                    .actions_runs
+                    .push(WorkflowRun::store_key(&demand.repo, demand.run_id));
+            }
+        }
+
+        // 3. Dispatch schema demand
+        let schema_demand = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|mut inner| inner.pending_dispatch_schema.take());
+        if let Some(demand) = schema_demand {
+            let workflow =
+                storage::read_workflow(&storage.cache_reader, &demand.repo, demand.workflow_id)
+                    .ok()
+                    .flatten();
+
+            let result = match workflow {
+                Some(wf) => {
+                    match github
+                        .get_workflow_file(demand.repo.clone(), wf.path, demand.git_ref.clone())
+                        .await
+                    {
+                        Ok(metered) => {
+                            usage = usage.plus(metered.usage);
+                            let schema = parse_workflow_dispatch_yaml(
+                                demand.repo.clone(),
+                                demand.workflow_id,
+                                demand.git_ref.clone(),
+                                &metered.value,
+                            );
+                            if storage::set_workflow_dispatchable(
+                                &storage.cache,
+                                demand.repo.clone(),
+                                demand.workflow_id,
+                                schema.dispatchable,
+                            )
+                            .unwrap_or(false)
+                            {
+                                changed.actions_workflows.push(format!(
+                                    "{}:{}",
+                                    demand.repo.full_name(),
+                                    demand.workflow_id
+                                ));
+                            }
+                            Ok(schema)
+                        }
+                        Err(err) => Err(err.to_string()),
+                    }
+                }
+                None => Err(format!(
+                    "Workflow {} not found in cache for {}",
+                    demand.workflow_id,
+                    demand.repo.full_name()
+                )),
+            };
+
+            let superseded = self.inner.lock().ok().is_some_and(|inner| {
+                inner
+                    .pending_dispatch_schema
+                    .as_ref()
+                    .is_some_and(|newer| newer.revision > demand.revision)
+            });
+            if !superseded && let Ok(mut inner) = self.inner.lock() {
+                let key = (demand.repo, demand.workflow_id, demand.git_ref);
+                match result {
+                    Ok(schema) => {
+                        inner
+                            .dispatch_schemas
+                            .insert(key, (ReadPhase::Complete, Some(schema)));
+                    }
+                    Err(message) => {
+                        let prev = inner
+                            .dispatch_schemas
+                            .get(&key)
+                            .and_then(|(_, s)| s.clone());
+                        inner
+                            .dispatch_schemas
+                            .insert(key, (ReadPhase::Failed { message }, prev));
+                    }
+                }
+            }
+        }
+
+        (usage, changed)
+    }
+}

@@ -13,6 +13,7 @@
 //! engine knows a Project by its `node_id`. One GraphQL query per Project finds them, once per
 //! run (1 point), and the answer is kept in memory.
 
+mod actions;
 pub mod auth;
 mod batch;
 mod comment_writes;
@@ -2681,6 +2682,94 @@ impl Github for RealGithub {
             read_graphql(&answer, &project_id, |body| {
                 project_writes::parse_read_project(body, &project_id)
             })
+        })
+    }
+
+    fn list_workflows(
+        &self,
+        query: super::WorkflowsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::WorkflowsPage>>, GithubError>> {
+        Box::pin(async move { self.actions_list_workflows(query).await })
+    }
+
+    fn list_workflow_runs(
+        &self,
+        query: super::WorkflowRunsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::WorkflowRunsPage>>, GithubError>> {
+        Box::pin(async move { self.actions_list_runs(query).await })
+    }
+
+    fn get_workflow_run(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<crate::actions::model::WorkflowRun>, GithubError>> {
+        Box::pin(async move { self.actions_get_run(repo, run_id).await })
+    }
+
+    fn list_run_jobs(
+        &self,
+        query: super::RunJobsQuery,
+    ) -> BoxFuture<'_, Result<Metered<super::RunJobsPage>, GithubError>> {
+        Box::pin(async move { self.actions_list_run_jobs(query).await })
+    }
+
+    fn get_workflow_file(
+        &self,
+        repo: RepoRef,
+        path: String,
+        git_ref: String,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>> {
+        Box::pin(async move { self.actions_get_workflow_file(repo, path, git_ref).await })
+    }
+
+    fn dispatch_workflow(
+        &self,
+        dispatch: super::WorkflowDispatchCall,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move { self.actions_dispatch_workflow(dispatch).await })
+    }
+
+    fn rerun_workflow_run(
+        &self,
+        rerun: super::RerunWorkflowCall,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move { self.actions_rerun_workflow_run(rerun).await })
+    }
+
+    fn cancel_workflow_run(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move { self.actions_cancel_workflow_run(repo, run_id).await })
+    }
+
+    fn get_job_log_redirect(
+        &self,
+        repo: RepoRef,
+        job_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>> {
+        Box::pin(async move { self.actions_get_job_log_redirect(repo, job_id).await })
+    }
+
+    fn head_signed_url(
+        &self,
+        signed_url: String,
+    ) -> BoxFuture<'_, Result<super::SignedHeadResponse, GithubError>> {
+        Box::pin(async move { self.actions_head_signed_url(signed_url).await })
+    }
+
+    fn get_signed_url_range(
+        &self,
+        signed_url: String,
+        start: u64,
+        end: u64,
+        max_bytes: u64,
+    ) -> BoxFuture<'_, Result<super::SignedRangeResponse, GithubError>> {
+        Box::pin(async move {
+            self.actions_get_signed_url_range(signed_url, start, end, max_bytes)
+                .await
         })
     }
 }

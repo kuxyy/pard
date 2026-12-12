@@ -161,6 +161,22 @@ export const commands = {
 	createProjectChecked: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("create_project_checked", undefined, options),
 	/** Remembers that repositories were saved without creating a Project. */
 	declineProject: (options?: InvokeOptions) => __TAURI_INVOKE<null>("decline_project", undefined, options),
+	/** Registers detail demand for `(repo, run_id, attempt)` and wakes `advance`. */
+	actionsRequestRunDetail: (repo: string, runId: string, attempt: number, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("actions_request_run_detail", { repo, runId, attempt }, options),
+	/** Registers bounded log tail demand for a job and wakes `advance`. */
+	actionsRequestLogTail: (repo: string, runId: string, attempt: number, jobId: string, byteLimit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("actions_request_log_tail", { repo, runId, attempt, jobId, byteLimit }, options),
+	/** Registers demand to resolve a workflow's `workflow_dispatch` input schema for `git_ref`. */
+	actionsRequestDispatchSchema: (repo: string, workflowId: string, gitRef: string, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("actions_request_dispatch_schema", { repo, workflowId, gitRef }, options),
+	/** Reads cached run detail, attempt-scoped jobs and optional in-memory log tail. */
+	actionsRunDetail: (repo: string, runId: string, attempt: number, logJobId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ActionsRunDetailView_Serialize>("actions_run_detail", { repo, runId, attempt, logJobId }, options),
+	/** Reads the cached `workflow_dispatch` input schema and read phase. */
+	actionsDispatchSchema: (repo: string, workflowId: string, gitRef: string, options?: InvokeOptions) => __TAURI_INVOKE<DispatchSchemaResultView_Serialize>("actions_dispatch_schema", { repo, workflowId, gitRef }, options),
+	/** Validates and queues a `workflow_dispatch` command. Returns the action ID. */
+	actionsDispatchWorkflow: (repo: string, workflowId: string, gitRef: string, inputs: { [key in string]: string }, options?: InvokeOptions) => __TAURI_INVOKE<string>("actions_dispatch_workflow", { repo, workflowId, gitRef, inputs }, options),
+	/** Validates and queues a re-run (`"all"` or `"failed_jobs"`). Returns the action ID. */
+	actionsRerunWorkflowRun: (repo: string, runId: string, observedAttempt: number, failedOnly: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string>("actions_rerun_workflow_run", { repo, runId, observedAttempt, failedOnly }, options),
+	/** Validates and queues a cancellation for an active run attempt. Returns the action ID. */
+	actionsCancelWorkflowRun: (repo: string, runId: string, observedAttempt: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("actions_cancel_workflow_run", { repo, runId, observedAttempt }, options),
 };
 
 /** Events */
@@ -210,6 +226,185 @@ export const tauriEvents = {
 };
 
 /* Types */
+export type ActionsCommandStatusView = ActionsCommandStatusView_Serialize | ActionsCommandStatusView_Deserialize;
+
+export type ActionsCommandStatusView_Deserialize = {
+	action_id: string,
+	repo: string,
+	workflow_id?: string | null,
+	run_id?: string | null,
+	attempt?: number | null,
+	kind: string,
+	state: string,
+	reason?: string | null,
+	updated_at: number | null,
+};
+
+export type ActionsCommandStatusView_Serialize = {
+	action_id: string,
+	repo: string,
+	workflow_id: string | null,
+	run_id: string | null,
+	attempt: number | null,
+	kind: string,
+	state: string,
+	reason: string | null,
+	updated_at: number | null,
+};
+
+export type ActionsJobStepView = ActionsJobStepView_Serialize | ActionsJobStepView_Deserialize;
+
+export type ActionsJobStepView_Deserialize = {
+	number: number,
+	name: string,
+	status: string,
+	conclusion?: string | null,
+	started_at?: string | null,
+	completed_at?: string | null,
+};
+
+export type ActionsJobStepView_Serialize = {
+	number: number,
+	name: string,
+	status: string,
+	conclusion: string | null,
+	started_at: string | null,
+	completed_at: string | null,
+};
+
+export type ActionsJobView = ActionsJobView_Serialize | ActionsJobView_Deserialize;
+
+export type ActionsJobView_Deserialize = {
+	id: string,
+	run_id: string,
+	run_attempt: number,
+	repo: string,
+	name: string,
+	status: string,
+	conclusion?: string | null,
+	started_at?: string | null,
+	completed_at?: string | null,
+	html_url: string,
+	steps: ActionsJobStepView_Deserialize[],
+};
+
+export type ActionsJobView_Serialize = {
+	id: string,
+	run_id: string,
+	run_attempt: number,
+	repo: string,
+	name: string,
+	status: string,
+	conclusion: string | null,
+	started_at: string | null,
+	completed_at: string | null,
+	html_url: string,
+	steps: ActionsJobStepView_Serialize[],
+};
+
+export type ActionsRunDetailView = ActionsRunDetailView_Serialize | ActionsRunDetailView_Deserialize;
+
+export type ActionsRunDetailView_Deserialize = {
+	repo: string,
+	run_id: string,
+	attempt: number,
+	run?: ActionsRunView_Deserialize | null,
+	jobs: ActionsJobView_Deserialize[],
+	jobs_read: ReadPhaseView,
+	log_job_id?: string | null,
+	log_tail?: LogTailStateView | null,
+};
+
+export type ActionsRunDetailView_Serialize = {
+	repo: string,
+	run_id: string,
+	attempt: number,
+	run: ActionsRunView_Serialize | null,
+	jobs: ActionsJobView_Serialize[],
+	jobs_read: ReadPhaseView,
+	log_job_id: string | null,
+	log_tail: LogTailStateView | null,
+};
+
+export type ActionsRunTransitionView = {
+	key: string,
+	repo: string,
+	run_id: string,
+	workflow_id: string,
+	workflow_name: string,
+	run_name: string,
+	attempt: number,
+	kind: string,
+	occurred_at: number | null,
+	active: boolean,
+	head_sha: string,
+	head_branch: string,
+};
+
+export type ActionsRunView = ActionsRunView_Serialize | ActionsRunView_Deserialize;
+
+export type ActionsRunView_Deserialize = {
+	id: string,
+	node_id: string,
+	repo: string,
+	workflow_id: string,
+	workflow_name: string,
+	name: string,
+	run_number: number | null,
+	attempt: number,
+	status: string,
+	conclusion?: string | null,
+	head_sha: string,
+	head_branch: string,
+	event: string,
+	actor_login: string,
+	actor_avatar_url: string,
+	html_url: string,
+	created_at: string,
+	started_at?: string | null,
+	updated_at: string,
+	completed_at?: string | null,
+	last_transition_at: number | null,
+	last_active_observed_at?: number | null,
+};
+
+export type ActionsRunView_Serialize = {
+	id: string,
+	node_id: string,
+	repo: string,
+	workflow_id: string,
+	workflow_name: string,
+	name: string,
+	run_number: number | null,
+	attempt: number,
+	status: string,
+	conclusion: string | null,
+	head_sha: string,
+	head_branch: string,
+	event: string,
+	actor_login: string,
+	actor_avatar_url: string,
+	html_url: string,
+	created_at: string,
+	started_at: string | null,
+	updated_at: string,
+	completed_at: string | null,
+	last_transition_at: number | null,
+	last_active_observed_at: number | null,
+};
+
+export type ActionsWorkflowView = {
+	id: string,
+	node_id: string,
+	repo: string,
+	name: string,
+	path: string,
+	state: string,
+	dispatchable: boolean,
+	html_url: string,
+	updated_at: string,
+};
+
 /**  What the window shows before any data exists. */
 export type AppInfo = {
 	name: string,
@@ -383,13 +578,25 @@ export type DeviceCodeView = {
 	copied: boolean,
 };
 
+export type DispatchSchemaResultView = DispatchSchemaResultView_Serialize | DispatchSchemaResultView_Deserialize;
+
+export type DispatchSchemaResultView_Deserialize = {
+	phase: ReadPhaseView,
+	schema?: WorkflowDispatchSchemaView_Deserialize | null,
+};
+
+export type DispatchSchemaResultView_Serialize = {
+	phase: ReadPhaseView,
+	schema: WorkflowDispatchSchemaView_Serialize | null,
+};
+
 export type Entity = "Issues" | "ProjectItems" | 
 /**  Issues whose sub-issues or dependencies changed: fetched as issues. */
 "Links" | 
 /**  Projects whose title, fields or mapping changed: fetched as Projects. */
 "Projects" | 
 /**  Issue comments written or edited: fetched as comments. */
-"Comments";
+"Comments" | "ActionsWorkflows" | "ActionsRuns" | "ActionsCommands" | "ActionsTransitions";
 
 export type FieldIterationView = {
 	id: string,
@@ -555,6 +762,10 @@ export type LabelView = {
 	/**  Six hex digits without `#` (`d73a4a`); empty when GitHub sent none. */
 	color: string,
 };
+
+export type LogTailScopeView = { kind: "failed_step"; step_name: string } | { kind: "job_tail" };
+
+export type LogTailStateView = { state: "loading" } | { state: "empty" } | { state: "ready"; text: string; scope: LogTailScopeView; byte_start: number | null; byte_end: number | null; total_bytes: number | null; truncated: boolean } | { state: "unavailable"; reason: string; message: string };
 
 export type MappedPriorityOptionView = {
 	id: string,
@@ -791,6 +1002,8 @@ export type ProjectView_Serialize = {
 	write: ItemWriteView | null,
 };
 
+export type ReadPhaseView = { state: "idle" } | { state: "loading" } | { state: "partial" } | { state: "complete" } | { state: "failed"; message: string };
+
 /**
  *  A new issue GitHub refused, as it was made: for the new-issue form, which opens again with
  *  it so it can be corrected and created again.
@@ -853,6 +1066,14 @@ export type SnapshotView_Deserialize = {
 	projects: ProjectView_Deserialize[],
 	/**  The chosen repositories' issue comments, by issue and then oldest first. */
 	comments: CommentView_Deserialize[],
+	/**  Actions workflows for the chosen repositories. */
+	actions_workflows?: ActionsWorkflowView[],
+	/**  Actions runs for the chosen repositories (never includes log text). */
+	actions_runs?: ActionsRunView_Deserialize[],
+	/**  Actions command acceptance statuses (separate from run state). */
+	actions_commands?: ActionsCommandStatusView_Deserialize[],
+	/**  Typed Actions run failure/stuck transitions for M8 Inbox. */
+	actions_transitions?: ActionsRunTransitionView[],
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
@@ -863,6 +1084,14 @@ export type SnapshotView_Serialize = {
 	projects: ProjectView_Serialize[],
 	/**  The chosen repositories' issue comments, by issue and then oldest first. */
 	comments: CommentView_Serialize[],
+	/**  Actions workflows for the chosen repositories. */
+	actions_workflows?: ActionsWorkflowView[],
+	/**  Actions runs for the chosen repositories (never includes log text). */
+	actions_runs?: ActionsRunView_Serialize[],
+	/**  Actions command acceptance statuses (separate from run state). */
+	actions_commands?: ActionsCommandStatusView_Serialize[],
+	/**  Typed Actions run failure/stuck transitions for M8 Inbox. */
+	actions_transitions?: ActionsRunTransitionView[],
 };
 
 /**  Repositories as `owner/name`, Projects by `node_id` with their title. */
@@ -886,6 +1115,44 @@ export type UserThemeView = {
 	name: string,
 	kind: string,
 	colors: { [key in string]: string },
+};
+
+export type WorkflowDispatchSchemaView = WorkflowDispatchSchemaView_Serialize | WorkflowDispatchSchemaView_Deserialize;
+
+export type WorkflowDispatchSchemaView_Deserialize = {
+	repo: string,
+	workflow_id: string,
+	git_ref: string,
+	dispatchable: boolean,
+	inputs: WorkflowInputSpecView_Deserialize[],
+};
+
+export type WorkflowDispatchSchemaView_Serialize = {
+	repo: string,
+	workflow_id: string,
+	git_ref: string,
+	dispatchable: boolean,
+	inputs: WorkflowInputSpecView_Serialize[],
+};
+
+export type WorkflowInputSpecView = WorkflowInputSpecView_Serialize | WorkflowInputSpecView_Deserialize;
+
+export type WorkflowInputSpecView_Deserialize = {
+	name: string,
+	description?: string | null,
+	required: boolean,
+	default?: string | null,
+	input_type: string,
+	options: string[],
+};
+
+export type WorkflowInputSpecView_Serialize = {
+	name: string,
+	description: string | null,
+	required: boolean,
+	default: string | null,
+	input_type: string,
+	options: string[],
 };
 
 /* Tauri Specta runtime */

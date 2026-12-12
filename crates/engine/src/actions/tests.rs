@@ -1,0 +1,965 @@
+//! Offline deterministic tests for Milestone 9 (Actions).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::dispatch::{
+    DispatchValidationError, parse_workflow_dispatch_yaml, resolve_and_validate_inputs,
+};
+use super::log_tail::compute_tail_range;
+use super::model::{
+    ActionsCommandKind, ActionsCommandState, DispatchRequest, JobStep, LogTailScope, LogTailState,
+    LogTailUnavailableReason, RunConclusion, RunStatus, RunTransitionKind, STUCK_RUN_THRESHOLD_MS,
+    Workflow, WorkflowJob, WorkflowRun, WorkflowState,
+};
+use crate::clock::{Clock, FakeClock, Timestamp};
+use crate::github::fake::actions::FakeJobLog;
+use crate::github::{FakeGithub, GithubError};
+use crate::model::RepoRef;
+use crate::sync::Attention;
+use crate::{Config, Deps, Engine, Sources};
+
+fn repo() -> RepoRef {
+    RepoRef::new("kuxyy", "pard")
+}
+
+fn sample_workflow(id: u64, name: &str, path: &str, dispatchable: bool) -> Workflow {
+    Workflow {
+        id,
+        node_id: format!("W_{id}"),
+        repo: repo(),
+        name: name.into(),
+        path: path.into(),
+        state: WorkflowState::Active,
+        dispatchable,
+        html_url: format!("https://github.com/kuxyy/pard/actions/workflows/{id}"),
+        updated_at: "2026-12-12T10:00:00Z".into(),
+    }
+}
+
+fn sample_run(
+    id: u64,
+    workflow_id: u64,
+    attempt: u32,
+    status: RunStatus,
+    conclusion: Option<RunConclusion>,
+    created_at: &str,
+    updated_at: &str,
+) -> WorkflowRun {
+    WorkflowRun {
+        id,
+        node_id: format!("WR_{id}"),
+        repo: repo(),
+        workflow_id,
+        workflow_name: "CI".into(),
+        name: format!("CI #{id}"),
+        run_number: id,
+        attempt,
+        status,
+        conclusion,
+        head_sha: format!("sha{id}a{attempt}"),
+        head_branch: "main".into(),
+        event: "workflow_dispatch".into(),
+        actor_login: "kuxyy".into(),
+        actor_avatar_url: "https://avatars.githubusercontent.com/u/1".into(),
+        html_url: format!("https://github.com/kuxyy/pard/actions/runs/{id}"),
+        created_at: created_at.into(),
+        started_at: Some(created_at.into()),
+        updated_at: updated_at.into(),
+        completed_at: status.is_completed().then(|| updated_at.into()),
+        last_transition_at: 0,
+        last_active_observed_at: None,
+    }
+}
+
+fn sample_job(
+    id: u64,
+    run_id: u64,
+    attempt: u32,
+    status: RunStatus,
+    conclusion: Option<RunConclusion>,
+    steps: Vec<JobStep>,
+) -> WorkflowJob {
+    WorkflowJob {
+        id,
+        run_id,
+        run_attempt: attempt,
+        repo: repo(),
+        name: format!("job-{id}"),
+        status,
+        conclusion,
+        started_at: Some("2026-12-12T10:00:00Z".into()),
+        completed_at: status.is_completed().then(|| "2026-12-12T10:01:00Z".into()),
+        html_url: format!("https://github.com/kuxyy/pard/actions/runs/{run_id}/job/{id}"),
+        steps,
+    }
+}
+
+async fn setup_engine(
+    github: Arc<FakeGithub>,
+    clock: Arc<FakeClock>,
+    dir: &std::path::Path,
+) -> Engine {
+    let engine = Engine::open(
+        Config {
+            data_dir: dir.to_path_buf(),
+        },
+        Deps { github, clock },
+    )
+    .unwrap();
+    engine
+        .set_sources(Sources {
+            repos: vec![repo()],
+            projects: vec![],
+        })
+        .await
+        .unwrap();
+    engine
+}
+
+#[test]
+fn dispatch_yaml_parses_defaults_types_and_choices_and_validates() {
+    let yaml = r#"
+name: Deploy
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        description: Target environment
+        required: true
+        type: choice
+        default: staging
+        options:
+          - staging
+          - prod
+      dry_run:
+        type: boolean
+        default: true
+      retries:
+        type: number
+        required: true
+      tag:
+        type: string
+        required: false
+"#;
+    let schema = parse_workflow_dispatch_yaml(repo(), 10, "main".into(), yaml);
+    assert!(schema.dispatchable);
+    assert_eq!(schema.inputs.len(), 4);
+
+    // Missing required `retries` fails.
+    let err = resolve_and_validate_inputs(&schema, "main", &BTreeMap::new()).unwrap_err();
+    assert_eq!(
+        err,
+        DispatchValidationError::MissingRequired("retries".into())
+    );
+
+    // Invalid choice fails.
+    let mut bad_choice = BTreeMap::new();
+    bad_choice.insert("env".into(), "dev".into());
+    bad_choice.insert("retries".into(), "3".into());
+    assert!(matches!(
+        resolve_and_validate_inputs(&schema, "main", &bad_choice),
+        Err(DispatchValidationError::InvalidChoice { .. })
+    ));
+
+    // Invalid boolean fails.
+    let mut bad_bool = BTreeMap::new();
+    bad_bool.insert("retries".into(), "2".into());
+    bad_bool.insert("dry_run".into(), "maybe".into());
+    assert!(matches!(
+        resolve_and_validate_inputs(&schema, "main", &bad_bool),
+        Err(DispatchValidationError::InvalidBoolean { .. })
+    ));
+
+    // Valid with defaults applied.
+    let mut valid = BTreeMap::new();
+    valid.insert("retries".into(), "3".into());
+    let resolved = resolve_and_validate_inputs(&schema, "main", &valid).unwrap();
+    assert_eq!(resolved.get("env").map(String::as_str), Some("staging"));
+    assert_eq!(resolved.get("dry_run").map(String::as_str), Some("true"));
+    assert_eq!(resolved.get("retries").map(String::as_str), Some("3"));
+    assert!(!resolved.contains_key("tag"));
+}
+
+#[tokio::test]
+async fn delayed_dispatch_two_matching_runs_and_lost_response_never_replays() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_workflow(sample_workflow(
+        10,
+        "Release",
+        ".github/workflows/release.yml",
+        true,
+    ));
+    github.put_workflow_file(
+        repo(),
+        ".github/workflows/release.yml",
+        "main",
+        "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        required: true\n        type: choice\n        options: [alpha, beta]\n",
+    );
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+
+    // Initial sync brings the workflow.
+    engine.advance(Attention::Focused).await;
+
+    // Load dispatch schema on demand via advance.
+    engine.request_dispatch_schema(repo(), 10, "main".into());
+    engine.advance(Attention::Focused).await;
+
+    // Invalid input queues nothing.
+    let mut bad = BTreeMap::new();
+    bad.insert("target".into(), "gamma".into());
+    let err = engine
+        .dispatch_workflow(DispatchRequest {
+            repo: repo(),
+            workflow_id: 10,
+            git_ref: "main".into(),
+            inputs: bad,
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("alpha, beta"));
+    assert!(engine.snapshot().unwrap().actions_commands.is_empty());
+
+    // Valid dispatch queues Pending, then Accepted on 204 without synthesizing a run ID.
+    let mut good = BTreeMap::new();
+    good.insert("target".into(), "alpha".into());
+    let (action_id, _) = engine
+        .dispatch_workflow(DispatchRequest {
+            repo: repo(),
+            workflow_id: 10,
+            git_ref: "main".into(),
+            inputs: good.clone(),
+        })
+        .unwrap();
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(snap.actions_commands.len(), 1);
+    assert_eq!(snap.actions_commands[0].action_id, action_id);
+    assert_eq!(snap.actions_commands[0].state, ActionsCommandState::Pending);
+    assert!(snap.actions_runs.is_empty(), "must not synthesize a run ID");
+
+    engine.advance(Attention::Focused).await;
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(
+        snap.actions_commands[0].state,
+        ActionsCommandState::Accepted
+    );
+    assert!(
+        snap.actions_runs.is_empty(),
+        "delayed dispatch: run not visible yet, acceptance shown separately"
+    );
+
+    // Two matching concurrent runs appear later on GitHub.
+    clock.advance(30_000);
+    github.put_run(sample_run(
+        201,
+        10,
+        1,
+        RunStatus::Queued,
+        None,
+        "2026-12-12T10:00:30Z",
+        "2026-12-12T10:00:30Z",
+    ));
+    github.put_run(sample_run(
+        202,
+        10,
+        1,
+        RunStatus::InProgress,
+        None,
+        "2026-12-12T10:00:31Z",
+        "2026-12-12T10:00:31Z",
+    ));
+    engine.advance(Attention::Focused).await;
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(snap.actions_runs.len(), 2);
+    assert_eq!(github.actions_dispatches().len(), 1);
+
+    // Lost dispatch response (`NoAnswer`) becomes `Unknown` and is NEVER replayed.
+    github.fail_next_actions_command(GithubError::NoAnswer("timeout".into()));
+    let (lost_id, _) = engine
+        .dispatch_workflow(DispatchRequest {
+            repo: repo(),
+            workflow_id: 10,
+            git_ref: "main".into(),
+            inputs: good,
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let lost_cmd = engine
+        .snapshot()
+        .unwrap()
+        .actions_commands
+        .into_iter()
+        .find(|c| c.action_id == lost_id)
+        .unwrap();
+    assert!(matches!(
+        lost_cmd.state,
+        ActionsCommandState::Unknown { .. }
+    ));
+
+    // Advancing again must NOT replay the lost dispatch.
+    clock.advance(60_000);
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.actions_dispatches().len(), 1);
+}
+
+#[tokio::test]
+async fn old_run_reappearing_as_attempt_2_and_stale_attempt_1_jobs_stay_isolated() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    // Force page size 2 so old run #1 is beyond page 1.
+    github.set_actions_runs_page_size(2);
+    github.put_workflow(sample_workflow(1, "CI", ".github/workflows/ci.yml", false));
+    github.put_run(sample_run(
+        1,
+        1,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        "2026-12-01T10:00:00Z",
+        "2026-12-01T10:05:00Z",
+    ));
+    for n in 2..=8 {
+        github.put_run(sample_run(
+            n,
+            1,
+            1,
+            RunStatus::Completed,
+            Some(RunConclusion::Success),
+            &format!("2026-12-12T10:0{n}:00Z"),
+            &format!("2026-12-12T10:0{n}:30Z"),
+        ));
+    }
+    github.put_job(sample_job(
+        1001,
+        1,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        vec![JobStep {
+            number: 1,
+            name: "cargo test".into(),
+            status: RunStatus::Completed,
+            conclusion: Some(RunConclusion::Failure),
+            started_at: None,
+            completed_at: None,
+        }],
+    ));
+
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+
+    // Now old run #1 (created 11 days ago, past page 3!) reappears as attempt 2 in_progress.
+    clock.advance(30_000);
+    github.put_run(sample_run(
+        1,
+        1,
+        2,
+        RunStatus::InProgress,
+        None,
+        "2026-12-01T10:00:00Z",
+        "2026-12-12T10:30:00Z",
+    ));
+    github.put_job(sample_job(
+        2001,
+        1,
+        2,
+        RunStatus::InProgress,
+        None,
+        vec![JobStep {
+            number: 1,
+            name: "cargo test".into(),
+            status: RunStatus::InProgress,
+            conclusion: None,
+            started_at: None,
+            completed_at: None,
+        }],
+    ));
+
+    engine.advance(Attention::Focused).await;
+    let run = engine
+        .snapshot()
+        .unwrap()
+        .actions_runs
+        .into_iter()
+        .find(|r| r.id == 1)
+        .expect("old run reappearing as attempt 2 must be discovered via active status query");
+    assert_eq!(run.attempt, 2);
+    assert_eq!(run.status, RunStatus::InProgress);
+
+    // Fetch jobs for attempt 2, then fetch late jobs for attempt 1.
+    engine.request_run_detail(repo(), 1, 2);
+    engine.advance(Attention::Focused).await;
+    engine.request_run_detail(repo(), 1, 1);
+    engine.advance(Attention::Focused).await;
+
+    let detail_a2 = engine.run_detail(&repo(), 1, 2, None).unwrap();
+    let detail_a1 = engine.run_detail(&repo(), 1, 1, None).unwrap();
+    assert_eq!(detail_a2.jobs.len(), 1);
+    assert_eq!(detail_a2.jobs[0].id, 2001);
+    assert_eq!(detail_a1.jobs.len(), 1);
+    assert_eq!(detail_a1.jobs[0].id, 1001);
+
+    // Stale attempt 1 cancel/rerun must be rejected before sending.
+    let err = engine.cancel_workflow_run(repo(), 1, 1).unwrap_err();
+    assert!(err.to_string().contains("stale attempt 1"));
+    assert!(github.actions_cancels().is_empty());
+}
+
+#[tokio::test]
+async fn cancellation_racing_completion_rejects_and_preserves_completed_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_run(sample_run(
+        50,
+        1,
+        1,
+        RunStatus::InProgress,
+        None,
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:00:10Z",
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+
+    // User queues cancel while local cache sees InProgress.
+    let (action_id, _) = engine.cancel_workflow_run(repo(), 50, 1).unwrap();
+
+    // Before advance sends the cancel, the run completes remotely!
+    github.put_run(sample_run(
+        50,
+        1,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Success),
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:00:20Z",
+    ));
+
+    clock.advance(12_000);
+    engine.advance(Attention::Focused).await;
+
+    let snap = engine.snapshot().unwrap();
+    let cmd = snap
+        .actions_commands
+        .into_iter()
+        .find(|c| c.action_id == action_id)
+        .unwrap();
+    assert_eq!(cmd.kind, ActionsCommandKind::Cancel);
+    assert!(matches!(cmd.state, ActionsCommandState::Rejected { .. }));
+
+    let run = snap.actions_runs.into_iter().find(|r| r.id == 50).unwrap();
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(run.conclusion, Some(RunConclusion::Success));
+}
+
+#[tokio::test]
+async fn active_run_refreshes_within_15_seconds_and_follows_to_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_run(sample_run(
+        77,
+        1,
+        1,
+        RunStatus::InProgress,
+        None,
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    let first = engine.advance(Attention::Focused).await;
+
+    // Next wake must be within 15 s because an active run exists.
+    assert!(
+        first.next_wake.0 - clock.now().0 <= 15_000,
+        "expected next_wake <= 15s, got {}ms",
+        first.next_wake.0 - clock.now().0
+    );
+
+    // Run completes remotely; advancing to next_wake observes it within 15 s.
+    let change_at = clock.now().0 + 1_000;
+    github.put_run(sample_run(
+        77,
+        1,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Success),
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:00:11Z",
+    ));
+    clock.advance(first.next_wake.0 - clock.now().0);
+    engine.advance(Attention::Focused).await;
+    let observed_at = clock.now().0;
+    assert!(observed_at - change_at <= 15_000);
+
+    let run = engine
+        .snapshot()
+        .unwrap()
+        .actions_runs
+        .into_iter()
+        .find(|r| r.id == 77)
+        .unwrap();
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(run.conclusion, Some(RunConclusion::Success));
+}
+
+#[tokio::test]
+async fn stuck_threshold_just_before_at_threshold_stalled_reader_and_clearing() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    let start_ms = 1_765_536_000_000i64; // 2025-12-12T...
+    github.put_run(sample_run(
+        88,
+        1,
+        1,
+        RunStatus::InProgress,
+        None,
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(start_ms)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    // First observation sets last_transition_at = start_ms.
+    engine.advance(Attention::Focused).await;
+
+    // Just before threshold (30m - 1ms): NOT stuck.
+    clock.advance(STUCK_RUN_THRESHOLD_MS - 1);
+    engine.advance(Attention::Focused).await;
+    assert!(
+        engine.actions_transitions().unwrap().is_empty(),
+        "must not emit stuck before 30 min threshold"
+    );
+
+    // At threshold, if the Reader fails (stalled), must NOT establish a stuck run.
+    clock.advance(10_000);
+    github.fail_next_actions_read(GithubError::Network("offline".into()));
+    engine.advance(Attention::Focused).await;
+    assert!(
+        engine.actions_transitions().unwrap().is_empty(),
+        "a stalled Reader alone cannot establish a stuck run"
+    );
+
+    // Next fresh active observation establishes the stuck transition once.
+    clock.advance(10_000);
+    engine.advance(Attention::Focused).await;
+    let transitions = engine.actions_transitions().unwrap();
+    assert_eq!(transitions.len(), 1);
+    assert_eq!(transitions[0].kind, RunTransitionKind::Stuck);
+    assert!(transitions[0].active);
+
+    // Completion clears stuck and emits Failed when conclusion is failure.
+    clock.advance(10_000);
+    github.put_run(sample_run(
+        88,
+        1,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:31:00Z",
+    ));
+    engine.advance(Attention::Focused).await;
+    let transitions = engine.actions_transitions().unwrap();
+    let stuck = transitions
+        .iter()
+        .find(|t| t.kind == RunTransitionKind::Stuck)
+        .unwrap();
+    let failed = transitions
+        .iter()
+        .find(|t| t.kind == RunTransitionKind::Failed)
+        .unwrap();
+    assert!(!stuck.active, "stuck must clear on completion");
+    assert!(
+        failed.active,
+        "failed transition emitted on failed conclusion"
+    );
+}
+
+#[tokio::test]
+async fn bounded_log_tail_exact_range_empty_short_ignored_expired_and_step_label() {
+    // Exact contract math: L = 45,765, N = 2,048 => bytes=43717-45764
+    assert_eq!(compute_tail_range(45_765, 2_048), Some((43_717, 45_764)));
+
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_run(sample_run(
+        90,
+        1,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:01:00Z",
+    ));
+    github.put_job(sample_job(
+        501,
+        90,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        vec![JobStep {
+            number: 2,
+            name: "Run tests".into(),
+            status: RunStatus::Completed,
+            conclusion: Some(RunConclusion::Failure),
+            started_at: None,
+            completed_at: None,
+        }],
+    ));
+
+    // Build a 45,765-byte log ending with known step markers.
+    let tail_marker = "##[group]Run tests\nerror: assertion failed\n##[endgroup]\n";
+    let mut big_log = vec![b'x'; 45_765 - tail_marker.len()];
+    big_log.extend_from_slice(tail_marker.as_bytes());
+    assert_eq!(big_log.len(), 45_765);
+    github.put_job_log(repo(), 501, FakeJobLog::Bytes(big_log));
+
+    // Empty, short, ignored, expired, missing-length logs on other job IDs.
+    github.put_job_log(repo(), 502, FakeJobLog::Bytes(Vec::new()));
+    github.put_job_log(
+        repo(),
+        503,
+        FakeJobLog::Bytes(b"short plain output\n".to_vec()),
+    );
+    github.put_job_log(
+        repo(),
+        504,
+        FakeJobLog::IgnoredRange {
+            total_bytes: 50_000,
+        },
+    );
+    github.put_job_log(repo(), 505, FakeJobLog::ExpiredOnHead);
+    github.put_job_log(
+        repo(),
+        506,
+        FakeJobLog::ExpiredOnGet {
+            total_bytes: 10_000,
+        },
+    );
+    github.put_job_log(repo(), 507, FakeJobLog::MissingLength);
+
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+    engine.request_run_detail(repo(), 90, 1);
+    engine.advance(Attention::Focused).await;
+
+    // 1. L = 45,765, N = 2,048 -> bytes=43717-45764 and FailedStep label.
+    engine.request_log_tail(repo(), 90, 1, 501, 2_048);
+    engine.advance(Attention::Focused).await;
+    let ranges = github.actions_range_requests();
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(
+        (ranges[0].1, ranges[0].2, ranges[0].3),
+        (43_717, 45_764, 2_048)
+    );
+    let detail = engine.run_detail(&repo(), 90, 1, Some(501)).unwrap();
+    match detail.log_tail.unwrap() {
+        LogTailState::Ready {
+            text,
+            scope,
+            byte_start,
+            byte_end,
+            total_bytes,
+            truncated,
+        } => {
+            assert_eq!(
+                (byte_start, byte_end, total_bytes, truncated),
+                (43_717, 45_764, 45_765, true)
+            );
+            assert_eq!(
+                scope,
+                LogTailScope::FailedStep {
+                    step_name: "Run tests".into()
+                }
+            );
+            assert!(text.contains("error: assertion failed"));
+        }
+        other => panic!("expected Ready, got {other:?}"),
+    }
+
+    // 2. Empty log (L = 0) -> Empty, no extra range GET.
+    engine.request_log_tail(repo(), 90, 1, 502, 2_048);
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        engine
+            .run_detail(&repo(), 90, 1, Some(502))
+            .unwrap()
+            .log_tail,
+        Some(LogTailState::Empty)
+    );
+    assert_eq!(github.actions_range_requests().len(), 1);
+
+    // 3. Short log without step markers -> JobTail, truncated = false.
+    engine.request_log_tail(repo(), 90, 1, 503, 2_048);
+    engine.advance(Attention::Focused).await;
+    match engine
+        .run_detail(&repo(), 90, 1, Some(503))
+        .unwrap()
+        .log_tail
+        .unwrap()
+    {
+        LogTailState::Ready {
+            text,
+            scope,
+            truncated,
+            ..
+        } => {
+            assert_eq!(text, "short plain output\n");
+            assert_eq!(scope, LogTailScope::JobTail);
+            assert!(!truncated);
+        }
+        other => panic!("expected Ready JobTail, got {other:?}"),
+    }
+
+    // 4. Ignored range -> Unavailable(IgnoredRange)
+    engine.request_log_tail(repo(), 90, 1, 504, 2_048);
+    engine.advance(Attention::Focused).await;
+    assert!(matches!(
+        engine
+            .run_detail(&repo(), 90, 1, Some(504))
+            .unwrap()
+            .log_tail,
+        Some(LogTailState::Unavailable {
+            reason: LogTailUnavailableReason::IgnoredRange,
+            ..
+        })
+    ));
+
+    // 5. Expired on HEAD & Expired on GET -> Unavailable(ExpiredUrl)
+    for jid in [505, 506] {
+        engine.request_log_tail(repo(), 90, 1, jid, 2_048);
+        engine.advance(Attention::Focused).await;
+        assert!(matches!(
+            engine
+                .run_detail(&repo(), 90, 1, Some(jid))
+                .unwrap()
+                .log_tail,
+            Some(LogTailState::Unavailable {
+                reason: LogTailUnavailableReason::ExpiredUrl,
+                ..
+            })
+        ));
+    }
+
+    // 6. Missing Content-Length -> Unavailable(MissingLength)
+    engine.request_log_tail(repo(), 90, 1, 507, 2_048);
+    engine.advance(Attention::Focused).await;
+    assert!(matches!(
+        engine
+            .run_detail(&repo(), 90, 1, Some(507))
+            .unwrap()
+            .log_tail,
+        Some(LogTailState::Unavailable {
+            reason: LogTailUnavailableReason::MissingLength,
+            ..
+        })
+    ));
+
+    // Startup Snapshot never carries log text.
+    let snap_debug = format!("{:?}", engine.snapshot().unwrap());
+    assert!(!snap_debug.contains("error: assertion failed"));
+}
+
+#[tokio::test]
+async fn m7_bridge_lookup_and_failed_job_retry_and_cache_rebuild_preserves_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_run(sample_run(
+        300,
+        1,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:02:00Z",
+    ));
+    github.put_job(sample_job(
+        901,
+        300,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        vec![JobStep {
+            number: 1,
+            name: "clippy".into(),
+            status: RunStatus::Completed,
+            conclusion: Some(RunConclusion::Failure),
+            started_at: None,
+            completed_at: None,
+        }],
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+
+    // Before lookup demand, M7 sees None (distinct from loaded).
+    let bridge = engine.m7_actions_bridge();
+    assert_eq!(bridge.lookup_job_steps(&repo(), 300, 1, 901).unwrap(), None);
+    bridge.request_job_lookup(repo(), 300, 1);
+    engine.advance(Attention::Focused).await;
+
+    let summary = engine
+        .m7_actions_bridge()
+        .lookup_job_steps(&repo(), 300, 1, 901)
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.failed_step_names, vec!["clippy"]);
+
+    // Retry failed jobs through M7 bridge.
+    let (action_id, _) = engine
+        .m7_actions_bridge()
+        .retry_failed_jobs(repo(), 300, 1)
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.actions_reruns().len(), 1);
+    assert!(github.actions_reruns()[0].failed_only);
+
+    // Delete cache.db and reopen: state.db command acceptance survives, cache rebuilds.
+    drop(engine);
+    std::fs::remove_file(dir.path().join("cache.db")).unwrap();
+    let reopened = Engine::open(
+        Config {
+            data_dir: dir.path().to_path_buf(),
+        },
+        Deps {
+            github: github.clone(),
+            clock: clock.clone(),
+        },
+    )
+    .unwrap();
+    let snap = reopened.snapshot().unwrap();
+    assert!(snap.actions_runs.is_empty(), "cache.db was deleted");
+    assert!(
+        snap.actions_commands
+            .iter()
+            .any(|c| c.action_id == action_id && c.state == ActionsCommandState::Accepted),
+        "state.db command acceptance must survive cache rebuild"
+    );
+    reopened.advance(Attention::Focused).await;
+    assert_eq!(reopened.snapshot().unwrap().actions_runs.len(), 1);
+}
+
+#[tokio::test]
+async fn simulated_day_with_10_repos_including_actions_stays_under_30_percent() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    let repos: Vec<RepoRef> = (1..=10)
+        .map(|i| RepoRef::new("kuxyy", &format!("repo-{i}")))
+        .collect();
+    for (idx, r) in repos.iter().enumerate() {
+        github.add_repo(r.clone());
+        let mut wf = sample_workflow(100 + idx as u64, "CI", ".github/workflows/ci.yml", false);
+        wf.repo = r.clone();
+        github.put_workflow(wf);
+        let mut run = sample_run(
+            1000 + idx as u64,
+            100 + idx as u64,
+            1,
+            RunStatus::Completed,
+            Some(RunConclusion::Success),
+            "2026-12-12T08:00:00Z",
+            "2026-12-12T08:02:00Z",
+        );
+        run.repo = r.clone();
+        github.put_run(run);
+    }
+
+    let start = Timestamp(1_765_536_000_000);
+    let clock = Arc::new(FakeClock::at(start));
+    let engine = Engine::open(
+        Config {
+            data_dir: dir.path().to_path_buf(),
+        },
+        Deps {
+            github: github.clone(),
+            clock: clock.clone(),
+        },
+    )
+    .unwrap();
+    engine
+        .set_sources(Sources {
+            repos: repos.clone(),
+            projects: vec![],
+        })
+        .await
+        .unwrap();
+
+    // Simulate 2 focused hours + 2 background hours, with occasional active runs.
+    let mut peak_rest_hour = 0u32;
+    let mut peak_gql_hour = 0u32;
+    let mut hour_rest = 0u32;
+    let mut hour_gql = 0u32;
+    let mut current_hour = 0i64;
+
+    for step in 0..480 {
+        let elapsed_ms = clock.now().0 - start.0;
+        let hour = elapsed_ms / 3_600_000;
+        if hour != current_hour {
+            peak_rest_hour = peak_rest_hour.max(hour_rest);
+            peak_gql_hour = peak_gql_hour.max(hour_gql);
+            hour_rest = 0;
+            hour_gql = 0;
+            current_hour = hour;
+        }
+        // Trigger a short active run on repo-1 in hour 1.
+        if step == 40 {
+            let mut active = sample_run(
+                9001,
+                100,
+                1,
+                RunStatus::InProgress,
+                None,
+                "2026-12-12T09:10:00Z",
+                "2026-12-12T09:10:00Z",
+            );
+            active.repo = repos[0].clone();
+            github.put_run(active);
+        } else if step == 46 {
+            let mut done = sample_run(
+                9001,
+                100,
+                1,
+                RunStatus::Completed,
+                Some(RunConclusion::Success),
+                "2026-12-12T09:10:00Z",
+                "2026-12-12T09:11:00Z",
+            );
+            done.repo = repos[0].clone();
+            github.put_run(done);
+        }
+
+        let attention = if hour < 2 {
+            Attention::Focused
+        } else {
+            Attention::Background
+        };
+        let adv = engine.advance(attention).await;
+        hour_rest += adv.spent.rest_requests;
+        hour_gql += adv.spent.graphql_points;
+        let step_ms = (adv.next_wake.0 - clock.now().0).clamp(1_000, 60_000);
+        clock.advance(step_ms);
+    }
+    peak_rest_hour = peak_rest_hour.max(hour_rest);
+    peak_gql_hour = peak_gql_hour.max(hour_gql);
+
+    // 30% of 5,000 = 1,500 requests/hour.
+    assert!(
+        peak_rest_hour < 1_500,
+        "peak REST hour {peak_rest_hour} exceeded 30% budget (1,500)"
+    );
+    assert!(
+        peak_gql_hour < 1_500,
+        "peak GraphQL hour {peak_gql_hour} exceeded 30% budget (1,500)"
+    );
+}

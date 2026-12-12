@@ -3,6 +3,7 @@
 //! The design is in `docs/adr/0008-engine-facade-and-replica.md`. Only the facade is public;
 //! every other module is internal to the crate.
 
+pub mod actions;
 mod auto_add;
 pub mod clock;
 mod db;
@@ -73,7 +74,9 @@ impl Sources {
                     .map(|p| Scope::ProjectItems(p.clone())),
             )
             .chain(repos.clone().map(|r| Scope::Comments(r.clone())))
-            .chain(repos.map(|r| Scope::Links(r.clone())))
+            .chain(repos.clone().map(|r| Scope::Links(r.clone())))
+            .chain(repos.clone().map(|r| Scope::ActionsWorkflows(r.clone())))
+            .chain(repos.map(|r| Scope::ActionsRuns(r.clone())))
             .collect()
     }
 }
@@ -176,6 +179,14 @@ pub struct Snapshot {
     pub comments: Vec<Comment>,
     /// Where each comment written in pard and not settled stands, by comment id.
     pub comment_writes: BTreeMap<String, CommentWrite>,
+    /// Actions workflows for the chosen repositories.
+    pub actions_workflows: Vec<actions::Workflow>,
+    /// Actions workflow runs for the chosen repositories (log text is never in `Snapshot`).
+    pub actions_runs: Vec<actions::WorkflowRun>,
+    /// Actions command acceptance statuses from `state.db`, separate from run state.
+    pub actions_commands: Vec<actions::ActionsCommandStatus>,
+    /// Typed run failure/stuck transitions for M8 Inbox.
+    pub actions_transitions: Vec<actions::RunTransition>,
 }
 
 /// At most this many pages of repositories (100 each) are listed for the picker.
@@ -193,6 +204,7 @@ pub struct Engine {
     github: Arc<dyn Github>,
     clock: Arc<dyn Clock>,
     scheduler: tokio::sync::Mutex<Scheduler>,
+    actions_demands: actions::sync::ActionsDemandHub,
 }
 
 impl Engine {
@@ -222,6 +234,7 @@ impl Engine {
             github: deps.github,
             clock: deps.clock,
             scheduler: tokio::sync::Mutex::new(scheduler),
+            actions_demands: actions::sync::ActionsDemandHub::default(),
         })
     }
 
@@ -608,6 +621,17 @@ impl Engine {
         advanced.spent = advanced.spent.plus(sent.spent);
         let mut changed = sent.changed;
         changed.extend(advanced.changed);
+        if self.actions_demands.has_pending() {
+            let (demand_usage, demand_changed) = self
+                .actions_demands
+                .fulfill_pending(self.github.as_ref(), &self.storage, self.clock.now())
+                .await;
+            if demand_usage != Usage::NONE {
+                scheduler.record(&self.storage.cache, demand_usage);
+                advanced.spent = advanced.spent.plus(demand_usage);
+            }
+            changed.extend(demand_changed);
+        }
         changed.dedup();
         advanced.changed = changed;
         if let Some(wake) = sent.next_wake {
@@ -733,6 +757,10 @@ impl Engine {
             Entity::ProjectItems => Part::ProjectItems,
             Entity::Projects => Part::Projects,
             Entity::Comments => Part::Comments,
+            Entity::ActionsWorkflows => Part::ActionsWorkflows,
+            Entity::ActionsRuns => Part::ActionsRuns,
+            Entity::ActionsCommands => Part::ActionsCommands,
+            Entity::ActionsTransitions => Part::ActionsTransitions,
         };
         self.read(Some(ids), part)
     }
@@ -770,6 +798,10 @@ impl Engine {
                     Vec::new()
                 },
                 comment_writes: BTreeMap::new(),
+                actions_workflows: Vec::new(),
+                actions_runs: Vec::new(),
+                actions_commands: Vec::new(),
+                actions_transitions: Vec::new(),
             })
         })?;
         if matches!(part, Part::All | Part::ProjectItems) {
@@ -792,7 +824,160 @@ impl Engine {
         if matches!(part, Part::All | Part::Projects) {
             snapshot.projects = self.read_projects(&sources.projects, only)?;
         }
+        if matches!(part, Part::All | Part::ActionsWorkflows) {
+            snapshot.actions_workflows =
+                actions::storage::read_workflows(&self.storage.cache_reader, &sources.repos)?
+                    .into_iter()
+                    .filter(|w| wanted(&format!("{}:{}", w.repo.full_name(), w.id)))
+                    .collect();
+        }
+        if matches!(part, Part::All | Part::ActionsRuns) {
+            snapshot.actions_runs =
+                actions::storage::read_runs(&self.storage.cache_reader, &sources.repos)?
+                    .into_iter()
+                    .filter(|r| wanted(&r.key()))
+                    .collect();
+        }
+        if matches!(part, Part::All | Part::ActionsCommands) {
+            snapshot.actions_commands =
+                actions::storage::read_command_statuses(&self.storage.state)?
+                    .into_iter()
+                    .filter(|c| wanted(&c.action_id.to_string()))
+                    .collect();
+        }
+        if matches!(part, Part::All | Part::ActionsTransitions) {
+            snapshot.actions_transitions =
+                actions::storage::read_run_transitions(&self.storage.cache_reader, &sources.repos)?
+                    .into_iter()
+                    .filter(|t| wanted(&t.key))
+                    .collect();
+        }
         Ok(snapshot)
+    }
+
+    // ---- Actions facade (milestone 9) ----
+
+    /// Registers detail demand to load jobs for `(repo, run_id, attempt)` on the next `advance`.
+    pub fn request_run_detail(&self, repo: RepoRef, run_id: u64, attempt: u32) -> u64 {
+        self.actions_demands
+            .request_run_detail(repo, run_id, attempt)
+    }
+
+    /// Registers demand to fetch a bounded plain-text log tail for a job on the next `advance`.
+    pub fn request_log_tail(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+        attempt: u32,
+        job_id: u64,
+        byte_limit: u64,
+    ) -> u64 {
+        self.actions_demands
+            .request_log_tail(repo, run_id, attempt, job_id, byte_limit)
+    }
+
+    /// Registers demand to resolve a workflow's `workflow_dispatch` input schema for `git_ref`
+    /// on the next `advance`.
+    pub fn request_dispatch_schema(&self, repo: RepoRef, workflow_id: u64, git_ref: String) -> u64 {
+        self.actions_demands
+            .request_dispatch_schema(repo, workflow_id, git_ref)
+    }
+
+    /// Reads the cached detail (run summary, attempt-scoped jobs, and optional in-memory log tail).
+    pub fn run_detail(
+        &self,
+        repo: &RepoRef,
+        run_id: u64,
+        attempt: u32,
+        log_job_id: Option<u64>,
+    ) -> Result<actions::ActionsRunDetail, DbError> {
+        self.actions_demands
+            .read_run_detail(&self.storage, repo, run_id, attempt, log_job_id)
+    }
+
+    /// Reads the cached `workflow_dispatch` input schema and read phase for `(repo, workflow_id, git_ref)`.
+    pub fn dispatch_schema(
+        &self,
+        repo: &RepoRef,
+        workflow_id: u64,
+        git_ref: &str,
+    ) -> (actions::ReadPhase, Option<actions::WorkflowDispatchSchema>) {
+        self.actions_demands
+            .read_dispatch_schema(repo, workflow_id, git_ref)
+    }
+
+    /// Validates against the resolved schema for `req.git_ref` and queues a `workflow_dispatch`.
+    /// Queues nothing on validation failure.
+    pub fn dispatch_workflow(
+        &self,
+        req: actions::DispatchRequest,
+    ) -> Result<(i64, Changed), ActionError> {
+        let schema = self
+            .actions_demands
+            .cached_dispatch_schema(&req.repo, req.workflow_id, &req.git_ref)
+            .ok_or_else(|| {
+                ActionError::Invalid(format!(
+                    "dispatch schema for workflow {} at '{}' has not been loaded yet",
+                    req.workflow_id, req.git_ref
+                ))
+            })?;
+        let (id, changed) = actions::send::propose_dispatch(
+            &self.storage,
+            self.clock.now(),
+            req.repo,
+            req.workflow_id,
+            req.git_ref,
+            req.inputs,
+            &schema,
+        )?;
+        Ok((id.0, changed))
+    }
+
+    /// Validates and queues a re-run (`All` or `FailedJobs`) for a completed current attempt.
+    pub fn rerun_workflow_run(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+        observed_attempt: u32,
+        mode: actions::RerunMode,
+    ) -> Result<(i64, Changed), ActionError> {
+        let (id, changed) = actions::send::propose_rerun(
+            &self.storage,
+            self.clock.now(),
+            repo,
+            run_id,
+            observed_attempt,
+            mode,
+        )?;
+        Ok((id.0, changed))
+    }
+
+    /// Validates and queues a cancellation for an active current attempt.
+    pub fn cancel_workflow_run(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+        observed_attempt: u32,
+    ) -> Result<(i64, Changed), ActionError> {
+        let (id, changed) = actions::send::propose_cancel(
+            &self.storage,
+            self.clock.now(),
+            repo,
+            run_id,
+            observed_attempt,
+        )?;
+        Ok((id.0, changed))
+    }
+
+    /// Returns typed run failure and stuck transitions for M8 Inbox.
+    pub fn actions_transitions(&self) -> Result<Vec<actions::RunTransition>, DbError> {
+        let sources = self.sources()?;
+        actions::storage::read_run_transitions(&self.storage.cache_reader, &sources.repos)
+    }
+
+    /// Returns the isolated M7 integration adapter for job step lookup and failed-job retry.
+    pub fn m7_actions_bridge(&self) -> actions::M7ActionsBridge<'_> {
+        actions::M7ActionsBridge::new(&self.storage, self.clock.as_ref(), &self.actions_demands)
     }
 
     /// Adds to `issues` what the queue adds (ADR-0008 decision 2): issues created in pard and
@@ -990,6 +1175,10 @@ enum Part {
     ProjectItems,
     Projects,
     Comments,
+    ActionsWorkflows,
+    ActionsRuns,
+    ActionsCommands,
+    ActionsTransitions,
 }
 
 /// Project id → title, for every chosen Project; empty while unknown.
@@ -1224,8 +1413,9 @@ mod tests {
         );
         assert_eq!(
             advanced.spent,
-            // 7 pages, and the Project probe its first read starts with.
-            Usage::rest(8).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS)),
+            // 7 pages, the Project probe its first read starts with, and the Actions reads
+            // (workflows, runs, in-progress runs, queued runs), which the progress leaves out.
+            Usage::rest(8 + 4).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS)),
             "progress costs no call"
         );
 

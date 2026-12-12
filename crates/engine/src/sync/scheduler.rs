@@ -66,12 +66,18 @@ pub(crate) enum Scope {
     ProjectItems(String),
     Comments(RepoRef),
     Links(RepoRef),
+    ActionsWorkflows(RepoRef),
+    ActionsRuns(RepoRef),
 }
 
 /// Issues, comments and Project items: an agent's change shows up within 30 s while focused (PRD), so
 /// 25 s leaves room for the read itself. In the background, every 5 minutes.
 pub(crate) const FOCUSED_MS: i64 = 25_000;
 pub(crate) const BACKGROUND_MS: i64 = 5 * 60_000;
+
+/// Active Actions runs refresh within 15 s under normal budget (PRD / M9 contract): 10 s leaves
+/// headroom for the read itself.
+pub(crate) const ACTIONS_ACTIVE_FOCUSED_MS: i64 = 10_000;
 
 /// Links are read again in full, so they get a long interval (architecture.md › Sync).
 pub(crate) const LINKS_FOCUSED_MS: i64 = 10 * 60_000;
@@ -89,6 +95,8 @@ impl Scope {
             }
             Scope::Comments(repo) => format!("comments of {}", repo.full_name()),
             Scope::Links(repo) => format!("links of {}", repo.full_name()),
+            Scope::ActionsWorkflows(repo) => format!("workflows of {}", repo.full_name()),
+            Scope::ActionsRuns(repo) => format!("runs of {}", repo.full_name()),
         }
     }
 
@@ -99,21 +107,37 @@ impl Scope {
             Scope::ProjectItems(project) => (project_items::READER, project.clone()),
             Scope::Comments(repo) => (comments::READER, repo.full_name()),
             Scope::Links(repo) => (links::READER, repo.full_name()),
+            Scope::ActionsWorkflows(repo) => {
+                (crate::actions::sync::READER_WORKFLOWS, repo.full_name())
+            }
+            Scope::ActionsRuns(repo) => (crate::actions::sync::READER_RUNS, repo.full_name()),
         }
+    }
+
+    /// Whether the main screen's initial read lists it. Actions have their own screen and never
+    /// hold back "Reading your issues".
+    fn in_initial_read(&self) -> bool {
+        !matches!(self, Scope::ActionsWorkflows(_) | Scope::ActionsRuns(_))
     }
 
     /// The limit its reads spend.
     fn resource(&self) -> RateResource {
         match self {
-            Scope::Issues(_) | Scope::ProjectItems(_) | Scope::Comments(_) => RateResource::Rest,
+            Scope::Issues(_)
+            | Scope::ProjectItems(_)
+            | Scope::Comments(_)
+            | Scope::ActionsWorkflows(_)
+            | Scope::ActionsRuns(_) => RateResource::Rest,
             Scope::Links(_) => RateResource::Graphql,
         }
     }
 
     fn base_interval(&self, attention: Attention) -> i64 {
         match (self, attention) {
-            (Scope::Links(_), Attention::Focused) => LINKS_FOCUSED_MS,
-            (Scope::Links(_), Attention::Background) => LINKS_BACKGROUND_MS,
+            (Scope::Links(_) | Scope::ActionsWorkflows(_), Attention::Focused) => LINKS_FOCUSED_MS,
+            (Scope::Links(_) | Scope::ActionsWorkflows(_), Attention::Background) => {
+                LINKS_BACKGROUND_MS
+            }
             (_, Attention::Focused) => FOCUSED_MS,
             (_, Attention::Background) => BACKGROUND_MS,
         }
@@ -175,7 +199,11 @@ impl Scheduler {
     pub(crate) fn describe(&self, scope: &Scope) -> String {
         let title = match scope {
             Scope::ProjectItems(project) => self.titles.get(project).map(String::as_str),
-            Scope::Issues(_) | Scope::Comments(_) | Scope::Links(_) => None,
+            Scope::Issues(_)
+            | Scope::Comments(_)
+            | Scope::Links(_)
+            | Scope::ActionsWorkflows(_)
+            | Scope::ActionsRuns(_) => None,
         };
         scope.describe(title)
     }
@@ -212,6 +240,7 @@ impl Scheduler {
         let all: Vec<InitialRead> = self
             .scopes
             .iter()
+            .filter(|scope| scope.in_initial_read())
             .map(|scope| {
                 let (phase, so_far) = match reading {
                     Some((current, so_far)) if current == scope => (InitialPhase::Reading, so_far),
@@ -243,10 +272,28 @@ impl Scheduler {
 
     /// When `scope` is due: its last read plus its interval, stretched by the Budget, or later
     /// while it is held. Never read: now.
-    fn due(&self, scope: &Scope, attention: Attention, stretch: i64, now: Timestamp) -> Timestamp {
-        let regular = self.last_read.get(scope).map_or(now, |last| {
-            Timestamp(last.0 + scope.base_interval(attention) * stretch)
-        });
+    fn due(
+        &self,
+        storage: &Storage,
+        scope: &Scope,
+        attention: Attention,
+        stretch: i64,
+        now: Timestamp,
+    ) -> Timestamp {
+        let base_ms = match (scope, attention) {
+            (Scope::ActionsRuns(repo), Attention::Focused)
+                if !crate::actions::storage::read_active_run_ids(&storage.cache_reader, repo)
+                    .unwrap_or_default()
+                    .is_empty() =>
+            {
+                ACTIONS_ACTIVE_FOCUSED_MS
+            }
+            _ => scope.base_interval(attention),
+        };
+        let regular = self
+            .last_read
+            .get(scope)
+            .map_or(now, |last| Timestamp(last.0 + base_ms * stretch));
         self.held_until(scope, now)
             .map_or(regular, |held| regular.max(held))
     }
@@ -306,6 +353,13 @@ impl Scheduler {
             }
             Scope::Comments(repo) => comments::read(github, cache, repo, on_page).await,
             Scope::Links(repo) => links::read(github, cache, repo, on_page).await,
+            Scope::ActionsWorkflows(repo) => {
+                crate::actions::sync::read_workflows(github, storage, repo, on_page).await
+            }
+            Scope::ActionsRuns(repo) => {
+                crate::actions::sync::read_runs(github, storage, repo, self.clock.now(), on_page)
+                    .await
+            }
         }
     }
 
@@ -321,7 +375,7 @@ impl Scheduler {
             Scope::ProjectItems(project) => self.layout_due(project, attention, now),
             _ => false,
         };
-        if self.is_done(scope) {
+        if self.is_done(scope) || !scope.in_initial_read() {
             return self.read(storage, scope, refresh, &|_| {}).await;
         }
         let latest = std::sync::Mutex::new(SoFar::default());
@@ -355,14 +409,18 @@ impl Scheduler {
             failed: Vec::new(),
         };
         self.load_initial(cache);
-        if self.scopes.iter().any(|scope| !self.is_done(scope)) {
+        if self
+            .scopes
+            .iter()
+            .any(|scope| scope.in_initial_read() && !self.is_done(scope))
+        {
             self.report(None);
         }
         let stretch = self.budget.stretch(now);
         let due: Vec<Scope> = self
             .scopes
             .iter()
-            .filter(|scope| self.due(scope, attention, stretch, now) <= now)
+            .filter(|scope| self.due(storage, scope, attention, stretch, now) <= now)
             .cloned()
             .collect();
         let mut fresh = Vec::new();
@@ -403,7 +461,7 @@ impl Scheduler {
         advanced.next_wake = self
             .scopes
             .iter()
-            .map(|scope| self.due(scope, attention, stretch, now))
+            .map(|scope| self.due(storage, scope, attention, stretch, now))
             .min()
             .unwrap_or(Timestamp(now.0 + BACKGROUND_MS));
         advanced
