@@ -68,6 +68,8 @@ import { boardCardId, IssueBoard } from "./IssueBoard.tsx";
 import "./IssueBoard.css";
 
 interface Props {
+  filters: Filters;
+  setFilters: React.Dispatch<React.SetStateAction<Filters>>;
   store: Store;
   /** The chosen Projects in source order: an issue in several takes the first one's status. */
   projectOrder: readonly string[];
@@ -173,6 +175,7 @@ function noteAnchor(element: Element | null): Anchor {
  * `/` goes to the text filter and `Esc` clears it, then leaves it.
  */
 export function IssueList({
+  filters, setFilters,
   store,
   projectOrder,
   onOpen,
@@ -208,7 +211,6 @@ export function IssueList({
     [board, isBoard, onBoardChange],
   );
 
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [focused, setFocused] = useState<string | null>(open);
   const [selection, setSelection] = useState<SelectionState>(NO_SELECTION);
   const [boardOverlay, setBoardOverlay] = useState<ReadonlyMap<string, OverlayEntry>>(() => new Map());
@@ -421,7 +423,7 @@ export function IssueList({
     setSelection(clearSelection());
     if (scroller.current) scroller.current.scrollTop = 0;
     setScrollTop(0);
-  }, []);
+  }, [setFilters]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -673,7 +675,7 @@ export function IssueList({
         activeIssueRefused: issue && isRefusedNew(issue),
         selectedCount: covered ? 0 : selectedKeys.length,
         visibleIssueCount: shown.length,
-        hasActiveFilters: filters.text !== "" || filters.priority !== null || filters.cycle !== null || filters.label !== null,
+        hasActiveFilters: filters.project !== null || filters.text !== "" || filters.priority !== null || filters.cycle !== null || filters.label !== null,
         priorityIcons, themeName,
       }}
       actions={{

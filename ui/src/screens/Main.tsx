@@ -1,3 +1,4 @@
+import { NO_FILTERS, type Filters } from "./issue-list.ts";
 import { MembershipMenu, type MembershipTarget } from "./MembershipMenu.tsx";
 import { isPaletteShortcut } from "./command-palette.ts";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -109,10 +110,16 @@ export function Main({
   const reading = initialReadRunning(initial);
   // With no issue yet, the first read is shown in the middle of the list, not under it.
   const readingInList = reading && store.store.issues.size === 0;
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const detailProjects = useMemo(() => {
+    const selected = sources.projects.find((p) => p.id === filters.project);
+    return selected ? [selected, ...sources.projects.filter((p) => p !== selected)] : sources.projects;
+  }, [filters.project, sources.projects]);
+  const detailOrder = useMemo(() => detailProjects.map((p) => p.id), [detailProjects]);
   const projectOrder = useMemo(() => sources.projects.map((p) => p.id), [sources.projects]);
   const detail = useMemo(
-    () => (openIssue === null ? null : issueDetail(store.store, openIssue, sources.projects)),
-    [store.store, openIssue, sources.projects],
+    () => (openIssue === null ? null : issueDetail(store.store, openIssue, detailProjects)),
+    [store.store, openIssue, detailProjects],
   );
 
   // S and P (and a click on the detail's status or priority): the menu, or a note saying why not.
@@ -122,11 +129,11 @@ export function Main({
   const { store: current, edit: editStore, refresh } = store;
   const commentWrites = useCommentWrites(store);
   const editField = useCallback(
-    (keys: string[], role: FieldRole, anchor: Element | null) => {
+    (keys: string[], role: FieldRole, anchor: Element | null, order: readonly string[] = detailOrder) => {
       returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setEditing({ plan: bulkEditPlan(current, keys, role, projectOrder), anchor: anchorOf(anchor) });
+      setEditing({ plan: bulkEditPlan(current, keys, role, order), anchor: anchorOf(anchor) });
     },
-    [current, projectOrder],
+    [current, detailOrder],
   );
   const [membership, setMembership] = useState<MembershipTarget | null>(null);
   const editMembership = useCallback((field: MembershipTarget["field"], keys: string[], anchor: Element | null) => {
@@ -428,6 +435,8 @@ export function Main({
           board={board}
           onBoardChange={onBoardChange}
           store={store.store}
+          filters={filters}
+          setFilters={setFilters}
           projectOrder={projectOrder}
           onOpen={onOpenIssue}
           onEditField={editField}

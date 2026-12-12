@@ -308,3 +308,25 @@ test("board virtualizes 2,000 issues so only visible cards stay in the DOM", asy
   expect(domCards).toBeGreaterThan(0);
   expect(domCards).toBeLessThan(100);
 });
+
+test("a shared issue keeps the chosen Project across list, detail, palette and board", async ({ page }) => {
+  await withWorkspace(page, CROSS_PROJECT, [
+    { id: "PVT_roadmap", title: "Roadmap" },
+    { id: "PVT_infra", title: "Infra" },
+  ], ["kuxyy/pard", "acme/elsewhere"]);
+  await page.goto("/");
+  await page.getByRole("combobox", { name: "Filter by project" }).selectOption({ label: "Infra" });
+  await page.locator('.issue-row[data-key="kuxyy/pard#1"]').dblclick();
+  await expect(page.getByRole("button", { name: "Status: Shipped. Change" })).toBeVisible();
+  await page.keyboard.press("Control+k");
+  await page.getByRole("combobox", { name: "Search commands" }).fill("change status");
+  await page.keyboard.press("Enter");
+  await page.getByRole("option", { name: "Queued", exact: true }).click();
+  await expect.poll(async () => (await calls(page, "set_issue_field"))[0]?.args).toEqual({
+    issueId: "I_1", projectId: "PVT_infra", role: "Status", optionId: "PVT_infra_status_0",
+  });
+  await page.keyboard.type("gb");
+  await expect(boardCol(page, "Queued").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
+  await page.keyboard.type("gi");
+  await expect(page.locator('.issue-row[data-key="kuxyy/pard#1"]')).toHaveAttribute("aria-description", /Queued/);
+});
