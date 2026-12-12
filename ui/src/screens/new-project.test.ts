@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   addIssuesLabel,
   checkedRepos,
+  createByDefault,
   defaultProjectTitle,
   isNewProject,
   newProjectId,
@@ -29,6 +30,16 @@ test("a new Project's id is temporary and well formed for the engine", () => {
   assert.match(id, /^new-[A-Za-z0-9_-]+$/);
   assert.notEqual(newProjectId(1, 0.1), newProjectId(1, 0.9));
   assert.equal(isNewProject("PVT_1"), false);
+});
+
+test("Create a Project comes checked only on the first setup, until declined once", () => {
+  const empty = { repos: [], projects: [] };
+  const pard = new Set(["repo:kuxyy/pard"]);
+  assert.equal(createByDefault(empty, pard, null), true, "first setup, engine not answered yet");
+  assert.equal(createByDefault(empty, pard, true), true);
+  assert.equal(createByDefault(empty, pard, false), false, "saved without a Project before");
+  assert.equal(createByDefault({ repos: ["kuxyy/pard"], projects: [] }, pard, true), false, "not the first setup");
+  assert.equal(createByDefault(empty, new Set([...pard, "project:PVT_1"]), true), false, "a Project is checked");
 });
 
 test("the checked repositories come from the picker's keys, in order", () => {
@@ -82,7 +93,7 @@ test("the new Project is chosen at once, then takes GitHub's id", () => {
   assert.equal(withCreatedProject(sources, "new-project-1", "PVT_9"), sources, "unchanged when not there");
 });
 
-test("the hint follows the create: creating, retrying, refused, then the workflows page", () => {
+test("the hint follows the create: creating, retrying, refused, then created", () => {
   const created = { id: "new-project-1", title: "pard", url: null };
   const shown = (write: ReturnType<typeof project>["write"]) => ({ ...project("new-project-1", "pard"), write });
   assert.deepEqual(projectHint(created, undefined), { kind: "creating", title: "pard" });
@@ -98,10 +109,6 @@ test("the hint follows the create: creating, retrying, refused, then the workflo
     reason: "no permission",
   });
   const done = { id: "PVT_9", title: "pard", url: "https://github.com/users/kuxyy/projects/12" };
-  assert.deepEqual(projectHint(done, undefined), {
-    kind: "created",
-    title: "pard",
-    workflows: "https://github.com/users/kuxyy/projects/12/workflows",
-  });
+  assert.deepEqual(projectHint(done, undefined), { kind: "created", title: "pard" });
   assert.equal(workflowsUrl("https://github.com/orgs/acme/projects/3/"), "https://github.com/orgs/acme/projects/3/workflows");
 });

@@ -470,6 +470,20 @@ input.checkbox:focus-visible {
   padding: 0 8px;
 }
 
+/* Under the line: pard's auto-add told from GitHub's, with the link to the Workflows page. */
+.mapping-note {
+  max-width: 720px;
+  margin: -2px 0 0;
+  padding: 0 8px 8px 30px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.mapping-button.mapping-link {
+  color: var(--accent);
+}
+
 /* "Add it" after a role no field plays: the same quiet button, in the accent color. */
 .mapping-button.mapping-add {
   margin-left: 4px;
