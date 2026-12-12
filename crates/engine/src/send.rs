@@ -89,6 +89,10 @@ pub(crate) enum Picked {
     /// GitHub already holds any value for the item it stays, and the change leaves the queue
     /// without a call or a refusal.
     AutoAdd,
+    /// The user, on an issue created in pard, in the new-issue form: the item is new, so a value
+    /// GitHub put there first (its "Item added to project" workflow) is not a change made on
+    /// GitHub, and the pick goes over it.
+    NewIssue,
 }
 
 impl Picked {
@@ -860,7 +864,7 @@ pub(crate) fn propose_create(
                 field_name: field.name.clone(),
                 target,
                 base: None,
-                picked: Picked::User,
+                picked: Picked::NewIssue,
             });
         }
         changed.project_items.push(item_id);
@@ -1779,7 +1783,14 @@ pub(super) fn settled_without_sending(
         give_way(storage, id, mutation, held.clone())?;
         return Ok(true);
     }
-    if remote != mutation.base_text() {
+    let new_issue = matches!(
+        mutation,
+        Mutation::SetItemOption {
+            picked: Picked::NewIssue,
+            ..
+        }
+    );
+    if remote != mutation.base_text() && !new_issue {
         let name = match mutation {
             Mutation::SetItemOption { field_name, .. } => field_name.clone(),
             Mutation::SetIssueText { field, .. } => field.name().to_string(),

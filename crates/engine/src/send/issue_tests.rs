@@ -857,3 +857,65 @@ async fn only_a_refused_create_is_replaced() {
     }
     assert_eq!(queue_len(&w.engine), 1);
 }
+
+/// Review finding 5: the status the user picks on a new issue is theirs, not a change on top of
+/// GitHub's: when GitHub's "Item added to project" fills one in after the add, before pard's
+/// status goes out, the user's pick still goes, with no refusal.
+#[tokio::test]
+async fn a_status_picked_on_a_new_issue_goes_over_what_the_workflow_put_first() {
+    let w = world(2).await;
+    w.engine
+        .execute(Action::CreateIssue {
+            temporary_id: "new-1".into(),
+            repo: repo(),
+            title: "Crash on start".into(),
+            body: "Steps".into(),
+            project: Some(NewIssueProject {
+                project_id: "P".into(),
+                status: Some("O_In Progress".into()),
+                priority: None,
+            }),
+            replaces: None,
+        })
+        .unwrap();
+    // The create and the add go through; the status waits a minute (a rate limit, say).
+    use crate::replica::write_queue;
+    let status = write_queue::entries(&w.engine.storage.state)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.payload.contains("set_item_option"))
+        .unwrap();
+    let at = crate::clock::Clock::now(w.clock.as_ref());
+    write_queue::retry_later(
+        &w.engine.storage.state,
+        status.id,
+        1,
+        "rate limited".into(),
+        crate::clock::Timestamp(at.0 + 60_000),
+    )
+    .unwrap();
+    assert_eq!(w.engine.advance(Attention::Focused).await.failed, []);
+    let mut added = w
+        .github
+        .project_items("P")
+        .into_iter()
+        .find(|i| i.fields.is_empty())
+        .unwrap();
+    // GitHub's workflow puts Todo on it; the next read brings it before the status is sent.
+    w.clock.advance(3_000);
+    added.fields.insert("Status".into(), "Todo".into());
+    added.updated_at = crate::clock::Clock::now(w.clock.as_ref()).to_iso();
+    w.github.put_project_item(added.clone());
+    w.clock.advance(crate::sync::FOCUSED_MS);
+    w.engine.advance(Attention::Focused).await;
+
+    w.clock.advance(60_000);
+    assert_eq!(w.engine.advance(Attention::Focused).await.failed, []);
+
+    assert_eq!(queue_len(&w.engine), 0, "nothing refused");
+    let now = w.github.project_item("P", &added.node_id).unwrap();
+    assert_eq!(
+        now.fields.get("Status").map(String::as_str),
+        Some("In Progress")
+    );
+}
