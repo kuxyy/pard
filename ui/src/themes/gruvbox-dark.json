@@ -26,7 +26,7 @@
     "priority/medium": "#A89984",
     "priority/low": "#7C6F64",
     "check/success": "#B8BB26",
-    "check/failure": "#FD6352",
+    "check/failure": "#FE6453",
     "check/running": "#83A598",
     "check/skipped": "#7C6F64",
     "check/queued": "#FABD2F"

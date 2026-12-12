@@ -94,13 +94,15 @@ Verified against the sources on 2026-12-09. Values marked * are derived (see bel
 | `priority/high` | Priority icon | `#FF8F40` | `#FFA659` | `#FA8532` | `#FE8019` | `#AF3A03` |
 | `priority/medium` | Priority icon | `#92949A`* | `#A3A6AA`* | `#6B737D`* | `#A89984` | `#665C54` |
 | `priority/low` | Priority icon | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
-| `check/success` | Checks and runs | `#70BF56` | `#87D96C` | `#6CBF43` | `#B8BB26` | `#79740E` |
-| `check/failure` | Checks and runs | `#FF5566`* | `#F27983` | `#FF7383` | `#FD6352`* | `#9D0006` |
-| `check/running` | Checks and runs | `#73B8FF` | `#80BFFF` | `#478ACC` | `#83A598` | `#076678` |
+| `check/success` | Checks and runs | `#70BF56` | `#87D96C` | `#408F01`* | `#B8BB26` | `#757005`* |
+| `check/failure` | Checks and runs | `#FF5566`* | `#F27983` | `#D64E62`* | `#FE6453`* | `#9D0006` |
+| `check/running` | Checks and runs | `#73B8FF` | `#80BFFF` | `#3E81C3`* | `#83A598` | `#076678` |
 | `check/skipped` | Checks and runs | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
-| `check/queued` | Checks and runs | `#FFB454` | `#FFCD66` | `#EBA400` | `#FABD2F` | `#B57614` |
+| `check/queued` | Checks and runs | `#FFB454` | `#FFCD66` | `#A87402`* | `#FABD2F` | `#996101`* |
 
-`check/skipped` and `check/queued` were added on 2026-12-09 for the skipped and queued check icons. `danger/text` was added on 2026-12-09: `accent/text` on `danger` failed AA in both Gruvbox themes.
+`check/skipped` and `check/queued` were added on 2026-12-09 for the skipped and queued check icons.
+
+**Check icons.** A check icon carries meaning, so `check/success`, `check/failure`, `check/running` and `check/queued` reach 3:1 (WCAG 1.4.11) on `bg/app`, `bg/hover`, `bg/selected` and `bg/elevated`, where the PR rows, linked checks and run badges put them. Where the source color fell short (2026-12-12), only its OKLCH lightness moved, keeping hue and chroma, to the first value that passes: Ayu Light `check/success` `#6CBF43` → `#408F01`, `check/failure` `#FF7383` → `#D64E62`, `check/running` `#478ACC` → `#3E81C3`, `check/queued` `#EBA400` → `#A87402`; Gruvbox Dark `check/failure` `#FD6352` → `#FE6453`; Gruvbox Light `check/success` `#79740E` → `#757005`, `check/queued` `#B57614` → `#996101`. The status and priority tokens that shared those colors keep them. `check/skipped` is the muted "nothing ran" sign and stays below 3:1, like `text/muted`. A test checks these pairs for the built-in themes only; imported themes are not held to them. `danger/text` was added on 2026-12-09: `accent/text` on `danger` failed AA in both Gruvbox themes.
 
 **Focus ring.** The focus ring stays `accent` in every theme, by the owner's decision on 2026-12-09, after seeing it applied. In Ayu Light (2.22:1) and Gruvbox Light (2.19:1) it is below the 3:1 WCAG asks of non-text indicators; the contrast test exempts this pair in place, with this reason.
 
