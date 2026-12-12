@@ -55,8 +55,13 @@ export function priorityChoices(project: Project): NewIssueChoice[] {
   return [{ id: null, name: "No priority" }, ...project.priority_options.map((o) => ({ id: o.id, name: o.name }))];
 }
 
-/** The status a new issue starts with: the option meaning Todo, else the first one. */
+/**
+ * The status a new issue starts with: the Project's initial status chosen in Sources, else the
+ * option meaning Todo, else the first one.
+ */
 export function defaultStatus(project: Project): string | null {
+  const initial = project.status_options.find((o) => o.id === project.initial_status);
+  if (initial !== undefined) return initial.id;
   const todo = project.status_options.find((o) => o.meaning === "Todo");
   return (todo ?? project.status_options[0])?.id ?? null;
 }

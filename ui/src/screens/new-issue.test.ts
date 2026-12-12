@@ -68,6 +68,15 @@ test("the status starts on Todo, the priority on none, from the Project's mappin
   assert.equal(defaultStatus(docs), null, "a Project with no status options");
 });
 
+test("the status starts on the Project's initial status when one is chosen in Sources", () => {
+  assert.equal(defaultStatus({ ...roadmap, initial_status: "PVT_a_status_2" }), "PVT_a_status_2");
+  assert.equal(
+    defaultStatus({ ...roadmap, initial_status: "PVT_a_gone" }),
+    "PVT_a_status_1",
+    "an option the Project no longer has: Todo",
+  );
+});
+
 test("the form needs a repository and a title, and knows when text would be lost", () => {
   assert.equal(draftProblem({ repo: "kuxyy/pard", title: " " }), "An issue needs a title.");
   assert.equal(draftProblem({ repo: "", title: "x" }), "Choose a repository.");

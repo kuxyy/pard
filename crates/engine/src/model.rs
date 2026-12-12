@@ -380,6 +380,9 @@ pub struct ProjectInfo {
     /// Whether pard adds the open issues of the Project's linked repositories to it (ADR-0013
     /// decision 6). On unless the user turned it off for this Project.
     pub auto_add: bool,
+    /// The status option a new issue gets in this Project, chosen in Sources: the new-issue
+    /// form starts on it and auto-add sets it. `None`: the Project's default.
+    pub initial_status: Option<String>,
     /// A Project created or adapted in pard and not settled yet, or the last such change GitHub
     /// refused. The fields above already show it (the overlay).
     pub write: Option<ItemWrite>,

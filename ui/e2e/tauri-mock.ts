@@ -36,6 +36,7 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   open_workflows: null,
   // pard's auto-add per Project, and the first-setup default of "Create a Project".
   set_auto_add: null,
+  set_initial_status: null,
   create_project_checked: true,
   decline_project: null,
 };
@@ -243,6 +244,7 @@ export function projectView(
     extraFields?: { id: string; name: string; data_type: string }[];
     fieldsLoaded?: boolean;
     autoAdd?: boolean;
+    initialStatus?: string | null;
     url?: string | null;
     repositories?: string[];
   } = {},
@@ -293,6 +295,7 @@ export function projectView(
     repositories: options.repositories ?? ["kuxyy/pard"],
     url: options.url === undefined ? "https://github.com/users/kuxyy/projects/1" : options.url,
     auto_add: options.autoAdd ?? true,
+    initial_status: options.initialStatus ?? null,
     write: null,
   };
 }

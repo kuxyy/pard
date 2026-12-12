@@ -77,6 +77,29 @@ impl TextField {
     }
 }
 
+/// Who picked the option a [`Mutation::SetItemOption`] sets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Picked {
+    /// The user: compared with GitHub's value before sending (architecture.md › Conflicts).
+    #[default]
+    User,
+    /// Auto-add's fallback, the Project's first status option (no initial status chosen,
+    /// "Item added to project" off): any value GitHub already holds stays, and the change leaves
+    /// the queue without a call or a refusal.
+    FirstOption,
+    /// The Project's initial status chosen in Sources, set on each issue auto-add puts in the
+    /// Project: sent over whatever status GitHub's own workflow gave the new item (owner,
+    /// 2026-12-11).
+    InitialStatus,
+}
+
+impl Picked {
+    fn is_user(&self) -> bool {
+        *self == Picked::User
+    }
+}
+
 /// What a write queue entry asks of GitHub, kept as JSON in its `payload`. Each kind keeps the
 /// base value of every field it changes: the value shown when the user made the change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,11 +116,9 @@ pub(crate) enum Mutation {
         target: Option<OptionValue>,
         /// The field's value when the change was made; `None` when it was empty.
         base: Option<String>,
-        /// A default pard picked, not the user's choice (auto-add's first status): when GitHub
-        /// already holds a value for the field, that value stays and this change leaves the queue
-        /// without a call or a refusal.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        only_if_empty: bool,
+        /// Who picked the value: the user, or auto-add for an issue it adds.
+        #[serde(default, skip_serializing_if = "Picked::is_user")]
+        picked: Picked,
     },
     /// Sets an issue's title or body.
     SetIssueText {
@@ -489,6 +510,8 @@ pub enum ActionError {
     NoRepository,
     #[error("this Project already has a {0} field")]
     FieldExists(String),
+    #[error("the Project is not created on GitHub yet; try again once it is")]
+    ProjectNotCreatedYet(String),
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -566,7 +589,7 @@ pub(crate) fn propose(
         field_name: field.name.clone(),
         target,
         base,
-        only_if_empty: false,
+        picked: Picked::User,
     };
     write_queue::enqueue(&storage.state, to_payload(&mutation)?)?;
     Ok(Changed {
@@ -760,7 +783,7 @@ pub(crate) fn propose_create(
                 field_name: field.name.clone(),
                 target,
                 base: None,
-                only_if_empty: false,
+                picked: Picked::User,
             });
         }
         changed.project_items.push(item_id);
@@ -1625,6 +1648,9 @@ pub(super) fn settled_without_sending(
             let Some(item) = item else {
                 return Ok(false);
             };
+            // pard never changes the status of an item already in the Project: the status
+            // auto-add queued for its own add leaves with it.
+            drop_auto_statuses(storage, id, item_id)?;
             let remote = crate::model::RemoteProjectItem {
                 node_id: item.node_id,
                 project_id: item.project_id,
@@ -1648,18 +1674,30 @@ pub(super) fn settled_without_sending(
         write_queue::remove(&storage.state, id)?;
         return Ok(true);
     }
-    if let (
-        Mutation::SetItemOption {
-            only_if_empty: true,
-            ..
-        },
-        Some(held),
-    ) = (mutation, &remote)
-    {
-        // pard's default loses to any value GitHub holds; a change made on top of the default
-        // is made on top of GitHub's value instead.
-        give_way(storage, id, mutation, held.clone())?;
-        return Ok(true);
+    match (mutation, &remote) {
+        (
+            Mutation::SetItemOption {
+                picked: Picked::FirstOption,
+                ..
+            },
+            Some(held),
+        ) => {
+            // pard's default loses to any value GitHub holds; a change made on top of the
+            // default is made on top of GitHub's value instead.
+            give_way(storage, id, mutation, held.clone())?;
+            return Ok(true);
+        }
+        (
+            Mutation::SetItemOption {
+                picked: Picked::InitialStatus,
+                ..
+            },
+            _,
+        ) => {
+            // Over the status GitHub's "Item added to project" gave the new item.
+            return Ok(false);
+        }
+        _ => {}
     }
     if remote != mutation.base_text() {
         let name = match mutation {
@@ -1693,7 +1731,32 @@ fn drop_with_dependents(storage: &Storage, id: MutationId, item_id: &str) -> Res
     Ok(())
 }
 
-/// Takes pard's default (`only_if_empty`) out of the queue because GitHub holds `held`: the later
+/// Takes the statuses auto-add queued for its add `id` (those naming `item_id`, picked by pard)
+/// out of the queue, without a call or a refusal.
+fn drop_auto_statuses(storage: &Storage, id: MutationId, item_id: &str) -> Result<(), DbError> {
+    let mut gone = Vec::new();
+    for entry in write_queue::entries(&storage.state)? {
+        if entry.id.0 <= id.0 {
+            continue;
+        }
+        if let Some(Mutation::SetItemOption {
+            item_id: set,
+            picked,
+            ..
+        }) = Mutation::parse(&entry.payload)
+            && set == item_id
+            && !picked.is_user()
+        {
+            gone.push(entry.id);
+        }
+    }
+    if !gone.is_empty() {
+        write_queue::enqueue_all_and_remove(&storage.state, Vec::new(), gone)?;
+    }
+    Ok(())
+}
+
+/// Takes pard's default ([`Picked::FirstOption`]) out of the queue because GitHub holds `held`: the later
 /// changes to the same field made on top of it take `held` as their base.
 fn give_way(
     storage: &Storage,

@@ -886,7 +886,7 @@ mod tests {
                     name: "In Progress".into(),
                 }),
                 base,
-                only_if_empty: false,
+                picked: crate::send::Picked::User,
             };
             write_queue::enqueue(&w.storage.state, serde_json::to_string(&mutation).unwrap())
                 .unwrap();

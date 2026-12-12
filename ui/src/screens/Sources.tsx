@@ -199,6 +199,26 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
     });
   };
 
+  // Picked at once on screen, until the engine's `changed` brings the Project back.
+  const [initialStatus, setInitialStatus] = useState<ReadonlyMap<string, { base: Project; optionId: string | null }>>(
+    new Map(),
+  );
+  const pickInitialStatus = (project: Project, optionId: string | null) => {
+    setMappingProblem(null);
+    // A refusal goes back to what was shown before, not to the engine's last word.
+    const before = initialStatus.get(project.id);
+    setInitialStatus((prev) => new Map(prev).set(project.id, { base: project, optionId }));
+    commands.setInitialStatus(project.id, optionId).catch((e: unknown) => {
+      setInitialStatus((prev) => {
+        const next = new Map(prev);
+        if (before === undefined) next.delete(project.id);
+        else next.set(project.id, before);
+        return next;
+      });
+      setMappingProblem(problemText(e));
+    });
+  };
+
   const openWorkflows = (url: string) => {
     setMappingProblem(null);
     commands.openWorkflows(workflowsUrl(url)).catch((e: unknown) => setMappingProblem(problemText(e)));
@@ -372,6 +392,7 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
   function mappingLine(item: SourceItem) {
     const project = projectById(store, item.value);
     const shown = autoAdd.get(item.value);
+    const initialPick = initialStatus.get(item.value);
     return mappingLineFor(
       project,
       picked.get(item.value),
@@ -380,6 +401,8 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
       shown !== undefined && shown.base === project ? shown.on : (project?.auto_add ?? true),
       toggleAutoAdd,
       repos,
+      initialPick !== undefined && initialPick.base === project ? initialPick.optionId : (project?.initial_status ?? null),
+      pickInitialStatus,
       openWorkflows,
       `${item.key}:mapping`,
     );
@@ -433,6 +456,8 @@ function mappingLineFor(
   autoAdd: boolean,
   onAutoAdd: (project: Project, on: boolean) => void,
   chosenRepos: readonly string[],
+  initialStatus: string | null,
+  onInitialStatus: (project: Project, optionId: string | null) => void,
   onOpenWorkflows: (url: string) => void,
   key: string,
 ) {
@@ -454,6 +479,8 @@ function mappingLineFor(
       autoAdd={autoAdd}
       onAutoAdd={(on) => onAutoAdd(project, on)}
       chosenRepos={chosenRepos}
+      initialStatus={initialStatus}
+      onInitialStatus={(optionId) => onInitialStatus(project, optionId)}
       onOpenWorkflows={onOpenWorkflows}
     />
   );

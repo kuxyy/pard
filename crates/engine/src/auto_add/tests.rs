@@ -575,12 +575,12 @@ async fn githubs_status_on_an_added_item_stays_without_a_refusal() {
 #[tokio::test]
 async fn the_users_status_on_top_of_the_default_still_goes() {
     use crate::replica::write_queue;
-    use crate::send::{Mutation, OptionValue, to_payload};
+    use crate::send::{Mutation, OptionValue, Picked, to_payload};
     let w = world(vec![]);
     choose(&w).await;
     w.engine.set_auto_add("P", false).unwrap();
     step(&w, 0).await; // reads I_1's item, with Todo
-    let set = |target: &str, base: Option<&str>, only_if_empty: bool| Mutation::SetItemOption {
+    let set = |target: &str, base: Option<&str>, picked: Picked| Mutation::SetItemOption {
         project_id: "P".into(),
         item_id: "PVTI_P_1".into(),
         field_id: "F_Status".into(),
@@ -590,11 +590,11 @@ async fn the_users_status_on_top_of_the_default_still_goes() {
             name: target.into(),
         }),
         base: base.map(str::to_string),
-        only_if_empty,
+        picked,
     };
     let payloads = vec![
-        to_payload(&set("Backlog", None, true)).unwrap(),
-        to_payload(&set("Done", Some("Backlog"), false)).unwrap(),
+        to_payload(&set("Backlog", None, Picked::FirstOption)).unwrap(),
+        to_payload(&set("Done", Some("Backlog"), Picked::User)).unwrap(),
     ];
     write_queue::enqueue_all(&w.engine.storage.state, payloads).unwrap();
 
@@ -649,6 +649,100 @@ async fn a_refused_adds_status_says_the_issue_was_not_added() {
             "not sent: the issue was not added to the Project"
         ]
     );
+}
+
+/// Chooses Done as P's initial status, once P's fields are read, with auto-add held off until
+/// then so nothing is queued before the choice.
+async fn choose_with_initial_status(w: &World) {
+    choose(w).await;
+    w.engine.set_auto_add("P", false).unwrap();
+    step(w, 0).await;
+    let changed = w
+        .engine
+        .set_initial_status("P", Some("O_Done".into()))
+        .unwrap();
+    assert_eq!(changed.projects, ["P"]);
+    w.engine.set_auto_add("P", true).unwrap();
+}
+
+/// Owner, 2026-12-11: with an initial status chosen for the Project, every auto-add sets it,
+/// even with "Item added to project" on, since the API cannot tell which status that workflow
+/// sets.
+#[tokio::test]
+async fn the_add_carries_the_chosen_initial_status_even_with_item_added_on() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
+    choose_with_initial_status(&w).await;
+    let shown = w.engine.snapshot().unwrap().projects;
+    assert_eq!(shown[0].initial_status.as_deref(), Some("O_Done"));
+
+    step(&w, 0).await; // queues
+    step(&w, 0).await; // sends the add, then its status
+
+    assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Done"));
+    assert_eq!(super_queue_len(&w.engine), 0);
+    assert!(matches!(
+        w.engine.set_initial_status("P", Some("O_Nope".into())),
+        Err(crate::ActionError::UnknownOption { .. })
+    ));
+    w.engine.set_initial_status("P", None).unwrap();
+    assert_eq!(
+        w.engine.snapshot().unwrap().projects[0].initial_status,
+        None
+    );
+}
+
+/// Owner, 2026-12-11: pard never changes the status of an item already in the Project. An add
+/// that finds the issue there drops its initial status.
+#[tokio::test]
+async fn an_item_already_in_the_project_keeps_its_status() {
+    let w = world(vec![]);
+    choose_with_initial_status(&w).await;
+    let offline = || crate::github::GithubError::Network("offline".into());
+    w.github
+        .fail_next_writes(vec![offline(), offline(), offline()]);
+    step(&w, 0).await; // queues the add of I_3 and Done
+    w.engine.advance(Attention::Focused).await; // fails
+    w.github.put_project_item(project_item("P", 3, "Todo", 30));
+    w.clock.advance(FOCUSED_MS);
+    w.engine.advance(Attention::Focused).await; // fails, then reads
+    w.clock.advance(FOCUSED_MS);
+    w.engine.advance(Attention::Focused).await; // the last failure
+
+    step(&w, 60_000).await;
+    step(&w, 0).await;
+
+    assert_eq!(super_queue_len(&w.engine), 0, "nothing refused");
+    assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Todo"));
+}
+
+/// The initial status goes over the status "Item added to project" gave the item pard's add made,
+/// even once a read brought that status into the cache: no conflict, no refusal.
+#[tokio::test]
+async fn the_initial_status_goes_over_the_workflows_status() {
+    use crate::replica::write_queue;
+    use crate::send::{Mutation, OptionValue, Picked, to_payload};
+    let w = world(vec![]);
+    choose(&w).await;
+    w.engine.set_auto_add("P", false).unwrap();
+    step(&w, 0).await; // reads I_1's item, with Todo
+    let set = Mutation::SetItemOption {
+        project_id: "P".into(),
+        item_id: "PVTI_P_1".into(),
+        field_id: "F_Status".into(),
+        field_name: "Status".into(),
+        target: Some(OptionValue {
+            id: "O_Done".into(),
+            name: "Done".into(),
+        }),
+        base: None,
+        picked: Picked::InitialStatus,
+    };
+    write_queue::enqueue(&w.engine.storage.state, to_payload(&set).unwrap()).unwrap();
+
+    step(&w, 0).await;
+
+    assert_eq!(super_queue_len(&w.engine), 0, "nothing refused");
+    assert_eq!(status_on_github(&w, "I_1").as_deref(), Some("Done"));
 }
 
 /// The sources picker's "Create a Project" comes checked only on the first setup, and never

@@ -397,6 +397,37 @@ impl Engine {
         Ok(changed)
     }
 
+    /// Chooses the status option new issues of a chosen Project get (`None`: the Project's
+    /// default): the new-issue form starts on it, and auto-add sets it on every issue it adds,
+    /// whatever "Item added to project" does (owner, 2026-12-11). Returns the Project as changed.
+    pub fn set_initial_status(
+        &self,
+        project_id: &str,
+        option_id: Option<String>,
+    ) -> Result<Changed, ActionError> {
+        let project = self.chosen_project(project_id)?;
+        if send::projects::is_temporary(project_id) {
+            // Its option ids are temporary too, and would not survive GitHub's answer.
+            return Err(ActionError::ProjectNotCreatedYet(project_id.to_string()));
+        }
+        if let Some(option) = &option_id
+            && !project.status_options.iter().any(|o| &o.id == option)
+        {
+            return Err(ActionError::UnknownOption {
+                option_id: option.clone(),
+                field: project.status_field_name.unwrap_or_else(|| "Status".into()),
+            });
+        }
+        let id = project_id.to_string();
+        self.storage
+            .state
+            .call(move |c| auto_add::set_initial_status(c, &id, option_id.as_deref()))?;
+        Ok(Changed {
+            projects: vec![project_id.to_string()],
+            ..Changed::default()
+        })
+    }
+
     /// Whether the sources picker's "Create a Project" comes checked: only on the first setup
     /// (nothing chosen yet), and never again once repositories were saved without a Project
     /// (decision log, 2026-12-11).
@@ -797,7 +828,12 @@ impl Engine {
             self.storage.state.call(move |c| {
                 wanted
                     .iter()
-                    .map(|id| Ok((mapping::load(c, id)?, auto_add::is_on(c, id)?)))
+                    .map(|id| {
+                        Ok((
+                            mapping::load(c, id)?,
+                            (auto_add::is_on(c, id)?, auto_add::initial_status(c, id)?),
+                        ))
+                    })
                     .collect::<rusqlite::Result<Vec<_>>>()
             })?
         };
@@ -805,12 +841,13 @@ impl Engine {
             .iter()
             .zip(remote)
             .zip(mappings)
-            .map(|((id, remote), (stored, auto_add))| {
+            .map(|((id, remote), (stored, (auto_add, initial_status)))| {
                 let title = titles.get(id).map_or("", String::as_str);
                 let (remote, write) = send::projects::overlay(id, remote, &pending);
                 let mut info = mapping::project_info(id, title, remote, stored.unwrap_or_default());
                 info.write = write;
                 info.auto_add = auto_add;
+                info.initial_status = initial_status;
                 info
             })
             .collect())

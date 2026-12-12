@@ -27,11 +27,44 @@ use crate::Sources;
 use crate::db::{DbError, Storage};
 use crate::model::{ITEM_ADDED_WORKFLOW, NEW_ISSUE_PREFIX, ProjectFieldType, RemoteProject};
 use crate::replica::{self, Changed, overlay, write_queue};
-use crate::send::{Mutation, OptionValue, to_payload};
+use crate::send::{Mutation, OptionValue, Picked, to_payload};
 use crate::sync::{issues, project_items};
 
 /// The `preference` key that turns auto-add off for a Project (`auto_add_off:<project id>`).
 pub(crate) const OFF_KEY: &str = "auto_add_off:";
+
+/// The `preference` key of a Project's initial status (`auto_add_status:<project id>`): the id
+/// of the status option new issues get.
+pub(crate) const STATUS_KEY: &str = "auto_add_status:";
+
+/// The status option new issues of `project_id` get, when one was chosen.
+pub(crate) fn initial_status(c: &Connection, project_id: &str) -> rusqlite::Result<Option<String>> {
+    c.query_row(
+        "SELECT value FROM preference WHERE key = ?1",
+        [format!("{STATUS_KEY}{project_id}")],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Chooses the status option new issues of `project_id` get; `None` goes back to the Project's
+/// default.
+pub(crate) fn set_initial_status(
+    c: &Connection,
+    project_id: &str,
+    option_id: Option<&str>,
+) -> rusqlite::Result<()> {
+    let key = format!("{STATUS_KEY}{project_id}");
+    match option_id {
+        None => c.execute("DELETE FROM preference WHERE key = ?1", [key])?,
+        Some(option) => c.execute(
+            "INSERT INTO preference (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (key, option),
+        )?,
+    };
+    Ok(())
+}
 
 /// Whether auto-add is on for `project_id` (the default).
 pub(crate) fn is_on(c: &Connection, project_id: &str) -> rusqlite::Result<bool> {
@@ -148,10 +181,7 @@ fn queue_one(storage: &Storage, sources: &Sources, project_id: &str) -> Result<C
         .collect();
     // The sets go after every add, so the adds travel together in batches; each set names its
     // add's item, which GitHub's answer renames.
-    if project.enabled_workflow(ITEM_ADDED_WORKFLOW).is_none()
-        && let Some(status) = first_status(storage, &project)?
-    {
-        let (field_id, field_name, option) = status;
+    if let Some((field_id, field_name, option, picked)) = status_to_set(storage, &project)? {
         chain.extend(added.iter().map(|issue| Mutation::SetItemOption {
             project_id: project_id.to_string(),
             item_id: item_id(project_id, issue),
@@ -159,7 +189,7 @@ fn queue_one(storage: &Storage, sources: &Sources, project_id: &str) -> Result<C
             field_name: field_name.clone(),
             target: Some(option.clone()),
             base: None,
-            only_if_empty: true,
+            picked,
         }));
     }
     let mut changed = Changed::default();
@@ -233,34 +263,49 @@ pub(crate) fn drop_queued(c: &Connection, project_ids: &[String]) -> rusqlite::R
     Ok(changed)
 }
 
-/// The Project's status field (as its mapping names it) and its first option.
-fn first_status(
+/// The status auto-add sets on the issues it adds, if any: the Project's initial status chosen in
+/// Sources, whatever "Item added to project" does (the API cannot tell which status that workflow
+/// sets); else, while that workflow is off, the first option of the Project's status field (as
+/// its mapping names it).
+fn status_to_set(
     storage: &Storage,
     project: &RemoteProject,
-) -> Result<Option<(String, String, OptionValue)>, DbError> {
+) -> Result<Option<(String, String, OptionValue, Picked)>, DbError> {
     let id = project.id.clone();
-    let mapping = storage
-        .state
-        .call(move |c| crate::mapping::load(c, &id))?
-        .unwrap_or_default();
-    let Some(field_id) = mapping.status_field_id else {
+    let (mapping, initial) = storage.state.call(move |c| {
+        Ok((
+            crate::mapping::load(c, &id)?.unwrap_or_default(),
+            initial_status(c, &id)?,
+        ))
+    })?;
+    let Some(field) = mapping.status_field_id.and_then(|field_id| {
+        project
+            .fields
+            .iter()
+            .find(|f| f.id == field_id && f.data_type == ProjectFieldType::SingleSelect)
+    }) else {
         return Ok(None);
     };
-    Ok(project
-        .fields
-        .iter()
-        .find(|f| f.id == field_id && f.data_type == ProjectFieldType::SingleSelect)
-        .and_then(|f| {
-            let first = f.options.first()?;
-            Some((
-                f.id.clone(),
-                f.name.clone(),
-                OptionValue {
-                    id: first.id.clone(),
-                    name: first.name.clone(),
-                },
-            ))
-        }))
+    let chosen = initial.and_then(|option| field.options.iter().find(|o| o.id == option));
+    let (option, picked) = match chosen {
+        Some(option) => (option, Picked::InitialStatus),
+        None if project.enabled_workflow(ITEM_ADDED_WORKFLOW).is_none() => {
+            let Some(first) = field.options.first() else {
+                return Ok(None);
+            };
+            (first, Picked::FirstOption)
+        }
+        None => return Ok(None),
+    };
+    Ok(Some((
+        field.id.clone(),
+        field.name.clone(),
+        OptionValue {
+            id: option.id.clone(),
+            name: option.name.clone(),
+        },
+        picked,
+    )))
 }
 
 #[cfg(test)]
