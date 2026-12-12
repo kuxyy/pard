@@ -278,6 +278,15 @@ impl Mutation {
         }
     }
 
+    /// The issue or item it makes on GitHub, by the temporary id it has until GitHub answers.
+    fn makes(&self) -> Option<&str> {
+        match self {
+            Mutation::CreateIssue { issue_id, .. } => Some(issue_id),
+            Mutation::AddToProject { item_id, .. } => Some(item_id),
+            _ => None,
+        }
+    }
+
     /// Every id of an issue or item it names.
     fn ids(&self) -> Vec<&str> {
         match self {
@@ -541,13 +550,22 @@ pub(crate) fn propose(
         };
         replica::read_item(c, &item_id)
     })?;
+    let parsed = overlay::parse(&entries);
+    // An issue of GitHub's whose add is still queued (auto-add) shows in the Project already: the
+    // change names the add's item, and goes after it (`promoted`).
+    let item = item.or_else(|| {
+        overlay::added_items(&parsed).into_iter().find(|i| {
+            i.project_id == project.id
+                && i.content_id.as_deref() == Some(issue_id.as_str())
+                && !issue_id.starts_with(NEW_ISSUE_PREFIX)
+        })
+    });
     let Some(mut item) = item else {
         return Err(ActionError::NotInProject {
             issue_id,
             project_id: project.id.clone(),
         });
     };
-    let parsed = overlay::parse(&entries);
     overlay::apply(std::slice::from_mut(&mut item), &parsed);
     let base = item.fields.get(&field.name).cloned();
     if base.as_deref() == target.as_ref().map(|t| t.name.as_str()) {
@@ -562,11 +580,52 @@ pub(crate) fn propose(
         target,
         base,
     };
-    write_queue::enqueue(&storage.state, to_payload(&mutation)?)?;
+    let promoted = depended_on(storage, &parsed, std::slice::from_ref(&mutation))?;
+    write_queue::enqueue_all_promoting(&storage.state, vec![to_payload(&mutation)?], promoted)?;
     Ok(Changed {
         project_items: vec![item.node_id],
         ..Changed::default()
     })
+}
+
+/// The background entries the user's `changes` depend on, which must take the user's priority so
+/// the changes never go before them (decision log, 2026-12-11): the entry that makes what a
+/// change needs (the add of its item), an earlier change of the same object (the change's base is
+/// that one's target), and, in turn, what those need.
+fn depended_on(
+    storage: &Storage,
+    parsed: &[(write_queue::Entry, Mutation)],
+    changes: &[Mutation],
+) -> Result<Vec<MutationId>, DbError> {
+    let background: BTreeSet<i64> = write_queue::background(&storage.state)?
+        .into_iter()
+        .map(|id| id.0)
+        .collect();
+    if background.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut needed: BTreeSet<&str> = changes.iter().filter_map(Mutation::needs).collect();
+    let mut promoted: Vec<MutationId> = Vec::new();
+    // Each pass can only add what an entry promoted in the last one needs.
+    loop {
+        let before = promoted.len();
+        for (entry, mutation) in parsed {
+            if !background.contains(&entry.id.0) || promoted.contains(&entry.id) {
+                continue;
+            }
+            let makes = mutation.makes().is_some_and(|id| needed.contains(id));
+            let same_object = mutation
+                .field_key()
+                .is_some_and(|(object, _)| needed.contains(object));
+            if makes || same_object {
+                promoted.push(entry.id);
+                needed.extend(mutation.needs());
+            }
+        }
+        if promoted.len() == before {
+            return Ok(promoted);
+        }
+    }
 }
 
 /// A new change replaces the last refusal shown for the object.
@@ -677,7 +736,8 @@ fn queue_issue_changes(
     }
     forget_refusals_of(storage, parsed, issue_id)?;
     let payloads = changes.iter().map(to_payload).collect::<Result<_, _>>()?;
-    write_queue::enqueue_all(&storage.state, payloads)?;
+    let promoted = depended_on(storage, parsed, &changes)?;
+    write_queue::enqueue_all_promoting(&storage.state, payloads, promoted)?;
     Ok(Changed {
         issues: vec![issue_id.to_string()],
         ..Changed::default()
@@ -1126,23 +1186,25 @@ async fn send_each(
             sent.next_wake = Some(until);
             return Ok(());
         }
-        let (id, payload, attempts, unknown) = match write_queue::take_next(&storage.state, now)? {
-            Next::Empty => return Ok(()),
-            Next::Wait(until) => {
-                sent.next_wake = Some(until);
-                return Ok(());
-            }
-            Next::Unknown {
-                id,
-                payload,
-                attempts,
-            } => (id, payload, attempts, true),
-            Next::Due {
-                id,
-                payload,
-                attempts,
-            } => (id, payload, attempts, false),
-        };
+        let background_held = budget.background_write_held_until(now);
+        let (id, payload, attempts, unknown) =
+            match write_queue::take_next_holding(&storage.state, now, background_held)? {
+                Next::Empty => return Ok(()),
+                Next::Wait(until) => {
+                    sent.next_wake = Some(until);
+                    return Ok(());
+                }
+                Next::Unknown {
+                    id,
+                    payload,
+                    attempts,
+                } => (id, payload, attempts, true),
+                Next::Due {
+                    id,
+                    payload,
+                    attempts,
+                } => (id, payload, attempts, false),
+            };
         let Some(mutation) = Mutation::parse(&payload) else {
             write_queue::reject(&storage.state, id, "pard cannot read this change".into())?;
             continue;
@@ -1510,11 +1572,20 @@ pub(super) fn confirm(
         }
         _ => vec![],
     };
-    let mut rewrites = Vec::new();
-    for entry in write_queue::entries(&storage.state)? {
-        if entry.id.0 <= id.0 {
-            continue;
+    // Only the later entries whose payload holds a renamed id are read and parsed: confirming
+    // hundreds of auto-adds must not read the whole queue for each one.
+    let mut later_entries = BTreeMap::new();
+    for (from, _) in &renames {
+        let text = serde_json::to_string(from)
+            .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?;
+        // The id as it shows inside the JSON, without its quotes.
+        let text = text.trim_matches('"').to_string();
+        for entry in write_queue::entries_holding(&storage.state, id, text)? {
+            later_entries.insert(entry.id.0, entry);
         }
+    }
+    let mut rewrites = Vec::new();
+    for entry in later_entries.into_values() {
         let Some(mut later) = Mutation::parse(&entry.payload) else {
             continue;
         };
@@ -1657,10 +1728,8 @@ fn forget_older_refusals(
     let Some(key) = mutation.field_key() else {
         return Ok(());
     };
-    for entry in write_queue::entries(&storage.state)? {
-        let same_field =
-            Mutation::parse(&entry.payload).is_some_and(|m| m.field_key() == Some(key));
-        if entry.id.0 < id.0 && entry.state == write_queue::EntryState::Rejected && same_field {
+    for entry in write_queue::rejected_before(&storage.state, id)? {
+        if Mutation::parse(&entry.payload).is_some_and(|m| m.field_key() == Some(key)) {
             write_queue::remove(&storage.state, entry.id)?;
         }
     }
@@ -1719,5 +1788,7 @@ pub(crate) fn to_payload(mutation: &Mutation) -> Result<String, DbError> {
 
 #[cfg(test)]
 mod issue_tests;
+#[cfg(test)]
+mod priority_tests;
 #[cfg(test)]
 mod tests;

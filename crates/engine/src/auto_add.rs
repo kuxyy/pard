@@ -419,9 +419,12 @@ fn queue_one(
     }
     let payloads = chain.iter().map(to_payload).collect::<Result<_, _>>()?;
     let id = project_id.to_string();
-    write_queue::enqueue_all_and(&storage.state, payloads, move |c| {
-        save(c, &id, learned.as_ref())
-    })?;
+    write_queue::enqueue_all_and_at(
+        &storage.state,
+        write_queue::Priority::Background,
+        payloads,
+        move |c| save(c, &id, learned.as_ref()),
+    )?;
     Ok(changed)
 }
 

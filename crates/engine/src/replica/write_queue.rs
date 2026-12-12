@@ -7,8 +7,14 @@
 //!              └─ timeout → unknown → one cheap read → confirmed (found) | pending (not found)
 //! ```
 //!
-//! The oldest entry that is `pending` or `unknown` goes first, and the ones after it wait: an
-//! `unknown` create is looked up ([`Next::Unknown`]) before anything queued after it is sent.
+//! Each entry has a [`Priority`]: what the user asked for goes before what pard queues in the
+//! background (auto-add), so a status change never waits behind hundreds of adds (decision log,
+//! 2026-12-11). The first entry that is `pending` or `unknown`, by priority and then by age, goes
+//! first, and the ones after it in that order wait: an `unknown` create is looked up
+//! ([`Next::Unknown`]) before anything after it is sent. Within a priority the order is strict.
+//! A user change that names something a background entry makes or changes promotes that entry,
+//! and what it needs, to the user's priority in the same transaction
+//! ([`enqueue_all_promoting`]), so it never goes before what it depends on.
 //!
 //! Confirming touches both files, and no transaction is atomic across them in WAL mode. So it
 //! takes three ordered steps, each safe to repeat after a crash:
@@ -156,6 +162,23 @@ impl EntryState {
     }
 }
 
+/// Who asked for an entry, which decides when it goes: every `User` entry before any
+/// `Background` one. Kept as an integer in the `priority` column, lowest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Priority {
+    /// Something the user did: a field, an issue, a comment, a Project.
+    User = 0,
+    /// Something pard queued on its own (auto-add): it also stops before the last fifth of the
+    /// write budget, which stays for the user (`Budget::background_write_held_until`).
+    Background = 1,
+}
+
+impl Priority {
+    fn level(self) -> i64 {
+        self as i64
+    }
+}
+
 /// Adds a mutation as `pending`. `payload` is opaque here; the Sender defines it
 /// (`send::Mutation`).
 pub(crate) fn enqueue(state: &Writer, payload: String) -> Result<MutationId, DbError> {
@@ -180,6 +203,49 @@ pub(crate) fn enqueue_all(
         }
         tx.commit()?;
         Ok(ids)
+    })
+}
+
+/// Adds the user's mutations as `pending`, in this order, and in the same transaction gives the
+/// entries `promoted` the user's priority: the background entries the new ones depend on (the add
+/// of the item they change, an earlier change of the same field), so they still go first.
+pub(crate) fn enqueue_all_promoting(
+    state: &Writer,
+    payloads: Vec<String>,
+    promoted: Vec<MutationId>,
+) -> Result<Vec<MutationId>, DbError> {
+    state.call(move |c| {
+        let tx = c.transaction()?;
+        for id in &promoted {
+            tx.execute(
+                "UPDATE write_queue SET priority = ?2 WHERE id = ?1",
+                params![id.0, Priority::User.level()],
+            )?;
+        }
+        let mut ids = Vec::with_capacity(payloads.len());
+        for payload in payloads {
+            tx.execute(
+                "INSERT INTO write_queue (state, payload) VALUES ('pending', ?1)",
+                [payload],
+            )?;
+            ids.push(MutationId(tx.last_insert_rowid()));
+        }
+        tx.commit()?;
+        Ok(ids)
+    })
+}
+
+/// The entries queued in the background that are still to be sent or settled.
+pub(crate) fn background(state: &Writer) -> Result<Vec<MutationId>, DbError> {
+    state.call(|c| {
+        let mut stmt = c.prepare_cached(
+            "SELECT id FROM write_queue
+             WHERE priority = ?1 AND state IN ('pending', 'sending', 'unknown') ORDER BY id",
+        )?;
+        let rows = stmt.query_map([Priority::Background.level()], |r| {
+            Ok(MutationId(r.get(0)?))
+        })?;
+        rows.collect()
     })
 }
 
@@ -231,23 +297,41 @@ pub(crate) enum Next {
     Empty,
 }
 
-/// Takes the oldest `pending` entry and marks it `sending`, in one transaction, if its wait is
-/// over at `now`. An older `unknown` entry comes first ([`Next::Unknown`]), or holds the queue
-/// until its wait is over.
+/// [`take_next_holding`] with nothing held.
+#[cfg(test)]
 pub(crate) fn take_next(state: &Writer, now: Timestamp) -> Result<Next, DbError> {
+    take_next_holding(state, now, None)
+}
+
+/// Takes the first `pending` entry, by priority then age, and marks it `sending`, in one
+/// transaction, if its wait is over at `now`. An `unknown` entry before it comes first
+/// ([`Next::Unknown`]), or holds the queue until its wait is over. While `background_held`
+/// says until when the background's share of writes is spent, a `Background` entry that comes
+/// first waits until then too.
+pub(crate) fn take_next_holding(
+    state: &Writer,
+    now: Timestamp,
+    background_held: Option<Timestamp>,
+) -> Result<Next, DbError> {
     state.call(move |c| {
         let tx = c.transaction()?;
         let next = tx
             .query_row(
-                "SELECT id, payload, attempts, not_before, state FROM write_queue
-                 WHERE state IN ('pending', 'unknown') ORDER BY id LIMIT 1",
+                "SELECT id, payload, attempts, not_before, state, priority FROM write_queue
+                 WHERE state IN ('pending', 'unknown') ORDER BY priority, id LIMIT 1",
                 [],
                 |r| {
+                    let background = r.get::<_, i64>(5)? >= Priority::Background.level();
+                    let not_before = Timestamp(r.get(3)?);
                     Ok((
                         MutationId(r.get(0)?),
                         r.get::<_, String>(1)?,
                         r.get::<_, u32>(2)?,
-                        Timestamp(r.get(3)?),
+                        if background {
+                            background_held.map_or(not_before, |held| held.max(not_before))
+                        } else {
+                            not_before
+                        },
                         r.get::<_, String>(4)? == "unknown",
                     ))
                 },
@@ -286,15 +370,17 @@ pub(crate) struct Taken {
     pub(crate) attempts: u32,
 }
 
-/// Takes up to `limit` consecutive `pending` entries right after `after_id` that are due at `now`
-/// and satisfy `accept(&payload)`, marking them `sending` in one transaction. Stops at the first
-/// entry that is `unknown`, waiting (`not_before > now`), or rejected by `accept`, so queue order
-/// is preserved.
+/// Takes up to `limit` consecutive `pending` entries right after `after_id` in the queue's order
+/// (priority, then age) that are due at `now` and satisfy `accept(&payload)`, marking them
+/// `sending` in one transaction. Stops at the first entry that is `unknown`, waiting
+/// (`not_before > now`), rejected by `accept`, or `Background` while `background` is false (its
+/// share of writes is spent), so queue order is preserved.
 pub(crate) fn take_consecutive(
     state: &Writer,
     after_id: MutationId,
     now: Timestamp,
     limit: usize,
+    background: bool,
     mut accept: impl FnMut(&str) -> bool + Send + 'static,
 ) -> Result<Vec<Taken>, DbError> {
     if limit == 0 {
@@ -302,11 +388,12 @@ pub(crate) fn take_consecutive(
     }
     state.call(move |c| {
         let tx = c.transaction()?;
-        let rows: Vec<(MutationId, String, u32, Timestamp, bool)> = {
+        let rows: Vec<(MutationId, String, u32, Timestamp, bool, bool)> = {
             let mut stmt = tx.prepare(
-                "SELECT id, payload, attempts, not_before, state FROM write_queue
-                 WHERE state IN ('pending', 'unknown') AND id > ?1
-                 ORDER BY id LIMIT ?2",
+                "SELECT id, payload, attempts, not_before, state, priority FROM write_queue
+                 WHERE state IN ('pending', 'unknown')
+                   AND (priority, id) > (SELECT priority, id FROM write_queue WHERE id = ?1)
+                 ORDER BY priority, id LIMIT ?2",
             )?;
             let mapped = stmt.query_map(params![after_id.0, limit as i64], |r| {
                 Ok((
@@ -315,13 +402,18 @@ pub(crate) fn take_consecutive(
                     r.get::<_, u32>(2)?,
                     Timestamp(r.get(3)?),
                     r.get::<_, String>(4)? == "pending",
+                    r.get::<_, i64>(5)? >= Priority::Background.level(),
                 ))
             })?;
             mapped.collect::<rusqlite::Result<Vec<_>>>()?
         };
         let mut taken = Vec::new();
-        for (id, payload, attempts, not_before, is_pending) in rows {
-            if !is_pending || not_before > now || !accept(&payload) {
+        for (id, payload, attempts, not_before, is_pending, is_background) in rows {
+            if !is_pending
+                || not_before > now
+                || (is_background && !background)
+                || !accept(&payload)
+            {
                 break;
             }
             tx.execute(
@@ -464,11 +556,46 @@ pub(crate) struct Entry {
 
 /// Every entry, oldest first.
 pub(crate) fn entries(state: &Writer) -> Result<Vec<Entry>, DbError> {
-    state.call(|c| {
-        let mut stmt = c.prepare_cached(
-            "SELECT id, state, payload, attempts, error FROM write_queue ORDER BY id",
-        )?;
-        let rows = stmt.query_map([], |r| {
+    select_entries(
+        state,
+        "SELECT id, state, payload, attempts, error FROM write_queue ORDER BY id",
+        (),
+    )
+}
+
+/// The entries after `after` whose payload holds `text` (an id as JSON writes it), oldest first:
+/// the only ones a confirmation may have to rewrite, found without reading every payload.
+pub(crate) fn entries_holding(
+    state: &Writer,
+    after: MutationId,
+    text: String,
+) -> Result<Vec<Entry>, DbError> {
+    select_entries(
+        state,
+        "SELECT id, state, payload, attempts, error FROM write_queue
+         WHERE id > ?1 AND instr(payload, ?2) > 0 ORDER BY id",
+        (after.0, text),
+    )
+}
+
+/// The `rejected` entries before `before`, oldest first.
+pub(crate) fn rejected_before(state: &Writer, before: MutationId) -> Result<Vec<Entry>, DbError> {
+    select_entries(
+        state,
+        "SELECT id, state, payload, attempts, error FROM write_queue
+         WHERE id < ?1 AND state = 'rejected' ORDER BY id",
+        (before.0,),
+    )
+}
+
+fn select_entries(
+    state: &Writer,
+    sql: &'static str,
+    values: impl rusqlite::Params + Send + 'static,
+) -> Result<Vec<Entry>, DbError> {
+    state.call(move |c| {
+        let mut stmt = c.prepare_cached(sql)?;
+        let rows = stmt.query_map(values, |r| {
             let text: String = r.get(1)?;
             Ok(Entry {
                 id: MutationId(r.get(0)?),
@@ -671,10 +798,21 @@ pub(crate) fn confirm_and_rewrite(
     remove(&storage.state, id)
 }
 
-/// Adds mutations as `pending`, in this order, and runs `also` on `state.db`, all in one
-/// transaction: a new Project's chain is queued together with its source and its mapping.
+/// Adds the user's mutations as `pending`, in this order, and runs `also` on `state.db`, all in
+/// one transaction: a new Project's chain is queued together with its source and its mapping.
 pub(crate) fn enqueue_all_and(
     state: &Writer,
+    payloads: Vec<String>,
+    also: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<()> + Send + 'static,
+) -> Result<Vec<MutationId>, DbError> {
+    enqueue_all_and_at(state, Priority::User, payloads, also)
+}
+
+/// [`enqueue_all_and`] with `priority`: auto-add's adds go in the background, with what it
+/// learned.
+pub(crate) fn enqueue_all_and_at(
+    state: &Writer,
+    priority: Priority,
     payloads: Vec<String>,
     also: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<()> + Send + 'static,
 ) -> Result<Vec<MutationId>, DbError> {
@@ -683,8 +821,8 @@ pub(crate) fn enqueue_all_and(
         let mut ids = Vec::with_capacity(payloads.len());
         for payload in payloads {
             tx.execute(
-                "INSERT INTO write_queue (state, payload) VALUES ('pending', ?1)",
-                [payload],
+                "INSERT INTO write_queue (state, payload, priority) VALUES ('pending', ?1, ?2)",
+                params![payload, priority.level()],
             )?;
             ids.push(MutationId(tx.last_insert_rowid()));
         }
@@ -1133,6 +1271,93 @@ mod tests {
             .map(|e| e.payload)
             .collect();
         assert_eq!(payloads, ["create", "add"]);
+    }
+
+    fn enqueue_background(state: &Writer, payloads: &[&str]) -> Vec<MutationId> {
+        let payloads = payloads.iter().map(|p| p.to_string()).collect();
+        enqueue_all_and_at(state, Priority::Background, payloads, |_| Ok(())).unwrap()
+    }
+
+    /// Every entry, in the order the Sender takes them.
+    fn drain(state: &Writer) -> Vec<String> {
+        std::iter::from_fn(|| take(state).map(|(_, payload)| payload)).collect()
+    }
+
+    #[test]
+    fn user_entries_go_before_background_ones_and_each_keeps_its_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        enqueue_background(&storage.state, &["add 1", "add 2"]);
+        enqueue(&storage.state, "user 1".into()).unwrap();
+        enqueue_background(&storage.state, &["add 3"]);
+        enqueue(&storage.state, "user 2".into()).unwrap();
+
+        assert_eq!(
+            drain(&storage.state),
+            ["user 1", "user 2", "add 1", "add 2", "add 3"]
+        );
+    }
+
+    #[test]
+    fn a_background_entry_waits_while_its_share_is_spent_and_a_user_entry_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        enqueue_background(&storage.state, &["add 1"]);
+        let held = Timestamp(NOW.0 + 60_000);
+
+        assert_eq!(
+            take_next_holding(&storage.state, NOW, Some(held)).unwrap(),
+            Next::Wait(held)
+        );
+        let user = enqueue(&storage.state, "user".into()).unwrap();
+        assert_eq!(
+            take_next_holding(&storage.state, NOW, Some(held)).unwrap(),
+            Next::Due {
+                id: user,
+                payload: "user".into(),
+                attempts: 0
+            }
+        );
+    }
+
+    #[test]
+    fn a_batch_follows_the_queue_order_and_leaves_the_background_out_while_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        enqueue_background(&storage.state, &["add 1", "add 2"]);
+        let first = enqueue(&storage.state, "user 1".into()).unwrap();
+        enqueue(&storage.state, "user 2".into()).unwrap();
+        let payloads =
+            |taken: Vec<Taken>| -> Vec<String> { taken.into_iter().map(|t| t.payload).collect() };
+        assert_eq!(take(&storage.state), Some((first, "user 1".into())));
+
+        let held = take_consecutive(&storage.state, first, NOW, 10, false, |_| true).unwrap();
+        assert_eq!(payloads(held), ["user 2"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        enqueue_background(&storage.state, &["add 1", "add 2"]);
+        let first = enqueue(&storage.state, "user 1".into()).unwrap();
+        enqueue(&storage.state, "user 2".into()).unwrap();
+        take(&storage.state);
+        let free = take_consecutive(&storage.state, first, NOW, 10, true, |_| true).unwrap();
+        assert_eq!(payloads(free), ["user 2", "add 1", "add 2"]);
+    }
+
+    #[test]
+    fn a_promoted_background_entry_goes_with_the_user_entries_in_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let adds = enqueue_background(&storage.state, &["add 1", "add 2", "add 3"]);
+        enqueue(&storage.state, "user 1".into()).unwrap();
+        enqueue_all_promoting(&storage.state, vec!["user 2".into()], vec![adds[1]]).unwrap();
+
+        assert_eq!(background(&storage.state).unwrap(), [adds[0], adds[2]]);
+        assert_eq!(
+            drain(&storage.state),
+            ["add 2", "user 1", "user 2", "add 1", "add 3"],
+            "the add goes before the change that needs it, by its age"
+        );
     }
 
     #[test]
