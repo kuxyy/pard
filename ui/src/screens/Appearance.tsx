@@ -171,7 +171,7 @@ function OpenAppearance({
   }, [initialAppearance, onClose, restoreFocus]);
 
   // Close on outside click.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onMouseDown = (e: MouseEvent) => {
       if (e.target instanceof Node && !dialogRef.current?.contains(e.target)) {
         cancelModal();

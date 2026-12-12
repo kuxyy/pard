@@ -2,7 +2,7 @@ import { Appearance } from "./screens/Appearance.tsx";
 import { applyAppearance, DEFAULT_APPEARANCE, type AppearanceView } from "./themes/appearance.ts";
 import { CommandPalette } from "./screens/CommandPalette.tsx";
 import { isPaletteShortcut } from "./screens/command-palette.ts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { commands, events, type AppInfo, type PriorityIconsView, type SourcesView } from "./ipc/bindings.ts";
 import { problemText, useEvent } from "./ipc/use-event.ts";
 import { SignIn } from "./screens/SignIn.tsx";
@@ -146,7 +146,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   // G followed by a letter jumps between screens (src/keys.ts).
   const [board, setBoard] = useState(false);
   const [sourcePalette, setSourcePalette] = useState(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (screen.name !== "sources" || appearanceOpen) return;
     const shortcut = (event: KeyboardEvent) => {
       if (!isPaletteShortcut(event) || event.defaultPrevented) return;
@@ -248,10 +248,10 @@ function useGoKeys(active: boolean, onJump: (to: Jump) => void) {
   const pending = useRef(false);
   // The latest handler, so a render between `G` and its letter does not drop the `G`.
   const latest = useRef(onJump);
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = onJump;
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onKey = (e: KeyboardEvent) => {

@@ -12,7 +12,7 @@ import {
   tokenRgb,
   snap,
 } from "./tauri-mock.ts";
-import { medianOf, timeKey } from "./timing.ts";
+import { KEY_BUDGET_MS, medianOf, timeKey } from "./timing.ts";
 
 // The comment box in the issue detail (milestone 3): R focuses it, Ctrl+Enter posts, Esc leaves
 // keeping the draft; the viewer's own comments are edited in place and deleted after a question.
@@ -270,7 +270,7 @@ test("with 2,000 issues and 6,000 comments a posted comment shows in under 50 ms
       );
     },
   );
-  expect(median).toBeLessThan(50);
+  expect(median).toBeLessThan(KEY_BUDGET_MS);
 });
 
 test("the palette edits own comments only and deletion still asks for confirmation", async ({ page }) => {

@@ -12,7 +12,7 @@ import {
   ROADMAP,
   snap,
 } from "./tauri-mock.ts";
-import { medianOf, timeKey } from "./timing.ts";
+import { KEY_BUDGET_MS, medianOf, timeKey } from "./timing.ts";
 
 // Multi-select (X, Shift ranges by keyboard and mouse, Esc/Clear) and bulk actions (S, P,
 // Shift+C) including cross-project option mapping, error recovery, virtualization and the 50 ms
@@ -306,7 +306,7 @@ test("bulk status change on 50 selected issues in a 2,000-issue virtualized list
       { key: focusedKey, target },
     );
   });
-  expect(median).toBeLessThan(50);
+  expect(median).toBeLessThan(KEY_BUDGET_MS);
 
   // Focus and selection are preserved after bulk update, and list remains virtualized.
   await expect(focused(page)).toHaveAttribute("data-key", focusedKey);

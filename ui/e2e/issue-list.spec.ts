@@ -74,6 +74,23 @@ test("the list groups issues by status, in order, with counts and hides empty gr
   await snap(page, "test-results/issue-list.png");
 });
 
+test("a key pressed as soon as the rows show reaches the list", async ({ page }) => {
+  await withSnapshot(page, SMALL, ["PVT_roadmap", "PVT_other"]);
+  // J in the same task that first shows a selected row, before the browser paints: a listener
+  // added after paint (a passive effect) is still the one of the empty list, and J is lost.
+  // On CI this showed up as a key lost now and then between an expect and the next press.
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('[role="listbox"] [role="option"][aria-selected="true"]')) return;
+      observer.disconnect();
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+    });
+    observer.observe(document, { childList: true, subtree: true, attributes: true });
+  });
+  await page.goto("/");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
+});
+
 test("J/K and the arrows move the focus across groups, skipping headers", async ({ page }) => {
   await withSnapshot(page, SMALL, ["PVT_roadmap", "PVT_other"]);
   await page.goto("/");

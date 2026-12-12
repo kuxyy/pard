@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   buildCommands,
   filterCommands,
@@ -117,7 +117,7 @@ function OpenCommandPalette({
   }, [onClose, restoreFocus]);
 
   // Close when clicking outside the dialog.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onMouseDown = (e: MouseEvent) => {
       if (e.target instanceof Node && !dialogRef.current?.contains(e.target)) {
         closeAndRestore();

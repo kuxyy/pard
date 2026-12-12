@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { commands, type AppInfo, type DeviceCodeView } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 
@@ -35,7 +35,7 @@ export function SignIn({ info, problem }: Props) {
   };
 
   // Enter signs in from anywhere on the screen, not only with the button focused.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (phase.name !== "idle") return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Enter" && !e.repeat && document.activeElement !== button.current) {

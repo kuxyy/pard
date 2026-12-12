@@ -356,7 +356,9 @@ export function IssueList({
     setScrollTop(0);
   }, [setFilters]);
 
-  useEffect(() => {
+  // Window listeners go in layout effects across the UI: a passive effect runs after paint, so a
+  // key pressed as soon as the rows show would reach the listener of the render before.
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (keysOff || palette) return;
       const target = e.target instanceof HTMLElement ? e.target : null;

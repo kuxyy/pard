@@ -355,7 +355,19 @@ test("the initial status for new issues is chosen per Project from its mapping l
   await button.click();
   const menu = line.getByRole("menu", { name: "Initial status" });
   await expect(menu.getByRole("menuitemradio")).toHaveText(["Project default", "Backlog", "Todo", "Done"]);
-  await menu.getByRole("menuitemradio", { name: "Done" }).click();
+  // The click lands right after the hover's render is committed and before the browser paints:
+  // a focus moved to the hovered option after paint (a passive effect) would run then, after the
+  // click put the focus on the button, and leave it on an option about to be removed. On CI the
+  // button was left without focus now and then.
+  await menu.getByRole("menuitemradio", { name: "Done" }).evaluate((option: HTMLElement) => {
+    const observer = new MutationObserver(() => {
+      if (!option.classList.contains("active")) return;
+      observer.disconnect();
+      option.click();
+    });
+    observer.observe(option, { attributes: true, attributeFilter: ["class"] });
+    option.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+  });
   await expect(line.getByRole("button", { name: "Initial status: Done" })).toBeFocused();
   expect((await calls(page, "set_initial_status")).map((c) => c.args)).toEqual([
     { projectId: "PVT_plan", optionId: "PVT_plan_status_2" },
