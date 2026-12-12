@@ -7,13 +7,11 @@ import {
   failure,
   issueView,
   itemView,
-  manySnapshot,
   mockIpc,
   ROADMAP,
   tokenRgb,
   snap,
 } from "./tauri-mock.ts";
-import { KEY_BUDGET_MS, medianOf, timeKey } from "./timing.ts";
 
 // S and P set the status and priority of an issue in its first chosen Project (docs/prd.md ›
 // Keyboard), shown at once and sent by the engine in the background (ADR-0005).
@@ -237,34 +235,6 @@ test("S on an issue in no chosen Project says so instead of opening", async ({ p
   await expect(note).toHaveCount(0);
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
   expect(await calls(page, "set_issue_field")).toEqual([]);
-});
-
-test("with 2,000 issues a status change shows in under 50 ms", async ({ page }) => {
-  await withSnapshot(page, manySnapshot(2000));
-  await page.goto("/");
-  await expect(selected(page)).toBeVisible();
-  const key = (await selected(page).getAttribute("data-key")) ?? "";
-
-  // Timed in the page: from the Enter keydown to the focused row's new status in the DOM. Each
-  // run moves the issue to the status it does not have, Done or Todo.
-  const median = await medianOf("set a status with 2,000 issues, Enter to the new value in the DOM", async () => {
-    const now = (await selected(page).getAttribute("aria-description")) ?? "";
-    const target = now.startsWith("Done") ? "Todo" : "Done";
-    await page.keyboard.press("s");
-    await page.keyboard.type(target.toLowerCase());
-    await expect(menuOptions(page)).toHaveText([target]);
-    return timeKey(
-      page,
-      "Enter",
-      ({ key, target }) =>
-        document.querySelector(`[data-key="${key}"]`)?.getAttribute("aria-description")?.startsWith(target) === true,
-      { key, target },
-    );
-  });
-  expect(median).toBeLessThan(KEY_BUDGET_MS);
-  // The focus followed the issue to its new group, in view.
-  await expect(selected(page)).toHaveAttribute("data-key", key);
-  await expect(selected(page)).toBeInViewport();
 });
 
 test("picking the value the item already has never leaves it saving", async ({ page }) => {

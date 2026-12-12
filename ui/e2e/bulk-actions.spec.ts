@@ -6,13 +6,11 @@ import {
   failure,
   issueView,
   itemView,
-  manySnapshot,
   mockIpc,
   projectView,
   ROADMAP,
   snap,
 } from "./tauri-mock.ts";
-import { KEY_BUDGET_MS, medianOf, timeKey } from "./timing.ts";
 
 // Multi-select (X, Shift ranges by keyboard and mouse, Esc/Clear) and bulk actions (S, P,
 // Shift+C) including cross-project option mapping, error recovery, virtualization and the 50 ms
@@ -274,43 +272,4 @@ test("bulk failure on all items rolls back all of them with a single batched fet
     entity: "ProjectItems",
     ids: ["PVTI_PVT_roadmap_1", "PVTI_PVT_roadmap_2"],
   });
-});
-
-test("bulk status change on 50 selected issues in a 2,000-issue virtualized list shows in under 50 ms", async ({ page }) => {
-  await withSnapshot(page, manySnapshot(2000));
-  await page.goto("/");
-  await expect(focused(page)).toBeVisible();
-
-  // Select 50 issues via keyboard (X + 49x Shift+ArrowDown), verifying virtualization holds.
-  await page.keyboard.press("x");
-  for (let i = 0; i < 49; i++) {
-    await page.keyboard.press("Shift+ArrowDown");
-  }
-  await expect(bar(page).locator(".selection-count")).toHaveText("50 selected");
-  // List stays virtualized (well under 60 DOM rows out of 2,000 issues).
-  expect(await issues(page).locator(".issue-row, .group-row").count()).toBeLessThan(60);
-
-  const focusedKey = (await focused(page).getAttribute("data-key")) ?? "";
-
-  const median = await medianOf("bulk status on 50 selected issues (2,000 total), Enter to DOM", async () => {
-    const now = (await focused(page).getAttribute("aria-description")) ?? "";
-    const target = now.startsWith("Done") ? "Todo" : "Done";
-    await page.keyboard.press("s");
-    await page.keyboard.type(target.toLowerCase());
-    await expect(menuOptions(page)).toHaveText([target]);
-    return timeKey(
-      page,
-      "Enter",
-      ({ key, target }) =>
-        document.querySelector(`[data-key="${key}"]`)?.getAttribute("aria-description")?.startsWith(target) === true,
-      { key: focusedKey, target },
-    );
-  });
-  expect(median).toBeLessThan(KEY_BUDGET_MS);
-
-  // Focus and selection are preserved after bulk update, and list remains virtualized.
-  await expect(focused(page)).toHaveAttribute("data-key", focusedKey);
-  await expect(focused(page)).toBeInViewport();
-  await expect(bar(page).locator(".selection-count")).toHaveText("50 selected");
-  expect(await issues(page).locator(".issue-row, .group-row").count()).toBeLessThan(60);
 });

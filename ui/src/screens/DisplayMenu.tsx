@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 
@@ -36,7 +36,7 @@ export function DisplayMenu({ priorityIcons, onPriorityIcons }: Props) {
     close();
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     menu.current?.querySelectorAll<HTMLElement>("[role=menuitemradio]")[at]?.focus();
   }, [open, at]);

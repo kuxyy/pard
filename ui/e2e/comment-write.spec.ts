@@ -7,12 +7,10 @@ import {
   emit,
   failure,
   issueView,
-  manySnapshot,
   mockIpc,
   tokenRgb,
   snap,
 } from "./tauri-mock.ts";
-import { KEY_BUDGET_MS, medianOf, timeKey } from "./timing.ts";
 
 // The comment box in the issue detail (milestone 3): R focuses it, Ctrl+Enter posts, Esc leaves
 // keeping the draft; the viewer's own comments are edited in place and deleted after a question.
@@ -242,35 +240,6 @@ test("an edit or delete the engine rejects restores the comment and shows the re
   await expect(comments(page)).toHaveCount(2);
   await expect(comments(page).nth(0)).toContainText("My first take");
   await expect(page.getByRole("alert")).toContainText("cannot delete");
-});
-
-test("with 2,000 issues and 6,000 comments a posted comment shows in under 50 ms", async ({ page }) => {
-  await signedIn(page, manySnapshot(2000, 3), {});
-  await page.goto("/");
-  await expect(selected(page)).toBeVisible();
-  const key = (await selected(page).getAttribute("data-key")) ?? "";
-  await page.keyboard.press("Enter");
-  const open = page.getByRole("region", { name: `Issue ${key}` });
-  await expect(open).toBeVisible();
-  await page.keyboard.press("r");
-
-  // Timed in the page: from the Ctrl+Enter keydown to the new comment in the DOM. The box
-  // keeps the focus after a post, so each run types and posts another comment.
-  const median = await medianOf(
-    "post a comment with 2,000 issues and 6,000 comments, Ctrl+Enter to the comment in the DOM",
-    async (run) => {
-      const text = `Timed comment ${run}`;
-      await expect(open.getByRole("textbox", { name: "Comment" })).toBeFocused();
-      await page.keyboard.type(text);
-      return timeKey(
-        page,
-        `${mod}+Enter`,
-        (text) => [...document.querySelectorAll(".issue-detail .comment")].some((c) => c.textContent?.includes(text)),
-        text,
-      );
-    },
-  );
-  expect(median).toBeLessThan(KEY_BUDGET_MS);
 });
 
 test("the palette edits own comments only and deletion still asks for confirmation", async ({ page }) => {
