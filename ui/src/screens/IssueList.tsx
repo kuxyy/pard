@@ -93,10 +93,10 @@ interface Props {
    * `updates` from `planBoardMove`, the anchor element, and the count of skipped items.
    */
   onMoveStatus: (updates: ResolvedBulkChange[], anchor: Element | null, skipped: number) => void;
-  /** `L` on the selected issues (or the focused/open issue): opens the labels menu when wired. */
-  onEditLabels?: (keys: string[], anchor: Element | null) => void;
-  /** `A` on the selected issues (or the focused/open issue): opens the assignees menu when wired. */
-  onEditAssignees?: (keys: string[], anchor: Element | null) => void;
+  /** `L` on the selected issues (or the focused/open issue): opens the labels menu. */
+  onEditLabels: (keys: string[], anchor: Element | null) => void;
+  /** `A` on the selected issues (or the focused/open issue): opens the assignees menu. */
+  onEditAssignees: (keys: string[], anchor: Element | null) => void;
   /**
    * The issue open in the detail, or `null`. While one is open the list is covered but kept,
    * with its filters, focus and scroll, and it turns `J`/`K` into the next or previous issue in
@@ -401,7 +401,7 @@ export function IssueList({
           const selector =
             action === "labels" ? '.issue-detail [data-edit="Labels"]' : '.issue-detail [data-edit="Assignees"]';
           const handler = action === "labels" ? onEditLabels : onEditAssignees;
-          handler?.([open], document.querySelector(selector));
+          handler([open], document.querySelector(selector));
           return;
         }
         const next = stepOpen(rows, open, action === "next" ? 1 : -1);
@@ -528,7 +528,7 @@ export function IssueList({
           if (targetKeys.length > 0) {
             if (activeKey !== null) setFocused(activeKey);
             const handler = action === "labels" ? onEditLabels : onEditAssignees;
-            handler?.(targetKeys, activeAnchor);
+            handler(targetKeys, activeAnchor);
           }
           break;
         case "search":
@@ -591,8 +591,8 @@ export function IssueList({
       if (next) onOpen(next);
     }
   };
-  const openKeys = selectedKeys.filter((id) => issueByKey(store, id)?.state === "Open");
-  const closedKeys = selectedKeys.filter((id) => issueByKey(store, id)?.state === "Closed");
+  const openKeys = !palette ? [] : selectedKeys.filter((id) => issueByKey(store, id)?.state === "Open");
+  const closedKeys = !palette ? [] : selectedKeys.filter((id) => issueByKey(store, id)?.state === "Closed");
 
   return (
     <>
@@ -623,8 +623,8 @@ export function IssueList({
         onDiscardRefusedIssue: (id) => onDiscard(id, neighbour(rows, id)),
         onChangeStatus: (target) => onEditField(targets(target), "Status", null, effectiveProjectOrder),
         onChangePriority: (target) => onEditField(targets(target), "Priority", null, effectiveProjectOrder),
-        onChangeLabels: (target) => onEditLabels?.(targets(target), null),
-        onChangeAssignees: (target) => onEditAssignees?.(targets(target), null),
+        onChangeLabels: (target) => onEditLabels(targets(target), null),
+        onChangeAssignees: (target) => onEditAssignees(targets(target), null),
         onToggleSelectIssue: (id) => setSelection((prev) => toggleSelection(prev, id)),
         onSelectAllIssues: () => {
           const keys = new Set(shown.map((item) => item.key));
@@ -810,7 +810,7 @@ export function IssueList({
               type="button"
               className="button tertiary selection-action"
               aria-keyshortcuts="L"
-              onClick={(e) => onEditLabels?.(selectedKeys, e.currentTarget)}
+              onClick={(e) => onEditLabels(selectedKeys, e.currentTarget)}
             >
               Labels <kbd className="key">L</kbd>
             </button>
@@ -818,7 +818,7 @@ export function IssueList({
               type="button"
               className="button tertiary selection-action"
               aria-keyshortcuts="A"
-              onClick={(e) => onEditAssignees?.(selectedKeys, e.currentTarget)}
+              onClick={(e) => onEditAssignees(selectedKeys, e.currentTarget)}
             >
               Assignees <kbd className="key">A</kbd>
             </button>

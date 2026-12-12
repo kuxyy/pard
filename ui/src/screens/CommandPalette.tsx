@@ -48,6 +48,32 @@ export function CommandPalette({ open, context, actions, onClose, returnFocusTo 
   );
 }
 
+/** Reuse the actual source and comment controls so permissions and confirmations stay in
+ * one place. Only app-owned buttons and inputs opt in. Never scan rendered Markdown. */
+function contextualCommands(screen: PaletteContext["screen"]): PaletteCommand[] {
+  const scope = screen === "sources" ? ".sources" : screen === "detail" ? ".comment-actions" : null;
+  if (!scope) return [];
+  const controls = document.querySelectorAll<HTMLElement>(`${scope} [data-command]`);
+  return Array.from(controls, (control, index) => {
+    const name = control.dataset.command ?? "";
+    const project = control.closest(".mapping, .mapping-note")?.getAttribute("aria-label");
+    return {
+      id: `control-${index}`,
+      label: name,
+      group: screen === "sources" ? "navigation" : "issue",
+      icon: screen === "sources" ? "sources" : "comment",
+      subtitle: control.dataset.preview ?? project ?? undefined,
+      keywords: [name],
+      disabled: control.matches(":disabled"),
+      run: () => {
+        if (!control.isConnected || control.matches(":disabled")) return;
+        control.focus();
+        if (!(control instanceof HTMLInputElement) || control.type === "checkbox") control.click();
+      },
+    };
+  });
+}
+
 function OpenCommandPalette({
   context,
   actions,
@@ -101,7 +127,9 @@ function OpenCommandPalette({
     return () => window.removeEventListener("mousedown", onMouseDown);
   }, [closeAndRestore]);
 
-  const allCommands = useMemo(() => buildCommands(context, actions), [context, actions]);
+  // The underlying screen is mounted before the shortcut opens this dialog.
+  const [controls] = useState(() => contextualCommands(context.screen));
+  const allCommands = useMemo(() => [...buildCommands(context, actions), ...controls], [context, actions, controls]);
   const searching = query.trim().length > 0;
   const filtered = useMemo(() => filterCommands(allCommands, query), [allCommands, query]);
   const groups = useMemo(() => groupCommands(filtered, searching), [filtered, searching]);

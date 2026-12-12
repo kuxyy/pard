@@ -279,7 +279,7 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
           className="field"
           type="search"
           placeholder="Search repositories and Projects"
-          aria-label="Search sources"
+          aria-label="Search sources" data-command="Search sources"
           aria-keyshortcuts="/"
           value={query}
           onChange={(e) => {
@@ -302,7 +302,7 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
           <p className="problem" role="alert">
             {load.problem}
           </p>
-          <button type="button" className="button secondary" onClick={retry}>
+          <button type="button" className="button secondary" onClick={retry} data-command="Retry loading sources">
             Retry
           </button>
         </div>
@@ -328,7 +328,7 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
             <input
               type="checkbox"
               className="checkbox"
-              checked={create}
+              checked={create} data-command="Toggle create a Project"
               onChange={(e) => setCreateChoice(e.target.checked)}
             />
             <span>Create a Project for {repos.length === 1 ? "this repository" : "these repositories"}</span>
@@ -340,7 +340,7 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
                 <input
                   className="field"
                   value={title}
-                  aria-label="Project title"
+                  aria-label="Project title" data-command="Edit project title"
                   onChange={(e) => setTitleChoice(e.target.value)}
                 />
               </label>
@@ -348,7 +348,7 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
                 <input
                   type="checkbox"
                   className="checkbox"
-                  checked={addIssues}
+                  checked={addIssues} data-command="Toggle adding open issues"
                   onChange={(e) => setAddIssues(e.target.checked)}
                 />
                 <span>{addIssuesLabel(issueCount, repos.length)}</span>
@@ -382,7 +382,7 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
             Back <kbd className="key">Esc</kbd>
           </button>
         )}
-        <button type="button" className="button primary" onClick={() => void save()}>
+        <button type="button" className="button primary" onClick={() => void save()} data-command="Save sources">
           Save <kbd className="key">↵</kbd>
         </button>
       </footer>
@@ -423,6 +423,7 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
               id={optionId(shown.indexOf(item))}
               role="option"
               aria-selected={checked}
+              data-command={`${checked ? "Remove" : "Choose"} ${item.label}`}
               className={`option${item === shown[current] ? " active" : ""}`}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {

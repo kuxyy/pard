@@ -272,3 +272,22 @@ test("with 2,000 issues and 6,000 comments a posted comment shows in under 50 ms
   );
   expect(median).toBeLessThan(50);
 });
+
+test("the palette edits own comments only and deletion still asks for confirmation", async ({ page }) => {
+  await signedIn(page);
+  await openIssue1(page);
+  await expect(comments(page)).toHaveCount(2);
+  for (const action of ["Edit", "Delete"]) {
+    await page.keyboard.press("Control+k");
+    const search = page.getByRole("combobox", { name: "Search commands" });
+    await search.fill(action + " comment");
+    const choices = page.getByRole("listbox", { name: "Commands" });
+    await expect(choices).toContainText("My first take");
+    await expect(choices).not.toContainText("Their take");
+    await search.press("Enter");
+    if (action === "Edit") await expect(page.getByRole("textbox", { name: "Edit comment" })).toBeFocused();
+    else await expect(page.getByLabel("Delete this comment?")).toBeVisible();
+    await page.keyboard.press("Escape");
+  }
+  expect(await calls(page, "delete_comment")).toHaveLength(0);
+});

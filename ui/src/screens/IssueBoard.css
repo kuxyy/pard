@@ -164,7 +164,7 @@
   line-height: 1.4;
 }
 
-/* Individual issue card (fixed 92 px height inside 100 px virtualized slot). */
+/* Individual issue card (height and stride come from board.ts). */
 .board-card {
   position: absolute;
   left: 0;
