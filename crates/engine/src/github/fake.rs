@@ -1428,7 +1428,13 @@ impl Github for FakeGithub {
         &self,
         input: super::GenerateNotesInput,
     ) -> BoxFuture<'_, Result<Metered<super::GeneratedNotesResponse>, GithubError>> {
-        Box::pin(async move { releases::generate_release_notes(self, input) })
+        Box::pin(async move {
+            if let Some((entered, release)) = self.take_notes_gate(&input.repo) {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+            releases::generate_release_notes(self, input)
+        })
     }
 
     fn create_release_draft(

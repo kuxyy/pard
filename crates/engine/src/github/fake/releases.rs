@@ -38,6 +38,12 @@ pub(super) struct RepoReleases {
     pub(super) patch_calls: Vec<ReleasePatch>,
     /// Scripted comparison error (if set).
     pub(super) compare_error: Option<GithubError>,
+    /// Optional one-shot async gate for `generate_release_notes` so tests can change selection
+    /// while a request is genuinely in flight.
+    pub(super) notes_gate: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
 }
 
 impl FakeGithub {
@@ -116,6 +122,37 @@ impl FakeGithub {
         let mut state = self.lock();
         let rr = state.releases.entry(repo).or_default();
         rr.notes_override = response;
+    }
+
+    /// Pauses the next `generate_release_notes` call for `repo` after it enters the fake.
+    /// Returns `(entered, release)`: await `entered` to know the call is in flight, then send on
+    /// `release` to let the response complete.
+    pub fn pause_next_notes_generation(
+        &self,
+        repo: RepoRef,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let mut state = self.lock();
+        let rr = state.releases.entry(repo).or_default();
+        rr.notes_gate = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    pub(super) fn take_notes_gate(
+        &self,
+        repo: &RepoRef,
+    ) -> Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )> {
+        self.lock()
+            .releases
+            .get_mut(repo)
+            .and_then(|rr| rr.notes_gate.take())
     }
 
     /// Returns all `generate_release_notes` calls received for `repo`.

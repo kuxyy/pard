@@ -398,6 +398,60 @@ async fn mark_read_205_preserves_newer_unread_race_and_rejection_restores_unread
 }
 
 #[tokio::test]
+async fn mark_read_205_settles_without_refetch_and_persists_across_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "203",
+        "mention",
+        "Issue",
+        "Clean 205 thread",
+        true,
+        "2026-12-13T02:10:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    engine
+        .execute(Action::MarkInboxRead {
+            key: "203".to_string(),
+            observed_revision: "2026-12-13T02:10:00Z".to_string(),
+        })
+        .unwrap();
+
+    let before_send = github.calls_len();
+    let adv = engine.advance(Attention::Focused).await;
+    assert!(adv.failed.is_empty());
+    assert_eq!(
+        github.count_calls_since(before_send, |c| c == "mark_notification_read"),
+        1,
+        "PATCH /notifications/threads/:id must be sent once"
+    );
+    assert_eq!(
+        github.count_calls_since(before_send, |c| c == "list_notifications"),
+        0,
+        "confirmed 205 mark-read must not trigger a confirmation GET"
+    );
+
+    let settled = engine.snapshot().unwrap();
+    let row_203 = settled.inbox.iter().find(|r| r.key == "203").unwrap();
+    assert!(!row_203.unread, "205 must settle unread=false in cache.db");
+    assert_eq!(row_203.write, None);
+
+    // Reopen engine without advancing: confirmed read must persist from disk.
+    drop(engine);
+    let reopened = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let after_reopen = reopened.snapshot().unwrap();
+    let row_203 = after_reopen.inbox.iter().find(|r| r.key == "203").unwrap();
+    assert!(
+        !row_203.unread,
+        "confirmed 205 read must persist across engine reopen"
+    );
+    assert_eq!(row_203.write, None);
+}
+
+#[tokio::test]
 async fn snooze_expiry_and_mute_survive_restarts_and_cache_rebuild_without_touching_github() {
     let dir = tempfile::tempdir().unwrap();
     let github = Arc::new(FakeGithub::signed_in("octo"));
@@ -579,7 +633,7 @@ async fn m7_m9_m10_fixtures_replay_local_read_and_deduplication() {
     let dir = tempfile::tempdir().unwrap();
     let github = Arc::new(FakeGithub::signed_in("octo"));
     let clock = Arc::new(FakeClock::at(START));
-    let engine = open_engine(dir.path(), github, clock).await;
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
 
     let fixtures = vec![
         InboxInput::Pr(PrAlertInput::AgentPrOpened {
@@ -651,6 +705,23 @@ async fn m7_m9_m10_fixtures_replay_local_read_and_deduplication() {
         .fetch(Entity::Inbox, std::slice::from_ref(&draft_key))
         .unwrap();
     assert!(!after_read.inbox[0].unread);
+
+    // Reopen engine to verify local-only read revision persisted in state.db.
+    drop(engine);
+    let reopened = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let after_reopen = reopened
+        .fetch(Entity::Inbox, std::slice::from_ref(&draft_key))
+        .unwrap();
+    assert_eq!(after_reopen.inbox.len(), 1);
+    assert!(
+        !after_reopen.inbox[0].unread,
+        "local-only mark read must persist in state.db across engine reopen"
+    );
+    assert_eq!(
+        github.count_calls_since(0, |c| c == "mark_notification_read"),
+        0,
+        "local-only mark read must not call GitHub"
+    );
 }
 
 #[tokio::test]

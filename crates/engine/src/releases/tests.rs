@@ -461,7 +461,7 @@ async fn delayed_notes_response_for_changed_selection_is_discarded_and_preserves
     let github = Arc::new(FakeGithub::signed_in("kuxyy"));
     github.put_repo(repo());
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
-    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let engine = Arc::new(open_engine(dir.path(), github.clone(), clock.clone()).await);
 
     // Save manual draft edits in state.db.
     engine
@@ -478,7 +478,8 @@ async fn delayed_notes_response_for_changed_selection_is_discarded_and_preserves
         })
         .unwrap();
 
-    // Request notes for v1.0.0, then supersede/cancel before advance completes.
+    // Pause the first generate-notes call while it is genuinely in flight.
+    let (entered, release) = github.pause_next_notes_generation(repo());
     engine.request_release_notes(NotesRequest {
         request_id: "req-old".into(),
         repo: repo(),
@@ -486,12 +487,43 @@ async fn delayed_notes_response_for_changed_selection_is_discarded_and_preserves
         target_commitish: "main".into(),
         previous_tag_name: None,
     });
-    engine.cancel_release_notes(Some("req-new".into()));
-    engine.advance(Attention::Focused).await;
+    let adv_handle = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.advance(Attention::Focused).await }
+    });
 
-    // Old request was discarded and manual edits are untouched.
-    assert_eq!(engine.release_notes().unwrap().request_id, "req-old");
-    assert!(engine.release_notes().unwrap().notes.is_none());
+    // Once req-old is in flight, change selection to req-new, then let req-old finish late.
+    entered.await.unwrap();
+    engine.request_release_notes(NotesRequest {
+        request_id: "req-new".into(),
+        repo: repo(),
+        tag_name: "v1.1.0".into(),
+        target_commitish: "main".into(),
+        previous_tag_name: Some("v1.0.0".into()),
+    });
+    let _ = release.send(());
+    let adv1 = adv_handle.await.unwrap();
+
+    // Late response for req-old was genuinely received by FakeGithub and discarded by the engine.
+    assert_eq!(github.notes_calls(&repo()).len(), 1);
+    assert_eq!(github.notes_calls(&repo())[0].tag_name, "v1.0.0");
+    assert!(
+        !adv1.changed.release_notes.contains(&"req-old".to_string()),
+        "discarded late notes response must not emit a change for req-old"
+    );
+    let mid = engine.release_notes().unwrap();
+    assert_eq!(mid.request_id, "req-new");
+    assert_eq!(mid.status, DemandStatus::Loading);
+    assert!(mid.notes.is_none());
+
+    // Next advance fulfills req-new; manual edits remain untouched.
+    let adv2 = engine.advance(Attention::Focused).await;
+    assert!(adv2.changed.release_notes.contains(&"req-new".to_string()));
+    let final_notes = engine.release_notes().unwrap();
+    assert_eq!(final_notes.request_id, "req-new");
+    assert_eq!(final_notes.status, DemandStatus::Complete);
+    assert_eq!(final_notes.notes.unwrap().tag_name, "v1.1.0");
+
     let saved = engine
         .local_release_draft(&repo(), "composer")
         .unwrap()
@@ -1073,4 +1105,199 @@ async fn a_draft_created_and_published_in_pard_raises_then_retires_its_inbox_ale
     let published = engine.advance(Attention::Focused).await;
     assert!(release_alerts(&engine).is_empty());
     assert!(published.changed.inbox.contains(&alerts[0].key));
+}
+
+#[tokio::test]
+async fn colliding_or_ambiguous_lost_create_preserves_local_draft_without_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    // Case 1: Collision — an existing release already occupies tag v3.1.0 with different content.
+    let mut existing = make_release(
+        31,
+        "v3.1.0",
+        false,
+        false,
+        Some("2026-12-10T09:00:00Z"),
+        "2026-12-10T09:00:00Z",
+    );
+    existing.body = "Existing published notes".into();
+    github.put_release(existing);
+
+    github.lose_next_answers(1);
+    engine
+        .execute(Action::CreateReleaseDraft {
+            temporary_id: "draft-release-collision".into(),
+            repo: repo(),
+            tag_name: "v3.1.0".into(),
+            target_commitish: "main".into(),
+            name: "My new draft".into(),
+            body: "My local collision body".into(),
+            prerelease: false,
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+
+    clock.advance(6_000);
+    engine.advance(Attention::Focused).await;
+
+    // Existing remote release is untouched; local draft is preserved in state.db and marked Rejected.
+    let remote_existing = github
+        .remote_releases(&repo())
+        .into_iter()
+        .find(|r| r.database_id == 31)
+        .unwrap();
+    assert_eq!(remote_existing.body, "Existing published notes");
+    let snap = engine.snapshot().unwrap();
+    let collided = snap
+        .releases
+        .iter()
+        .find(|r| r.node_id == "draft-release-collision")
+        .unwrap();
+    match &collided.write {
+        Some(ReleaseWrite::Rejected { reason }) => {
+            assert!(
+                reason.contains("Collision"),
+                "expected collision reason, got {reason}"
+            );
+        }
+        other => panic!("expected Rejected collision, got {other:?}"),
+    }
+    let saved_local = engine
+        .local_release_draft(&repo(), "draft-release-collision")
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved_local.body, "My local collision body");
+
+    // Case 2: Ambiguous match — two identical remote drafts match tag v3.2.0.
+    let mut dup1 = make_release(32, "v3.2.0", true, false, None, "2026-12-10T10:00:00Z");
+    dup1.name = "Dup draft".into();
+    dup1.body = "Same body".into();
+    github.put_release(dup1);
+
+    github.lose_next_answers(1);
+    engine
+        .execute(Action::CreateReleaseDraft {
+            temporary_id: "draft-release-ambiguous".into(),
+            repo: repo(),
+            tag_name: "v3.2.0".into(),
+            target_commitish: "main".into(),
+            name: "Dup draft".into(),
+            body: "Same body".into(),
+            prerelease: false,
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+
+    // Now two identical drafts exist remotely (32 and the created one whose answer was lost).
+    clock.advance(6_000);
+    engine.advance(Attention::Focused).await;
+
+    let snap2 = engine.snapshot().unwrap();
+    let ambiguous = snap2
+        .releases
+        .iter()
+        .find(|r| r.node_id == "draft-release-ambiguous")
+        .unwrap();
+    match &ambiguous.write {
+        Some(ReleaseWrite::Rejected { reason }) => {
+            assert!(
+                reason.contains("Ambiguous"),
+                "expected ambiguous reconciliation reason, got {reason}"
+            );
+        }
+        other => panic!("expected Rejected ambiguous, got {other:?}"),
+    }
+    let saved_ambig = engine
+        .local_release_draft(&repo(), "draft-release-ambiguous")
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved_ambig.body, "Same body");
+}
+
+#[tokio::test]
+async fn edits_and_publish_queued_against_temporary_id_rebind_and_preserve_single_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    // Queue create, edit, and publish back-to-back against the temporary ID before any advance.
+    let temp_id = "draft-release-temp";
+    engine
+        .execute(Action::CreateReleaseDraft {
+            temporary_id: temp_id.into(),
+            repo: repo(),
+            tag_name: "v5.0.0".into(),
+            target_commitish: "main".into(),
+            name: "Initial draft".into(),
+            body: "Initial body".into(),
+            prerelease: false,
+        })
+        .unwrap();
+    engine
+        .execute(Action::EditReleaseDraft {
+            release_id: temp_id.into(),
+            tag_name: None,
+            target_commitish: None,
+            name: Some("Edited title".into()),
+            body: Some("Edited body".into()),
+            prerelease: None,
+        })
+        .unwrap();
+    engine
+        .execute(Action::PublishRelease {
+            release_id: temp_id.into(),
+            reviewed_revision: temp_id.into(),
+            expected_target_oid: None,
+        })
+        .unwrap();
+
+    // Before settlement, the overlay reflects the edit while keeping draft=true.
+    let before = engine.snapshot().unwrap();
+    assert_eq!(before.releases.len(), 1);
+    assert_eq!(before.releases[0].node_id, temp_id);
+    assert!(before.releases[0].draft);
+    assert_eq!(before.releases[0].name, "Edited title");
+    assert_eq!(before.releases[0].body, "Edited body");
+    assert_eq!(before.releases[0].write, Some(ReleaseWrite::Publishing));
+
+    // Drain the queued chain (create -> rebound edit -> rebound publish).
+    for _ in 0..3 {
+        clock.advance(2_000);
+        let adv = engine.advance(Attention::Focused).await;
+        assert!(adv.failed.is_empty());
+    }
+
+    // Single remote release ID through create, edit, and publish.
+    let remotes = github.remote_releases(&repo());
+    assert_eq!(remotes.len(), 1);
+    let real_id = remotes[0].node_id.clone();
+    assert!(!remotes[0].draft);
+    assert_eq!(remotes[0].name, "Edited title");
+    assert_eq!(remotes[0].body, "Edited body");
+
+    // Patches were sent in order: edit first (draft: None), publish second (draft: Some(false)).
+    let patches = github.release_patch_calls(&repo());
+    assert_eq!(patches.len(), 2);
+    assert_eq!(patches[0].database_id, remotes[0].database_id);
+    assert_eq!(patches[0].body.as_deref(), Some("Edited body"));
+    assert_eq!(patches[0].draft, None);
+    assert_eq!(patches[1].database_id, remotes[0].database_id);
+    assert_eq!(patches[1].draft, Some(false));
+
+    // Local cache matches, no confirmation GET, and draft inbox alert is retired.
+    let after = engine.snapshot().unwrap();
+    assert_eq!(after.releases.len(), 1);
+    assert_eq!(after.releases[0].node_id, real_id);
+    assert!(!after.releases[0].draft);
+    assert!(after.releases[0].write.is_none());
+    assert!(release_alerts(&engine).is_empty());
+    assert!(!github.calls().contains(&"get_release"));
 }
