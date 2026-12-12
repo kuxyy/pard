@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { AVATAR, calls, EMPTY_SNAPSHOT, issueView, itemView, manySnapshot, mockIpc, projectView, snap } from "./tauri-mock.ts";
+import { AVATAR, calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, projectView, snap } from "./tauri-mock.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -185,40 +185,6 @@ test("the label and priority menus filter the list", async ({ page }) => {
   await page.keyboard.press("Escape");
   await page.keyboard.press("j");
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#5");
-});
-
-test("2,000 issues keep only the visible rows in the DOM and the focus in view", async ({ page }) => {
-  await withSnapshot(page, manySnapshot(2000));
-  await page.goto("/");
-  await page.waitForFunction(() => document.querySelector('[role="option"]') !== null, undefined, { polling: "raf" });
-  const timing = await page.evaluate(() => ({
-    sinceNavigation: performance.now(),
-    sinceSnapshot: performance.now() - (window.__pardMock.answeredAt.snapshot ?? 0),
-  }));
-  console.log(
-    `first list render with 2,000 issues: ${timing.sinceSnapshot.toFixed(0)} ms after the snapshot answered, ` +
-      `${timing.sinceNavigation.toFixed(0)} ms after navigation (Vite dev server)`,
-  );
-  expect(timing.sinceSnapshot).toBeLessThan(1000);
-
-  await expect(page.getByText("2000", { exact: true })).toBeVisible();
-  const domRows = () => issues(page).locator(".issue-row, .group-row").count();
-  expect(await domRows()).toBeLessThan(60);
-  await snap(page, "test-results/issue-list-2000.png");
-
-  // Thirty rows down: the focus scrolled into view and the DOM still holds only a window.
-  for (let n = 0; n < 30; n++) await page.keyboard.press("j");
-  const focusedRow = selected(page);
-  await expect(focusedRow).toBeInViewport({ ratio: 1 });
-  expect(await domRows()).toBeLessThan(60);
-
-  // The bottom of the list renders the last rows, and back to the top.
-  await issues(page).evaluate((el) => (el.scrollTop = el.scrollHeight));
-  await expect(issues(page).locator(".issue-row").last()).toBeInViewport();
-  expect(await domRows()).toBeLessThan(60);
-  for (let n = 0; n < 31; n++) await page.keyboard.press("k");
-  await expect(selected(page)).toBeInViewport({ ratio: 1 });
-  await expect(issues(page).locator(".group-row").first()).toBeInViewport();
 });
 
 test("the Display menu switches the priority icons between lines and bars and keeps the choice", async ({ page }) => {

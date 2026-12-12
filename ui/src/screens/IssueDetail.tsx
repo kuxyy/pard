@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type MouseEvent, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
@@ -78,10 +78,10 @@ export function IssueDetail({
   // A new issue starts at its top, with the keys on the page; opened to edit (`E` on the list),
   // the editor has them.
   const editingNow = useRef(editing);
-  useEffect(() => {
+  useLayoutEffect(() => {
     editingNow.current = editing;
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
     el.scrollTop = 0;
@@ -89,7 +89,7 @@ export function IssueDetail({
   }, [key]);
   // Out of the editor, the keys go back to the page.
   const wasEditing = useRef(editing);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (wasEditing.current && !editing) scroller.current?.focus();
     wasEditing.current = editing;
   }, [editing]);

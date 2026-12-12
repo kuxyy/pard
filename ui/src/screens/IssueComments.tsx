@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import Markdown, { type Options } from "react-markdown";
 import { commands, type IssueView } from "../ipc/bindings.ts";
 import type { Comment } from "../store/store.ts";
@@ -174,7 +174,7 @@ const CommentItem = memo(function CommentItem({
 function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (body: string) => void; onCancel: () => void }) {
   const [text, setText] = useState(initial);
   const input = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = input.current;
     if (!el) return;
     el.focus();
@@ -214,7 +214,7 @@ function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (body
 /** Asks before a delete; the focus starts on Delete, `Esc` cancels. */
 function ConfirmDelete({ onDelete, onCancel }: { onDelete: () => void; onCancel: () => void }) {
   const confirm = useRef<HTMLButtonElement>(null);
-  useEffect(() => confirm.current?.focus(), []);
+  useLayoutEffect(() => confirm.current?.focus(), []);
   return (
     <div
       className="comment-confirm"

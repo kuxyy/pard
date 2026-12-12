@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { editorAction } from "./issue-edit.ts";
 
 interface Props {
@@ -53,11 +53,11 @@ export function IssueEditor({
   // Where the text was when the question opened, to go back to it.
   const lastField = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     titleField.current?.focus();
     titleField.current?.select();
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (asking) discard.current?.focus();
   }, [asking]);
 

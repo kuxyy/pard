@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useMemo } from "react";
+import { useLayoutEffect, useRef, useState, useMemo } from "react";
 import type { Project } from "../store/store.ts";
 import { IssueEditor } from "./IssueEditor.tsx";
 import {
@@ -164,7 +164,7 @@ function ChoiceSelect({
  */
 export function ConfirmDiscard({ onDiscard, onCancel }: { onDiscard: () => void; onCancel: () => void }) {
   const discard = useRef<HTMLButtonElement>(null);
-  useEffect(() => discard.current?.focus(), []);
+  useLayoutEffect(() => discard.current?.focus(), []);
   return (
     <div className="dialog-backdrop">
       <div

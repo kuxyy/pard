@@ -1,6 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, EMPTY_SNAPSHOT, emit, failure, issueView, itemView, manySnapshot, mockIpc, ROADMAP, snap } from "./tauri-mock.ts";
-import { KEY_BUDGET_MS, medianOf, timeKey } from "./timing.ts";
+import { answer, calls, EMPTY_SNAPSHOT, emit, failure, issueView, itemView, mockIpc, ROADMAP, snap } from "./tauri-mock.ts";
 
 // E edits an issue's title and description, Shift+C closes or reopens it, and C creates one
 // (docs/prd.md › Keyboard; ADR-0011 decision 5). Everything shows at once and the engine sends
@@ -348,44 +347,4 @@ test("C from the detail isolates shortcuts and Esc returns to the detail; IPC cr
   await page.keyboard.press("Control+Enter");
   await expect(page.getByRole("status")).toContainText("disk full");
   await expect(detail(page)).toHaveAttribute("aria-label", "Issue kuxyy/pard#1");
-});
-
-test("with 2,000 issues a new issue and an edit show in under 50 ms", async ({ page }) => {
-  await withSnapshot(page, manySnapshot(2000));
-  await page.goto("/");
-  await expect(selected(page)).toBeVisible();
-
-  // Timed in the page: from the Ctrl+Enter keydown to the change in the DOM. Each run saves
-  // another title, and creates another issue.
-  await page.keyboard.press("Enter");
-  const edited = await medianOf("edit with 2,000 issues, Ctrl+Enter to the new title in the DOM", async (run) => {
-    const title = `Edited title ${run}`;
-    await page.keyboard.press("e");
-    await page.keyboard.press("Control+a");
-    await page.keyboard.type(title);
-    return timeKey(
-      page,
-      "Control+Enter",
-      (title) => document.querySelector(".issue-detail h1.detail-title")?.textContent === title,
-      title,
-    );
-  });
-  expect(edited).toBeLessThan(KEY_BUDGET_MS);
-  await expect(detail(page).getByRole("heading", { level: 1 })).toHaveText("Edited title 4");
-
-  await page.keyboard.press("Escape");
-  const created = await medianOf("create with 2,000 issues, Ctrl+Enter to the new row in the DOM", async (run) => {
-    const title = `Brand new issue ${run}`;
-    await page.keyboard.press("c");
-    await page.keyboard.type(title);
-    return timeKey(
-      page,
-      "Control+Enter",
-      (title) =>
-        [...document.querySelectorAll('[data-key^="kuxyy/pard#new-"]')].some((row) => row.textContent?.includes(title)),
-      title,
-    );
-  });
-  expect(created).toBeLessThan(KEY_BUDGET_MS);
-  await expect(selected(page)).toHaveAttribute("data-key", /^kuxyy\/pard#new-/);
 });

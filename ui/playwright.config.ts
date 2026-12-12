@@ -9,9 +9,14 @@ const url = `http://localhost:${port}`;
 
 export default defineConfig({
   testDir: "e2e",
-  testMatch: "*.spec.ts",
   forbidOnly: !!process.env.CI,
   reporter: process.env.CI ? "github" : "list",
   use: { baseURL: url, ...devices["Desktop Chrome"], viewport: { width: 1200, height: 800 } },
+  projects: [
+    { name: "ui", testMatch: "*.spec.ts", testIgnore: "perf.spec.ts" },
+    // Timing-budget tests run after `ui` finishes, in a single file with serial execution, so
+    // parallel browser workers never contend for CPU or Vite during measurements (issue #25).
+    { name: "perf", testMatch: "perf.spec.ts", dependencies: ["ui"], fullyParallel: false },
+  ],
   webServer: { command: `npm run dev -- --port ${port}`, url, reuseExistingServer: false },
 });
