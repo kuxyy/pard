@@ -16,10 +16,16 @@ const cssTester = new RuleTester({
 cssTester.run("no-literal-colors-css", noLiteralColorsCss, {
   valid: [
     "a { color: var(--text-primary); }",
-    "a { background: var(--bg-surface); }",
+    "a { background: var(--bg-panel); }",
+    "a { border: 1px solid var(--border-strong); }",
     "a { color: currentColor; }",
+    "a { background: transparent; }",
     "a { font-family: var(--font-ui); }",
     "code { font: 12px var(--font-mono); }",
+    // Non-token layout custom properties remain allowed.
+    ".issue-number { min-width: var(--number-width); }",
+    // Custom properties declared in the stylesheet itself are allowed.
+    ".box { --local-tint: var(--bg-hover); background: var(--local-tint); }",
   ],
   invalid: [
     { code: "a { color: #fff; }", errors: 1 },
@@ -29,6 +35,10 @@ cssTester.run("no-literal-colors-css", noLiteralColorsCss, {
     { code: "a { background: oklch(0.5 0.1 200); }", errors: 1 },
     { code: "a { font-family: Inter, sans-serif; }", errors: 1 },
     { code: "a { font: 12px monospace; }", errors: 1 },
+    { code: "a { background: var(--bg-surface); }", errors: [{ message: /Unknown semantic token --bg-surface/ }] },
+    { code: "a { color: var(--text-primry); }", errors: [{ message: /Unknown semantic token --text-primry/ }] },
+    { code: "a { border-color: var(--custom-border); }", errors: [{ message: /Unknown semantic token --custom-border/ }] },
+    { code: "a { font-family: var(--font-sans); }", errors: [{ message: /Unknown semantic token --font-sans/ }] },
   ],
 });
 
@@ -39,8 +49,12 @@ const tsTester = new RuleTester({
 tsTester.run("no-literal-colors-ts", noLiteralColorsTs, {
   valid: [
     'const a = "var(--text-primary)";',
-    'const b = <svg stroke="currentColor" />;',
+    'const b = <svg stroke="currentColor" fill="none" />;',
     'const c = "issue#12";',
+    'const d = <span style={{ color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }} />;',
+    'const e = <span style={{ backgroundColor: "transparent" }} />;',
+    // Plain object properties outside JSX style are not mistaken for CSS colors.
+    'const badge = { color: "red" };',
   ],
   invalid: [
     { code: 'const a = "#ff00aa";', errors: 1 },
@@ -48,5 +62,12 @@ tsTester.run("no-literal-colors-ts", noLiteralColorsTs, {
     { code: 'const c = "rgba(0, 0, 0, 0.5)";', errors: 1 },
     { code: "const d = `color: ${x} hsl(120, 50%, 50%)`;", errors: 1 },
     { code: 'const e = <span style={{ color: "#123456" }} />;', errors: 1 },
+    { code: 'const f = <span style={{ color: "red" }} />;', errors: 1 },
+    { code: 'const g = <span style={{ backgroundColor: "white" }} />;', errors: 1 },
+    { code: 'const h = <svg fill="black" />;', errors: 1 },
+    { code: 'const i = <svg stroke={"gray"} />;', errors: 1 },
+    { code: 'const j = <span style={{ fontFamily: "Inter, sans-serif" }} />;', errors: 1 },
+    { code: 'const k = "var(--bg-surface)";', errors: [{ message: /Unknown semantic token --bg-surface/ }] },
+    { code: 'const l = <span style={{ color: "var(--text-primry)" }} />;', errors: [{ message: /Unknown semantic token --text-primry/ }] },
   ],
 });
