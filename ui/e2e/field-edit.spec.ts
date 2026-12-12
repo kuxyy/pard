@@ -13,7 +13,7 @@ import {
   tokenRgb,
   snap,
 } from "./tauri-mock.ts";
-import { medianOf, timeKey } from "./timing.ts";
+import { KEY_BUDGET_MS, medianOf, timeKey } from "./timing.ts";
 
 // S and P set the status and priority of an issue in its first chosen Project (docs/prd.md ›
 // Keyboard), shown at once and sent by the engine in the background (ADR-0005).
@@ -261,7 +261,7 @@ test("with 2,000 issues a status change shows in under 50 ms", async ({ page }) 
       { key, target },
     );
   });
-  expect(median).toBeLessThan(50);
+  expect(median).toBeLessThan(KEY_BUDGET_MS);
   // The focus followed the issue to its new group, in view.
   await expect(selected(page)).toHaveAttribute("data-key", key);
   await expect(selected(page)).toBeInViewport();

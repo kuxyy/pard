@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 
@@ -42,7 +42,7 @@ export function DisplayMenu({ priorityIcons, onPriorityIcons }: Props) {
   }, [open, at]);
 
   // A click anywhere else closes it.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       const root = menu.current?.parentElement;

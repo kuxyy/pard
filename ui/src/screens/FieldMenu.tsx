@@ -98,7 +98,7 @@ export function ChoiceMenu<T extends { name: string; id: string | null }>({
   }, [active]);
 
   // A click anywhere else closes it.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onDown = (e: MouseEvent) => {
       if (e.target instanceof Node && !root.current?.contains(e.target)) onClose();
     };

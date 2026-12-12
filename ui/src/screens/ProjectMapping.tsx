@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ProjectMappingView_Serialize } from "../ipc/bindings.ts";
 import type { Project } from "../store/store.ts";
 import {
@@ -233,7 +233,8 @@ function RoleButton({ mapping, noneLabel, heading, title, open, onOpen, onClose,
     button.current?.focus();
   };
 
-  useEffect(() => {
+  // In the commit, not after paint: a click that lands first must not have its focus taken back.
+  useLayoutEffect(() => {
     if (!open) return;
     const item = menu.current?.querySelectorAll<HTMLElement>("[role=menuitemradio]")[at];
     item?.focus();
@@ -241,7 +242,7 @@ function RoleButton({ mapping, noneLabel, heading, title, open, onOpen, onClose,
   }, [open, at]);
 
   // A click anywhere else closes it.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       const root = menu.current?.parentElement;

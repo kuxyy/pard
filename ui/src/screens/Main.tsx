@@ -1,7 +1,7 @@
 import { NO_FILTERS, type Filters } from "./issue-list.ts";
 import { MembershipMenu, type MembershipTarget } from "./MembershipMenu.tsx";
 import { isPaletteShortcut } from "./command-palette.ts";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { commands, type InitialReadView, type PriorityIconsView, type SourcesView, type SyncStatus } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import type { StoreHandle } from "../store/use-store.ts";
@@ -96,7 +96,7 @@ export function Main({
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "," && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
@@ -404,7 +404,7 @@ export function Main({
 
   const [palette, setPalette] = useState(false);
   const busy = appearanceOpen || creating !== null || discarding !== null || editingText || membership !== null || editing?.plan.kind === "menu";
-  useEffect(() => {
+  useLayoutEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (!isPaletteShortcut(event) || event.defaultPrevented || busy || palette) return;
       event.preventDefault();

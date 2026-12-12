@@ -13,7 +13,7 @@ Milestones in delivery order, one file per milestone. Each milestone ends with a
 | [3. Optimistic writes](03-optimistic-writes.md) | Done (2026-12-12) |
 | [4. Palette and bulk actions](04-palette-and-bulk.md) | Done (2026-12-12) |
 | [5. Board, cross-project view and personalization](05-board-and-cross-project-view.md) | Implemented, daily-use check pending |
-| [6. API proof, part 2](06-api-proof-part-2.md) | To do |
+| [6. API proof, part 2](06-api-proof-part-2.md) | Done (2026-12-12) |
 | [7. PRs and checks](07-prs-and-checks.md) | To do |
 | [8. Inbox](08-inbox.md) | To do |
 | [9. Actions](09-actions.md) | To do |
@@ -25,7 +25,7 @@ Milestones in delivery order, one file per milestone. Each milestone ends with a
 1. **Which date the Projects `updated:` filter uses.** Not proven whether it looks at the item's date or the issue's, because both fell on the same day in the test. If it is the issue's, field changes on old issues escape the filter and the engine re-reads the whole Project (cheap, see the [proof](../api-proof.md#part-1)).
 2. **Links without dates.** Re-reading the links of open issues grows with the number of issues. Measure with real volume and consider the timeline events as a signal.
 3. **Official MCP and iterations.** The API writes them; still to check whether GitHub's official MCP exposes them to agents.
-4. **Rate limit shared with agents.** If the agents' `gh` and MCP spend the same user limit, the 30% target must hold with them running. Measure in part 2.
+4. **Rate limit shared with agents.** Proven in [API proof, part 2](../api-proof.md#part-2) (2026-12-12): `gh` and `pard`'s OAuth token spend the same `core` and `graphql` buckets. Projected usage across 10 active repos stays at ~10–13% REST and ~4–8% GraphQL, leaving >70% headroom for agents.
 5. **WebKitGTK on Linux.** Scrolling long lists and background blur may be worse than on Windows. Measure in milestones 0b and 2 ([ADR-0002](../adr/0002-tauri-with-rust-engine.md)).
 6. **Markdown fidelity in the rich editor.** Tables, raw HTML and line breaks must come back unchanged. Test with this repository's documents before choosing the editor ([ADR-0007](../adr/0007-documents-as-markdown-in-repo.md)).
 7. **Name and identity.** The name is `pard` for now, with the header "less noise. more progress." The subheader is "Plan your work. See what needs you next. A keyboard-first GitHub client for developers who work with coding agents." The alpha logo and icon (the `profile` mark) are in `assets/brand/`; they will be refined.

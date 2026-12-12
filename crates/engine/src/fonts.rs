@@ -33,17 +33,33 @@ const MAC_LANG_ENGLISH: u16 = 0;
 /// Returns the sorted, case-insensitively deduplicated font family names installed on this
 /// machine. Intended to be called from a blocking worker thread so the UI never stalls.
 pub fn system_fonts() -> Vec<String> {
-    system_fonts_in_dirs(&default_font_dirs())
+    system_fonts_from_paths(&default_font_dirs(), &extra_font_files())
 }
 
 /// Returns the sorted, case-insensitively deduplicated font family names found under `dirs`.
 /// Non-existent or unreadable directories and malformed font files are skipped silently.
 pub fn system_fonts_in_dirs(dirs: &[PathBuf]) -> Vec<String> {
+    system_fonts_from_paths(dirs, &[])
+}
+
+/// Scans `dirs` recursively and also reads any individual font files in `files` (such as
+/// Windows registry entries pointing outside the standard `Fonts` directories).
+pub(crate) fn system_fonts_from_paths(dirs: &[PathBuf], files: &[PathBuf]) -> Vec<String> {
     let mut raw_names = BTreeSet::new();
     let mut visited_dirs = HashSet::new();
+    let mut visited_files = HashSet::new();
 
     for dir in dirs {
-        walk_dir(dir, 0, &mut visited_dirs, &mut raw_names);
+        walk_dir(
+            dir,
+            0,
+            &mut visited_dirs,
+            &mut visited_files,
+            &mut raw_names,
+        );
+    }
+    for file in files {
+        read_font_file(file, &mut visited_files, &mut raw_names);
     }
 
     let mut seen_lower = HashSet::new();
@@ -82,6 +98,10 @@ fn default_font_dirs() -> Vec<PathBuf> {
     {
         dirs.push(PathBuf::from("/System/Library/Fonts"));
         dirs.push(PathBuf::from("/Library/Fonts"));
+        dirs.push(PathBuf::from("/Network/Library/Fonts"));
+        dirs.push(PathBuf::from(
+            "/System/Library/AssetsV2/com_apple_MobileAsset_Font7",
+        ));
         if let Some(home) = std::env::var_os("HOME") {
             dirs.push(PathBuf::from(home).join("Library").join("Fonts"));
         }
@@ -91,28 +111,257 @@ fn default_font_dirs() -> Vec<PathBuf> {
     {
         dirs.push(PathBuf::from("/usr/share/fonts"));
         dirs.push(PathBuf::from("/usr/local/share/fonts"));
-        if let Some(xdg_data) = std::env::var_os("XDG_DATA_HOME") {
-            dirs.push(PathBuf::from(xdg_data).join("fonts"));
-        } else if let Some(home) = std::env::var_os("HOME") {
-            dirs.push(
-                PathBuf::from(home)
-                    .join(".local")
-                    .join("share")
-                    .join("fonts"),
-            );
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let xdg_data_home = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        if let Some(xdg_data) = &xdg_data_home {
+            dirs.push(xdg_data.join("fonts"));
+        } else if let Some(home) = &home {
+            dirs.push(home.join(".local").join("share").join("fonts"));
         }
-        if let Some(home) = std::env::var_os("HOME") {
-            dirs.push(PathBuf::from(home).join(".fonts"));
+        if let Some(home) = &home {
+            dirs.push(home.join(".fonts"));
+        }
+        if let Some(xdg_data_dirs) = std::env::var_os("XDG_DATA_DIRS") {
+            dirs.extend(xdg_data_font_dirs(&xdg_data_dirs.to_string_lossy()));
+        }
+        dirs.extend(fontconfig_font_dirs(
+            home.as_deref(),
+            xdg_data_home.as_deref(),
+        ));
+    }
+
+    dirs
+}
+
+fn extra_font_files() -> Vec<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_registry_font_files()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_registry_font_files() -> Vec<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const KEYS: [&str; 2] = [
+        r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts",
+        r"HKCU\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts",
+    ];
+
+    let mut files = Vec::new();
+    for key in KEYS {
+        let Ok(output) = Command::new("reg.exe")
+            .args(["query", key, "/s"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        files.extend(parse_windows_registry_font_paths(&text));
+    }
+    files
+}
+
+/// Parses `reg.exe query ... /s` output and returns absolute/qualified font file paths
+/// registered outside the standard `Fonts` directory (e.g. shortcuts or Store packages).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn parse_windows_registry_font_paths(output: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for line in output.lines() {
+        let value = line
+            .split_once("    REG_SZ    ")
+            .or_else(|| line.split_once("    REG_EXPAND_SZ    "))
+            .map(|(_, rhs)| rhs.trim());
+        let Some(raw) = value else {
+            continue;
+        };
+        if raw.is_empty() || (!raw.contains('\\') && !raw.contains('/')) {
+            continue;
+        }
+        let path = PathBuf::from(raw);
+        if has_font_extension(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// Expands colon-separated `XDG_DATA_DIRS` entries into candidate `fonts` and `X11/fonts`
+/// directories (covering NixOS, Guix, Flatpak, Snap, and custom prefixes).
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+pub(crate) fn xdg_data_font_dirs(raw: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for entry in raw.split(':') {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let base = PathBuf::from(trimmed);
+        dirs.push(base.join("fonts"));
+        dirs.push(base.join("X11").join("fonts"));
+    }
+    dirs
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn fontconfig_font_dirs(home: Option<&Path>, xdg_data_home: Option<&Path>) -> Vec<PathBuf> {
+    let mut config_files = Vec::new();
+    if let Some(custom) = std::env::var_os("FONTCONFIG_FILE").filter(|v| !v.is_empty()) {
+        config_files.push(PathBuf::from(custom));
+    }
+    config_files.push(PathBuf::from("/etc/fonts/fonts.conf"));
+    config_files.push(PathBuf::from("/etc/fonts/local.conf"));
+    collect_conf_d(&PathBuf::from("/etc/fonts/conf.d"), &mut config_files);
+
+    let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| h.join(".config")));
+    if let Some(config_home) = xdg_config_home {
+        let fc_dir = config_home.join("fontconfig");
+        config_files.push(fc_dir.join("fonts.conf"));
+        collect_conf_d(&fc_dir.join("conf.d"), &mut config_files);
+    }
+    if let Some(home) = home {
+        config_files.push(home.join(".fonts.conf"));
+    }
+
+    let mut dirs = Vec::new();
+    for file in config_files {
+        let Ok(xml) = fs::read_to_string(&file) else {
+            continue;
+        };
+        dirs.extend(parse_fontconfig_dirs(
+            &xml,
+            file.parent(),
+            home,
+            xdg_data_home,
+        ));
+    }
+    dirs
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn collect_conf_d(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("conf"))
+        .collect();
+    paths.sort();
+    out.extend(paths);
+}
+
+/// Extracts `<dir ...>path</dir>` entries from a fontconfig XML file, ignoring XML comments.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+pub(crate) fn parse_fontconfig_dirs(
+    xml: &str,
+    config_dir: Option<&Path>,
+    home: Option<&Path>,
+    xdg_data_home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let cleaned = strip_xml_comments(xml);
+    let mut dirs = Vec::new();
+    let mut rest = cleaned.as_str();
+
+    while let Some(open_idx) = rest.find("<dir") {
+        rest = &rest[open_idx + 4..];
+        let Some(first) = rest.as_bytes().first().copied() else {
+            break;
+        };
+        if !matches!(first, b'>' | b' ' | b'\t' | b'\r' | b'\n') {
+            continue;
+        }
+        let Some(tag_end) = rest.find('>') else {
+            break;
+        };
+        let attrs = &rest[..tag_end];
+        rest = &rest[tag_end + 1..];
+        let Some(close_idx) = rest.find("</dir>") else {
+            break;
+        };
+        let body = rest[..close_idx].trim();
+        rest = &rest[close_idx + 6..];
+        if body.is_empty() {
+            continue;
+        }
+
+        let prefix = extract_xml_attr(attrs, "prefix");
+        let resolved = match prefix {
+            Some("xdg") => {
+                let base = xdg_data_home
+                    .map(Path::to_path_buf)
+                    .or_else(|| home.map(|h| h.join(".local").join("share")));
+                base.map(|b| b.join(body.trim_start_matches('/')))
+            }
+            Some("relative") => config_dir.map(|d| d.join(body)),
+            _ => {
+                if let Some(after_tilde) = body.strip_prefix("~/") {
+                    home.map(|h| h.join(after_tilde))
+                } else if body == "~" {
+                    home.map(Path::to_path_buf)
+                } else {
+                    Some(PathBuf::from(body))
+                }
+            }
+        };
+        if let Some(path) = resolved {
+            dirs.push(path);
         }
     }
 
     dirs
 }
 
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn strip_xml_comments(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        rest = &rest[start + 4..];
+        if let Some(end) = rest.find("-->") {
+            rest = &rest[end + 3..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn extract_xml_attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
+    let needle = format!("{name}=");
+    let idx = attrs.find(&needle)?;
+    let after = attrs[idx + needle.len()..].trim_start();
+    let quote = after.chars().next().filter(|&c| c == '"' || c == '\'')?;
+    let inner = &after[quote.len_utf8()..];
+    let end = inner.find(quote)?;
+    Some(&inner[..end])
+}
+
 fn walk_dir(
     dir: &Path,
     depth: usize,
     visited_dirs: &mut HashSet<PathBuf>,
+    visited_files: &mut HashSet<PathBuf>,
     out: &mut BTreeSet<String>,
 ) {
     if depth > MAX_DIR_DEPTH {
@@ -133,14 +382,26 @@ fn walk_dir(
             continue;
         };
         if meta.is_dir() {
-            walk_dir(&path, depth + 1, visited_dirs, out);
-        } else if meta.is_file()
-            && has_font_extension(&path)
-            && let Ok(mut file) = File::open(&path)
-        {
-            for family in extract_font_families(&mut file) {
-                out.insert(family);
-            }
+            walk_dir(&path, depth + 1, visited_dirs, visited_files, out);
+        } else if meta.is_file() {
+            read_font_file(&path, visited_files, out);
+        }
+    }
+}
+
+fn read_font_file(path: &Path, visited_files: &mut HashSet<PathBuf>, out: &mut BTreeSet<String>) {
+    if !has_font_extension(path) {
+        return;
+    }
+    let Ok(canonical) = fs::canonicalize(path) else {
+        return;
+    };
+    if !visited_files.insert(canonical) {
+        return;
+    }
+    if let Ok(mut file) = File::open(path) {
+        for family in extract_font_families(&mut file) {
+            out.insert(family);
         }
     }
 }
@@ -590,5 +851,93 @@ mod tests {
         let missing_dir = dir.path().join("does-not-exist");
         let fonts = system_fonts_in_dirs(&[missing_dir, dir.path().to_path_buf()]);
         assert_eq!(fonts, vec!["Cascadia Mono", "Fira Code", "Inter"]);
+    }
+
+    #[test]
+    fn parses_nonstandard_windows_registry_font_paths_and_reads_individual_files() {
+        let sample = r#"
+HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts
+    Arial (TrueType)    REG_SZ    arial.ttf
+    Custom Sans (TrueType)    REG_SZ    D:\MyFonts\CustomSans.ttf
+
+HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts\Microsoft.WindowsTerminal
+    CascadiaMono.ttf    REG_SZ    C:\Program Files\WindowsApps\WT\CascadiaMono.ttf
+    Expanded Font    REG_EXPAND_SZ    C:\Users\alice\AppData\Local\Fonts\Expanded.otf
+    Readme    REG_SZ    C:\Program Files\WindowsApps\WT\readme.txt
+"#;
+        let parsed = parse_windows_registry_font_paths(sample);
+        assert_eq!(
+            parsed,
+            vec![
+                PathBuf::from(r"D:\MyFonts\CustomSans.ttf"),
+                PathBuf::from(r"C:\Program Files\WindowsApps\WT\CascadiaMono.ttf"),
+                PathBuf::from(r"C:\Users\alice\AppData\Local\Fonts\Expanded.otf"),
+            ]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let custom_file = outside.path().join("CustomSans.ttf");
+        let custom_name = utf16_be("Custom Sans");
+        fs::write(
+            &custom_file,
+            build_sfnt(
+                [0x00, 0x01, 0x00, 0x00],
+                &[(
+                    PLATFORM_WINDOWS,
+                    WINDOWS_ENC_UNICODE_BMP,
+                    WINDOWS_LANG_EN_US,
+                    NAME_ID_FONT_FAMILY,
+                    &custom_name,
+                )],
+            ),
+        )
+        .unwrap();
+
+        let fonts = system_fonts_from_paths(&[dir.path().to_path_buf()], &[custom_file]);
+        assert_eq!(fonts, vec!["Custom Sans"]);
+    }
+
+    #[test]
+    fn parses_xdg_data_dirs_and_fontconfig_directories() {
+        let xdg =
+            xdg_data_font_dirs("/run/current-system/sw/share:/var/lib/flatpak/exports/share:");
+        assert_eq!(
+            xdg,
+            vec![
+                PathBuf::from("/run/current-system/sw/share/fonts"),
+                PathBuf::from("/run/current-system/sw/share/X11/fonts"),
+                PathBuf::from("/var/lib/flatpak/exports/share/fonts"),
+                PathBuf::from("/var/lib/flatpak/exports/share/X11/fonts"),
+            ]
+        );
+
+        let xml = r#"
+<fontconfig>
+  <!-- <dir>/ignored/commented/dir</dir> -->
+  <dir>/opt/custom/fonts</dir>
+  <dir prefix="xdg">fonts/extra</dir>
+  <dir prefix='relative'>local-fonts</dir>
+  <dir>~/my-fonts</dir>
+  <dir>~</dir>
+  <!-- <dir>/ignored/unclosed-comment</dir>
+</fontconfig>
+"#;
+        let dirs = parse_fontconfig_dirs(
+            xml,
+            Some(Path::new("/etc/fonts")),
+            Some(Path::new("/home/alice")),
+            Some(Path::new("/home/alice/.xdg-data")),
+        );
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/opt/custom/fonts"),
+                PathBuf::from("/home/alice/.xdg-data/fonts/extra"),
+                PathBuf::from("/etc/fonts/local-fonts"),
+                PathBuf::from("/home/alice/my-fonts"),
+                PathBuf::from("/home/alice"),
+            ]
+        );
     }
 }

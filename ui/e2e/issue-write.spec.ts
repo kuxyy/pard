@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { answer, calls, EMPTY_SNAPSHOT, emit, failure, issueView, itemView, manySnapshot, mockIpc, ROADMAP, snap } from "./tauri-mock.ts";
-import { medianOf, timeKey } from "./timing.ts";
+import { KEY_BUDGET_MS, medianOf, timeKey } from "./timing.ts";
 
 // E edits an issue's title and description, Shift+C closes or reopens it, and C creates one
 // (docs/prd.md › Keyboard; ADR-0011 decision 5). Everything shows at once and the engine sends
@@ -370,7 +370,7 @@ test("with 2,000 issues a new issue and an edit show in under 50 ms", async ({ p
       title,
     );
   });
-  expect(edited).toBeLessThan(50);
+  expect(edited).toBeLessThan(KEY_BUDGET_MS);
   await expect(detail(page).getByRole("heading", { level: 1 })).toHaveText("Edited title 4");
 
   await page.keyboard.press("Escape");
@@ -386,6 +386,6 @@ test("with 2,000 issues a new issue and an edit show in under 50 ms", async ({ p
       title,
     );
   });
-  expect(created).toBeLessThan(50);
+  expect(created).toBeLessThan(KEY_BUDGET_MS);
   await expect(selected(page)).toHaveAttribute("data-key", /^kuxyy\/pard#new-/);
 });

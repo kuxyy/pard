@@ -10,10 +10,6 @@ use super::{GqlIssue, ISSUE_FRAGMENT, PageInfo, RateLimitCost, issue_from_gql, p
 use crate::github::{GithubError, MUTATION_POINTS, Metered, Usage};
 use crate::model::{Assignee, Label, RemoteIssue, RepoIssueOptions, RepoRef};
 
-/// At most this many pages (100 labels and/or 100 assignable users each, up to 1,000 of each)
-/// are fetched per repository, matching `AVAILABLE_MAX_PAGES`.
-pub(crate) const REPO_OPTIONS_MAX_PAGES: usize = 10;
-
 /// A repository label with its GraphQL `node_id` (needed by `addLabelsToLabelable` and
 /// `removeLabelsFromLabelable`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -494,20 +490,11 @@ pub(crate) fn build_batch_request(
     (query, serde_json::Value::Object(vars))
 }
 
-/// An answer's `data`, keeping `null` apart from none at all, and its errors.
+/// An answer's `data` and its errors.
 #[derive(Deserialize)]
 struct BatchAnswer {
-    #[serde(default, deserialize_with = "present")]
-    data: Option<Option<BTreeMap<String, serde_json::Value>>>,
+    data: Option<BTreeMap<String, serde_json::Value>>,
     errors: Option<Vec<BatchError>>,
-}
-
-fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::deserialize(deserializer).map(Some)
 }
 
 /// GitHub's own failure while executing (a timeout or a bug of theirs), with no error type.
@@ -515,25 +502,20 @@ fn gave_up(error: &BatchError) -> bool {
     error.kind.is_none() && error.message.starts_with("Something went wrong")
 }
 
-/// Whether GitHub failed to execute the request, so the answer says nothing about the changes
-/// in it: `data: null` with no typed reason (a request it cannot accept has no `data` and says
-/// why), or its "Something went wrong". Such a request is sent again.
-fn server_failure(data_is_null: bool, errors: &[BatchError]) -> Option<GithubError> {
-    let unexplained = data_is_null
-        && errors.iter().all(|e| {
-            e.kind
-                .as_deref()
-                .is_none_or(|kind| kind == "RESOURCE_LIMITS_EXCEEDED")
-        });
-    if !unexplained && !errors.iter().any(gave_up) {
+/// Whether GitHub reported a transient execution failure (`"Something went wrong..."` or
+/// `RESOURCE_LIMITS_EXCEEDED`) with no data, so the answer says nothing about the changes in it.
+/// Such a request is sent again. Untyped null responses without a transient server error are
+/// refused so they do not keep retrying forever with backoff.
+fn server_failure(data_missing: bool, errors: &[BatchError]) -> Option<GithubError> {
+    let transient_limits = data_missing
+        && errors
+            .iter()
+            .any(|e| e.kind.as_deref() == Some("RESOURCE_LIMITS_EXCEEDED"));
+    if !transient_limits && !errors.iter().any(gave_up) {
         return None;
     }
     let why: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
-    Some(GithubError::NoAnswer(if why.is_empty() {
-        "GraphQL answer with null data".into()
-    } else {
-        why.join("; ")
-    }))
+    Some(GithubError::NoAnswer(why.join("; ")))
 }
 
 /// [`server_failure`] for an answer with one field: a change sent alone, or a lookup. An
@@ -543,7 +525,7 @@ fn check_executed(body: &str) -> Result<(), GithubError> {
         return Ok(());
     };
     let errors = answer.errors.unwrap_or_default();
-    match server_failure(matches!(answer.data, Some(None)), &errors) {
+    match server_failure(answer.data.is_none(), &errors) {
         Some(failure) => Err(failure),
         None => Ok(()),
     }
@@ -577,25 +559,22 @@ pub(crate) fn parse_batch_response(
         });
     }
 
-    let data = match answer.data {
-        Some(Some(data)) => data,
-        missing => {
-            if let Some(failure) = server_failure(missing.is_some(), &errors) {
-                return Err(failure);
-            }
-            if !errors.is_empty() {
-                return Err(GithubError::Unexpected(
-                    errors
-                        .into_iter()
-                        .map(|e| e.message)
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                ));
-            }
+    let Some(data) = answer.data else {
+        if let Some(failure) = server_failure(true, &errors) {
+            return Err(failure);
+        }
+        if !errors.is_empty() {
             return Err(GithubError::Unexpected(
-                "GraphQL batch answer without data".into(),
+                errors
+                    .into_iter()
+                    .map(|e| e.message)
+                    .collect::<Vec<_>>()
+                    .join("; "),
             ));
         }
+        return Err(GithubError::Unexpected(
+            "GraphQL batch answer without data".into(),
+        ));
     };
 
     let mut by_alias: BTreeMap<String, Vec<&BatchError>> = BTreeMap::new();
@@ -1137,7 +1116,6 @@ mod tests {
             format!(r#"{{"data":null,"errors":[{gave_up}]}}"#),
             format!(r#"{{"errors":[{gave_up}]}}"#),
             format!(r#"{{"data":null,"errors":[{limits}]}}"#),
-            r#"{"data":null}"#.to_string(),
         ] {
             let parsed = parse_batch_response(&body, &mutations);
             assert!(
@@ -1148,12 +1126,27 @@ mod tests {
         for body in [
             r#"{"errors":[{"message":"Variable $v0 was provided invalid value"}]}"#,
             r#"{"data":null,"errors":[{"type":"FORBIDDEN","message":"no access"}]}"#,
+            r#"{"data":null,"errors":[{"message":"Variable $v0 was provided invalid value"}]}"#,
+            r#"{"data":null}"#,
         ] {
             let parsed = parse_batch_response(body, &mutations);
             assert!(
                 matches!(parsed, Err(GithubError::Unexpected(_))),
                 "{body}: {parsed:?}"
             );
+        }
+
+        // Single-write and lookup parsers also refuse untyped null responses instead of retrying.
+        let untyped_null = r#"{"data":null,"errors":[{"message":"Invalid input"}]}"#;
+        let repo = RepoRef::new("kuxyy", "pard");
+        for err in [
+            parse_labelable_mutation(untyped_null, "I_1").err(),
+            parse_assignable_mutation(untyped_null, "I_1").err(),
+            parse_repo_options_page(untyped_null, &repo).err(),
+            parse_user_id(untyped_null, "alice").err(),
+            parse_labelable_mutation(r#"{"data":null}"#, "I_1").err(),
+        ] {
+            assert!(matches!(err, Some(GithubError::Unexpected(_))), "{err:?}");
         }
 
         // One alias GitHub gave up on, the other applied.
@@ -1182,5 +1175,58 @@ mod tests {
         lost(parse_assignable_mutation(&body, "I_1").err());
         lost(parse_repo_options_page(&body, &repo).err());
         lost(parse_user_id(&body, "alice").err());
+    }
+
+    #[tokio::test]
+    async fn repo_options_paginates_past_ten_pages_and_stops_on_stalled_cursor() {
+        let mut pages = Vec::new();
+        for i in 1..=12 {
+            let has_next = i < 12;
+            let cursor = if has_next {
+                format!(r#""L_{i}""#)
+            } else {
+                "null".to_string()
+            };
+            let assignees = if i == 1 {
+                r#","assignableUsers":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"U_1","login":"alice","avatarUrl":null}]}"#
+            } else {
+                ""
+            };
+            pages.push(format!(
+                r#"{{"data":{{"repository":{{"labels":{{"pageInfo":{{"hasNextPage":{has_next},"endCursor":{cursor}}},"nodes":[{{"id":"LA_{i}","name":"label-{i:02}","color":"000000"}}]}} {assignees}}},"rateLimit":{{"cost":1}}}}}}"#
+            ));
+        }
+        pages.push(written("labelable"));
+        let github = scripted(&pages);
+
+        let repo = RepoRef::new("kuxyy", "pard");
+        let opts = github.list_repo_options(repo.clone()).await.unwrap();
+        assert_eq!(opts.value.labels.len(), 12);
+        assert_eq!(opts.value.labels[11].name, "label-12");
+        assert_eq!(opts.usage, Usage::graphql(12));
+        assert_eq!(asked(&github).len(), 12);
+
+        // Resolving a label from page 12 uses the cached catalog and succeeds.
+        github
+            .add_issue_labels(labels("I_1", "label-12"))
+            .await
+            .unwrap();
+        assert_eq!(asked(&github)[12]["labelIds"], serde_json::json!(["LA_12"]));
+
+        // A server repeating the same cursor stops instead of looping forever.
+        let stalled = r#"{"data":{"repository":{"labels":{"pageInfo":{"hasNextPage":true,"endCursor":"STUCK"},"nodes":[{"id":"LA_1","name":"bug","color":"d73a4a"}]},"assignableUsers":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}},"rateLimit":{"cost":1}}}"#.to_string();
+        let github = scripted(&[stalled.clone(), stalled]);
+        let opts = github.list_repo_options(repo.clone()).await.unwrap();
+        assert_eq!(opts.value.labels.len(), 1);
+        assert_eq!(asked(&github).len(), 2);
+
+        // A 2-step cursor cycle (A -> B -> A) on either labels or assignableUsers stops cleanly.
+        let cycle_a = r#"{"data":{"repository":{"labels":{"pageInfo":{"hasNextPage":true,"endCursor":"L_A"},"nodes":[{"id":"LA_1","name":"bug","color":"d73a4a"}]},"assignableUsers":{"pageInfo":{"hasNextPage":true,"endCursor":"U_A"},"nodes":[{"id":"U_1","login":"alice","avatarUrl":null}]}},"rateLimit":{"cost":1}}}"#.to_string();
+        let cycle_b = r#"{"data":{"repository":{"labels":{"pageInfo":{"hasNextPage":true,"endCursor":"L_B"},"nodes":[{"id":"LA_2","name":"feat","color":"000000"}]},"assignableUsers":{"pageInfo":{"hasNextPage":true,"endCursor":"U_B"},"nodes":[{"id":"U_2","login":"bob","avatarUrl":null}]}},"rateLimit":{"cost":1}}}"#.to_string();
+        let github = scripted(&[cycle_a.clone(), cycle_b, cycle_a]);
+        let opts = github.list_repo_options(repo).await.unwrap();
+        assert_eq!(opts.value.labels.len(), 2);
+        assert_eq!(opts.value.assignees.len(), 2);
+        assert_eq!(asked(&github).len(), 3);
     }
 }
