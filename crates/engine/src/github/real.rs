@@ -28,7 +28,7 @@ use serde::Deserialize;
 use super::{
     AvailablePage, AvailableProject, AvailableRepo, BatchItemMutation, BatchItemResults, BoxFuture,
     COMMENTS_PER_PAGE, CommentsPage, CommentsQuery, Conditional, CreatedIssueQuery, Github,
-    GithubError, ISSUES_PER_PAGE, IssueEdit, IssuesPage, IssuesQuery, ItemFieldChange, ItemOrigin,
+    GithubError, ISSUES_PER_PAGE, IssueEdit, IssuesPage, IssuesQuery, ItemFieldChange,
     LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewIssue,
     PROJECT_ITEMS_PER_PAGE, ProjectAdd, ProjectItemsPage, ProjectItemsQuery, RateReading,
     RateResource, Usage, Viewer,
@@ -1120,15 +1120,6 @@ struct RestProjectItem {
     updated_at: String,
     #[serde(default)]
     fields: Vec<RestFieldValue>,
-    #[serde(default)]
-    creator: Option<RestCreator>,
-    #[serde(default)]
-    created_at: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct RestCreator {
-    login: String,
 }
 
 /// An item's `content`. For an issue GitHub sends the whole issue; older answers and drafts may
@@ -1645,10 +1636,10 @@ pub(crate) fn find_created(
     Ok(page.issues.into_iter().find(|i| i.node_id == found.node_id))
 }
 
-/// A page's items, the issues their `content` carries, and who added each issue item.
-pub(crate) type ParsedItems = (Vec<RemoteProjectItem>, Vec<RemoteIssue>, Vec<ItemOrigin>);
+/// A page's items and the issues their `content` carries.
+pub(crate) type ParsedItems = (Vec<RemoteProjectItem>, Vec<RemoteIssue>);
 
-/// A page of Project items, the issues their `content` carries, and who added them.
+/// A page of Project items and the issues their `content` carries.
 pub(crate) fn parse_project_items(
     body: &str,
     project_id: &str,
@@ -1657,7 +1648,6 @@ pub(crate) fn parse_project_items(
         .map_err(|e| GithubError::Unexpected(format!("items of {project_id}: {e}")))?;
     let mut items = Vec::with_capacity(rest.len());
     let mut issues = Vec::new();
-    let mut origins = Vec::new();
     for item in rest {
         let draft = item.content_type.as_deref() == Some("DraftIssue");
         let is_issue = item.content_type.as_deref() == Some("Issue");
@@ -1666,16 +1656,6 @@ pub(crate) fn parse_project_items(
             .as_ref()
             .and_then(|c| c.node_id.clone())
             .filter(|_| !draft);
-        if is_issue
-            && let (Some(content_id), Some(creator), Some(created_at)) =
-                (&content_id, &item.creator, &item.created_at)
-        {
-            origins.push(ItemOrigin {
-                content_id: content_id.clone(),
-                creator: creator.login.clone(),
-                created_at: created_at.clone(),
-            });
-        }
         if is_issue && let Some(issue) = item.content.and_then(content_issue) {
             issues.push(issue);
         }
@@ -1691,7 +1671,7 @@ pub(crate) fn parse_project_items(
             updated_at: item.updated_at,
         });
     }
-    Ok((items, issues, origins))
+    Ok((items, issues))
 }
 
 impl Github for RealGithub {
@@ -1814,7 +1794,7 @@ impl Github for RealGithub {
                 self.remember_layout(&query.project_id, None);
                 return Err(error_for(answer.status, &answer.headers, &query.project_id));
             }
-            let (items, issues, origins) = parse_project_items(&answer.body, &query.project_id)?;
+            let (items, issues) = parse_project_items(&answer.body, &query.project_id)?;
             Ok(Metered {
                 value: Conditional::Modified {
                     value: ProjectItemsPage {
@@ -1822,7 +1802,6 @@ impl Github for RealGithub {
                         issues,
                         end_cursor: next_after(header_text(&answer.headers, "link")),
                         project: Some(layout.value.project),
-                        origins,
                     },
                     etag: header_text(&answer.headers, "etag").map(str::to_string),
                 },
@@ -2487,7 +2466,7 @@ mod tests {
             {"id":"F_est","databaseId":457776160,"name":"Estimate","dataType":"NUMBER"}]}},
           "rateLimit":{"cost":1}}}"#;
 
-    /// ADR-0013 decisions 6 and 7: the layout query brings the Project's workflows at no extra
+    /// ADR-0013 decision 6: the layout query brings the Project's workflows at no extra
     /// cost (api-proof.md › Auto-add).
     #[test]
     fn a_project_layout_carries_the_workflows() {
@@ -2524,36 +2503,6 @@ mod tests {
         assert!(
             PROJECT_QUERY
                 .contains("workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }")
-        );
-    }
-
-    /// Who added an issue item comes with the REST page, as GitHub's answer of 2026-12-12 had it
-    /// for an item its auto-add made (api-proof.md › Auto-add).
-    #[test]
-    fn an_items_creator_and_creation_date_come_with_the_page() {
-        let body = r#"[
-          {"node_id":"PVTI_1","content_type":"Issue","updated_at":"2026-12-12T00:56:58Z",
-           "created_at":"2026-12-12T00:56:57Z",
-           "creator":{"login":"github-project-automation[bot]","type":"Bot"},
-           "content":{"node_id":"I_11","number":11,"title":"t","state":"open",
-             "updated_at":"2026-12-12T00:56:54Z",
-             "repository_url":"https://api.github.com/repos/kuxyy/pard"},
-           "fields":[]},
-          {"node_id":"PVTI_2","content_type":"PullRequest","updated_at":"2026-12-12T00:56:58Z",
-           "created_at":"2026-12-12T00:56:57Z","creator":{"login":"kuxyy"},
-           "content":{"node_id":"PR_1"},"fields":[]},
-          {"node_id":"PVTI_3","content_type":"Issue","updated_at":"2026-12-12T00:56:58Z",
-           "content":{"node_id":"I_12"},"fields":[]}
-        ]"#;
-        let (_, _, origins) = parse_project_items(body, "PVT_1").unwrap();
-        assert_eq!(
-            origins,
-            [ItemOrigin {
-                content_id: "I_11".into(),
-                creator: crate::github::PROJECT_AUTOMATION_LOGIN.into(),
-                created_at: "2026-12-12T00:56:57Z".into(),
-            }],
-            "pull requests and items without a creator say nothing"
         );
     }
 
@@ -2708,7 +2657,7 @@ mod tests {
           {"node_id":"PVTI_2","content_type":"DraftIssue","content":{"node_id":"DI_2"},
            "updated_at":"2026-12-09T00:00:00Z","fields":[]}
         ]"#;
-        let (items, issues, _) = parse_project_items(body, "PVT_1").unwrap();
+        let (items, issues) = parse_project_items(body, "PVT_1").unwrap();
         assert_eq!(issues, [], "content with only a node_id carries no issue");
         let fields: Vec<(&str, &str)> = items[0]
             .fields
@@ -2755,7 +2704,7 @@ mod tests {
              "updated_at":"2026-12-10T03:00:00Z",
              "repository_url":"https://api.github.com/repos/acme/other"},"fields":[]}
         ]"#;
-        let (items, issues, _) = parse_project_items(body, "PVT_1").unwrap();
+        let (items, issues) = parse_project_items(body, "PVT_1").unwrap();
         assert_eq!(items.len(), 4);
         assert_eq!(items[2].content_id.as_deref(), Some("I_11"));
         assert_eq!(

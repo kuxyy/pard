@@ -100,8 +100,6 @@ pub(crate) async fn read(
         result
             .changed
             .extend(replica::apply_project_items(cache, page.items)?);
-        // Who added the items: what GitHub's own auto-add covers (ADR-0013 decision 7).
-        crate::auto_add::observe(cache, state, project_id, &page.origins)?;
         on_page(so_far);
         match page.end_cursor {
             Some(next) => after = Some(next),

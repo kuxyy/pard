@@ -246,26 +246,7 @@ pub struct ProjectItemsPage {
     /// The Project's title and fields, when the adapter knows them. They come with the call
     /// that finds the Project, so they cost nothing more.
     pub project: Option<RemoteProject>,
-    /// Who added each of the page's issue items, and when, as REST gives it (`creator`,
-    /// `created_at`): how pard tells an item GitHub's auto-add made (ADR-0013 decision 7).
-    pub origins: Vec<ItemOrigin>,
 }
-
-/// Who added a Project item, and when.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ItemOrigin {
-    /// The item's issue `node_id`.
-    pub content_id: String,
-    /// `creator.login`: `github-project-automation[bot]` for GitHub's workflows
-    /// (api-proof.md › Auto-add).
-    pub creator: String,
-    /// GitHub's ISO 8601 UTC text.
-    pub created_at: String,
-}
-
-/// The login REST gives the bot behind a Project's built-in workflows (api-proof.md ›
-/// Auto-add); GraphQL drops the `[bot]`.
-pub const PROJECT_AUTOMATION_LOGIN: &str = "github-project-automation[bot]";
 
 /// Open issues per page of a links read.
 pub const LINKS_PER_PAGE: usize = 100;

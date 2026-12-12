@@ -140,8 +140,6 @@ pub(crate) struct Scheduler {
     /// renamed Project keeps its schedule.
     titles: HashMap<String, String>,
     last_read: HashMap<Scope, Timestamp>,
-    /// When the last read of each scope that succeeded started.
-    read_ok: HashMap<Scope, Timestamp>,
     /// When each Project's layout (fields, repositories, workflows) was last found.
     layout_read: HashMap<String, Timestamp>,
     /// Scopes that hit a secondary limit, until when they wait.
@@ -160,7 +158,6 @@ impl Scheduler {
             scopes,
             titles: HashMap::new(),
             last_read: HashMap::new(),
-            read_ok: HashMap::new(),
             layout_read: HashMap::new(),
             paused: HashMap::new(),
             budget: Budget::default(),
@@ -239,7 +236,6 @@ impl Scheduler {
     /// Replaces what is read. A scope kept from before keeps its last read.
     pub(crate) fn set_scopes(&mut self, scopes: Vec<Scope>) {
         self.last_read.retain(|scope, _| scopes.contains(scope));
-        self.read_ok.retain(|scope, _| scopes.contains(scope));
         self.initial.retain(|scope, _| scopes.contains(scope));
         self.paused.retain(|scope, _| scopes.contains(scope));
         self.scopes = scopes;
@@ -275,13 +271,6 @@ impl Scheduler {
     /// Budget in memory is what decides, so a failed write only loses that row.
     fn save_usage(cache: &Writer, now: Timestamp, spent: Usage, fresh: Vec<RateReading>) {
         let _ = budget::save(cache, now, spent, fresh);
-    }
-
-    /// When the last Project items read of `project_id` that succeeded started, in this run.
-    pub(crate) fn items_read_at(&self, project_id: &str) -> Option<Timestamp> {
-        self.read_ok
-            .get(&Scope::ProjectItems(project_id.to_string()))
-            .copied()
     }
 
     /// Whether `project_id`'s layout is due to be found again: on the links' long interval,
@@ -388,7 +377,6 @@ impl Scheduler {
             fresh.extend(self.observe_rate_limits());
             match result {
                 Ok(read) => {
-                    self.read_ok.insert(scope.clone(), now);
                     self.budget.record(now, read.usage);
                     advanced.spent = advanced.spent.plus(read.usage);
                     advanced.changed.extend(read.changed);
@@ -898,6 +886,7 @@ mod tests {
                     name: "In Progress".into(),
                 }),
                 base,
+                only_if_empty: false,
             };
             write_queue::enqueue(&w.storage.state, serde_json::to_string(&mutation).unwrap())
                 .unwrap();
@@ -1056,10 +1045,7 @@ mod tests {
                 wake = sent
                     .next_wake
                     .map_or(advanced.next_wake, |w| w.min(advanced.next_wake));
-                let added = crate::auto_add::queue(&w.storage, &sources, now, &|p| {
-                    w.scheduler.items_read_at(p)
-                })
-                .unwrap();
+                let added = crate::auto_add::queue(&w.storage, &sources).unwrap();
                 if !added.is_empty() {
                     wake = now;
                 }

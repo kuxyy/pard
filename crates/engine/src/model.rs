@@ -269,7 +269,7 @@ pub struct RemoteProject {
     #[serde(default)]
     pub repositories: Vec<RepoRef>,
     /// GitHub's built-in workflows of the Project (`ProjectV2.workflows`), as last read. pard
-    /// reads "Auto-add to project" and "Item added to project" (ADR-0013 decisions 6 and 7).
+    /// reads "Item added to project" (ADR-0013 decision 6); not "Auto-add to project" (ADR-0017).
     #[serde(default)]
     pub workflows: Vec<ProjectWorkflow>,
     /// Its page on github.com (`https://github.com/<users|orgs>/<login>/projects/<n>`), empty
@@ -293,13 +293,6 @@ pub struct ProjectWorkflow {
     /// GitHub's ISO 8601 UTC text. Editing the workflow's filter does not move it
     /// (api-proof.md › Auto-add).
     pub updated_at: String,
-}
-
-impl ProjectWorkflow {
-    /// What pard can see of one version of the workflow: its id and both dates.
-    pub fn identity(&self) -> String {
-        format!("{} {} {}", self.id, self.created_at, self.updated_at)
-    }
 }
 
 /// The workflow that adds new issues from a repository to the Project.

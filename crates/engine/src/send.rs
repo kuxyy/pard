@@ -93,6 +93,11 @@ pub(crate) enum Mutation {
         target: Option<OptionValue>,
         /// The field's value when the change was made; `None` when it was empty.
         base: Option<String>,
+        /// A default pard picked, not the user's choice (auto-add's first status): when GitHub
+        /// already holds a value for the field, that value stays and this change leaves the queue
+        /// without a call or a refusal.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        only_if_empty: bool,
     },
     /// Sets an issue's title or body.
     SetIssueText {
@@ -561,6 +566,7 @@ pub(crate) fn propose(
         field_name: field.name.clone(),
         target,
         base,
+        only_if_empty: false,
     };
     write_queue::enqueue(&storage.state, to_payload(&mutation)?)?;
     Ok(Changed {
@@ -754,6 +760,7 @@ pub(crate) fn propose_create(
                 field_name: field.name.clone(),
                 target,
                 base: None,
+                only_if_empty: false,
             });
         }
         changed.project_items.push(item_id);
@@ -1593,9 +1600,20 @@ pub(super) fn settled_without_sending(
         }
         Mutation::AddToProject {
             project_id,
+            item_id,
             issue_id,
-            ..
         } => {
+            if crate::auto_add::is_auto_item(item_id) {
+                let open = storage
+                    .cache_reader
+                    .call(|c| replica::read_issue(c, issue_id))?
+                    .is_some_and(|issue| issue.state == IssueState::Open);
+                if !open {
+                    // Closed (or gone) since auto-add queued it: nothing to add.
+                    drop_with_dependents(storage, id, item_id)?;
+                    return Ok(true);
+                }
+            }
             // Already in the Project (GitHub's own auto-add, say): confirmed with the cached
             // item, so the steps after it get its id.
             let item = storage.cache_reader.call(|c| {
@@ -1630,6 +1648,19 @@ pub(super) fn settled_without_sending(
         write_queue::remove(&storage.state, id)?;
         return Ok(true);
     }
+    if let (
+        Mutation::SetItemOption {
+            only_if_empty: true,
+            ..
+        },
+        Some(held),
+    ) = (mutation, &remote)
+    {
+        // pard's default loses to any value GitHub holds; a change made on top of the default
+        // is made on top of GitHub's value instead.
+        give_way(storage, id, mutation, held.clone())?;
+        return Ok(true);
+    }
     if remote != mutation.base_text() {
         let name = match mutation {
             Mutation::SetItemOption { field_name, .. } => field_name.clone(),
@@ -1645,6 +1676,46 @@ pub(super) fn settled_without_sending(
         return Ok(true);
     }
     Ok(false)
+}
+
+/// Takes the entry `id` out of the queue with every later entry that names `item_id`, the item it
+/// would have made, without a call or a refusal.
+fn drop_with_dependents(storage: &Storage, id: MutationId, item_id: &str) -> Result<(), DbError> {
+    let mut gone = vec![id];
+    for entry in write_queue::entries(&storage.state)? {
+        if entry.id.0 > id.0
+            && Mutation::parse(&entry.payload).is_some_and(|later| later.ids().contains(&item_id))
+        {
+            gone.push(entry.id);
+        }
+    }
+    write_queue::enqueue_all_and_remove(&storage.state, Vec::new(), gone)?;
+    Ok(())
+}
+
+/// Takes pard's default (`only_if_empty`) out of the queue because GitHub holds `held`: the later
+/// changes to the same field made on top of it take `held` as their base.
+fn give_way(
+    storage: &Storage,
+    id: MutationId,
+    mutation: &Mutation,
+    held: String,
+) -> Result<(), DbError> {
+    let key = mutation.field_key();
+    let on_top = mutation.target_text();
+    for entry in write_queue::entries(&storage.state)? {
+        if entry.id.0 <= id.0 || entry.state == write_queue::EntryState::Rejected {
+            continue;
+        }
+        let Some(later) = Mutation::parse(&entry.payload) else {
+            continue;
+        };
+        if later.field_key() == key && later.base_text() == on_top {
+            let rebased = later.with_base(Some(held.clone()));
+            write_queue::rewrite(&storage.state, entry.id, to_payload(&rebased)?)?;
+        }
+    }
+    write_queue::remove(&storage.state, id)
 }
 
 /// A change to a field went through: a refusal of an earlier change to the same field no longer
@@ -1685,6 +1756,10 @@ pub(super) fn reject(
         Mutation::AddToProject { item_id, .. } => [item_id.clone()].into(),
         _ => BTreeSet::new(),
     };
+    let not_sent = match mutation {
+        Mutation::AddToProject { .. } => "not sent: the issue was not added to the Project",
+        _ => "not sent: its issue was not created",
+    };
     let mut rejected = vec![(id, reason)];
     let mut rewrites = Vec::new();
     for entry in write_queue::entries(&storage.state)? {
@@ -1698,7 +1773,7 @@ pub(super) fn reject(
             if let Some(item) = later.item_id() {
                 gone.insert(item.to_string());
             }
-            rejected.push((entry.id, "not sent: its issue was not created".to_string()));
+            rejected.push((entry.id, not_sent.to_string()));
             continue;
         }
         if key.is_some() && later.field_key() == key && later.base_text() == on_top {
