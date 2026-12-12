@@ -8,9 +8,9 @@ use super::{
     AvailablePage, AvailableProject, AvailableRepo, BatchItemMutation, BatchItemResults, BoxFuture,
     COMMENTS_PER_PAGE, CommentEdit, CommentsPage, CommentsQuery, Conditional, CreatedIssueQuery,
     Github, GithubError, ISSUES_PER_PAGE, IssueCommentsQuery, IssueEdit, IssuesPage, IssuesQuery,
-    ItemFieldChange, ItemOrigin, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage, LinksQuery,
-    MUTATION_POINTS, Metered, NewComment, NewIssue, PROJECT_ITEMS_PER_PAGE, PostedComment,
-    ProjectAdd, ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
+    ItemFieldChange, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS,
+    Metered, NewComment, NewIssue, PROJECT_ITEMS_PER_PAGE, PostedComment, ProjectAdd,
+    ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
 };
 use super::{
     CreatedProject, CreatedProjectQuery, FieldOptions, NewField, NewProject, RepositoryLink,
@@ -52,8 +52,6 @@ struct State {
     projects: BTreeMap<String, Vec<RemoteProjectItem>>,
     /// Project id → its title and fields, for Projects a test registered with `put_project`.
     project_meta: BTreeMap<String, RemoteProject>,
-    /// Item `node_id` → who added it and when, as REST's `creator` and `created_at` say.
-    item_origins: BTreeMap<String, (String, String)>,
     /// Projects whose layout the adapter forgot (`forget_project`): their next items read finds
     /// it again, for 1 GraphQL point, as the real adapter does.
     forgotten: std::collections::BTreeSet<String>,
@@ -213,15 +211,6 @@ impl FakeGithub {
             Some(existing) => *existing = item,
             None => items.push(item),
         }
-    }
-
-    /// Puts a Project item added by `creator` at `created_at` (an ISO time), as GitHub's
-    /// auto-add (`PROJECT_AUTOMATION_LOGIN`) or a person would.
-    pub fn put_project_item_by(&self, item: RemoteProjectItem, creator: &str, created_at: &str) {
-        self.lock()
-            .item_origins
-            .insert(item.node_id.clone(), (creator.into(), created_at.into()));
-        self.put_project_item(item);
     }
 
     /// Removes a Project item, as if someone took it out of the Project on GitHub.
@@ -1148,13 +1137,6 @@ impl State {
                     updated_at: now.to_string(),
                 };
                 items.push(item.clone());
-                let login = self
-                    .viewer
-                    .as_ref()
-                    .map(|v| v.login.clone())
-                    .unwrap_or_default();
-                self.item_origins
-                    .insert(item.node_id.clone(), (login, now.to_string()));
                 Ok(item)
             }
         }
@@ -1336,23 +1318,11 @@ impl FakeGithub {
                     .cloned()
             })
             .collect();
-        let origins = items
-            .iter()
-            .filter_map(|item| {
-                let (creator, created_at) = state.item_origins.get(&item.node_id)?;
-                Some(ItemOrigin {
-                    content_id: item.content_id.clone()?,
-                    creator: creator.clone(),
-                    created_at: created_at.clone(),
-                })
-            })
-            .collect();
         Some(ProjectItemsPage {
             items,
             issues,
             end_cursor: (matching.len() > end).then(|| end.to_string()),
             project: state.project_meta.get(&query.project_id).cloned(),
-            origins,
         })
     }
 }

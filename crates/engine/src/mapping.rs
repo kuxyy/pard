@@ -356,6 +356,9 @@ pub(crate) fn project_info(
         repositories,
         url: Some(url).filter(|u| !u.is_empty()),
         auto_add: true,
+        initial_status: None,
+        status_set_by_github: false,
+        github_status: None,
         write: None,
     };
     ProjectInfo { fields, ..info }

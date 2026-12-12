@@ -376,14 +376,52 @@ impl Engine {
         })
     }
 
-    /// Turns pard's auto-add on or off for a chosen Project (ADR-0013 decision 6). Returns the
-    /// Project as changed.
+    /// Turns pard's auto-add on or off for a chosen Project (ADR-0013 decision 6); off also takes
+    /// its queued adds out of the queue. Returns the Project, and the items it no longer adds, as
+    /// changed.
     pub fn set_auto_add(&self, project_id: &str, on: bool) -> Result<Changed, ActionError> {
         self.chosen_project(project_id)?;
         let id = project_id.to_string();
+        let mut changed = self.storage.state.call(move |c| {
+            let tx = c.transaction()?;
+            auto_add::set_on(&tx, &id, on)?;
+            let dropped = if on {
+                Changed::default()
+            } else {
+                auto_add::drop_queued(&tx, std::slice::from_ref(&id))?
+            };
+            tx.commit()?;
+            Ok(dropped)
+        })?;
+        changed.projects.push(project_id.to_string());
+        Ok(changed)
+    }
+
+    /// Chooses the status option new issues of a chosen Project get (`None`: the Project's
+    /// default): the new-issue form starts on it, and auto-add sets it on every issue it adds,
+    /// whatever "Item added to project" does (owner, 2026-12-11). Returns the Project as changed.
+    pub fn set_initial_status(
+        &self,
+        project_id: &str,
+        option_id: Option<String>,
+    ) -> Result<Changed, ActionError> {
+        let project = self.chosen_project(project_id)?;
+        if send::projects::is_temporary(project_id) {
+            // Its option ids are temporary too, and would not survive GitHub's answer.
+            return Err(ActionError::ProjectNotCreatedYet(project_id.to_string()));
+        }
+        if let Some(option) = &option_id
+            && !project.status_options.iter().any(|o| &o.id == option)
+        {
+            return Err(ActionError::UnknownOption {
+                option_id: option.clone(),
+                field: project.status_field_name.unwrap_or_else(|| "Status".into()),
+            });
+        }
+        let id = project_id.to_string();
         self.storage
             .state
-            .call(move |c| auto_add::set_on(c, &id, on))?;
+            .call(move |c| auto_add::set_initial_status(c, &id, option_id.as_deref()))?;
         Ok(Changed {
             projects: vec![project_id.to_string()],
             ..Changed::default()
@@ -510,13 +548,10 @@ impl Engine {
             Ok(_) => {}
             Err(error) => sent.failed.push(sync::SyncError::Db(error)),
         }
-        // pard's own auto-add (ADR-0013 decisions 6 and 7): the open issues the chosen Projects
+        // pard's own auto-add (ADR-0013 decision 6, ADR-0017): the open issues the chosen Projects
         // lack, from what this advance and the ones before read.
-        let added = load_sources(&self.storage.state).and_then(|sources| {
-            auto_add::queue(&self.storage, &sources, self.clock.now(), &|project| {
-                scheduler.items_read_at(project)
-            })
-        });
+        let added = load_sources(&self.storage.state)
+            .and_then(|sources| auto_add::queue(&self.storage, &sources));
         match added {
             Ok(added) if !added.is_empty() => {
                 sent.changed.extend(added);
@@ -667,12 +702,28 @@ impl Engine {
             })
         })?;
         if matches!(part, Part::All | Part::ProjectItems) {
-            // An item a create's add is putting into a chosen Project.
-            snapshot.project_items.extend(
-                replica::overlay::added_items(&pending)
-                    .into_iter()
-                    .filter(|i| sources.projects.contains(&i.project_id) && wanted(&i.node_id)),
-            );
+            // An item a create's add is putting into a chosen Project, unless the cache already
+            // has GitHub's item for that issue (GitHub's own auto-add, say): shown once.
+            let added: Vec<model::ProjectItem> = replica::overlay::added_items(&pending)
+                .into_iter()
+                .filter(|i| sources.projects.contains(&i.project_id) && wanted(&i.node_id))
+                .collect();
+            let added = self.storage.cache_reader.call(move |c| {
+                let mut kept = Vec::with_capacity(added.len());
+                for item in added {
+                    let cached = match &item.content_id {
+                        Some(issue) => {
+                            replica::item_of_issue(c, &item.project_id, issue)?.is_some()
+                        }
+                        None => false,
+                    };
+                    if !cached {
+                        kept.push(item);
+                    }
+                }
+                Ok(kept)
+            })?;
+            snapshot.project_items.extend(added);
         }
         replica::overlay::apply(&mut snapshot.project_items, &pending);
         if matches!(part, Part::All | Part::Issues) {
@@ -777,7 +828,16 @@ impl Engine {
             self.storage.state.call(move |c| {
                 wanted
                     .iter()
-                    .map(|id| Ok((mapping::load(c, id)?, auto_add::is_on(c, id)?)))
+                    .map(|id| {
+                        Ok((
+                            mapping::load(c, id)?,
+                            (
+                                auto_add::is_on(c, id)?,
+                                auto_add::initial_status(c, id)?,
+                                auto_add::github_status(c, id)?,
+                            ),
+                        ))
+                    })
                     .collect::<rusqlite::Result<Vec<_>>>()
             })?
         };
@@ -785,14 +845,23 @@ impl Engine {
             .iter()
             .zip(remote)
             .zip(mappings)
-            .map(|((id, remote), (stored, auto_add))| {
-                let title = titles.get(id).map_or("", String::as_str);
-                let (remote, write) = send::projects::overlay(id, remote, &pending);
-                let mut info = mapping::project_info(id, title, remote, stored.unwrap_or_default());
-                info.write = write;
-                info.auto_add = auto_add;
-                info
-            })
+            .map(
+                |((id, remote), (stored, (auto_add, initial_status, github_status)))| {
+                    let title = titles.get(id).map_or("", String::as_str);
+                    let (remote, write) = send::projects::overlay(id, remote, &pending);
+                    let status_set_by_github = remote
+                        .as_ref()
+                        .is_some_and(|r| r.enabled_workflow(model::ITEM_ADDED_WORKFLOW).is_some());
+                    let mut info =
+                        mapping::project_info(id, title, remote, stored.unwrap_or_default());
+                    info.write = write;
+                    info.auto_add = auto_add;
+                    info.initial_status = initial_status;
+                    info.status_set_by_github = status_set_by_github;
+                    info.github_status = github_status;
+                    info
+                },
+            )
             .collect())
     }
 
@@ -905,6 +974,17 @@ fn save_sources(
             let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        // A Project left out takes its queued auto-adds with it.
+        let left: Vec<String> = kept
+            .keys()
+            .filter(|old| {
+                !rows
+                    .iter()
+                    .any(|(kind, key)| *kind == "project" && key == *old)
+            })
+            .cloned()
+            .collect();
+        auto_add::drop_queued(&tx, &left)?;
         tx.execute("DELETE FROM source", [])?;
         for (kind, key) in &rows {
             let title = titles

@@ -269,7 +269,7 @@ pub struct RemoteProject {
     #[serde(default)]
     pub repositories: Vec<RepoRef>,
     /// GitHub's built-in workflows of the Project (`ProjectV2.workflows`), as last read. pard
-    /// reads "Auto-add to project" and "Item added to project" (ADR-0013 decisions 6 and 7).
+    /// reads "Item added to project" (ADR-0013 decision 6); not "Auto-add to project" (ADR-0017).
     #[serde(default)]
     pub workflows: Vec<ProjectWorkflow>,
     /// Its page on github.com (`https://github.com/<users|orgs>/<login>/projects/<n>`), empty
@@ -293,13 +293,6 @@ pub struct ProjectWorkflow {
     /// GitHub's ISO 8601 UTC text. Editing the workflow's filter does not move it
     /// (api-proof.md › Auto-add).
     pub updated_at: String,
-}
-
-impl ProjectWorkflow {
-    /// What pard can see of one version of the workflow: its id and both dates.
-    pub fn identity(&self) -> String {
-        format!("{} {} {}", self.id, self.created_at, self.updated_at)
-    }
 }
 
 /// The workflow that adds new issues from a repository to the Project.
@@ -387,6 +380,15 @@ pub struct ProjectInfo {
     /// Whether pard adds the open issues of the Project's linked repositories to it (ADR-0013
     /// decision 6). On unless the user turned it off for this Project.
     pub auto_add: bool,
+    /// The status option a new issue gets in this Project, chosen in Sources; it applies while
+    /// "Item added to project" is off (owner, 2026-12-11). `None`: the first option.
+    pub initial_status: Option<String>,
+    /// Whether GitHub's "Item added to project" is on: GitHub then decides the initial status,
+    /// and pard sends none on its own adds.
+    pub status_set_by_github: bool,
+    /// The status option that workflow puts on new items, as pard learned it from the first
+    /// read of the items it added; `None` until learned.
+    pub github_status: Option<String>,
     /// A Project created or adapted in pard and not settled yet, or the last such change GitHub
     /// refused. The fields above already show it (the overlay).
     pub write: Option<ItemWrite>,

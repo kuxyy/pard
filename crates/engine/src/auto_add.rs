@@ -1,4 +1,4 @@
-//! pard's own auto-add (ADR-0013 decisions 6 and 7): after each sync, the open issues of a
+//! pard's own auto-add (ADR-0013 decision 6, ADR-0017): after each sync, the open issues of a
 //! chosen Project's linked repositories that are not in it are added, through the write queue
 //! like any write (`AddToProject`, batched and paced by the Budget), so nothing else sends them.
 //!
@@ -7,76 +7,79 @@
 //!   2026-12-11), unless it is in the Project or an add of it is already queued. Pull requests are
 //!   never in the issues pard reads. It runs while pard is open, and catches up on start with
 //!   what was created while it was closed. On by default; turned off per Project.
-//! - **Status.** When the Project's "Item added to project" workflow is on, GitHub sets the status
-//!   of each added item; when it is off, pard sets the Project's first status option, queued
-//!   right after the adds.
-//! - **Learning what GitHub's auto-add covers** (decision 7). While "Auto-add to project" is off,
-//!   every issue is added at once. While it is on, per repository: *covered* once an item GitHub's
-//!   automation added (`creator` `github-project-automation[bot]`, created since the workflow's
-//!   `updatedAt`) holds an issue of it: pard adds none of its new issues; *not covered* once a new
-//!   issue of it is still outside the Project at a Project read that started a cycle after pard
-//!   first saw it: pard adds it, and from then on that repository's new issues at once; *not known
-//!   yet* otherwise: a new issue waits that one cycle. A sub-issue is never evidence (GitHub's
-//!   "Auto-add sub-issues" adds them through the same bot), but it is added after its wait. What
-//!   was learned belongs to the workflow's id, `createdAt` and `updatedAt`: when one changes, or
-//!   the workflow is seen off, it is forgotten. Editing the workflow's filter moves none of them
-//!   (api-proof.md › Auto-add), so such an edit is not seen.
-//! - **Old issues** (last updated before that `updatedAt`) are outside what GitHub's auto-add
-//!   will ever add, so pard adds them whatever the repository's state, and they are never
-//!   evidence (decision log, 2026-12-11).
+//! - **GitHub's auto-add is not read** (ADR-0017). pard does not try to stay out of what GitHub's
+//!   "Auto-add to project" covers: an issue it already added settles pard's add, from the cache
+//!   before sending or from GitHub's answer, which names the item already there.
+//! - **Status: one source** (owner, 2026-12-11). When the Project's "Item added to project"
+//!   workflow is on, GitHub sets the status of each added item and pard learns which one from the
+//!   first read of the items it added; when it is off, pard sets the Project's initial status
+//!   (chosen in Sources, else its first option), queued right after the adds, only while GitHub
+//!   holds no status for the item.
+//! - **Leaving the queue.** An add whose issue was closed meanwhile is dropped before sending
+//!   (`send::settled_without_sending`); turning auto-add off or leaving the Project out of the
+//!   sources drops its queued adds ([`drop_queued`]).
 //!
-//! What pard learned and the setting live in `state.db`'s `preference` table, per Project.
+//! The setting lives in `state.db`'s `preference` table, per Project.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use rusqlite::{Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Sources;
-use crate::clock::Timestamp;
-use crate::db::{DbError, Storage, Writer};
-use crate::github::{ItemOrigin, PROJECT_AUTOMATION_LOGIN};
+use crate::db::{DbError, Storage};
 use crate::model::{
-    AUTO_ADD_WORKFLOW, ITEM_ADDED_WORKFLOW, IssueState, NEW_ISSUE_PREFIX, ProjectFieldType,
-    ProjectWorkflow, RemoteProject,
+    ITEM_ADDED_WORKFLOW, NEW_ISSUE_PREFIX, ProjectField, ProjectFieldType, RemoteProject,
 };
 use crate::replica::{self, Changed, overlay, write_queue};
-use crate::send::{Mutation, OptionValue, to_payload};
+use crate::send::{Mutation, OptionValue, Picked, to_payload};
 use crate::sync::{issues, project_items};
 
 /// The `preference` key that turns auto-add off for a Project (`auto_add_off:<project id>`).
 pub(crate) const OFF_KEY: &str = "auto_add_off:";
 
-/// The `preference` key of what pard learned about a Project's auto-add workflow.
-const LEARNED_KEY: &str = "auto_add_learned:";
+/// The `preference` key of a Project's initial status (`auto_add_status:<project id>`): the id
+/// of the status option new issues get.
+pub(crate) const STATUS_KEY: &str = "auto_add_status:";
 
-/// One sync cycle: a new issue of a repository not known yet is "still outside" once a Project
-/// read that started this long after pard first saw it ended without it. GitHub's automation
-/// added an item 3 s after its issue was created (api-proof.md › Auto-add), and a focused read
-/// comes every 25 s.
-pub(crate) const CYCLE_MS: i64 = crate::sync::FOCUSED_MS;
-
-/// Whether GitHub's auto-add covers a repository, as pard learned it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Coverage {
-    Covered,
-    NotCovered,
+/// The status option new issues of `project_id` get, when one was chosen.
+pub(crate) fn initial_status(c: &Connection, project_id: &str) -> rusqlite::Result<Option<String>> {
+    c.query_row(
+        "SELECT value FROM preference WHERE key = ?1",
+        [format!("{STATUS_KEY}{project_id}")],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
-/// What pard learned under one version of the Project's "Auto-add to project" workflow.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Learned {
-    /// The workflow's id and dates it was learned under ([`ProjectWorkflow::identity`]).
-    identity: String,
-    /// The workflow's `updatedAt`: an issue last updated before it is old.
-    workflow: String,
-    /// `owner/name` → what pard learned. A repository not here is not known yet.
-    repos: BTreeMap<String, Coverage>,
-    /// Issue `node_id` → when pard first saw it outside the Project (ms), while its repository is
-    /// not known yet.
-    seen: BTreeMap<String, i64>,
+/// Chooses the status option new issues of `project_id` get; `None` goes back to the Project's
+/// default.
+pub(crate) fn set_initial_status(
+    c: &Connection,
+    project_id: &str,
+    option_id: Option<&str>,
+) -> rusqlite::Result<()> {
+    let key = format!("{STATUS_KEY}{project_id}");
+    match option_id {
+        None => c.execute("DELETE FROM preference WHERE key = ?1", [key])?,
+        Some(option) => c.execute(
+            "INSERT INTO preference (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (key, option),
+        )?,
+    };
+    Ok(())
 }
+
+/// The `preference` key of the issues pard added while "Item added to project" was on, whose
+/// first status teaches what that workflow puts (`auto_add_watch:<project id>`, a JSON array).
+const WATCH_KEY: &str = "auto_add_watch:";
+
+/// How many such issues are kept: the newest.
+const WATCHED: usize = 20;
+
+/// The `preference` key of the status option "Item added to project" puts, as learned
+/// (`auto_add_github_status:<project id>`).
+const GITHUB_STATUS_KEY: &str = "auto_add_github_status:";
 
 /// Whether auto-add is on for `project_id` (the default).
 pub(crate) fn is_on(c: &Connection, project_id: &str) -> rusqlite::Result<bool> {
@@ -105,172 +108,32 @@ pub(crate) fn set_on(c: &Connection, project_id: &str, on: bool) -> rusqlite::Re
     Ok(())
 }
 
-/// What is stored for the Project, and what holds under `workflow`, the enabled "Auto-add to
-/// project": the stored learning if it belongs to the same version of it, else a fresh one, and
-/// `None` while the workflow is off. The two differ when the stored one must be forgotten.
-fn load(
-    c: &Connection,
-    project_id: &str,
-    workflow: Option<&ProjectWorkflow>,
-) -> rusqlite::Result<(Option<Learned>, Option<Learned>)> {
-    let stored: Option<String> = c
-        .query_row(
-            "SELECT value FROM preference WHERE key = ?1",
-            [format!("{LEARNED_KEY}{project_id}")],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let stored: Option<Learned> = stored.and_then(|s| serde_json::from_str(&s).ok());
-    let current = workflow.map(|workflow| match &stored {
-        Some(learned) if learned.identity == workflow.identity() => learned.clone(),
-        // Another version of it (turned off and on, or made again): start over.
-        _ => Learned {
-            identity: workflow.identity(),
-            workflow: workflow.updated_at.clone(),
-            ..Learned::default()
-        },
-    });
-    Ok((stored, current))
-}
-
-/// Keeps `learned`, or forgets it when `None`.
-fn save(c: &Connection, project_id: &str, learned: Option<&Learned>) -> rusqlite::Result<()> {
-    let key = format!("{LEARNED_KEY}{project_id}");
-    match learned {
-        None => {
-            c.execute("DELETE FROM preference WHERE key = ?1", [key])?;
-        }
-        Some(learned) => {
-            let value = serde_json::to_string(learned)
-                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-            c.execute(
-                "INSERT INTO preference (key, value) VALUES (?1, ?2)
-                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                (key, value),
-            )?;
-        }
-    }
-    Ok(())
-}
-
-/// Whether `login` is the bot behind a Project's built-in workflows (REST adds `[bot]`, GraphQL
-/// does not).
-fn is_automation(login: &str) -> bool {
-    login == PROJECT_AUTOMATION_LOGIN || format!("{login}[bot]") == PROJECT_AUTOMATION_LOGIN
-}
-
-/// The `node_id`s of the issues the cache knows as someone's sub-issue.
-fn sub_issues(c: &Connection) -> rusqlite::Result<BTreeSet<String>> {
-    let mut statement = c.prepare("SELECT to_id FROM issue_link WHERE kind = 'sub_issue'")?;
-    let rows = statement.query_map([], |r| r.get(0))?;
-    rows.collect()
-}
-
-/// Learns from a Project items read which repositories GitHub's auto-add covers: an issue item
-/// its automation added since the workflow's `updatedAt`, not a sub-issue, marks the issue's
-/// repository covered. Runs after the page's issues and items are in the cache.
-pub(crate) fn observe(
-    cache: &Writer,
-    state: &Writer,
-    project_id: &str,
-    origins: &[ItemOrigin],
-) -> Result<(), DbError> {
-    let added: Vec<ItemOrigin> = origins
-        .iter()
-        .filter(|o| is_automation(&o.creator))
-        .cloned()
-        .collect();
-    if added.is_empty() {
-        return Ok(());
-    }
-    let id = project_id.to_string();
-    let found = cache.call(move |c| {
-        let Some(project) = replica::read_project(c, &id)? else {
-            return Ok(None);
-        };
-        let Some(workflow) = project.enabled_workflow(AUTO_ADD_WORKFLOW).cloned() else {
-            return Ok(None);
-        };
-        let subs = sub_issues(c)?;
-        let ids: Vec<String> = added
-            .iter()
-            .filter(|o| o.created_at >= workflow.updated_at && !subs.contains(&o.content_id))
-            .map(|o| o.content_id.clone())
-            .collect();
-        let project = [id.clone()];
-        let repos: BTreeSet<String> = replica::read_issues(c, &[], &project, Some(&ids))?
-            .into_iter()
-            .map(|i| i.repo.full_name())
-            .collect();
-        Ok(Some((workflow, repos)))
-    })?;
-    let Some((workflow, repos)) = found else {
-        return Ok(());
-    };
-    if repos.is_empty() {
-        return Ok(());
-    }
-    let id = project_id.to_string();
-    state.call(move |c| {
-        let (stored, current) = load(c, &id, Some(&workflow))?;
-        let Some(mut learned) = current else {
-            return Ok(());
-        };
-        for repo in repos {
-            learned.repos.insert(repo, Coverage::Covered);
-        }
-        if stored.as_ref() != Some(&learned) {
-            save(c, &id, Some(&learned))?;
-        }
-        Ok(())
-    })
-}
-
 /// The temporary id of the item an auto-add makes, until GitHub answers.
 fn item_id(project_id: &str, issue_id: &str) -> String {
     format!("{NEW_ISSUE_PREFIX}add:{project_id}:{issue_id}")
 }
 
-/// What to do with one issue outside the Project.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Plan {
-    Add,
-    Wait,
-    Skip,
+/// Whether `item_id` is the temporary id of an item auto-add is putting into a Project.
+pub(crate) fn is_auto_item(item_id: &str) -> bool {
+    item_id
+        .strip_prefix(NEW_ISSUE_PREFIX)
+        .is_some_and(|rest| rest.starts_with("add:"))
 }
 
-/// Queues the adds every chosen Project with auto-add on needs now (module docs). `read_at` says
-/// when the last Project items read that succeeded started, per Project. Returns what the UI
-/// must fetch again.
-pub(crate) fn queue(
-    storage: &Storage,
-    sources: &Sources,
-    now: Timestamp,
-    read_at: &dyn Fn(&str) -> Option<Timestamp>,
-) -> Result<Changed, DbError> {
+/// Queues the adds every chosen Project with auto-add on needs now (module docs). Returns what
+/// the UI must fetch again.
+pub(crate) fn queue(storage: &Storage, sources: &Sources) -> Result<Changed, DbError> {
     let mut changed = Changed::default();
     for project_id in &sources.projects {
         if project_id.starts_with(NEW_ISSUE_PREFIX) {
             continue;
         }
-        changed.extend(queue_one(
-            storage,
-            sources,
-            project_id,
-            now,
-            read_at(project_id),
-        )?);
+        changed.extend(queue_one(storage, sources, project_id)?);
     }
     Ok(changed)
 }
 
-fn queue_one(
-    storage: &Storage,
-    sources: &Sources,
-    project_id: &str,
-    now: Timestamp,
-    read_at: Option<Timestamp>,
-) -> Result<Changed, DbError> {
+fn queue_one(storage: &Storage, sources: &Sources, project_id: &str) -> Result<Changed, DbError> {
     let id = project_id.to_string();
     let on = storage.state.call(move |c| is_on(c, &id))?;
     // Every item of the Project must be known before pard can tell what is missing.
@@ -284,6 +147,7 @@ fn queue_one(
     else {
         return Ok(Changed::default());
     };
+    learn_github_status(storage, &project)?;
     let mut repos = Vec::new();
     for repo in project
         .repositories
@@ -294,12 +158,16 @@ fn queue_one(
             repos.push(repo.full_name());
         }
     }
-    let auto = project.enabled_workflow(AUTO_ADD_WORKFLOW).cloned();
+    if repos.is_empty() {
+        return Ok(Changed::default());
+    }
     let id = project_id.to_string();
-    let workflow = auto.clone();
-    let (before, mut learned) = storage
-        .state
-        .call(move |c| load(c, &id, workflow.as_ref()))?;
+    let outside = storage
+        .cache_reader
+        .call(move |c| open_issues_outside(c, &id, &repos))?;
+    if outside.is_empty() {
+        return Ok(Changed::default());
+    }
     let entries = write_queue::entries(&storage.state)?;
     let queued: BTreeSet<String> = overlay::parse(&entries)
         .into_iter()
@@ -312,80 +180,13 @@ fn queue_one(
             _ => None,
         })
         .collect();
-    let id = project_id.to_string();
-    let (outside, subs) = storage.cache_reader.call(move |c| {
-        let items = replica::read_project_items(c, std::slice::from_ref(&id), None)?;
-        let inside: BTreeSet<String> = items.into_iter().filter_map(|i| i.content_id).collect();
-        let outside: Vec<_> = replica::read_issues(c, &repos, &[], None)?
-            .into_iter()
-            .filter(|i| {
-                i.state == IssueState::Open
-                    && !i.node_id.starts_with(NEW_ISSUE_PREFIX)
-                    && !inside.contains(&i.node_id)
-                    && !queued.contains(&i.node_id)
-            })
-            .collect();
-        Ok((outside, sub_issues(c)?))
-    })?;
-
-    let mut plans = Vec::with_capacity(outside.len());
-    if let Some(learned) = learned.as_mut() {
-        // First, what this pass teaches: a new issue still outside a cycle after pard saw it.
-        let cycle_read = |seen: i64| read_at.is_some_and(|at| at.0 >= seen + CYCLE_MS);
-        for issue in &outside {
-            let repo = issue.repo.full_name();
-            let new = issue.updated_at >= learned.workflow;
-            if new
-                && !learned.repos.contains_key(&repo)
-                && !subs.contains(&issue.node_id)
-                && learned
-                    .seen
-                    .get(&issue.node_id)
-                    .is_some_and(|s| cycle_read(*s))
-            {
-                learned.repos.insert(repo, Coverage::NotCovered);
-            }
-        }
-        for issue in &outside {
-            let repo = issue.repo.full_name();
-            let plan = if issue.updated_at < learned.workflow {
-                // Old: GitHub's auto-add never adds it.
-                Plan::Add
-            } else {
-                match learned.repos.get(&repo) {
-                    Some(Coverage::Covered) => Plan::Skip,
-                    Some(Coverage::NotCovered) => Plan::Add,
-                    None => {
-                        let seen = *learned.seen.entry(issue.node_id.clone()).or_insert(now.0);
-                        if cycle_read(seen) {
-                            Plan::Add
-                        } else {
-                            Plan::Wait
-                        }
-                    }
-                }
-            };
-            plans.push(plan);
-        }
-        let waiting: BTreeSet<&str> = outside
-            .iter()
-            .zip(&plans)
-            .filter(|(_, p)| **p == Plan::Wait)
-            .map(|(i, _)| i.node_id.as_str())
-            .collect();
-        learned
-            .seen
-            .retain(|issue, _| waiting.contains(issue.as_str()));
-    } else {
-        plans = vec![Plan::Add; outside.len()];
-    }
-
     let added: Vec<String> = outside
-        .iter()
-        .zip(&plans)
-        .filter(|(_, p)| **p == Plan::Add)
-        .map(|(i, _)| i.node_id.clone())
+        .into_iter()
+        .filter(|i| !i.starts_with(NEW_ISSUE_PREFIX) && !queued.contains(i))
         .collect();
+    if added.is_empty() {
+        return Ok(Changed::default());
+    }
     let mut chain: Vec<Mutation> = added
         .iter()
         .map(|issue| Mutation::AddToProject {
@@ -396,10 +197,7 @@ fn queue_one(
         .collect();
     // The sets go after every add, so the adds travel together in batches; each set names its
     // add's item, which GitHub's answer renames.
-    if project.enabled_workflow(ITEM_ADDED_WORKFLOW).is_none()
-        && let Some(status) = first_status(storage, &project)?
-    {
-        let (field_id, field_name, option) = status;
+    if let Some((field_id, field_name, option)) = status_to_set(storage, &project)? {
         chain.extend(added.iter().map(|issue| Mutation::SetItemOption {
             project_id: project_id.to_string(),
             item_id: item_id(project_id, issue),
@@ -407,6 +205,7 @@ fn queue_one(
             field_name: field_name.clone(),
             target: Some(option.clone()),
             base: None,
+            picked: Picked::AutoAdd,
         }));
     }
     let mut changed = Changed::default();
@@ -414,48 +213,232 @@ fn queue_one(
         changed.issues.push(issue.clone());
         changed.project_items.push(item_id(project_id, issue));
     }
-    if chain.is_empty() && learned == before {
-        return Ok(changed);
-    }
     let payloads = chain.iter().map(to_payload).collect::<Result<_, _>>()?;
     let id = project_id.to_string();
+    let watch = project.enabled_workflow(ITEM_ADDED_WORKFLOW).is_some();
     write_queue::enqueue_all_and_at(
         &storage.state,
         write_queue::Priority::Background,
         payloads,
-        move |c| save(c, &id, learned.as_ref()),
+        move |c| {
+            if !watch {
+                return Ok(());
+            }
+            // Their first status, once read, is what GitHub's "Item added to project" puts.
+            let mut issues = watched(c, &id)?;
+            issues.extend(added);
+            save_watched(c, &id, &issues)
+        },
     )?;
     Ok(changed)
 }
 
-/// The Project's status field (as its mapping names it) and its first option.
-fn first_status(
+/// The `node_id`s of the open issues of `repos` (`owner/name`) that have no item in
+/// `project_id`, as the cache has them: only what auto-add needs, so a sync that finds nothing
+/// missing costs one indexed query.
+fn open_issues_outside(
+    c: &Connection,
+    project_id: &str,
+    repos: &[String],
+) -> rusqlite::Result<Vec<String>> {
+    let repos = serde_json::to_string(repos)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let mut statement = c.prepare_cached(
+        "SELECT i.node_id FROM issue i
+         WHERE i.state = 'open'
+           AND i.repo IN (SELECT value FROM json_each(?2))
+           AND i.node_id NOT IN (
+               SELECT content_id FROM project_item
+               WHERE project_id = ?1 AND content_id IS NOT NULL)
+         ORDER BY i.repo, i.number",
+    )?;
+    let rows = statement.query_map(params![project_id, repos], |r| r.get(0))?;
+    rows.collect()
+}
+
+/// Takes out of the queue the adds auto-add queued for `project_ids`, and the statuses queued
+/// after them, unless one is being sent: auto-add was turned off, or the Project left the
+/// sources. Returns what the UI must fetch again.
+pub(crate) fn drop_queued(c: &Connection, project_ids: &[String]) -> rusqlite::Result<Changed> {
+    let mut changed = Changed::default();
+    if project_ids.is_empty() {
+        return Ok(changed);
+    }
+    let rows: Vec<(i64, String)> = {
+        let mut statement = c.prepare(
+            "SELECT id, payload FROM write_queue WHERE state IN ('pending', 'rejected')",
+        )?;
+        let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, payload) in rows {
+        let Some(mutation) = Mutation::parse(&payload) else {
+            continue;
+        };
+        let ours = mutation.item_id().is_some_and(is_auto_item)
+            && mutation
+                .project_id()
+                .is_some_and(|p| project_ids.iter().any(|chosen| chosen == p));
+        if !ours {
+            continue;
+        }
+        c.execute("DELETE FROM write_queue WHERE id = ?1", [id])?;
+        changed
+            .project_items
+            .extend(mutation.item_id().map(str::to_string));
+        if let Mutation::AddToProject { issue_id, .. } = &mutation {
+            changed.issues.push(issue_id.clone());
+        }
+    }
+    changed.dedup();
+    Ok(changed)
+}
+
+/// The Project's status field, as its mapping names it.
+fn status_field(
     storage: &Storage,
     project: &RemoteProject,
-) -> Result<Option<(String, String, OptionValue)>, DbError> {
+) -> Result<Option<ProjectField>, DbError> {
     let id = project.id.clone();
     let mapping = storage
         .state
         .call(move |c| crate::mapping::load(c, &id))?
         .unwrap_or_default();
-    let Some(field_id) = mapping.status_field_id else {
+    Ok(mapping.status_field_id.and_then(|field_id| {
+        project
+            .fields
+            .iter()
+            .find(|f| f.id == field_id && f.data_type == ProjectFieldType::SingleSelect)
+            .cloned()
+    }))
+}
+
+/// The status auto-add sets on the issues it adds (owner, 2026-12-11: one source for the
+/// initial status). None while "Item added to project" is on: GitHub decides. Otherwise the
+/// Project's initial status chosen in Sources, or its first status option.
+fn status_to_set(
+    storage: &Storage,
+    project: &RemoteProject,
+) -> Result<Option<(String, String, OptionValue)>, DbError> {
+    if project.enabled_workflow(ITEM_ADDED_WORKFLOW).is_some() {
+        return Ok(None);
+    }
+    let Some(field) = status_field(storage, project)? else {
         return Ok(None);
     };
-    Ok(project
-        .fields
-        .iter()
-        .find(|f| f.id == field_id && f.data_type == ProjectFieldType::SingleSelect)
-        .and_then(|f| {
-            let first = f.options.first()?;
-            Some((
-                f.id.clone(),
-                f.name.clone(),
-                OptionValue {
-                    id: first.id.clone(),
-                    name: first.name.clone(),
-                },
-            ))
-        }))
+    let id = project.id.clone();
+    let initial = storage.state.call(move |c| initial_status(c, &id))?;
+    let chosen = initial.and_then(|option| field.options.iter().find(|o| o.id == option));
+    let Some(option) = chosen.or(field.options.first()) else {
+        return Ok(None);
+    };
+    Ok(Some((
+        field.id.clone(),
+        field.name.clone(),
+        OptionValue {
+            id: option.id.clone(),
+            name: option.name.clone(),
+        },
+    )))
+}
+
+/// The issues pard added to `project_id` while "Item added to project" was on, newest last,
+/// whose item it has not yet seen with a status.
+fn watched(c: &Connection, project_id: &str) -> rusqlite::Result<Vec<String>> {
+    let stored: Option<String> = c
+        .query_row(
+            "SELECT value FROM preference WHERE key = ?1",
+            [format!("{WATCH_KEY}{project_id}")],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(stored
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default())
+}
+
+fn save_watched(c: &Connection, project_id: &str, issues: &[String]) -> rusqlite::Result<()> {
+    let key = format!("{WATCH_KEY}{project_id}");
+    if issues.is_empty() {
+        c.execute("DELETE FROM preference WHERE key = ?1", [key])?;
+        return Ok(());
+    }
+    let start = issues.len().saturating_sub(WATCHED);
+    let value = serde_json::to_string(&issues[start..])
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    c.execute(
+        "INSERT INTO preference (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )?;
+    Ok(())
+}
+
+/// The status option "Item added to project" puts on new items of `project_id`, as learned.
+pub(crate) fn github_status(c: &Connection, project_id: &str) -> rusqlite::Result<Option<String>> {
+    c.query_row(
+        "SELECT value FROM preference WHERE key = ?1",
+        [format!("{GITHUB_STATUS_KEY}{project_id}")],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Learns the status "Item added to project" puts on new items: the first status the cache shows
+/// on an item of an issue pard added while that workflow was on (the REST items page does not
+/// say who set a value; api-proof.md › Who set an item's Status). The newest such item wins.
+fn learn_github_status(storage: &Storage, project: &RemoteProject) -> Result<(), DbError> {
+    if project.enabled_workflow(ITEM_ADDED_WORKFLOW).is_none() {
+        return Ok(());
+    }
+    let Some(field) = status_field(storage, project)? else {
+        return Ok(());
+    };
+    let id = project.id.clone();
+    let issues = storage.state.call(move |c| watched(c, &id))?;
+    if issues.is_empty() {
+        return Ok(());
+    }
+    let id = project.id.clone();
+    let name = field.name.clone();
+    let seen: Vec<Option<String>> = storage.cache_reader.call(move |c| {
+        issues
+            .iter()
+            .map(|issue| {
+                let Some(item) = replica::item_of_issue(c, &id, issue)? else {
+                    return Ok(None);
+                };
+                Ok(replica::read_item(c, &item)?.and_then(|i| i.fields.get(&name).cloned()))
+            })
+            .collect::<rusqlite::Result<_>>()
+    })?;
+    let id = project.id.clone();
+    storage.state.call(move |c| {
+        let issues = watched(c, &id)?;
+        let learned = seen
+            .iter()
+            .rev()
+            .flatten()
+            .find_map(|value| field.options.iter().find(|o| &o.name == value));
+        if let Some(option) = learned {
+            c.execute(
+                "INSERT INTO preference (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (format!("{GITHUB_STATUS_KEY}{id}"), &option.id),
+            )?;
+        }
+        let waiting: Vec<String> = issues
+            .into_iter()
+            .zip(
+                seen.iter()
+                    .map(Option::is_none)
+                    .chain(std::iter::repeat(true)),
+            )
+            .filter(|(_, waiting)| *waiting)
+            .map(|(issue, _)| issue)
+            .collect();
+        save_watched(c, &id, &waiting)
+    })
 }
 
 #[cfg(test)]

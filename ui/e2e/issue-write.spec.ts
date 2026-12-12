@@ -185,7 +185,7 @@ test("Shift+C closes the open issue and again reopens it; C alone never does", a
   expect(await calls(page, "set_issue_state")).toHaveLength(3);
 });
 
-test("C opens the new-issue form on the Project's repository with Todo; Ctrl+Enter creates it at once", async ({ page }) => {
+test("C opens the new-issue form on the Project's repository with its first status; Ctrl+Enter creates it at once", async ({ page }) => {
   await withSnapshot(page, SMALL);
   await page.goto("/");
   await expect(issues(page)).toBeVisible();
@@ -195,7 +195,7 @@ test("C opens the new-issue form on the Project's repository with Todo; Ctrl+Ent
   await expect(form(page)).toBeVisible();
   await expect(form(page).getByRole("textbox", { name: "Title" })).toBeFocused();
   await expect(form(page).getByRole("combobox", { name: "Repository" })).toHaveValue("kuxyy/pard");
-  await expect(form(page).getByRole("combobox", { name: "Status" }).locator("option:checked")).toHaveText("Todo");
+  await expect(form(page).getByRole("combobox", { name: "Status" }).locator("option:checked")).toHaveText("Backlog");
   await expect(form(page).getByRole("combobox", { name: "Priority" }).locator("option:checked")).toHaveText("No priority");
   await expect(form(page)).toContainText("Goes into Roadmap.");
   await page.screenshot({ path: "test-results/new-issue.png" });
@@ -222,7 +222,7 @@ test("C opens the new-issue form on the Project's repository with Todo; Ctrl+Ent
     repo: "kuxyy/pard",
     title: "Crash on start",
     body: "Steps",
-    project: { project_id: "PVT_roadmap", status_option_id: "PVT_roadmap_status_1", priority_option_id: "PVT_roadmap_priority_0" },
+    project: { project_id: "PVT_roadmap", status_option_id: "PVT_roadmap_status_0", priority_option_id: "PVT_roadmap_priority_0" },
   });
   expect(await created.getAttribute("data-key")).toBe(`kuxyy/pard#${String(args.temporaryId)}`);
 

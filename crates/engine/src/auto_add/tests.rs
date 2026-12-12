@@ -1,11 +1,11 @@
-//! pard's auto-add through the facade (ADR-0013 decisions 6 and 7), with `FakeGithub` and a fake
+//! pard's auto-add through the facade (ADR-0013 decision 6, ADR-0017), with `FakeGithub` and a fake
 //! clock.
 
 use std::sync::Arc;
 
 use crate::clock::{Clock, FakeClock, Timestamp};
+use crate::github::FakeGithub;
 use crate::github::fake::scenario::{issue, links, project, project_item, repo, single_select};
-use crate::github::{FakeGithub, LINKS_PAGE_POINTS, PROJECT_AUTOMATION_LOGIN, Usage};
 use crate::model::{
     AUTO_ADD_WORKFLOW, ITEM_ADDED_WORKFLOW, IssueState, ProjectWorkflow, RemoteIssue, RepoRef,
 };
@@ -331,193 +331,462 @@ async fn a_project_created_without_the_open_issues_starts_with_auto_add_off() {
     assert!(w.github.project_items(&id).is_empty());
 }
 
-/// Decision 7: while GitHub's auto-add is on, old issues (last updated before it was set up)
-/// are added at once, since it never adds them; a new issue of a repository not known yet waits
-/// one cycle, and still outside after it, it is added and the repository is not covered: its
-/// next new issue is added at once.
-#[tokio::test]
-async fn a_repository_githubs_auto_add_does_not_cover_is_learned_after_one_cycle() {
-    let w = world(vec![
+/// GitHub's auto-add on, with its two workflows as the owner set them up.
+fn with_githubs_auto_add() -> World {
+    world(vec![
         workflow(AUTO_ADD_WORKFLOW, true, WORKFLOW_EDITED),
         workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED),
-    ]);
-    choose(&w).await;
-    let first = new_issue(&w, &repo(), 8);
-
-    step(&w, 0).await;
-    step(&w, 0).await;
-    assert_eq!(
-        in_project(&w),
-        ["I_1", "I_2", "I_3"],
-        "the old issue at once"
-    );
-
-    step(&w, FOCUSED_MS).await; // the Project read a cycle later: still outside
-    step(&w, 0).await;
-    assert_eq!(
-        in_project(&w),
-        ["I_1", "I_2", "I_3", first.node_id.as_str()]
-    );
-
-    let second = new_issue(&w, &repo(), 9);
-    step(&w, FOCUSED_MS).await;
-    step(&w, 0).await;
-    assert!(
-        in_project(&w).contains(&second.node_id),
-        "not covered: added at once"
-    );
+    ])
 }
 
-/// Decision 7: an item GitHub's automation added for a new issue marks its repository covered:
-/// pard adds none of its new issues, and old ones still.
-#[tokio::test]
-async fn a_repository_githubs_auto_add_covers_is_left_to_it() {
-    let w = world(vec![
-        workflow(AUTO_ADD_WORKFLOW, true, WORKFLOW_EDITED),
-        workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED),
-    ]);
-    choose(&w).await;
-    let first = new_issue(&w, &repo(), 8);
-    step(&w, 0).await;
-    // GitHub's automation adds it a few seconds later.
-    let mut item = project_item("P", 8, "Todo", 0);
-    item.content_id = Some(first.node_id.clone());
+/// GitHub's automation adds `issue` to P now, as its auto-add would.
+fn github_adds(w: &World, issue: &RemoteIssue) {
+    let mut item = project_item("P", issue.number, "Todo", 0);
+    item.content_id = Some(issue.node_id.clone());
     item.updated_at = w.clock.now().to_iso();
-    w.github
-        .put_project_item_by(item, PROJECT_AUTOMATION_LOGIN, &w.clock.now().to_iso());
-    step(&w, FOCUSED_MS).await;
-
-    let second = new_issue(&w, &repo(), 9);
-    for _ in 0..4 {
-        step(&w, FOCUSED_MS).await;
-    }
-
-    assert!(!in_project(&w).contains(&second.node_id), "left to GitHub");
-    assert!(in_project(&w).contains(&"I_3".to_string()), "old: added");
+    w.github.put_project_item(item);
 }
 
-/// Decision 7: a sub-issue GitHub's automation added is no evidence ("Auto-add sub-issues" adds
-/// it from any repository); a new sub-issue is still added after its cycle.
+/// ADR-0017: pard does not depend on GitHub's auto-add. A new issue is queued on the sync that
+/// finds it outside the Project, with "Auto-add to project" on or off.
 #[tokio::test]
-async fn a_sub_issue_teaches_nothing() {
-    let w = world(vec![
-        workflow(AUTO_ADD_WORKFLOW, true, WORKFLOW_EDITED),
-        workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED),
-    ]);
+async fn a_new_issue_is_added_at_once_even_with_githubs_auto_add_on() {
+    let w = with_githubs_auto_add();
+    choose(&w).await;
+    let created = new_issue(&w, &repo(), 8);
+
+    step(&w, 0).await; // reads, then queues
+    step(&w, 0).await; // sends
+
+    assert!(in_project(&w).contains(&created.node_id));
+}
+
+/// ADR-0017: an add GitHub's auto-add already made settles pard's queued one: the cache check
+/// before sending, or GitHub's answer naming the item already there. Never a second item.
+#[tokio::test]
+async fn an_add_github_already_made_settles_with_no_second_item() {
+    let w = with_githubs_auto_add();
+    choose(&w).await;
+    let created = new_issue(&w, &repo(), 8);
+    step(&w, 0).await;
+    assert_eq!(
+        super_queue_len(&w.engine),
+        2,
+        "I_3 and the new one, at once"
+    );
+
+    github_adds(&w, &created);
+    step(&w, 0).await;
+
+    let items = in_project(&w);
+    assert_eq!(
+        items.iter().filter(|i| **i == created.node_id).count(),
+        1,
+        "{items:?}"
+    );
+    assert_eq!(super_queue_len(&w.engine), 0);
+}
+
+/// ADR-0017: nothing pard sees of GitHub's auto-add stops it. A repository whose new issue
+/// GitHub's automation added is still served when GitHub leaves the next one out, as after an
+/// edit of the workflow's filter, which GitHub shows nowhere (api-proof.md › Auto-add).
+#[tokio::test]
+async fn a_filter_edit_changes_nothing() {
+    let w = with_githubs_auto_add();
+    choose(&w).await;
+    let first = new_issue(&w, &repo(), 8);
+    step(&w, 0).await;
+    github_adds(&w, &first);
+    step(&w, FOCUSED_MS).await;
+
+    // The owner narrows the filter: GitHub no longer adds the next one.
+    let second = new_issue(&w, &repo(), 9);
+    step(&w, FOCUSED_MS).await;
+    step(&w, 0).await;
+
+    assert!(in_project(&w).contains(&second.node_id));
+}
+
+/// ADR-0017: a sub-issue GitHub's "Auto-add sub-issues to project" added, read before the links
+/// Reader knows it as one, does not stop pard adding the repository's next issue.
+#[tokio::test]
+async fn a_sub_issue_github_added_does_not_stop_later_adds() {
+    let w = with_githubs_auto_add();
+    choose(&w).await;
+    step(&w, 0).await; // the links are read now, then every 10 minutes
     let sub = new_issue(&w, &repo(), 8);
     let mut parent = links(1, &[], &[]);
     parent.sub_issues = vec![sub.node_id.clone()];
     w.github.put_links(&repo(), parent);
-    choose(&w).await;
-    step(&w, 0).await;
-    let mut item = project_item("P", 8, "Todo", 0);
-    item.content_id = Some(sub.node_id.clone());
-    item.updated_at = w.clock.now().to_iso();
-    w.github
-        .put_project_item_by(item, PROJECT_AUTOMATION_LOGIN, &w.clock.now().to_iso());
+    github_adds(&w, &sub);
     step(&w, FOCUSED_MS).await;
 
-    // Not covered after all: the next new issue waits, then is added.
     let next = new_issue(&w, &repo(), 9);
     step(&w, FOCUSED_MS).await;
-    assert!(
-        !in_project(&w).contains(&next.node_id),
-        "not known yet: waits"
-    );
-    step(&w, FOCUSED_MS).await;
     step(&w, 0).await;
+
     assert!(in_project(&w).contains(&next.node_id));
 }
 
-/// Decision 7: another version of GitHub's auto-add (its `updatedAt`, `createdAt` or id moved)
-/// forgets what was learned, seen once the Project's layout is read again on its long interval
-/// (1 GraphQL point); seen off, pard adds every new issue at once and forgets too, so turned on
-/// again it learns from the start even with the same dates.
+/// ADR-0017: an old issue commented on after GitHub's auto-add was set up looks new by its
+/// `updated_at`; it is still added.
 #[tokio::test]
-async fn another_version_of_the_workflow_or_turning_it_off_starts_the_learning_over() {
-    let w = world(vec![
-        workflow(AUTO_ADD_WORKFLOW, true, WORKFLOW_EDITED),
-        workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED),
-    ]);
+async fn an_old_issue_commented_after_the_workflow_date_is_still_added() {
+    let w = with_githubs_auto_add();
     choose(&w).await;
+    w.engine.set_auto_add("P", false).unwrap();
     let first = new_issue(&w, &repo(), 8);
     step(&w, 0).await;
+    github_adds(&w, &first);
     step(&w, FOCUSED_MS).await;
-    step(&w, 0).await;
-    assert!(
-        in_project(&w).contains(&first.node_id),
-        "learned: not covered"
-    );
+    // Someone comments on old issue 3: its `updated_at` moves past the workflow's.
+    let mut commented = issue(3, 0);
+    commented.updated_at = w.clock.now().to_iso();
+    w.github.put_issue(commented);
+    step(&w, FOCUSED_MS).await;
 
-    // The owner turns the workflow off and on again on github.com, and its date moves.
-    let edited = w.clock.now().to_iso();
-    let mut p = project(
-        "P",
-        "teste marco 0",
-        vec![single_select("Status", &["Backlog", "Todo", "Done"])],
+    w.engine.set_auto_add("P", true).unwrap();
+    step(&w, 0).await;
+    step(&w, 0).await;
+
+    assert!(in_project(&w).contains(&"I_3".to_string()));
+}
+
+/// An issue closed on GitHub while its add waits in the queue is not added: the add and its
+/// status leave the queue without a call and without a refusal.
+#[tokio::test]
+async fn a_closed_issues_queued_add_is_dropped() {
+    let w = world(vec![]);
+    choose(&w).await;
+    let offline = || crate::github::GithubError::Network("offline".into());
+    w.github.fail_next_writes(vec![offline(), offline()]);
+    step(&w, 0).await; // queues the add of I_3 and its status
+    w.engine.advance(Attention::Focused).await; // the send fails and waits
+    let mut closed = issue(3, 0);
+    closed.state = IssueState::Closed;
+    closed.updated_at = w.clock.now().to_iso();
+    w.github.put_issue(closed);
+    w.clock.advance(FOCUSED_MS);
+    w.engine.advance(Attention::Focused).await; // fails again, then the read brings it closed
+    let before = writes(&w);
+
+    step(&w, 60_000).await;
+
+    assert_eq!(
+        super_queue_len(&w.engine),
+        0,
+        "nothing left, nothing refused"
     );
-    p.workflows = vec![
-        workflow(AUTO_ADD_WORKFLOW, true, &edited),
-        workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED),
-    ];
-    w.github.put_project(p.clone());
-    w.clock.advance(10 * 60_000); // the layout's interval
-    let spent = w.github.spent();
+    assert_eq!(writes(&w), before, "no call");
+    assert_eq!(in_project(&w), ["I_1", "I_2"]);
+}
+
+/// Turning auto-add off takes its queued adds, and their statuses, out of the queue.
+#[tokio::test]
+async fn turning_auto_add_off_drops_its_queued_adds() {
+    let w = world(vec![]);
+    choose(&w).await;
     step(&w, 0).await;
     assert_eq!(
-        w.github.spent().graphql_points - spent.graphql_points,
-        Usage::graphql(LINKS_PAGE_POINTS + 1).graphql_points,
-        "the layout is read again, with the links due on the same interval"
-    );
-    let second = new_issue(&w, &repo(), 9);
-    step(&w, FOCUSED_MS).await;
-    step(&w, 0).await; // anything queued is sent
-    assert!(
-        !in_project(&w).contains(&second.node_id),
-        "forgotten: not known yet, it waits"
-    );
-    step(&w, FOCUSED_MS).await;
-    step(&w, 0).await;
-    assert!(
-        in_project(&w).contains(&second.node_id),
-        "learned again after a cycle: not covered"
+        super_queue_len(&w.engine),
+        2,
+        "the add of I_3 and its status"
     );
 
-    // Turned off: every new issue at once.
-    p.workflows = vec![
-        workflow(AUTO_ADD_WORKFLOW, false, &edited),
-        workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED),
-    ];
-    w.github.put_project(p.clone());
-    w.clock.advance(10 * 60_000);
-    let third = new_issue(&w, &repo(), 10);
+    let changed = w.engine.set_auto_add("P", false).unwrap();
     step(&w, 0).await;
-    step(&w, 0).await;
-    let now = in_project(&w);
-    assert!(now.contains(&third.node_id), "off: added at once");
 
-    // On again with the very same id and dates: what was learned before (not covered) is gone.
-    let fourth = new_issue(&w, &repo(), 11);
-    step(&w, FOCUSED_MS).await;
-    step(&w, 0).await;
+    assert_eq!(super_queue_len(&w.engine), 0);
+    assert_eq!(in_project(&w), ["I_1", "I_2"]);
     assert!(
-        in_project(&w).contains(&fourth.node_id),
-        "off: added at once"
+        changed.project_items.iter().any(|i| i.contains("I_3")),
+        "the UI drops the pending item: {changed:?}"
     );
-    p.workflows = vec![
-        workflow(AUTO_ADD_WORKFLOW, true, &edited),
-        workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED),
+}
+
+/// Leaving a Project out of the sources takes its queued adds out of the queue.
+#[tokio::test]
+async fn unchoosing_the_project_drops_its_queued_adds() {
+    let w = world(vec![]);
+    choose(&w).await;
+    step(&w, 0).await;
+    assert_eq!(super_queue_len(&w.engine), 2);
+
+    w.engine
+        .set_sources(Sources {
+            repos: vec![repo()],
+            projects: vec![],
+        })
+        .await
+        .unwrap();
+    step(&w, 0).await;
+
+    assert_eq!(super_queue_len(&w.engine), 0);
+    assert_eq!(in_project(&w), ["I_1", "I_2"]);
+}
+
+/// GitHub (an agent, a workflow) adds I_3 with a status while pard's add of it, and its first
+/// status, wait behind a network failure; the read brings GitHub's item into the cache while the
+/// add is still queued.
+async fn github_adds_it_first_with_todo(w: &World) {
+    choose(w).await;
+    let offline = || crate::github::GithubError::Network("offline".into());
+    w.github
+        .fail_next_writes(vec![offline(), offline(), offline()]);
+    step(w, 0).await; // queues
+    w.engine.advance(Attention::Focused).await; // fails
+    w.clock.advance(FOCUSED_MS);
+    w.engine.advance(Attention::Focused).await; // fails, then reads
+    w.github.put_project_item(project_item("P", 3, "Todo", 30));
+    w.clock.advance(FOCUSED_MS);
+    w.engine.advance(Attention::Focused).await; // the last failure, then the read
+}
+
+/// The items shown for issue `issue_id` in P.
+fn shown_items(engine: &Engine, issue_id: &str) -> Vec<crate::model::ProjectItem> {
+    engine
+        .snapshot()
+        .unwrap()
+        .project_items
+        .into_iter()
+        .filter(|i| i.project_id == "P" && i.content_id.as_deref() == Some(issue_id))
+        .collect()
+}
+
+/// The status pard picks for an added issue is only a default: when GitHub already holds one,
+/// it stays, with no refusal shown on an item the user never touched.
+#[tokio::test]
+async fn githubs_status_on_an_added_item_stays_without_a_refusal() {
+    let w = world(vec![]);
+    github_adds_it_first_with_todo(&w).await;
+
+    step(&w, 60_000).await;
+
+    assert_eq!(super_queue_len(&w.engine), 0, "nothing refused");
+    assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Todo"));
+    let shown = shown_items(&w.engine, "I_3");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].write, None);
+}
+
+/// A status the user picked on top of pard's default (both queued behind a confirmed add, before
+/// a read brought GitHub's own status) is made on top of GitHub's value once the default gives
+/// way: it is sent, not refused as a conflict.
+#[tokio::test]
+async fn the_users_status_on_top_of_the_default_still_goes() {
+    use crate::replica::write_queue;
+    use crate::send::{Mutation, OptionValue, Picked, to_payload};
+    let w = world(vec![]);
+    choose(&w).await;
+    w.engine.set_auto_add("P", false).unwrap();
+    step(&w, 0).await; // reads I_1's item, with Todo
+    let set = |target: &str, base: Option<&str>, picked: Picked| Mutation::SetItemOption {
+        project_id: "P".into(),
+        item_id: "PVTI_P_1".into(),
+        field_id: "F_Status".into(),
+        field_name: "Status".into(),
+        target: Some(OptionValue {
+            id: format!("O_{target}"),
+            name: target.into(),
+        }),
+        base: base.map(str::to_string),
+        picked,
+    };
+    let payloads = vec![
+        to_payload(&set("Backlog", None, Picked::AutoAdd)).unwrap(),
+        to_payload(&set("Done", Some("Backlog"), Picked::User)).unwrap(),
     ];
-    w.github.put_project(p);
-    w.clock.advance(10 * 60_000);
+    write_queue::enqueue_all(&w.engine.storage.state, payloads).unwrap();
+
     step(&w, 0).await;
-    let fifth = new_issue(&w, &repo(), 12);
-    step(&w, FOCUSED_MS).await;
-    step(&w, 0).await; // anything queued is sent
-    assert!(
-        !in_project(&w).contains(&fifth.node_id),
-        "not known yet again: it waits"
+
+    assert_eq!(super_queue_len(&w.engine), 0, "nothing refused");
+    assert_eq!(status_on_github(&w, "I_1").as_deref(), Some("Done"));
+}
+
+/// While pard's add waits, an item GitHub already has for the same issue is shown once.
+#[tokio::test]
+async fn an_item_github_already_has_is_shown_once_while_the_add_waits() {
+    let w = world(vec![]);
+    github_adds_it_first_with_todo(&w).await;
+
+    assert_eq!(super_queue_len(&w.engine), 2, "the add still waits");
+    let shown = shown_items(&w.engine, "I_3");
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(
+        shown[0].fields.get("Status").map(String::as_str),
+        Some("Todo")
     );
+}
+
+/// A refused add refuses the status queued after it with a reason about the add, not about a
+/// create that never happened.
+#[tokio::test]
+async fn a_refused_adds_status_says_the_issue_was_not_added() {
+    let w = world(vec![]);
+    choose(&w).await;
+    w.github
+        .fail_next_writes(vec![crate::github::GithubError::Unexpected(
+            "the Project is full".into(),
+        )]);
+    step(&w, 0).await;
+    step(&w, 0).await;
+
+    let errors: Vec<String> = w
+        .engine
+        .storage
+        .state
+        .call(|c| {
+            let mut s = c.prepare("SELECT error FROM write_queue ORDER BY id")?;
+            let rows = s.query_map([], |r| r.get(0))?;
+            rows.collect()
+        })
+        .unwrap();
+    assert_eq!(
+        errors,
+        [
+            "the Project is full",
+            "not sent: the issue was not added to the Project"
+        ]
+    );
+}
+
+/// Chooses Done as P's initial status, once P's fields are read, with auto-add held off until
+/// then so nothing is queued before the choice.
+async fn choose_with_initial_status(w: &World) {
+    choose(w).await;
+    w.engine.set_auto_add("P", false).unwrap();
+    step(w, 0).await;
+    let changed = w
+        .engine
+        .set_initial_status("P", Some("O_Done".into()))
+        .unwrap();
+    assert_eq!(changed.projects, ["P"]);
+    w.engine.set_auto_add("P", true).unwrap();
+}
+
+/// Owner, 2026-12-11 (one source for the initial status): while "Item added to project" is on,
+/// GitHub decides. pard sends no status on its adds, even with an initial status chosen, and
+/// learns the status that workflow puts from the first read of an item it added.
+#[tokio::test]
+async fn with_item_added_on_github_decides_and_pard_learns_its_status() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
+    choose_with_initial_status(&w).await;
+    let p = &w.engine.snapshot().unwrap().projects[0];
+    assert!(p.status_set_by_github);
+    assert_eq!(p.github_status, None, "not learned yet");
+
+    step(&w, 0).await; // queues
+    step(&w, 0).await; // sends the add alone
+    assert_eq!(status_on_github(&w, "I_3"), None, "pard sent no status");
+    assert_eq!(super_queue_len(&w.engine), 0);
+
+    // GitHub's workflow puts Todo on the new item; the next read brings it.
+    w.clock.advance(3_000);
+    let mut item = project_item("P", 3, "Todo", 0);
+    item.updated_at = w.clock.now().to_iso();
+    w.github.put_project_item(item);
+    step(&w, FOCUSED_MS).await;
+
+    let p = &w.engine.snapshot().unwrap().projects[0];
+    assert_eq!(p.github_status.as_deref(), Some("O_Todo"));
+    assert_eq!(
+        p.initial_status.as_deref(),
+        Some("O_Done"),
+        "kept for when it is off"
+    );
+}
+
+/// While "Item added to project" is off, pard decides: the initial status chosen in Sources goes
+/// with every auto-add; unset, the first option (the_open_issues_the_project_lacks_...).
+#[tokio::test]
+async fn with_item_added_off_the_initial_status_applies() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, false, WORKFLOW_EDITED)]);
+    choose_with_initial_status(&w).await;
+    assert!(!w.engine.snapshot().unwrap().projects[0].status_set_by_github);
+
+    step(&w, 0).await;
+    step(&w, 0).await;
+
+    assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Done"));
+    assert!(matches!(
+        w.engine.set_initial_status("P", Some("O_Nope".into())),
+        Err(crate::ActionError::UnknownOption { .. })
+    ));
+    w.engine.set_initial_status("P", None).unwrap();
+    assert_eq!(
+        w.engine.snapshot().unwrap().projects[0].initial_status,
+        None
+    );
+}
+
+/// Owner, 2026-12-11: pard never changes the status of an item already in the Project. An add
+/// that finds the issue there drops its initial status.
+#[tokio::test]
+async fn an_item_already_in_the_project_keeps_its_status() {
+    let w = world(vec![]);
+    choose_with_initial_status(&w).await;
+    let offline = || crate::github::GithubError::Network("offline".into());
+    w.github
+        .fail_next_writes(vec![offline(), offline(), offline()]);
+    step(&w, 0).await; // queues the add of I_3 and Done
+    w.engine.advance(Attention::Focused).await; // fails
+    w.github.put_project_item(project_item("P", 3, "Todo", 30));
+    w.clock.advance(FOCUSED_MS);
+    w.engine.advance(Attention::Focused).await; // fails, then reads
+    w.clock.advance(FOCUSED_MS);
+    w.engine.advance(Attention::Focused).await; // the last failure
+
+    step(&w, 60_000).await;
+    step(&w, 0).await;
+
+    assert_eq!(super_queue_len(&w.engine), 0, "nothing refused");
+    assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Todo"));
+}
+
+/// The add and the initial status after it are pard's own writes: they wait behind the user's
+/// (write priority, 2026-12-11).
+#[tokio::test]
+async fn the_add_and_its_initial_status_are_background_writes() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, false, WORKFLOW_EDITED)]);
+    choose_with_initial_status(&w).await;
+
+    step(&w, 0).await; // queues
+
+    let background = crate::replica::write_queue::background(&w.engine.storage.state).unwrap();
+    assert_eq!(super_queue_len(&w.engine), 2, "the add and its status");
+    assert_eq!(background.len(), 2);
+}
+
+/// Owner, 2026-12-11: pard never rewrites a status someone or something already set. The status
+/// auto-add queued for its own add (here Done) leaves the queue when a read shows the item with a
+/// status (Todo), with no call and no refusal.
+#[tokio::test]
+async fn pards_status_never_goes_over_a_status_already_set() {
+    use crate::replica::write_queue;
+    use crate::send::{Mutation, OptionValue, Picked, to_payload};
+    let w = world(vec![]);
+    choose(&w).await;
+    w.engine.set_auto_add("P", false).unwrap();
+    step(&w, 0).await; // reads I_1's item, with Todo
+    let set = Mutation::SetItemOption {
+        project_id: "P".into(),
+        item_id: "PVTI_P_1".into(),
+        field_id: "F_Status".into(),
+        field_name: "Status".into(),
+        target: Some(OptionValue {
+            id: "O_Done".into(),
+            name: "Done".into(),
+        }),
+        base: None,
+        picked: Picked::AutoAdd,
+    };
+    write_queue::enqueue(&w.engine.storage.state, to_payload(&set).unwrap()).unwrap();
+
+    step(&w, 0).await;
+
+    assert_eq!(super_queue_len(&w.engine), 0, "nothing refused");
+    assert_eq!(status_on_github(&w, "I_1").as_deref(), Some("Todo"));
 }
 
 /// The sources picker's "Create a Project" comes checked only on the first setup, and never

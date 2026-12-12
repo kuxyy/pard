@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  autoAddTitle,
   chosenKeys,
   filterItems,
   projectTitles,
@@ -143,5 +144,26 @@ test("a Project being created in pard is listed last among the Projects, noted a
       ["project:PVT_1", "Roadmap", ["kuxyy", "closed"]],
       ["project:new-project-1", "pard", ["being created"]],
     ],
+  );
+});
+
+test("auto-add's tooltip says when none of the Project's linked repositories is chosen", () => {
+  const p = project("PVT_1", "Planning", { repositories: ["kuxyy/pard"] });
+  assert.equal(
+    autoAddTitle(p, true, ["kuxyy/pard"]),
+    "pard adds the open issues of kuxyy/pard, and new ones as they come, to this Project. Click to turn it off.",
+  );
+  assert.equal(
+    autoAddTitle(p, true, ["kuxyy/other"]),
+    "pard adds nothing yet: none of this Project's linked repositories (kuxyy/pard) is chosen. Choose one to add " +
+      "its open issues. Click to turn it off.",
+  );
+  assert.equal(
+    autoAddTitle(project("PVT_2", "Empty", { repositories: [] }), true, ["kuxyy/pard"]),
+    "pard adds nothing yet: this Project has no linked repository. Click to turn it off.",
+  );
+  assert.equal(
+    autoAddTitle(p, false, []),
+    "Off: pard adds nothing to this Project. Click to add the open issues of kuxyy/pard, and new ones as they come.",
   );
 });

@@ -1,7 +1,7 @@
 # ADR-0013: The Project is the home of the workflow, and pard adds new issues to it
 
 - **Date:** 2026-12-10
-- **Status:** Accepted
+- **Status:** Accepted; decision 7 superseded by [ADR-0017](0017-auto-add-does-not-depend-on-githubs.md) (2026-12-11)
 
 ## Context
 

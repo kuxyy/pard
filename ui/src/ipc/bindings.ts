@@ -117,6 +117,11 @@ export const commands = {
 	 */
 	setAutoAdd: (projectId: string, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_auto_add", { projectId, on }, options),
 	/**
+	 * Chooses the status option new issues of the chosen Project `project_id` get (`null`: the
+	 * Project's default; owner, 2026-12-11): the UI hears it as a `changed` of that Project.
+	 */
+	setInitialStatus: (projectId: string, optionId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_initial_status", { projectId, optionId }, options),
+	/**
 	 * Whether the sources picker's "Create a Project" comes checked: only on the first setup, and
 	 * never again once repositories were saved without a Project.
 	 */
@@ -659,6 +664,15 @@ export type ProjectView_Deserialize = {
 	 */
 	auto_add: boolean,
 	/**
+	 *  The status option id new issues get in it, chosen in Sources (`null`: the first option);
+	 *  it applies while "Item added to project" is off (owner, 2026-12-11).
+	 */
+	initial_status?: string | null,
+	/**  Whether GitHub's "Item added to project" is on: GitHub then decides the initial status. */
+	status_set_by_github: boolean,
+	/**  The status option id that workflow puts on new items, once pard learned it. */
+	github_status?: string | null,
+	/**
 	 *  A Project created or adapted in pard and not settled yet, or the last such change
 	 *  GitHub refused.
 	 */
@@ -700,6 +714,15 @@ export type ProjectView_Serialize = {
 	 *  6). On unless turned off for this Project.
 	 */
 	auto_add: boolean,
+	/**
+	 *  The status option id new issues get in it, chosen in Sources (`null`: the first option);
+	 *  it applies while "Item added to project" is off (owner, 2026-12-11).
+	 */
+	initial_status: string | null,
+	/**  Whether GitHub's "Item added to project" is on: GitHub then decides the initial status. */
+	status_set_by_github: boolean,
+	/**  The status option id that workflow puts on new items, once pard learned it. */
+	github_status: string | null,
 	/**
 	 *  A Project created or adapted in pard and not settled yet, or the last such change
 	 *  GitHub refused.

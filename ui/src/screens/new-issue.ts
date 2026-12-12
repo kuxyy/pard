@@ -55,10 +55,20 @@ export function priorityChoices(project: Project): NewIssueChoice[] {
   return [{ id: null, name: "No priority" }, ...project.priority_options.map((o) => ({ id: o.id, name: o.name }))];
 }
 
-/** The status a new issue starts with: the option meaning Todo, else the first one. */
+/**
+ * The status a new issue starts with: the Project's initial status, from one source (owner,
+ * 2026-12-11). While GitHub's "Item added to project" is on, the status it puts, as pard learned
+ * it (Todo, else the first option, until then); while it is off, the one chosen in Sources, else
+ * the first option.
+ */
 export function defaultStatus(project: Project): string | null {
-  const todo = project.status_options.find((o) => o.meaning === "Todo");
-  return (todo ?? project.status_options[0])?.id ?? null;
+  const find = (id: string | null) => project.status_options.find((o) => o.id === id);
+  const first = project.status_options[0];
+  if (project.status_set_by_github) {
+    const todo = project.status_options.find((o) => o.meaning === "Todo");
+    return (find(project.github_status) ?? todo ?? first)?.id ?? null;
+  }
+  return (find(project.initial_status) ?? first)?.id ?? null;
 }
 
 /** What the form sends, once its title is set. */

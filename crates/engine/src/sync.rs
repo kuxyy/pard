@@ -10,8 +10,10 @@ mod links;
 pub(crate) mod project_items;
 mod scheduler;
 
+#[cfg(test)]
+pub(crate) use scheduler::FOCUSED_MS;
 pub use scheduler::{Attention, InitialPhase, InitialRead, InitialReadListener};
-pub(crate) use scheduler::{FOCUSED_MS, Scheduler, Scope};
+pub(crate) use scheduler::{Scheduler, Scope};
 
 use crate::db::DbError;
 use crate::github::{GithubError, Usage};

@@ -114,6 +114,23 @@ pub(crate) async fn set_auto_add(
     Ok(())
 }
 
+/// Chooses the status option new issues of the chosen Project `project_id` get (`null`: the
+/// Project's default; owner, 2026-12-11): the UI hears it as a `changed` of that Project.
+#[tauri::command]
+pub(crate) async fn set_initial_status(
+    app: AppHandle,
+    state: State<'_, App>,
+    project_id: String,
+    option_id: Option<String>,
+) -> Result<(), String> {
+    let changed = state
+        .engine
+        .set_initial_status(&project_id, option_id)
+        .map_err(|e| e.to_string())?;
+    emit_changed(&app, &changed);
+    Ok(())
+}
+
 /// Whether the sources picker's "Create a Project" comes checked: only on the first setup, and
 /// never again once repositories were saved without a Project.
 #[tauri::command]

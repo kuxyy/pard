@@ -130,6 +130,9 @@ export function project(
     repositories: [...(options.repositories ?? ["kuxyy/pard"])],
     url: "https://github.com/users/kuxyy/projects/1",
     auto_add: true,
+    initial_status: null,
+    status_set_by_github: false,
+    github_status: null,
     write: null,
   };
 }
@@ -152,6 +155,9 @@ export function unreadProject(id: string, title = ""): Project {
     repositories: [],
     url: null,
     auto_add: true,
+    initial_status: null,
+    status_set_by_github: false,
+    github_status: null,
     write: null,
   };
 }

@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ProjectMappingView_Serialize } from "../ipc/bindings.ts";
 import type { Project } from "../store/store.ts";
-import { roleMappings, withRole, type AddableRole, type MappingRole, type RoleMapping } from "./sources-list.ts";
+import {
+  autoAddTitle,
+  roleMappings,
+  withRole,
+  type AddableRole,
+  type MappingRole,
+  type RoleMapping,
+} from "./sources-list.ts";
 
 interface Props {
   project: Project;
@@ -13,6 +20,11 @@ interface Props {
   /** Whether pard adds the linked repositories' open issues to the Project (decision 6). */
   autoAdd: boolean;
   onAutoAdd: (on: boolean) => void;
+  /** The repositories checked in the picker (`owner/name`): auto-add reads only those. */
+  chosenRepos: readonly string[];
+  /** The status option new issues start with (`null`: the Project's default; owner, 2026-12-11). */
+  initialStatus: string | null;
+  onInitialStatus: (optionId: string | null) => void;
   /** Opens the Workflows page of the Project at this URL, where GitHub's auto-add lives. */
   onOpenWorkflows: (url: string) => void;
 }
@@ -28,8 +40,19 @@ interface Props {
  * tells pard's auto-add from GitHub's, with a link to the Project's Workflows page: GitHub's
  * auto-add is never a step, only an option (owner, 2026-12-11).
  */
-export function ProjectMapping({ project, mapping, onChange, onAdd, autoAdd, onAutoAdd, onOpenWorkflows }: Props) {
-  const [open, setOpen] = useState<MappingRole | null>(null);
+export function ProjectMapping({
+  project,
+  mapping,
+  onChange,
+  onAdd,
+  autoAdd,
+  onAutoAdd,
+  chosenRepos,
+  initialStatus,
+  onInitialStatus,
+  onOpenWorkflows,
+}: Props) {
+  const [open, setOpen] = useState<MappingRole | "initial" | null>(null);
   const roles = roleMappings(project, mapping);
   const name = project.title || "the Project";
   const url = project.url;
@@ -75,12 +98,40 @@ export function ProjectMapping({ project, mapping, onChange, onAdd, autoAdd, onA
             type="button"
             className="mapping-button"
             aria-pressed={autoAdd}
-            title={autoAddTitle(project, autoAdd)}
+            title={autoAddTitle(project, autoAdd, chosenRepos)}
             onClick={() => onAutoAdd(!autoAdd)}
           >
             Auto-add: {autoAdd ? "on" : "off"}
           </button>
         </span>
+        {project.status_options.length > 0 && project.status_set_by_github && (
+          <span className="mapping-part">
+            <span className="mapping-separator" aria-hidden="true">
+              {" · "}
+            </span>
+            <span title={SET_BY_GITHUB_TITLE}>Initial status: {setByGithub(project)}</span>
+          </span>
+        )}
+        {project.status_options.length > 0 && !project.status_set_by_github && (
+          <span className="mapping-part">
+            <span className="mapping-separator" aria-hidden="true">
+              {" · "}
+            </span>
+            <RoleButton
+              mapping={initialStatusMapping(project, initialStatus)}
+              noneLabel="Project default"
+              heading="Initial status"
+              title={INITIAL_STATUS_TITLE}
+              open={open === "initial"}
+              onOpen={() => setOpen("initial")}
+              onClose={() => setOpen(null)}
+              onPick={(optionId) => {
+                setOpen(null);
+                if (optionId !== initialStatus) onInitialStatus(optionId);
+              }}
+            />
+          </span>
+        )}
         {project.write?.state === "Rejected" && (
           <span className="mapping-problem" role="alert">
             GitHub refused the change: {project.write.reason}
@@ -90,9 +141,11 @@ export function ProjectMapping({ project, mapping, onChange, onAdd, autoAdd, onA
       {url !== null && (
         <p className="mapping-note" role="note" aria-label={`Auto-add of ${name}`}>
           pard adds issues created outside it on its next sync (about 30 s, up to 5 min in the background), only
-          while it is open, and catches up when it opens. GitHub&apos;s auto-add adds them within seconds, even with
-          pard closed, which matters when agents read the Project; pard then stays out of the repositories it
-          covers.{" "}
+          while it is open, and catches up when it opens. GitHub&apos;s auto-add is optional: it only helps issues
+          enter while pard is closed, which matters when agents read the Project. With pard closed, issues
+          GitHub&apos;s auto-add brings in get GitHub&apos;s status.
+          {project.status_set_by_github &&
+            " GitHub's “Item added to project” sets the initial status; turn it off there to choose it in pard."}{" "}
           <button
             type="button"
             className="mapping-button mapping-link"
@@ -107,15 +160,34 @@ export function ProjectMapping({ project, mapping, onChange, onAdd, autoAdd, onA
   );
 }
 
-/** What the auto-add toggle does, for its tooltip. */
-function autoAddTitle(project: Project, on: boolean): string {
-  const [only] = project.repositories;
-  const repos = project.repositories.length === 1 && only !== undefined ? only : "its linked repositories";
-  const what = `the open issues of ${repos}, and new ones as they come`;
-  return on
-    ? `pard adds ${what}, to this Project. Click to turn it off.`
-    : `Off: pard adds nothing to this Project. Click to add ${what}.`;
+/** The initial status as a role of the line: the Project's status options to pick from. */
+function initialStatusMapping(project: Project, initialStatus: string | null): RoleMapping {
+  const chosen = project.status_options.find((o) => o.id === initialStatus);
+  return {
+    role: "status",
+    label: "Initial status",
+    fieldId: chosen?.id ?? null,
+    fieldName: chosen?.name ?? null,
+    choices: project.status_options.map((o) => ({ id: o.id, name: o.name })),
+    canAdd: false,
+  };
 }
+
+/** The initial status GitHub's "Item added to project" puts, as pard learned it. */
+function setByGithub(project: Project): string {
+  const learned = project.status_options.find((o) => o.id === project.github_status);
+  return learned === undefined ? "Set by GitHub" : `Set by GitHub: ${learned.name}`;
+}
+
+const SET_BY_GITHUB_TITLE =
+  "GitHub's \"Item added to project\" is on for this Project, so GitHub sets the status of every new item and " +
+  "pard sends none; new issues start on the status pard saw it put. Turn it off on the Project's Workflows page " +
+  "to choose the initial status in pard.";
+
+const INITIAL_STATUS_TITLE =
+  "The status new issues start with in this Project: the new-issue form starts on it, and pard's auto-add " +
+  "sets it on every issue it adds whose status is still empty. Project default: the first option, the " +
+  "Project's default.";
 
 /** What an added field comes with, for the button's tooltip. */
 const ADD_WHAT = {
@@ -126,19 +198,26 @@ const ADD_WHAT = {
 
 interface RoleProps {
   mapping: RoleMapping;
+  /** What the menu's first entry, and the button with nothing picked, say; "None" by default. */
+  noneLabel?: string;
+  /** The menu's heading; "<label> field" by default. */
+  heading?: string;
+  /** The button's tooltip, instead of the field role's. */
+  title?: string;
   open: boolean;
   onOpen: () => void;
   onClose: () => void;
   onPick: (fieldId: string | null) => void;
 }
 
-function RoleButton({ mapping, open, onOpen, onClose, onPick }: RoleProps) {
+function RoleButton({ mapping, noneLabel, heading, title, open, onOpen, onClose, onPick }: RoleProps) {
   const { label, fieldId, fieldName, choices } = mapping;
-  const options = [{ id: null, name: "None" }, ...choices];
+  const options = [{ id: null, name: noneLabel ?? "None" }, ...choices];
   const [at, setAt] = useState(0);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const missing = fieldId === null;
+  // Nothing picked is a missing field only for a field role.
+  const missing = fieldId === null && noneLabel === undefined;
 
   const show = () => {
     setAt(Math.max(0, options.findIndex((o) => o.id === fieldId)));
@@ -207,17 +286,18 @@ function RoleButton({ mapping, open, onOpen, onClose, onPick }: RoleProps) {
         aria-haspopup="menu"
         aria-expanded={open}
         title={
-          missing
+          title ??
+          (missing
             ? `No field plays ${label.toLowerCase()} in this Project. Click to pick one; saving works without it.`
-            : `Change the field that plays ${label.toLowerCase()}`
+            : `Change the field that plays ${label.toLowerCase()}`)
         }
         onClick={() => (open ? onClose() : show())}
       >
-        {label}: {fieldName ?? "not found"}
+        {label}: {fieldName ?? noneLabel ?? "not found"}
       </button>
       {open && (
         <div ref={menu} className="menu mapping-menu" role="menu" aria-label={label} onKeyDown={onMenuKey}>
-          <div className="menu-heading">{label} field</div>
+          <div className="menu-heading">{heading ?? `${label} field`}</div>
           {options.map((o, index) => (
             <div
               key={o.id ?? ""}
