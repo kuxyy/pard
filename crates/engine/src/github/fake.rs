@@ -1608,6 +1608,11 @@ impl FakeGithub {
         self.lock().notifications.set_read_error(error);
     }
 
+    /// The next request for notifications page `page` fails with `error`, once.
+    pub fn fail_notifications_page_once(&self, page: u32, error: GithubError) {
+        self.lock().notifications.fail_page_once(page, error);
+    }
+
     pub fn fail_mark_notification_read(&self, error: GithubError) {
         self.lock().notifications.push_mark_read_failure(error);
     }

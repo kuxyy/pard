@@ -15,6 +15,8 @@ pub(super) struct FakeNotifications {
     poll_interval_secs: Option<u64>,
     page_size: Option<usize>,
     read_error: Option<GithubError>,
+    /// One-shot failures by page number, for a read that fails part way.
+    page_failures: BTreeMap<u32, GithubError>,
     mark_read_failures: VecDeque<GithubError>,
 }
 
@@ -26,6 +28,7 @@ impl Default for FakeNotifications {
             poll_interval_secs: Some(60),
             page_size: None,
             read_error: None,
+            page_failures: BTreeMap::new(),
             mark_read_failures: VecDeque::new(),
         }
     }
@@ -49,6 +52,10 @@ impl FakeNotifications {
         self.read_error = error;
     }
 
+    pub(super) fn fail_page_once(&mut self, page: u32, error: GithubError) {
+        self.page_failures.insert(page, error);
+    }
+
     pub(super) fn push_mark_read_failure(&mut self, error: GithubError) {
         self.mark_read_failures.push_back(error);
     }
@@ -58,11 +65,14 @@ impl FakeNotifications {
     }
 
     pub(super) fn list(
-        &self,
+        &mut self,
         query: &NotificationsQuery,
     ) -> Result<Metered<NotificationsResponse>, GithubError> {
         if let Some(err) = &self.read_error {
             return Err(err.clone());
+        }
+        if let Some(err) = self.page_failures.remove(&query.page) {
+            return Err(err);
         }
         let etag = format!("\"notif-v{}-p{}-{}\"", self.rev, query.page, query.all);
         if query.etag.as_deref() == Some(etag.as_str()) {

@@ -745,3 +745,62 @@ async fn combines_sources_only_for_same_occurrence_and_pages_all_notifications()
             .any(|r| r.reason == InboxReason::CheckFailed)
     );
 }
+
+#[tokio::test]
+async fn a_notifications_read_failing_on_page_two_keeps_its_cost_and_poll_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.set_notifications_page_size(2);
+    github.set_notifications_poll_interval(Some(120));
+    for (id, minute) in [("1001", "03"), ("1002", "02"), ("1003", "01")] {
+        github.put_notification(thread(
+            id,
+            "mention",
+            "Issue",
+            &format!("Thread {id}"),
+            true,
+            &format!("2026-12-13T00:{minute}:00Z"),
+        ));
+    }
+    github.fail_notifications_page_once(2, GithubError::Network("connection reset".into()));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+
+    let github_before = github.spent();
+    let first = engine.advance(Attention::Focused).await;
+    assert_eq!(first.failed.len(), 1, "the read failed on page 2");
+    assert_eq!(first.failed[0].what, "notifications");
+    assert_eq!(
+        first.spent.rest_requests,
+        github.spent().rest_requests - github_before.rest_requests,
+        "page 1 was spent and counts in the Budget"
+    );
+    let snap = engine.snapshot().unwrap();
+    assert!(snap.inbox.iter().any(|r| r.key == "1001"), "page 1 is kept");
+    assert!(
+        !snap.inbox.iter().any(|r| r.key == "1003"),
+        "page 2 never came"
+    );
+
+    // Page 1 advertised X-Poll-Interval: 120, so the retry waits 120 s, not 60 s.
+    clock.advance(60_000);
+    let before_retry = github.calls_len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.count_calls_since(before_retry, |c| c == "list_notifications"),
+        0,
+        "the advertised interval survives a failed page"
+    );
+
+    // The cursor did not move: the retry reads every page again instead of a 304.
+    clock.advance(60_000);
+    let retry = engine.advance(Attention::Focused).await;
+    assert_eq!(retry.failed, []);
+    assert_eq!(
+        github.count_calls_since(before_retry, |c| c == "list_notifications"),
+        2,
+        "no ETag was saved from the failed read"
+    );
+    let snap = engine.snapshot().unwrap();
+    assert!(snap.inbox.iter().any(|r| r.key == "1003"));
+}

@@ -1370,6 +1370,7 @@ fn failure_cause(error: sync::SyncError) -> FailureCause {
     match error {
         sync::SyncError::Github(e) => FailureCause::Github(e),
         sync::SyncError::Db(e) => FailureCause::Storage(e.to_string()),
+        sync::SyncError::Partial(partial) => failure_cause(partial.error),
     }
 }
 
