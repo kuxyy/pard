@@ -73,6 +73,8 @@ pub(crate) enum Scope {
     Releases(RepoRef),
     Tags(RepoRef),
     Milestones(RepoRef),
+    ActionsWorkflows(RepoRef),
+    ActionsRuns(RepoRef),
 }
 
 /// Issues, comments and Project items: an agent's change shows up within 30 s while focused (PRD), so
@@ -83,6 +85,10 @@ pub(crate) const BACKGROUND_MS: i64 = 5 * 60_000;
 /// Notifications minimum focused poll interval (60 s, or higher when GitHub advertises
 /// `X-Poll-Interval`).
 pub(crate) const NOTIFICATIONS_FOCUSED_MS: i64 = 60_000;
+
+/// Active Actions runs refresh within 15 s under normal budget (PRD / M9 contract): 10 s leaves
+/// headroom for the read itself.
+pub(crate) const ACTIONS_ACTIVE_FOCUSED_MS: i64 = 10_000;
 
 /// Links are read again in full, so they get a long interval (architecture.md › Sync).
 pub(crate) const LINKS_FOCUSED_MS: i64 = 10 * 60_000;
@@ -104,6 +110,8 @@ impl Scope {
             Scope::Releases(repo) => format!("releases of {}", repo.full_name()),
             Scope::Tags(repo) => format!("tags of {}", repo.full_name()),
             Scope::Milestones(repo) => format!("milestones of {}", repo.full_name()),
+            Scope::ActionsWorkflows(repo) => format!("workflows of {}", repo.full_name()),
+            Scope::ActionsRuns(repo) => format!("runs of {}", repo.full_name()),
         }
     }
 
@@ -118,15 +126,24 @@ impl Scope {
             Scope::Releases(repo) => (releases::RELEASES_READER, repo.full_name()),
             Scope::Tags(repo) => (releases::TAGS_READER, repo.full_name()),
             Scope::Milestones(repo) => (releases::MILESTONES_READER, repo.full_name()),
+            Scope::ActionsWorkflows(repo) => {
+                (crate::actions::sync::READER_WORKFLOWS, repo.full_name())
+            }
+            Scope::ActionsRuns(repo) => (crate::actions::sync::READER_RUNS, repo.full_name()),
         }
     }
 
-    /// Whether its first read is shown as initial-read progress. Releases, tags and milestones
-    /// are long-interval background reads (milestone 10) and never hold up the issue list.
-    fn shows_initial_progress(&self) -> bool {
+    /// Whether the main screen's initial read lists it. Releases, tags and milestones are
+    /// long-interval background reads (milestone 10), and Actions have their own screen
+    /// (milestone 9): neither holds back "Reading your issues".
+    fn in_initial_read(&self) -> bool {
         !matches!(
             self,
-            Scope::Releases(_) | Scope::Tags(_) | Scope::Milestones(_)
+            Scope::Releases(_)
+                | Scope::Tags(_)
+                | Scope::Milestones(_)
+                | Scope::ActionsWorkflows(_)
+                | Scope::ActionsRuns(_)
         )
     }
 
@@ -139,7 +156,9 @@ impl Scope {
             | Scope::Notifications
             | Scope::Releases(_)
             | Scope::Tags(_)
-            | Scope::Milestones(_) => RateResource::Rest,
+            | Scope::Milestones(_)
+            | Scope::ActionsWorkflows(_)
+            | Scope::ActionsRuns(_) => RateResource::Rest,
             Scope::Links(_) => RateResource::Graphql,
         }
     }
@@ -147,11 +166,19 @@ impl Scope {
     fn base_interval(&self, attention: Attention, notifications_poll_ms: i64) -> i64 {
         match (self, attention) {
             (
-                Scope::Links(_) | Scope::Releases(_) | Scope::Tags(_) | Scope::Milestones(_),
+                Scope::Links(_)
+                | Scope::Releases(_)
+                | Scope::Tags(_)
+                | Scope::Milestones(_)
+                | Scope::ActionsWorkflows(_),
                 Attention::Focused,
             ) => LINKS_FOCUSED_MS,
             (
-                Scope::Links(_) | Scope::Releases(_) | Scope::Tags(_) | Scope::Milestones(_),
+                Scope::Links(_)
+                | Scope::Releases(_)
+                | Scope::Tags(_)
+                | Scope::Milestones(_)
+                | Scope::ActionsWorkflows(_),
                 Attention::Background,
             ) => LINKS_BACKGROUND_MS,
             (Scope::Notifications, Attention::Focused) => {
@@ -230,7 +257,9 @@ impl Scheduler {
             | Scope::Releases(_)
             | Scope::Tags(_)
             | Scope::Milestones(_)
-            | Scope::Notifications => None,
+            | Scope::Notifications
+            | Scope::ActionsWorkflows(_)
+            | Scope::ActionsRuns(_) => None,
         };
         scope.describe(title)
     }
@@ -267,7 +296,7 @@ impl Scheduler {
         let all: Vec<InitialRead> = self
             .scopes
             .iter()
-            .filter(|scope| scope.shows_initial_progress())
+            .filter(|scope| scope.in_initial_read())
             .map(|scope| {
                 let (phase, so_far) = match reading {
                     Some((current, so_far)) if current == scope => (InitialPhase::Reading, so_far),
@@ -299,10 +328,28 @@ impl Scheduler {
 
     /// When `scope` is due: its last read plus its interval, stretched by the Budget, or later
     /// while it is held. Never read: now.
-    fn due(&self, scope: &Scope, attention: Attention, stretch: i64, now: Timestamp) -> Timestamp {
-        let regular = self.last_read.get(scope).map_or(now, |last| {
-            Timestamp(last.0 + scope.base_interval(attention, self.notifications_poll_ms) * stretch)
-        });
+    fn due(
+        &self,
+        storage: &Storage,
+        scope: &Scope,
+        attention: Attention,
+        stretch: i64,
+        now: Timestamp,
+    ) -> Timestamp {
+        let base_ms = match (scope, attention) {
+            (Scope::ActionsRuns(repo), Attention::Focused)
+                if !crate::actions::storage::read_active_run_ids(&storage.cache_reader, repo)
+                    .unwrap_or_default()
+                    .is_empty() =>
+            {
+                ACTIONS_ACTIVE_FOCUSED_MS
+            }
+            _ => scope.base_interval(attention, self.notifications_poll_ms),
+        };
+        let regular = self
+            .last_read
+            .get(scope)
+            .map_or(now, |last| Timestamp(last.0 + base_ms * stretch));
         self.held_until(scope, now)
             .map_or(regular, |held| regular.max(held))
     }
@@ -382,6 +429,15 @@ impl Scheduler {
                 releases::read_milestones(github, cache, repo, on_page).await?,
                 None,
             )),
+            Scope::ActionsWorkflows(repo) => Ok((
+                crate::actions::sync::read_workflows(github, storage, repo, on_page).await?,
+                None,
+            )),
+            Scope::ActionsRuns(repo) => Ok((
+                crate::actions::sync::read_runs(github, storage, repo, self.clock.now(), on_page)
+                    .await?,
+                None,
+            )),
         }
     }
 
@@ -397,7 +453,7 @@ impl Scheduler {
             Scope::ProjectItems(project) => self.layout_due(project, attention, now),
             _ => false,
         };
-        if self.is_done(scope) {
+        if self.is_done(scope) || !scope.in_initial_read() {
             return self.read(storage, scope, refresh, &|_| {}).await;
         }
         let latest = std::sync::Mutex::new(SoFar::default());
@@ -431,14 +487,18 @@ impl Scheduler {
             failed: Vec::new(),
         };
         self.load_initial(cache);
-        if self.scopes.iter().any(|scope| !self.is_done(scope)) {
+        if self
+            .scopes
+            .iter()
+            .any(|scope| scope.in_initial_read() && !self.is_done(scope))
+        {
             self.report(None);
         }
         let stretch = self.budget.stretch(now);
         let due: Vec<Scope> = self
             .scopes
             .iter()
-            .filter(|scope| self.due(scope, attention, stretch, now) <= now)
+            .filter(|scope| self.due(storage, scope, attention, stretch, now) <= now)
             .cloned()
             .collect();
         let mut fresh = Vec::new();
@@ -485,7 +545,7 @@ impl Scheduler {
         advanced.next_wake = self
             .scopes
             .iter()
-            .map(|scope| self.due(scope, attention, stretch, now))
+            .map(|scope| self.due(storage, scope, attention, stretch, now))
             .min()
             .unwrap_or(Timestamp(now.0 + BACKGROUND_MS));
         advanced

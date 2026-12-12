@@ -143,7 +143,7 @@ function focusesControl(target: HTMLElement | null): boolean {
 const OVERSCAN = 8;
 
 const NO_COMMENTS: Store["comments"] = new Map();
-const NO_INBOX: Store["inbox"] = new Map();
+
 /** Avatars shown in a row at most; the rest are named in the row's tooltip. */
 const ROW_AVATARS = 3;
 /** The filter menus' "no filter" value: a label, priority or cycle can be any text, but not this. */
@@ -222,19 +222,10 @@ export function IssueList({
     (isBoard ? boardRef.current : scroller.current)?.focus();
   }, [isBoard]);
 
-  // The list does not show comments or the Inbox: a comment or a notification leaves it as it is.
+  // The list does not show comments or Actions: a change to them leaves it as it is.
   const { issues: issueMap, items, projects: projectMap } = store;
   const listed = useMemo(
-    (): Store => ({
-      issues: issueMap,
-      items,
-      projects: projectMap,
-      comments: NO_COMMENTS,
-      releases: EMPTY_STORE.releases,
-      tags: EMPTY_STORE.tags,
-      milestones: EMPTY_STORE.milestones,
-      inbox: NO_INBOX,
-    }),
+    (): Store => ({ ...EMPTY_STORE, issues: issueMap, items, projects: projectMap, comments: NO_COMMENTS }),
     [issueMap, items, projectMap],
   );
 

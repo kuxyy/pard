@@ -22,6 +22,7 @@ use crate::model::{
     RemoteProject, RemoteProjectItem, RepoIssueOptions, RepoRef,
 };
 
+pub mod actions;
 mod notifications;
 mod projects;
 mod releases;
@@ -92,6 +93,8 @@ struct State {
     notifications: notifications::FakeNotifications,
     /// Release, tag, milestone, comparison and notes state (`fake::releases`).
     releases: BTreeMap<RepoRef, releases::RepoReleases>,
+    /// Actions state (`fake::actions`).
+    actions: actions::ActionsState,
     /// Monotonic revisions for O(1) 304 ETag caching across unchanged polls.
     project_rev: u64,
     write_rev: u64,
@@ -1452,6 +1455,140 @@ impl Github for FakeGithub {
     ) -> BoxFuture<'_, Result<Metered<Option<crate::releases::RemoteRelease>>, GithubError>> {
         Box::pin(async move { releases::get_release(self, repo, database_id) })
     }
+
+    fn list_workflows(
+        &self,
+        query: super::WorkflowsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::WorkflowsPage>>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let result = state.actions.list_workflows(query)?;
+            state.calls.push(("list_workflows", result.usage));
+            Ok(result)
+        })
+    }
+
+    fn list_workflow_runs(
+        &self,
+        query: super::WorkflowRunsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::WorkflowRunsPage>>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let result = state.actions.list_runs(query)?;
+            state.calls.push(("list_workflow_runs", result.usage));
+            Ok(result)
+        })
+    }
+
+    fn get_workflow_run(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<crate::actions::model::WorkflowRun>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let result = state.actions.get_run(&repo, run_id)?;
+            state.calls.push(("get_workflow_run", result.usage));
+            Ok(result)
+        })
+    }
+
+    fn list_run_jobs(
+        &self,
+        query: super::RunJobsQuery,
+    ) -> BoxFuture<'_, Result<Metered<super::RunJobsPage>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let result = state.actions.list_jobs(query)?;
+            state.calls.push(("list_run_jobs", result.usage));
+            Ok(result)
+        })
+    }
+
+    fn get_workflow_file(
+        &self,
+        repo: RepoRef,
+        path: String,
+        git_ref: String,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let result = state.actions.get_workflow_file(&repo, &path, &git_ref)?;
+            state.calls.push(("get_workflow_file", result.usage));
+            Ok(result)
+        })
+    }
+
+    fn dispatch_workflow(
+        &self,
+        dispatch: super::WorkflowDispatchCall,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let result = state.actions.dispatch_workflow(dispatch)?;
+            state.calls.push(("dispatch_workflow", result.usage));
+            Ok(result)
+        })
+    }
+
+    fn rerun_workflow_run(
+        &self,
+        rerun: super::RerunWorkflowCall,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let result = state.actions.rerun_workflow_run(rerun)?;
+            state.calls.push(("rerun_workflow_run", result.usage));
+            Ok(result)
+        })
+    }
+
+    fn cancel_workflow_run(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let result = state.actions.cancel_workflow_run(repo, run_id)?;
+            state.calls.push(("cancel_workflow_run", result.usage));
+            Ok(result)
+        })
+    }
+
+    fn get_job_log_redirect(
+        &self,
+        repo: RepoRef,
+        job_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let result = state.actions.get_job_log_redirect(repo, job_id)?;
+            state.calls.push(("get_job_log_redirect", result.usage));
+            Ok(result)
+        })
+    }
+
+    fn head_signed_url(
+        &self,
+        signed_url: String,
+    ) -> BoxFuture<'_, Result<super::SignedHeadResponse, GithubError>> {
+        Box::pin(async move { self.lock().actions.head_signed_url(&signed_url) })
+    }
+
+    fn get_signed_url_range(
+        &self,
+        signed_url: String,
+        start: u64,
+        end: u64,
+        max_bytes: u64,
+    ) -> BoxFuture<'_, Result<super::SignedRangeResponse, GithubError>> {
+        Box::pin(async move {
+            self.lock()
+                .actions
+                .get_signed_url_range(signed_url, start, end, max_bytes)
+        })
+    }
 }
 
 impl FakeGithub {
@@ -1477,6 +1614,63 @@ impl FakeGithub {
 
     pub fn notification(&self, thread_id: &str) -> Option<crate::inbox::RemoteNotification> {
         self.lock().notifications.get(thread_id).cloned()
+    }
+
+    pub fn add_repo(&self, repo: RepoRef) {
+        self.lock().repos.entry(repo).or_default();
+    }
+
+    pub fn put_workflow(&self, workflow: crate::actions::model::Workflow) {
+        self.lock().actions.put_workflow(workflow);
+    }
+
+    pub fn put_workflow_file(&self, repo: RepoRef, path: &str, git_ref: &str, yaml: &str) {
+        self.lock().actions.put_workflow_file(
+            repo,
+            path.to_string(),
+            git_ref.to_string(),
+            yaml.to_string(),
+        );
+    }
+
+    pub fn put_run(&self, run: crate::actions::model::WorkflowRun) {
+        self.lock().actions.put_run(run);
+    }
+
+    pub fn put_job(&self, job: crate::actions::model::WorkflowJob) {
+        self.lock().actions.put_job(job);
+    }
+
+    pub fn put_job_log(&self, repo: RepoRef, job_id: u64, log: actions::FakeJobLog) {
+        self.lock().actions.put_job_log(repo, job_id, log);
+    }
+
+    pub fn set_actions_runs_page_size(&self, size: usize) {
+        self.lock().actions.runs_page_size = Some(size);
+    }
+
+    pub fn fail_next_actions_command(&self, error: GithubError) {
+        self.lock().actions.next_command_errors.push_back(error);
+    }
+
+    pub fn fail_next_actions_read(&self, error: GithubError) {
+        self.lock().actions.next_read_errors.push_back(error);
+    }
+
+    pub fn actions_dispatches(&self) -> Vec<super::WorkflowDispatchCall> {
+        self.lock().actions.dispatches.clone()
+    }
+
+    pub fn actions_reruns(&self) -> Vec<super::RerunWorkflowCall> {
+        self.lock().actions.reruns.clone()
+    }
+
+    pub fn actions_cancels(&self) -> Vec<(RepoRef, u64)> {
+        self.lock().actions.cancels.clone()
+    }
+
+    pub fn actions_range_requests(&self) -> Vec<(String, u64, u64, u64)> {
+        self.lock().actions.range_requests.clone()
     }
 }
 

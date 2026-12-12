@@ -1,4 +1,8 @@
 import type {
+  ActionsCommandStatusView_Serialize,
+  ActionsRunTransitionView,
+  ActionsRunView_Serialize,
+  ActionsWorkflowView,
   CommentView_Serialize,
   Entity,
   InboxItemView_Serialize,
@@ -32,6 +36,10 @@ export type Release = ReleaseView_Serialize;
 export type Tag = TagView;
 /** A GitHub milestone in a chosen repository (M10). */
 export type RepoMilestone = RepoMilestoneView_Serialize;
+export type ActionsWorkflow = ActionsWorkflowView;
+export type ActionsRun = ActionsRunView_Serialize;
+export type ActionsCommandStatus = ActionsCommandStatusView_Serialize;
+export type ActionsRunTransition = ActionsRunTransitionView;
 
 /**
  * The workspace entities in memory (ADR-0006): loaded once from the engine's `snapshot`, then
@@ -56,6 +64,14 @@ export interface Store {
   readonly tags: ReadonlyMap<string, Tag>;
   /** By `node_id` (M10). */
   readonly milestones: ReadonlyMap<string, RepoMilestone>;
+  /** Actions workflows keyed by `repo:id`. */
+  readonly actionsWorkflows: ReadonlyMap<string, ActionsWorkflow>;
+  /** Actions runs keyed by `repo:id`. */
+  readonly actionsRuns: ReadonlyMap<string, ActionsRun>;
+  /** Actions command acceptance statuses keyed by `action_id`. */
+  readonly actionsCommands: ReadonlyMap<string, ActionsCommandStatus>;
+  /** Actions run transitions keyed by `key`. */
+  readonly actionsTransitions: ReadonlyMap<string, ActionsRunTransition>;
 }
 
 export const EMPTY_STORE: Store = {
@@ -67,6 +83,10 @@ export const EMPTY_STORE: Store = {
   releases: new Map(),
   tags: new Map(),
   milestones: new Map(),
+  actionsWorkflows: new Map(),
+  actionsRuns: new Map(),
+  actionsCommands: new Map(),
+  actionsTransitions: new Map(),
 };
 
 /** A store with exactly what the snapshot holds. */
@@ -80,6 +100,10 @@ export function loadStore(snapshot: Snapshot): Store {
     releases: new Map((snapshot.releases ?? []).map((r) => [r.node_id, r])),
     tags: new Map((snapshot.tags ?? []).map((t) => [t.key, t])),
     milestones: new Map((snapshot.milestones ?? []).map((m) => [m.node_id, m])),
+    actionsWorkflows: new Map((snapshot.actions_workflows ?? []).map((w) => [`${w.repo}:${w.id}`, w])),
+    actionsRuns: new Map((snapshot.actions_runs ?? []).map((r) => [`${r.repo}:${r.id}`, r])),
+    actionsCommands: new Map((snapshot.actions_commands ?? []).map((c) => [c.action_id, c])),
+    actionsTransitions: new Map((snapshot.actions_transitions ?? []).map((t) => [t.key, t])),
   };
 }
 
@@ -111,6 +135,26 @@ export function applyFetched(store: Store, entity: Entity, ids: readonly string[
     case "ReleaseComparisons":
     case "ReleaseNotes":
       return store;
+    case "ActionsWorkflows":
+      return {
+        ...store,
+        actionsWorkflows: patch(store.actionsWorkflows, ids, fetched.actions_workflows ?? [], (w) => `${w.repo}:${w.id}`),
+      };
+    case "ActionsRuns":
+      return {
+        ...store,
+        actionsRuns: patch(store.actionsRuns, ids, fetched.actions_runs ?? [], (r) => `${r.repo}:${r.id}`),
+      };
+    case "ActionsCommands":
+      return {
+        ...store,
+        actionsCommands: patch(store.actionsCommands, ids, fetched.actions_commands ?? [], (c) => c.action_id),
+      };
+    case "ActionsTransitions":
+      return {
+        ...store,
+        actionsTransitions: patch(store.actionsTransitions, ids, fetched.actions_transitions ?? [], (t) => t.key),
+      };
   }
 }
 

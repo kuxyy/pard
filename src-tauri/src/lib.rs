@@ -2,6 +2,7 @@
 //! token in the OS keychain and drives the engine's time with the `advance` loop.
 //! No business rules and no SQL here; those live in the engine.
 
+mod actions;
 mod comments;
 mod inbox;
 mod keychain;
@@ -125,6 +126,10 @@ pub enum Entity {
     ReleaseComparisons,
     /// Release generated notes updated by `advance` (M10).
     ReleaseNotes,
+    ActionsWorkflows,
+    ActionsRuns,
+    ActionsCommands,
+    ActionsTransitions,
 }
 
 impl Entity {
@@ -141,6 +146,10 @@ impl Entity {
             engine::Entity::Milestones => Entity::Milestones,
             engine::Entity::ReleaseComparisons => Entity::ReleaseComparisons,
             engine::Entity::ReleaseNotes => Entity::ReleaseNotes,
+            engine::Entity::ActionsWorkflows => Entity::ActionsWorkflows,
+            engine::Entity::ActionsRuns => Entity::ActionsRuns,
+            engine::Entity::ActionsCommands => Entity::ActionsCommands,
+            engine::Entity::ActionsTransitions => Entity::ActionsTransitions,
         }
     }
 
@@ -157,6 +166,10 @@ impl Entity {
             Entity::Milestones => engine::Entity::Milestones,
             Entity::ReleaseComparisons => engine::Entity::ReleaseComparisons,
             Entity::ReleaseNotes => engine::Entity::ReleaseNotes,
+            Entity::ActionsWorkflows => engine::Entity::ActionsWorkflows,
+            Entity::ActionsRuns => engine::Entity::ActionsRuns,
+            Entity::ActionsCommands => engine::Entity::ActionsCommands,
+            Entity::ActionsTransitions => engine::Entity::ActionsTransitions,
         }
     }
 }
@@ -638,7 +651,7 @@ pub struct CommentView {
 }
 
 /// The store's entities: all of them from `snapshot`, the ids asked for from `fetch`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Type)]
 pub struct SnapshotView {
     pub issues: Vec<IssueView>,
     pub project_items: Vec<ProjectItemView>,
@@ -654,6 +667,26 @@ pub struct SnapshotView {
     pub tags: Vec<releases::TagView>,
     /// The chosen repositories' milestones (M10).
     pub milestones: Vec<releases::RepoMilestoneView>,
+    /// Actions workflows for the chosen repositories.
+    // Optional in the bindings so snapshots without Actions (older fixtures, other screens) stay
+    // valid; the store reads a missing list as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions_workflows: Vec<actions::ActionsWorkflowView>,
+    /// Actions runs for the chosen repositories (never includes log text).
+    // Optional in the bindings so snapshots without Actions (older fixtures, other screens) stay
+    // valid; the store reads a missing list as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions_runs: Vec<actions::ActionsRunView>,
+    /// Actions command acceptance statuses (separate from run state).
+    // Optional in the bindings so snapshots without Actions (older fixtures, other screens) stay
+    // valid; the store reads a missing list as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions_commands: Vec<actions::ActionsCommandStatusView>,
+    /// Typed Actions run failure/stuck transitions for M8 Inbox.
+    // Optional in the bindings so snapshots without Actions (older fixtures, other screens) stay
+    // valid; the store reads a missing list as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions_transitions: Vec<actions::ActionsRunTransitionView>,
 }
 
 impl SnapshotView {
@@ -738,6 +771,26 @@ impl SnapshotView {
             releases: snapshot.releases.into_iter().map(Into::into).collect(),
             tags: snapshot.tags.into_iter().map(Into::into).collect(),
             milestones: snapshot.milestones.into_iter().map(Into::into).collect(),
+            actions_workflows: snapshot
+                .actions_workflows
+                .into_iter()
+                .map(actions::ActionsWorkflowView::from_engine)
+                .collect(),
+            actions_runs: snapshot
+                .actions_runs
+                .into_iter()
+                .map(actions::ActionsRunView::from_engine)
+                .collect(),
+            actions_commands: snapshot
+                .actions_commands
+                .into_iter()
+                .map(actions::ActionsCommandStatusView::from_engine)
+                .collect(),
+            actions_transitions: snapshot
+                .actions_transitions
+                .into_iter()
+                .map(actions::ActionsRunTransitionView::from_engine)
+                .collect(),
         }
     }
 }
@@ -1518,7 +1571,15 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             releases::create_release_draft,
             releases::edit_release_draft,
             releases::publish_release,
-            releases::discard_release_draft
+            releases::discard_release_draft,
+            actions::actions_request_run_detail,
+            actions::actions_request_log_tail,
+            actions::actions_request_dispatch_schema,
+            actions::actions_run_detail,
+            actions::actions_dispatch_schema,
+            actions::actions_dispatch_workflow,
+            actions::actions_rerun_workflow_run,
+            actions::actions_cancel_workflow_run
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
@@ -2093,6 +2154,10 @@ mod tests {
             Entity::Links,
             Entity::Projects,
             Entity::Comments,
+            Entity::ActionsWorkflows,
+            Entity::ActionsRuns,
+            Entity::ActionsCommands,
+            Entity::ActionsTransitions,
         ] {
             assert_eq!(Entity::from_engine(entity.to_engine()), entity);
         }

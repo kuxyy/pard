@@ -1,0 +1,383 @@
+//! Actions control commands (`workflow_dispatch`, re-run all / failed jobs, cancel).
+//!
+//! Validation runs before queueing so invalid inputs or stale attempts queue nothing.
+//! Acceptance (`204`, `201`, `202`) is recorded separately from actual run state; the next
+//! scheduled Actions read supplies actual runs and conclusions.
+//! Lost responses (`NoAnswer`) become `Unknown` and are never automatically replayed.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use super::dispatch::resolve_and_validate_inputs;
+use super::model::{
+    ActionsCommandKind, ActionsCommandState, ActionsCommandStatus, RerunMode, RunConclusion,
+    WorkflowDispatchSchema,
+};
+use super::storage;
+use crate::clock::Timestamp;
+use crate::db::{DbError, Storage};
+use crate::github::{Github, GithubError, RerunWorkflowCall, Usage, WorkflowDispatchCall};
+use crate::model::RepoRef;
+use crate::replica::Changed;
+use crate::replica::write_queue::{self, MutationId};
+use crate::send::{ActionError, Mutation};
+
+/// Actions mutations queued in `state.db` (`write_queue`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "actions_kind", rename_all = "snake_case")]
+pub(crate) enum ActionsMutation {
+    DispatchWorkflow {
+        repo: RepoRef,
+        workflow_id: u64,
+        git_ref: String,
+        inputs: BTreeMap<String, String>,
+    },
+    RerunWorkflowRun {
+        repo: RepoRef,
+        run_id: u64,
+        observed_attempt: u32,
+        mode: RerunMode,
+    },
+    CancelWorkflowRun {
+        repo: RepoRef,
+        run_id: u64,
+        observed_attempt: u32,
+    },
+}
+
+/// Validates and queues a `workflow_dispatch` command. Queues nothing on validation failure.
+pub(crate) fn propose_dispatch(
+    storage: &Storage,
+    now: Timestamp,
+    repo: RepoRef,
+    workflow_id: u64,
+    git_ref: String,
+    inputs: BTreeMap<String, String>,
+    schema: &WorkflowDispatchSchema,
+) -> Result<(MutationId, Changed), ActionError> {
+    let wf =
+        storage::read_workflow(&storage.cache_reader, &repo, workflow_id)?.ok_or_else(|| {
+            ActionError::NotFound(format!("workflow {workflow_id} in {}", repo.full_name()))
+        })?;
+    if !wf.dispatchable && !schema.dispatchable {
+        return Err(ActionError::Invalid(format!(
+            "workflow '{}' does not support manual dispatch",
+            wf.name
+        )));
+    }
+    let validated = resolve_and_validate_inputs(schema, &git_ref, &inputs)
+        .map_err(|e| ActionError::Invalid(e.to_string()))?;
+
+    let mutation = Mutation::Actions(ActionsMutation::DispatchWorkflow {
+        repo: repo.clone(),
+        workflow_id,
+        git_ref,
+        inputs: validated,
+    });
+    let payload = serde_json::to_string(&mutation)
+        .map_err(|e| ActionError::Invalid(format!("could not serialize dispatch: {e}")))?;
+    let id = write_queue::enqueue(&storage.state, payload)?;
+    storage::save_command_status(
+        &storage.state,
+        ActionsCommandStatus {
+            action_id: id.0,
+            repo,
+            workflow_id: Some(workflow_id),
+            run_id: None,
+            attempt: None,
+            kind: ActionsCommandKind::Dispatch,
+            state: ActionsCommandState::Pending,
+            updated_at: now.0,
+        },
+    )?;
+    let mut changed = Changed::default();
+    changed.actions_commands.push(id.0.to_string());
+    Ok((id, changed))
+}
+
+/// Validates and queues a re-run command (`All` or `FailedJobs`).
+/// Requires a completed current attempt, rejects a stale attempt, and requires failures for
+/// `FailedJobs` mode.
+pub(crate) fn propose_rerun(
+    storage: &Storage,
+    now: Timestamp,
+    repo: RepoRef,
+    run_id: u64,
+    observed_attempt: u32,
+    mode: RerunMode,
+) -> Result<(MutationId, Changed), ActionError> {
+    validate_rerun_precondition(storage, &repo, run_id, observed_attempt, mode)?;
+
+    let kind = match mode {
+        RerunMode::All => ActionsCommandKind::RerunAll,
+        RerunMode::FailedJobs => ActionsCommandKind::RerunFailedJobs,
+    };
+    let mutation = Mutation::Actions(ActionsMutation::RerunWorkflowRun {
+        repo: repo.clone(),
+        run_id,
+        observed_attempt,
+        mode,
+    });
+    let payload = serde_json::to_string(&mutation)
+        .map_err(|e| ActionError::Invalid(format!("could not serialize rerun: {e}")))?;
+    let id = write_queue::enqueue(&storage.state, payload)?;
+    storage::save_command_status(
+        &storage.state,
+        ActionsCommandStatus {
+            action_id: id.0,
+            repo,
+            workflow_id: None,
+            run_id: Some(run_id),
+            attempt: Some(observed_attempt),
+            kind,
+            state: ActionsCommandState::Pending,
+            updated_at: now.0,
+        },
+    )?;
+    let mut changed = Changed::default();
+    changed.actions_commands.push(id.0.to_string());
+    Ok((id, changed))
+}
+
+/// Validates and queues a cancel command.
+/// Requires an active current attempt and rejects a stale attempt.
+pub(crate) fn propose_cancel(
+    storage: &Storage,
+    now: Timestamp,
+    repo: RepoRef,
+    run_id: u64,
+    observed_attempt: u32,
+) -> Result<(MutationId, Changed), ActionError> {
+    validate_cancel_precondition(storage, &repo, run_id, observed_attempt)?;
+
+    let mutation = Mutation::Actions(ActionsMutation::CancelWorkflowRun {
+        repo: repo.clone(),
+        run_id,
+        observed_attempt,
+    });
+    let payload = serde_json::to_string(&mutation)
+        .map_err(|e| ActionError::Invalid(format!("could not serialize cancel: {e}")))?;
+    let id = write_queue::enqueue(&storage.state, payload)?;
+    storage::save_command_status(
+        &storage.state,
+        ActionsCommandStatus {
+            action_id: id.0,
+            repo,
+            workflow_id: None,
+            run_id: Some(run_id),
+            attempt: Some(observed_attempt),
+            kind: ActionsCommandKind::Cancel,
+            state: ActionsCommandState::Pending,
+            updated_at: now.0,
+        },
+    )?;
+    let mut changed = Changed::default();
+    changed.actions_commands.push(id.0.to_string());
+    Ok((id, changed))
+}
+
+fn validate_rerun_precondition(
+    storage: &Storage,
+    repo: &RepoRef,
+    run_id: u64,
+    observed_attempt: u32,
+    mode: RerunMode,
+) -> Result<(), ActionError> {
+    let run = storage::read_run(&storage.cache_reader, repo, run_id)?
+        .ok_or_else(|| ActionError::NotFound(format!("run {run_id} in {}", repo.full_name())))?;
+    if run.attempt != observed_attempt {
+        return Err(ActionError::Invalid(format!(
+            "stale attempt {observed_attempt}: current attempt is {}",
+            run.attempt
+        )));
+    }
+    if !run.status.is_completed() {
+        return Err(ActionError::Invalid(format!(
+            "run {run_id} is still active ({}) and cannot be re-run",
+            run.status.as_str()
+        )));
+    }
+    if mode == RerunMode::FailedJobs {
+        let run_failed = run.conclusion.is_some_and(RunConclusion::is_failure);
+        let jobs = storage::read_jobs(&storage.cache_reader, repo, run_id, observed_attempt)?;
+        let any_job_failed = jobs
+            .iter()
+            .any(|j| j.conclusion.is_some_and(RunConclusion::is_failure));
+        if !run_failed && !any_job_failed {
+            return Err(ActionError::Invalid(format!(
+                "run {run_id} attempt {observed_attempt} has no failed jobs to re-run"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_cancel_precondition(
+    storage: &Storage,
+    repo: &RepoRef,
+    run_id: u64,
+    observed_attempt: u32,
+) -> Result<(), ActionError> {
+    let run = storage::read_run(&storage.cache_reader, repo, run_id)?
+        .ok_or_else(|| ActionError::NotFound(format!("run {run_id} in {}", repo.full_name())))?;
+    if run.attempt != observed_attempt {
+        return Err(ActionError::Invalid(format!(
+            "stale attempt {observed_attempt}: current attempt is {}",
+            run.attempt
+        )));
+    }
+    if !run.status.is_active() {
+        return Err(ActionError::Invalid(format!(
+            "run {run_id} is not active ({}) and cannot be cancelled",
+            run.status.as_str()
+        )));
+    }
+    Ok(())
+}
+
+/// Outcome of executing one Actions mutation in the Sender.
+pub(crate) enum ActionsSendOutcome {
+    /// Accepted by GitHub (`204`/`201`/`202`). Entry removed from queue; acceptance recorded.
+    Accepted { usage: Usage, changed: Changed },
+    /// Rejected before send (stale attempt / precondition) or by GitHub (4xx / conflict).
+    Rejected { usage: Usage, changed: Changed },
+    /// Lost response (`NoAnswer`): marked `Unknown` and NEVER auto-replayed.
+    Unknown { changed: Changed },
+    /// Transient failure (network / rate limit / unauthorized): retry with backoff.
+    Retry { err: GithubError },
+}
+
+/// Sends one Actions mutation, re-checking stale-attempt preconditions before hitting GitHub.
+pub(crate) async fn send_actions_mutation(
+    github: &dyn Github,
+    storage: &Storage,
+    id: MutationId,
+    mutation: &ActionsMutation,
+    now: Timestamp,
+) -> Result<ActionsSendOutcome, DbError> {
+    // Re-check preconditions right before sending so a stale attempt is rejected before network.
+    let precheck = match mutation {
+        ActionsMutation::DispatchWorkflow { .. } => Ok(()),
+        ActionsMutation::RerunWorkflowRun {
+            repo,
+            run_id,
+            observed_attempt,
+            mode,
+        } => validate_rerun_precondition(storage, repo, *run_id, *observed_attempt, *mode),
+        ActionsMutation::CancelWorkflowRun {
+            repo,
+            run_id,
+            observed_attempt,
+        } => validate_cancel_precondition(storage, repo, *run_id, *observed_attempt),
+    };
+
+    if let Err(err) = precheck {
+        let reason = err.to_string();
+        write_queue::reject(&storage.state, id, reason.clone())?;
+        storage::update_command_state(
+            &storage.state,
+            id.0,
+            ActionsCommandState::Rejected {
+                reason: reason.clone(),
+            },
+            now,
+        )?;
+        let mut changed = Changed::default();
+        changed.actions_commands.push(id.0.to_string());
+        return Ok(ActionsSendOutcome::Rejected {
+            usage: Usage::NONE,
+            changed,
+        });
+    }
+
+    let result = match mutation {
+        ActionsMutation::DispatchWorkflow {
+            repo,
+            workflow_id,
+            git_ref,
+            inputs,
+        } => {
+            github
+                .dispatch_workflow(WorkflowDispatchCall {
+                    repo: repo.clone(),
+                    workflow_id: *workflow_id,
+                    git_ref: git_ref.clone(),
+                    inputs: inputs.clone(),
+                })
+                .await
+        }
+        ActionsMutation::RerunWorkflowRun {
+            repo, run_id, mode, ..
+        } => {
+            github
+                .rerun_workflow_run(RerunWorkflowCall {
+                    repo: repo.clone(),
+                    run_id: *run_id,
+                    failed_only: *mode == RerunMode::FailedJobs,
+                })
+                .await
+        }
+        ActionsMutation::CancelWorkflowRun { repo, run_id, .. } => {
+            github.cancel_workflow_run(repo.clone(), *run_id).await
+        }
+    };
+
+    match result {
+        Ok(metered) => {
+            // An empty acknowledgement confirms only the requested operation; never synthesize a run.
+            write_queue::remove(&storage.state, id)?;
+            storage::update_command_state(
+                &storage.state,
+                id.0,
+                ActionsCommandState::Accepted,
+                now,
+            )?;
+            let mut changed = Changed::default();
+            changed.actions_commands.push(id.0.to_string());
+            Ok(ActionsSendOutcome::Accepted {
+                usage: metered.usage,
+                changed,
+            })
+        }
+        Err(GithubError::NoAnswer(detail)) => {
+            // Never repeat a dispatch/rerun/cancel after a lost response without evidence it failed.
+            let reason = format!("No response from GitHub ({detail}); outcome is unknown.");
+            write_queue::remove(&storage.state, id)?;
+            storage::update_command_state(
+                &storage.state,
+                id.0,
+                ActionsCommandState::Unknown {
+                    reason: reason.clone(),
+                },
+                now,
+            )?;
+            let mut changed = Changed::default();
+            changed.actions_commands.push(id.0.to_string());
+            Ok(ActionsSendOutcome::Unknown { changed })
+        }
+        Err(
+            err @ (GithubError::Network(_)
+            | GithubError::RateLimited { .. }
+            | GithubError::Unauthorized),
+        ) => Ok(ActionsSendOutcome::Retry { err }),
+        Err(err) => {
+            let reason = err.to_string();
+            write_queue::reject(&storage.state, id, reason.clone())?;
+            storage::update_command_state(
+                &storage.state,
+                id.0,
+                ActionsCommandState::Rejected {
+                    reason: reason.clone(),
+                },
+                now,
+            )?;
+            let mut changed = Changed::default();
+            changed.actions_commands.push(id.0.to_string());
+            Ok(ActionsSendOutcome::Rejected {
+                usage: Usage::rest(1),
+                changed,
+            })
+        }
+    }
+}

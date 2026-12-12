@@ -18,6 +18,7 @@ use std::pin::Pin;
 
 pub use fake::FakeGithub;
 
+use crate::actions::model::{Workflow, WorkflowJob, WorkflowRun};
 use crate::model::{
     Comment, IssueState, ProjectField, RemoteIssue, RemoteIssueLinks, RemoteProject,
     RemoteProjectItem, RepoIssueOptions, RepoRef,
@@ -828,6 +829,85 @@ pub trait Github: Send + Sync {
         repo: RepoRef,
         database_id: u64,
     ) -> BoxFuture<'_, Result<Metered<Option<crate::releases::RemoteRelease>>, GithubError>>;
+
+    // ---- Actions (milestone 9) ----
+
+    /// `GET /repos/{owner}/{repo}/actions/workflows?per_page=100&page=…` with `If-None-Match`.
+    fn list_workflows(
+        &self,
+        query: WorkflowsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<WorkflowsPage>>, GithubError>>;
+
+    /// `GET /repos/{owner}/{repo}/actions/runs` (optionally scoped to a workflow or active status)
+    /// with `If-None-Match`.
+    fn list_workflow_runs(
+        &self,
+        query: WorkflowRunsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<WorkflowRunsPage>>, GithubError>>;
+
+    /// `GET /repos/{owner}/{repo}/actions/runs/{run_id}` to follow a known active run to terminal.
+    fn get_workflow_run(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<WorkflowRun>, GithubError>>;
+
+    /// `GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page=…`.
+    fn list_run_jobs(
+        &self,
+        query: RunJobsQuery,
+    ) -> BoxFuture<'_, Result<Metered<RunJobsPage>, GithubError>>;
+
+    /// `GET /repos/{owner}/{repo}/contents/{path}?ref={git_ref}` returning raw workflow YAML text.
+    fn get_workflow_file(
+        &self,
+        repo: RepoRef,
+        path: String,
+        git_ref: String,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>>;
+
+    /// `POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches` (expects `204`).
+    fn dispatch_workflow(
+        &self,
+        dispatch: WorkflowDispatchCall,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    /// `POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun` or `rerun-failed-jobs` (`201`).
+    fn rerun_workflow_run(
+        &self,
+        rerun: RerunWorkflowCall,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    /// `POST /repos/{owner}/{repo}/actions/runs/{run_id}/cancel` (`202`).
+    fn cancel_workflow_run(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    /// Step 1 of bounded job log tail: `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs`
+    /// without following redirects, returning the transient signed URL from `Location`.
+    fn get_job_log_redirect(
+        &self,
+        repo: RepoRef,
+        job_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>>;
+
+    /// Step 2 of bounded job log tail: `HEAD` on the transient signed URL (no GitHub credentials).
+    fn head_signed_url(
+        &self,
+        signed_url: String,
+    ) -> BoxFuture<'_, Result<SignedHeadResponse, GithubError>>;
+
+    /// Step 3 of bounded job log tail: `GET` with explicit `Range: bytes=start-end` on the
+    /// transient signed URL (no GitHub credentials), capped at `max_bytes`.
+    fn get_signed_url_range(
+        &self,
+        signed_url: String,
+        start: u64,
+        end: u64,
+        max_bytes: u64,
+    ) -> BoxFuture<'_, Result<SignedRangeResponse, GithubError>>;
 }
 
 /// Notifications per page of `GET /notifications`.
@@ -856,4 +936,86 @@ pub struct NotificationsPage {
 pub struct NotificationsResponse {
     pub outcome: Conditional<NotificationsPage>,
     pub poll_interval_secs: Option<u64>,
+}
+
+/// Workflows per page for REST Actions listing.
+pub const ACTIONS_PER_PAGE: usize = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowsQuery {
+    pub repo: RepoRef,
+    pub page: u32,
+    pub etag: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowsPage {
+    pub workflows: Vec<Workflow>,
+    pub has_next: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRunsQuery {
+    pub repo: RepoRef,
+    pub workflow_id: Option<u64>,
+    /// Optional status filter (`"in_progress"` or `"queued"`).
+    pub status: Option<String>,
+    pub page: u32,
+    pub etag: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRunsPage {
+    pub runs: Vec<WorkflowRun>,
+    pub has_next: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunJobsQuery {
+    pub repo: RepoRef,
+    pub run_id: u64,
+    pub attempt: u32,
+    pub page: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunJobsPage {
+    pub jobs: Vec<WorkflowJob>,
+    pub has_next: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowDispatchCall {
+    pub repo: RepoRef,
+    pub workflow_id: u64,
+    pub git_ref: String,
+    pub inputs: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RerunWorkflowCall {
+    pub repo: RepoRef,
+    pub run_id: u64,
+    pub failed_only: bool,
+}
+
+/// Answer to `HEAD` on a transient signed log URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignedHeadResponse {
+    Ok { content_length: Option<u64> },
+    Expired,
+    NotFound,
+}
+
+/// Answer to `GET` with `Range: bytes=start-end` on a transient signed log URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignedRangeResponse {
+    Partial {
+        bytes: Vec<u8>,
+        content_range: Option<String>,
+    },
+    /// Server returned `200 OK` (ignored `Range` header); body was not downloaded.
+    IgnoredRange,
+    Expired,
+    NotFound,
 }

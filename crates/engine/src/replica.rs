@@ -54,6 +54,14 @@ pub struct Changed {
     pub created_releases: Vec<crate::releases::ReleaseCreated>,
     /// Typed release lifecycle transitions for M8 (Inbox).
     pub release_transitions: Vec<crate::releases::ReleaseTransition>,
+    /// Actions workflows (`repo:id`) that were read or updated.
+    pub actions_workflows: Vec<String>,
+    /// Actions workflow runs (`repo:run_id`) that were read or updated.
+    pub actions_runs: Vec<String>,
+    /// Actions command statuses (`action_id`) that changed.
+    pub actions_commands: Vec<String>,
+    /// Actions run transitions (failed / stuck) for M8 Inbox.
+    pub actions_transitions: Vec<String>,
 }
 
 /// An issue created in pard took GitHub's `node_id` (ADR-0008 decision 2).
@@ -89,6 +97,14 @@ pub enum Entity {
     ReleaseComparisons,
     /// Generate-notes request ids updated by `advance` (M10).
     ReleaseNotes,
+    /// Actions workflows (`repo:id`).
+    ActionsWorkflows,
+    /// Actions runs (`repo:run_id`).
+    ActionsRuns,
+    /// Actions command acceptance statuses (`action_id`).
+    ActionsCommands,
+    /// Actions run transitions (failed / stuck) for M8 Inbox.
+    ActionsTransitions,
 }
 
 impl Changed {
@@ -109,6 +125,13 @@ impl Changed {
                 self.release_comparisons.as_slice(),
             ),
             (Entity::ReleaseNotes, self.release_notes.as_slice()),
+            (Entity::ActionsWorkflows, self.actions_workflows.as_slice()),
+            (Entity::ActionsRuns, self.actions_runs.as_slice()),
+            (Entity::ActionsCommands, self.actions_commands.as_slice()),
+            (
+                Entity::ActionsTransitions,
+                self.actions_transitions.as_slice(),
+            ),
         ]
         .into_iter()
         .filter(|(_, ids)| !ids.is_empty())
@@ -130,6 +153,10 @@ impl Changed {
             && self.release_notes.is_empty()
             && self.created_releases.is_empty()
             && self.release_transitions.is_empty()
+            && self.actions_workflows.is_empty()
+            && self.actions_runs.is_empty()
+            && self.actions_commands.is_empty()
+            && self.actions_transitions.is_empty()
     }
 
     /// Keeps each id once per entity, in first-seen order.
@@ -146,6 +173,10 @@ impl Changed {
             &mut self.milestones,
             &mut self.release_comparisons,
             &mut self.release_notes,
+            &mut self.actions_workflows,
+            &mut self.actions_runs,
+            &mut self.actions_commands,
+            &mut self.actions_transitions,
         ] {
             let mut seen = std::collections::HashSet::new();
             ids.retain(|id| seen.insert(id.clone()));
@@ -176,6 +207,10 @@ impl Changed {
         self.release_notes.extend(other.release_notes);
         self.created_releases.extend(other.created_releases);
         self.release_transitions.extend(other.release_transitions);
+        self.actions_workflows.extend(other.actions_workflows);
+        self.actions_runs.extend(other.actions_runs);
+        self.actions_commands.extend(other.actions_commands);
+        self.actions_transitions.extend(other.actions_transitions);
     }
 }
 
