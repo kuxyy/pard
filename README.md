@@ -8,7 +8,7 @@
 
 <h3 align="center">less noise. more progress.</h3>
 
-<p align="center">Plan your work. See what needs you next.<br>A keyboard-first GitHub client for developers who work with coding agents.</p>
+<p align="center">plan your work. see what needs you next.<br>A keyboard-first GitHub client for developers who work with coding agents.</p>
 
 A desktop client for GitHub Issues, Projects, Pull Requests, Actions and Releases. GitHub is the whole backend; the app keeps only a cache and its own state on disk.
 
