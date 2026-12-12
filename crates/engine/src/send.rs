@@ -608,6 +608,15 @@ pub(crate) fn propose(
     };
     let promoted = depended_on(storage, &parsed, std::slice::from_ref(&mutation))?;
     write_queue::enqueue_all_promoting(&storage.state, vec![to_payload(&mutation)?], promoted)?;
+    if role == FieldRole::Status
+        && let Some(issue) = item.content_id.clone()
+    {
+        // What the item shows next is the user's, not GitHub's workflow's.
+        let project_id = project.id.clone();
+        storage
+            .state
+            .call(move |c| crate::auto_add::unwatch(c, &project_id, &issue))?;
+    }
     Ok(Changed {
         project_items: vec![item.node_id],
         ..Changed::default()
@@ -1402,7 +1411,7 @@ async fn send_one(
     let error = match answer {
         Ok(answer) => {
             spend(budget, now, sent, answer.usage());
-            confirm(storage, id, &mutation, answer.into_response(), sent)?;
+            confirm_answer(storage, id, &mutation, answer.into_response(), sent)?;
             return Ok(Flow::Next);
         }
         Err(error) => error,
@@ -1640,6 +1649,26 @@ pub(super) fn confirm(
     }
     write_queue::confirm_and_rewrite(storage, id, response, rewrites)?;
     forget_older_refusals(storage, id, mutation)
+}
+
+/// [`confirm`] for an answer GitHub gave to this very send (not an item found in the cache): an
+/// add whose status pard leaves to GitHub's "Item added to project" is watched, so its first
+/// read teaches pard the status that workflow puts (`auto_add::watch`).
+pub(super) fn confirm_answer(
+    storage: &Storage,
+    id: MutationId,
+    mutation: &Mutation,
+    response: Response,
+    sent: &mut Sent,
+) -> Result<(), DbError> {
+    let watch = crate::auto_add::left_to_github(storage, id, mutation)?;
+    confirm(storage, id, mutation, response, sent)?;
+    if let Some((project_id, issue_id)) = watch {
+        storage
+            .state
+            .call(move |c| crate::auto_add::watch(c, &project_id, &issue_id))?;
+    }
+    Ok(())
 }
 
 /// Compares GitHub's value, as last read, with the entry (architecture.md › Conflicts). True

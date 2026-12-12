@@ -746,6 +746,135 @@ async fn with_item_added_on_github_decides_and_pard_learns_its_status() {
     );
 }
 
+/// GitHub's workflow puts `status` on I_3's item a few seconds after now; the next read brings it.
+async fn workflow_sets(w: &World, status: &str) -> crate::Advanced {
+    w.clock.advance(3_000);
+    let mut item = project_item("P", 3, status, 0);
+    item.updated_at = w.clock.now().to_iso();
+    w.github.put_project_item(item);
+    w.clock.advance(FOCUSED_MS);
+    let advanced = w.engine.advance(Attention::Focused).await;
+    assert_eq!(advanced.failed, []);
+    advanced
+}
+
+fn learned(w: &World) -> Option<String> {
+    w.engine.snapshot().unwrap().projects[0]
+        .github_status
+        .clone()
+}
+
+/// Review finding 2: the advance that learns GitHub's status names the Project as changed, so
+/// Sources and the new-issue form show it without a restart.
+#[tokio::test]
+async fn the_advance_that_learns_githubs_status_names_the_project() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
+    choose(&w).await;
+    step(&w, 0).await; // queues
+    step(&w, 0).await; // sends the add
+
+    let advanced = workflow_sets(&w, "Todo").await;
+
+    assert_eq!(learned(&w).as_deref(), Some("O_Todo"));
+    assert!(
+        advanced.changed.projects.contains(&"P".to_string()),
+        "{:?}",
+        advanced.changed
+    );
+}
+
+/// Review finding 4: a status the user set on an issue whose add was still queued is the user's,
+/// not GitHub's workflow's: pard does not learn it.
+#[tokio::test]
+async fn a_status_the_user_set_before_the_add_went_out_is_not_learned() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
+    choose(&w).await;
+    step(&w, 0).await; // queues the add of I_3
+    w.engine
+        .execute(Action::SetField {
+            issue_id: "I_3".into(),
+            project_id: "P".into(),
+            role: crate::FieldRole::Status,
+            option_id: Some("O_Done".into()),
+        })
+        .unwrap();
+    step(&w, 0).await; // the add, then the user's status
+    assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Done"));
+
+    step(&w, FOCUSED_MS).await; // the read brings Done
+
+    assert_eq!(learned(&w), None);
+}
+
+/// Review finding 4: a status the user sets once the add is confirmed, before the read that
+/// would show GitHub's, takes the issue off the watch: pard does not learn it.
+#[tokio::test]
+async fn a_status_the_user_set_after_the_add_before_the_read_is_not_learned() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
+    choose(&w).await;
+    step(&w, 0).await; // queues the add of I_3
+    step(&w, 0).await; // sends it: confirmed, the item is in the cache
+    w.engine
+        .execute(Action::SetField {
+            issue_id: "I_3".into(),
+            project_id: "P".into(),
+            role: crate::FieldRole::Status,
+            option_id: Some("O_Done".into()),
+        })
+        .unwrap();
+    step(&w, 0).await;
+    assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Done"));
+
+    step(&w, FOCUSED_MS).await;
+
+    assert_eq!(learned(&w), None);
+}
+
+/// Review finding 4: an add settled from an item GitHub already had (an agent added the issue,
+/// and set its status) teaches nothing about GitHub's workflow.
+#[tokio::test]
+async fn an_add_settled_from_an_item_already_there_is_not_learned_from() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
+    choose(&w).await;
+    let offline = || crate::github::GithubError::Network("offline".into());
+    w.github.fail_next_writes(vec![offline(), offline()]);
+    step(&w, 0).await; // queues
+    w.engine.advance(Attention::Focused).await; // fails
+    // An agent adds I_3 and moves it to Done before pard's add goes out.
+    w.github.put_project_item(project_item("P", 3, "Done", 30));
+    w.clock.advance(FOCUSED_MS);
+    w.engine.advance(Attention::Focused).await; // fails, then reads the agent's item
+    step(&w, 60_000).await; // settles from the cache
+    step(&w, FOCUSED_MS).await;
+
+    assert_eq!(super_queue_len(&w.engine), 0);
+    assert_eq!(learned(&w), None);
+}
+
+/// Review finding 4: of many adds, the first 20 GitHub confirms are watched, not the last: pard
+/// learns from the first batch instead of waiting for the last one.
+#[tokio::test]
+async fn the_first_twenty_confirmed_adds_are_watched() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
+    for n in 4..=30 {
+        w.github.put_issue(issue(n, 0));
+    }
+    choose(&w).await;
+    step(&w, 0).await; // queues 28 adds
+    step(&w, 0).await; // sends them
+    step(&w, 60_000).await;
+    assert_eq!(in_project(&w).len(), 30);
+
+    let watched = w
+        .engine
+        .storage
+        .state
+        .call(|c| super::watched(c, "P"))
+        .unwrap();
+    let first: Vec<String> = (3..=22).map(|n| format!("I_{n}")).collect();
+    assert_eq!(watched, first);
+}
+
 /// While "Item added to project" is off, pard decides: the initial status chosen in Sources goes
 /// with every auto-add; unset, the first option (the_open_issues_the_project_lacks_...).
 #[tokio::test]
