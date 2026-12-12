@@ -1,4 +1,5 @@
 <p align="center">
+  <img src="assets/brand/icon.svg" alt="pard app icon" width="88">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
     <img src="assets/brand/logo-light.svg" alt="pard" height="72">
@@ -11,7 +12,18 @@
 
 A desktop client for GitHub Issues, Projects, Pull Requests, Actions and Releases. GitHub is the whole backend; the app keeps only a cache and its own state on disk.
 
-No code yet. Start at [docs/README.md](docs/README.md); the product is described in [docs/prd.md](docs/prd.md).
+## Current status
+
+pard is under active development. The read engine and the issue list and detail screens are complete; optimistic writes are in progress.
+
+The current app supports:
+
+- GitHub sign-in with the device flow and a local cache.
+- An issue list grouped by status, with text, label, priority and cycle filters.
+- Issue details with Markdown descriptions, Project fields and comments.
+- Keyboard navigation and status and priority changes through an optimistic write queue.
+
+Next in the current milestone: create and edit issues, post comments and write Project changes. See [progress](progress.md) for the latest development status, the [roadmap](docs/roadmap/README.md) for milestones, and [docs/README.md](docs/README.md) for the product and technical documentation.
 
 ## License
 
