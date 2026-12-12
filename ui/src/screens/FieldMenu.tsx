@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
@@ -44,16 +44,51 @@ interface MenuProps {
  * filters, `↑`/`↓` move, `Enter` picks, `Esc` closes.
  */
 export function FieldMenu({ target, anchor, priorityIcons, onPick, onClose }: MenuProps) {
+  const what = target.role === "Status" ? "status" : "priority";
+  return <ChoiceMenu
+    anchor={anchor}
+    title={`Set ${what} of ${target.key}`}
+    search={`Find a ${what}`}
+    placeholder={target.role === "Status" ? "Change status…" : "Change priority…"}
+    field={target.fieldName}
+    choices={target.choices}
+    initial={target.choices.indexOf(target.current)}
+    selected={(choice) => choice === target.current}
+    marker={(choice) => <>
+      {choice.tone !== null && <StatusIcon tone={choice.tone} />}
+      {choice.level !== null && <PriorityIcon level={choice.level} style={priorityIcons} />}
+    </>}
+    onPick={onPick}
+    onClose={onClose}
+  />;
+}
+
+interface ChoiceProps<T> {
+  anchor: Anchor;
+  title: string;
+  search: string;
+  placeholder: string;
+  field: string;
+  choices: readonly T[];
+  initial?: number;
+  selected: (choice: T) => boolean;
+  marker: (choice: T) => ReactNode;
+  onPick: (choice: T) => void;
+  onClose: () => void;
+}
+
+export function ChoiceMenu<T extends { name: string; id: string | null }>({
+  anchor, title, search, placeholder, field, choices, initial = 0, selected, marker, onPick, onClose,
+}: ChoiceProps<T>) {
+  const listId = `field-menu-${field.toLowerCase().replaceAll(" ", "-")}`;
   const [text, setText] = useState("");
-  const shown = filterChoices(target.choices, text);
-  const [at, setAt] = useState(() => Math.max(0, target.choices.indexOf(target.current)));
+  const shown = filterChoices(choices, text);
+  const [at, setAt] = useState(() => Math.max(0, initial));
   const active = Math.min(at, shown.length - 1);
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const what = target.role === "Status" ? "status" : "priority";
-  const listId = `field-menu-${what}`;
 
-  const height = SEARCH + 2 * PADDING + OPTION * Math.min(Math.max(target.choices.length, 1), VISIBLE);
+  const height = SEARCH + 2 * PADDING + OPTION * Math.min(Math.max(choices.length, 1), VISIBLE);
   const place = placeMenu(anchor, height, { width: window.innerWidth, height: window.innerHeight });
 
   // The active option stays in view while the arrows move.
@@ -100,7 +135,7 @@ export function FieldMenu({ target, anchor, priorityIcons, onPick, onClose }: Me
       ref={root}
       className="menu field-menu"
       role="dialog"
-      aria-label={`Set ${what} of ${target.key}`}
+      aria-label={title}
       style={{ top: place.top, left: place.left }}
       onKeyDown={onKey}
       // The search keeps the focus on any click inside the menu (an option, "No matches", the
@@ -112,11 +147,11 @@ export function FieldMenu({ target, anchor, priorityIcons, onPick, onClose }: Me
       <input
         className="field-menu-search"
         role="combobox"
-        aria-label={`Find a ${what}`}
+        aria-label={search}
         aria-expanded="true"
         aria-controls={listId}
         aria-activedescendant={shown.length > 0 ? `${listId}-${active}` : undefined}
-        placeholder={target.role === "Status" ? "Change status…" : "Change priority…"}
+        placeholder={placeholder}
         autoFocus
         value={text}
         onChange={(e) => {
@@ -124,7 +159,7 @@ export function FieldMenu({ target, anchor, priorityIcons, onPick, onClose }: Me
           setAt(0);
         }}
       />
-      <div ref={list} id={listId} className="field-menu-list" role="listbox" aria-label={target.fieldName}>
+      <div ref={list} id={listId} className="field-menu-list" role="listbox" aria-label={field}>
         {shown.length === 0 ? (
           // eslint-disable-next-line pard/empty-state -- a line in the menu's list, not a screen
           <div className="field-menu-empty secondary">No matches</div>
@@ -138,16 +173,15 @@ export function FieldMenu({ target, anchor, priorityIcons, onPick, onClose }: Me
               aria-selected={index === active}
               // role="option" takes no aria-checked (WAI-ARIA 1.2): the current value says so
               // in its name, as the check says it on screen.
-              aria-label={choice === target.current ? `${choice.name}, current value` : undefined}
+              aria-label={selected(choice) ? `${choice.name}, current value` : undefined}
               className={index === active ? "option active" : "option"}
               onMouseEnter={() => setAt(index)}
               onClick={() => onPick(choice)}
             >
-              {choice.tone !== null && <StatusIcon tone={choice.tone} />}
-              {choice.level !== null && <PriorityIcon level={choice.level} style={priorityIcons} />}
+              {marker(choice)}
               <span className="option-label">{choice.name}</span>
               <span className="spacer" />
-              {choice === target.current && <span className="menu-check" aria-hidden="true" />}
+              {selected(choice) && <span className="menu-check" aria-hidden="true" />}
             </div>
           ))
         )}

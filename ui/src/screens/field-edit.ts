@@ -113,7 +113,7 @@ function priorityChoices(project: Project): FieldChoice[] {
 }
 
 /** The choices whose name holds `text`, ignoring case and accents; blank keeps them all. */
-export function filterChoices(choices: readonly FieldChoice[], text: string): FieldChoice[] {
+export function filterChoices<T extends { name: string }>(choices: readonly T[], text: string): T[] {
   const wanted = fold(text.trim());
   if (wanted === "") return [...choices];
   return choices.filter((c) => fold(c.name).includes(wanted));
