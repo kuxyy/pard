@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import { commands } from "../ipc/bindings.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
 import { isTyping } from "../keys.ts";
-import { prByKey, prKey, type Store } from "../store/store.ts";
+import { issueById, prByKey, prKey, type Store } from "../store/store.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { PrDetail } from "./PrDetail.tsx";
+import { closingIssues } from "./pr-detail.ts";
 import {
   agentLogins,
   checkSummary,
@@ -123,7 +124,7 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
   return (
     <div className="pr-screen">
       <div className={open === null ? "pr-list" : "pr-list covered"}>
-        <div className="filters" role="search">
+        <div className="filters pr-filters" role="search">
           <label className="search filter-text">
             <input
               ref={search}
@@ -243,7 +244,15 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
         </div>
       </div>
       {openPr !== undefined && (
-        <PrDetail key={openPr.node_id} pr={openPr} viewer={viewer} onBack={onClose} onOpenIssue={onOpenIssue} keysOff={keysOff} />
+        <PrDetail
+          key={openPr.node_id}
+          pr={openPr}
+          viewer={viewer}
+          closes={closingIssues(openPr, (id) => issueById(store, id))}
+          onBack={onClose}
+          onOpenIssue={onOpenIssue}
+          keysOff={keysOff}
+        />
       )}
     </div>
   );
