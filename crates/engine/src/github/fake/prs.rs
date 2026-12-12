@@ -37,6 +37,9 @@ pub(super) struct PrStateStore {
     pub(super) merge_refusals: BTreeMap<String, String>,
     /// Scripted branch delete refusals per ref ID.
     pub(super) branch_delete_refusals: BTreeMap<String, String>,
+    /// One-shot stale `head_oid` override for `read_pr_detail_collection(Checks)` per PR ID,
+    /// simulating a late old-head response arriving after the PR moved to a newer head.
+    pub(super) stale_checks_head_once: BTreeMap<String, String>,
     /// Recorded `rerun_failed_actions_jobs` calls `(repo, run_id)`.
     pub(super) rerun_calls: Vec<(RepoRef, u64)>,
     /// Recorded `rerequest_check_suite` calls `(repo, check_suite_id)`.
@@ -133,7 +136,7 @@ impl PrStateStore {
     }
 
     pub(super) fn read_pr_detail_collection(
-        &self,
+        &mut self,
         query: &PrDetailQuery,
     ) -> Result<Metered<PrDetailCollectionPage>, GithubError> {
         let pr = self
@@ -180,9 +183,14 @@ impl PrStateStore {
                 page.end_cursor = next;
             }
             PrDetailCollection::Checks => {
+                let effective_head = self
+                    .stale_checks_head_once
+                    .remove(&query.pr_id)
+                    .unwrap_or_else(|| pr.head_oid.clone());
+                page.head_oid = effective_head.clone();
                 let all = self
                     .checks
-                    .get(&(pr.repo.full_name(), pr.head_oid.clone()))
+                    .get(&(pr.repo.full_name(), effective_head))
                     .cloned()
                     .unwrap_or_default();
                 let (slice, next) = paginate(&all, start, limit);

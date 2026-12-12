@@ -179,6 +179,16 @@ pub(crate) async fn read_pr_detail_demand(
     let page = metered.value;
     let mut changed = Changed::default();
 
+    if demand.collection == PrDetailCollection::Checks {
+        let current_head = replica::prs::current_head_oid(cache, &demand.pr_id)?;
+        if current_head
+            .as_deref()
+            .is_some_and(|head| !head.is_empty() && head != page.head_oid)
+        {
+            return Ok((Read { changed, usage }, CollectionLoadState::Idle));
+        }
+    }
+
     if let Some(body) = page.body {
         let pr_id = demand.pr_id.clone();
         cache.call(move |c| {

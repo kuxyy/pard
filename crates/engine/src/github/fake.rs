@@ -222,6 +222,20 @@ impl FakeGithub {
             .insert(ref_id.to_string(), reason.to_string());
     }
 
+    /// Clears a scripted branch deletion refusal for `ref_id`.
+    pub fn clear_pr_branch_delete_refusal(&self, ref_id: &str) {
+        self.lock().prs.branch_delete_refusals.remove(ref_id);
+    }
+
+    /// Makes the next `read_pr_detail_collection(Checks)` call for `pr_id` return checks for
+    /// `head_oid` instead of the PR's current head, simulating a late old-head response.
+    pub fn return_stale_pr_checks_head_once(&self, pr_id: &str, head_oid: &str) {
+        self.lock()
+            .prs
+            .stale_checks_head_once
+            .insert(pr_id.to_string(), head_oid.to_string());
+    }
+
     /// Recorded `rerun_failed_actions_jobs` calls `(repo, run_id)`.
     pub fn rerun_actions_calls(&self) -> Vec<(RepoRef, u64)> {
         self.lock().prs.rerun_calls.clone()

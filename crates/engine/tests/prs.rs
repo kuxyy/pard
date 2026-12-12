@@ -318,6 +318,81 @@ async fn new_head_detaches_old_checks_and_discards_late_old_head_response() {
         detail_new.checks.is_empty(),
         "old head checks must detach immediately on new head"
     );
+
+    // Deliver a genuinely late check-contexts page for sha_old after sha_new has landed.
+    let late_job_ref = ActionsJobRef {
+        repo: repo(),
+        run_id: 20_001,
+        job_id: 20_002,
+        check_suite_id: None,
+    };
+    github.put_pr_checks(
+        repo(),
+        "sha_old",
+        vec![CheckContext {
+            repo: repo(),
+            head_oid: "sha_old".into(),
+            context_key: check_run_context_key("20002"),
+            kind: CheckKind::CheckRun,
+            name: "late-old-check".into(),
+            status: "completed".into(),
+            conclusion: "failure".into(),
+            details_url: None,
+            provider: "GitHub Actions".into(),
+            check_run_id: Some(20_002),
+            check_suite_id: None,
+            actions_job: Some(late_job_ref),
+            step_info: CheckStepInfo::Pending,
+            retry_capability: CheckRetryCapability::ActionsRun { run_id: 20_001 },
+            updated_at: "2026-12-12T10:04:00Z".into(),
+        }],
+    );
+    github.put_actions_job_steps(
+        20_002,
+        vec![FailedStep {
+            name: "Should never be fetched".into(),
+            number: 1,
+            conclusion: "failure".into(),
+        }],
+    );
+    github.return_stale_pr_checks_head_once("PR_20", "sha_old");
+
+    let before_late = github.calls_len();
+    engine
+        .request_pr_detail("PR_20".into(), PrDetailCollection::Checks, None)
+        .await
+        .unwrap();
+    let late_adv = engine.advance(Attention::Focused).await;
+    assert!(late_adv.failed.is_empty());
+    assert_eq!(
+        github.count_calls_since(before_late, |c| c == "read_pr_detail_collection"),
+        1,
+        "late old-head checks page must actually be delivered"
+    );
+    assert_eq!(
+        github.count_calls_since(before_late, |c| c == "read_actions_job_steps"),
+        0,
+        "discarded late old-head checks must not trigger job step lookups"
+    );
+    assert!(
+        !late_adv
+            .changed
+            .pull_requests
+            .contains(&"PR_20".to_string()),
+        "discarded late old-head checks must not emit PR_20 change"
+    );
+
+    let after_late = engine.pr_detail("PR_20").await.unwrap().unwrap();
+    assert_eq!(after_late.summary.head_oid, "sha_new");
+    assert!(
+        after_late.checks.is_empty(),
+        "late old-head checks must never attach to sha_new"
+    );
+    let stored_old = engine.pr_checks(&repo(), "sha_old").unwrap();
+    assert!(
+        !stored_old.iter().any(|c| c.name == "late-old-check"),
+        "discarded late old-head checks must not be written to cache.db"
+    );
 }
 
 #[tokio::test]
@@ -513,6 +588,78 @@ async fn review_validation_refused_merge_confirmed_merge_and_separate_branch_del
     let after_failed_del = engine.pr_detail("PR_61").await.unwrap().unwrap();
     assert_eq!(after_failed_del.summary.state, PrState::Merged);
     assert!(!after_failed_del.summary.head_branch_deleted);
+
+    // Refusal for changed ref (head OID mismatch): rejected locally with no remote mutation.
+    let before_refusals = github.calls_len();
+    assert!(
+        engine
+            .execute(Action::DeletePrBranch {
+                pr_id: "PR_61".into(),
+                head_repo: repo(),
+                head_ref_id: "REF_61".into(),
+                head_ref_name: "feat/pr-61".into(),
+                expected_head_oid: "changed_sha_after_merge".into(),
+            })
+            .is_err(),
+        "changed ref must be rejected before queueing"
+    );
+
+    // Refusal for default branch: rejected locally with no remote mutation.
+    let mut default_branch_pr = make_pr(62, "codex-bot", "2026-12-12T10:02:00Z");
+    default_branch_pr.state = PrState::Merged;
+    default_branch_pr.merged_at = Some("2026-12-12T10:02:00Z".into());
+    default_branch_pr.head_ref_name = "main".into();
+    default_branch_pr.head_ref_id = Some("REF_MAIN".into());
+    default_branch_pr.is_head_default_branch = true;
+    github.put_pr(default_branch_pr.clone());
+    let _ = engine.advance(Attention::Focused).await;
+    // Ensure PR_62 is synced even if PR list reader wasn't due yet.
+    let pr62_in_cache = engine.pr_detail("PR_62").await.unwrap();
+    if pr62_in_cache.is_none() {
+        _clock.advance(3 * 60_000);
+        engine.advance(Attention::Focused).await;
+    }
+    assert!(
+        engine
+            .execute(Action::DeletePrBranch {
+                pr_id: "PR_62".into(),
+                head_repo: repo(),
+                head_ref_id: "REF_MAIN".into(),
+                head_ref_name: "main".into(),
+                expected_head_oid: default_branch_pr.head_oid.clone(),
+            })
+            .is_err(),
+        "default branch deletion must be rejected before queueing"
+    );
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.count_calls_since(before_refusals, |c| c == "delete_pr_branch"),
+        0,
+        "rejected default-branch and changed-ref deletions must not mutate GitHub"
+    );
+
+    // Successful branch deletion marks head_branch_deleted=true while keeping PR merged.
+    github.clear_pr_branch_delete_refusal("REF_61");
+    let before_success = github.calls_len();
+    engine
+        .execute(Action::DeletePrBranch {
+            pr_id: "PR_61".into(),
+            head_repo: repo(),
+            head_ref_id: "REF_61".into(),
+            head_ref_name: "feat/pr-61".into(),
+            expected_head_oid: agent_pr.head_oid.clone(),
+        })
+        .unwrap();
+    let del_adv = engine.advance(Attention::Focused).await;
+    assert!(del_adv.failed.is_empty());
+    assert_eq!(
+        github.count_calls_since(before_success, |c| c == "delete_pr_branch"),
+        1
+    );
+    let after_success = engine.pr_detail("PR_61").await.unwrap().unwrap();
+    assert_eq!(after_success.summary.state, PrState::Merged);
+    assert!(after_success.summary.head_branch_deleted);
+    assert!(after_success.summary.write.is_none());
 }
 
 #[tokio::test]
