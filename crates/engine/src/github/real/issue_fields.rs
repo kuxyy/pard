@@ -186,6 +186,7 @@ pub(crate) fn parse_repo_options_page(
     body: &str,
     repo: &RepoRef,
 ) -> Result<Metered<RepoOptionsPage>, GithubError> {
+    check_executed(body)?;
     let what = repo.full_name();
     let data: RepoOptionsData = parse_graphql(body, &what)?;
     let Some(repository) = data.repository else {
@@ -289,6 +290,7 @@ pub(crate) fn parse_user_id(
     body: &str,
     login: &str,
 ) -> Result<Metered<CachedAssignee>, GithubError> {
+    check_executed(body)?;
     let what = format!("user {login}");
     let data: UserIdData = parse_graphql(body, &what)?;
     let Some(user) = data.user else {
@@ -368,6 +370,7 @@ pub(crate) fn parse_labelable_mutation(
     body: &str,
     what: &str,
 ) -> Result<Metered<RemoteIssue>, GithubError> {
+    check_executed(body)?;
     let data: LabelableMutationData = parse_graphql(body, what)?;
     let issue = data
         .answer
@@ -383,6 +386,7 @@ pub(crate) fn parse_assignable_mutation(
     body: &str,
     what: &str,
 ) -> Result<Metered<RemoteIssue>, GithubError> {
+    check_executed(body)?;
     let data: AssignableMutationData = parse_graphql(body, what)?;
     let issue = data
         .answer
@@ -490,10 +494,59 @@ pub(crate) fn build_batch_request(
     (query, serde_json::Value::Object(vars))
 }
 
+/// An answer's `data`, keeping `null` apart from none at all, and its errors.
 #[derive(Deserialize)]
 struct BatchAnswer {
-    data: Option<BTreeMap<String, serde_json::Value>>,
+    #[serde(default, deserialize_with = "present")]
+    data: Option<Option<BTreeMap<String, serde_json::Value>>>,
     errors: Option<Vec<BatchError>>,
+}
+
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer).map(Some)
+}
+
+/// GitHub's own failure while executing (a timeout or a bug of theirs), with no error type.
+fn gave_up(error: &BatchError) -> bool {
+    error.kind.is_none() && error.message.starts_with("Something went wrong")
+}
+
+/// Whether GitHub failed to execute the request, so the answer says nothing about the changes
+/// in it: `data: null` with no typed reason (a request it cannot accept has no `data` and says
+/// why), or its "Something went wrong". Such a request is sent again.
+fn server_failure(data_is_null: bool, errors: &[BatchError]) -> Option<GithubError> {
+    let unexplained = data_is_null
+        && errors.iter().all(|e| {
+            e.kind
+                .as_deref()
+                .is_none_or(|kind| kind == "RESOURCE_LIMITS_EXCEEDED")
+        });
+    if !unexplained && !errors.iter().any(gave_up) {
+        return None;
+    }
+    let why: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
+    Some(GithubError::NoAnswer(if why.is_empty() {
+        "GraphQL answer with null data".into()
+    } else {
+        why.join("; ")
+    }))
+}
+
+/// [`server_failure`] for an answer with one field: a change sent alone, or a lookup. An
+/// answer that is not JSON is left to the parser.
+fn check_executed(body: &str) -> Result<(), GithubError> {
+    let Ok(answer) = serde_json::from_str::<BatchAnswer>(body) else {
+        return Ok(());
+    };
+    let errors = answer.errors.unwrap_or_default();
+    match server_failure(matches!(answer.data, Some(None)), &errors) {
+        Some(failure) => Err(failure),
+        None => Ok(()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -524,19 +577,25 @@ pub(crate) fn parse_batch_response(
         });
     }
 
-    let Some(data) = answer.data else {
-        if !errors.is_empty() {
+    let data = match answer.data {
+        Some(Some(data)) => data,
+        missing => {
+            if let Some(failure) = server_failure(missing.is_some(), &errors) {
+                return Err(failure);
+            }
+            if !errors.is_empty() {
+                return Err(GithubError::Unexpected(
+                    errors
+                        .into_iter()
+                        .map(|e| e.message)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ));
+            }
             return Err(GithubError::Unexpected(
-                errors
-                    .into_iter()
-                    .map(|e| e.message)
-                    .collect::<Vec<_>>()
-                    .join("; "),
+                "GraphQL batch answer without data".into(),
             ));
         }
-        return Err(GithubError::Unexpected(
-            "GraphQL batch answer without data".into(),
-        ));
     };
 
     let mut by_alias: BTreeMap<String, Vec<&BatchError>> = BTreeMap::new();
@@ -593,6 +652,15 @@ fn classify_alias_errors(errors: &[&BatchError], what: &str) -> GithubError {
         .any(|e| e.kind.as_deref() == Some("RESOURCE_LIMITS_EXCEEDED"))
     {
         return GithubError::Network(
+            errors
+                .iter()
+                .map(|e| e.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; "),
+        );
+    }
+    if errors.iter().any(|e| gave_up(e)) {
+        return GithubError::NoAnswer(
             errors
                 .iter()
                 .map(|e| e.message.as_str())
@@ -980,5 +1048,139 @@ mod tests {
             .unwrap();
         github.add_issue_labels(labels("I_1", "bug")).await.unwrap();
         assert_eq!(asked(&github)[3]["labelIds"], serde_json::json!(["LA_new"]));
+    }
+
+    /// A lookup's cost survives the call that fails after it, whether the name is missing, the
+    /// write is refused or a later catalog page never comes. Each point is handed out once.
+    #[tokio::test]
+    async fn what_a_failed_call_spent_on_lookups_is_handed_to_the_budget_once() {
+        let unknown = r#"{"data":{"user":null,"rateLimit":{"cost":1}},"errors":[
+            {"type":"NOT_FOUND","path":["user"],"message":"Could not resolve to a User"}]}"#
+            .to_string();
+        let taken = |github: &RealGithub| {
+            let usage = github.take_unreported_usage();
+            assert_eq!(github.take_unreported_usage(), Usage::NONE);
+            usage
+        };
+
+        let github = scripted(&[catalog("LA_1", "U_1")]);
+        github
+            .add_issue_labels(labels("I_1", "ghost"))
+            .await
+            .unwrap_err();
+        assert_eq!(taken(&github), Usage::graphql(1));
+
+        let github = scripted(&[catalog("LA_1", "U_1"), unknown]);
+        github
+            .add_issue_assignees(assignees("I_1", "ghost"))
+            .await
+            .unwrap_err();
+        assert_eq!(taken(&github), Usage::graphql(2));
+
+        let github = scripted(&[catalog("LA_1", "U_1"), not_found("answer")]);
+        github
+            .remove_issue_labels(labels("I_1", "bug"))
+            .await
+            .unwrap_err();
+        assert_eq!(taken(&github), Usage::graphql(1));
+
+        // The batch request itself fails (the script ran out).
+        let github = scripted(&[catalog("LA_1", "U_1")]);
+        github
+            .batch_issue_writes(vec![
+                BatchIssueMutation::AddLabels(labels("I_1", "bug")),
+                BatchIssueMutation::AddLabels(labels("I_2", "bug")),
+            ])
+            .await
+            .unwrap_err();
+        assert_eq!(taken(&github), Usage::graphql(1));
+
+        let first_of_two = catalog("LA_1", "U_1").replacen(
+            r#""hasNextPage":false,"endCursor":null"#,
+            r#""hasNextPage":true,"endCursor":"C1""#,
+            1,
+        );
+        let github = scripted(&[first_of_two]);
+        github
+            .list_repo_options(RepoRef::new("kuxyy", "pard"))
+            .await
+            .unwrap_err();
+        assert_eq!(taken(&github), Usage::graphql(1));
+
+        // An answered call reports its own cost, and leaves nothing behind.
+        let github = scripted(&[catalog("LA_1", "U_1"), written("labelable")]);
+        let done = github.add_issue_labels(labels("I_1", "bug")).await.unwrap();
+        assert_eq!(done.usage, Usage::graphql(2));
+        assert_eq!(taken(&github), Usage::NONE);
+    }
+
+    const GAVE_UP: &str = "Something went wrong while executing your query. This may be the \
+                           result of a timeout, or it could be a GitHub bug.";
+
+    /// GitHub failing to execute (`data: null`, or its own "Something went wrong") says nothing
+    /// about the changes: they are sent again. A request it cannot accept stays refused.
+    #[test]
+    fn a_server_failure_is_no_answer_and_a_bad_request_is_still_refused() {
+        let mutations = vec![
+            ResolvedIssueMutation::AddLabels {
+                issue_id: "I_1".into(),
+                label_ids: vec!["LA_1".into()],
+            },
+            ResolvedIssueMutation::AddLabels {
+                issue_id: "I_2".into(),
+                label_ids: vec!["LA_1".into()],
+            },
+        ];
+        let gave_up = format!(r#"{{"message":"{GAVE_UP}"}}"#);
+        let limits = r#"{"type":"RESOURCE_LIMITS_EXCEEDED","message":"limits"}"#;
+        for body in [
+            format!(r#"{{"data":null,"errors":[{gave_up}]}}"#),
+            format!(r#"{{"errors":[{gave_up}]}}"#),
+            format!(r#"{{"data":null,"errors":[{limits}]}}"#),
+            r#"{"data":null}"#.to_string(),
+        ] {
+            let parsed = parse_batch_response(&body, &mutations);
+            assert!(
+                matches!(parsed, Err(GithubError::NoAnswer(_))),
+                "{body}: {parsed:?}"
+            );
+        }
+        for body in [
+            r#"{"errors":[{"message":"Variable $v0 was provided invalid value"}]}"#,
+            r#"{"data":null,"errors":[{"type":"FORBIDDEN","message":"no access"}]}"#,
+        ] {
+            let parsed = parse_batch_response(body, &mutations);
+            assert!(
+                matches!(parsed, Err(GithubError::Unexpected(_))),
+                "{body}: {parsed:?}"
+            );
+        }
+
+        // One alias GitHub gave up on, the other applied.
+        let issue = sample_issue_json("I_1", 1, &["bug"], &[]);
+        for path in ["", r#""path":["m1"],"#] {
+            let body = format!(
+                r#"{{"data":{{"m0":{{"labelable":{issue}}},"m1":null}},
+                    "errors":[{{{path}"message":"{GAVE_UP}"}}]}}"#
+            );
+            let parsed = parse_batch_response(&body, &mutations).unwrap();
+            assert!(parsed.value[0].is_ok());
+            assert!(
+                matches!(parsed.value[1], Err(GithubError::NoAnswer(_))),
+                "{:?}",
+                parsed.value[1]
+            );
+        }
+
+        // A change sent alone, and the lookups before one.
+        let body = format!(r#"{{"data":null,"errors":[{gave_up}]}}"#);
+        let lost = |error: Option<GithubError>| {
+            assert!(matches!(error, Some(GithubError::NoAnswer(_))), "{error:?}");
+        };
+        let repo = RepoRef::new("kuxyy", "pard");
+        lost(parse_labelable_mutation(&body, "I_1").err());
+        lost(parse_assignable_mutation(&body, "I_1").err());
+        lost(parse_repo_options_page(&body, &repo).err());
+        lost(parse_user_id(&body, "alice").err());
     }
 }

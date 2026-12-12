@@ -569,6 +569,10 @@ pub trait Github: Send + Sync {
     /// included). Empty until the first answer. Costs nothing: no call is made.
     fn rate_limits(&self) -> Vec<RateReading>;
 
+    /// What calls that answered an error spent, which their error cannot carry (the id lookups
+    /// of a label or assignee write): each point is handed out once, for the Budget to count.
+    fn take_unreported_usage(&self) -> Usage;
+
     /// Sets or clears a single-select field of a Project item, and answers the item as it is
     /// now, with every field the cache keeps (ADR-0005 point 3): the Sender writes it to the
     /// cache and never reads the item again. [`MUTATION_POINTS`] GraphQL points.

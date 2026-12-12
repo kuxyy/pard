@@ -675,6 +675,7 @@ impl Engine {
                 }
             }
         }
+        spent = spent.plus(self.github.take_unreported_usage());
         if spent != Usage::NONE {
             self.scheduler
                 .lock()

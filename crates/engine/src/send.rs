@@ -1822,6 +1822,7 @@ pub(crate) fn after_write(
     sent: &mut Sent,
 ) {
     budget.record_write(now);
+    spend(budget, now, sent, github.take_unreported_usage());
     for reading in github.rate_limits() {
         if budget.observe(reading) {
             sent.readings.push(reading);
@@ -2146,6 +2147,12 @@ pub(super) fn confirm_answer(
     response: Response,
     sent: &mut Sent,
 ) -> Result<(), DbError> {
+    if let Some(reason) = not_assigned(mutation, &response) {
+        // The answer is still what GitHub holds: cached, so nothing is read again, while the
+        // change leaves the overlay with the reason.
+        write_queue::apply_response(&storage.cache, response)?;
+        return reject(storage, id, mutation, reason);
+    }
     let watch = crate::auto_add::left_to_github(storage, id, mutation)?;
     confirm(storage, id, mutation, response, sent)?;
     if let Some((project_id, issue_id)) = watch {
@@ -2154,6 +2161,33 @@ pub(super) fn confirm_answer(
             .call(move |c| crate::auto_add::watch(c, &project_id, &issue_id))?;
     }
     Ok(())
+}
+
+/// GitHub leaves whom it cannot assign out of an add and answers no error: the reason to show
+/// when the answer to one lacks someone it named.
+fn not_assigned(mutation: &Mutation, response: &Response) -> Option<String> {
+    let (Mutation::AddIssueAssignees { assignees, .. }, Response::Issue(issue)) =
+        (mutation, response)
+    else {
+        return None;
+    };
+    let missing: Vec<&str> = assignees
+        .iter()
+        .filter(|wanted| {
+            !issue
+                .assignees
+                .iter()
+                .any(|a| a.login.eq_ignore_ascii_case(&wanted.login))
+        })
+        .map(|wanted| wanted.login.as_str())
+        .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "GitHub did not assign {}: no access to the repository, or the issue has no room \
+             for more assignees",
+            missing.join(", ")
+        )
+    })
 }
 
 /// The entries after `id` whose payload holds one of `ids`, in queue order: only those are read

@@ -43,6 +43,10 @@ struct State {
     write_failures: VecDeque<GithubError>,
     /// Per-alias failures for the next `batch_project_item_writes` call, keyed by alias index.
     batch_alias_failures: VecDeque<BTreeMap<usize, GithubError>>,
+    /// What `take_unreported_usage` hands out next.
+    unreported: Usage,
+    /// Lowercase logins GitHub leaves out of an add without an error.
+    unassignable: std::collections::BTreeSet<String>,
     /// The `node_id` of every issue and Project item a read returned, in order: what was read
     /// of each object (ADR-0005 point 3: a confirmed write is never read again).
     read_ids: Vec<String>,
@@ -315,6 +319,17 @@ impl FakeGithub {
             .push_back(failures.into_iter().collect());
     }
 
+    /// Makes GitHub leave `login` out of every assignee add, answering no error.
+    pub fn ignore_assignee(&self, login: &str) {
+        self.lock().unassignable.insert(login.to_lowercase());
+    }
+
+    /// Adds to what calls that failed spent, for `take_unreported_usage`.
+    pub fn leave_unreported(&self, usage: Usage) {
+        let mut state = self.lock();
+        state.unreported = state.unreported.plus(usage);
+    }
+
     /// Makes the next `count` writes go through on GitHub while their answer is lost: the client
     /// gets `NoAnswer`, as after a timeout. Charged like a write that answered.
     pub fn lose_next_answers(&self, count: usize) {
@@ -446,6 +461,10 @@ impl FakeGithub {
 }
 
 impl Github for FakeGithub {
+    fn take_unreported_usage(&self) -> Usage {
+        std::mem::replace(&mut self.lock().unreported, Usage::NONE)
+    }
+
     fn viewer(&self) -> BoxFuture<'_, Result<Metered<Viewer>, GithubError>> {
         Box::pin(async move {
             let viewer = self.lock().viewer.clone();
@@ -1494,6 +1513,9 @@ impl State {
             .find(|i| i.node_id == change.issue_id)
             .ok_or_else(|| GithubError::NotFound(change.issue_id.clone()))?;
         for assignee in resolved {
+            if self.unassignable.contains(&assignee.login.to_lowercase()) {
+                continue;
+            }
             if !issue
                 .assignees
                 .iter()

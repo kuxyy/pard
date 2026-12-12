@@ -5,8 +5,8 @@
 use super::tests::{World, queue_len, world};
 use super::{Action, ActionError, FIRST_BACKOFF_MS};
 use crate::clock::{Clock, Timestamp};
-use crate::github::GithubError;
 use crate::github::fake::scenario::repo;
+use crate::github::{GithubError, Usage};
 use crate::model::{Assignee, Issue, ItemWrite, Label};
 use crate::{Attention, Changed, Engine, Entity};
 
@@ -639,4 +639,79 @@ async fn repo_options_paginates_independently_and_accounts_budget() {
     assert_eq!(options[0].assignees.len(), 2); // alice + viewer octo
     // 5 labels at page size 2 = 3 pages; 2 assignees at page size 2 = 1 page -> 3 GraphQL points.
     assert_eq!(w.github.spent().graphql_points - spent_before, 3);
+}
+
+/// GitHub leaves someone it cannot assign out of an add and answers no error. The answer shows
+/// it: what was assigned is kept, the rest rolls back with the reason, and nothing is read
+/// again. Alone and in a batch.
+#[tokio::test]
+async fn an_assignee_github_leaves_out_of_its_answer_rolls_back_with_the_reason() {
+    for ids in [&["I_1"][..], &["I_1", "I_2"][..]] {
+        let w = world(2).await;
+        w.github.ignore_assignee("ghost");
+        let reads = w.github.reads_of("I_1");
+
+        change_assignees(&w.engine, ids, &["carol", "ghost"], &[]);
+        let sent = w.engine.advance(Attention::Focused).await;
+        assert_eq!(sent.failed, []);
+
+        for id in ids {
+            let shown = issue(&w.engine, id).unwrap();
+            assert_eq!(assignee_logins(&shown), ["carol"]);
+            let Some(ItemWrite::Rejected { reason }) = shown.write else {
+                panic!("expected a refusal, got {:?}", shown.write);
+            };
+            assert!(
+                reason.contains("ghost") && !reason.contains("carol"),
+                "{reason}"
+            );
+            assert!(sent.changed.issues.iter().any(|changed| changed == id));
+        }
+        w.clock.advance(10_000);
+        w.engine.advance(Attention::Focused).await;
+        assert_eq!(w.github.reads_of("I_1"), reads, "no re-fetch");
+    }
+}
+
+/// What the id lookups of a failed write or options read spent reaches the Budget.
+#[tokio::test]
+async fn what_failed_calls_spent_on_lookups_counts_in_the_budget() {
+    let w = world(1).await;
+    w.github.leave_unreported(Usage::graphql(3));
+    w.github
+        .fail_next_writes(vec![GithubError::NotFound("label gone".into())]);
+    change_labels(&w.engine, &["I_1"], &["gone"], &[]);
+    let sent = w.engine.advance(Attention::Focused).await;
+    assert_eq!(sent.spent, Usage::graphql(3));
+
+    let before = w.engine.scheduler.lock().await.spent_last_hour();
+    w.github.leave_unreported(Usage::graphql(2));
+    w.engine
+        .repo_options(&[crate::model::RepoRef::new("nobody", "nothing")])
+        .await
+        .unwrap_err();
+    let after = w.engine.scheduler.lock().await.spent_last_hour();
+    assert_eq!(after.graphql_points - before.graphql_points, 2);
+}
+
+/// A batch GitHub gave no answer to is sent again whole: none of its entries is refused.
+#[tokio::test]
+async fn a_batch_with_no_answer_retries_every_entry() {
+    let w = world(3).await;
+    let ids = ["I_1", "I_2", "I_3"];
+    w.github.lose_next_answers(1);
+    change_labels(&w.engine, &ids, &["urgent"], &[]);
+
+    let first = w.engine.advance(Attention::Focused).await;
+    assert!(!first.failed.is_empty());
+    for id in ids {
+        let shown = issue(&w.engine, id).unwrap();
+        assert!(matches!(shown.write, Some(ItemWrite::Retrying { .. })));
+    }
+
+    w.clock.advance(FIRST_BACKOFF_MS);
+    let second = w.engine.advance(Attention::Focused).await;
+    assert_eq!(second.failed, []);
+    assert_eq!(queue_len(&w.engine), 0);
+    assert_eq!(label_names(&issue(&w.engine, "I_3").unwrap()), ["urgent"]);
 }

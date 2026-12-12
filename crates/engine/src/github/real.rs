@@ -68,14 +68,17 @@ pub struct RealGithub {
     user_ids: Mutex<HashMap<String, String>>,
     /// The signed-in user's login, which the lookup of a create lists by. Found once per run.
     login: Mutex<Option<String>>,
+    /// What lookups spent in calls that then failed, until `take_unreported_usage`.
+    unreported: Mutex<Usage>,
     /// Tests only: GraphQL answers given in order instead of asking GitHub.
     #[cfg(test)]
     script: Mutex<Option<Script>>,
 }
 
-/// What the id lookups of one request have done so far.
-struct Lookups {
-    /// What they spent, kept when a name is not found.
+/// What the id lookups of one request have done so far. What [`Lookups::report`] did not hand
+/// to an answer when this is dropped, as on any error, is left in the adapter's `unreported`.
+struct Lookups<'a> {
+    unreported: &'a Mutex<Usage>,
     usage: Usage,
     /// Repositories whose catalog was read for this request: another miss does not read it again.
     read: BTreeSet<String>,
@@ -83,17 +86,22 @@ struct Lookups {
     unknown_users: BTreeSet<String>,
 }
 
-impl Lookups {
-    fn new() -> Lookups {
-        Lookups {
-            usage: Usage::NONE,
-            read: BTreeSet::new(),
-            unknown_users: BTreeSet::new(),
-        }
-    }
-
+impl Lookups<'_> {
     fn spend(&mut self, usage: Usage) {
         self.usage = self.usage.plus(usage);
+    }
+
+    /// The cost, for the answer of a call that succeeded to carry.
+    fn report(mut self) -> Usage {
+        std::mem::replace(&mut self.usage, Usage::NONE)
+    }
+}
+
+impl Drop for Lookups<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut unreported) = self.unreported.lock() {
+            *unreported = unreported.plus(self.usage);
+        }
     }
 }
 
@@ -116,6 +124,7 @@ impl RealGithub {
             repo_options: Mutex::new(HashMap::new()),
             user_ids: Mutex::new(HashMap::new()),
             login: Mutex::new(None),
+            unreported: Mutex::new(Usage::NONE),
             #[cfg(test)]
             script: Mutex::new(None),
         }
@@ -307,7 +316,8 @@ impl RealGithub {
         &self,
         repo: &RepoRef,
         force_refresh: bool,
-    ) -> Result<Metered<issue_fields::CachedRepoOptions>, GithubError> {
+        lookups: &mut Lookups<'_>,
+    ) -> Result<issue_fields::CachedRepoOptions, GithubError> {
         let key = repo.full_name();
         if !force_refresh
             && let Some(options) = self
@@ -316,18 +326,15 @@ impl RealGithub {
                 .ok()
                 .and_then(|map| map.get(&key).cloned())
         {
-            return Ok(Metered {
-                value: options,
-                usage: Usage::NONE,
-            });
+            return Ok(options);
         }
+        lookups.read.insert(key.clone());
         let mut all_labels = Vec::new();
         let mut all_assignees = Vec::new();
         let mut labels_after: Option<String> = None;
         let mut assignees_after: Option<String> = None;
         let mut include_labels = true;
         let mut include_assignees = true;
-        let mut total_usage = Usage::NONE;
 
         for _ in 0..issue_fields::REPO_OPTIONS_MAX_PAGES {
             if !include_labels && !include_assignees {
@@ -343,15 +350,14 @@ impl RealGithub {
             let answer = self
                 .graphql(issue_fields::REPO_OPTIONS_QUERY, variables)
                 .await?;
-            let page = read_graphql(&answer, &key, |body| {
+            let page = read_lookup(&answer, &key, lookups, |body| {
                 issue_fields::parse_repo_options_page(body, repo)
             })?;
-            total_usage = total_usage.plus(page.usage);
-            all_labels.extend(page.value.labels);
-            all_assignees.extend(page.value.assignees);
-            labels_after = page.value.labels_end_cursor;
+            all_labels.extend(page.labels);
+            all_assignees.extend(page.assignees);
+            labels_after = page.labels_end_cursor;
             include_labels = labels_after.is_some();
-            assignees_after = page.value.assignees_end_cursor;
+            assignees_after = page.assignees_end_cursor;
             include_assignees = assignees_after.is_some();
         }
 
@@ -364,10 +370,16 @@ impl RealGithub {
         if let Ok(mut map) = self.repo_options.lock() {
             map.insert(key, merged.clone());
         }
-        Ok(Metered {
-            value: merged,
-            usage: total_usage,
-        })
+        Ok(merged)
+    }
+
+    fn lookups(&self) -> Lookups<'_> {
+        Lookups {
+            unreported: &self.unreported,
+            usage: Usage::NONE,
+            read: BTreeSet::new(),
+            unknown_users: BTreeSet::new(),
+        }
     }
 
     /// Resolves label names in `repo` to GraphQL label `node_id`s, reading the repository's
@@ -376,7 +388,7 @@ impl RealGithub {
         &self,
         repo: &RepoRef,
         names: &[String],
-        lookups: &mut Lookups,
+        lookups: &mut Lookups<'_>,
     ) -> Result<Vec<String>, GithubError> {
         let key = repo.full_name();
         let lookup = |opts: &issue_fields::CachedRepoOptions| {
@@ -391,17 +403,11 @@ impl RealGithub {
                 })
                 .collect::<Result<Vec<_>, _>>()
         };
-        let cached = self.cached_repo_options(repo, false).await?;
-        lookups.spend(cached.usage);
-        if cached.usage != Usage::NONE {
-            lookups.read.insert(key.clone());
-        }
-        match lookup(&cached.value) {
+        let cached = self.cached_repo_options(repo, false, lookups).await?;
+        match lookup(&cached) {
             // Came from memory: the label may have been created since.
-            Err(_) if lookups.read.insert(key.clone()) => {
-                let refreshed = self.cached_repo_options(repo, true).await?;
-                lookups.spend(refreshed.usage);
-                lookup(&refreshed.value)
+            Err(_) if !lookups.read.contains(&key) => {
+                lookup(&self.cached_repo_options(repo, true, lookups).await?)
             }
             found => found,
         }
@@ -413,7 +419,7 @@ impl RealGithub {
         &self,
         repo: &RepoRef,
         logins: &[String],
-        lookups: &mut Lookups,
+        lookups: &mut Lookups<'_>,
     ) -> Result<Vec<String>, GithubError> {
         let mut ids = Vec::with_capacity(logins.len());
         let mut repo_loaded = false;
@@ -425,8 +431,7 @@ impl RealGithub {
                 continue;
             }
             if !repo_loaded {
-                let opts = self.cached_repo_options(repo, false).await?;
-                lookups.spend(opts.usage);
+                self.cached_repo_options(repo, false, lookups).await?;
                 repo_loaded = true;
                 if let Some(id) = self.known_user(&key) {
                     ids.push(id);
@@ -442,25 +447,22 @@ impl RealGithub {
                     serde_json::json!({ "login": login }),
                 )
                 .await?;
-            let user = match read_graphql(&answer, &what, |body| {
+            let user = match read_lookup(&answer, &what, lookups, |body| {
                 issue_fields::parse_user_id(body, login)
             }) {
                 Ok(user) => user,
                 Err(error) => {
                     if matches!(error, GithubError::NotFound(_)) {
-                        // The answer carries the error alone: the query's one point was spent.
-                        lookups.spend(Usage::graphql(1));
                         lookups.unknown_users.insert(key);
                     }
                     return Err(error);
                 }
             };
-            lookups.spend(user.usage);
             if let Ok(mut users) = self.user_ids.lock() {
-                users.insert(user.value.login.to_lowercase(), user.value.id.clone());
-                users.insert(key, user.value.id.clone());
+                users.insert(user.login.to_lowercase(), user.id.clone());
+                users.insert(key, user.id.clone());
             }
-            ids.push(user.value.id);
+            ids.push(user.id);
         }
         Ok(ids)
     }
@@ -561,6 +563,28 @@ fn read_graphql<T>(
         }
         other => other,
     })
+}
+
+/// Reads a lookup's answer and counts its cost. An id not found comes with the error alone:
+/// the query's one point was spent all the same.
+fn read_lookup<T>(
+    answer: &Answer,
+    what: &str,
+    lookups: &mut Lookups<'_>,
+    parse: impl FnOnce(&str) -> Result<Metered<T>, GithubError>,
+) -> Result<T, GithubError> {
+    match read_graphql(answer, what, parse) {
+        Ok(found) => {
+            lookups.spend(found.usage);
+            Ok(found.value)
+        }
+        Err(error) => {
+            if matches!(error, GithubError::NotFound(_)) {
+                lookups.spend(Usage::graphql(1));
+            }
+            Err(error)
+        }
+    }
 }
 
 /// Reads the `x-ratelimit-*` headers. `None` when one is missing or the limit is neither REST
@@ -1936,6 +1960,13 @@ pub(crate) fn parse_project_items(
 }
 
 impl Github for RealGithub {
+    fn take_unreported_usage(&self) -> Usage {
+        self.unreported
+            .lock()
+            .map(|mut usage| std::mem::replace(&mut *usage, Usage::NONE))
+            .unwrap_or(Usage::NONE)
+    }
+
     fn viewer(&self) -> BoxFuture<'_, Result<Metered<Viewer>, GithubError>> {
         Box::pin(async move {
             let answer = self
@@ -2162,10 +2193,11 @@ impl Github for RealGithub {
         repo: RepoRef,
     ) -> BoxFuture<'_, Result<Metered<RepoIssueOptions>, GithubError>> {
         Box::pin(async move {
-            let opts = self.cached_repo_options(&repo, false).await?;
+            let mut lookups = self.lookups();
+            let options = self.cached_repo_options(&repo, false, &mut lookups).await?;
             Ok(Metered {
-                value: opts.value.to_public(),
-                usage: opts.usage,
+                value: options.to_public(),
+                usage: lookups.report(),
             })
         })
     }
@@ -2175,7 +2207,7 @@ impl Github for RealGithub {
         change: IssueLabelChange,
     ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
         Box::pin(async move {
-            let mut lookups = Lookups::new();
+            let mut lookups = self.lookups();
             let ids = self
                 .resolve_label_ids(&change.repo, &change.labels, &mut lookups)
                 .await?;
@@ -2191,7 +2223,7 @@ impl Github for RealGithub {
             })?;
             Ok(Metered {
                 value: written.value,
-                usage: written.usage.plus(lookups.usage),
+                usage: written.usage.plus(lookups.report()),
             })
         })
     }
@@ -2201,7 +2233,7 @@ impl Github for RealGithub {
         change: IssueLabelChange,
     ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
         Box::pin(async move {
-            let mut lookups = Lookups::new();
+            let mut lookups = self.lookups();
             let ids = self
                 .resolve_label_ids(&change.repo, &change.labels, &mut lookups)
                 .await?;
@@ -2217,7 +2249,7 @@ impl Github for RealGithub {
             })?;
             Ok(Metered {
                 value: written.value,
-                usage: written.usage.plus(lookups.usage),
+                usage: written.usage.plus(lookups.report()),
             })
         })
     }
@@ -2227,7 +2259,7 @@ impl Github for RealGithub {
         change: IssueAssigneeChange,
     ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
         Box::pin(async move {
-            let mut lookups = Lookups::new();
+            let mut lookups = self.lookups();
             let ids = self
                 .resolve_assignee_ids(&change.repo, &change.assignees, &mut lookups)
                 .await?;
@@ -2243,7 +2275,7 @@ impl Github for RealGithub {
             })?;
             Ok(Metered {
                 value: written.value,
-                usage: written.usage.plus(lookups.usage),
+                usage: written.usage.plus(lookups.report()),
             })
         })
     }
@@ -2253,7 +2285,7 @@ impl Github for RealGithub {
         change: IssueAssigneeChange,
     ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
         Box::pin(async move {
-            let mut lookups = Lookups::new();
+            let mut lookups = self.lookups();
             let ids = self
                 .resolve_assignee_ids(&change.repo, &change.assignees, &mut lookups)
                 .await?;
@@ -2270,7 +2302,7 @@ impl Github for RealGithub {
             })?;
             Ok(Metered {
                 value: written.value,
-                usage: written.usage.plus(lookups.usage),
+                usage: written.usage.plus(lookups.report()),
             })
         })
     }
@@ -2280,7 +2312,7 @@ impl Github for RealGithub {
         mutations: Vec<BatchIssueMutation>,
     ) -> BoxFuture<'_, Result<Metered<BatchIssueResults>, GithubError>> {
         Box::pin(async move {
-            let mut lookups = Lookups::new();
+            let mut lookups = self.lookups();
             let mut outcomes: Vec<Option<Result<RemoteIssue, GithubError>>> =
                 vec![None; mutations.len()];
             let mut resolved_ops = Vec::new();
@@ -2353,14 +2385,14 @@ impl Github for RealGithub {
                 }
             }
 
-            let mut total_usage = lookups.usage;
+            let mut total_usage = Usage::NONE;
             if !resolved_ops.is_empty() {
                 let (query, variables) = issue_fields::build_batch_request(&resolved_ops);
                 let answer = self.graphql_write(&query, variables).await?;
                 let parsed = comment_writes::read_write(&answer, "batch issue writes", |body| {
                     issue_fields::parse_batch_response(body, &resolved_ops)
                 })?;
-                total_usage = total_usage.plus(parsed.usage);
+                total_usage = parsed.usage;
                 for ((idx, repo, logins), result) in sent_for.into_iter().zip(parsed.value) {
                     if matches!(result, Err(GithubError::NotFound(_))) {
                         self.forget_ids(&repo, &logins);
@@ -2369,6 +2401,9 @@ impl Github for RealGithub {
                 }
             }
 
+            // Only now that the request answered: an error above leaves the lookups' cost to
+            // `take_unreported_usage`.
+            total_usage = total_usage.plus(lookups.report());
             let results = outcomes
                 .into_iter()
                 .map(|o| {
