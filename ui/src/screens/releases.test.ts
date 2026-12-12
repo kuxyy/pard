@@ -136,3 +136,37 @@ test("diffDraftFields only includes fields that actually changed", () => {
     prerelease: null,
   });
 });
+
+test("releaseBadge names conflict, reconciling and retrying apart from pending", () => {
+  const conflict = releaseBadge(
+    makeRelease({
+      draft: true,
+      write: {
+        state: "Conflict",
+        fields: ["body", "name"],
+        remote_tag_name: "v1.0.0",
+        remote_target_commitish: "main",
+        remote_name: "Remote",
+        remote_body: "Remote body",
+        remote_prerelease: false,
+        remote_updated_at: "2026-12-11T01:00:00Z",
+        local_tag_name: "v1.0.0",
+        local_target_commitish: "main",
+        local_name: "Local",
+        local_body: "Local body",
+        local_prerelease: false,
+      },
+    }),
+  );
+  const unconfirmed = releaseBadge(makeRelease({ draft: true, write: { state: "Unconfirmed", reason: "No answer" } }));
+  const retrying = releaseBadge(makeRelease({ draft: true, write: { state: "Retrying", error: "offline" } }));
+  const pending = releaseBadge(makeRelease({ draft: true, write: { state: "Pending" } }));
+
+  assert.deepEqual(
+    [conflict.tone, conflict.label, conflict.detail],
+    ["conflict", "Conflict", "Remote edit conflicts on: body, name"],
+  );
+  assert.deepEqual([unconfirmed.tone, unconfirmed.label, unconfirmed.detail], ["unconfirmed", "Reconciling", "No answer"]);
+  assert.deepEqual([retrying.tone, retrying.label, retrying.detail], ["retrying", "Retrying", "offline"]);
+  assert.equal(new Set([conflict.label, unconfirmed.label, retrying.label, pending.label]).size, 4);
+});
