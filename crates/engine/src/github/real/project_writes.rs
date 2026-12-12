@@ -199,6 +199,9 @@ fn created_project(project: GqlProject) -> CreatedProject {
                 .flatten()
                 .filter_map(|r| repo_ref(&r.name_with_owner))
                 .collect(),
+            // Read with the Project's first items read (`PROJECT_QUERY`).
+            workflows: Vec::new(),
+            url: project.url.clone(),
         },
         url: project.url,
     }
@@ -438,6 +441,10 @@ mod tests {
         assert_eq!(created.usage, Usage::graphql(MUTATION_POINTS));
         let CreatedProject { project, url } = created.value;
         assert_eq!(url, "https://github.com/users/kuxyy/projects/7");
+        assert_eq!(
+            project.url, url,
+            "kept with the Project, for its Workflows link"
+        );
         assert_eq!(project.id, "PVT_1");
         assert_eq!(project.repositories, vec![RepoRef::new("kuxyy", "pard")]);
         assert_eq!(

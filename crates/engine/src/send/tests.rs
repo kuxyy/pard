@@ -52,6 +52,9 @@ pub(super) async fn world(issues: u64) -> World {
         })
         .await
         .unwrap();
+    // Issue `issues + 1` stays outside P on purpose: pard's auto-add, tested in `auto_add`,
+    // would add it and put writes these tests do not expect.
+    engine.set_auto_add("P", false).unwrap();
     let first = engine.advance(Attention::Focused).await;
     assert_eq!(first.failed, []);
     World {

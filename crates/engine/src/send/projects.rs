@@ -186,7 +186,7 @@ impl MissingField {
 }
 
 /// A Project GitHub confirmed for one created in pard (ADR-0016 point 3, for Projects): the UI
-/// moves what named the temporary id, and may show the hint that links to its workflows.
+/// moves what named the temporary id, and may say where the Project's auto-add settings are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectCreated {
     pub temporary_id: String,
@@ -469,6 +469,11 @@ pub(crate) fn propose_create(
                 (format!("{WAITING_KEY}{id}"), &waiting),
             )?;
         }
+        // Leaving the open issues out also leaves pard's auto-add off, which would add them
+        // after the first read (ADR-0013 decision 6); Sources turns it on again.
+        if !add_open_issues {
+            crate::auto_add::set_on(c, &id, false)?;
+        }
         crate::mapping::store(c, &id, &mapping)
     })?;
     Ok(changed)
@@ -689,6 +694,9 @@ pub(crate) fn overlay(
                 iterations: vec![],
             }],
             repositories: vec![create.repo.clone()],
+            workflows: Vec::new(),
+            // Known once GitHub answers.
+            url: String::new(),
         },
         (None, None) => return (None, write_of(&own)),
     };
@@ -1102,10 +1110,12 @@ const CREATED_KEY: &str = "created_project:";
 /// Hands GitHub's id `to` wherever `state.db` names the temporary `from`: a chosen Project and
 /// its mapping, or a mapped field.
 fn rename_in_state(c: &rusqlite::Connection, from: &str, to: &str) -> rusqlite::Result<()> {
-    c.execute(
-        "UPDATE OR IGNORE preference SET key = ?2 WHERE key = ?1",
-        (format!("{WAITING_KEY}{from}"), format!("{WAITING_KEY}{to}")),
-    )?;
+    for prefix in [WAITING_KEY, crate::auto_add::OFF_KEY] {
+        c.execute(
+            "UPDATE OR IGNORE preference SET key = ?2 WHERE key = ?1",
+            (format!("{prefix}{from}"), format!("{prefix}{to}")),
+        )?;
+    }
     c.execute(
         "UPDATE OR IGNORE source SET key = ?2 WHERE kind = 'project' AND key = ?1",
         (from, to),

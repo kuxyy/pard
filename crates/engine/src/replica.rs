@@ -16,8 +16,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::db::{DbError, Writer};
 use crate::model::{
-    Comment, Issue, IssueState, ProjectField, ProjectFieldType, ProjectItem, RemoteIssue,
-    RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
+    Comment, Issue, IssueState, ProjectField, ProjectFieldType, ProjectItem, ProjectWorkflow,
+    RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
 };
 
 /// What a change to the cache touched, by entity, as `node_id`s. Becomes one `changed` event
@@ -704,10 +704,18 @@ pub(crate) fn apply_project(cache: &Writer, project: RemoteProject) -> Result<Ch
             return Ok(Changed::default());
         }
         tx.execute(
-            "INSERT INTO project (id, title, repositories) VALUES (?1, ?2, ?3)
+            "INSERT INTO project (id, title, repositories, workflows, url)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (id) DO UPDATE SET
-                 title = excluded.title, repositories = excluded.repositories",
-            params![project.id, project.title, to_json(&project.repositories)?],
+                 title = excluded.title, repositories = excluded.repositories,
+                 workflows = excluded.workflows, url = excluded.url",
+            params![
+                project.id,
+                project.title,
+                to_json(&project.repositories)?,
+                to_json(&project.workflows)?,
+                project.url
+            ],
         )?;
         tx.execute(
             "DELETE FROM project_field WHERE project_id = ?1",
@@ -739,18 +747,20 @@ pub(crate) fn apply_project(cache: &Writer, project: RemoteProject) -> Result<Ch
 
 /// A Project's title and fields as last read, or `None` if they were never read.
 pub(crate) fn read_project(conn: &Connection, id: &str) -> rusqlite::Result<Option<RemoteProject>> {
-    let row: Option<(String, String)> = conn
+    let row: Option<(String, String, String, String)> = conn
         .query_row(
-            "SELECT title, repositories FROM project WHERE id = ?1",
+            "SELECT title, repositories, workflows, url FROM project WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((title, repositories)) = row else {
+    let Some((title, repositories, workflows, url)) = row else {
         return Ok(None);
     };
     let repositories: Vec<RepoRef> =
         serde_json::from_str(&repositories).map_err(|e| bad_text(1, e))?;
+    let workflows: Vec<ProjectWorkflow> =
+        serde_json::from_str(&workflows).map_err(|e| bad_text(2, e))?;
     let mut stmt = conn.prepare_cached(
         "SELECT field_id, name, data_type, options, iterations FROM project_field
          WHERE project_id = ?1 ORDER BY position",
@@ -775,6 +785,8 @@ pub(crate) fn read_project(conn: &Connection, id: &str) -> rusqlite::Result<Opti
         title,
         fields,
         repositories,
+        workflows,
+        url,
     }))
 }
 

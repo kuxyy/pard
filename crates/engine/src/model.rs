@@ -268,6 +268,51 @@ pub struct RemoteProject {
     /// issues (ADR-0013 decision 5).
     #[serde(default)]
     pub repositories: Vec<RepoRef>,
+    /// GitHub's built-in workflows of the Project (`ProjectV2.workflows`), as last read. pard
+    /// reads "Auto-add to project" and "Item added to project" (ADR-0013 decisions 6 and 7).
+    #[serde(default)]
+    pub workflows: Vec<ProjectWorkflow>,
+    /// Its page on github.com (`https://github.com/<users|orgs>/<login>/projects/<n>`), empty
+    /// while unknown. Its Workflows page is where GitHub's auto-add is turned on.
+    #[serde(default)]
+    pub url: String,
+}
+
+/// One of a Project's built-in workflows, as `ProjectV2.workflows` gives it. Turning one on or
+/// editing it is done only on github.com (api-proof.md › Create and adapt Projects).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectWorkflow {
+    /// GraphQL `node_id`.
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    /// GitHub's ISO 8601 UTC text.
+    #[serde(default)]
+    pub created_at: String,
+    /// GitHub's ISO 8601 UTC text. Editing the workflow's filter does not move it
+    /// (api-proof.md › Auto-add).
+    pub updated_at: String,
+}
+
+impl ProjectWorkflow {
+    /// What pard can see of one version of the workflow: its id and both dates.
+    pub fn identity(&self) -> String {
+        format!("{} {} {}", self.id, self.created_at, self.updated_at)
+    }
+}
+
+/// The workflow that adds new issues from a repository to the Project.
+pub const AUTO_ADD_WORKFLOW: &str = "Auto-add to project";
+
+/// The workflow that sets the status of an item added to the Project.
+pub const ITEM_ADDED_WORKFLOW: &str = "Item added to project";
+
+impl RemoteProject {
+    /// The workflow named `name`, when GitHub lists it and it is on.
+    pub fn enabled_workflow(&self, name: &str) -> Option<&ProjectWorkflow> {
+        self.workflows.iter().find(|w| w.name == name && w.enabled)
+    }
 }
 
 /// Which of a Project's fields play pard's status, priority, cycle and estimate (ADR-0013
@@ -337,6 +382,11 @@ pub struct ProjectInfo {
     pub fields_loaded: bool,
     /// The repositories linked to the Project, once read.
     pub repositories: Vec<RepoRef>,
+    /// Its page on github.com, once read or created.
+    pub url: Option<String>,
+    /// Whether pard adds the open issues of the Project's linked repositories to it (ADR-0013
+    /// decision 6). On unless the user turned it off for this Project.
+    pub auto_add: bool,
     /// A Project created or adapted in pard and not settled yet, or the last such change GitHub
     /// refused. The fields above already show it (the overlay).
     pub write: Option<ItemWrite>,

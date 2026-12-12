@@ -110,6 +110,19 @@ export const commands = {
 	 * turned on (ADR-0013 decision 8). Only such a page: anything else is refused.
 	 */
 	openWorkflows: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_workflows", { url }, options),
+	/**
+	 * Turns pard's auto-add on or off for the chosen Project `project_id` (ADR-0013 decision 6):
+	 * the UI hears it as a `changed` of that Project. Turned on, the next `advance` adds what the
+	 * Project lacks, so the loop wakes.
+	 */
+	setAutoAdd: (projectId: string, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_auto_add", { projectId, on }, options),
+	/**
+	 * Whether the sources picker's "Create a Project" comes checked: only on the first setup, and
+	 * never again once repositories were saved without a Project.
+	 */
+	createProjectChecked: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("create_project_checked", undefined, options),
+	/** Remembers that repositories were saved without creating a Project. */
+	declineProject: (options?: InvokeOptions) => __TAURI_INVOKE<null>("decline_project", undefined, options),
 };
 
 /** Events */
@@ -525,7 +538,7 @@ export type PriorityLevelView = "Urgent" | "High" | "Medium" | "Low";
 
 /**
  *  A Project created in pard took GitHub's `node_id`: the UI moves what pointed at the temporary
- *  one and may offer the Project's workflows page (`<url>/workflows`) to turn on auto-add.
+ *  one and says where the Project's auto-add settings are (the sources picker).
  */
 export type ProjectCreated = {
 	temporary_id: string,
@@ -636,6 +649,16 @@ export type ProjectView_Deserialize = {
 	 */
 	repositories: string[],
 	/**
+	 *  The Project's page on github.com (`null` while unknown); GitHub's auto-add is turned on
+	 *  at `<url>/workflows`, opened with `open_workflows`.
+	 */
+	url?: string | null,
+	/**
+	 *  Whether pard adds the open issues of its linked repositories to it (ADR-0013 decision
+	 *  6). On unless turned off for this Project.
+	 */
+	auto_add: boolean,
+	/**
 	 *  A Project created or adapted in pard and not settled yet, or the last such change
 	 *  GitHub refused.
 	 */
@@ -667,6 +690,16 @@ export type ProjectView_Serialize = {
 	 *  into it.
 	 */
 	repositories: string[],
+	/**
+	 *  The Project's page on github.com (`null` while unknown); GitHub's auto-add is turned on
+	 *  at `<url>/workflows`, opened with `open_workflows`.
+	 */
+	url: string | null,
+	/**
+	 *  Whether pard adds the open issues of its linked repositories to it (ADR-0013 decision
+	 *  6). On unless turned off for this Project.
+	 */
+	auto_add: boolean,
 	/**
 	 *  A Project created or adapted in pard and not settled yet, or the last such change
 	 *  GitHub refused.

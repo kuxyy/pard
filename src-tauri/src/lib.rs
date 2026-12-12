@@ -315,6 +315,12 @@ pub struct ProjectView {
     /// The repositories linked to the Project (`owner/name`): a new issue in one of them goes
     /// into it.
     pub repositories: Vec<String>,
+    /// The Project's page on github.com (`null` while unknown); GitHub's auto-add is turned on
+    /// at `<url>/workflows`, opened with `open_workflows`.
+    pub url: Option<String>,
+    /// Whether pard adds the open issues of its linked repositories to it (ADR-0013 decision
+    /// 6). On unless turned off for this Project.
+    pub auto_add: bool,
     /// A Project created or adapted in pard and not settled yet, or the last such change
     /// GitHub refused.
     pub write: Option<ItemWriteView>,
@@ -416,6 +422,8 @@ impl ProjectView {
             iterations: p.iterations.into_iter().map(iteration_view).collect(),
             fields_loaded: p.fields_loaded,
             repositories: p.repositories.iter().map(RepoRef::full_name).collect(),
+            url: p.url,
+            auto_add: p.auto_add,
             write: p.write.map(ItemWriteView::from_engine),
         }
     }
@@ -1118,7 +1126,7 @@ pub(crate) fn queued(app: &AppHandle, state: &App, action: engine::Action) -> Re
     Ok(true)
 }
 
-fn emit_changed(app: &AppHandle, changed: &engine::Changed) {
+pub(crate) fn emit_changed(app: &AppHandle, changed: &engine::Changed) {
     projects::emit_created(app, changed);
     for created in &changed.created {
         let _sent = IssueCreated {
@@ -1235,7 +1243,10 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             comments::delete_comment,
             projects::create_project,
             projects::add_project_field,
-            projects::open_workflows
+            projects::open_workflows,
+            projects::set_auto_add,
+            projects::create_project_checked,
+            projects::decline_project
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
@@ -1476,6 +1487,8 @@ mod tests {
             iterations: vec![cycle],
             fields_loaded: true,
             repositories: vec![RepoRef::new("kuxyy", "pard")],
+            url: Some("https://github.com/users/kuxyy/projects/1".into()),
+            auto_add: true,
             write: Some(engine::model::ItemWrite::Pending),
         }
     }
@@ -1586,6 +1599,8 @@ mod tests {
                     }],
                     "fields_loaded": true,
                     "repositories": ["kuxyy/pard"],
+                    "url": "https://github.com/users/kuxyy/projects/1",
+                    "auto_add": true,
                     "write": {"state": "Pending"},
                 }],
                 "comments": [{

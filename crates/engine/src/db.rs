@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 10;
+const CACHE_SCHEMA_VERSION: i64 = 11;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -28,12 +28,15 @@ CREATE TABLE issue (
     UNIQUE (repo, number)
 ) STRICT;
 
--- A Project whose fields were read, with its title and its linked repositories (a JSON array of
--- {owner, name}). A row here means `project_field` holds every one of its own fields.
+-- A Project whose fields were read, with its title, its linked repositories (a JSON array of
+-- {owner, name}) and its built-in workflows (a JSON array of {name, enabled, updated_at}). A row
+-- here means `project_field` holds every one of its own fields.
 CREATE TABLE project (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
-    repositories TEXT NOT NULL DEFAULT '[]'
+    repositories TEXT NOT NULL DEFAULT '[]',
+    workflows TEXT NOT NULL DEFAULT '[]',
+    url TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 -- A Project's own fields in the Project's order (`position`). `options` and `iterations` are

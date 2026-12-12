@@ -7,11 +7,11 @@ use specta::Type;
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
-use crate::{App, queued};
+use crate::{App, emit_changed, queued};
 use engine::model::RepoRef;
 
 /// A Project created in pard took GitHub's `node_id`: the UI moves what pointed at the temporary
-/// one and may offer the Project's workflows page (`<url>/workflows`) to turn on auto-add.
+/// one and says where the Project's auto-add settings are (the sources picker).
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct ProjectCreated {
     pub temporary_id: String,
@@ -93,6 +93,41 @@ pub(crate) async fn add_project_field(
         engine::Action::AddProjectField { project_id, field },
     )
     .map(|_| ())
+}
+
+/// Turns pard's auto-add on or off for the chosen Project `project_id` (ADR-0013 decision 6):
+/// the UI hears it as a `changed` of that Project. Turned on, the next `advance` adds what the
+/// Project lacks, so the loop wakes.
+#[tauri::command]
+pub(crate) async fn set_auto_add(
+    app: AppHandle,
+    state: State<'_, App>,
+    project_id: String,
+    on: bool,
+) -> Result<(), String> {
+    let changed = state
+        .engine
+        .set_auto_add(&project_id, on)
+        .map_err(|e| e.to_string())?;
+    emit_changed(&app, &changed);
+    state.wake.notify_one();
+    Ok(())
+}
+
+/// Whether the sources picker's "Create a Project" comes checked: only on the first setup, and
+/// never again once repositories were saved without a Project.
+#[tauri::command]
+pub(crate) async fn create_project_checked(state: State<'_, App>) -> Result<bool, String> {
+    state
+        .engine
+        .create_project_checked()
+        .map_err(|e| e.to_string())
+}
+
+/// Remembers that repositories were saved without creating a Project.
+#[tauri::command]
+pub(crate) async fn decline_project(state: State<'_, App>) -> Result<(), String> {
+    state.engine.decline_project().map_err(|e| e.to_string())
 }
 
 /// Opens a Project's Workflows page on github.com in the browser, where GitHub's auto-add is
