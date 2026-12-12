@@ -2,10 +2,10 @@
 // issue-detail.ts); single letters never fire while typing in a field.
 
 /** The screens `G` followed by a letter jumps to (docs/prd.md › Keyboard). */
-export type Jump = "issues" | "board" | "sources";
+export type Jump = "issues" | "board" | "sources" | "actions";
 
-/** `G I` opens the list, `G B` the board and `G S` the sources picker. */
-export const GO_LETTERS: Readonly<Record<string, Jump>> = { i: "issues", b: "board", s: "sources" };
+/** `G I` opens the list, `G B` the board, `G A` Actions and `G S` the sources picker. */
+export const GO_LETTERS: Readonly<Record<string, Jump>> = { i: "issues", b: "board", a: "actions", s: "sources" };
 
 /** How long a pressed `G` waits for its letter. */
 export const GO_TIMEOUT_MS = 1000;

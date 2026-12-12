@@ -1,0 +1,222 @@
+import { test, expect, type Page } from "@playwright/test";
+import { answer, calls, emit, EMPTY_SNAPSHOT, issueView, mockIpc } from "./tauri-mock.ts";
+
+const REPO = "kuxyy/pard";
+
+function workflow(id: string, name: string, dispatchable: boolean) {
+  return {
+    id,
+    node_id: `W_${id}`,
+    repo: REPO,
+    name,
+    path: `.github/workflows/${name.toLowerCase()}.yml`,
+    state: "active",
+    dispatchable,
+    html_url: "",
+    updated_at: "2026-12-12T00:00:00Z",
+  };
+}
+
+function run(id: string, workflowId: string, workflowName: string, fields: Record<string, unknown> = {}) {
+  return {
+    id,
+    node_id: `WFR_${id}`,
+    repo: REPO,
+    workflow_id: workflowId,
+    workflow_name: workflowName,
+    name: workflowName,
+    run_number: Number(id),
+    attempt: 1,
+    status: "completed",
+    conclusion: "success",
+    head_sha: "abcdef1234567",
+    head_branch: "main",
+    event: "push",
+    actor_login: "kuxyy",
+    actor_avatar_url: "",
+    html_url: "",
+    created_at: `2026-12-12T10:0${id.slice(-1)}:00Z`,
+    started_at: `2026-12-12T10:0${id.slice(-1)}:00Z`,
+    updated_at: `2026-12-12T10:0${id.slice(-1)}:30Z`,
+    completed_at: `2026-12-12T10:0${id.slice(-1)}:30Z`,
+    last_transition_at: null,
+    last_active_observed_at: null,
+    ...fields,
+  };
+}
+
+const CI = workflow("10", "CI", false);
+const DEPLOY = workflow("20", "Deploy", true);
+const CI_RUN = run("101", CI.id, CI.name);
+const FAILED_RUN = run("102", CI.id, CI.name, { conclusion: "failure" });
+const DEPLOY_RUN = run("103", DEPLOY.id, DEPLOY.name);
+
+const SCHEMA = {
+  phase: { state: "complete" },
+  schema: {
+    repo: REPO,
+    workflow_id: DEPLOY.id,
+    git_ref: "main",
+    dispatchable: true,
+    inputs: [
+      { name: "target", description: "Where to deploy", required: true, default: null, input_type: "string", options: [] },
+      { name: "env", description: null, required: true, default: "staging", input_type: "choice", options: ["staging", "prod"] },
+    ],
+  },
+};
+
+function detail(runId: string, logTail: unknown = null, logJobId: string | null = null) {
+  return {
+    repo: REPO,
+    run_id: runId,
+    attempt: 1,
+    run: null,
+    jobs: [
+      {
+        id: "900",
+        run_id: runId,
+        run_attempt: 1,
+        repo: REPO,
+        name: "test",
+        status: "completed",
+        conclusion: "failure",
+        started_at: null,
+        completed_at: null,
+        html_url: "",
+        steps: [
+          { number: 1, name: "Checkout", status: "completed", conclusion: "success", started_at: null, completed_at: null },
+          { number: 2, name: "Run tests", status: "completed", conclusion: "failure", started_at: null, completed_at: null },
+        ],
+      },
+    ],
+    jobs_read: { state: "complete" },
+    log_job_id: logJobId,
+    log_tail: logTail,
+  };
+}
+
+async function start(page: Page) {
+  await mockIpc(page, {
+    app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
+    auth_state: true,
+    sources: { repos: [REPO], projects: [] },
+    snapshot: {
+      ...EMPTY_SNAPSHOT,
+      issues: [issueView(1, "First issue")],
+      actions_workflows: [CI, DEPLOY],
+      actions_runs: [CI_RUN, FAILED_RUN, DEPLOY_RUN],
+    },
+    fetch: EMPTY_SNAPSHOT,
+    actions_request_run_detail: 1,
+    actions_request_log_tail: 1,
+    actions_request_dispatch_schema: 1,
+    actions_run_detail: detail(FAILED_RUN.id),
+    actions_dispatch_schema: SCHEMA,
+    actions_dispatch_workflow: "A_1",
+  });
+  await page.goto("/");
+  await expect(page.locator(".issue-row.active")).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("a");
+  await expect(page.getByRole("listbox", { name: "Workflows" })).toBeFocused();
+}
+
+test("a workflow is chosen by keyboard and filters the runs", async ({ page }) => {
+  await start(page);
+  const runs = page.getByRole("listbox", { name: "Runs" }).getByRole("option");
+  await expect(runs).toHaveCount(3);
+  // All workflows, CI, Deploy: two steps down is Deploy.
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("j");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("listbox", { name: "Runs" })).toBeFocused();
+  await expect(runs).toHaveCount(1);
+  await expect(runs.first()).toContainText("Deploy");
+  await expect(page.getByRole("option", { name: /Deploy/, selected: true })).toBeVisible();
+});
+
+test("an invalid dispatch input is corrected, then the request is accepted and the run shows running", async ({ page }) => {
+  await start(page);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("d");
+  const form = page.getByRole("form", { name: "Run Deploy" });
+  await expect(form).toBeVisible();
+  await expect(form.getByLabel("Branch or tag")).toBeFocused();
+  await expect(form.getByLabel("target (required)")).toBeVisible();
+  await expect(form.getByLabel("env (required)")).toHaveValue("staging");
+
+  // Required input missing: nothing is sent, the field says why and takes the focus.
+  await form.getByRole("button", { name: "Run workflow" }).click();
+  await expect(form.getByText("Required input 'target' is missing.")).toBeVisible();
+  await expect(form.getByLabel("target (required)")).toBeFocused();
+  expect(await calls(page, "actions_dispatch_workflow")).toHaveLength(0);
+
+  await page.keyboard.type("web");
+  await expect(form.getByText("Required input 'target' is missing.")).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await calls(page, "actions_dispatch_workflow")).map((c) => c.args)).toEqual([
+    { repo: REPO, workflowId: DEPLOY.id, gitRef: "main", inputs: { target: "web", env: "staging" } },
+  ]);
+  await expect(form).toHaveCount(0);
+
+  // Acceptance first, shown apart from any run.
+  const command = { action_id: "A_1", repo: REPO, workflow_id: DEPLOY.id, run_id: null, attempt: null, kind: "dispatch", updated_at: 1 };
+  await answer(page, "fetch", { ...EMPTY_SNAPSHOT, actions_commands: [{ ...command, state: "accepted", reason: null }] });
+  await emit(page, "changed", { entity: "ActionsCommands", ids: ["A_1"] });
+  await expect(page.getByRole("status", { name: "Command" })).toContainText("accepted by GitHub");
+
+  // The next sync brings the run itself, running.
+  const started = run("104", DEPLOY.id, DEPLOY.name, { status: "in_progress", conclusion: null, completed_at: null, created_at: "2026-12-12T10:09:00Z" });
+  await answer(page, "fetch", { ...EMPTY_SNAPSHOT, actions_runs: [started] });
+  await emit(page, "changed", { entity: "ActionsRuns", ids: [`${REPO}:104`] });
+  await expect(page.locator("#run-104")).toContainText("in progress");
+});
+
+test("a failed step's log tail tells a missing tail from an empty one", async ({ page }) => {
+  await start(page);
+  await page.keyboard.press("Enter");
+  // Newest first: 103 Deploy, 102 failed CI, 101 CI.
+  await page.keyboard.press("j");
+  await page.keyboard.press("Enter");
+  const detailPane = page.getByRole("region", { name: "Run detail" });
+  await expect(detailPane).toBeFocused();
+  await expect.poll(async () => (await calls(page, "actions_request_run_detail")).map((c) => c.args)).toContainEqual({
+    repo: REPO,
+    runId: FAILED_RUN.id,
+    attempt: 1,
+  });
+  await expect(detailPane.getByRole("button", { name: "Re-run failed jobs" })).toBeEnabled();
+  await expect(detailPane.getByRole("button", { name: "Cancel run" })).toBeDisabled();
+
+  const showLog = detailPane.getByRole("button", { name: "Show log" });
+  await showLog.focus();
+  await answer(page, "actions_run_detail", detail(FAILED_RUN.id, { state: "unavailable", reason: "expired", message: "The log link expired." }, "900"));
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await calls(page, "actions_request_log_tail")).map((c) => c.args)).toEqual([
+    { repo: REPO, runId: FAILED_RUN.id, attempt: 1, jobId: "900", byteLimit: null },
+  ]);
+  const tail = detailPane.getByRole("region", { name: "Log tail" });
+  await expect(tail).toContainText("Log tail unavailable");
+  await expect(tail).toContainText("The log link expired.");
+  const retry = tail.getByRole("button", { name: "Retry" });
+  await expect(retry).toBeVisible();
+
+  await answer(page, "actions_run_detail", detail(FAILED_RUN.id, { state: "empty" }, "900"));
+  await retry.click();
+  await expect(tail).toContainText("Log is empty (0 bytes)");
+  await expect(tail.getByRole("button", { name: "Retry" })).toHaveCount(0);
+
+  await answer(page, "actions_run_detail", detail(FAILED_RUN.id, {
+    state: "ready",
+    text: "error: assertion failed",
+    scope: { kind: "failed_step", step_name: "Run tests" },
+    byte_start: 43717,
+    byte_end: 45764,
+    total_bytes: 45765,
+    truncated: true,
+  }, "900"));
+  await emit(page, "sync-status", { rest_requests: 2, graphql_points: 0, failures: [] });
+  await expect(tail).toContainText("Failed step: Run tests");
+  await expect(tail).toContainText("error: assertion failed");
+});

@@ -8,6 +8,7 @@ import { problemText, useEvent } from "./ipc/use-event.ts";
 import { SignIn } from "./screens/SignIn.tsx";
 import { Sources } from "./screens/Sources.tsx";
 import { Main, type SyncFeed } from "./screens/Main.tsx";
+import { Actions } from "./screens/Actions.tsx";
 import { isEmpty } from "./screens/sources-list.ts";
 import { projectHint, withCreatedProject, type CreatedProject } from "./screens/new-project.ts";
 import { ProjectHint } from "./screens/ProjectHint.tsx";
@@ -19,7 +20,8 @@ type Screen =
   | { name: "starting" }
   | { name: "signed-out"; problem: string | null }
   | { name: "sources"; current: SourcesView }
-  | { name: "main"; current: SourcesView };
+  | { name: "main"; current: SourcesView }
+  | { name: "actions"; current: SourcesView };
 
 const EMPTY_FEED: SyncFeed = { last: null, changedIds: 0, initial: [] };
 
@@ -100,7 +102,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
 
   // The store lives while signed in with sources, across visits to the sources screen; new
   // sources load it again.
-  const chosen = screen.name === "main" || screen.name === "sources" ? screen.current : null;
+  const chosen = screen.name === "main" || screen.name === "sources" || screen.name === "actions" ? screen.current : null;
   const store = useStore(chosen === null || isEmpty(chosen) ? null : JSON.stringify(chosen));
 
   useEvent(events.authChanged, (auth) => {
@@ -126,7 +128,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   const [createdProject, setCreatedProject] = useState<CreatedProject | null>(null);
   useEvent(events.projectCreated, (c) => {
     setScreen((s) =>
-      s.name === "main" || s.name === "sources"
+      s.name === "main" || s.name === "sources" || s.name === "actions"
         ? { ...s, current: withCreatedProject(s.current, c.temporary_id, c.node_id) }
         : s,
     );
@@ -157,15 +159,21 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     return () => window.removeEventListener("keydown", shortcut);
   }, [screen.name, appearanceOpen]);
   const jump = (to: Jump) => {
-    if (to !== "sources") {
+    if (screen.name !== "main" && screen.name !== "sources" && screen.name !== "actions") return;
+    if (to === "actions") {
+      if (!isEmpty(screen.current)) setScreen({ name: "actions", current: screen.current });
+    } else if (to !== "sources") {
       setBoard(to === "board");
       setOpenKey(null);
-      if (screen.name === "sources" && !isEmpty(screen.current)) setScreen({ name: "main", current: screen.current });
-    } else if (screen.name === "main") {
+      if (screen.name !== "main" && !isEmpty(screen.current)) setScreen({ name: "main", current: screen.current });
+    } else if (screen.name !== "sources") {
       setScreen({ name: "sources", current: screen.current });
     }
   };
-  useGoKeys(!appearanceOpen && (screen.name === "main" || screen.name === "sources"), jump);
+  useGoKeys(
+    !appearanceOpen && (screen.name === "main" || screen.name === "sources" || screen.name === "actions"),
+    jump,
+  );
 
   const signOut = async () => {
     await commands.signOut().catch(() => {});
@@ -206,6 +214,15 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           }}
         />
         </>
+      );
+    case "actions":
+      return (
+        <Actions
+          sources={screen.current}
+          store={store.store}
+          lastSync={feed.last}
+          onBack={() => setScreen({ name: "main", current: screen.current })}
+        />
       );
     case "main":
       return (

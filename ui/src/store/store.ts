@@ -1,4 +1,8 @@
 import type {
+  ActionsCommandStatusView_Serialize,
+  ActionsRunTransitionView,
+  ActionsRunView_Serialize,
+  ActionsWorkflowView,
   CommentView_Serialize,
   Entity,
   IssueView_Serialize,
@@ -15,6 +19,10 @@ export type Project = ProjectView_Serialize;
 export type Snapshot = SnapshotView_Serialize;
 /** A comment on an issue; its issue is `repo` and `issue_number`. */
 export type Comment = CommentView_Serialize;
+export type ActionsWorkflow = ActionsWorkflowView;
+export type ActionsRun = ActionsRunView_Serialize;
+export type ActionsCommandStatus = ActionsCommandStatusView_Serialize;
+export type ActionsRunTransition = ActionsRunTransitionView;
 
 /**
  * The workspace entities in memory (ADR-0006): loaded once from the engine's `snapshot`, then
@@ -31,9 +39,26 @@ export interface Store {
   readonly projects: ReadonlyMap<string, Project>;
   /** By `node_id`; read them by issue with `commentsOfIssue`. */
   readonly comments: ReadonlyMap<string, Comment>;
+  /** Actions workflows keyed by `repo:id`. */
+  readonly actionsWorkflows: ReadonlyMap<string, ActionsWorkflow>;
+  /** Actions runs keyed by `repo:id`. */
+  readonly actionsRuns: ReadonlyMap<string, ActionsRun>;
+  /** Actions command acceptance statuses keyed by `action_id`. */
+  readonly actionsCommands: ReadonlyMap<string, ActionsCommandStatus>;
+  /** Actions run transitions keyed by `key`. */
+  readonly actionsTransitions: ReadonlyMap<string, ActionsRunTransition>;
 }
 
-export const EMPTY_STORE: Store = { issues: new Map(), items: new Map(), projects: new Map(), comments: new Map() };
+export const EMPTY_STORE: Store = {
+  issues: new Map(),
+  items: new Map(),
+  projects: new Map(),
+  comments: new Map(),
+  actionsWorkflows: new Map(),
+  actionsRuns: new Map(),
+  actionsCommands: new Map(),
+  actionsTransitions: new Map(),
+};
 
 /** A store with exactly what the snapshot holds. */
 export function loadStore(snapshot: Snapshot): Store {
@@ -42,6 +67,10 @@ export function loadStore(snapshot: Snapshot): Store {
     items: new Map(snapshot.project_items.map((p) => [p.node_id, p])),
     projects: new Map(snapshot.projects.map((p) => [p.id, p])),
     comments: new Map(snapshot.comments.map((c) => [c.node_id, c])),
+    actionsWorkflows: new Map((snapshot.actions_workflows ?? []).map((w) => [`${w.repo}:${w.id}`, w])),
+    actionsRuns: new Map((snapshot.actions_runs ?? []).map((r) => [`${r.repo}:${r.id}`, r])),
+    actionsCommands: new Map((snapshot.actions_commands ?? []).map((c) => [c.action_id, c])),
+    actionsTransitions: new Map((snapshot.actions_transitions ?? []).map((t) => [t.key, t])),
   };
 }
 
@@ -62,6 +91,26 @@ export function applyFetched(store: Store, entity: Entity, ids: readonly string[
       return { ...store, issues: patch(store.issues, ids, fetched.issues, (i) => i.node_id) };
     case "Comments":
       return { ...store, comments: patch(store.comments, ids, fetched.comments, (c) => c.node_id) };
+    case "ActionsWorkflows":
+      return {
+        ...store,
+        actionsWorkflows: patch(store.actionsWorkflows, ids, fetched.actions_workflows ?? [], (w) => `${w.repo}:${w.id}`),
+      };
+    case "ActionsRuns":
+      return {
+        ...store,
+        actionsRuns: patch(store.actionsRuns, ids, fetched.actions_runs ?? [], (r) => `${r.repo}:${r.id}`),
+      };
+    case "ActionsCommands":
+      return {
+        ...store,
+        actionsCommands: patch(store.actionsCommands, ids, fetched.actions_commands ?? [], (c) => c.action_id),
+      };
+    case "ActionsTransitions":
+      return {
+        ...store,
+        actionsTransitions: patch(store.actionsTransitions, ids, fetched.actions_transitions ?? [], (t) => t.key),
+      };
   }
 }
 
