@@ -1572,11 +1572,20 @@ pub(super) fn confirm(
         }
         _ => vec![],
     };
-    let mut rewrites = Vec::new();
-    for entry in write_queue::entries(&storage.state)? {
-        if entry.id.0 <= id.0 {
-            continue;
+    // Only the later entries whose payload holds a renamed id are read and parsed: confirming
+    // hundreds of auto-adds must not read the whole queue for each one.
+    let mut later_entries = BTreeMap::new();
+    for (from, _) in &renames {
+        let text = serde_json::to_string(from)
+            .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?;
+        // The id as it shows inside the JSON, without its quotes.
+        let text = text.trim_matches('"').to_string();
+        for entry in write_queue::entries_holding(&storage.state, id, text)? {
+            later_entries.insert(entry.id.0, entry);
         }
+    }
+    let mut rewrites = Vec::new();
+    for entry in later_entries.into_values() {
         let Some(mut later) = Mutation::parse(&entry.payload) else {
             continue;
         };
@@ -1719,10 +1728,8 @@ fn forget_older_refusals(
     let Some(key) = mutation.field_key() else {
         return Ok(());
     };
-    for entry in write_queue::entries(&storage.state)? {
-        let same_field =
-            Mutation::parse(&entry.payload).is_some_and(|m| m.field_key() == Some(key));
-        if entry.id.0 < id.0 && entry.state == write_queue::EntryState::Rejected && same_field {
+    for entry in write_queue::rejected_before(&storage.state, id)? {
+        if Mutation::parse(&entry.payload).is_some_and(|m| m.field_key() == Some(key)) {
             write_queue::remove(&storage.state, entry.id)?;
         }
     }

@@ -556,11 +556,46 @@ pub(crate) struct Entry {
 
 /// Every entry, oldest first.
 pub(crate) fn entries(state: &Writer) -> Result<Vec<Entry>, DbError> {
-    state.call(|c| {
-        let mut stmt = c.prepare_cached(
-            "SELECT id, state, payload, attempts, error FROM write_queue ORDER BY id",
-        )?;
-        let rows = stmt.query_map([], |r| {
+    select_entries(
+        state,
+        "SELECT id, state, payload, attempts, error FROM write_queue ORDER BY id",
+        (),
+    )
+}
+
+/// The entries after `after` whose payload holds `text` (an id as JSON writes it), oldest first:
+/// the only ones a confirmation may have to rewrite, found without reading every payload.
+pub(crate) fn entries_holding(
+    state: &Writer,
+    after: MutationId,
+    text: String,
+) -> Result<Vec<Entry>, DbError> {
+    select_entries(
+        state,
+        "SELECT id, state, payload, attempts, error FROM write_queue
+         WHERE id > ?1 AND instr(payload, ?2) > 0 ORDER BY id",
+        (after.0, text),
+    )
+}
+
+/// The `rejected` entries before `before`, oldest first.
+pub(crate) fn rejected_before(state: &Writer, before: MutationId) -> Result<Vec<Entry>, DbError> {
+    select_entries(
+        state,
+        "SELECT id, state, payload, attempts, error FROM write_queue
+         WHERE id < ?1 AND state = 'rejected' ORDER BY id",
+        (before.0,),
+    )
+}
+
+fn select_entries(
+    state: &Writer,
+    sql: &'static str,
+    values: impl rusqlite::Params + Send + 'static,
+) -> Result<Vec<Entry>, DbError> {
+    state.call(move |c| {
+        let mut stmt = c.prepare_cached(sql)?;
+        let rows = stmt.query_map(values, |r| {
             let text: String = r.get(1)?;
             Ok(Entry {
                 id: MutationId(r.get(0)?),
