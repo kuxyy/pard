@@ -32,6 +32,7 @@
 
 pub(crate) mod batch;
 pub(crate) mod comments;
+pub(crate) mod notifications;
 pub(crate) mod projects;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -194,6 +195,12 @@ pub(crate) enum Mutation {
     CreateField(projects::NewField),
     /// Links a repository to a Project.
     LinkRepository(projects::Link),
+    /// Marks a GitHub notification thread read (`PATCH /notifications/threads/{id}`).
+    MarkThreadRead {
+        key: String,
+        thread_id: String,
+        observed_revision: String,
+    },
 }
 
 impl Mutation {
@@ -432,7 +439,8 @@ impl Mutation {
             | Mutation::CreateProject(_)
             | Mutation::SetFieldOptions(_)
             | Mutation::CreateField(_)
-            | Mutation::LinkRepository(_) => {}
+            | Mutation::LinkRepository(_)
+            | Mutation::MarkThreadRead { .. } => {}
         }
         Some(renamed)
     }
@@ -567,6 +575,20 @@ pub enum Action {
         project_id: String,
         field: projects::MissingField,
     },
+    /// Marks an inbox row read: queues `PATCH /notifications/threads/{id}` for a GitHub thread,
+    /// or stores the observed read revision in `state.db` for a local-only alert.
+    MarkInboxRead {
+        key: String,
+        observed_revision: String,
+    },
+    /// Snoozes a thread or local subject/reason `state_key` until a future UTC deadline (`until_ms`).
+    SnoozeInbox { state_key: String, until_ms: i64 },
+    /// Clears a snooze on `state_key` (undo snooze).
+    UnsnoozeInbox { state_key: String },
+    /// Mutes a thread or local subject/reason `state_key` until unmuted, hiding future occurrences.
+    MuteInbox { state_key: String },
+    /// Unmutes a previously muted `state_key`.
+    UnmuteInbox { state_key: String },
 }
 
 /// Why an action was not taken. Nothing was queued.
@@ -613,6 +635,8 @@ pub enum ActionError {
     ProjectNotCreatedYet(String),
     #[error("{0} cannot be both added and removed in the same action")]
     ConflictingChange(String),
+    #[error("{0}")]
+    Invalid(String),
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -1692,6 +1716,9 @@ pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Ans
         | Mutation::LinkRepository(_) => Err(GithubError::Unexpected(
             "a Project write is sent by send::projects".into(),
         )),
+        Mutation::MarkThreadRead { .. } => Err(GithubError::Unexpected(
+            "a notification write is sent by send::notifications".into(),
+        )),
     }
 }
 
@@ -1781,6 +1808,18 @@ async fn send_each(
             | Mutation::CreateField(_)
             | Mutation::LinkRepository(_)) => {
                 projects::send(github, storage, budget, sent, entry, project).await?
+            }
+            Mutation::MarkThreadRead {
+                key,
+                thread_id,
+                observed_revision,
+            } => {
+                let mark = notifications::MarkRead {
+                    key,
+                    thread_id,
+                    observed_revision,
+                };
+                notifications::send_mark_read(github, storage, budget, sent, entry, mark).await?
             }
             other if batch::is_batchable(&other) => {
                 batch::send_batch(github, storage, budget, sent, entry, other).await?
@@ -2372,7 +2411,8 @@ pub(super) fn settled_without_sending(
         | Mutation::CreateProject(_)
         | Mutation::SetFieldOptions(_)
         | Mutation::CreateField(_)
-        | Mutation::LinkRepository(_) => return Ok(false),
+        | Mutation::LinkRepository(_)
+        | Mutation::MarkThreadRead { .. } => return Ok(false),
     };
     if remote == mutation.target_text() {
         write_queue::remove(&storage.state, id)?;

@@ -23,7 +23,9 @@ use crate::model::RepoRef;
 use crate::replica::{self, Changed};
 
 use super::budget::{self, Budget, MINUTE_MS};
-use super::{OnPage, Read, SoFar, SyncError, comments, issues, links, project_items};
+use super::{
+    OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, project_items,
+};
 
 /// Whether the user is looking at the app (ADR-0004 point 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,19 +61,25 @@ pub struct InitialRead {
 /// Hears every scope's initial read, in the order of the sources.
 pub type InitialReadListener = Arc<dyn Fn(&[InitialRead]) + Send + Sync>;
 
-/// What one Reader reads: a repository's issues, comments or links, or a Project's items.
+/// What one Reader reads: a repository's issues, comments or links, a Project's items, or the
+/// account's notifications.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Scope {
     Issues(RepoRef),
     ProjectItems(String),
     Comments(RepoRef),
     Links(RepoRef),
+    Notifications,
 }
 
 /// Issues, comments and Project items: an agent's change shows up within 30 s while focused (PRD), so
 /// 25 s leaves room for the read itself. In the background, every 5 minutes.
 pub(crate) const FOCUSED_MS: i64 = 25_000;
 pub(crate) const BACKGROUND_MS: i64 = 5 * 60_000;
+
+/// Notifications minimum focused poll interval (60 s, or higher when GitHub advertises
+/// `X-Poll-Interval`).
+pub(crate) const NOTIFICATIONS_FOCUSED_MS: i64 = 60_000;
 
 /// Links are read again in full, so they get a long interval (architecture.md › Sync).
 pub(crate) const LINKS_FOCUSED_MS: i64 = 10 * 60_000;
@@ -89,6 +97,7 @@ impl Scope {
             }
             Scope::Comments(repo) => format!("comments of {}", repo.full_name()),
             Scope::Links(repo) => format!("links of {}", repo.full_name()),
+            Scope::Notifications => "notifications".to_string(),
         }
     }
 
@@ -99,21 +108,31 @@ impl Scope {
             Scope::ProjectItems(project) => (project_items::READER, project.clone()),
             Scope::Comments(repo) => (comments::READER, repo.full_name()),
             Scope::Links(repo) => (links::READER, repo.full_name()),
+            Scope::Notifications => (notifications::READER, notifications::SCOPE_KEY.to_string()),
         }
     }
 
     /// The limit its reads spend.
     fn resource(&self) -> RateResource {
         match self {
-            Scope::Issues(_) | Scope::ProjectItems(_) | Scope::Comments(_) => RateResource::Rest,
+            Scope::Issues(_)
+            | Scope::ProjectItems(_)
+            | Scope::Comments(_)
+            | Scope::Notifications => RateResource::Rest,
             Scope::Links(_) => RateResource::Graphql,
         }
     }
 
-    fn base_interval(&self, attention: Attention) -> i64 {
+    fn base_interval(&self, attention: Attention, notifications_poll_ms: i64) -> i64 {
         match (self, attention) {
             (Scope::Links(_), Attention::Focused) => LINKS_FOCUSED_MS,
             (Scope::Links(_), Attention::Background) => LINKS_BACKGROUND_MS,
+            (Scope::Notifications, Attention::Focused) => {
+                NOTIFICATIONS_FOCUSED_MS.max(notifications_poll_ms)
+            }
+            (Scope::Notifications, Attention::Background) => {
+                BACKGROUND_MS.max(notifications_poll_ms)
+            }
             (_, Attention::Focused) => FOCUSED_MS,
             (_, Attention::Background) => BACKGROUND_MS,
         }
@@ -148,6 +167,8 @@ pub(crate) struct Scheduler {
     /// Each scope's initial read, filled at the start of `advance`.
     initial: HashMap<Scope, (InitialPhase, SoFar)>,
     listener: Option<InitialReadListener>,
+    /// Server-advertised `X-Poll-Interval` for `/notifications`, in ms (floored at 60 s).
+    notifications_poll_ms: i64,
 }
 
 impl Scheduler {
@@ -163,6 +184,7 @@ impl Scheduler {
             budget: Budget::default(),
             initial: HashMap::new(),
             listener: None,
+            notifications_poll_ms: NOTIFICATIONS_FOCUSED_MS,
         }
     }
 
@@ -175,7 +197,7 @@ impl Scheduler {
     pub(crate) fn describe(&self, scope: &Scope) -> String {
         let title = match scope {
             Scope::ProjectItems(project) => self.titles.get(project).map(String::as_str),
-            Scope::Issues(_) | Scope::Comments(_) | Scope::Links(_) => None,
+            Scope::Issues(_) | Scope::Comments(_) | Scope::Links(_) | Scope::Notifications => None,
         };
         scope.describe(title)
     }
@@ -245,7 +267,7 @@ impl Scheduler {
     /// while it is held. Never read: now.
     fn due(&self, scope: &Scope, attention: Attention, stretch: i64, now: Timestamp) -> Timestamp {
         let regular = self.last_read.get(scope).map_or(now, |last| {
-            Timestamp(last.0 + scope.base_interval(attention) * stretch)
+            Timestamp(last.0 + scope.base_interval(attention, self.notifications_poll_ms) * stretch)
         });
         self.held_until(scope, now)
             .map_or(regular, |held| regular.max(held))
@@ -296,16 +318,24 @@ impl Scheduler {
         scope: &Scope,
         refresh: bool,
         on_page: OnPage<'_>,
-    ) -> Result<Read, SyncError> {
+    ) -> Result<(Read, Option<u64>), SyncError> {
         let github = self.github.as_ref();
         let cache = &storage.cache;
         match scope {
-            Scope::Issues(repo) => issues::read(github, cache, repo, on_page).await,
-            Scope::ProjectItems(project) => {
-                project_items::read(github, cache, &storage.state, project, refresh, on_page).await
+            Scope::Issues(repo) => Ok((issues::read(github, cache, repo, on_page).await?, None)),
+            Scope::ProjectItems(project) => Ok((
+                project_items::read(github, cache, &storage.state, project, refresh, on_page)
+                    .await?,
+                None,
+            )),
+            Scope::Comments(repo) => {
+                Ok((comments::read(github, cache, repo, on_page).await?, None))
             }
-            Scope::Comments(repo) => comments::read(github, cache, repo, on_page).await,
-            Scope::Links(repo) => links::read(github, cache, repo, on_page).await,
+            Scope::Links(repo) => Ok((links::read(github, cache, repo, on_page).await?, None)),
+            Scope::Notifications => {
+                let res = notifications::read(github, cache, on_page).await?;
+                Ok((res.read, res.poll_interval_secs))
+            }
         }
     }
 
@@ -315,7 +345,7 @@ impl Scheduler {
         storage: &Storage,
         scope: &Scope,
         attention: Attention,
-    ) -> Result<Read, SyncError> {
+    ) -> Result<(Read, Option<u64>), SyncError> {
         let now = self.clock.now();
         let refresh = match scope {
             Scope::ProjectItems(project) => self.layout_due(project, attention, now),
@@ -376,7 +406,13 @@ impl Scheduler {
             let result = self.read_reporting(storage, &scope, attention).await;
             fresh.extend(self.observe_rate_limits());
             match result {
-                Ok(read) => {
+                Ok((read, poll_interval_secs)) => {
+                    if let Some(secs) = poll_interval_secs {
+                        let advertised_ms = i64::try_from(secs)
+                            .unwrap_or(i64::MAX / 1000)
+                            .saturating_mul(1000);
+                        self.notifications_poll_ms = NOTIFICATIONS_FOCUSED_MS.max(advertised_ms);
+                    }
                     self.budget.record(now, read.usage);
                     advanced.spent = advanced.spent.plus(read.usage);
                     advanced.changed.extend(read.changed);

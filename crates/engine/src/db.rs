@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 12;
+const CACHE_SCHEMA_VERSION: i64 = 13;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -114,6 +114,53 @@ CREATE TABLE rate_usage (
     used INTEGER,
     reset_at INTEGER,
     PRIMARY KEY (hour, resource)
+) STRICT;
+
+-- GitHub notification threads from `GET /notifications?all=true` (Milestone 8).
+CREATE TABLE notification (
+    thread_id TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    repo_id TEXT,
+    reason TEXT NOT NULL,
+    subject_type TEXT NOT NULL,
+    subject_title TEXT NOT NULL,
+    subject_url TEXT,
+    latest_comment_url TEXT,
+    subject_id TEXT,
+    subject_number INTEGER,
+    unread INTEGER NOT NULL CHECK (unread IN (0, 1)),
+    updated_at TEXT NOT NULL,
+    last_read_at TEXT
+) STRICT;
+
+-- Derived local alerts from M7 (PRs & checks), M9 (Actions runs) and M10 (draft releases).
+CREATE TABLE inbox_alert (
+    row_key TEXT PRIMARY KEY,
+    state_key TEXT NOT NULL,
+    source TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    repo_id TEXT,
+    reason TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    occurrence TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT,
+    event_time TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    target_json TEXT
+) STRICT;
+
+CREATE INDEX inbox_alert_by_state_key ON inbox_alert (state_key);
+
+-- Tracks active PR check failure episodes per (pr_id, head_oid) so repeated failing samples stay
+-- one occurrence, rollup failures enrich in place, and recovery followed by failure starts a new
+-- occurrence across restarts.
+CREATE TABLE inbox_check_state (
+    pr_id TEXT NOT NULL,
+    head_oid TEXT NOT NULL,
+    active_occurrence TEXT,
+    episode INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (pr_id, head_oid)
 ) STRICT;";
 
 /// `state.db` migrations, in order. `PRAGMA user_version` is the number already applied.
@@ -175,6 +222,17 @@ const STATE_MIGRATIONS: &[&str] = &[
         name TEXT PRIMARY KEY,
         kind TEXT NOT NULL,
         colors TEXT NOT NULL
+    ) STRICT;",
+    // Inbox local visibility (snooze deadlines and mute) and local-only alert read revisions
+    // (ADR-0003, Milestone 8). Survives cache rebuilds.
+    "CREATE TABLE notification_state (
+        state_key TEXT PRIMARY KEY,
+        snoozed_until_ms INTEGER,
+        muted INTEGER NOT NULL DEFAULT 0 CHECK (muted IN (0, 1))
+    ) STRICT;
+     CREATE TABLE inbox_local_read (
+        row_key TEXT PRIMARY KEY,
+        read_revision TEXT NOT NULL
     ) STRICT;",
 ];
 

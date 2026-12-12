@@ -746,4 +746,45 @@ pub trait Github: Send + Sync {
         &self,
         project_id: String,
     ) -> BoxFuture<'_, Result<Metered<Option<RemoteProject>>, GithubError>>;
+
+    /// `GET /notifications?all=true&per_page=50&page=N` with `If-None-Match` (Milestone 8).
+    /// Returns `304` at 0 cost when unchanged, and always reports `X-Poll-Interval` when present.
+    fn list_notifications(
+        &self,
+        query: NotificationsQuery,
+    ) -> BoxFuture<'_, Result<Metered<NotificationsResponse>, GithubError>>;
+
+    /// `PATCH /notifications/threads/{id}` expecting `205 Reset Content` (1 REST request).
+    fn mark_notification_read(
+        &self,
+        thread_id: &str,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+}
+
+/// Notifications per page of `GET /notifications`.
+pub const NOTIFICATIONS_PER_PAGE: usize = 50;
+
+/// `GET /notifications?all=true&per_page=50&page=N`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationsQuery {
+    pub all: bool,
+    /// From 1.
+    pub page: u32,
+    /// Sent as `If-None-Match`.
+    pub etag: Option<String>,
+}
+
+/// One page of GitHub notification threads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationsPage {
+    pub threads: Vec<crate::inbox::RemoteNotification>,
+    pub has_next: bool,
+    pub last_page: Option<u32>,
+}
+
+/// Response of [`Github::list_notifications`], including `X-Poll-Interval` on both 200 and 304.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationsResponse {
+    pub outcome: Conditional<NotificationsPage>,
+    pub poll_interval_secs: Option<u64>,
 }

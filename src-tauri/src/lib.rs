@@ -3,6 +3,7 @@
 //! No business rules and no SQL here; those live in the engine.
 
 mod comments;
+mod inbox;
 mod keychain;
 mod projects;
 mod sync_loop;
@@ -111,6 +112,8 @@ pub enum Entity {
     Projects,
     /// Issue comments written or edited: fetched as comments.
     Comments,
+    /// Inbox rows whose thread, alert, read state or visibility changed.
+    Inbox,
 }
 
 impl Entity {
@@ -121,6 +124,7 @@ impl Entity {
             engine::Entity::Links => Entity::Links,
             engine::Entity::Projects => Entity::Projects,
             engine::Entity::Comments => Entity::Comments,
+            engine::Entity::Inbox => Entity::Inbox,
         }
     }
 
@@ -131,6 +135,7 @@ impl Entity {
             Entity::Links => engine::Entity::Links,
             Entity::Projects => engine::Entity::Projects,
             Entity::Comments => engine::Entity::Comments,
+            Entity::Inbox => engine::Entity::Inbox,
         }
     }
 }
@@ -620,6 +625,8 @@ pub struct SnapshotView {
     pub projects: Vec<ProjectView>,
     /// The chosen repositories' issue comments, by issue and then oldest first.
     pub comments: Vec<CommentView>,
+    /// Projected Inbox rows (GitHub threads and derived alerts), newest first.
+    pub inbox: Vec<inbox::InboxItemView>,
 }
 
 impl SnapshotView {
@@ -695,6 +702,11 @@ impl SnapshotView {
                     created_at: c.created_at,
                     updated_at: c.updated_at,
                 })
+                .collect(),
+            inbox: snapshot
+                .inbox
+                .into_iter()
+                .map(inbox::InboxItemView::from_engine)
                 .collect(),
         }
     }
@@ -1459,7 +1471,12 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             projects::set_auto_add,
             projects::set_initial_status,
             projects::create_project_checked,
-            projects::decline_project
+            projects::decline_project,
+            inbox::mark_inbox_read,
+            inbox::snooze_inbox,
+            inbox::unsnooze_inbox,
+            inbox::mute_inbox,
+            inbox::unmute_inbox
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
@@ -1729,6 +1746,33 @@ mod tests {
             issues: vec![issue(7)],
             project_items: vec![item(7)],
             projects: vec![project()],
+            inbox: vec![engine::inbox::InboxItem {
+                key: "alert:check_failed:PR_1:abc:1".into(),
+                state_key: "local:check_failed:PR_1".into(),
+                thread_id: None,
+                source: engine::inbox::InboxSource::PullRequestCheck,
+                repo: engine::model::RepoRef::new("kuxyy", "pard"),
+                repo_id: Some("R_1".into()),
+                reason: engine::inbox::InboxReason::CheckFailed,
+                title: "Fix the list".into(),
+                detail: Some("test / unit".into()),
+                event_time: "2026-12-09T12:00:00Z".into(),
+                revision: "2026-12-09T12:00:00Z".into(),
+                unread: true,
+                target: Some(engine::inbox::InboxTarget::PullRequestChecks {
+                    repo: engine::model::RepoRef::new("kuxyy", "pard"),
+                    repo_id: Some("R_1".into()),
+                    pr_id: Some("PR_1".into()),
+                    number: 12,
+                    head_oid: "abc".into(),
+                    check_id: None,
+                    job_id: Some(99),
+                }),
+                visibility: engine::inbox::InboxVisibility::Snoozed {
+                    until_ms: 1_765_281_600_000,
+                },
+                write: None,
+            }],
             comments: vec![engine::model::Comment {
                 node_id: "IC_1".into(),
                 database_id: 1,
@@ -1831,6 +1875,32 @@ mod tests {
                     "body": "Looks good",
                     "created_at": "2026-12-09T10:00:00Z",
                     "updated_at": "2026-12-09T11:00:00Z",
+                    "write": null,
+                }],
+                "inbox": [{
+                    "key": "alert:check_failed:PR_1:abc:1",
+                    "state_key": "local:check_failed:PR_1",
+                    "thread_id": null,
+                    "source": "PullRequestCheck",
+                    "repo": "kuxyy/pard",
+                    "repo_id": "R_1",
+                    "reason": "check_failed",
+                    "title": "Fix the list",
+                    "detail": "test / unit",
+                    "event_time": "2026-12-09T12:00:00Z",
+                    "revision": "2026-12-09T12:00:00Z",
+                    "unread": true,
+                    "target": {
+                        "kind": "PullRequestChecks",
+                        "repo": "kuxyy/pard",
+                        "repo_id": "R_1",
+                        "pr_id": "PR_1",
+                        "number": 12,
+                        "head_oid": "abc",
+                        "check_id": null,
+                        "job_id": "99",
+                    },
+                    "visibility": {"kind": "Snoozed", "until": "2025-12-09T12:00:00Z"},
                     "write": null,
                 }],
             })
@@ -1988,6 +2058,7 @@ mod tests {
             issues: (1..=2_000).map(issue).collect(),
             project_items: (1..=2_000).map(item).collect(),
             projects: vec![project()],
+            inbox: Vec::new(),
             comments: (1..=6_000)
                 .map(|id| engine::model::Comment {
                     node_id: format!("IC_{id}"),

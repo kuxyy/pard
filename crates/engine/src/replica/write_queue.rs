@@ -78,6 +78,11 @@ pub(crate) enum Response {
         link_project: String,
         linked_repo: RepoRef,
     },
+    /// `PATCH /notifications/threads/{id}` answered `205 Reset Content` (empty body).
+    ThreadMarkedRead {
+        marked_thread_id: String,
+        observed_revision: String,
+    },
 }
 
 impl Response {
@@ -91,6 +96,9 @@ impl Response {
             Response::ProjectCreated { created_project } => &created_project.id,
             Response::FieldWritten { written_field, .. } => &written_field.id,
             Response::RepositoryLinked { link_project, .. } => link_project,
+            Response::ThreadMarkedRead {
+                marked_thread_id, ..
+            } => marked_thread_id,
         }
     }
 
@@ -104,6 +112,9 @@ impl Response {
             | Response::ProjectCreated { .. }
             | Response::FieldWritten { .. }
             | Response::RepositoryLinked { .. } => "",
+            Response::ThreadMarkedRead {
+                observed_revision, ..
+            } => observed_revision,
         }
     }
 
@@ -130,6 +141,11 @@ impl Response {
             }
             Response::RepositoryLinked { link_project, .. } => {
                 changed.projects.push(link_project.clone());
+            }
+            Response::ThreadMarkedRead {
+                marked_thread_id, ..
+            } => {
+                changed.inbox.push(marked_thread_id.clone());
             }
         }
         changed
@@ -802,6 +818,24 @@ pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool,
             link_project,
             linked_repo,
         } => super::projects::apply_link(cache, &link_project, linked_repo)?,
+        Response::ThreadMarkedRead {
+            marked_thread_id,
+            observed_revision,
+        } => {
+            let updated = crate::inbox::store::settle_thread_read(
+                cache,
+                marked_thread_id.clone(),
+                observed_revision,
+            )?;
+            if updated {
+                Changed {
+                    inbox: vec![marked_thread_id],
+                    ..Changed::default()
+                }
+            } else {
+                Changed::default()
+            }
+        }
     };
     Ok(!changed.is_empty())
 }

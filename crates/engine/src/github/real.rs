@@ -17,6 +17,7 @@ pub mod auth;
 mod batch;
 mod comment_writes;
 pub(crate) mod issue_fields;
+mod notifications;
 mod project_writes;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -2682,6 +2683,21 @@ impl Github for RealGithub {
                 project_writes::parse_read_project(body, &project_id)
             })
         })
+    }
+
+    fn list_notifications(
+        &self,
+        query: super::NotificationsQuery,
+    ) -> BoxFuture<'_, Result<Metered<super::NotificationsResponse>, GithubError>> {
+        Box::pin(async move { self.list_notifications_impl(query).await })
+    }
+
+    fn mark_notification_read(
+        &self,
+        thread_id: &str,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        let thread_id = thread_id.to_string();
+        Box::pin(async move { self.mark_notification_read_impl(&thread_id).await })
     }
 }
 

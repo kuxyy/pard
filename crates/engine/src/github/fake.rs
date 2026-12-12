@@ -22,6 +22,7 @@ use crate::model::{
     RemoteProject, RemoteProjectItem, RepoIssueOptions, RepoRef,
 };
 
+mod notifications;
 mod projects;
 
 #[derive(Default)]
@@ -86,6 +87,8 @@ struct State {
     clock_behind_ms: i64,
     /// Project writes (`fake::projects`).
     project_writes: projects::ProjectWrites,
+    /// Notification threads (`fake::notifications`).
+    notifications: notifications::FakeNotifications,
     /// Monotonic revisions for O(1) 304 ETag caching across unchanged polls.
     project_rev: u64,
     write_rev: u64,
@@ -1352,6 +1355,61 @@ impl Github for FakeGithub {
         project_id: String,
     ) -> BoxFuture<'_, Result<Metered<Option<RemoteProject>>, GithubError>> {
         Box::pin(async move { Ok(self.lock().read_project(&project_id)) })
+    }
+
+    fn list_notifications(
+        &self,
+        query: super::NotificationsQuery,
+    ) -> BoxFuture<'_, Result<Metered<super::NotificationsResponse>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let result = state.notifications.list(&query);
+            if let Ok(metered) = &result {
+                state.calls.push(("list_notifications", metered.usage));
+            }
+            result
+        })
+    }
+
+    fn mark_notification_read(
+        &self,
+        thread_id: &str,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        let thread_id = thread_id.to_string();
+        Box::pin(async move {
+            let mut state = self.lock();
+            let result = state.notifications.mark_read(&thread_id);
+            if let Ok(metered) = &result {
+                state.calls.push(("mark_notification_read", metered.usage));
+            }
+            result
+        })
+    }
+}
+
+impl FakeGithub {
+    pub fn put_notification(&self, thread: crate::inbox::RemoteNotification) {
+        self.lock().notifications.put(thread);
+    }
+
+    pub fn set_notifications_poll_interval(&self, secs: Option<u64>) {
+        self.lock().notifications.set_poll_interval(secs);
+    }
+
+    pub fn set_notifications_page_size(&self, size: usize) {
+        self.lock().notifications.set_page_size(size);
+    }
+
+    pub fn set_notifications_error(&self, error: Option<GithubError>) {
+        self.lock().notifications.set_read_error(error);
+    }
+
+    pub fn fail_mark_notification_read(&self, error: GithubError) {
+        self.lock().notifications.push_mark_read_failure(error);
+    }
+
+    pub fn notification(&self, thread_id: &str) -> Option<crate::inbox::RemoteNotification> {
+        self.lock().notifications.get(thread_id).cloned()
     }
 }
 
