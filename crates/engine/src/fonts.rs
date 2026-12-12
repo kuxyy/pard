@@ -862,6 +862,7 @@ HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts
 
 HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts\Microsoft.WindowsTerminal
     CascadiaMono.ttf    REG_SZ    C:\Program Files\WindowsApps\WT\CascadiaMono.ttf
+    Expanded Font    REG_EXPAND_SZ    C:\Users\alice\AppData\Local\Fonts\Expanded.otf
     Readme    REG_SZ    C:\Program Files\WindowsApps\WT\readme.txt
 "#;
         let parsed = parse_windows_registry_font_paths(sample);
@@ -870,6 +871,7 @@ HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts\Microsoft.W
             vec![
                 PathBuf::from(r"D:\MyFonts\CustomSans.ttf"),
                 PathBuf::from(r"C:\Program Files\WindowsApps\WT\CascadiaMono.ttf"),
+                PathBuf::from(r"C:\Users\alice\AppData\Local\Fonts\Expanded.otf"),
             ]
         );
 
@@ -915,8 +917,10 @@ HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts\Microsoft.W
   <!-- <dir>/ignored/commented/dir</dir> -->
   <dir>/opt/custom/fonts</dir>
   <dir prefix="xdg">fonts/extra</dir>
-  <dir prefix="relative">local-fonts</dir>
+  <dir prefix='relative'>local-fonts</dir>
   <dir>~/my-fonts</dir>
+  <dir>~</dir>
+  <!-- <dir>/ignored/unclosed-comment</dir>
 </fontconfig>
 "#;
         let dirs = parse_fontconfig_dirs(
@@ -932,6 +936,7 @@ HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts\Microsoft.W
                 PathBuf::from("/home/alice/.xdg-data/fonts/extra"),
                 PathBuf::from("/etc/fonts/local-fonts"),
                 PathBuf::from("/home/alice/my-fonts"),
+                PathBuf::from("/home/alice"),
             ]
         );
     }

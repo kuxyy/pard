@@ -1216,8 +1216,17 @@ mod tests {
         // A server repeating the same cursor stops instead of looping forever.
         let stalled = r#"{"data":{"repository":{"labels":{"pageInfo":{"hasNextPage":true,"endCursor":"STUCK"},"nodes":[{"id":"LA_1","name":"bug","color":"d73a4a"}]},"assignableUsers":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}},"rateLimit":{"cost":1}}}"#.to_string();
         let github = scripted(&[stalled.clone(), stalled]);
-        let opts = github.list_repo_options(repo).await.unwrap();
+        let opts = github.list_repo_options(repo.clone()).await.unwrap();
         assert_eq!(opts.value.labels.len(), 1);
         assert_eq!(asked(&github).len(), 2);
+
+        // A 2-step cursor cycle (A -> B -> A) on either labels or assignableUsers stops cleanly.
+        let cycle_a = r#"{"data":{"repository":{"labels":{"pageInfo":{"hasNextPage":true,"endCursor":"L_A"},"nodes":[{"id":"LA_1","name":"bug","color":"d73a4a"}]},"assignableUsers":{"pageInfo":{"hasNextPage":true,"endCursor":"U_A"},"nodes":[{"id":"U_1","login":"alice","avatarUrl":null}]}},"rateLimit":{"cost":1}}}"#.to_string();
+        let cycle_b = r#"{"data":{"repository":{"labels":{"pageInfo":{"hasNextPage":true,"endCursor":"L_B"},"nodes":[{"id":"LA_2","name":"feat","color":"000000"}]},"assignableUsers":{"pageInfo":{"hasNextPage":true,"endCursor":"U_B"},"nodes":[{"id":"U_2","login":"bob","avatarUrl":null}]}},"rateLimit":{"cost":1}}}"#.to_string();
+        let github = scripted(&[cycle_a.clone(), cycle_b, cycle_a]);
+        let opts = github.list_repo_options(repo).await.unwrap();
+        assert_eq!(opts.value.labels.len(), 2);
+        assert_eq!(opts.value.assignees.len(), 2);
+        assert_eq!(asked(&github).len(), 3);
     }
 }

@@ -332,6 +332,8 @@ impl RealGithub {
         let mut all_assignees = Vec::new();
         let mut labels_after: Option<String> = None;
         let mut assignees_after: Option<String> = None;
+        let mut seen_label_cursors = std::collections::HashSet::new();
+        let mut seen_assignee_cursors = std::collections::HashSet::new();
         let mut include_labels = true;
         let mut include_assignees = true;
 
@@ -353,11 +355,11 @@ impl RealGithub {
             all_assignees.extend(page.assignees);
             labels_after = page
                 .labels_end_cursor
-                .filter(|next| labels_after.as_deref() != Some(next.as_str()));
+                .filter(|next| seen_label_cursors.insert(next.clone()));
             include_labels = labels_after.is_some();
             assignees_after = page
                 .assignees_end_cursor
-                .filter(|next| assignees_after.as_deref() != Some(next.as_str()));
+                .filter(|next| seen_assignee_cursors.insert(next.clone()));
             include_assignees = assignees_after.is_some();
         }
 
