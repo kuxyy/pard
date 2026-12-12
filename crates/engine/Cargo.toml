@@ -75,3 +75,7 @@ path = "../../scripts/proof/auto_add.rs"
 
 [lints]
 workspace = true
+
+[[example]]
+name = "project_probe"
+path = "../../scripts/proof/project_probe.rs"
