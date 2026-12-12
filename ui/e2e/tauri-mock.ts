@@ -71,6 +71,11 @@ declare global {
  * says otherwise.
  */
 export async function mockIpc(page: Page, given: Record<string, unknown>): Promise<void> {
+  // Images in issue bodies and avatars can otherwise bypass the mocked engine entirely.
+  await page.context().route(
+    (url) => url.hostname !== "localhost",
+    (route) => route.abort("internetdisconnected"),
+  );
   const answers = { ...PREFERENCE_DEFAULTS, ...given };
   await page.addInitScript((answers) => {
     let next = 1;
