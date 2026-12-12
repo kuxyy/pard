@@ -1,5 +1,5 @@
 import type { StatusMeaningView } from "../ipc/bindings.ts";
-import type { Project, ProjectItem, Store } from "../store/store.ts";
+import type { Project, Store } from "../store/store.ts";
 import {
   bulkEditPlan,
   resolveBulkChoice,
@@ -20,7 +20,7 @@ import {
 // these functions return.
 
 /** Fixed card height and vertical gap in px, for per-column virtualization. */
-export const BOARD_CARD_HEIGHT = 92;
+export const BOARD_CARD_HEIGHT = 104;
 export const BOARD_CARD_GAP = 8;
 export const BOARD_CARD_STRIDE = BOARD_CARD_HEIGHT + BOARD_CARD_GAP;
 
@@ -298,12 +298,4 @@ export function dropDisposition(
   const plan = planBoardMove(store, keys, column, projectOrder);
   if (plan.kind === "move") return "valid";
   return plan.kind;
-}
-
-/** Applies a local optimistic item overlay (used when no external `onMoveStatus` handler is wired). */
-export function applyBoardOverlay(store: Store, overlay: ReadonlyMap<string, ProjectItem>): Store {
-  if (overlay.size === 0) return store;
-  const items = new Map(store.items);
-  for (const [id, item] of overlay) items.set(id, item);
-  return { ...store, items };
 }

@@ -26,6 +26,7 @@ export interface PaletteContext {
   visibleIssueCount?: number;
   /** Whether any list filter (text, label, priority, cycle) is active. */
   hasActiveFilters?: boolean;
+  hasProjects?: boolean;
   /** Current priority icon style preference (`"Lines"` or `"Bars"`). */
   priorityIcons?: PriorityIconsView;
   /** Current theme display name (e.g. `"Ayu Dark"`). */
@@ -61,6 +62,8 @@ export interface CommandPaletteActions {
   onBulkReopenIssues?: () => void;
 
   // Search & filters
+  onMoveCard?: (step: -1 | 1) => void;
+  onFocusFilter?: (field: "label" | "priority" | "cycle" | "project") => void;
   onFocusSearch?: () => void;
   onClearFilters?: () => void;
 
@@ -200,6 +203,7 @@ export function buildCommands(
     themeName,
   } = context;
 
+  const browsing = screen === "list" || screen === "board";
   const isBulk = selectedCount > 0;
   const hasIssue = activeIssueKey !== null;
   const bulkTarget: ActionTarget = { kind: "bulk", count: selectedCount };
@@ -352,7 +356,7 @@ export function buildCommands(
     );
   }
 
-  if ((screen === "list" || screen === "board")) {
+  if (browsing) {
     cmds.push({
       id: "issue-open",
       group: "issue",
@@ -406,7 +410,7 @@ export function buildCommands(
     },
   );
 
-  if ((screen === "list" || screen === "board")) {
+  if (browsing) {
     cmds.push(
       {
         id: "issue-select",
@@ -508,7 +512,7 @@ export function buildCommands(
     },
   );
 
-  if ((screen === "list" || screen === "board") || screen === "detail") {
+  if (browsing || screen === "detail") {
     cmds.push(
       {
         id: "nav-next",
@@ -533,7 +537,7 @@ export function buildCommands(
     );
   }
 
-  if ((screen === "list" || screen === "board")) {
+  if (browsing) {
     cmds.push({
       id: "nav-search",
       group: "navigation",
@@ -544,6 +548,27 @@ export function buildCommands(
       disabled: actions.onFocusSearch === undefined,
       run: () => actions.onFocusSearch?.(),
     });
+    if (actions.onFocusFilter) {
+      for (const field of ["label", "priority", "cycle", "project"] as const) {
+        if (field === "project" && !context.hasProjects) continue;
+        cmds.push({
+          id: `filter-${field}`, group: "navigation", icon: "search",
+          label: `Filter by ${field}`, keywords: ["filter", field],
+          disabled: false, run: () => actions.onFocusFilter?.(field),
+        });
+      }
+    }
+    if (screen === "board" && actions.onMoveCard) {
+      for (const step of [-1, 1] as const) {
+        const side = step === 1 ? "right" : "left";
+        cmds.push({
+          id: `board-move-${side}`, group: isBulk ? "bulk" : "issue", icon: "board",
+          label: `Move ${isBulk ? pluralIssues(selectedCount) : "card"} ${side}`,
+          keywords: ["move", side, "column"], shortcut: [step === 1 ? "]" : "["],
+          disabled: !hasIssue, run: () => actions.onMoveCard?.(step),
+        });
+      }
+    }
     if (hasActiveFilters) {
       cmds.push({
         id: "nav-clear-filters",

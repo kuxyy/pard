@@ -108,7 +108,7 @@ const CROSS_PROJECT = {
 const board = (page: Page) => page.getByRole("listbox", { name: "Issues board" });
 const boardCard = (page: Page, key: string) => board(page).locator(`.board-card[data-key="${key}"]`);
 const boardCol = (page: Page, name: string) => board(page).locator(`.board-col[data-column="${name}"]`);
-const activeCard = (page: Page) => board(page).locator('.board-card[aria-selected="true"]');
+const activeCard = (page: Page) => board(page).locator(".board-card.active");
 
 test("List/Board switch preserves filters, focus, and selection across views", async ({ page }) => {
   await withWorkspace(page, BOARD_SMALL);
@@ -155,6 +155,8 @@ test("board keyboard navigation, S menu, and direct move shortcut preserve focus
   await page.goto("/");
   await page.getByRole("button", { name: "Board", exact: true }).click();
   await expect(activeCard(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+
+  await expect(activeCard(page).locator(".label-dot")).toHaveCSS("background-color", "rgb(215, 58, 74)");
 
   // ArrowDown moves within Todo column; ArrowRight jumps to In progress; ArrowLeft returns.
   await page.keyboard.press("ArrowDown");
@@ -235,12 +237,17 @@ test("board drag-and-drop queues optimistic write, settles on changed, and guard
 test("failed board move rolls back the optimistic card position and reports the error", async ({ page }) => {
   await withWorkspace(page, BOARD_SMALL, [{ id: "PVT_roadmap", title: "Roadmap" }], ["kuxyy/pard"], {
     set_issue_field: failure("rate limit exceeded"),
+    // A rejected enqueue leaves the original item in the engine's cache.
+    fetch: { ...EMPTY_SNAPSHOT, project_items: [BOARD_SMALL.project_items[0]] },
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Board", exact: true }).click();
 
   await boardCard(page, "kuxyy/pard#1").dragTo(boardCol(page, "Done"));
   await expect(page.locator(".field-note")).toContainText("rate limit exceeded");
+  expect((await calls(page, "fetch")).at(-1)?.args).toEqual({
+    entity: "ProjectItems", ids: ["PVTI_PVT_roadmap_1"],
+  });
   await expect(boardCol(page, "Todo").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
 });
 
@@ -329,4 +336,41 @@ test("a shared issue keeps the chosen Project across list, detail, palette and b
   await expect(boardCol(page, "Queued").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
   await page.keyboard.type("gi");
   await expect(page.locator('.issue-row[data-key="kuxyy/pard#1"]')).toHaveAttribute("aria-description", /Queued/);
+});
+
+test("the filter bar fits the minimum window and four columns fit the default window", async ({ page }) => {
+  await withWorkspace(page, CROSS_PROJECT, [
+    { id: "PVT_roadmap", title: "Roadmap" },
+    { id: "PVT_infra", title: "Infra" },
+  ]);
+  await page.setViewportSize({ width: 720, height: 480 });
+  await page.goto("/");
+  await expect(page.getByRole("combobox", { name: "Filter by project" })).toBeVisible();
+  const bar = page.locator(".filters");
+  expect(await bar.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  expect(await bar.locator(".filter-text").evaluate((node) => node.clientWidth)).toBeGreaterThan(130);
+  await page.keyboard.type("gb");
+  await expect(board(page)).toBeVisible();
+  await page.setViewportSize({ width: 1200, height: 800 });
+  expect(await board(page).evaluate((node) => {
+    const fourth = node.querySelectorAll(".board-col")[3];
+    return fourth && fourth.getBoundingClientRect().right <= node.getBoundingClientRect().right + 1;
+  })).toBe(true);
+});
+
+test("board commands move cards and focus a named filter without leaking keys", async ({ page }) => {
+  await withWorkspace(page, BOARD_SMALL);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await expect(activeCard(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  const command = async (name: string) => {
+    await page.keyboard.press("Control+k");
+    const query = page.getByRole("combobox", { name: "Search commands" });
+    await query.fill(name);
+    await query.press("Enter");
+  };
+  await command("move right");
+  await expect(boardCol(page, "In progress").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
+  await command("filter by priority");
+  await expect(page.getByRole("combobox", { name: "Filter by priority" })).toBeFocused();
 });

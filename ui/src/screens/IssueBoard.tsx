@@ -13,6 +13,7 @@ import type { PriorityIconsView } from "../ipc/bindings.ts";
 import type { Store } from "../store/store.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
+import { labelColor } from "./issue-detail.ts";
 import { Avatar } from "./Avatar.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { writeNote } from "./field-edit.ts";
@@ -20,6 +21,7 @@ import { numberLabel, shortDate, type ListIssue } from "./issue-list.ts";
 import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import {
   BOARD_CARD_STRIDE,
+  BOARD_CARD_HEIGHT,
   dropDisposition,
   type BoardColumn,
 } from "./board.ts";
@@ -125,6 +127,7 @@ export function IssueBoard({
       className="board"
       role="listbox"
       aria-label="Issues board"
+      aria-multiselectable={selectedKeys.length > 0}
       tabIndex={0}
       aria-activedescendant={activeKey !== null ? boardCardId(activeKey) : undefined}
     >
@@ -313,6 +316,7 @@ function BoardColumnView({
                 top={offsets[index] ?? 0}
                 active={item.key === activeKey}
                 checked={selectedSet.has(item.key)}
+                selecting={selectedSet.size > 0}
                 dragging={draggingKeys?.has(item.key) ?? false}
                 disambiguateRepo={ambiguous.has(item.issue.repo)}
                 showProjectOrigin={showProjectOrigin}
@@ -339,6 +343,7 @@ interface CardProps {
   top: number;
   active: boolean;
   checked: boolean;
+  selecting: boolean;
   dragging: boolean;
   disambiguateRepo: boolean;
   showProjectOrigin: boolean;
@@ -358,6 +363,7 @@ function BoardCard({
   top,
   active,
   checked,
+  selecting,
   dragging,
   disambiguateRepo,
   showProjectOrigin,
@@ -380,12 +386,12 @@ function BoardCard({
       id={boardCardId(item.key)}
       className={`board-card${active ? " active" : ""}${checked ? " checked" : ""}${dragging ? " dragging" : ""}`}
       role="option"
-      aria-selected={active}
+      aria-selected={selecting ? checked : active}
       aria-label={`${item.key} ${issue.title}`}
       aria-description={note === null ? columnName : `${columnName}. ${note.text}`}
       data-key={item.key}
       data-checked={checked ? "true" : undefined}
-      style={{ top }}
+      style={{ top, height: BOARD_CARD_HEIGHT }}
       draggable
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
@@ -393,30 +399,21 @@ function BoardCard({
         if (e.shiftKey) e.preventDefault();
       }}
       onClick={(e) => {
-        if (e.shiftKey) {
+        if (e.target instanceof Element && e.target.closest(".board-card-check")) {
+          onToggle(e.shiftKey);
+        } else if (e.shiftKey) {
           e.preventDefault();
           onRangeSelect();
         } else {
           onFocus();
         }
       }}
-      onDoubleClick={onOpen}
+      onDoubleClick={(e) => {
+        if (!(e.target instanceof Element && e.target.closest(".board-card-check"))) onOpen();
+      }}
     >
       <div className="board-card-top">
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-hidden="true"
-          className={`board-card-check checkbox${checked ? " checked" : ""}`}
-          onMouseDown={(e) => {
-            if (e.shiftKey) e.preventDefault();
-          }}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggle(e.shiftKey);
-          }}
-          onDoubleClick={(e) => e.stopPropagation()}
-        />
+        <span aria-hidden="true" className={`board-card-check checkbox${checked ? " checked" : ""}`} />
         <span
           className="priority-marker"
           title={priority ?? "No priority"}
@@ -450,6 +447,8 @@ function BoardCard({
           <span className="board-card-labels">
             {labelNames.map((l) => (
               <span key={l.name} className="board-card-label">
+                <span className="label-dot" aria-hidden="true"
+                  style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }} />
                 {l.name}
               </span>
             ))}

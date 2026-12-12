@@ -15,6 +15,7 @@ import {
   type BulkEditTarget,
   type FieldChoice,
   type FieldRole,
+  type ResolvedBulkChange,
 } from "./field-edit.ts";
 import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
@@ -155,7 +156,10 @@ export function Main({
   const pick = (target: BulkEditTarget, choice: FieldChoice, anchor: Anchor) => {
     closeEditing();
     const { updates, skipped } = resolveBulkChoice(target, choice);
-    const what = target.role === "Status" ? "status" : "priority";
+    submitFields(target.role, updates, skipped, anchor);
+  };
+  const submitFields = (role: FieldRole, updates: ResolvedBulkChange[], skipped: number, anchor: Anchor) => {
+    const what = role === "Status" ? "status" : "priority";
     if (updates.length === 0) {
       if (skipped > 0) {
         setEditing({
@@ -171,7 +175,7 @@ export function Main({
     // Single optimistic store update for all targeted issues (ADR-0005).
     const engineHasIt = editStore((s) => withBulkChanges(s, updates));
     void Promise.allSettled(
-      updates.map((u) => commands.setIssueField(u.issueId, u.projectId, target.role, u.optionId)),
+      updates.map((u) => commands.setIssueField(u.issueId, u.projectId, role, u.optionId)),
     ).then((results) => {
       engineHasIt();
       const refreshIds: string[] = [];
@@ -434,6 +438,7 @@ export function Main({
           themeName={themeName}
           board={board}
           onBoardChange={onBoardChange}
+          onMoveStatus={(updates, anchor, skipped) => submitFields("Status", updates, skipped, anchorOf(anchor))}
           store={store.store}
           filters={filters}
           setFilters={setFilters}

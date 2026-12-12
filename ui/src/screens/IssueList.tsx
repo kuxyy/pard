@@ -10,9 +10,8 @@ import {
   type ReactNode,
   type UIEvent,
 } from "react";
-import { issueByKey, projectById, type Project, type ProjectItem, type Store } from "../store/store.ts";
-import { commands, type PriorityIconsView } from "../ipc/bindings.ts";
-import { problemText } from "../ipc/use-event.ts";
+import { issueByKey, projectById, type Project, type Store } from "../store/store.ts";
+import type { PriorityIconsView } from "../ipc/bindings.ts";
 import {
   ambiguousRepos,
   buildRows,
@@ -45,7 +44,7 @@ import { Avatar } from "./Avatar.tsx";
 import { FieldNote, type Anchor } from "./FieldMenu.tsx";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
-import { withBulkChanges, writeNote, type FieldRole } from "./field-edit.ts";
+import { writeNote, type FieldRole, type ResolvedBulkChange } from "./field-edit.ts";
 import { isRefusedNew } from "./new-issue.ts";
 import {
   clearSelection,
@@ -57,7 +56,6 @@ import {
 } from "./selection.ts";
 import {
   adjacentMoveTarget,
-  applyBoardOverlay,
   buildColumns,
   moveBoardFocusHorizontal,
   moveBoardFocusVertical,
@@ -86,20 +84,15 @@ interface Props {
     anchor: Element | null,
     scopeProjectOrder?: readonly string[],
   ) => void;
-  /** Controlled board view mode (`false` = list, `true` = board). Defaults to `false` when omitted. */
-  board?: boolean;
+  /** Controlled board view mode (`false` = list, `true` = board). */
+  board: boolean;
   /** Called when the user toggles between List and Board view. */
-  onBoardChange?: (board: boolean) => void;
+  onBoardChange: (board: boolean) => void;
   /**
-   * Direct status move (board drag/drop or move shortcut). When omitted, `IssueList` applies an
-   * optimistic overlay and queues `commands.setIssueField` directly.
+   * Direct status move (board drag/drop or move shortcut), receiving the precomputed per-Project
+   * `updates` from `planBoardMove`, the anchor element, and the count of skipped items.
    */
-  onMoveStatus?: (
-    keys: string[],
-    status: string | null,
-    projectOrder: readonly string[],
-    anchor: Element | null,
-  ) => void;
+  onMoveStatus: (updates: ResolvedBulkChange[], anchor: Element | null, skipped: number) => void;
   /** `L` on the selected issues (or the focused/open issue): opens the labels menu when wired. */
   onEditLabels?: (keys: string[], anchor: Element | null) => void;
   /** `A` on the selected issues (or the focused/open issue): opens the assignees menu when wired. */
@@ -155,11 +148,6 @@ const ROW_AVATARS = 3;
 /** The filter menus' "no filter" value: a label, priority or cycle can be any text, but not this. */
 const ANY = "\u0000any";
 
-interface OverlayEntry {
-  base: ProjectItem | undefined;
-  next: ProjectItem;
-}
-
 function noteAnchor(element: Element | null): Anchor {
   if (element !== null) {
     const box = element.getBoundingClientRect();
@@ -200,20 +188,16 @@ export function IssueList({
   priorityIcons,
   onPriorityIcons,
 }: Props) {
-  const [internalBoard, setInternalBoard] = useState(false);
-  const isBoard = board ?? internalBoard;
+  const isBoard = board;
   const setBoardMode = useCallback(
     (next: boolean) => {
-      if (next === isBoard) return;
-      if (board === undefined) setInternalBoard(next);
-      onBoardChange?.(next);
+      if (next !== isBoard) onBoardChange(next);
     },
-    [board, isBoard, onBoardChange],
+    [isBoard, onBoardChange],
   );
 
   const [focused, setFocused] = useState<string | null>(open);
   const [selection, setSelection] = useState<SelectionState>(NO_SELECTION);
-  const [boardOverlay, setBoardOverlay] = useState<ReadonlyMap<string, OverlayEntry>>(() => new Map());
   const [boardNote, setBoardNote] = useState<{ text: string; anchor: Anchor } | null>(null);
   // The focus follows the open issue, also one opened from a link, so going back lands on it.
   const [followed, setFollowed] = useState(open);
@@ -239,15 +223,10 @@ export function IssueList({
 
   // The list does not show comments: a comment written or read leaves it as it is.
   const { issues: issueMap, items, projects: projectMap } = store;
-  const listed = useMemo((): Store => {
-    const base: Store = { issues: issueMap, items, projects: projectMap, comments: NO_COMMENTS };
-    if (boardOverlay.size === 0) return base;
-    const activeOverlay = new Map<string, ProjectItem>();
-    for (const [id, entry] of boardOverlay) {
-      if (items.get(id) === entry.base) activeOverlay.set(id, entry.next);
-    }
-    return applyBoardOverlay(base, activeOverlay);
-  }, [issueMap, items, projectMap, boardOverlay]);
+  const listed = useMemo(
+    (): Store => ({ issues: issueMap, items, projects: projectMap, comments: NO_COMMENTS }),
+    [issueMap, items, projectMap],
+  );
 
   const projects = useMemo(
     () =>
@@ -328,7 +307,7 @@ export function IssueList({
     wasCovered.current = covered;
   }, [covered, focusView]);
 
-  // Move cards directly to a board column via optimistic queue, guarding invalid moves/drops.
+  // Move cards directly to a board column via Main's optimistic write queue, guarding invalid drops.
   const moveCardsToColumn = useCallback(
     (keys: string[], column: BoardColumn, primaryKey: string | null, anchorEl: Element | null) => {
       if (primaryKey !== null) setFocused(primaryKey);
@@ -342,58 +321,10 @@ export function IssueList({
         focusView();
         return;
       }
-      if (onMoveStatus !== undefined) {
-        onMoveStatus(keys, column.targetStatus ?? null, effectiveProjectOrder, anchorEl);
-        focusView();
-        return;
-      }
-      const nextStore = withBulkChanges(listed, plan.updates);
-      setBoardOverlay((prev) => {
-        const next = new Map(prev);
-        for (const u of plan.updates) {
-          const updated = nextStore.items.get(u.itemId);
-          if (updated) next.set(u.itemId, { base: store.items.get(u.itemId), next: updated });
-        }
-        return next;
-      });
+      onMoveStatus(plan.updates, anchorEl, plan.skipped);
       focusView();
-      void Promise.allSettled(
-        plan.updates.map((u) => commands.setIssueField(u.issueId, u.projectId, "Status", u.optionId)),
-      ).then((results) => {
-        const dropIds: string[] = [];
-        const errors: string[] = [];
-        results.forEach((result, idx) => {
-          const u = plan.updates[idx];
-          if (u === undefined) return;
-          if (result.status === "fulfilled") {
-            if (!result.value) dropIds.push(u.itemId);
-          } else {
-            dropIds.push(u.itemId);
-            errors.push(problemText(result.reason));
-          }
-        });
-        if (dropIds.length > 0) {
-          setBoardOverlay((prev) => {
-            const next = new Map(prev);
-            for (const id of dropIds) next.delete(id);
-            return next;
-          });
-        }
-        if (errors.length > 0) {
-          const text =
-            plan.updates.length === 1
-              ? (errors[0] ?? "Could not update issue.")
-              : `Could not update ${errors.length} of ${plan.updates.length} issues: ${errors[0]}`;
-          setBoardNote({ text, anchor: noteAnchor(anchorEl) });
-        } else if (plan.skipped > 0) {
-          setBoardNote({
-            text: `Updated ${plan.updates.length} ${plan.updates.length === 1 ? "issue" : "issues"}; ${plan.skipped} skipped (no matching status).`,
-            anchor: noteAnchor(anchorEl),
-          });
-        }
-      });
     },
-    [listed, effectiveProjectOrder, onMoveStatus, store.items, focusView],
+    [listed, effectiveProjectOrder, onMoveStatus, focusView],
   );
 
   // The focused issue stays in view, with its group header when it is the group's first. Only a
@@ -654,7 +585,7 @@ export function IssueList({
   const issue = key ? issueByKey(store, key) : undefined;
   const targets = (target: ActionTarget) => target.kind === "bulk" ? selectedKeys : [target.key];
   const step = (by: 1 | -1) => {
-    if (open === null) setFocused(moveFocus(rows, activeKey, by));
+    if (open === null) setFocused(isBoard ? moveBoardFocusVertical(columns, activeKey, by) : moveFocus(rows, activeKey, by));
     else {
       const next = stepOpen(rows, open, by);
       if (next) onOpen(next);
@@ -675,6 +606,7 @@ export function IssueList({
         activeIssueRefused: issue && isRefusedNew(issue),
         selectedCount: covered ? 0 : selectedKeys.length,
         visibleIssueCount: shown.length,
+        hasProjects: projects.length > 0,
         hasActiveFilters: filters.project !== null || filters.text !== "" || filters.priority !== null || filters.cycle !== null || filters.label !== null,
         priorityIcons, themeName,
       }}
@@ -702,6 +634,13 @@ export function IssueList({
         onBulkCloseIssues: openKeys.length ? () => onToggleState(openKeys, null) : undefined,
         onBulkReopenIssues: closedKeys.length ? () => onToggleState(closedKeys, null) : undefined,
         onFocusSearch: () => search.current?.focus(),
+        onFocusFilter: (field) => {
+          search.current?.closest(".filters")?.querySelector<HTMLSelectElement>(`[aria-label="Filter by ${field}"]`)?.focus();
+        },
+        onMoveCard: (by) => {
+          const column = adjacentMoveTarget(columns, activeKey, by);
+          if (column && activeKey) moveCardsToColumn(selectedKeys.length ? selectedKeys : [activeKey], column, activeKey, null);
+        },
         onClearFilters: () => filter(NO_FILTERS),
         onGoToIssues: () => { onClose(); onBoardChange(false); },
         onGoToBoard: () => { onClose(); onBoardChange(true); },

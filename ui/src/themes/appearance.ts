@@ -1,6 +1,5 @@
 // Appearance state, validation, JSON import, font stacks and live application (ADR-0009).
-// Structurally compatible with the Rust IPC contract (`AppearanceView`, `UserThemeView`)
-// without importing generated IPC bindings.
+import type { AppearanceView_Serialize, UserThemeView } from "../ipc/bindings.ts";
 
 import {
   BUILT_IN_THEMES,
@@ -13,20 +12,8 @@ import {
 } from "./tokens.ts";
 import { auditTheme, isValidHex, type ThemeAudit } from "./contrast.ts";
 
-/** Matches Rust `UserThemeView` in `commands.appearance()` / `commands.setAppearance()`. */
-export interface UserThemeView {
-  name: string;
-  kind: string;
-  colors: Record<string, string>;
-}
-
-/** Matches Rust `AppearanceView` in `commands.appearance()` / `commands.setAppearance()`. */
-export interface AppearanceView {
-  theme: string;
-  ui_font: string | null;
-  mono_font: string | null;
-  themes: UserThemeView[];
-}
+export type { UserThemeView };
+export type AppearanceView = AppearanceView_Serialize;
 
 export const DEFAULT_APPEARANCE: AppearanceView = {
   theme: DEFAULT_THEME.name,
