@@ -1,4 +1,5 @@
 import type { CommentWriteView, IssueView } from "../ipc/bindings.ts";
+import { problemText } from "../ipc/use-event.ts";
 import type { Comment, Store } from "../store/store.ts";
 
 // Writing comments in the issue detail (milestone 3): post, edit and delete, optimistic like
@@ -139,4 +140,34 @@ export function modifierLabel(platform: string): string {
  */
 export function newRefusals(comments: readonly Comment[], seen: ReadonlySet<string>): Comment[] {
   return comments.filter((c) => isRefusedPost(c) && !seen.has(c.node_id));
+}
+
+export interface CommentWriteStore {
+  edit: (change: (store: Store) => Store) => () => void;
+  refresh: (entity: "Comments", ids: string[]) => void;
+}
+
+/**
+ * Applies an optimistic comment change, sends it to the engine, and reconciles:
+ * - `true` (or non-false): releases the overlay; the engine's `changed` event brings the canonical copy.
+ * - `false` (no-op — the engine already holds that state): releases the overlay BEFORE refreshing so
+ *   the refresh does not replay the optimistic Pending overlay over the canonical copy.
+ * - rejected: releases the overlay, refreshes, and rethrows with a readable message.
+ */
+export async function runCommentWrite(
+  store: CommentWriteStore,
+  change: (store: Store) => Store,
+  id: string,
+  send: () => Promise<unknown>,
+): Promise<void> {
+  const engineHasIt = store.edit(change);
+  try {
+    const queued = await send();
+    engineHasIt();
+    if (queued === false) store.refresh("Comments", [id]);
+  } catch (e: unknown) {
+    engineHasIt();
+    store.refresh("Comments", [id]);
+    throw new Error(problemText(e), { cause: e });
+  }
 }
