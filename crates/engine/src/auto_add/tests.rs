@@ -653,19 +653,69 @@ async fn the_users_status_on_top_of_the_default_still_goes() {
     assert_eq!(status_on_github(&w, "I_1").as_deref(), Some("Done"));
 }
 
-/// While pard's add waits, an item GitHub already has for the same issue is shown once.
+/// Review finding 6: the read that brings the item GitHub already made settles pard's queued
+/// add at once, with no call: the issue is shown once, with GitHub's status, and only pard's
+/// default status still waits (to give way when sent).
 #[tokio::test]
-async fn an_item_github_already_has_is_shown_once_while_the_add_waits() {
+async fn an_item_github_already_has_settles_the_queued_add_at_its_read() {
     let w = world(vec![]);
     github_adds_it_first_with_todo(&w).await;
 
-    assert_eq!(super_queue_len(&w.engine), 2, "the add still waits");
+    assert_eq!(
+        super_queue_len(&w.engine),
+        1,
+        "only pard's default status waits"
+    );
     let shown = shown_items(&w.engine, "I_3");
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert_eq!(
         shown[0].fields.get("Status").map(String::as_str),
         Some("Todo")
     );
+    assert_eq!(
+        shown[0].write, None,
+        "pard's default gives way: nothing shown pending"
+    );
+}
+
+/// Review finding 6: a change the user made on an issue whose add waits stays on the issue's
+/// only item once a read brings the item GitHub made meanwhile, and the UI hears of both items.
+#[tokio::test]
+async fn the_users_change_stays_shown_when_githubs_item_arrives_first() {
+    let w = world(vec![]);
+    choose(&w).await;
+    let offline = || crate::github::GithubError::Network("offline".into());
+    w.github
+        .fail_next_writes(vec![offline(), offline(), offline()]);
+    step(&w, 0).await; // queues the add of I_3 and pard's status
+    w.engine
+        .execute(Action::SetField {
+            issue_id: "I_3".into(),
+            project_id: "P".into(),
+            role: crate::FieldRole::Status,
+            option_id: Some("O_Done".into()),
+        })
+        .unwrap();
+    w.engine.advance(Attention::Focused).await; // fails
+    w.github.put_project_item(project_item("P", 3, "Todo", 30));
+    w.clock.advance(FOCUSED_MS);
+    let advanced = w.engine.advance(Attention::Focused).await; // fails, then reads GitHub's item
+
+    let shown = shown_items(&w.engine, "I_3");
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].node_id, "PVTI_P_3");
+    assert_eq!(
+        shown[0].fields.get("Status").map(String::as_str),
+        Some("Done"),
+        "the user's change, still pending"
+    );
+    for id in ["new-add:P:I_3", "PVTI_P_3"] {
+        assert!(
+            advanced.changed.project_items.contains(&id.to_string()),
+            "{:?}",
+            advanced.changed
+        );
+    }
 }
 
 /// A refused add refuses the status queued after it with a reason about the add, not about a

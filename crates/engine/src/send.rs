@@ -205,6 +205,17 @@ impl Mutation {
         }
     }
 
+    /// Whether it is pard's default status for an item whose `fields` (GitHub's, as last read)
+    /// already hold a value for its field: it leaves the queue without a call when sent
+    /// (`give_way`), and the overlay does not show it.
+    pub(crate) fn gives_way_to(&self, fields: &BTreeMap<String, String>) -> bool {
+        matches!(
+            self,
+            Mutation::SetItemOption { field_name, picked: Picked::AutoAdd, .. }
+                if fields.contains_key(field_name)
+        )
+    }
+
     /// Applies the change to an issue, as the overlay shows it.
     pub(crate) fn apply_issue(&self, issue: &mut Issue) {
         match self {
@@ -1736,21 +1747,8 @@ pub(super) fn settled_without_sending(
             }
             // Already in the Project (GitHub's own auto-add, say): confirmed with the cached
             // item, so the steps after it get its id.
-            let item = storage.cache_reader.call(|c| {
-                let Some(item_id) = replica::item_of_issue(c, project_id, issue_id)? else {
-                    return Ok(None);
-                };
-                replica::read_item(c, &item_id)
-            })?;
-            let Some(item) = item else {
+            let Some(remote) = cached_item(storage, project_id, issue_id)? else {
                 return Ok(false);
-            };
-            let remote = crate::model::RemoteProjectItem {
-                node_id: item.node_id,
-                project_id: item.project_id,
-                content_id: item.content_id,
-                fields: item.fields,
-                updated_at: item.updated_at,
             };
             confirm(storage, id, mutation, Response::ProjectItem(remote), sent)?;
             return Ok(true);
@@ -1796,6 +1794,68 @@ pub(super) fn settled_without_sending(
         return Ok(true);
     }
     Ok(false)
+}
+
+/// The item the cache holds for issue `issue_id` in Project `project_id`, as GitHub gave it.
+fn cached_item(
+    storage: &Storage,
+    project_id: &str,
+    issue_id: &str,
+) -> Result<Option<crate::model::RemoteProjectItem>, DbError> {
+    let item = storage.cache_reader.call(|c| {
+        let Some(item_id) = replica::item_of_issue(c, project_id, issue_id)? else {
+            return Ok(None);
+        };
+        replica::read_item(c, &item_id)
+    })?;
+    Ok(item.map(|item| crate::model::RemoteProjectItem {
+        node_id: item.node_id,
+        project_id: item.project_id,
+        content_id: item.content_id,
+        fields: item.fields,
+        updated_at: item.updated_at,
+    }))
+}
+
+/// Settles, with no call, every queued add whose issue a Project items read just found in the
+/// Project (GitHub's own auto-add, an agent): confirmed with that item, so the entries after it
+/// name it and the issue shows once, with the changes queued on it, as a lost post is settled by
+/// the comments read (`comments::settle_read`). Returns what the UI must fetch again: the add's
+/// temporary item and GitHub's.
+pub(crate) fn settle_read_adds(storage: &Storage) -> Result<Changed, DbError> {
+    let mut sent = Sent::default();
+    for entry in write_queue::entries(&storage.state)? {
+        if entry.state != write_queue::EntryState::Pending {
+            continue;
+        }
+        let Some(add @ Mutation::AddToProject { .. }) = Mutation::parse(&entry.payload) else {
+            continue;
+        };
+        let Mutation::AddToProject {
+            project_id,
+            issue_id,
+            ..
+        } = &add
+        else {
+            continue;
+        };
+        if issue_id.starts_with(NEW_ISSUE_PREFIX) || projects::is_temporary(project_id) {
+            continue;
+        }
+        let Some(remote) = cached_item(storage, project_id, issue_id)? else {
+            continue;
+        };
+        sent.changed.extend(add.changed());
+        confirm(
+            storage,
+            entry.id,
+            &add,
+            Response::ProjectItem(remote),
+            &mut sent,
+        )?;
+    }
+    sent.changed.dedup();
+    Ok(sent.changed)
 }
 
 /// Takes the entry `id` out of the queue with every later entry that names `item_id`, the item it

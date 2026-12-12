@@ -78,7 +78,14 @@ pub(crate) fn apply(items: &mut [ProjectItem], parsed: &[(Entry, Mutation)]) {
         let Some(entries) = by_item.get(item.node_id.as_str()) else {
             continue;
         };
-        for (entry, mutation) in entries {
+        // pard's default status gives way to any status GitHub holds (`send::give_way`): it is
+        // neither shown nor pending on such an item.
+        let remote = item.fields.clone();
+        let entries: Vec<&&(Entry, Mutation)> = entries
+            .iter()
+            .filter(|(_, mutation)| !mutation.gives_way_to(&remote))
+            .collect();
+        for (entry, mutation) in &entries {
             if unsettled(entry) {
                 mutation.apply(&mut item.fields);
             }

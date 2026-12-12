@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 11;
+const CACHE_SCHEMA_VERSION: i64 = 12;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -61,7 +61,8 @@ CREATE TABLE project_item (
     updated_at TEXT NOT NULL
 ) STRICT;
 
-CREATE INDEX project_item_by_project ON project_item (project_id);
+-- By Project, and an issue's item in a Project (`item_of_issue`, auto-add).
+CREATE INDEX project_item_by_project ON project_item (project_id, content_id);
 
 -- Sub-issues and dependencies. `kind` is 'sub_issue' (to is a sub-issue of from) or
 -- 'blocked_by' (from is blocked by to).
@@ -492,6 +493,26 @@ mod tests {
             .query_row("SELECT count(*) FROM note", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    /// Review finding 7: an issue's item in a Project (`replica::item_of_issue`, auto-add's
+    /// lookups) is found through an index, not by scanning the Project's items.
+    #[test]
+    fn an_issues_item_in_a_project_is_found_by_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let plan: String = storage
+            .cache
+            .call(|c| {
+                c.query_row(
+                    "EXPLAIN QUERY PLAN SELECT node_id FROM project_item
+                     WHERE project_id = 'P' AND content_id = 'I_1'",
+                    [],
+                    |r| r.get(3),
+                )
+            })
+            .unwrap();
+        assert!(plan.contains("project_id=? AND content_id=?"), "{plan}");
     }
 
     #[test]
