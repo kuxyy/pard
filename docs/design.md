@@ -294,6 +294,9 @@ The ids marked "in" and the kit's full icon list still need one Figma read: list
 
 ## Component measurements
 
+- **Board.** Status columns have a 40 px heading, a count, and a vertically virtualized stack of 104 px cards with 8 px gaps. Four columns fit at 1200 px. Smaller windows scroll horizontally and the filter bar wraps. Focus uses the accent outline, selection uses a check.
+- **Appearance.** Show miniature issue lists in each theme's own colors. Apply previews to the whole window and restore the previous values on cancel. The editor groups tokens by role and pairs each color picker with a keyboard-editable hex value.
+
 Taken from the reference kit on 2026-12-05. Colors always come from the tokens above.
 
 - **Button** (`16:114`): 4 px corners; 14 px side padding; `small` text (M) or `mini` (S and XS). Heights: 48, 32, 28 and 24. Focus: 1 px ring in `accent`. Disabled: opacity 0.6.

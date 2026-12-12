@@ -70,7 +70,7 @@ For people coming from Linear: where each concept lives on GitHub. A Linear team
 
 ## Screens
 
-1. **Issue list.** Grouped by status, filtered by label, priority, cycle and text. The start screen.
+1. **Issue list.** Grouped by status, filtered by Project, label, priority, cycle and text. When an issue belongs to several Projects, the selected Project supplies its workflow throughout the list, board and detail. The start screen.
 2. **Board.** The same issues in columns by status, moved by keyboard or by drag.
 3. **Issue detail.** Title, description in the rich editor, fields on the side, sub-issues, linked PRs with their check status, and comments.
 4. **Command palette** (`Ctrl+K`). Every action in the app is reachable from it.
@@ -103,13 +103,17 @@ The same rich editor serves the issue description, comments and documents.
 Single-letter keys, following the conventions keyboard-driven issue trackers already use, so nothing has to be relearned:
 
 - `C` creates, `E` edits, `Enter` opens, `Esc` goes back. `Shift+C` closes the open issue, or reopens a closed one.
-- `J`/`K` or arrows move, `X` selects, `Shift` extends the selection.
+- `J`/`K` or arrows move the focus.
 - `S` changes status, `P` changes priority, `L` changes labels, `A` assigns.
 - On a new issue GitHub refused, `Enter` opens it in the new-issue form again, with GitHub's reason, to correct and create; `Delete` discards it, after asking.
 - `R` writes a comment on the open issue. In a text box, `Ctrl+Enter` (`Cmd+Enter` on macOS) sends and `Esc` leaves, keeping the draft.
-- `G` followed by a letter jumps between screens.
+- `G I` opens the list, `G B` the board and `G S` Sources. Switching between list and board keeps filters, selection and focus.
+- On the board, left and right arrows navigate columns. `[` and `]` or Shift with a horizontal arrow move a card to an adjacent status. Dragging a selected card moves the selection.
 - `/` focuses search, `Ctrl+K` opens the palette.
-- Bulk actions apply to the selection.
+- `X` toggles the focused issue. Shift with up/down, J/K or a click extends a range. Esc clears the selection. The palette can select every filtered issue, including rows outside the viewport.
+- Bulk status and priority changes match each Project's own option by name, then by meaning when unambiguous. The app reports skipped issues. Shift+C closes open issues in a mixed selection and reopens an all-closed selection.
+- Label and assignee menus show shared options. Picking an option present on every selected issue removes it. Otherwise only issues missing the value receive it. Unrelated values are preserved.
+- Appearance previews changes immediately. Save persists the theme and fonts locally. Escape backs out of the editor or discards the preview. Imported themes must supply all 28 color tokens and pass the contrast checks.
 
 ## Agents
 

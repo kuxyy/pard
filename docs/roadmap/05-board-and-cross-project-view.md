@@ -1,6 +1,6 @@
 # Milestone 5: Board, cross-project view and personalization
 
-- **Status:** To do
+- **Status:** Implemented (2026-12-12), pending the owner's week of daily use
 - **Depends on:** Milestone 4
 
 ## Goal
