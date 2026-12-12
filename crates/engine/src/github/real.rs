@@ -871,6 +871,22 @@ struct ProjectWorkflows {
     nodes: Vec<Option<GqlWorkflow>>,
 }
 
+/// A Project's workflows as the model keeps them.
+fn workflows(read: Option<ProjectWorkflows>) -> Vec<ProjectWorkflow> {
+    read.map(|w| w.nodes)
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .map(|w| ProjectWorkflow {
+            id: w.id,
+            name: w.name,
+            enabled: w.enabled,
+            created_at: w.created_at,
+            updated_at: w.updated_at,
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GqlWorkflow {
@@ -1048,20 +1064,7 @@ pub(crate) fn parse_project_layout(
                     .flatten()
                     .filter_map(|r| repo_ref(&r.name_with_owner))
                     .collect(),
-                workflows: node
-                    .workflows
-                    .map(|w| w.nodes)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .flatten()
-                    .map(|w| ProjectWorkflow {
-                        id: w.id,
-                        name: w.name,
-                        enabled: w.enabled,
-                        created_at: w.created_at,
-                        updated_at: w.updated_at,
-                    })
-                    .collect(),
+                workflows: workflows(node.workflows),
                 url: format!("https://github.com/{kind}/{login}/projects/{number}"),
             },
         },

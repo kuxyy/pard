@@ -9,6 +9,7 @@ import {
   defaultStatus,
   draftProblem,
   hasTypedText,
+  initialPick,
   isRefusedNew,
   priorityChoices,
   projectArgument,
@@ -98,6 +99,7 @@ test("a new issue shows at once with number 0, a temporary key and its item", ()
     body: "Steps",
     project: chosenProjects(store, [{ id: "PVT_a", title: "" }])[0] ?? null,
     statusId: "PVT_a_status_1",
+    statusPicked: false,
     priorityId: "PVT_a_priority_1",
   };
   const id = temporaryId(() => "1");
@@ -163,9 +165,58 @@ test("a discarded new issue leaves the store with its item", () => {
     body: "",
     project: roadmap,
     statusId: null,
+    statusPicked: false,
     priorityId: null,
   };
   const store = withoutNewIssue(withNewIssue(empty, "new-1", draft), "new-1");
   assert.equal(store.issues.size, 0);
   assert.equal(store.items.size, 0);
+});
+
+test("while GitHub's Item added to project is on, an untouched status is left to GitHub; a picked one is sent", () => {
+  const store = loadStore({ issues: [], project_items: [], projects: [roadmap], comments: [] });
+  const byGithub = { ...roadmap, status_set_by_github: true, github_status: "PVT_a_status_1" };
+  const draft: NewIssueDraft = {
+    repo: "kuxyy/pard",
+    title: "Crash on start",
+    body: "",
+    project: byGithub,
+    statusId: "PVT_a_status_1",
+    statusPicked: false,
+    priorityId: null,
+  };
+
+  assert.equal(projectArgument(draft)?.status_option_id, null, "GitHub decides");
+  const shown = withNewIssue(store, "new-1", draft).items.get("new-1:item");
+  assert.deepEqual(shown?.fields, {}, "nothing shown that pard does not send");
+
+  assert.equal(projectArgument({ ...draft, statusPicked: true })?.status_option_id, "PVT_a_status_1");
+  assert.equal(projectArgument({ ...draft, project: roadmap })?.status_option_id, "PVT_a_status_1", "off: pard sends it");
+});
+
+test("the form starts untouched on the Project's default, or on what a refused issue was made with", () => {
+  const byGithub = { ...roadmap, status_set_by_github: true, github_status: "PVT_a_status_0" };
+  assert.deepEqual(initialPick(byGithub, null), { status: "PVT_a_status_0", priority: null, statusPicked: false });
+  const start = {
+    replaces: "new-1",
+    repo: "kuxyy/pard",
+    title: "x",
+    body: "",
+    projectId: "PVT_a",
+    statusId: "PVT_a_status_2",
+    priorityId: "PVT_a_priority_0",
+    reason: "no",
+  };
+  assert.deepEqual(initialPick(byGithub, start), { status: "PVT_a_status_2", priority: "PVT_a_priority_0", statusPicked: true });
+  assert.deepEqual(
+    initialPick(byGithub, { ...start, statusId: null }),
+    { status: "PVT_a_status_0", priority: "PVT_a_priority_0", statusPicked: false },
+    "left to GitHub then: left to GitHub again",
+  );
+  assert.deepEqual(
+    initialPick(roadmap, { ...start, statusId: null }),
+    { status: null, priority: "PVT_a_priority_0", statusPicked: true },
+    "No status, picked while pard decides",
+  );
+  assert.deepEqual(initialPick(roadmap, { ...start, projectId: "PVT_b" }).statusPicked, false, "another Project");
 });

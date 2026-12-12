@@ -78,8 +78,39 @@ export interface NewIssueDraft {
   body: string;
   /** `null`: no chosen Project links the repository. */
   project: Project | null;
+  /** The status the form shows. */
   statusId: string | null;
+  /** Whether the user chose the status, rather than leaving the Project's default. */
+  statusPicked: boolean;
   priorityId: string | null;
+}
+
+/** The form's status and priority for one Project, and whether the user chose the status. */
+export interface NewIssuePick {
+  status: string | null;
+  priority: string | null;
+  statusPicked: boolean;
+}
+
+/**
+ * Where the form's picks start for `project`: its default status, untouched, or what a refused
+ * issue was made with. A refused issue sent with no status while GitHub decides starts untouched
+ * again on the default.
+ */
+export function initialPick(project: Project, start: NewIssueStart | null): NewIssuePick {
+  const untouched = { status: defaultStatus(project), priority: null, statusPicked: false };
+  if (start === null || start.projectId !== project.id) return untouched;
+  if (start.statusId === null && project.status_set_by_github) return { ...untouched, priority: start.priorityId };
+  return { status: start.statusId, priority: start.priorityId, statusPicked: true };
+}
+
+/**
+ * The status the new issue is sent with: none while GitHub's "Item added to project" sets it and
+ * the user left the default (owner, 2026-12-11: one source for the initial status, GitHub's
+ * then), else the one shown.
+ */
+export function statusToSend(draft: NewIssueDraft): string | null {
+  return draft.project?.status_set_by_github === true && !draft.statusPicked ? null : draft.statusId;
 }
 
 /** Why the form cannot create the issue yet; `null` when it can. */
@@ -108,13 +139,14 @@ export function temporaryItemId(issueId: string): string {
 export function projectArgument(draft: NewIssueDraft): NewIssueProjectView_Deserialize | null {
   return draft.project === null
     ? null
-    : { project_id: draft.project.id, status_option_id: draft.statusId, priority_option_id: draft.priorityId };
+    : { project_id: draft.project.id, status_option_id: statusToSend(draft), priority_option_id: draft.priorityId };
 }
 
 /**
  * The store as it is once the issue is created: the new issue, number 0 and a pending write, and
- * its item in the Project with its status and priority, at once, before the engine answers. The
- * engine then shows the same ids until GitHub answers.
+ * its item in the Project with the status and priority sent, at once, before the engine answers.
+ * The engine then shows the same ids until GitHub answers. A status left to GitHub shows once a
+ * read brings it.
  */
 export function withNewIssue(store: Store, issueId: string, draft: NewIssueDraft): Store {
   const issue: Issue = {
@@ -138,7 +170,7 @@ export function withNewIssue(store: Store, issueId: string, draft: NewIssueDraft
   const fields: Record<string, string> = {};
   const name = (options: readonly { id: string; name: string }[], id: string | null) =>
     options.find((o) => o.id === id)?.name ?? null;
-  const status = name(project.status_options, draft.statusId);
+  const status = name(project.status_options, statusToSend(draft));
   const priority = name(project.priority_options, draft.priorityId);
   if (project.status_field_name !== null && status !== null) fields[project.status_field_name] = status;
   if (project.priority_field_name !== null && priority !== null) fields[project.priority_field_name] = priority;

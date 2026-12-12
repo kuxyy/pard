@@ -174,7 +174,7 @@ pub(crate) enum Priority {
 }
 
 impl Priority {
-    fn level(self) -> i64 {
+    pub(crate) fn level(self) -> i64 {
         self as i64
     }
 }
@@ -214,8 +214,45 @@ pub(crate) fn enqueue_all_promoting(
     payloads: Vec<String>,
     promoted: Vec<MutationId>,
 ) -> Result<Vec<MutationId>, DbError> {
+    let ids = enqueue_checked(state, payloads, promoted, Vec::new(), |_, _, _| None)?;
+    Ok(ids.unwrap_or_default())
+}
+
+/// [`enqueue_all_promoting`] for mutations that name a temporary id another entry makes
+/// (`makers`: that entry and the id), checked in the same transaction, since the Sender may
+/// confirm that entry between the moment the mutations were made and now: a maker still queued
+/// is fine; one confirmed in step 1 hands GitHub's id (`response_node_id`) to the payloads through
+/// `rename(payload, from, to)`; one gone (confirmed and removed, dropped) leaves nothing queued
+/// and answers `None`, so the caller works the change out again from the queue and the cache.
+pub(crate) fn enqueue_checked(
+    state: &Writer,
+    payloads: Vec<String>,
+    promoted: Vec<MutationId>,
+    makers: Vec<(MutationId, String)>,
+    rename: impl Fn(&str, &str, &str) -> Option<String> + Send + 'static,
+) -> Result<Option<Vec<MutationId>>, DbError> {
     state.call(move |c| {
         let tx = c.transaction()?;
+        let mut payloads = payloads;
+        for (maker, temporary) in &makers {
+            let row: Option<(String, Option<String>)> = tx
+                .query_row(
+                    "SELECT state, response_node_id FROM write_queue WHERE id = ?1",
+                    [maker.0],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match row {
+                None => return Ok(None),
+                Some((state, Some(node_id))) if state == "confirmed" => {
+                    payloads = payloads
+                        .into_iter()
+                        .map(|p| rename(&p, temporary, &node_id).unwrap_or(p))
+                        .collect();
+                }
+                Some(_) => {}
+            }
+        }
         for id in &promoted {
             tx.execute(
                 "UPDATE write_queue SET priority = ?2 WHERE id = ?1",
@@ -231,7 +268,7 @@ pub(crate) fn enqueue_all_promoting(
             ids.push(MutationId(tx.last_insert_rowid()));
         }
         tx.commit()?;
-        Ok(ids)
+        Ok(Some(ids))
     })
 }
 

@@ -13,11 +13,13 @@ use crate::github::{
 };
 use crate::model::{ProjectField, RemoteProject, RepoRef};
 
-/// What the cache keeps of a Project, and its page: title, repositories and its own fields
-/// (`parse_project` keeps only those, as the items read does). Sent with [`FIELD_FRAGMENT`].
+/// What the cache keeps of a Project, and its page: title, repositories, workflows and its own
+/// fields (`parse_project` keeps only those, as the items read does). Sent with
+/// [`FIELD_FRAGMENT`]. The workflows say at once whether GitHub sets the status of added items.
 pub(crate) const PROJECT_FRAGMENT: &str = "fragment project on ProjectV2 {
   id title url createdAt
   repositories(first: 100) { nodes { nameWithOwner } }
+  workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }
   fields(first: 100) { nodes { ...field } }
 }";
 
@@ -168,6 +170,8 @@ pub(crate) struct GqlProject {
     url: String,
     created_at: String,
     repositories: GqlRepositories,
+    #[serde(default)]
+    workflows: Option<super::ProjectWorkflows>,
     fields: GqlFields,
 }
 
@@ -199,8 +203,7 @@ fn created_project(project: GqlProject) -> CreatedProject {
                 .flatten()
                 .filter_map(|r| repo_ref(&r.name_with_owner))
                 .collect(),
-            // Read with the Project's first items read (`PROJECT_QUERY`).
-            workflows: Vec::new(),
+            workflows: super::workflows(project.workflows),
             url: project.url.clone(),
         },
         url: project.url,
@@ -427,6 +430,10 @@ mod tests {
       "id": "PVT_1", "title": "pard", "url": "https://github.com/users/kuxyy/projects/7",
       "createdAt": "2026-12-11T23:00:00Z",
       "repositories": { "nodes": [ { "nameWithOwner": "kuxyy/pard" } ] },
+      "workflows": { "nodes": [
+        { "id": "PWF_1", "name": "Item added to project", "enabled": true,
+          "createdAt": "2026-12-11T23:00:00Z", "updatedAt": "2026-12-11T23:00:00Z" }
+      ] },
       "fields": { "nodes": [
         { "id": "F_t", "databaseId": 1, "name": "Title", "dataType": "TITLE" },
         { "id": "F_s", "databaseId": 2, "name": "Status", "dataType": "SINGLE_SELECT",
@@ -454,6 +461,22 @@ mod tests {
         );
         assert_eq!(project.fields[0].data_type, ProjectFieldType::SingleSelect);
         assert_eq!(project.fields[0].options[1].name, "In Progress");
+    }
+
+    /// Review finding 8: a new Project's answer carries its workflows, so whether GitHub sets the
+    /// status of added items is known from the create, not only from the first items read.
+    #[test]
+    fn a_created_project_carries_its_workflows() {
+        assert!(PROJECT_FRAGMENT.contains("workflows(first: 20) { nodes { id name enabled"));
+        let body = format!(r#"{{ "data": {{ "answer": {{ "projectV2": {PROJECT} }} }} }}"#);
+        let project = parse_created_project(&body, "pard").unwrap().value.project;
+        assert!(
+            project
+                .enabled_workflow(crate::model::ITEM_ADDED_WORKFLOW)
+                .is_some(),
+            "{:?}",
+            project.workflows
+        );
     }
 
     #[test]

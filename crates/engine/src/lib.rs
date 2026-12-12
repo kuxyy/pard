@@ -205,6 +205,8 @@ impl Engine {
         replica::write_queue::recover(&storage)?;
         send::resume(&storage)?;
         send::projects::forget_orphans(&storage)?;
+        // An add whose item a read brought before a crash is settled before anything shows it.
+        send::settle_read_adds(&storage)?;
         let sources = load_sources(&storage.state)?;
         let mut scheduler =
             Scheduler::new(deps.github.clone(), deps.clock.clone(), sources.scopes());
@@ -398,8 +400,10 @@ impl Engine {
     }
 
     /// Chooses the status option new issues of a chosen Project get (`None`: the Project's
-    /// default): the new-issue form starts on it, and auto-add sets it on every issue it adds,
-    /// whatever "Item added to project" does (owner, 2026-12-11). Returns the Project as changed.
+    /// first option) while its "Item added to project" is off: the new-issue form starts on it,
+    /// and auto-add sets it on every issue it adds. While that workflow is on, GitHub decides and
+    /// the choice is kept for when it is off (owner, 2026-12-11: one source for the initial
+    /// status). Returns the Project as changed.
     pub fn set_initial_status(
         &self,
         project_id: &str,
@@ -538,18 +542,21 @@ impl Engine {
             }
         }
         let mut advanced = scheduler.advance(&self.storage, attention).await;
-        // A created Project waits for the open issues of a repository until its first read
-        // ends (even with none): they are queued then and go on the next send.
-        match send::projects::add_waiting_issues(&self.storage) {
-            Ok(added) if !added.is_empty() => {
-                sent.changed.extend(added);
-                sent.next_wake = Some(self.clock.now());
+        if !advanced.changed.project_items.is_empty() {
+            // An item the read brought for an issue whose add waits settles that add now, so the
+            // issue never shows twice and the changes queued on it follow GitHub's item.
+            match send::settle_read_adds(&self.storage) {
+                Ok(settled) if !settled.is_empty() => {
+                    sent.changed.extend(settled);
+                    sent.next_wake = Some(self.clock.now());
+                }
+                Ok(_) => {}
+                Err(error) => sent.failed.push(sync::SyncError::Db(error)),
             }
-            Ok(_) => {}
-            Err(error) => sent.failed.push(sync::SyncError::Db(error)),
         }
         // pard's own auto-add (ADR-0013 decision 6, ADR-0017): the open issues the chosen Projects
-        // lack, from what this advance and the ones before read.
+        // lack, from what this advance and the ones before read. A Project created with its
+        // repositories' open issues gets those of a repository read after it here too.
         let added = load_sources(&self.storage.state)
             .and_then(|sources| auto_add::queue(&self.storage, &sources));
         match added {
@@ -702,28 +709,13 @@ impl Engine {
             })
         })?;
         if matches!(part, Part::All | Part::ProjectItems) {
-            // An item a create's add is putting into a chosen Project, unless the cache already
-            // has GitHub's item for that issue (GitHub's own auto-add, say): shown once.
-            let added: Vec<model::ProjectItem> = replica::overlay::added_items(&pending)
-                .into_iter()
-                .filter(|i| sources.projects.contains(&i.project_id) && wanted(&i.node_id))
-                .collect();
-            let added = self.storage.cache_reader.call(move |c| {
-                let mut kept = Vec::with_capacity(added.len());
-                for item in added {
-                    let cached = match &item.content_id {
-                        Some(issue) => {
-                            replica::item_of_issue(c, &item.project_id, issue)?.is_some()
-                        }
-                        None => false,
-                    };
-                    if !cached {
-                        kept.push(item);
-                    }
-                }
-                Ok(kept)
-            })?;
-            snapshot.project_items.extend(added);
+            // An item an add is putting into a chosen Project. A read that brings GitHub's item
+            // for the same issue settles the add (`send::settle_read_adds`), so it shows once.
+            snapshot.project_items.extend(
+                replica::overlay::added_items(&pending)
+                    .into_iter()
+                    .filter(|i| sources.projects.contains(&i.project_id) && wanted(&i.node_id)),
+            );
         }
         replica::overlay::apply(&mut snapshot.project_items, &pending);
         if matches!(part, Part::All | Part::Issues) {

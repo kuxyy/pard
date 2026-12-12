@@ -525,6 +525,55 @@ async fn unchoosing_the_project_drops_its_queued_adds() {
     assert_eq!(in_project(&w), ["I_1", "I_2"]);
 }
 
+/// Review finding 3: turning auto-add off never drops the user's own change. A status the user
+/// set on an issue whose add was still queued took the add (and pard's default under it) to the
+/// user's priority; both stay and go out.
+#[tokio::test]
+async fn turning_auto_add_off_keeps_the_users_change_and_the_add_it_needs() {
+    let w = world(vec![]);
+    choose(&w).await;
+    step(&w, 0).await; // queues the add of I_3 and its status
+    w.engine
+        .execute(Action::SetField {
+            issue_id: "I_3".into(),
+            project_id: "P".into(),
+            role: crate::FieldRole::Status,
+            option_id: Some("O_Done".into()),
+        })
+        .unwrap();
+
+    w.engine.set_auto_add("P", false).unwrap();
+    step(&w, 0).await;
+
+    assert_eq!(super_queue_len(&w.engine), 0, "nothing refused");
+    assert_eq!(in_project(&w), ["I_1", "I_2", "I_3"]);
+    assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Done"));
+}
+
+/// Review finding 3: an add already on its way to GitHub (`sending`, or `unknown` after a crash)
+/// may land; turning auto-add off then keeps what is queued on its item.
+#[tokio::test]
+async fn turning_auto_add_off_keeps_what_follows_an_add_already_sent() {
+    let w = world(vec![]);
+    choose(&w).await;
+    step(&w, 0).await; // queues the add of I_3 and its status
+    w.engine
+        .storage
+        .state
+        .call(|c| {
+            c.execute(
+                "UPDATE write_queue SET state = 'unknown'
+                 WHERE id = (SELECT min(id) FROM write_queue)",
+                [],
+            )
+        })
+        .unwrap();
+
+    w.engine.set_auto_add("P", false).unwrap();
+
+    assert_eq!(super_queue_len(&w.engine), 2, "the add and its status stay");
+}
+
 /// GitHub (an agent, a workflow) adds I_3 with a status while pard's add of it, and its first
 /// status, wait behind a network failure; the read brings GitHub's item into the cache while the
 /// add is still queued.
@@ -604,18 +653,158 @@ async fn the_users_status_on_top_of_the_default_still_goes() {
     assert_eq!(status_on_github(&w, "I_1").as_deref(), Some("Done"));
 }
 
-/// While pard's add waits, an item GitHub already has for the same issue is shown once.
+/// Review finding 6: the read that brings the item GitHub already made settles pard's queued
+/// add at once, with no call: the issue is shown once, with GitHub's status, and only pard's
+/// default status still waits (to give way when sent).
 #[tokio::test]
-async fn an_item_github_already_has_is_shown_once_while_the_add_waits() {
+async fn an_item_github_already_has_settles_the_queued_add_at_its_read() {
     let w = world(vec![]);
     github_adds_it_first_with_todo(&w).await;
 
-    assert_eq!(super_queue_len(&w.engine), 2, "the add still waits");
+    assert_eq!(
+        super_queue_len(&w.engine),
+        1,
+        "only pard's default status waits"
+    );
     let shown = shown_items(&w.engine, "I_3");
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert_eq!(
         shown[0].fields.get("Status").map(String::as_str),
         Some("Todo")
+    );
+    assert_eq!(
+        shown[0].write, None,
+        "pard's default gives way: nothing shown pending"
+    );
+}
+
+/// Review finding 6: a change the user made on an issue whose add waits stays on the issue's
+/// only item once a read brings the item GitHub made meanwhile, and the UI hears of both items.
+#[tokio::test]
+async fn the_users_change_stays_shown_when_githubs_item_arrives_first() {
+    let w = world(vec![]);
+    choose(&w).await;
+    let offline = || crate::github::GithubError::Network("offline".into());
+    w.github
+        .fail_next_writes(vec![offline(), offline(), offline()]);
+    step(&w, 0).await; // queues the add of I_3 and pard's status
+    w.engine
+        .execute(Action::SetField {
+            issue_id: "I_3".into(),
+            project_id: "P".into(),
+            role: crate::FieldRole::Status,
+            option_id: Some("O_Done".into()),
+        })
+        .unwrap();
+    w.engine.advance(Attention::Focused).await; // fails
+    w.github.put_project_item(project_item("P", 3, "Todo", 30));
+    w.clock.advance(FOCUSED_MS);
+    let advanced = w.engine.advance(Attention::Focused).await; // fails, then reads GitHub's item
+
+    let shown = shown_items(&w.engine, "I_3");
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].node_id, "PVTI_P_3");
+    assert_eq!(
+        shown[0].fields.get("Status").map(String::as_str),
+        Some("Done"),
+        "the user's change, still pending"
+    );
+    for id in ["new-add:P:I_3", "PVTI_P_3"] {
+        assert!(
+            advanced.changed.project_items.contains(&id.to_string()),
+            "{:?}",
+            advanced.changed
+        );
+    }
+}
+
+/// The user's Done on I_3, worked out while the add of I_3 is still queued.
+fn plan_done(w: &World) -> crate::send::Planned {
+    let project = w.engine.chosen_project("P").unwrap();
+    crate::send::plan(
+        &w.engine.storage,
+        &project,
+        "I_3".into(),
+        crate::FieldRole::Status,
+        Some("O_Done".into()),
+    )
+    .unwrap()
+    .unwrap()
+}
+
+/// The item ids the queued status changes name.
+fn queued_status_items(w: &World) -> Vec<String> {
+    crate::replica::write_queue::entries(&w.engine.storage.state)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match crate::send::Mutation::parse(&e.payload) {
+            Some(crate::send::Mutation::SetItemOption { item_id, .. }) => Some(item_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Review finding 9: the user's change is worked out while the add of its item is queued, and
+/// the Sender confirms that add before the change is queued (`execute` does not wait for the
+/// Sender). The change is worked out again and names GitHub's item, never the temporary id that
+/// is gone.
+#[tokio::test]
+async fn a_change_made_while_its_add_is_confirmed_names_githubs_item() {
+    let w = world(vec![]);
+    choose(&w).await;
+    step(&w, 0).await; // queues the add of I_3 and pard's status
+    let planned = plan_done(&w);
+    step(&w, 0).await; // the add is confirmed and leaves the queue
+
+    let changed = crate::send::commit(&w.engine.storage, planned)
+        .unwrap()
+        .map(Ok)
+        .unwrap_or_else(|| {
+            w.engine.execute(Action::SetField {
+                issue_id: "I_3".into(),
+                project_id: "P".into(),
+                role: crate::FieldRole::Status,
+                option_id: Some("O_Done".into()),
+            })
+        })
+        .unwrap();
+
+    assert_eq!(queued_status_items(&w), ["PVTI_P_3"]);
+    assert!(changed.project_items.contains(&"PVTI_P_3".to_string()));
+    step(&w, 0).await;
+    assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Done"));
+    assert_eq!(super_queue_len(&w.engine), 0);
+}
+
+/// Review finding 9: confirmed in step 1 but not yet out of the queue, the add hands GitHub's
+/// item id to the change queued in that moment.
+#[tokio::test]
+async fn a_change_queued_between_its_adds_confirmation_steps_takes_githubs_id() {
+    use crate::replica::write_queue::{self, Response};
+    let w = world(vec![]);
+    choose(&w).await;
+    step(&w, 0).await;
+    let planned = plan_done(&w);
+    let add = write_queue::entries(&w.engine.storage.state).unwrap()[0].id;
+    let item = crate::model::RemoteProjectItem {
+        node_id: "PVTI_P_3".into(),
+        project_id: "P".into(),
+        content_id: Some("I_3".into()),
+        fields: Default::default(),
+        updated_at: w.clock.now().to_iso(),
+    };
+    write_queue::mark_confirmed(&w.engine.storage.state, add, Response::ProjectItem(item)).unwrap();
+
+    assert!(
+        crate::send::commit(&w.engine.storage, planned)
+            .unwrap()
+            .is_some()
+    );
+
+    assert_eq!(
+        queued_status_items(&w),
+        ["new-add:P:I_3", "PVTI_P_3"],
+        "pard's own (not rewritten by this bare step 1), and the user's with GitHub's id"
     );
 }
 
@@ -695,6 +884,135 @@ async fn with_item_added_on_github_decides_and_pard_learns_its_status() {
         Some("O_Done"),
         "kept for when it is off"
     );
+}
+
+/// GitHub's workflow puts `status` on I_3's item a few seconds after now; the next read brings it.
+async fn workflow_sets(w: &World, status: &str) -> crate::Advanced {
+    w.clock.advance(3_000);
+    let mut item = project_item("P", 3, status, 0);
+    item.updated_at = w.clock.now().to_iso();
+    w.github.put_project_item(item);
+    w.clock.advance(FOCUSED_MS);
+    let advanced = w.engine.advance(Attention::Focused).await;
+    assert_eq!(advanced.failed, []);
+    advanced
+}
+
+fn learned(w: &World) -> Option<String> {
+    w.engine.snapshot().unwrap().projects[0]
+        .github_status
+        .clone()
+}
+
+/// Review finding 2: the advance that learns GitHub's status names the Project as changed, so
+/// Sources and the new-issue form show it without a restart.
+#[tokio::test]
+async fn the_advance_that_learns_githubs_status_names_the_project() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
+    choose(&w).await;
+    step(&w, 0).await; // queues
+    step(&w, 0).await; // sends the add
+
+    let advanced = workflow_sets(&w, "Todo").await;
+
+    assert_eq!(learned(&w).as_deref(), Some("O_Todo"));
+    assert!(
+        advanced.changed.projects.contains(&"P".to_string()),
+        "{:?}",
+        advanced.changed
+    );
+}
+
+/// Review finding 4: a status the user set on an issue whose add was still queued is the user's,
+/// not GitHub's workflow's: pard does not learn it.
+#[tokio::test]
+async fn a_status_the_user_set_before_the_add_went_out_is_not_learned() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
+    choose(&w).await;
+    step(&w, 0).await; // queues the add of I_3
+    w.engine
+        .execute(Action::SetField {
+            issue_id: "I_3".into(),
+            project_id: "P".into(),
+            role: crate::FieldRole::Status,
+            option_id: Some("O_Done".into()),
+        })
+        .unwrap();
+    step(&w, 0).await; // the add, then the user's status
+    assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Done"));
+
+    step(&w, FOCUSED_MS).await; // the read brings Done
+
+    assert_eq!(learned(&w), None);
+}
+
+/// Review finding 4: a status the user sets once the add is confirmed, before the read that
+/// would show GitHub's, takes the issue off the watch: pard does not learn it.
+#[tokio::test]
+async fn a_status_the_user_set_after_the_add_before_the_read_is_not_learned() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
+    choose(&w).await;
+    step(&w, 0).await; // queues the add of I_3
+    step(&w, 0).await; // sends it: confirmed, the item is in the cache
+    w.engine
+        .execute(Action::SetField {
+            issue_id: "I_3".into(),
+            project_id: "P".into(),
+            role: crate::FieldRole::Status,
+            option_id: Some("O_Done".into()),
+        })
+        .unwrap();
+    step(&w, 0).await;
+    assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Done"));
+
+    step(&w, FOCUSED_MS).await;
+
+    assert_eq!(learned(&w), None);
+}
+
+/// Review finding 4: an add settled from an item GitHub already had (an agent added the issue,
+/// and set its status) teaches nothing about GitHub's workflow.
+#[tokio::test]
+async fn an_add_settled_from_an_item_already_there_is_not_learned_from() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
+    choose(&w).await;
+    let offline = || crate::github::GithubError::Network("offline".into());
+    w.github.fail_next_writes(vec![offline(), offline()]);
+    step(&w, 0).await; // queues
+    w.engine.advance(Attention::Focused).await; // fails
+    // An agent adds I_3 and moves it to Done before pard's add goes out.
+    w.github.put_project_item(project_item("P", 3, "Done", 30));
+    w.clock.advance(FOCUSED_MS);
+    w.engine.advance(Attention::Focused).await; // fails, then reads the agent's item
+    step(&w, 60_000).await; // settles from the cache
+    step(&w, FOCUSED_MS).await;
+
+    assert_eq!(super_queue_len(&w.engine), 0);
+    assert_eq!(learned(&w), None);
+}
+
+/// Review finding 4: of many adds, the first 20 GitHub confirms are watched, not the last: pard
+/// learns from the first batch instead of waiting for the last one.
+#[tokio::test]
+async fn the_first_twenty_confirmed_adds_are_watched() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
+    for n in 4..=30 {
+        w.github.put_issue(issue(n, 0));
+    }
+    choose(&w).await;
+    step(&w, 0).await; // queues 28 adds
+    step(&w, 0).await; // sends them
+    step(&w, 60_000).await;
+    assert_eq!(in_project(&w).len(), 30);
+
+    let watched = w
+        .engine
+        .storage
+        .state
+        .call(|c| super::watched(c, "P"))
+        .unwrap();
+    let first: Vec<String> = (3..=22).map(|n| format!("I_{n}")).collect();
+    assert_eq!(watched, first);
 }
 
 /// While "Item added to project" is off, pard decides: the initial status chosen in Sources goes

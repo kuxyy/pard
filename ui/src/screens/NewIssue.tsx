@@ -3,15 +3,16 @@ import type { Project } from "../store/store.ts";
 import { IssueEditor } from "./IssueEditor.tsx";
 import {
   defaultRepo,
-  defaultStatus,
   draftProblem,
   hasTypedText,
+  initialPick,
   priorityChoices,
   startRepos,
   statusChoices,
   targetProject,
   type NewIssueChoice,
   type NewIssueDraft,
+  type NewIssuePick,
   type NewIssueStart,
 } from "./new-issue.ts";
 
@@ -45,11 +46,9 @@ export function NewIssue({ repos: chosen, projects, lastRepo, start, onCreate, o
   const [repo, setRepo] = useState(() => start?.repo ?? defaultRepo(repos, projects, lastRepo) ?? "");
   const project = useMemo(() => targetProject(repo, projects), [repo, projects]);
   // The picks, kept per Project: a repository in another Project starts on that one's defaults.
-  const [picks, setPicks] = useState<Record<string, { status: string | null; priority: string | null }>>(() =>
-    start?.projectId == null ? {} : { [start.projectId]: { status: start.statusId, priority: start.priorityId } },
-  );
-  const pick = project === null ? null : (picks[project.id] ?? { status: defaultStatus(project), priority: null });
-  const setPick = (change: Partial<{ status: string | null; priority: string | null }>) => {
+  const [picks, setPicks] = useState<Record<string, NewIssuePick>>({});
+  const pick = project === null ? null : (picks[project.id] ?? initialPick(project, start));
+  const setPick = (change: Partial<NewIssuePick>) => {
     if (project === null || pick === null) return;
     setPicks((all) => ({ ...all, [project.id]: { ...pick, ...change } }));
   };
@@ -60,6 +59,7 @@ export function NewIssue({ repos: chosen, projects, lastRepo, start, onCreate, o
     body,
     project,
     statusId: pick?.status ?? null,
+    statusPicked: pick?.statusPicked ?? false,
     priorityId: pick?.priority ?? null,
   });
 
@@ -107,7 +107,7 @@ export function NewIssue({ repos: chosen, projects, lastRepo, start, onCreate, o
                   label="Status"
                   choices={statusChoices(project)}
                   value={pick.status}
-                  onChange={(status) => setPick({ status })}
+                  onChange={(status) => setPick({ status, statusPicked: true })}
                 />
                 <ChoiceSelect
                   label="Priority"

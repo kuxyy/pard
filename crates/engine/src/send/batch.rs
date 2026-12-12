@@ -14,7 +14,7 @@
 use std::collections::BTreeSet;
 
 use super::{
-    Flow, Mutation, Outcome, Sending, Sent, after_write, call, classify_idempotent, confirm,
+    Flow, Mutation, Outcome, Sending, Sent, after_write, call, classify_idempotent, confirm_answer,
     reject, retry, settled_without_sending, spend,
 };
 use crate::clock::Timestamp;
@@ -175,7 +175,7 @@ pub(super) async fn send_batch(
             for ((entry, mutation), outcome) in ready.into_iter().zip(metered.value) {
                 match outcome {
                     Ok(item) => {
-                        confirm(
+                        confirm_answer(
                             storage,
                             entry.id,
                             &mutation,
@@ -254,7 +254,7 @@ async fn send_single(
     let error = match answer {
         Ok(answer) => {
             spend(budget, now, sent, answer.usage());
-            confirm(storage, id, &mutation, answer.into_response(), sent)?;
+            confirm_answer(storage, id, &mutation, answer.into_response(), sent)?;
             return Ok(Flow::Next);
         }
         Err(error) => error,

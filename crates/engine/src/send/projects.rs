@@ -436,29 +436,26 @@ pub(crate) fn propose_create(
         projects: vec![id.clone()],
         ..Changed::default()
     };
-    // The open issues of a repository pard has not finished reading are added when its first
-    // read ends (`add_waiting_issues`), so none is left out.
-    let mut waiting = Vec::new();
-    // The adds go in the background, like auto-add's: a change the user makes meanwhile goes
-    // before them (decision log, 2026-12-11). The chain before them stays the user's.
+    // The adds are auto-add's (`auto_add::adds`): the same temporary item ids, in the background,
+    // dropped like its adds when the issue closes, auto-add is turned off or the Project leaves
+    // the sources. A change the user makes meanwhile goes before them (decision log, 2026-12-11);
+    // the chain before them stays the user's. The open issues of a repository pard has not
+    // finished reading are added by auto-add once its first read ends, so none is left out.
     let mut adds = Vec::new();
     if add_open_issues {
         let mut read = Vec::new();
         for repo in &repos {
             if replica::has_cursor(&storage.cache, issues::READER, repo.full_name())? {
                 read.push(repo.clone());
-            } else {
-                waiting.push(repo.clone());
             }
         }
-        for issue in open_issues(storage, &read)? {
-            changed.issues.push(issue.clone());
-            let add = add_to(&id, issue);
+        let open = open_issues(storage, &read)?;
+        changed.issues.extend(open.iter().cloned());
+        adds = crate::auto_add::adds(&id, &open);
+        for add in &adds {
             changed.extend(add.changed());
-            adds.push(add);
         }
     }
-    let waiting = serde_json::to_string(&waiting).map_err(json_error)?;
     let user = chain.iter().map(|m| (write_queue::Priority::User, m));
     let background = adds.iter().map(|m| (write_queue::Priority::Background, m));
     let payloads = user
@@ -470,13 +467,6 @@ pub(crate) fn propose_create(
             "INSERT OR IGNORE INTO source (kind, key, title) VALUES ('project', ?1, ?2)",
             (&id, &title),
         )?;
-        if waiting != "[]" {
-            c.execute(
-                "INSERT INTO preference (key, value) VALUES (?1, ?2)
-                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                (format!("{WAITING_KEY}{id}"), &waiting),
-            )?;
-        }
         // Leaving the open issues out also leaves pard's auto-add off, which would add them
         // after the first read (ADR-0013 decision 6); Sources turns it on again.
         if !add_open_issues {
@@ -487,99 +477,9 @@ pub(crate) fn propose_create(
     Ok(changed)
 }
 
-/// Adds issue `issue_id` to Project `project_id`, as a new issue's add does (ADR-0016).
-fn add_to(project_id: &str, issue_id: String) -> Mutation {
-    Mutation::AddToProject {
-        project_id: project_id.to_string(),
-        item_id: format!("{project_id}:{issue_id}"),
-        issue_id,
-    }
-}
-
-/// The `preference` key under which a created Project keeps the repositories whose open issues
-/// it waits for: a JSON list of `owner/name`.
+/// The `preference` key under which a created Project kept, before auto-add took them over, the
+/// repositories whose open issues it waited for. Only cleared now (`forget_orphans`).
 const WAITING_KEY: &str = "project_adds_waiting:";
-
-/// Queues the adds a created Project waits for, for each repository whose first read ended
-/// since: its open issues not already in the Project or queued into it. The owner chose this
-/// over leaving out what was not read yet (2026-12-11).
-pub(crate) fn add_waiting_issues(storage: &Storage) -> Result<Changed, DbError> {
-    let waiting: Vec<(String, String)> = storage.state.call(|c| {
-        let mut statement =
-            c.prepare("SELECT key, value FROM preference WHERE key LIKE ?1 || '%'")?;
-        let rows = statement.query_map([WAITING_KEY], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect()
-    })?;
-    let mut changed = Changed::default();
-    for (key, value) in waiting {
-        let project_id = key.trim_start_matches(WAITING_KEY).to_string();
-        let repos: Vec<RepoRef> = serde_json::from_str(&value).unwrap_or_default();
-        let mut read = Vec::new();
-        let mut still = Vec::new();
-        for repo in repos {
-            if replica::has_cursor(&storage.cache, issues::READER, repo.full_name())? {
-                read.push(repo);
-            } else {
-                still.push(repo);
-            }
-        }
-        if read.is_empty() {
-            continue;
-        }
-        let entries = write_queue::entries(&storage.state)?;
-        let queued: BTreeSet<String> = overlay::parse(&entries)
-            .into_iter()
-            .filter_map(|(_, m)| match m {
-                Mutation::AddToProject {
-                    project_id: p,
-                    issue_id,
-                    ..
-                } if p == project_id => Some(issue_id),
-                _ => None,
-            })
-            .collect();
-        let items = {
-            let id = project_id.clone();
-            storage
-                .cache_reader
-                .call(move |c| replica::read_project_items(c, &[id], None))?
-        };
-        let mut adds = Vec::new();
-        for issue in open_issues(storage, &read)? {
-            let in_project = items
-                .iter()
-                .any(|i| i.content_id.as_deref() == Some(&issue));
-            if !queued.contains(&issue) && !in_project {
-                adds.push(add_to(&project_id, issue));
-            }
-        }
-        for add in &adds {
-            changed.extend(add.changed());
-            if let Mutation::AddToProject { issue_id, .. } = add {
-                changed.issues.push(issue_id.clone());
-            }
-        }
-        let payloads = adds.iter().map(to_payload).collect::<Result<_, _>>()?;
-        let still = serde_json::to_string(&still).map_err(json_error)?;
-        let background = write_queue::Priority::Background;
-        write_queue::enqueue_all_and_at(&storage.state, background, payloads, move |c| {
-            if still == "[]" {
-                c.execute("DELETE FROM preference WHERE key = ?1", [&key])?;
-            } else {
-                c.execute(
-                    "UPDATE preference SET value = ?2 WHERE key = ?1",
-                    (&key, &still),
-                )?;
-            }
-            Ok(())
-        })?;
-    }
-    Ok(changed)
-}
-
-fn json_error(error: serde_json::Error) -> DbError {
-    DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
-}
 
 /// The `node_id`s of the open issues of `repos` the cache holds, in repository and number order.
 fn open_issues(storage: &Storage, repos: &[RepoRef]) -> Result<Vec<String>, DbError> {
@@ -703,7 +603,15 @@ pub(crate) fn overlay(
                 iterations: vec![],
             }],
             repositories: vec![create.repo.clone()],
-            workflows: Vec::new(),
+            // A new Project starts with "Item added to project" on, and pard's Status keeps
+            // the ids it names (module docs), so GitHub sets the status of the items added.
+            workflows: vec![crate::model::ProjectWorkflow {
+                id: String::new(),
+                name: crate::model::ITEM_ADDED_WORKFLOW.into(),
+                enabled: true,
+                created_at: String::new(),
+                updated_at: String::new(),
+            }],
             // Known once GitHub answers.
             url: String::new(),
         },
@@ -1119,12 +1027,13 @@ const CREATED_KEY: &str = "created_project:";
 /// Hands GitHub's id `to` wherever `state.db` names the temporary `from`: a chosen Project and
 /// its mapping, or a mapped field.
 fn rename_in_state(c: &rusqlite::Connection, from: &str, to: &str) -> rusqlite::Result<()> {
-    for prefix in [WAITING_KEY, crate::auto_add::OFF_KEY] {
-        c.execute(
-            "UPDATE OR IGNORE preference SET key = ?2 WHERE key = ?1",
-            (format!("{prefix}{from}"), format!("{prefix}{to}")),
-        )?;
-    }
+    c.execute(
+        "UPDATE OR IGNORE preference SET key = ?2 WHERE key = ?1",
+        (
+            format!("{}{from}", crate::auto_add::OFF_KEY),
+            format!("{}{to}", crate::auto_add::OFF_KEY),
+        ),
+    )?;
     c.execute(
         "UPDATE OR IGNORE source SET key = ?2 WHERE kind = 'project' AND key = ?1",
         (from, to),
@@ -1217,12 +1126,6 @@ fn reject(
     }
     let fields: Vec<String> = gone.into_iter().collect();
     write_queue::reject_all_and(&storage.state, rejected, move |c| {
-        for id in &fields {
-            c.execute(
-                "DELETE FROM preference WHERE key = ?1",
-                [format!("{WAITING_KEY}{id}")],
-            )?;
-        }
         for field in &fields {
             for column in MAPPED_COLUMNS {
                 c.execute(
@@ -1412,12 +1315,13 @@ pub(crate) fn forget_orphans(storage: &Storage) -> Result<(), DbError> {
                     [&key],
                 )?;
                 c.execute("DELETE FROM project_mapping WHERE project_id = ?1", [&key])?;
-                c.execute(
-                    "DELETE FROM preference WHERE key = ?1",
-                    [format!("{WAITING_KEY}{key}")],
-                )?;
             }
         }
+        // Left by a build that queued a new Project's waiting adds itself; auto-add adds them.
+        c.execute(
+            "DELETE FROM preference WHERE key LIKE ?1 || '%'",
+            [WAITING_KEY],
+        )?;
         Ok(())
     })
 }
