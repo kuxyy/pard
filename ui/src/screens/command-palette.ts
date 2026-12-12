@@ -352,7 +352,7 @@ export function buildCommands(
     );
   }
 
-  if (screen === "list") {
+  if ((screen === "list" || screen === "board")) {
     cmds.push({
       id: "issue-open",
       group: "issue",
@@ -406,7 +406,7 @@ export function buildCommands(
     },
   );
 
-  if (screen === "list") {
+  if ((screen === "list" || screen === "board")) {
     cmds.push(
       {
         id: "issue-select",
@@ -508,7 +508,7 @@ export function buildCommands(
     },
   );
 
-  if (screen === "list" || screen === "detail") {
+  if ((screen === "list" || screen === "board") || screen === "detail") {
     cmds.push(
       {
         id: "nav-next",
@@ -533,7 +533,7 @@ export function buildCommands(
     );
   }
 
-  if (screen === "list") {
+  if ((screen === "list" || screen === "board")) {
     cmds.push({
       id: "nav-search",
       group: "navigation",
@@ -609,7 +609,7 @@ export function buildCommands(
     run: actions.onSignOut ?? NOOP,
   });
 
-  return cmds;
+  return screen === "sources" ? cmds.filter((cmd) => !cmd.disabled) : cmds;
 }
 
 /**

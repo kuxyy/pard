@@ -79,6 +79,10 @@ interface Props {
   onCreate: () => void;
   /** `Shift+C` on the list (selected or focused) or in the detail: closes or reopens issues. */
   onToggleState: (keys: string[], anchor: Element | null) => void;
+  board: boolean;
+  onBoardChange: (board: boolean) => void;
+  onAppearance: () => void;
+  themeName: string;
   palette: boolean;
   onClosePalette: () => void;
   onOpenSources: () => void;
@@ -132,6 +136,8 @@ export function IssueList({
   onEditIssue,
   onCreate,
   onToggleState,
+  board, onBoardChange,
+  onAppearance, themeName,
   palette, onClosePalette, onOpenSources, onSignOut,
   onReopen,
   onDiscard,
@@ -470,14 +476,14 @@ export function IssueList({
       open
       onClose={onClosePalette}
       context={{
-        screen: covered ? "detail" : "list",
+        screen: covered ? "detail" : board ? "board" : "list",
         activeIssueKey: key,
         activeIssueState: issue?.state === "Closed" ? "CLOSED" : "OPEN",
         activeIssueRefused: issue && isRefusedNew(issue),
         selectedCount: covered ? 0 : selectedKeys.length,
         visibleIssueCount: shown.length,
         hasActiveFilters: filters.text !== "" || filters.priority !== null || filters.cycle !== null || filters.label !== null,
-        priorityIcons,
+        priorityIcons, themeName,
       }}
       actions={{
         onCreateIssue: onCreate,
@@ -504,12 +510,15 @@ export function IssueList({
         onBulkReopenIssues: closedKeys.length ? () => onToggleState(closedKeys, null) : undefined,
         onFocusSearch: () => search.current?.focus(),
         onClearFilters: () => filter(NO_FILTERS),
-        onGoToIssues: onClose,
+        onGoToIssues: () => { onClose(); onBoardChange(false); },
+        onGoToBoard: () => { onClose(); onBoardChange(true); },
         onGoToSources: onOpenSources,
         onBackToList: onClose,
         onNextIssue: () => step(1),
         onPreviousIssue: () => step(-1),
         onSetPriorityIcons: onPriorityIcons,
+        onChangeTheme: onAppearance,
+        onOpenAppearance: onAppearance,
         onSignOut,
       }}
     />}

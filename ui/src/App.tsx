@@ -1,3 +1,7 @@
+import { Appearance } from "./screens/Appearance.tsx";
+import { applyAppearance, DEFAULT_APPEARANCE, type AppearanceView } from "./themes/appearance.ts";
+import { CommandPalette } from "./screens/CommandPalette.tsx";
+import { isPaletteShortcut } from "./screens/command-palette.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { commands, events, type AppInfo, type PriorityIconsView, type SourcesView } from "./ipc/bindings.ts";
 import { problemText, useEvent } from "./ipc/use-event.ts";
@@ -20,6 +24,45 @@ type Screen =
 const EMPTY_FEED: SyncFeed = { last: null, changedIds: 0, initial: [] };
 
 export function App() {
+  const [appearance, setAppearance] = useState(DEFAULT_APPEARANCE);
+  const [editing, setEditing] = useState(false);
+  const [fonts, setFonts] = useState<string[]>([]);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    commands.appearance().then((saved) => {
+      if (!active) return;
+      const resolved = applyAppearance(saved);
+      setAppearance({ ...saved, theme: resolved.theme.name, themes: resolved.validUserThemes });
+      if (resolved.rejectedThemes.length) setProblem("Some saved themes failed validation and were skipped.");
+    }, (error: unknown) => { if (active) setProblem(problemText(error)); });
+    return () => { active = false; };
+  }, []);
+  const openAppearance = () => {
+    setEditing(true);
+    commands.systemFonts().then(setFonts, (error: unknown) => setProblem(problemText(error)));
+  };
+  const save = async (next: AppearanceView) => {
+    await commands.setAppearance(next);
+    setAppearance(next);
+  };
+  return (
+    <>
+      {problem && <div role="alert" className="problem">{problem}
+        <button type="button" className="button" onClick={() => setProblem(null)}>Dismiss</button>
+      </div>}
+      <Workspace appearanceOpen={editing} openAppearance={openAppearance} themeName={appearance.theme} />
+      <Appearance open={editing} appearance={appearance} systemFonts={fonts}
+        onSave={save} onClose={() => setEditing(false)} />
+    </>
+  );
+}
+
+function Workspace({ appearanceOpen, openAppearance, themeName }: {
+  appearanceOpen: boolean;
+  openAppearance: () => void;
+  themeName: string;
+}) {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [screen, setScreen] = useState<Screen>({ name: "starting" });
   // Bumped on every new sign-in problem so the sign-in screen starts over.
@@ -101,15 +144,28 @@ export function App() {
   }
 
   // G followed by a letter jumps between screens (src/keys.ts).
+  const [board, setBoard] = useState(false);
+  const [sourcePalette, setSourcePalette] = useState(false);
+  useEffect(() => {
+    if (screen.name !== "sources" || appearanceOpen) return;
+    const shortcut = (event: KeyboardEvent) => {
+      if (!isPaletteShortcut(event) || event.defaultPrevented) return;
+      event.preventDefault();
+      setSourcePalette(true);
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [screen.name, appearanceOpen]);
   const jump = (to: Jump) => {
-    if (to === "issues") {
+    if (to !== "sources") {
+      setBoard(to === "board");
       setOpenKey(null);
       if (screen.name === "sources" && !isEmpty(screen.current)) setScreen({ name: "main", current: screen.current });
     } else if (screen.name === "main") {
       setScreen({ name: "sources", current: screen.current });
     }
   };
-  useGoKeys(screen.name === "main" || screen.name === "sources", jump);
+  useGoKeys(!appearanceOpen && (screen.name === "main" || screen.name === "sources"), jump);
 
   const signOut = async () => {
     await commands.signOut().catch(() => {});
@@ -125,6 +181,7 @@ export function App() {
       return <SignIn key={attempt} info={info} problem={screen.problem} />;
     case "sources":
       return (
+        <>
         <Sources
           initial={screen.current}
           store={store.store}
@@ -135,10 +192,29 @@ export function App() {
           }}
           onBack={isEmpty(screen.current) ? null : () => setScreen({ name: "main", current: screen.current })}
         />
+        <CommandPalette
+          open={sourcePalette}
+          onClose={() => setSourcePalette(false)}
+          context={{ screen: "sources", activeIssueKey: null, selectedCount: 0, priorityIcons, themeName }}
+          actions={{
+            onGoToIssues: isEmpty(screen.current) ? undefined : () => jump("issues"),
+            onGoToBoard: isEmpty(screen.current) ? undefined : () => jump("board"),
+            onSetPriorityIcons: changePriorityIcons,
+            onChangeTheme: openAppearance,
+            onOpenAppearance: openAppearance,
+            onSignOut: signOut,
+          }}
+        />
+        </>
       );
     case "main":
       return (
         <Main
+          themeName={themeName}
+          appearanceOpen={appearanceOpen}
+          onAppearance={openAppearance}
+          board={board}
+          onBoardChange={setBoard}
           sources={screen.current}
           feed={feed}
           store={store}

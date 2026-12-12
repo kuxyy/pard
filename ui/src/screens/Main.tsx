@@ -48,6 +48,11 @@ export interface SyncFeed {
 }
 
 interface Props {
+  appearanceOpen: boolean;
+  onAppearance: () => void;
+  themeName: string;
+  board: boolean;
+  onBoardChange: (board: boolean) => void;
   sources: SourcesView;
   feed: SyncFeed;
   store: StoreHandle;
@@ -72,6 +77,8 @@ interface Props {
 
 /** The start screen: the issue list, with what is synced and how the sync is doing below it. */
 export function Main({
+  appearanceOpen, onAppearance, themeName,
+  board, onBoardChange,
   sources,
   feed,
   store,
@@ -385,7 +392,7 @@ export function Main({
   };
 
   const [palette, setPalette] = useState(false);
-  const busy = creating !== null || discarding !== null || editingText || membership !== null || editing?.plan.kind === "menu";
+  const busy = appearanceOpen || creating !== null || discarding !== null || editingText || membership !== null || editing?.plan.kind === "menu";
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (!isPaletteShortcut(event) || event.defaultPrevented || busy || palette) return;
@@ -404,6 +411,7 @@ export function Main({
         <button type="button" className="button secondary" disabled={busy} onClick={() => setPalette(true)}>
           Commands <kbd className="key">Ctrl</kbd><kbd className="key">K</kbd>
         </button>
+        <button type="button" className="button secondary" disabled={busy} onClick={onAppearance}>Appearance</button>
         <button type="button" className="button secondary" onClick={onOpenSources}>
           Sources <kbd className="key">Ctrl</kbd>
           <kbd className="key">,</kbd>
@@ -415,6 +423,10 @@ export function Main({
 
       <div className="workspace">
         <IssueList
+          onAppearance={onAppearance}
+          themeName={themeName}
+          board={board}
+          onBoardChange={onBoardChange}
           store={store.store}
           projectOrder={projectOrder}
           onOpen={onOpenIssue}
