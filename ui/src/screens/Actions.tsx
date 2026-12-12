@@ -66,6 +66,15 @@ export function Actions({ sources, store, lastSync, onBack }: Props) {
     workflowList.current?.focus();
   }, []);
 
+  // Keyboard moves don't scroll an aria-activedescendant list by themselves: keep the active row in view.
+  useEffect(() => {
+    workflowList.current?.querySelector(`#workflow-${workflowIndex}`)?.scrollIntoView({ block: "nearest" });
+  }, [workflowIndex, workflows]);
+  const activeRunId = runs[runIndex]?.id;
+  useEffect(() => {
+    if (activeRunId !== undefined) runList.current?.querySelector(`#run-${activeRunId}`)?.scrollIntoView({ block: "nearest" });
+  }, [activeRunId]);
+
   const now = useNow(runs.some((r) => isRunActive(r.status)));
   const openRun = openRunKey === null ? null : (store.actionsRuns.get(openRunKey) ?? null);
 
@@ -177,7 +186,7 @@ export function Actions({ sources, store, lastSync, onBack }: Props) {
       )}
 
       <div className="actions-layout">
-        <section className="actions-pane" aria-label="Workflows pane">
+        <section className="actions-pane actions-list-pane" aria-label="Workflows pane">
           <h2 className="actions-pane-title">Workflows</h2>
           <ul
             ref={workflowList}
@@ -215,7 +224,7 @@ export function Actions({ sources, store, lastSync, onBack }: Props) {
           )}
         </section>
 
-        <section className="actions-pane" aria-label="Runs pane">
+        <section className="actions-pane actions-list-pane" aria-label="Runs pane">
           <h2 className="actions-pane-title">Runs</h2>
           {runs.length === 0 ? (
             <EmptyState title="No runs yet" text="Runs of this repository appear here after the next sync." />

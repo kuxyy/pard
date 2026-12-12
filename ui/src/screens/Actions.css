@@ -107,6 +107,22 @@
   position: relative;
 }
 
+/* In the list panes the list scrolls, not the pane: the heading and the focus ring stay in view. */
+.actions-list-pane {
+  overflow: hidden;
+}
+
+.actions-list-pane > .actions-list {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.actions-list-pane > .button {
+  flex: none;
+  align-self: flex-start;
+}
+
 .actions-pane:focus-visible,
 .actions-list:focus-visible,
 .actions-log-pre:focus-visible {
@@ -185,7 +201,8 @@
 }
 
 /* A long branch from an agent session shrinks with an ellipsis; its full name is the tooltip. */
-.actions-run-meta > .actions-branch {
+.actions-run-meta > .actions-branch,
+.actions-row .actions-run-meta > .actions-branch {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
