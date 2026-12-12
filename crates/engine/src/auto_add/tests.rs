@@ -525,6 +525,55 @@ async fn unchoosing_the_project_drops_its_queued_adds() {
     assert_eq!(in_project(&w), ["I_1", "I_2"]);
 }
 
+/// Review finding 3: turning auto-add off never drops the user's own change. A status the user
+/// set on an issue whose add was still queued took the add (and pard's default under it) to the
+/// user's priority; both stay and go out.
+#[tokio::test]
+async fn turning_auto_add_off_keeps_the_users_change_and_the_add_it_needs() {
+    let w = world(vec![]);
+    choose(&w).await;
+    step(&w, 0).await; // queues the add of I_3 and its status
+    w.engine
+        .execute(Action::SetField {
+            issue_id: "I_3".into(),
+            project_id: "P".into(),
+            role: crate::FieldRole::Status,
+            option_id: Some("O_Done".into()),
+        })
+        .unwrap();
+
+    w.engine.set_auto_add("P", false).unwrap();
+    step(&w, 0).await;
+
+    assert_eq!(super_queue_len(&w.engine), 0, "nothing refused");
+    assert_eq!(in_project(&w), ["I_1", "I_2", "I_3"]);
+    assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Done"));
+}
+
+/// Review finding 3: an add already on its way to GitHub (`sending`, or `unknown` after a crash)
+/// may land; turning auto-add off then keeps what is queued on its item.
+#[tokio::test]
+async fn turning_auto_add_off_keeps_what_follows_an_add_already_sent() {
+    let w = world(vec![]);
+    choose(&w).await;
+    step(&w, 0).await; // queues the add of I_3 and its status
+    w.engine
+        .storage
+        .state
+        .call(|c| {
+            c.execute(
+                "UPDATE write_queue SET state = 'unknown'
+                 WHERE id = (SELECT min(id) FROM write_queue)",
+                [],
+            )
+        })
+        .unwrap();
+
+    w.engine.set_auto_add("P", false).unwrap();
+
+    assert_eq!(super_queue_len(&w.engine), 2, "the add and its status stay");
+}
+
 /// GitHub (an agent, a workflow) adds I_3 with a status while pard's add of it, and its first
 /// status, wait behind a network failure; the read brings GitHub's item into the cache while the
 /// add is still queued.

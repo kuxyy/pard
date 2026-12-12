@@ -174,7 +174,7 @@ pub(crate) enum Priority {
 }
 
 impl Priority {
-    fn level(self) -> i64 {
+    pub(crate) fn level(self) -> i64 {
         self as i64
     }
 }

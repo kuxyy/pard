@@ -264,36 +264,53 @@ fn open_issues_outside(
 }
 
 /// Takes out of the queue the adds auto-add queued for `project_ids`, and the statuses queued
-/// after them, unless one is being sent: auto-add was turned off, or the Project left the
-/// sources. Returns what the UI must fetch again.
+/// after them: auto-add was turned off, or the Project left the sources. Only what is still in
+/// the background goes: a change the user made on such an item took its add, and pard's status
+/// under it, to the user's priority, and stays with them. Nothing queued on an item whose add is
+/// already on its way to GitHub (`sending`, `unknown`) goes either: the add may land. Returns
+/// what the UI must fetch again.
 pub(crate) fn drop_queued(c: &Connection, project_ids: &[String]) -> rusqlite::Result<Changed> {
     let mut changed = Changed::default();
     if project_ids.is_empty() {
         return Ok(changed);
     }
-    let rows: Vec<(i64, String)> = {
+    let rows: Vec<(i64, String, String, i64)> = {
         let mut statement = c.prepare(
-            "SELECT id, payload FROM write_queue WHERE state IN ('pending', 'rejected')",
+            "SELECT id, payload, state, priority FROM write_queue
+             WHERE state IN ('pending', 'rejected', 'sending', 'unknown')",
         )?;
-        let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    for (id, payload) in rows {
-        let Some(mutation) = Mutation::parse(&payload) else {
+    let parsed: Vec<(i64, Mutation, String, i64)> = rows
+        .into_iter()
+        .filter_map(|(id, payload, state, priority)| {
+            Some((id, Mutation::parse(&payload)?, state, priority))
+        })
+        .collect();
+    let on_the_way: BTreeSet<&str> = parsed
+        .iter()
+        .filter(|(_, m, state, _)| {
+            matches!(m, Mutation::AddToProject { .. }) && (state == "sending" || state == "unknown")
+        })
+        .filter_map(|(_, m, _, _)| m.item_id())
+        .collect();
+    let background = write_queue::Priority::Background.level();
+    for (id, mutation, state, priority) in &parsed {
+        let Some(item) = mutation.item_id() else {
             continue;
         };
-        let ours = mutation.item_id().is_some_and(is_auto_item)
+        let ours = is_auto_item(item)
             && mutation
                 .project_id()
                 .is_some_and(|p| project_ids.iter().any(|chosen| chosen == p));
-        if !ours {
+        let waiting = state == "pending" || state == "rejected";
+        if !ours || !waiting || *priority != background || on_the_way.contains(item) {
             continue;
         }
         c.execute("DELETE FROM write_queue WHERE id = ?1", [id])?;
-        changed
-            .project_items
-            .extend(mutation.item_id().map(str::to_string));
-        if let Mutation::AddToProject { issue_id, .. } = &mutation {
+        changed.project_items.push(item.to_string());
+        if let Mutation::AddToProject { issue_id, .. } = mutation {
             changed.issues.push(issue_id.clone());
         }
     }
