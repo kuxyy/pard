@@ -318,7 +318,7 @@ pub struct ProjectView {
     /// The Project's page on github.com (`null` while unknown); GitHub's auto-add is turned on
     /// at `<url>/workflows`, opened with `open_workflows`.
     pub url: Option<String>,
-    /// Whether pard adds the open issues of its linked repositories to it (ADR-0013 decision
+    /// Whether pard adds the open issues of its linked repositories to it (ADR-0011 decision
     /// 6). On unless turned off for this Project.
     pub auto_add: bool,
     /// The status option id new issues get in it, chosen in Sources (`null`: the first option);

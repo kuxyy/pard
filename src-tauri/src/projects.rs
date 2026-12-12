@@ -1,6 +1,6 @@
 //! Creating pard's default Project and adding a field an imported one lacks (milestone 3;
-//! ADR-0013 decisions 2 and 4). Like every write, neither waits on GitHub: the Project shows at
-//! once, chosen and mapped, and the Sender sends the chain in the background (ADR-0016).
+//! ADR-0011 decisions 2 and 4). Like every write, neither waits on GitHub: the Project shows at
+//! once, chosen and mapped, and the Sender sends the chain in the background (ADR-0005).
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -95,7 +95,7 @@ pub(crate) async fn add_project_field(
     .map(|_| ())
 }
 
-/// Turns pard's auto-add on or off for the chosen Project `project_id` (ADR-0013 decision 6):
+/// Turns pard's auto-add on or off for the chosen Project `project_id` (ADR-0011 decision 6):
 /// the UI hears it as a `changed` of that Project. Turned on, the next `advance` adds what the
 /// Project lacks, so the loop wakes.
 #[tauri::command]
@@ -148,7 +148,7 @@ pub(crate) async fn decline_project(state: State<'_, App>) -> Result<(), String>
 }
 
 /// Opens a Project's Workflows page on github.com in the browser, where GitHub's auto-add is
-/// turned on (ADR-0013 decision 8). Only such a page: anything else is refused.
+/// turned on (ADR-0011 decision 8). Only such a page: anything else is refused.
 #[tauri::command]
 pub(crate) async fn open_workflows(app: AppHandle, url: String) -> Result<(), String> {
     if !is_workflows_page(&url) {

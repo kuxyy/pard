@@ -10,14 +10,14 @@ Updated on 2026-12-12.
 
 ## State of the branches
 
-- Local `main` holds milestones 1 and 2, ADR-0013 and the UI sharpen pass (contrast, filter menus, number column, `/` key chips, `pard/empty-state` lint).
+- Local `main` holds milestones 1 and 2, ADR-0011 (formerly ADR-0013) and the UI sharpen pass (contrast, filter menus, number column, `/` key chips, `pard/empty-state` lint).
 - Milestone 3 is done on the local branch `kuxyy/m3` (from `main`), not yet merged into `main`. Tests: 322 engine and 15 app in Rust; UI 127 unit and 88 e2e.
 - Not pushed: `origin/main` is still at the end of milestone 0b. The repository is private, so CI minutes cost money; push only when the owner asks, and run the CI checks locally.
 - `feat/1-finish`, `feat/2-list-detail`, `feat/2-ui-polish`, `kuxyy/feat-5-project-api-proof`, `kuxyy/feat-2-finish` and its child branches (`kuxyy/engine-m2`, `kuxyy/ui-m2`, `kuxyy/ui-markdown-html`, `kuxyy/docs-m2`) are in `main` and can be deleted.
 
 ## Done in milestone 1
 
-Readers (issues, Project items, links), Scheduler, Budget with rate limits measured from headers (`rate_usage`) and secondary limits ([ADR-0011](docs/adr/0011-budget-covers-secondary-limits.md)), sign-in with the device flow, token in the keychain, initial read with progress per scope, and the database matching the website read-only (`scripts/proof/db_matches_site.rs`). Details in [api-proof.md](docs/api-proof.md#milestone-1-checks) and the [roadmap](docs/roadmap/01-read-engine.md).
+Readers (issues, Project items, links), Scheduler, Budget with rate limits measured from headers (`rate_usage`) and secondary limits ([ADR-0004](docs/adr/0004-rate-limit-budget.md)), sign-in with the device flow, token in the keychain, initial read with progress per scope, and the database matching the website read-only (`scripts/proof/db_matches_site.rs`). Details in [api-proof.md](docs/api-proof.md#milestone-1-checks) and the [roadmap](docs/roadmap/01-read-engine.md).
 
 ## Done in milestone 2
 
@@ -27,7 +27,7 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 - Measured on Windows (Chromium, dev server, 2,000 issues): opening an issue 25 ms (target 100 ms); app offline to list 197 ms (target 1 s).
 - Owner's review (2026-12-10): softer list (no row dividers, rounded highlights), detail fields on the page in titled sections instead of a panel, and centered empty states with a drawing. While no read has ended the empty list says "Reading your issues", with the first read's progress in it.
 - Icons approved and drawn (`ui/src/icons/`): status, and priority in two styles, lines (default) and bars, switched in the list's Display menu and kept as the first UI preference in `state.db`. Low and medium priority use the theme's grays. Checks will use Lucide.
-- Field mapping per Project ([ADR-0013](docs/adr/0013-project-is-the-home-of-the-workflow.md), decision 3): status, priority and cycle found by pard, shown and corrected under each chosen Project, and used by the list, the detail and the cycle filter.
+- Field mapping per Project ([ADR-0011](docs/adr/0011-project-is-the-home-of-the-workflow.md), decision 3): status, priority and cycle found by pard, shown and corrected under each chosen Project, and used by the list, the detail and the cycle filter.
 - Status order: list groups follow the Project's Status options.
 - Label colors and assignees in the list and the detail.
 - Issues of chosen Projects' items from repositories not chosen.
@@ -38,9 +38,9 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 
 - Write queue in `state.db` with the Sender: optimistic changes, rollback with the reason, retry with backoff, recovery on open, no re-fetch after a confirmed write, user writes before background ones (20% of the write share kept for them), and bulk writes batched 20 per aliased GraphQL request (300 adds in about 36 s).
 - Issues: status and priority (`S`/`P`), edit (`E`), create (`C`, into the Project with status and priority; a refused create reopens its form), close and reopen (`Shift+C`); comments read, posted, edited and deleted (`R`), with drafts kept. A lost create is looked up by exact text before it is sent again.
-- Projects: pard's default Project created from Sources (optionally with the open issues), missing fields added on request, pard's own auto-add of every missing open issue ([ADR-0017](docs/adr/0017-auto-add-does-not-depend-on-githubs.md)), one source for the initial status (GitHub's "Item added to project" while on, pard's per-Project menu while off), and GitHub's workflows as an optional link in Sources.
+- Projects: pard's default Project created from Sources (optionally with the open issues), missing fields added on request, pard's own auto-add of every missing open issue ([ADR-0011](docs/adr/0011-project-is-the-home-of-the-workflow.md)), one source for the initial status (GitHub's "Item added to project" while on, pard's per-Project menu while off), and GitHub's workflows as an optional link in Sources.
 - Readers fixed after the review: pull requests move `since`, the ETag is kept only with room left, items shifted mid-read are read again, and a Project read that spans pages starts with a free probe (peak hour REST 244 of 1,500 in the simulated day).
-- Accepted on 2026-12-11: ADR-0015, ADR-0016 and ADR-0017.
+- ADRs consolidated on 2026-12-12 into 11 living ADRs ([docs/adr/README.md](docs/adr/README.md)), absorbing the former 0011, 0012, 0015, 0016 and 0017 and renumbering 0013 → 0011.
 - Known gaps: a new Project whose auto-add is turned off before a repository's first read does not get that repository's open issues; a new issue whose status is left to GitHub shows no status until the next read.
 
 ## Next step

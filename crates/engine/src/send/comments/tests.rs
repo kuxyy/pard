@@ -154,7 +154,7 @@ async fn a_post_shows_at_once_at_the_end_with_the_viewer_and_clears_the_draft() 
     assert_eq!(fetched.comment_writes["pending:a"], CommentWrite::Pending);
 }
 
-/// ADR-0005 points 3 and 6, ADR-0015: GitHub's answer replaces the pending comment in place;
+/// ADR-0005: GitHub's answer replaces the pending comment in place;
 /// the next comments read brings it with the same `updated_at` and no event, and nothing reads
 /// it on its own.
 #[tokio::test]

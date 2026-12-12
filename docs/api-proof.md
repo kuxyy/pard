@@ -47,7 +47,7 @@ Done on 2026-12-10 with `gh api`, `scripts/proof/sign_in.rs`, `scripts/proof/db_
 
 ## Create and adapt Projects
 
-Milestone 3 pre-work (issue #5, [ADR-0013](adr/0013-project-is-the-home-of-the-workflow.md)). Done on 2026-12-10 with `scripts/proof/project_setup.rs` (`cargo run -p engine --example project_setup`) against a single throwaway Project (`"pard api proof (delete me)"`), `kuxyy/pard`, and test issue `#1`, deleting the throwaway Project at the end.
+Milestone 3 pre-work (issue #5, [ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md)). Done on 2026-12-10 with `scripts/proof/project_setup.rs` (`cargo run -p engine --example project_setup`) against a single throwaway Project (`"pard api proof (delete me)"`), `kuxyy/pard`, and test issue `#1`, deleting the throwaway Project at the end.
 
 | Question | Answer |
 |---|---|
@@ -63,7 +63,7 @@ Consequences for milestone 3:
 
 - Creating a default pard Project takes 5 mutations (1 `createProjectV2`, 1 `updateProjectV2Field` for Status, 3 `createProjectV2Field` for Priority, Cycle and Estimate) plus 1 `linkProjectV2ToRepository` per extra repository — 6 primary GraphQL points for a single-repo setup (or 5 if `repositoryId` is passed to `createProjectV2`).
 - Adapting an existing single-select field must always pass existing option `id`s back in `updateProjectV2Field` so existing item values are not cleared.
-- Because `Auto-add to project` cannot be enabled through the API, an issue created outside pard does not reach the Project by itself: pard adds new issues on sync, except from repositories GitHub's own auto-add covers ([ADR-0013](adr/0013-project-is-the-home-of-the-workflow.md), decisions 6 and 7). New Projects also start with `Auto-close issue` on, so setting Status to `Done` closes the issue unless the user turns that workflow off on github.com.
+- Because `Auto-add to project` cannot be enabled through the API, an issue created outside pard does not reach the Project by itself: pard adds new issues on sync, except from repositories GitHub's own auto-add covers ([ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md), decisions 6 and 7). New Projects also start with `Auto-close issue` on, so setting Status to `Done` closes the issue unless the user turns that workflow off on github.com.
 - `copyProjectV2` exists in the schema (`{ projectId, ownerId, title, includeDraftIssues }`) but was not called to keep the proof to one throwaway Project. Read in GitHub's docs, not tested: a copy, or a Project made from a template, keeps the configured workflows except auto-add. Since a new Project already starts with six workflows on, copying a template adds nothing pard needs.
 - A second check on 2026-12-10 confirmed it independently: introspection finds no workflow mutation besides `deleteProjectV2Workflow`, no create, update or copy input carries workflow settings, the REST API has no workflow endpoint (`GET users/{login}/projectsV2/{n}/workflows` is 404), and GitHub's docs describe turning workflows on only in the web UI.
 
@@ -75,7 +75,7 @@ Milestone 3, slice 5. Done on 2026-12-11 with `scripts/proof/project_workflow.rs
 |---|---|
 | After pard replaces Status's options, does "Item added to project" still set a status, and which? | **It depends on the ids.** Replaced **without** ids (`Backlog`, `Todo`, `In progress`, `In review`, `Done`, `Canceled` all new), GitHub turns off the five workflows that name an option (`Item added to project`, `Item closed`, `Pull request merged`, `Auto-close issue`, `Pull request linked to issue`; only `Auto-add sub-issues` stays on), the control item's `Todo` is cleared, and #1 and #2 got no status in 20 s. Replaced **keeping the ids** of `Todo`, `In Progress` (renamed `In progress`) and `Done`, all six workflows stay on, the control keeps `Todo`, and #1 and #2 got `Todo` within about 4 s. |
 
-Consequences: pard replaces Status keeping the three built-in ids, so the workflow keeps setting `Todo` on every add and pard sets no status itself. `Auto-close issue` stays on too (setting `Done` closes the issue), as ADR-0013 already says.
+Consequences: pard replaces Status keeping the three built-in ids, so the workflow keeps setting `Todo` on every add and pard sets no status itself. `Auto-close issue` stays on too (setting `Done` closes the issue), as ADR-0011 already says.
 
 ### The real adapter's Project writes
 
@@ -91,7 +91,7 @@ Done on 2026-12-11 with `scripts/proof/project_create.rs` (`cargo run -p engine 
 
 ### Auto-add
 
-Milestone 3, slice 6 (ADR-0013 decisions 6 and 7). Done on 2026-12-11 (00:54 to 01:13 UTC on the 12th) with `scripts/proof/auto_add.rs` (`cargo run -p engine --example auto_add`) on the test Project "teste marco 0", where the owner turned "Auto-add to project" on by hand (filter `is:issue` on `kuxyy/pard`). The proof created a test issue (#11), polled the Project's REST items every 2 s, then removed the item and deleted the issue; the workflow edits were made by the owner on github.com and read back with `ProjectV2.workflows`.
+Milestone 3, slice 6 (ADR-0011 decisions 6 and 7). Done on 2026-12-11 (00:54 to 01:13 UTC on the 12th) with `scripts/proof/auto_add.rs` (`cargo run -p engine --example auto_add`) on the test Project "teste marco 0", where the owner turned "Auto-add to project" on by hand (filter `is:issue` on `kuxyy/pard`). The proof created a test issue (#11), polled the Project's REST items every 2 s, then removed the item and deleted the issue; the workflow edits were made by the owner on github.com and read back with `ProjectV2.workflows`.
 
 | Question | Answer |
 |---|---|
@@ -101,7 +101,7 @@ Milestone 3, slice 6 (ADR-0013 decisions 6 and 7). Done on 2026-12-11 (00:54 to 
 | Can a sub-issue be told apart from the item? | Not from the item: its issue `content` has no `parent_issue_url` key. pard uses the sub-issue links it already reads (`issue_link`). |
 | Does editing the workflow change `updatedAt`? | **No** for an edit of its filter (`is:issue` to `is:issue is:open`): `updatedAt` stayed `00:54:20Z`, read 3 times over 45 s. **Yes** for turning it off and on (about 01:12 UTC): `enabled` read `false` while off, then `true` with `updatedAt` `2026-12-12T01:12:11Z`; `id` (`PWF_lAHOBnx0ls4BvHsFzgg-mlA`) and `createdAt` did not change. |
 
-Consequences: a change to the workflow's filter is not observable, and sub-issues come through the same bot, so learning what GitHub's auto-add covers from the items' creator would drop issues for good. [ADR-0017](adr/0017-auto-add-does-not-depend-on-githubs.md) has pard ignore GitHub's auto-add instead: it adds every missing open issue at once, and an add GitHub already made settles pard's. The creator and `created_at` of items are not read. The layout, with its workflows, is still read again on the links' interval (10 min focused, 1 h in the background), for "Item added to project".
+Consequences: a change to the workflow's filter is not observable, and sub-issues come through the same bot, so learning what GitHub's auto-add covers from the items' creator would drop issues for good. [ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md) has pard ignore GitHub's auto-add instead: it adds every missing open issue at once, and an add GitHub already made settles pard's. The creator and `created_at` of items are not read. The layout, with its workflows, is still read again on the links' interval (10 min focused, 1 h in the background), for "Item added to project".
 
 ### Who set an item's Status
 
@@ -154,7 +154,7 @@ Consequences for milestone 3:
 
 - **No re-fetch is needed for any of these writes.** Each mutation's response, with the selections above, carries every column of `issue` or `project_item`, and its `updatedAt` is the one the next read brings, so [ADR-0005](adr/0005-optimistic-writes-without-refetch.md) point 6 holds. The one write with nothing in its response is a delete (`deleteIssueComment`, REST `DELETE`). Its confirmation needs nothing written back, but the issue's `updatedAt` moves, so the next issues read brings the issue back once. That is part of a read the Reader does anyway, not an extra request.
 - **The Sender should write issues through GraphQL.** It costs the same as REST (1 point), and one adapter then serves issues, Projects and comments. `addComment`'s `subject { updatedAt }` keeps the cached issue current, which REST's comment `POST` can't. `updateProjectV2ItemFieldValue` with `fieldValues` gives the whole `fields` map, so the Replica replaces the row from the response.
-- **Creating an issue into a Project (ADR-0013 decision 5) takes three requests and 3 points:** `createIssue` without `projectV2Ids`, then `addProjectV2ItemById` (synchronous, returns the item), then Status and priority as two aliased `updateProjectV2ItemFieldValue` in one request. The calls can't be fewer: each one needs an id the previous one returns. `projectV2Ids` adds the item a few seconds after the response, so the Replica would have nothing to confirm. Risk: the Project's "Item added to project" workflow sets `Todo` on its own. In these runs it never overwrote the Status pard set right after the add, but its timing is GitHub's.
+- **Creating an issue into a Project (ADR-0011 decision 5) takes three requests and 3 points:** `createIssue` without `projectV2Ids`, then `addProjectV2ItemById` (synchronous, returns the item), then Status and priority as two aliased `updateProjectV2ItemFieldValue` in one request. The calls can't be fewer: each one needs an id the previous one returns. `projectV2Ids` adds the item a few seconds after the response, so the Replica would have nothing to confirm. Risk: the Project's "Item added to project" workflow sets `Todo` on its own. In these runs it never overwrote the Status pard set right after the add, but its timing is GitHub's.
 - **An issue edit moves its Project item's `updatedAt` about a second later.** The Project's REST `ETag` then changes, so the next Project items read is a `200` (1 request) with unchanged values. The Replica should emit no event when an upsert brings a newer `updatedAt` with the same values, or accept one event that changes nothing on screen.
 - **A create that timed out is `unknown`, never resent blindly** ([ADR-0008](adr/0008-engine-facade-and-replica.md) decision 3). Proposed for the Sender (the owner decides):
   - A failure before the request left (`reqwest`'s `is_connect()`, DNS) goes back to `pending` and is sent again.
@@ -200,7 +200,7 @@ Milestone 3, slice 4. Done on 2026-12-11 with `scripts/proof/comment_writes.rs` 
 
 ## Aliased mutations (batching)
 
-Milestone 3 ([ADR-0011](adr/0011-budget-covers-secondary-limits.md) decision 5). Done on 2026-12-11 with `scripts/proof/aliased_mutations.rs` (`cargo run -p engine --example aliased_mutations`), run twice against a throwaway Project linked to `kuxyy/pard` and test issues #1, #2 and #3 (Status toggled between `Todo` and `In Progress` only; never `Done`). Each run removed all 3 items and deleted the throwaway Project at the end (`throwaway Project still present: false`).
+Milestone 3 ([ADR-0004](adr/0004-rate-limit-budget.md) decision 5). Done on 2026-12-11 with `scripts/proof/aliased_mutations.rs` (`cargo run -p engine --example aliased_mutations`), run twice against a throwaway Project linked to `kuxyy/pard` and test issues #1, #2 and #3 (Status toggled between `Todo` and `In Progress` only; never `Done`). Each run removed all 3 items and deleted the throwaway Project at the end (`throwaway Project still present: false`).
 
 | Question | Answer |
 |---|---|
@@ -211,7 +211,7 @@ Milestone 3 ([ADR-0011](adr/0011-budget-covers-secondary-limits.md) decision 5).
 
 Consequences for milestone 3:
 
-- Batching 20 `addProjectV2ItemById` or `updateProjectV2ItemFieldValue` mutations per GraphQL request turns a 300-issue bulk add from 300 requests (> 1 h under ADR-0011's 250/h share) into **15 requests** (~36 s, 15 primary points, 15 content-generating requests — well inside ADR-0011's 40/min and 250/h shares).
+- Batching 20 `addProjectV2ItemById` or `updateProjectV2ItemFieldValue` mutations per GraphQL request turns a 300-issue bulk add from 300 requests (> 1 h under ADR-0004's 250/h share) into **15 requests** (~36 s, 15 primary points, 15 content-generating requests — well inside ADR-0004's 40/min and 250/h shares).
 - The Budget counts **1 write per batched HTTP request** (and 1 primary GraphQL point), matching how GitHub counts both primary and secondary limits.
 - Partial failures are settled per alias using `errors[].path[0]`: valid aliases confirm and bad aliases reject (or retry on `RESOURCE_LIMITS_EXCEEDED` / `RATE_LIMITED`) independently.
 
@@ -231,9 +231,9 @@ Adding **300 issues** to a Project, side by side:
 | Primary limit (separate 5,000/h buckets) | 300 `core` requests (6%) | 300 `graphql` points (6%) | **15 `graphql` points (0.3%)** |
 | Secondary points/min (5 pts/write; separate buckets) | 1,500 / 900 (exceeds cap) | 1,500 / 2,000 (75%) | **75 / 2,000 (3.75%)** |
 | Shared content limit (80/min, 500/h across REST + GraphQL + web) | 300 requests | 300 requests | **15 requests** |
-| Time under ADR-0011 half share (40/min, 250/h) | **> 60 min** | **> 60 min** | **~36 s** (measured ~2.4 s × 15) |
+| Time under ADR-0004 half share (40/min, 250/h) | **> 60 min** | **> 60 min** | **~36 s** (measured ~2.4 s × 15) |
 
-**Fastest path for 300 issues:** **GraphQL with aliased batching (20 per request)** is ~100× faster than REST under ADR-0011 (~36 s vs > 1 h). Because GitHub's 80/min and 500/h content-generating limit is shared across REST, GraphQL and the website, moving writes to REST neither avoids that cap nor adds batching, and REST's per-minute secondary budget is also tighter (900 points/min vs GraphQL's 2,000 points/min, at 5 points per write either way). REST `PATCH .../items/{item_id}` only matches GraphQL when updating multiple fields of a single item in one request; across multiple items, GraphQL aliases win on every limit.
+**Fastest path for 300 issues:** **GraphQL with aliased batching (20 per request)** is ~100× faster than REST under ADR-0004 (~36 s vs > 1 h). Because GitHub's 80/min and 500/h content-generating limit is shared across REST, GraphQL and the website, moving writes to REST neither avoids that cap nor adds batching, and REST's per-minute secondary budget is also tighter (900 points/min vs GraphQL's 2,000 points/min, at 5 points per write either way). REST `PATCH .../items/{item_id}` only matches GraphQL when updating multiple fields of a single item in one request; across multiple items, GraphQL aliases win on every limit.
 
 ## Part 2
 

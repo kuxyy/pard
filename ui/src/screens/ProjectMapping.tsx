@@ -15,7 +15,7 @@ interface Props {
   /** The mapping shown: the Project's own, or the one just picked while the engine saves it. */
   mapping: ProjectMappingView_Serialize;
   onChange: (mapping: ProjectMappingView_Serialize) => void;
-  /** Adds the field a role lacks, with pard's options (ADR-0013 decision 4). */
+  /** Adds the field a role lacks, with pard's options (ADR-0011 decision 4). */
   onAdd: (role: AddableRole) => void;
   /** Whether pard adds the linked repositories' open issues to the Project (decision 6). */
   autoAdd: boolean;
@@ -30,7 +30,7 @@ interface Props {
 }
 
 /**
- * The discreet line under a chosen Project (ADR-0013, decision 3): which field plays status,
+ * The discreet line under a chosen Project (ADR-0011, decision 3): which field plays status,
  * priority, cycle and estimate. One click on a role opens a small menu of the Project's fields
  * that can play it, plus None; `↑`/`↓` move, `Enter` or `Space` pick, `Esc` closes. A role no
  * field plays says "not found", with a hint, and an "Add it" button when pard can add the field

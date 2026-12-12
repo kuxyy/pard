@@ -3,7 +3,7 @@
 //!
 //! - **Post** (`addComment`). The UI shows the comment at once under the id it chose
 //!   (`pending:…`); GitHub's answer replaces it with the real comment, so the next comments read
-//!   brings it with the same `updated_at` and no event (ADR-0005 point 6, ADR-0015). The post
+//!   brings it with the same `updated_at` and no event (ADR-0005). The post
 //!   moves the issue's `updatedAt` too; the issues reader brings that, since writing the date
 //!   alone could hide a change made to the issue on GitHub since the last read. A refusal takes
 //!   it out of the list and puts its text back in the issue's comment draft.

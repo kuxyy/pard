@@ -138,7 +138,7 @@ const STATE_MIGRATIONS: &[&str] = &[
         key TEXT NOT NULL,
         PRIMARY KEY (kind, key)
     ) STRICT;",
-    // Which Project fields play status, priority and cycle (ADR-0013 decision 3). Detected on
+    // Which Project fields play status, priority and cycle (ADR-0011 decision 3). Detected on
     // the first read of a Project; never overwritten by later reads, so a correction stays.
     "CREATE TABLE project_mapping (
         project_id TEXT PRIMARY KEY,
@@ -162,7 +162,7 @@ const STATE_MIGRATIONS: &[&str] = &[
         body TEXT NOT NULL,
         sha TEXT
     ) STRICT;",
-    // The field that plays estimate (ADR-0013 decision 4: pard can add it when missing).
+    // The field that plays estimate (ADR-0011 decision 4: pard can add it when missing).
     "ALTER TABLE project_mapping ADD COLUMN estimate_field_id TEXT;",
     // Who asked for the write (`write_queue::Priority`): 0 the user, 1 pard in the background
     // (auto-add). The Sender takes the lowest first, then the oldest.

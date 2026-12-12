@@ -1,5 +1,5 @@
 //! Proof against the real GitHub (milestone 3, slice 5): the real adapter's Project writes, the
-//! ones pard's default Project is made of (ADR-0013 decisions 2 and 4).
+//! ones pard's default Project is made of (ADR-0011 decisions 2 and 4).
 //!
 //! On a throwaway Project linked to `kuxyy/pard`, deleted at the end even when a step fails:
 //! `createProjectV2` with the repository, the lookup of a lost create (`projectsV2` by

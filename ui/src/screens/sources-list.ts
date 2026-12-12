@@ -97,7 +97,7 @@ export function toSourcesView(chosen: ReadonlySet<string>, titles: ReadonlyMap<s
   return { repos, projects };
 }
 
-/** The roles a Project's fields play (ADR-0013). */
+/** The roles a Project's fields play (ADR-0011). */
 export type MappingRole = "status" | "priority" | "cycle" | "estimate";
 
 /** One role of the mapping line under a chosen Project: `Priority: Prioridade`. */
@@ -113,7 +113,7 @@ export interface RoleMapping {
    */
   choices: { id: string; name: string }[];
   /**
-   * Whether pard can add the field (ADR-0013 decision 4): none plays the role, the fields were
+   * Whether pard can add the field (ADR-0011 decision 4): none plays the role, the fields were
    * read and none has the role's name. Never for status, which every Project has.
    */
   canAdd: boolean;

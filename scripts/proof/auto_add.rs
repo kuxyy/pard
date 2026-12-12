@@ -1,4 +1,4 @@
-//! Proof against the real GitHub (milestone 3, slice 6; ADR-0013 decision 7): with the Project's
+//! Proof against the real GitHub (milestone 3, slice 6; ADR-0011 decision 7): with the Project's
 //! "Auto-add to project" workflow turned on by hand for `kuxyy/pard` (filter `is:issue`), who
 //! shows as the creator of the item GitHub's automation adds, how soon it shows, and what the
 //! REST items read (the one pard's Project items Reader makes) says about it.

@@ -1,29 +1,45 @@
-# ADR-0005: Optimistic writes, with no re-fetch after confirmation
+# ADR-0005: Optimistic writes, write queue, and no re-fetch after confirmation
 
 - **Date:** 2026-12-08
-- **Status:** Accepted. Partially superseded by [ADR-0008](0008-engine-facade-and-replica.md) (points 1 and 4) and [ADR-0015](0015-confirmed-write-keeps-reader-cursor.md) (point 3, the cursor).
+- **Status:** Accepted
 
 ## Context
 
-The app applies a change on screen before GitHub responds (an optimistic update). The question was whether, after confirmation, the app should re-read the object from GitHub, spending rate limit for nothing.
+The app applies a change on screen before GitHub responds (optimistic update) to stay under the 50 ms keyboard target. Re-reading the object after every confirmation would double rate-limit cost. At the same time:
+
+- `cache.db` must hold only what came from GitHub ([ADR-0003](0003-sqlite-cache-and-local-state.md)).
+- Some actions (creating an issue into a Project, creating a Project with fields and links) require multiple dependent GitHub requests.
+- GitHub has no idempotency key for creates (issues, comments, Projects): after a timeout or lost connection, the app cannot know whether the object was created.
+- Advancing a Reader's cursor on a single confirmed write would skip changes others made before that write.
 
 ## Decision
 
-1. An action writes the change to the cache and an entry to the `write_queue` (in `state.db`) with the previous state. The UI updates at once through the `changed` event.
-2. A worker sends the queue in order.
-3. **Success:** the mutation response (GraphQL) or the `PATCH`/`POST` response (REST) already carries the updated object, with `updatedAt`. The engine writes that response to the cache, advances the reader's cursor and removes the queue entry. No re-fetch.
-4. **Rejection:** the engine restores the previous state, the UI rolls back and shows the reason.
-5. **Network failure:** the entry stays in the queue and is retried with growing backoff. The UI shows there is a pending change.
-6. When the next periodic read brings the same object with the same `updatedAt` already stored, the engine ignores it and emits no event.
-
-Periodic reads exist only for what others changed: agents, the website, `gh`.
+1. **Overlay, not write-through.** An action writes only to `write_queue` in `state.db` (storing the base value of every field it changes) and never writes optimistic values to `cache.db`. The Replica overlays pending mutations on top of `cache.db` so the UI updates at once through `changed` ([ADR-0008](0008-engine-facade-and-replica.md)).
+2. **Ordered, prioritized sending.** The Sender drains the queue in order, paced by the Budget ([ADR-0004](0004-rate-limit-budget.md)). User writes have priority over background writes (auto-add, bulk open-issue adds), which stop at 80% of the write share (32/min, 200/h) so 20% stays reserved for the user. A user change depending on a queued background entry promotes that entry (and its dependencies) to user priority in the same transaction.
+3. **Confirmation without re-fetch, and without moving Reader cursors.** Every mutation requests the cached fields (including `updatedAt`) in its response. On success, the engine applies the response to `cache.db` (replacing same-or-newer `updatedAt`, since GitHub counts whole seconds) and removes the queue entry, without touching any Reader's cursor. No extra read is issued.
+4. **Rejection and conflicts.** Before sending, the Replica compares `cache.db` with the entry's base value; if GitHub changed the field first, GitHub's value wins and the entry is refused. On any 4xx refusal, rollback simply deletes/marks the pending mutation (nothing to restore in `cache.db`) and the UI shows the reason. A change queued on top of a refused one inherits the refused entry's base.
+5. **Network failure and `unknown` creates.** Network errors retry with growing backoff. A create (issue, comment, Project) whose answer never arrived (`NoAnswer` or crash while `sending`) becomes `unknown`, holds everything queued after it, and is looked up by exact text/title at 5 s and 30 s before resending (no hidden marker in bodies).
+6. **Multi-step creates are chains of queue entries with temporary ids.** Creating an issue into a Project (or creating a Project with fields and links) queues its dependent steps in one `state.db` transaction using UI-chosen temporary ids (`new-…`). Confirming the creator rewrites later entries' temporary ids in the same transaction and emits `issueCreated` / `projectCreated`; refusing it refuses dependent entries.
+7. **Idempotent periodic reads.** Periodic reads exist for what others changed (agents, website, `gh`). When the next regular read brings back an object already stored with the same `updatedAt`, the strictly-newer upsert ignores it and emits no event.
 
 ## Alternatives considered
 
 - **Re-fetch after every write:** guarantees the final value, but doubles the cost of every action. Rejected.
-- **Wait for the response before changing the UI:** simple and always right, but breaks the 50 ms target. Rejected.
+- **Wait for GitHub before updating the UI:** breaks the 50 ms target. Rejected.
+- **Move the Reader's cursor to the written object's `updatedAt`:** skips other people's changes made earlier in the same window. Rejected.
+- **One queue entry per multi-step create:** a mid-chain failure leaves a partial state the entry cannot describe, and retrying would create duplicates. Rejected.
+- **Invisible `<!-- pard:… -->` marker for lost creates:** pollutes GitHub bodies. Rejected by the owner in favor of exact-text lookup.
 
 ## Consequences
 
-- Every mutation the app uses must ask, in its response, for the fields the cache stores (to be checked in [API proof, part 2](../api-proof.md#part-2)).
-- An engine test checks that, after a confirmed write, `FakeGithub` receives no read of that object.
+- Every mutation must request all cached fields in its response.
+- An engine test (`a_confirmed_write_lands_in_the_cache_and_is_never_read_again`) verifies no read is issued because of a write.
+- Because the write changed the object's `ETag`, the next regular periodic read answers `200` (one REST request) instead of a free `304`, with no event emitted.
+- An `unknown` create can hold later writes for up to ~30 s.
+- A new issue cannot be edited, closed or moved until GitHub assigns its real id (`NotCreatedYet`).
+
+## Amendments
+
+- **2026-12-09:** Replaced write-through cache (original points 1 and 4) with the Replica overlay in `state.db` (consolidated from ADR-0008).
+- **2026-12-11:** Confirmed writes no longer move Reader cursors and use same-or-newer `updatedAt` (formerly ADR-0015, including the `200` vs `304` factual correction).
+- **2026-12-11:** Added multi-step create chains with temporary ids (formerly ADR-0016), exact-text lookup for `unknown` creates/posts, and user vs. background write priority (80/20 split).

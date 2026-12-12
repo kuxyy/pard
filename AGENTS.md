@@ -51,7 +51,7 @@ Never disable or work around a rule. An exception goes in place, with the reason
 ## Docs
 
 - Product behavior changed: [docs/prd.md](docs/prd.md). Structure or communication changed: [docs/architecture.md](docs/architecture.md). A milestone moved: [docs/roadmap/README.md](docs/roadmap/README.md) and `progress.md`.
-- An architecture decision becomes a new ADR in `docs/adr/`. A smaller decision becomes one line in the log in [docs/adr/README.md](docs/adr/README.md). Never rewrite an accepted ADR: write a new one that supersedes it.
+- An architecture decision becomes a new ADR in `docs/adr/`, one ADR per topic. A smaller decision becomes one line in the log in [docs/adr/README.md](docs/adr/README.md). When an accepted ADR is adjusted later, edit it directly so its Decision stays current and record the change with its date in the `## Amendments` appendix.
 - Don't create `.md` files outside `docs/` and the existing root files. Working notes go to your scratchpad or to the issue.
 - UI: follow [docs/design.md](docs/design.md). The Figma rules are there: at most 3 calls per task, and never `get_metadata` on page `8:2`.
 

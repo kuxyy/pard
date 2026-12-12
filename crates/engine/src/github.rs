@@ -18,7 +18,7 @@ use crate::model::{
 /// A boxed future, so `Github` can be used as `dyn Github`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// What one call spent of each GitHub limit. The budget adds these up (ADR-0004, ADR-0011).
+/// What one call spent of each GitHub limit. The budget adds these up (ADR-0004).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {
     pub graphql_points: u32,
@@ -117,7 +117,7 @@ pub enum GithubError {
     Unauthorized,
     #[error("{0} was not found, or the token cannot see it")]
     NotFound(String),
-    /// A `403` or `429` from a rate limit (ADR-0011 point 4).
+    /// A `403` or `429` from a rate limit (ADR-0004 point 4).
     #[error("GitHub's rate limit was reached")]
     RateLimited {
         /// From `retry-after`.
@@ -399,7 +399,7 @@ pub struct IssueCommentsQuery {
 }
 
 /// Creates a Project owned by the signed-in user, linked to `repo`: GraphQL `createProjectV2`
-/// with `repositoryId` (ADR-0013 decision 2).
+/// with `repositoryId` (ADR-0011 decision 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewProject {
     pub title: String,

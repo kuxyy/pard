@@ -1,6 +1,6 @@
 //! Issue writes through the facade: editing the title and body, closing and reopening, and
 //! creating an issue into a Project, with `FakeGithub` and a fake clock (ADR-0005, ADR-0008,
-//! ADR-0013 decision 5, decision log 2026-12-11).
+//! ADR-0011 decision 5, decision log 2026-12-11).
 
 use super::tests::{START, World, field, item_id, open, queue_len, set, world};
 use super::{Action, ActionError, FieldRole, LOOKING_UP, NewIssueProject, RefusedCreate};
@@ -284,7 +284,7 @@ async fn an_issue_is_closed_and_reopened() {
     assert_eq!(w.github.issue_by_id("I_1").unwrap().state, IssueState::Open);
 }
 
-/// ADR-0013 decision 5: the new issue shows at once with its temporary id, number 0 and its
+/// ADR-0011 decision 5: the new issue shows at once with its temporary id, number 0 and its
 /// status and priority in the Project; then the chain goes in order, each step with the ids the
 /// one before got, and the result lands in the cache without a read.
 #[tokio::test]

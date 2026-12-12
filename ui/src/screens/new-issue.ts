@@ -1,7 +1,7 @@
 import type { NewIssueProjectView_Deserialize, ProjectSourceView, RefusedCreateView_Serialize } from "../ipc/bindings.ts";
 import { isNew, NEW_ISSUE_PREFIX, projectById, type Issue, type Project, type ProjectItem, type Store } from "../store/store.ts";
 
-// The new-issue form (docs/prd.md › Keyboard: C; ADR-0013 decision 5). Pure: the form only
+// The new-issue form (docs/prd.md › Keyboard: C; ADR-0011 decision 5). Pure: the form only
 // renders what these functions return.
 
 /** One option of the form's status or priority menu; `id` is `null` for "No status"/"No priority". */
@@ -28,7 +28,7 @@ export function chosenProjects(store: Store, sources: readonly ProjectSourceView
 
 /**
  * The repository the form starts on: the first chosen Project's only linked repository, else the
- * one the last issue went to, else the first choice (ADR-0013 decision 5). `null` with no choice.
+ * one the last issue went to, else the first choice (ADR-0011 decision 5). `null` with no choice.
  */
 export function defaultRepo(choices: readonly string[], projects: readonly Project[], lastUsed: string | null): string | null {
   const only = projects[0]?.repositories.length === 1 ? projects[0].repositories[0] : undefined;

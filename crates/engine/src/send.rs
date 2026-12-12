@@ -5,7 +5,7 @@
 //! says what changed. The overlay (`replica::overlay`) shows the change at once.
 //!
 //! [`send_due`] runs inside `advance`, before the Readers. It takes the entries in order, paced
-//! by the Budget under the secondary limits (ADR-0011), and settles each one:
+//! by the Budget under the secondary limits (ADR-0004), and settles each one:
 //!
 //! - GitHub's answer carries the object with every field the cache keeps: it is written to the
 //!   cache in the three confirmation steps and the entry leaves the queue. The object is never
@@ -386,7 +386,7 @@ impl Mutation {
     }
 }
 
-/// Which of pard's fields an action changes, through the Project's mapping (ADR-0013 decision 3).
+/// Which of pard's fields an action changes, through the Project's mapping (ADR-0011 decision 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldRole {
     Status,
@@ -446,7 +446,7 @@ pub enum Action {
     },
     /// Closes or reopens an issue.
     SetIssueState { issue_id: String, state: IssueState },
-    /// Creates an issue in `repo`, and puts it into `project` when given (ADR-0013 decision 5).
+    /// Creates an issue in `repo`, and puts it into `project` when given (ADR-0011 decision 5).
     /// `temporary_id` names it until GitHub answers: the UI chooses it, so the issue it shows
     /// at once is the one the engine shows; it starts with `new-`.
     /// `replaces` names a refused new issue this one is made again from: it leaves the queue in
@@ -473,7 +473,7 @@ pub enum Action {
     EditComment { comment_id: String, body: String },
     /// Deletes one of the viewer's comments.
     DeleteComment { comment_id: String },
-    /// Creates pard's default Project for `repos` (ADR-0013 decision 2), linked to all of them,
+    /// Creates pard's default Project for `repos` (ADR-0011 decision 2), linked to all of them,
     /// and makes it a chosen source at once, with its mapping set. `temporary_id` names it until
     /// GitHub answers: the UI chooses it (`new-…`). With `add_open_issues`, the open issues of
     /// `repos` pard holds go into it too.
@@ -483,7 +483,7 @@ pub enum Action {
         repos: Vec<RepoRef>,
         add_open_issues: bool,
     },
-    /// Adds a field a chosen Project lacks, with pard's options, and maps it at once (ADR-0013
+    /// Adds a field a chosen Project lacks, with pard's options, and maps it at once (ADR-0011
     /// decision 4).
     AddProjectField {
         project_id: String,
@@ -882,7 +882,7 @@ const MAX_TEMPORARY_ID: usize = 80;
 
 /// Queues the creation of an issue, and when `project` is given (a chosen Project with its
 /// fields and mapping, and the options picked) the add to that Project and its status and
-/// priority, all in one transaction (ADR-0013 decision 5). The new issue shows at once with its
+/// priority, all in one transaction (ADR-0011 decision 5). The new issue shows at once with its
 /// temporary id and number 0.
 pub(crate) fn propose_create(
     storage: &Storage,
@@ -1193,7 +1193,7 @@ pub(crate) fn classify(error: &GithubError, now: Timestamp, attempts: u32) -> Ou
     }
 }
 
-/// Sends every due entry, in order, while the Budget allows (ADR-0011). Stops at the first
+/// Sends every due entry, in order, while the Budget allows (ADR-0004). Stops at the first
 /// entry that must wait, so the queue keeps its order.
 pub(crate) async fn send_due(
     github: &dyn Github,

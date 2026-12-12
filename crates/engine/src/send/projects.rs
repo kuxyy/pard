@@ -1,6 +1,6 @@
-//! Project writes (milestone 3; ADR-0013 decisions 2, 4 and 9), optimistic like every write
+//! Project writes (milestone 3; ADR-0011 decisions 2, 4 and 9), optimistic like every write
 //! (ADR-0005), through the same write queue and Sender, as chains of entries with temporary ids
-//! (ADR-0016).
+//! (ADR-0005).
 //!
 //! - **Create pard's default Project** for the chosen repositories: `createProjectV2` with the
 //!   first repository, `updateProjectV2Field` giving `Status` pard's six options,
@@ -155,7 +155,7 @@ pub(crate) struct Link {
     pub(crate) repo: RepoRef,
 }
 
-/// A field an imported Project lacks, which pard can add with its own options (ADR-0013
+/// A field an imported Project lacks, which pard can add with its own options (ADR-0011
 /// decision 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingField {
@@ -185,7 +185,7 @@ impl MissingField {
     }
 }
 
-/// A Project GitHub confirmed for one created in pard (ADR-0016 point 3, for Projects): the UI
+/// A Project GitHub confirmed for one created in pard (ADR-0005 point 3, for Projects): the UI
 /// moves what named the temporary id, and may say where the Project's auto-add settings are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectCreated {
@@ -347,7 +347,7 @@ fn well_formed(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Queues pard's default Project for `request.repos` (ADR-0013 decision 2), with its source and
+/// Queues pard's default Project for `request.repos` (ADR-0011 decision 2), with its source and
 /// mapping, in one transaction. `now` dates the first cycle.
 pub(crate) fn propose_create(
     storage: &Storage,
@@ -468,7 +468,7 @@ pub(crate) fn propose_create(
             (&id, &title),
         )?;
         // Leaving the open issues out also leaves pard's auto-add off, which would add them
-        // after the first read (ADR-0013 decision 6); Sources turns it on again.
+        // after the first read (ADR-0011 decision 6); Sources turns it on again.
         if !add_open_issues {
             crate::auto_add::set_on(c, &id, false)?;
         }
@@ -527,7 +527,7 @@ fn default_field(project_id: &str, field: MissingField, now: Timestamp) -> NewFi
 }
 
 /// Queues adding `field` to `project`, a chosen Project with its fields read, and points the
-/// mapping at it at once (ADR-0013 decision 4). Only for a field the mapping does not have.
+/// mapping at it at once (ADR-0011 decision 4). Only for a field the mapping does not have.
 pub(crate) fn propose_add_field(
     storage: &Storage,
     project: &ProjectInfo,
@@ -1072,7 +1072,7 @@ pub(crate) fn created_as(
 }
 
 /// Rejects entry `id` (`mutation`) with `reason`, and with it every later entry that names what
-/// it would have made: a refused create refuses the rest of its chain (ADR-0016 point 4). A
+/// it would have made: a refused create refuses the rest of its chain (ADR-0005 point 4). A
 /// refused field leaves the mapping that pointed at it.
 fn reject(
     storage: &Storage,

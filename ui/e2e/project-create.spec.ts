@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, projectView } from "./tauri-mock.ts";
 
 // pard's default Project, created from the sources picker, and a field added to an imported
-// Project (ADR-0013 decisions 2, 4 and 8). The engine's chain is tested in Rust; here only the
+// Project (ADR-0011 decisions 2, 4 and 8). The engine's chain is tested in Rust; here only the
 // step, its keys and focus, and what is shown.
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };

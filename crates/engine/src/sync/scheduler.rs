@@ -5,9 +5,9 @@
 //! computed from the last read, focusing the window makes anything older than the short interval
 //! due at once. One `advance` runs every due read, in order, and says when to call it again.
 //!
-//! Reads run one at a time, so they never pass ADR-0011's 4 at once (only the sources picker may
+//! Reads run one at a time, so they never pass ADR-0004's 4 at once (only the sources picker may
 //! run beside them). A scope also waits while the Budget holds its limit, and a scope that hit a
-//! secondary limit waits its `retry-after` alone: the other scopes go on (ADR-0011 point 4).
+//! secondary limit waits its `retry-after` alone: the other scopes go on (ADR-0004 point 4).
 //!
 //! While some scope was never fully read, the Scheduler tells a listener how its initial read
 //! goes: at the start of each `advance`, after each page and when a read ends. It costs no call:
@@ -894,7 +894,7 @@ mod tests {
     }
 
     /// What the app spent in the last minute and the last hour, from what each send and read
-    /// returned, with the writes counted apart: the peaks ADR-0011 halves.
+    /// returned, with the writes counted apart: the peaks ADR-0004 halves.
     #[derive(Default)]
     struct Peaks {
         spent: std::collections::VecDeque<(Timestamp, Usage, usize)>,
@@ -935,12 +935,12 @@ mod tests {
     /// rotate between editing an issue, writing a comment (which moves its issue too) and editing
     /// a comment.
     ///
-    /// ADR-0011: two hours in, the user changes the status of 100 issues at once. The writes go
+    /// ADR-0004: two hours in, the user changes the status of 100 issues at once. The writes go
     /// through the Sender with the same Budget as the reads, as `Engine::advance` runs them, and
     /// every minute and hour stays under half of GitHub's secondary limits: 450 REST requests
     /// and 1,000 GraphQL points a minute, 40 writes a minute and 250 an hour.
     ///
-    /// ADR-0013 decision 6: a fourth Project, linked to an eleventh repository with 300 open
+    /// ADR-0011 decision 6: a fourth Project, linked to an eleventh repository with 300 open
     /// issues none of which it holds and with "Item added to project" off. pard's auto-add, run
     /// after each `advance` as `Engine::advance` runs it, adds all 300 and sets their first
     /// status, in batches under the same Budget. Each Project's layout and workflows are read

@@ -1,5 +1,5 @@
 //! Which of a Project's fields play pard's status, priority, cycle and estimate, and what their options
-//! mean (ADR-0013 decision 3).
+//! mean (ADR-0011 decision 3).
 //!
 //! Detection is pure and runs on the first read of a Project. Its result is stored per Project
 //! in `state.db` and never overwritten by later reads, so a correction by the user stays; only

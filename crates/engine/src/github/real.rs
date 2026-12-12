@@ -275,7 +275,7 @@ pub(crate) fn error_for(status: StatusCode, headers: &HeaderMap, what: &str) -> 
         || (status == StatusCode::FORBIDDEN
             && (number("retry-after").is_some() || number("x-ratelimit-remaining") == Some(0)));
     if limited {
-        // ADR-0011 point 4: `retry-after` first, else the reset time of the hourly limit.
+        // ADR-0004 point 4: `retry-after` first, else the reset time of the hourly limit.
         return GithubError::RateLimited {
             retry_after_secs: number("retry-after"),
             reset_at: number("x-ratelimit-reset").map(|secs| Timestamp(secs * 1000)),
@@ -2497,7 +2497,7 @@ mod tests {
             {"id":"F_est","databaseId":457776160,"name":"Estimate","dataType":"NUMBER"}]}},
           "rateLimit":{"cost":1}}}"#;
 
-    /// ADR-0013 decision 6: the layout query brings the Project's workflows at no extra
+    /// ADR-0011 decision 6: the layout query brings the Project's workflows at no extra
     /// cost (api-proof.md › Auto-add).
     #[test]
     fn a_project_layout_carries_the_workflows() {

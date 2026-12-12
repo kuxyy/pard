@@ -1,5 +1,5 @@
 //! Batching tests through the facade, with `FakeGithub` and a fake clock
-//! (api-proof.md › Aliased mutations, ADR-0011).
+//! (api-proof.md › Aliased mutations, ADR-0004).
 
 use crate::clock::Timestamp;
 use crate::github::{GithubError, MUTATION_POINTS, Usage};

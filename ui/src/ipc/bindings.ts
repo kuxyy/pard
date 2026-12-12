@@ -107,11 +107,11 @@ export const commands = {
 	addProjectField: (projectId: string, field: MissingFieldView, options?: InvokeOptions) => __TAURI_INVOKE<null>("add_project_field", { projectId, field }, options),
 	/**
 	 * Opens a Project's Workflows page on github.com in the browser, where GitHub's auto-add is
-	 * turned on (ADR-0013 decision 8). Only such a page: anything else is refused.
+	 * turned on (ADR-0011 decision 8). Only such a page: anything else is refused.
 	 */
 	openWorkflows: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_workflows", { url }, options),
 	/**
-	 * Turns pard's auto-add on or off for the chosen Project `project_id` (ADR-0013 decision 6):
+	 * Turns pard's auto-add on or off for the chosen Project `project_id` (ADR-0011 decision 6):
 	 * the UI hears it as a `changed` of that Project. Turned on, the next `advance` adds what the
 	 * Project lacks, so the loop wakes.
 	 */
@@ -659,7 +659,7 @@ export type ProjectView_Deserialize = {
 	 */
 	url?: string | null,
 	/**
-	 *  Whether pard adds the open issues of its linked repositories to it (ADR-0013 decision
+	 *  Whether pard adds the open issues of its linked repositories to it (ADR-0011 decision
 	 *  6). On unless turned off for this Project.
 	 */
 	auto_add: boolean,
@@ -710,7 +710,7 @@ export type ProjectView_Serialize = {
 	 */
 	url: string | null,
 	/**
-	 *  Whether pard adds the open issues of its linked repositories to it (ADR-0013 decision
+	 *  Whether pard adds the open issues of its linked repositories to it (ADR-0011 decision
 	 *  6). On unless turned off for this Project.
 	 */
 	auto_add: boolean,

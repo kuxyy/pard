@@ -1,4 +1,4 @@
-//! The rate-limit budget (ADR-0004, ADR-0011): the app aims to spend under 30% of each hourly
+//! The rate-limit budget (ADR-0004): the app aims to spend under 30% of each hourly
 //! limit.
 //!
 //! It keeps what each read cost over the last hour. While the spend is under the target the
@@ -20,7 +20,7 @@ pub(crate) const HOUR_MS: i64 = 60 * 60 * 1000;
 pub(crate) const MINUTE_MS: i64 = 60 * 1000;
 
 /// What the app's reads may spend in any minute: half of GitHub's secondary limits of 900 REST
-/// points and 2,000 GraphQL points per minute (ADR-0011), as for writes. GraphQL is counted in
+/// points and 2,000 GraphQL points per minute (ADR-0004), as for writes. GraphQL is counted in
 /// hourly points, which is never less than its secondary points for a query.
 pub(crate) const REST_PER_MINUTE: u32 = 450;
 pub(crate) const GRAPHQL_PER_MINUTE: u32 = 1_000;
@@ -35,7 +35,7 @@ pub(crate) const TARGET_PERCENT: u32 = 30;
 
 /// The app's own writes (content-generating requests) in any minute and any hour: half of
 /// GitHub's secondary limits of 80 and 500, so the owner's agents keep the other half
-/// (ADR-0011 point 2). Every mutation counts, to be safe.
+/// (ADR-0004 point 2). Every mutation counts, to be safe.
 pub(crate) const WRITES_PER_MINUTE: usize = 40;
 pub(crate) const WRITES_PER_HOUR: usize = 250;
 

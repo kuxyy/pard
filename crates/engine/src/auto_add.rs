@@ -1,4 +1,4 @@
-//! pard's own auto-add (ADR-0013 decision 6, ADR-0017): after each sync, the open issues of a
+//! pard's own auto-add (ADR-0011 decision 6): after each sync, the open issues of a
 //! chosen Project's linked repositories that are not in it are added, through the write queue
 //! like any write (`AddToProject`, batched and paced by the Budget), so nothing else sends them.
 //!
@@ -7,7 +7,7 @@
 //!   2026-12-11), unless it is in the Project or an add of it is already queued. Pull requests are
 //!   never in the issues pard reads. It runs while pard is open, and catches up on start with
 //!   what was created while it was closed. On by default; turned off per Project.
-//! - **GitHub's auto-add is not read** (ADR-0017). pard does not try to stay out of what GitHub's
+//! - **GitHub's auto-add is not read** (ADR-0011). pard does not try to stay out of what GitHub's
 //!   "Auto-add to project" covers: an issue it already added settles pard's add, from the cache
 //!   before sending or from GitHub's answer, which names the item already there.
 //! - **Status: one source** (owner, 2026-12-11). When the Project's "Item added to project"

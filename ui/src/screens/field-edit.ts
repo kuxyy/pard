@@ -48,7 +48,7 @@ export const NO_PRIORITY_NAME = "No priority";
 
 /**
  * Where `S` (status) or `P` (priority) acts for the issue `key`: its item in the first chosen
- * Project, in source order, that holds it (the one the list and the detail show, ADR-0013).
+ * Project, in source order, that holds it (the one the list and the detail show, ADR-0011).
  * When there is none, or that Project has no such field, a short note says so instead.
  */
 export function editPlan(store: Store, key: string, role: FieldRole, projectOrder: readonly string[]): EditPlan {

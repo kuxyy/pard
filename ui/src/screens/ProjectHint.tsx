@@ -9,7 +9,7 @@ interface Props {
 /**
  * One line under the issue list about the Project just created in pard: while GitHub creates it,
  * why it failed, or, once created, where its auto-add settings are: the sources picker, which
- * also links to GitHub's own auto-add (ADR-0013 decisions 6 and 8; GitHub's auto-add is never a
+ * also links to GitHub's own auto-add (ADR-0011 decisions 6 and 8; GitHub's auto-add is never a
  * step, owner, 2026-12-11). Never required; `Dismiss` hides it.
  */
 export function ProjectHint({ hint, onDismiss, onOpenSources }: Props) {

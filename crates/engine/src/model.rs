@@ -265,11 +265,11 @@ pub struct RemoteProject {
     pub title: String,
     pub fields: Vec<ProjectField>,
     /// The repositories linked to the Project (`ProjectV2.repositories`): where pard creates its
-    /// issues (ADR-0013 decision 5).
+    /// issues (ADR-0011 decision 5).
     #[serde(default)]
     pub repositories: Vec<RepoRef>,
     /// GitHub's built-in workflows of the Project (`ProjectV2.workflows`), as last read. pard
-    /// reads "Item added to project" (ADR-0013 decision 6); not "Auto-add to project" (ADR-0017).
+    /// reads "Item added to project" (ADR-0011 decision 6); not "Auto-add to project" (ADR-0011).
     #[serde(default)]
     pub workflows: Vec<ProjectWorkflow>,
     /// Its page on github.com (`https://github.com/<users|orgs>/<login>/projects/<n>`), empty
@@ -308,7 +308,7 @@ impl RemoteProject {
     }
 }
 
-/// Which of a Project's fields play pard's status, priority, cycle and estimate (ADR-0013
+/// Which of a Project's fields play pard's status, priority, cycle and estimate (ADR-0011
 /// decision 3).
 /// Kept per Project in `state.db`; `None` when the Project has no such field or the user
 /// cleared it.
@@ -377,7 +377,7 @@ pub struct ProjectInfo {
     pub repositories: Vec<RepoRef>,
     /// Its page on github.com, once read or created.
     pub url: Option<String>,
-    /// Whether pard adds the open issues of the Project's linked repositories to it (ADR-0013
+    /// Whether pard adds the open issues of the Project's linked repositories to it (ADR-0011
     /// decision 6). On unless the user turned it off for this Project.
     pub auto_add: bool,
     /// The status option a new issue gets in this Project, chosen in Sources; it applies while

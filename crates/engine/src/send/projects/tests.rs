@@ -1,4 +1,4 @@
-//! Project writes through the facade (ADR-0013 decisions 2 and 4, ADR-0016): pard's default
+//! Project writes through the facade (ADR-0011 decisions 2 and 4, ADR-0005): pard's default
 //! Project as a chain of entries with temporary ids, and adding a missing field to an imported
 //! Project, with `FakeGithub` and a fake clock.
 
@@ -81,7 +81,7 @@ fn created_id(w: &World) -> String {
     made[0].id.clone()
 }
 
-/// ADR-0013 decision 2 and ADR-0005 point 1: the Project shows at once, chosen, with pard's
+/// ADR-0011 decision 2 and ADR-0005 point 1: the Project shows at once, chosen, with pard's
 /// fields mapped and the chain pending, before any call to GitHub.
 #[tokio::test]
 async fn a_new_project_shows_at_once_as_chosen_mapped_and_pending() {
@@ -150,7 +150,7 @@ async fn a_new_project_shows_at_once_as_chosen_mapped_and_pending() {
 }
 
 /// The chain goes out in queue order, each step naming GitHub's ids handed on by the one before
-/// (ADR-0016 point 3), and the source, the mapping and the UI move to GitHub's Project id.
+/// (ADR-0005 point 3), and the source, the mapping and the UI move to GitHub's Project id.
 #[tokio::test]
 async fn the_chain_goes_out_in_order_and_hands_githubs_ids_on() {
     let w = two_repos().await;
@@ -271,7 +271,7 @@ async fn the_status_options_keep_githubs_three_ids() {
     assert!(sent.iter().filter(|(id, _)| id.is_some()).count() == 3);
 }
 
-/// ADR-0016 point 4: a refused create refuses, at once, every entry that needed it; nothing of
+/// ADR-0005 point 4: a refused create refuses, at once, every entry that needed it; nothing of
 /// the chain is sent, and the Project shows GitHub's reason until the next start, which forgets
 /// it.
 #[tokio::test]
@@ -514,7 +514,7 @@ fn add(engine: &Engine, field: MissingField) -> Result<Changed, ActionError> {
     })
 }
 
-/// ADR-0013 decision 4: a missing priority is added with pard's four options, and the mapping
+/// ADR-0011 decision 4: a missing priority is added with pard's four options, and the mapping
 /// points at it at once, then at GitHub's field.
 #[tokio::test]
 async fn an_added_priority_is_mapped_at_once_then_to_githubs_field() {

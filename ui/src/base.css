@@ -290,7 +290,7 @@ p {
 }
 
 /*
- * The line under a chosen Project: which field plays status, priority and cycle (ADR-0013).
+ * The line under a chosen Project: which field plays status, priority and cycle (ADR-0011).
  * Discreet: small muted text lined up with the Project's name; each role is a quiet button.
  */
 .mapping {
@@ -384,7 +384,7 @@ p {
 }
 
 /*
- * The new Project under the sources list (ADR-0013 decision 2): one checkbox row, and when
+ * The new Project under the sources list (ADR-0011 decision 2): one checkbox row, and when
  * checked the title field, the open issues checkbox and a short note, indented under its label.
  */
 .create-project {

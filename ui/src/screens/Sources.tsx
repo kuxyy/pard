@@ -61,12 +61,12 @@ interface Props {
  * `/` searches and Esc goes back (or leaves the search).
  *
  * With a repository checked, the same step offers to create a Project for the chosen
- * repositories (ADR-0013 decision 2): checked only on the first setup and while no Project is
+ * repositories (ADR-0011 decision 2): checked only on the first setup and while no Project is
  * checked, unchecked for good once repositories were saved without a Project, never required,
  * with an editable title and, checked too, the open issues of those repositories. `Tab` reaches
  * it from the list; `Esc` in it gives the keys back to the list.
  *
- * Under each chosen Project, its mapping line ends with pard's auto-add for it (ADR-0013
+ * Under each chosen Project, its mapping line ends with pard's auto-add for it (ADR-0011
  * decision 6), on or off, and a note under it tells pard's auto-add from GitHub's, with a link to
  * the Project's Workflows page (decision 8 as the owner narrowed it on 2026-12-11).
  */

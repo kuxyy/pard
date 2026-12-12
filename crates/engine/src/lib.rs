@@ -250,7 +250,7 @@ impl Engine {
         load_titles(&self.storage.state)
     }
 
-    /// Corrects which fields of a Project play status, priority and cycle (ADR-0013 decision
+    /// Corrects which fields of a Project play status, priority and cycle (ADR-0011 decision
     /// 3). Kept in `state.db`; later reads never overwrite it.
     pub fn set_project_mapping(
         &self,
@@ -378,7 +378,7 @@ impl Engine {
         })
     }
 
-    /// Turns pard's auto-add on or off for a chosen Project (ADR-0013 decision 6); off also takes
+    /// Turns pard's auto-add on or off for a chosen Project (ADR-0011 decision 6); off also takes
     /// its queued adds out of the queue. Returns the Project, and the items it no longer adds, as
     /// changed.
     pub fn set_auto_add(&self, project_id: &str, on: bool) -> Result<Changed, ActionError> {
@@ -447,7 +447,7 @@ impl Engine {
         self.set_preference(PROJECT_DECLINED_KEY, "1")
     }
 
-    /// The repository the last issue created in pard went to, if any (ADR-0013 decision 5).
+    /// The repository the last issue created in pard went to, if any (ADR-0011 decision 5).
     pub fn last_issue_repo(&self) -> Result<Option<RepoRef>, DbError> {
         Ok(self.preference(LAST_ISSUE_REPO_KEY)?.and_then(|full| {
             let (owner, name) = full.split_once('/')?;
@@ -554,7 +554,7 @@ impl Engine {
                 Err(error) => sent.failed.push(sync::SyncError::Db(error)),
             }
         }
-        // pard's own auto-add (ADR-0013 decision 6, ADR-0017): the open issues the chosen Projects
+        // pard's own auto-add (ADR-0011 decision 6): the open issues the chosen Projects
         // lack, from what this advance and the ones before read. A Project created with its
         // repositories' open issues gets those of a repository read after it here too.
         let added = load_sources(&self.storage.state)

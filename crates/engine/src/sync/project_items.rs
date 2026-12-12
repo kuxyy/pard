@@ -15,7 +15,7 @@
 //! is seen next time.
 //!
 //! The same read brings, at no extra cost, the Project's title and fields (saved to `cache.db`;
-//! the first time, the field mapping is detected into `state.db`, ADR-0013 decision 3) and the
+//! the first time, the field mapping is detected into `state.db`, ADR-0011 decision 3) and the
 //! issue of each item, which may live in a repository the user did not choose.
 
 use crate::db::Writer;

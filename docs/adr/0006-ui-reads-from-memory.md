@@ -9,10 +9,10 @@ The UI must react to the keyboard in under 50 ms with thousands of issues. There
 
 ## Decision
 
-- On start, the engine hands the UI the workspace entities (issues, items, open PRs, notifications). With thousands of issues this fits comfortably in memory.
-- From then on, the engine emits `changed { entity, ids }`. The UI fetches only those ids and updates the store.
+- On start, the engine hands the UI the workspace entities (issues including bodies, Project items, Projects, comments, open PRs, notifications) for the chosen sources. With thousands of issues this fits comfortably in memory.
+- From then on, the engine emits `changed { entity, ids }`. The UI fetches only those ids and updates the store (an id omitted from `fetch` is dropped).
 - Filtering, grouping and sorting happen in the UI's memory. Full-text search goes to the engine (FTS5).
-- Large content (document bodies, job logs, old comments) is fetched on demand and is not part of the initial store.
+- Large content (document bodies, job logs) is fetched on demand and is not part of the initial store.
 
 ## Alternatives considered
 
@@ -21,5 +21,9 @@ The UI must react to the keyboard in under 50 ms with thousands of issues. There
 
 ## Consequences
 
-- There are two copies of the data (SQLite and memory). The engine owns it, and the UI never writes to the store without going through a command.
-- The initial load must fit in 1 s. Measure in milestone 2 with 2,000 issues.
+- There are two copies of the data (SQLite and memory). The engine owns the truth; the UI only applies optimistic previews for the user's own command until the engine's `changed` replaces them.
+- Measured in milestone 2 (2,000 issues with 1 KB bodies, 2.6 MB JSON): snapshot ~20 ms, offline start to list ~197 ms (target 1 s), opening an issue ~25 ms (target 100 ms).
+
+## Amendments
+
+- **2026-12-10:** Issue bodies are included in the initial snapshot so issue details open without an IPC call (2,000 issues × 1 KB serialized in ~20 ms).

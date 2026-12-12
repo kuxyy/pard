@@ -16,7 +16,7 @@ All complete.
 - Issue detail (Markdown description, read-only for now).
 - Navigation with `J`/`K`, `Enter`, `Esc`, `G` + letter.
 - Icon curation and our own status and priority drawings ([design.md › Icons](../design.md#icons)).
-- Each chosen Project's fields mapped to status, priority and cycle, with the status order and option meaning, found by pard and corrected next to the Project ([ADR-0013](../adr/0013-project-is-the-home-of-the-workflow.md), decision 3).
+- Each chosen Project's fields mapped to status, priority and cycle, with the status order and option meaning, found by pard and corrected next to the Project ([ADR-0011](../adr/0011-project-is-the-home-of-the-workflow.md), decision 3).
 
 Also added on 2026-12-10:
 

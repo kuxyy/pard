@@ -1,9 +1,9 @@
-// Creating pard's default Project from the sources picker (ADR-0013 decision 2), apart from React.
+// Creating pard's default Project from the sources picker (ADR-0011 decision 2), apart from React.
 
 import type { InitialReadView, SourcesView } from "../ipc/bindings.ts";
 import type { Project, Store } from "../store/store.ts";
 
-/** The prefix of every id pard gives something GitHub has not made yet (ADR-0016). */
+/** The prefix of every id pard gives something GitHub has not made yet (ADR-0005). */
 const TEMPORARY = "new-";
 
 /** Whether `id` names a Project created in pard that GitHub has not confirmed yet. */
@@ -120,7 +120,7 @@ export function projectHint(created: CreatedProject, project: Project | undefine
 }
 
 /**
- * A Project's Workflows page, where GitHub's auto-add is turned on (ADR-0013 decision 8): linked
+ * A Project's Workflows page, where GitHub's auto-add is turned on (ADR-0011 decision 8): linked
  * from the Project's settings in the sources picker, never a step.
  */
 export function workflowsUrl(projectUrl: string): string {

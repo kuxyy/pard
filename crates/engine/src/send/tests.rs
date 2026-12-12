@@ -1,5 +1,5 @@
 //! The write path through the facade, with `FakeGithub` and a fake clock (ADR-0005,
-//! ADR-0008, ADR-0011).
+//! ADR-0008, ADR-0004).
 
 use std::sync::Arc;
 
@@ -364,7 +364,7 @@ async fn a_write_cut_by_a_crash_while_sending_is_sent_again() {
     );
 }
 
-/// ADR-0011: the app's writes stay under 40 per minute, and the rest wait for the minute to
+/// ADR-0004: the app's writes stay under 40 per minute, and the rest wait for the minute to
 /// free. Uses single-request writes (`SetIssueState`) because field changes batch 20 per request.
 #[tokio::test]
 async fn writes_are_paced_under_the_secondary_limits() {
@@ -753,7 +753,7 @@ async fn a_send_cut_by_a_database_error_goes_again_before_the_later_ones() {
     );
 }
 
-/// ADR-0011: the GraphQL limit runs out in the middle of a batch of writes. The headers of each
+/// ADR-0004: the GraphQL limit runs out in the middle of a batch of writes. The headers of each
 /// write's answer say so, and the next write waits for the reset instead of being sent into a
 /// rate limit.
 #[tokio::test]

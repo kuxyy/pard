@@ -1,4 +1,4 @@
-//! pard's auto-add through the facade (ADR-0013 decision 6, ADR-0017), with `FakeGithub` and a fake
+//! pard's auto-add through the facade (ADR-0011 decision 6), with `FakeGithub` and a fake
 //! clock.
 
 use std::sync::Arc;
@@ -347,7 +347,7 @@ fn github_adds(w: &World, issue: &RemoteIssue) {
     w.github.put_project_item(item);
 }
 
-/// ADR-0017: pard does not depend on GitHub's auto-add. A new issue is queued on the sync that
+/// ADR-0011: pard does not depend on GitHub's auto-add. A new issue is queued on the sync that
 /// finds it outside the Project, with "Auto-add to project" on or off.
 #[tokio::test]
 async fn a_new_issue_is_added_at_once_even_with_githubs_auto_add_on() {
@@ -361,7 +361,7 @@ async fn a_new_issue_is_added_at_once_even_with_githubs_auto_add_on() {
     assert!(in_project(&w).contains(&created.node_id));
 }
 
-/// ADR-0017: an add GitHub's auto-add already made settles pard's queued one: the cache check
+/// ADR-0011: an add GitHub's auto-add already made settles pard's queued one: the cache check
 /// before sending, or GitHub's answer naming the item already there. Never a second item.
 #[tokio::test]
 async fn an_add_github_already_made_settles_with_no_second_item() {
@@ -387,7 +387,7 @@ async fn an_add_github_already_made_settles_with_no_second_item() {
     assert_eq!(super_queue_len(&w.engine), 0);
 }
 
-/// ADR-0017: nothing pard sees of GitHub's auto-add stops it. A repository whose new issue
+/// ADR-0011: nothing pard sees of GitHub's auto-add stops it. A repository whose new issue
 /// GitHub's automation added is still served when GitHub leaves the next one out, as after an
 /// edit of the workflow's filter, which GitHub shows nowhere (api-proof.md › Auto-add).
 #[tokio::test]
@@ -407,7 +407,7 @@ async fn a_filter_edit_changes_nothing() {
     assert!(in_project(&w).contains(&second.node_id));
 }
 
-/// ADR-0017: a sub-issue GitHub's "Auto-add sub-issues to project" added, read before the links
+/// ADR-0011: a sub-issue GitHub's "Auto-add sub-issues to project" added, read before the links
 /// Reader knows it as one, does not stop pard adding the repository's next issue.
 #[tokio::test]
 async fn a_sub_issue_github_added_does_not_stop_later_adds() {
@@ -428,7 +428,7 @@ async fn a_sub_issue_github_added_does_not_stop_later_adds() {
     assert!(in_project(&w).contains(&next.node_id));
 }
 
-/// ADR-0017: an old issue commented on after GitHub's auto-add was set up looks new by its
+/// ADR-0011: an old issue commented on after GitHub's auto-add was set up looks new by its
 /// `updated_at`; it is still added.
 #[tokio::test]
 async fn an_old_issue_commented_after_the_workflow_date_is_still_added() {
