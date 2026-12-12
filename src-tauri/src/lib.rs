@@ -5,6 +5,7 @@
 mod comments;
 mod keychain;
 mod projects;
+mod releases;
 mod sync_loop;
 
 use std::sync::Arc;
@@ -111,6 +112,16 @@ pub enum Entity {
     Projects,
     /// Issue comments written or edited: fetched as comments.
     Comments,
+    /// Releases (drafts and published): fetched as releases (M10).
+    Releases,
+    /// Git tags: fetched as tags (M10).
+    Tags,
+    /// Repository milestones: fetched as milestones (M10).
+    Milestones,
+    /// Release comparison previews updated by `advance` (M10).
+    ReleaseComparisons,
+    /// Release generated notes updated by `advance` (M10).
+    ReleaseNotes,
 }
 
 impl Entity {
@@ -121,6 +132,11 @@ impl Entity {
             engine::Entity::Links => Entity::Links,
             engine::Entity::Projects => Entity::Projects,
             engine::Entity::Comments => Entity::Comments,
+            engine::Entity::Releases => Entity::Releases,
+            engine::Entity::Tags => Entity::Tags,
+            engine::Entity::Milestones => Entity::Milestones,
+            engine::Entity::ReleaseComparisons => Entity::ReleaseComparisons,
+            engine::Entity::ReleaseNotes => Entity::ReleaseNotes,
         }
     }
 
@@ -131,6 +147,11 @@ impl Entity {
             Entity::Links => engine::Entity::Links,
             Entity::Projects => engine::Entity::Projects,
             Entity::Comments => engine::Entity::Comments,
+            Entity::Releases => engine::Entity::Releases,
+            Entity::Tags => engine::Entity::Tags,
+            Entity::Milestones => engine::Entity::Milestones,
+            Entity::ReleaseComparisons => engine::Entity::ReleaseComparisons,
+            Entity::ReleaseNotes => engine::Entity::ReleaseNotes,
         }
     }
 }
@@ -620,6 +641,12 @@ pub struct SnapshotView {
     pub projects: Vec<ProjectView>,
     /// The chosen repositories' issue comments, by issue and then oldest first.
     pub comments: Vec<CommentView>,
+    /// The chosen repositories' releases (drafts and published, M10).
+    pub releases: Vec<releases::ReleaseView>,
+    /// The chosen repositories' git tags resolved to commit OIDs (M10).
+    pub tags: Vec<releases::TagView>,
+    /// The chosen repositories' milestones (M10).
+    pub milestones: Vec<releases::RepoMilestoneView>,
 }
 
 impl SnapshotView {
@@ -696,6 +723,9 @@ impl SnapshotView {
                     updated_at: c.updated_at,
                 })
                 .collect(),
+            releases: snapshot.releases.into_iter().map(Into::into).collect(),
+            tags: snapshot.tags.into_iter().map(Into::into).collect(),
+            milestones: snapshot.milestones.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -1334,6 +1364,7 @@ pub(crate) fn queued(app: &AppHandle, state: &App, action: engine::Action) -> Re
 
 pub(crate) fn emit_changed(app: &AppHandle, changed: &engine::Changed) {
     projects::emit_created(app, changed);
+    releases::emit_events(app, changed);
     for created in &changed.created {
         let _sent = IssueCreated {
             temporary_id: created.temporary_id.clone(),
@@ -1459,7 +1490,18 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             projects::set_auto_add,
             projects::set_initial_status,
             projects::create_project_checked,
-            projects::decline_project
+            projects::decline_project,
+            releases::request_release_comparison,
+            releases::get_release_comparison,
+            releases::request_release_notes,
+            releases::cancel_release_notes,
+            releases::get_release_notes,
+            releases::local_release_draft,
+            releases::save_local_release_draft,
+            releases::create_release_draft,
+            releases::edit_release_draft,
+            releases::publish_release,
+            releases::discard_release_draft
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
@@ -1467,7 +1509,9 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             SyncStatus,
             InitialReadProgress,
             IssueCreated,
-            projects::ProjectCreated
+            projects::ProjectCreated,
+            releases::ReleaseCreatedEvent,
+            releases::ReleaseTransitionEvent
         ])
 }
 
@@ -1741,6 +1785,7 @@ mod tests {
                 updated_at: "2026-12-09T11:00:00Z".into(),
             }],
             comment_writes: Default::default(),
+            ..engine::Snapshot::default()
         });
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(
@@ -1833,6 +1878,9 @@ mod tests {
                     "updated_at": "2026-12-09T11:00:00Z",
                     "write": null,
                 }],
+                "releases": [],
+                "tags": [],
+                "milestones": [],
             })
         );
     }
@@ -2003,6 +2051,7 @@ mod tests {
                 })
                 .collect(),
             comment_writes: Default::default(),
+            ..engine::Snapshot::default()
         };
         #[expect(
             clippy::disallowed_methods,

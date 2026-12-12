@@ -211,7 +211,11 @@ pub(crate) fn propose(
         | Action::CreateIssue { .. }
         | Action::CreateProject { .. }
         | Action::AddProjectField { .. }
-        | Action::DiscardCreate { .. } => Ok(Changed::default()),
+        | Action::DiscardCreate { .. }
+        | Action::CreateReleaseDraft { .. }
+        | Action::EditReleaseDraft { .. }
+        | Action::PublishRelease { .. }
+        | Action::DiscardReleaseDraft { .. } => Ok(Changed::default()),
     }
 }
 

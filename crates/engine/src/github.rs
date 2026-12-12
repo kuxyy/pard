@@ -4,6 +4,14 @@
 
 pub(crate) mod fake;
 pub mod real;
+pub mod releases;
+
+pub use releases::{
+    CompareCommitsQuery, CompareCommitsResult, GenerateNotesInput, GeneratedNotesResponse,
+    MILESTONES_PER_PAGE, MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery,
+    NewReleaseDraft, RELEASES_PER_PAGE, ReleasePatch, ReleasesPage, ReleasesQuery, TAGS_PER_PAGE,
+    TagsPage, TagsQuery,
+};
 
 use std::future::Future;
 use std::pin::Pin;
@@ -746,4 +754,65 @@ pub trait Github: Send + Sync {
         &self,
         project_id: String,
     ) -> BoxFuture<'_, Result<Metered<Option<RemoteProject>>, GithubError>>;
+
+    // --- Milestone 10: Releases, tags, milestones, comparison and notes ---
+
+    /// One page of repository releases (drafts and published), with `If-None-Match` ETag support.
+    fn list_releases(
+        &self,
+        query: ReleasesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<ReleasesPage>>, GithubError>>;
+
+    /// One page of repository tags resolved to commit OIDs, with `If-None-Match` ETag support.
+    fn list_tags(
+        &self,
+        query: TagsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<TagsPage>>, GithubError>>;
+
+    /// One page of repository milestones, with `If-None-Match` ETag support.
+    fn list_milestones(
+        &self,
+        query: MilestonesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<MilestonesPage>>, GithubError>>;
+
+    /// Compares commits reachable from `target_oid` absent from `base_oid` (or reachable through
+    /// `target_oid` when `base_oid` is `None`), resolving merged PRs and linked closed issues
+    /// independently of any M7 cache.
+    fn compare_release_commits(
+        &self,
+        query: CompareCommitsQuery,
+    ) -> BoxFuture<'_, Result<Metered<CompareCommitsResult>, GithubError>>;
+
+    /// Candidate issues and pull requests belonging to a GitHub milestone.
+    fn list_milestone_candidates(
+        &self,
+        query: MilestoneCandidatesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Vec<crate::releases::MilestoneCandidate>>, GithubError>>;
+
+    /// `POST /repos/{owner}/{repo}/releases/generate-notes`.
+    fn generate_release_notes(
+        &self,
+        input: GenerateNotesInput,
+    ) -> BoxFuture<'_, Result<Metered<GeneratedNotesResponse>, GithubError>>;
+
+    /// Creates a remote draft release (`draft=true`) and returns the full release object.
+    /// Not idempotent: a lost answer (`NoAnswer`) is reconciled against visible releases.
+    fn create_release_draft(
+        &self,
+        draft: NewReleaseDraft,
+    ) -> BoxFuture<'_, Result<Metered<crate::releases::RemoteRelease>, GithubError>>;
+
+    /// Patches only the supplied fields of a release (edit or publish with `draft=Some(false)`)
+    /// and returns the full release object.
+    fn update_release(
+        &self,
+        patch: ReleasePatch,
+    ) -> BoxFuture<'_, Result<Metered<crate::releases::RemoteRelease>, GithubError>>;
+
+    /// Reads a single release by numeric `database_id` to reconcile an uncertain publish.
+    fn get_release(
+        &self,
+        repo: RepoRef,
+        database_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<Option<crate::releases::RemoteRelease>>, GithubError>>;
 }

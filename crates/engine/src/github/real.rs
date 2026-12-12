@@ -18,6 +18,7 @@ mod batch;
 mod comment_writes;
 pub(crate) mod issue_fields;
 mod project_writes;
+mod releases;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, RwLock};
@@ -2682,6 +2683,70 @@ impl Github for RealGithub {
                 project_writes::parse_read_project(body, &project_id)
             })
         })
+    }
+
+    fn list_releases(
+        &self,
+        query: super::ReleasesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::ReleasesPage>>, GithubError>> {
+        Box::pin(releases::list_releases(self, query))
+    }
+
+    fn list_tags(
+        &self,
+        query: super::TagsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::TagsPage>>, GithubError>> {
+        Box::pin(releases::list_tags(self, query))
+    }
+
+    fn list_milestones(
+        &self,
+        query: super::MilestonesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::MilestonesPage>>, GithubError>> {
+        Box::pin(releases::list_milestones(self, query))
+    }
+
+    fn compare_release_commits(
+        &self,
+        query: super::CompareCommitsQuery,
+    ) -> BoxFuture<'_, Result<Metered<super::CompareCommitsResult>, GithubError>> {
+        Box::pin(releases::compare_release_commits(self, query))
+    }
+
+    fn list_milestone_candidates(
+        &self,
+        query: super::MilestoneCandidatesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Vec<crate::releases::MilestoneCandidate>>, GithubError>> {
+        Box::pin(releases::list_milestone_candidates(self, query))
+    }
+
+    fn generate_release_notes(
+        &self,
+        input: super::GenerateNotesInput,
+    ) -> BoxFuture<'_, Result<Metered<super::GeneratedNotesResponse>, GithubError>> {
+        Box::pin(releases::generate_release_notes(self, input))
+    }
+
+    fn create_release_draft(
+        &self,
+        draft: super::NewReleaseDraft,
+    ) -> BoxFuture<'_, Result<Metered<crate::releases::RemoteRelease>, GithubError>> {
+        Box::pin(releases::create_release_draft(self, draft))
+    }
+
+    fn update_release(
+        &self,
+        patch: super::ReleasePatch,
+    ) -> BoxFuture<'_, Result<Metered<crate::releases::RemoteRelease>, GithubError>> {
+        Box::pin(releases::update_release(self, patch))
+    }
+
+    fn get_release(
+        &self,
+        repo: RepoRef,
+        database_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<Option<crate::releases::RemoteRelease>>, GithubError>> {
+        Box::pin(releases::get_release(self, repo, database_id))
     }
 }
 

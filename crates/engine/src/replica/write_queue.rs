@@ -78,6 +78,15 @@ pub(crate) enum Response {
         link_project: String,
         linked_repo: RepoRef,
     },
+    /// A release draft created in pard and confirmed by GitHub (M10).
+    ReleaseDraftCreated {
+        temporary_id: String,
+        created_release: crate::releases::RemoteRelease,
+    },
+    /// A release edited or published and confirmed by GitHub (M10).
+    ReleaseUpdated {
+        updated_release: crate::releases::RemoteRelease,
+    },
 }
 
 impl Response {
@@ -91,6 +100,10 @@ impl Response {
             Response::ProjectCreated { created_project } => &created_project.id,
             Response::FieldWritten { written_field, .. } => &written_field.id,
             Response::RepositoryLinked { link_project, .. } => link_project,
+            Response::ReleaseDraftCreated {
+                created_release, ..
+            } => &created_release.node_id,
+            Response::ReleaseUpdated { updated_release } => &updated_release.node_id,
         }
     }
 
@@ -100,6 +113,10 @@ impl Response {
             Response::ProjectItem(i) => &i.updated_at,
             Response::CommentPosted { comment, .. } => &comment.updated_at,
             Response::CommentEdited { edited_comment } => &edited_comment.updated_at,
+            Response::ReleaseDraftCreated {
+                created_release, ..
+            } => &created_release.updated_at,
+            Response::ReleaseUpdated { updated_release } => &updated_release.updated_at,
             Response::CommentDeleted { .. }
             | Response::ProjectCreated { .. }
             | Response::FieldWritten { .. }
@@ -130,6 +147,55 @@ impl Response {
             }
             Response::RepositoryLinked { link_project, .. } => {
                 changed.projects.push(link_project.clone());
+            }
+            Response::ReleaseDraftCreated {
+                temporary_id,
+                created_release,
+            } => {
+                changed.releases = vec![temporary_id.clone(), created_release.node_id.clone()];
+                changed
+                    .created_releases
+                    .push(crate::releases::ReleaseCreated {
+                        temporary_id: temporary_id.clone(),
+                        node_id: created_release.node_id.clone(),
+                        database_id: created_release.database_id,
+                    });
+                changed.release_transitions.push(
+                    crate::releases::ReleaseTransition::DraftCreated {
+                        release_id: created_release.node_id.clone(),
+                        repo: created_release.repo.clone(),
+                        tag_name: created_release.tag_name.clone(),
+                        name: created_release.name.clone(),
+                        at: created_release.updated_at.clone(),
+                    },
+                );
+            }
+            Response::ReleaseUpdated { updated_release } => {
+                changed.releases.push(updated_release.node_id.clone());
+                if updated_release.draft {
+                    changed.release_transitions.push(
+                        crate::releases::ReleaseTransition::DraftUpdated {
+                            release_id: updated_release.node_id.clone(),
+                            repo: updated_release.repo.clone(),
+                            tag_name: updated_release.tag_name.clone(),
+                            name: updated_release.name.clone(),
+                            at: updated_release.updated_at.clone(),
+                        },
+                    );
+                } else {
+                    changed.release_transitions.push(
+                        crate::releases::ReleaseTransition::Published {
+                            release_id: updated_release.node_id.clone(),
+                            repo: updated_release.repo.clone(),
+                            tag_name: updated_release.tag_name.clone(),
+                            name: updated_release.name.clone(),
+                            published_at: updated_release
+                                .published_at
+                                .clone()
+                                .unwrap_or_else(|| updated_release.updated_at.clone()),
+                        },
+                    );
+                }
             }
         }
         changed
@@ -802,6 +868,28 @@ pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool,
             link_project,
             linked_repo,
         } => super::projects::apply_link(cache, &link_project, linked_repo)?,
+        Response::ReleaseDraftCreated {
+            created_release, ..
+        } => {
+            let repo = created_release.repo.clone();
+            super::releases::upsert_releases(
+                cache,
+                &repo,
+                vec![created_release],
+                Newer::OrSame,
+                false,
+            )?
+        }
+        Response::ReleaseUpdated { updated_release } => {
+            let repo = updated_release.repo.clone();
+            super::releases::upsert_releases(
+                cache,
+                &repo,
+                vec![updated_release],
+                Newer::OrSame,
+                false,
+            )?
+        }
     };
     Ok(!changed.is_empty())
 }

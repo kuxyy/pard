@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 12;
+const CACHE_SCHEMA_VERSION: i64 = 13;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -88,6 +88,62 @@ CREATE TABLE comment (
 ) STRICT;
 
 CREATE INDEX comment_by_issue ON comment (repo, issue_number);
+
+-- Releases (milestone 10): drafts and published releases per repository.
+CREATE TABLE release (
+    node_id TEXT PRIMARY KEY,
+    database_id INTEGER NOT NULL,
+    repo TEXT NOT NULL,
+    tag_name TEXT NOT NULL,
+    target_commitish TEXT NOT NULL,
+    name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    draft INTEGER NOT NULL CHECK (draft IN (0, 1)),
+    prerelease INTEGER NOT NULL CHECK (prerelease IN (0, 1)),
+    author_login TEXT NOT NULL,
+    author_avatar_url TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    published_at TEXT,
+    updated_at TEXT NOT NULL,
+    html_url TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX release_by_repo ON release (repo, published_at, created_at);
+
+-- Git tags per repository, resolved to commit OIDs. Preserves tags without releases.
+CREATE TABLE tag (
+    repo TEXT NOT NULL,
+    name TEXT NOT NULL,
+    commit_oid TEXT NOT NULL,
+    PRIMARY KEY (repo, name)
+) STRICT;
+
+-- Repository milestones, used as a starting path for release drafts.
+CREATE TABLE milestone (
+    node_id TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    state TEXT NOT NULL,
+    due_on TEXT,
+    open_issues INTEGER NOT NULL,
+    closed_issues INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (repo, number)
+) STRICT;
+
+-- Cached release comparison previews, keyed by (repo, base_oid, target_oid, milestone_id).
+-- Invalidated whenever a referenced tag moves to a new commit OID.
+CREATE TABLE release_comparison (
+    cache_key TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    base_oid TEXT,
+    target_oid TEXT NOT NULL,
+    milestone_id TEXT,
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+) STRICT;
 
 -- Where each Reader stopped, per scope (a repository, a Project). It lives in the cache on
 -- purpose: when the cache is rebuilt, the Readers start over with a full read.

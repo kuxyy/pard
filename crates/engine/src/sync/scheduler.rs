@@ -23,7 +23,7 @@ use crate::model::RepoRef;
 use crate::replica::{self, Changed};
 
 use super::budget::{self, Budget, MINUTE_MS};
-use super::{OnPage, Read, SoFar, SyncError, comments, issues, links, project_items};
+use super::{OnPage, Read, SoFar, SyncError, comments, issues, links, project_items, releases};
 
 /// Whether the user is looking at the app (ADR-0004 point 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +66,9 @@ pub(crate) enum Scope {
     ProjectItems(String),
     Comments(RepoRef),
     Links(RepoRef),
+    Releases(RepoRef),
+    Tags(RepoRef),
+    Milestones(RepoRef),
 }
 
 /// Issues, comments and Project items: an agent's change shows up within 30 s while focused (PRD), so
@@ -89,6 +92,9 @@ impl Scope {
             }
             Scope::Comments(repo) => format!("comments of {}", repo.full_name()),
             Scope::Links(repo) => format!("links of {}", repo.full_name()),
+            Scope::Releases(repo) => format!("releases of {}", repo.full_name()),
+            Scope::Tags(repo) => format!("tags of {}", repo.full_name()),
+            Scope::Milestones(repo) => format!("milestones of {}", repo.full_name()),
         }
     }
 
@@ -99,21 +105,44 @@ impl Scope {
             Scope::ProjectItems(project) => (project_items::READER, project.clone()),
             Scope::Comments(repo) => (comments::READER, repo.full_name()),
             Scope::Links(repo) => (links::READER, repo.full_name()),
+            Scope::Releases(repo) => (releases::RELEASES_READER, repo.full_name()),
+            Scope::Tags(repo) => (releases::TAGS_READER, repo.full_name()),
+            Scope::Milestones(repo) => (releases::MILESTONES_READER, repo.full_name()),
         }
+    }
+
+    /// Whether its first read is shown as initial-read progress. Releases, tags and milestones
+    /// are long-interval background reads (milestone 10) and never hold up the issue list.
+    fn shows_initial_progress(&self) -> bool {
+        !matches!(
+            self,
+            Scope::Releases(_) | Scope::Tags(_) | Scope::Milestones(_)
+        )
     }
 
     /// The limit its reads spend.
     fn resource(&self) -> RateResource {
         match self {
-            Scope::Issues(_) | Scope::ProjectItems(_) | Scope::Comments(_) => RateResource::Rest,
+            Scope::Issues(_)
+            | Scope::ProjectItems(_)
+            | Scope::Comments(_)
+            | Scope::Releases(_)
+            | Scope::Tags(_)
+            | Scope::Milestones(_) => RateResource::Rest,
             Scope::Links(_) => RateResource::Graphql,
         }
     }
 
     fn base_interval(&self, attention: Attention) -> i64 {
         match (self, attention) {
-            (Scope::Links(_), Attention::Focused) => LINKS_FOCUSED_MS,
-            (Scope::Links(_), Attention::Background) => LINKS_BACKGROUND_MS,
+            (
+                Scope::Links(_) | Scope::Releases(_) | Scope::Tags(_) | Scope::Milestones(_),
+                Attention::Focused,
+            ) => LINKS_FOCUSED_MS,
+            (
+                Scope::Links(_) | Scope::Releases(_) | Scope::Tags(_) | Scope::Milestones(_),
+                Attention::Background,
+            ) => LINKS_BACKGROUND_MS,
             (_, Attention::Focused) => FOCUSED_MS,
             (_, Attention::Background) => BACKGROUND_MS,
         }
@@ -175,7 +204,12 @@ impl Scheduler {
     pub(crate) fn describe(&self, scope: &Scope) -> String {
         let title = match scope {
             Scope::ProjectItems(project) => self.titles.get(project).map(String::as_str),
-            Scope::Issues(_) | Scope::Comments(_) | Scope::Links(_) => None,
+            Scope::Issues(_)
+            | Scope::Comments(_)
+            | Scope::Links(_)
+            | Scope::Releases(_)
+            | Scope::Tags(_)
+            | Scope::Milestones(_) => None,
         };
         scope.describe(title)
     }
@@ -212,6 +246,7 @@ impl Scheduler {
         let all: Vec<InitialRead> = self
             .scopes
             .iter()
+            .filter(|scope| scope.shows_initial_progress())
             .map(|scope| {
                 let (phase, so_far) = match reading {
                     Some((current, so_far)) if current == scope => (InitialPhase::Reading, so_far),
@@ -306,6 +341,11 @@ impl Scheduler {
             }
             Scope::Comments(repo) => comments::read(github, cache, repo, on_page).await,
             Scope::Links(repo) => links::read(github, cache, repo, on_page).await,
+            Scope::Releases(repo) => releases::read_releases(github, cache, repo, on_page).await,
+            Scope::Tags(repo) => releases::read_tags(github, cache, repo, on_page).await,
+            Scope::Milestones(repo) => {
+                releases::read_milestones(github, cache, repo, on_page).await
+            }
         }
     }
 

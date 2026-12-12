@@ -23,6 +23,7 @@ use crate::model::{
 };
 
 mod projects;
+mod releases;
 
 #[derive(Default)]
 pub struct FakeGithub {
@@ -86,6 +87,8 @@ struct State {
     clock_behind_ms: i64,
     /// Project writes (`fake::projects`).
     project_writes: projects::ProjectWrites,
+    /// Release, tag, milestone, comparison and notes state (`fake::releases`).
+    releases: BTreeMap<RepoRef, releases::RepoReleases>,
     /// Monotonic revisions for O(1) 304 ETag caching across unchanged polls.
     project_rev: u64,
     write_rev: u64,
@@ -1352,6 +1355,70 @@ impl Github for FakeGithub {
         project_id: String,
     ) -> BoxFuture<'_, Result<Metered<Option<RemoteProject>>, GithubError>> {
         Box::pin(async move { Ok(self.lock().read_project(&project_id)) })
+    }
+
+    fn list_releases(
+        &self,
+        query: super::ReleasesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::ReleasesPage>>, GithubError>> {
+        Box::pin(async move { releases::list_releases(self, query) })
+    }
+
+    fn list_tags(
+        &self,
+        query: super::TagsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::TagsPage>>, GithubError>> {
+        Box::pin(async move { releases::list_tags(self, query) })
+    }
+
+    fn list_milestones(
+        &self,
+        query: super::MilestonesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::MilestonesPage>>, GithubError>> {
+        Box::pin(async move { releases::list_milestones(self, query) })
+    }
+
+    fn compare_release_commits(
+        &self,
+        query: super::CompareCommitsQuery,
+    ) -> BoxFuture<'_, Result<Metered<super::CompareCommitsResult>, GithubError>> {
+        Box::pin(async move { releases::compare_release_commits(self, query) })
+    }
+
+    fn list_milestone_candidates(
+        &self,
+        query: super::MilestoneCandidatesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Vec<crate::releases::MilestoneCandidate>>, GithubError>> {
+        Box::pin(async move { releases::list_milestone_candidates(self, query) })
+    }
+
+    fn generate_release_notes(
+        &self,
+        input: super::GenerateNotesInput,
+    ) -> BoxFuture<'_, Result<Metered<super::GeneratedNotesResponse>, GithubError>> {
+        Box::pin(async move { releases::generate_release_notes(self, input) })
+    }
+
+    fn create_release_draft(
+        &self,
+        draft: super::NewReleaseDraft,
+    ) -> BoxFuture<'_, Result<Metered<crate::releases::RemoteRelease>, GithubError>> {
+        Box::pin(async move { releases::create_release_draft(self, draft) })
+    }
+
+    fn update_release(
+        &self,
+        patch: super::ReleasePatch,
+    ) -> BoxFuture<'_, Result<Metered<crate::releases::RemoteRelease>, GithubError>> {
+        Box::pin(async move { releases::update_release(self, patch) })
+    }
+
+    fn get_release(
+        &self,
+        repo: RepoRef,
+        database_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<Option<crate::releases::RemoteRelease>>, GithubError>> {
+        Box::pin(async move { releases::get_release(self, repo, database_id) })
     }
 }
 
