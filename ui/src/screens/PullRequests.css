@@ -1,0 +1,320 @@
+/*
+ * PR list and detail (milestone 7). The list follows the issue list's measurements (44 px rows,
+ * 36 px group headers); the detail uses the issue detail's column. Semantic tokens only.
+ */
+
+.pr-screen {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.pr-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.pr-list.covered {
+  visibility: hidden;
+}
+
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-panel);
+}
+
+.segment {
+  height: 26px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.segment.on {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+.segment:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.pr-rows {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.pr-rows:focus {
+  outline: none;
+}
+
+.pr-group-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.pr-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.4;
+  cursor: default;
+}
+
+.pr-row:hover {
+  background: var(--bg-hover);
+}
+
+.pr-row.active {
+  background: var(--bg-selected);
+}
+
+.pr-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-repo,
+.pr-author,
+.pr-reviews {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pr-checks {
+  display: inline-flex;
+}
+
+.check-icon.success {
+  color: var(--check-success);
+}
+
+.check-icon.failure {
+  color: var(--check-failure);
+}
+
+.check-icon.running {
+  color: var(--check-running);
+}
+
+.check-icon.skipped,
+.check-icon.none {
+  color: var(--check-skipped);
+}
+
+.check-icon.queued {
+  color: var(--check-queued);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The detail covers the list, which keeps its state. */
+.pr-detail {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  background: var(--bg-app);
+}
+
+.pr-detail .detail-main {
+  flex: 1;
+}
+
+.pr-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.pr-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+}
+
+.pr-confirm p {
+  flex: 1;
+  margin: 0;
+}
+
+.pr-closes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.side-link.inline {
+  width: auto;
+}
+
+.pr-body-text {
+  white-space: pre-wrap;
+}
+
+.pr-section {
+  margin-top: 28px;
+}
+
+.pr-section .detail-section-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.check-list,
+.review-list,
+.file-list,
+.timeline-list,
+.linked-prs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.check-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 13px;
+}
+
+.check-provider,
+.check-note {
+  font-size: 12px;
+}
+
+.check-steps {
+  display: inline-flex;
+  flex-basis: 100%;
+  gap: 6px;
+  padding-left: 22px;
+  color: var(--check-failure);
+  font-size: 12px;
+}
+
+.check-step {
+  color: var(--text-primary);
+}
+
+.review-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 13px;
+}
+
+.review-author {
+  font-weight: 500;
+}
+
+.review-body {
+  flex-basis: 100%;
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.review-box {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.review-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.file-item {
+  display: flex;
+  gap: 10px;
+  padding: 3px 0;
+  font-size: 12px;
+}
+
+.file-path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.file-added {
+  color: var(--check-success);
+}
+
+.file-removed {
+  color: var(--check-failure);
+}
+
+.timeline-list {
+  margin: 12px 0;
+  font-size: 12px;
+}
+
+/* Linked pull requests in the issue detail's side panel. */
+.linked-pr {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0;
+}
+
+.linked-pr-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.linked-pr .check-list {
+  padding-left: 4px;
+}

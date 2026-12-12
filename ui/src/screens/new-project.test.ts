@@ -50,7 +50,7 @@ test("the checked repositories come from the picker's keys, in order", () => {
 });
 
 test("the open issues are counted only once every repository was read", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [
       issue(1),
       issue(2, { state: "Closed" }),

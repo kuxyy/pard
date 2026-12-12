@@ -42,6 +42,23 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   set_initial_status: null,
   create_project_checked: true,
   decline_project: null,
+  // Pull requests: the engine told what is on screen and who the agents are; no detail read yet;
+  // empty drafts; writes queued.
+  set_visible_prs: null,
+  set_known_agents: null,
+  pr_detail: null,
+  request_pr_detail: null,
+  pr_checks: [],
+  pr_comment_draft: "",
+  set_pr_comment_draft: null,
+  pr_review_draft: "",
+  set_pr_review_draft: null,
+  post_pr_comment: null,
+  submit_pr_review: null,
+  set_pr_draft: true,
+  retry_failed_check: true,
+  merge_pr: true,
+  delete_pr_branch: true,
 };
 
 /** One command call the page made, with its arguments. */
@@ -119,9 +136,10 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
             throw (answer as Failure).$error;
           }
           state.answeredAt[cmd] = performance.now();
-          // A snapshot written before comments existed holds none.
-          if ((cmd === "snapshot" || cmd === "fetch") && answer !== null && typeof answer === "object" && !("comments" in answer)) {
-            return { ...answer, comments: [] };
+          // A snapshot written before comments or pull requests existed holds none.
+          if ((cmd === "snapshot" || cmd === "fetch") && answer !== null && typeof answer === "object") {
+            const snapshot = answer as Record<string, unknown>;
+            return { comments: [], pull_requests: [], ...snapshot };
           }
           return answer;
         },
@@ -163,7 +181,7 @@ export async function calls(page: Page, cmd: string): Promise<Call[]> {
 }
 
 /** What `snapshot` and `fetch` answer when the cache holds nothing. */
-export const EMPTY_SNAPSHOT = { issues: [], project_items: [], projects: [], comments: [] };
+export const EMPTY_SNAPSHOT = { issues: [], project_items: [], projects: [], comments: [], pull_requests: [] };
 
 /** Comment `id` on issue `number` of kuxyy/pard as `snapshot` and `fetch` return it. */
 export function commentView(id: number, number: number, body = `Comment ${id}`, minute = 0) {

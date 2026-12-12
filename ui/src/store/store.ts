@@ -4,6 +4,7 @@ import type {
   IssueView_Serialize,
   ProjectItemView_Serialize,
   ProjectView_Serialize,
+  PullRequestSummaryView_Serialize,
   SnapshotView_Serialize,
 } from "../ipc/bindings.ts";
 
@@ -15,6 +16,8 @@ export type Project = ProjectView_Serialize;
 export type Snapshot = SnapshotView_Serialize;
 /** A comment on an issue; its issue is `repo` and `issue_number`. */
 export type Comment = CommentView_Serialize;
+/** A pull request summary: open ones carry their group; closed and merged ones stay by id. */
+export type PullRequest = PullRequestSummaryView_Serialize;
 
 /**
  * The workspace entities in memory (ADR-0006): loaded once from the engine's `snapshot`, then
@@ -31,9 +34,17 @@ export interface Store {
   readonly projects: ReadonlyMap<string, Project>;
   /** By `node_id`; read them by issue with `commentsOfIssue`. */
   readonly comments: ReadonlyMap<string, Comment>;
+  /** By `node_id`, most recently updated first for what the snapshot loaded. */
+  readonly pullRequests: ReadonlyMap<string, PullRequest>;
 }
 
-export const EMPTY_STORE: Store = { issues: new Map(), items: new Map(), projects: new Map(), comments: new Map() };
+export const EMPTY_STORE: Store = {
+  issues: new Map(),
+  items: new Map(),
+  projects: new Map(),
+  comments: new Map(),
+  pullRequests: new Map(),
+};
 
 /** A store with exactly what the snapshot holds. */
 export function loadStore(snapshot: Snapshot): Store {
@@ -42,6 +53,7 @@ export function loadStore(snapshot: Snapshot): Store {
     items: new Map(snapshot.project_items.map((p) => [p.node_id, p])),
     projects: new Map(snapshot.projects.map((p) => [p.id, p])),
     comments: new Map(snapshot.comments.map((c) => [c.node_id, c])),
+    pullRequests: new Map(snapshot.pull_requests.map((p) => [p.node_id, p])),
   };
 }
 
@@ -62,6 +74,11 @@ export function applyFetched(store: Store, entity: Entity, ids: readonly string[
       return { ...store, issues: patch(store.issues, ids, fetched.issues, (i) => i.node_id) };
     case "Comments":
       return { ...store, comments: patch(store.comments, ids, fetched.comments, (c) => c.node_id) };
+    case "PullRequests":
+      return {
+        ...store,
+        pullRequests: patch(store.pullRequests, ids, fetched.pull_requests, (p) => p.node_id),
+      };
   }
 }
 
@@ -86,6 +103,24 @@ function patch<T>(
 /** Every issue, in repository and number order for what the snapshot loaded; new ones at the end. */
 export function allIssues(store: Store): Issue[] {
   return [...store.issues.values()];
+}
+
+/** How people name a pull request: `owner/name#12`. */
+export function prKey(pr: Pick<PullRequest, "repo" | "number">): string {
+  return `${pr.repo}#${pr.number}`;
+}
+
+/** A pull request by its key, `owner/name#12`. */
+export function prByKey(store: Store, key: string): PullRequest | undefined {
+  return index(byPrKey, store.pullRequests, (prs) => new Map([...prs.values()].map((p) => [prKey(p), p]))).get(key);
+}
+
+/**
+ * The pull requests that close the issue `nodeId` (`Closes #12` and the like), each as its
+ * current summary: open first, then by number.
+ */
+export function pullRequestsOfIssue(store: Store, nodeId: string): readonly PullRequest[] {
+  return index(byClosedIssue, store.pullRequests, groupByClosedIssue).get(nodeId) ?? [];
 }
 
 /** Every chosen Project, in source order for what the snapshot loaded; new ones at the end. */
@@ -161,6 +196,8 @@ export function commentsOfIssue(store: Store, key: string): readonly Comment[] {
 // makes a new map, so they never go stale.
 const byKey = new WeakMap<ReadonlyMap<string, Issue>, Map<string, Issue>>();
 const byIssue = new WeakMap<ReadonlyMap<string, ProjectItem>, Map<string, ProjectItem[]>>();
+const byPrKey = new WeakMap<ReadonlyMap<string, PullRequest>, Map<string, PullRequest>>();
+const byClosedIssue = new WeakMap<ReadonlyMap<string, PullRequest>, Map<string, PullRequest[]>>();
 // By issue key, filled as issues are asked for.
 const byIssueKey = new WeakMap<ReadonlyMap<string, Comment>, Map<string, Comment[]>>();
 
@@ -181,6 +218,21 @@ function groupByIssue(items: ReadonlyMap<string, ProjectItem>): Map<string, Proj
     if (group) group.push(item);
     else groups.set(item.content_id, [item]);
   }
+  return groups;
+}
+
+function groupByClosedIssue(prs: ReadonlyMap<string, PullRequest>): Map<string, PullRequest[]> {
+  const groups = new Map<string, PullRequest[]>();
+  for (const pr of prs.values()) {
+    for (const issueId of pr.closing_issue_ids) {
+      const group = groups.get(issueId);
+      if (group) group.push(pr);
+      else groups.set(issueId, [pr]);
+    }
+  }
+  const order = (a: PullRequest, b: PullRequest) =>
+    a.state === b.state ? a.number - b.number : a.state === "open" ? -1 : b.state === "open" ? 1 : 0;
+  for (const group of groups.values()) group.sort(order);
   return groups;
 }
 

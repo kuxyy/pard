@@ -44,7 +44,7 @@ test("only the texts that differ are sent, and nothing when none does", () => {
 });
 
 test("an edit and a close show at once, waiting for GitHub", () => {
-  const store = loadStore({ issues: [issue(1), issue(2)], project_items: [], projects: [], comments: [] });
+  const store = loadStore({ issues: [issue(1), issue(2)], project_items: [], projects: [], comments: [], pull_requests: [] });
 
   const edited = withText(store, "I_1", { title: "Renamed", body: null });
   assert.equal(edited.issues.get("I_1")?.title, "Renamed");
@@ -65,7 +65,7 @@ test("a new issue cannot be changed before GitHub gives it its number", () => {
 });
 
 test("bulkStatePlan closes when any eligible issue is open, reopens when all are closed, and skips new issues", () => {
-  const s = loadStore({
+  const s = loadStore({ pull_requests: [],
     comments: [],
     issues: [
       issue(1, { state: "Open" }),

@@ -24,7 +24,7 @@ import {
 const keys = { key: "", ctrlKey: false, metaKey: false, altKey: false };
 
 function store() {
-  return loadStore({
+  return loadStore({ pull_requests: [],
     issues: [issue(1), issue(2)],
     project_items: [],
     projects: [],
@@ -128,10 +128,10 @@ test("runCommentWrite releases the Pending overlay before refreshing on a no-op 
   let state: StoreState | undefined;
   const sync = storeSync(
     {
-      snapshot: () => Promise.resolve({ issues: [issue(1)], project_items: [], projects: [], comments: [canonical] }),
+      snapshot: () => Promise.resolve({ issues: [issue(1)], project_items: [], projects: [], comments: [canonical], pull_requests: [] }),
       fetch: () => {
         fetchCount++;
-        return Promise.resolve({ issues: [], project_items: [], projects: [], comments: [canonical] });
+        return Promise.resolve({ issues: [], project_items: [], projects: [], comments: [canonical], pull_requests: [] });
       },
     },
     (s) => (state = s),

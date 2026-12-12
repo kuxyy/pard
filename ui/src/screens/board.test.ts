@@ -31,7 +31,7 @@ const INFRA = project("PVT_infra", "Infra", {
 });
 
 test("buildColumns keeps empty Project status columns in order and appends No status and Closed when present", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [
       issue(1, { updated_at: "2026-12-09T00:00:00Z" }),
       issue(2, { updated_at: "2026-12-08T00:00:00Z" }),
@@ -61,7 +61,7 @@ test("buildColumns keeps empty Project status columns in order and appends No st
 });
 
 test("board keyboard navigation moves vertically within a column and horizontally across non-empty columns", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [
       issue(1, { updated_at: "2026-12-09T00:00:00Z" }),
       issue(2, { updated_at: "2026-12-08T00:00:00Z" }),
@@ -94,7 +94,7 @@ test("board keyboard navigation moves vertically within a column and horizontall
 });
 
 test("adjacentMoveTarget skips non-droppable Closed column", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1), issue(2, { state: "Closed" })],
     project_items: [item(1, "PVT_roadmap", { Status: "Done" })],
     projects: [ROADMAP],
@@ -105,7 +105,7 @@ test("adjacentMoveTarget skips non-droppable Closed column", () => {
 });
 
 test("planBoardMove resolves the right Project optionId and guards invalid drops", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1), issue(2)],
     project_items: [item(1, "PVT_roadmap", { Status: "Todo" })],
     projects: [ROADMAP],
@@ -154,7 +154,7 @@ test("planBoardMove resolves the right Project optionId and guards invalid drops
 });
 
 test("single-Project scope targets that Project's optionId even when the issue is in multiple Projects", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1)],
     project_items: [
       item(1, "PVT_roadmap", { Status: "Todo" }),
@@ -181,7 +181,7 @@ test("cross-project drop rejects moving an issue into a status with no match in 
   const customOnly = project("PVT_custom", "Custom", {
     status: [["OnlyCustom", "Backlog"]],
   });
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1)],
     project_items: [item(1, "PVT_custom", { Status: "OnlyCustom" })],
     projects: [ROADMAP, customOnly],

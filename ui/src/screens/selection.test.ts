@@ -20,7 +20,7 @@ const P1 = project("P1", "Roadmap", {
 });
 
 function sampleRows() {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     comments: [],
     issues: [
       issue(1, { updated_at: "2026-12-09T05:00:00Z" }),
