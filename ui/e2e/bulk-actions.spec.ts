@@ -80,7 +80,7 @@ const CROSS_PROJECT = {
 };
 
 const issues = (page: Page) => page.getByRole("listbox", { name: "Issues" });
-const focused = (page: Page) => issues(page).locator('[role="option"][aria-selected="true"]');
+const focused = (page: Page) => issues(page).locator('[role="option"].active');
 const checkedRows = (page: Page) => issues(page).locator('[role="option"][data-checked="true"]');
 const row = (page: Page, n: number) => issues(page).locator(`[data-key="kuxyy/pard#${n}"]`);
 const bar = (page: Page) => page.getByRole("toolbar", { name: "Bulk actions" });
@@ -227,16 +227,7 @@ test("partial bulk failure rolls back only failed items and shows the reason", a
   await expect(focused(page)).toBeVisible();
 
   // Make set_issue_field fail only for I_2, while I_1 succeeds.
-  await page.evaluate(() => {
-    const tauri = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
-    const orig = tauri.invoke;
-    tauri.invoke = async (cmd, args) => {
-      if (cmd === "set_issue_field" && args?.issueId === "I_2") {
-        throw "Roadmap write denied";
-      }
-      return orig(cmd, args);
-    };
-  });
+  await answer(page, "set_issue_field", { $byIssue: { I_2: failure("Roadmap write denied") }, fallback: true });
   await answer(page, "fetch", {
     issues: [],
     project_items: [SMALL.project_items[1]],

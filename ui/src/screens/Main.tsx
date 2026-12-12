@@ -1,3 +1,5 @@
+import { MembershipMenu, type MembershipTarget } from "./MembershipMenu.tsx";
+import { isPaletteShortcut } from "./command-palette.ts";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { commands, type InitialReadView, type PriorityIconsView, type SourcesView, type SyncStatus } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
@@ -66,20 +68,6 @@ interface Props {
   follow: (key: string) => string | undefined;
   /** A line at the top of the sync status: the Project just created in pard. */
   notice?: ReactNode;
-  /**
-   * `L` on the list (selected issues, or the focused one) or in the detail: opens the labels
-   * menu when wired by the app. `keys` is non-empty, in list order.
-   */
-  onEditLabels?: (keys: string[], anchor: Anchor) => void;
-  /**
-   * `A` on the list (selected issues, or the focused one) or in the detail: opens the assignees
-   * menu when wired by the app. `keys` is non-empty, in list order.
-   */
-  onEditAssignees?: (keys: string[], anchor: Anchor) => void;
-  /** Reports visible selected issue keys in list order whenever selection changes. */
-  onSelectionChange?: (keys: readonly string[]) => void;
-  /** Pauses list and detail keys while an external overlay (such as the command palette) is open. */
-  keysOff?: boolean;
 }
 
 /** The start screen: the issue list, with what is synced and how the sync is doing below it. */
@@ -96,10 +84,6 @@ export function Main({
   onPriorityIcons,
   follow,
   notice,
-  onEditLabels,
-  onEditAssignees,
-  onSelectionChange,
-  keysOff = false,
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
@@ -137,20 +121,20 @@ export function Main({
     },
     [current, projectOrder],
   );
-  const editLabels = useCallback(
-    (keys: string[], anchor: Element | null) => {
-      onEditLabels?.(keys, anchorOf(anchor));
-    },
-    [onEditLabels],
-  );
-  const editAssignees = useCallback(
-    (keys: string[], anchor: Element | null) => {
-      onEditAssignees?.(keys, anchorOf(anchor));
-    },
-    [onEditAssignees],
-  );
+  const [membership, setMembership] = useState<MembershipTarget | null>(null);
+  const editMembership = useCallback((field: MembershipTarget["field"], keys: string[], anchor: Element | null) => {
+    const issues = keys.flatMap((key) => issueByKey(current, key) ?? []);
+    const why = issues.map(cannotWrite).find((reason) => reason !== null);
+    if (why || !issues.length) {
+      setEditing({ plan: { kind: "note", text: why ?? "Issue no longer available." }, anchor: anchorOf(anchor) });
+      return;
+    }
+    returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setMembership({ field, issues, anchor: anchorOf(anchor) });
+  }, [current]);
   const closeEditing = useCallback(() => {
     setEditing(null);
+    setMembership(null);
     returnTo.current?.focus();
   }, []);
   const dismissNote = useCallback(() => setEditing(null), []);
@@ -400,11 +384,26 @@ export function Main({
     if (from !== null && replaced !== undefined) discard(issueKey(replaced), from.next);
   };
 
+  const [palette, setPalette] = useState(false);
+  const busy = creating !== null || discarding !== null || editingText || membership !== null || editing?.plan.kind === "menu";
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (!isPaletteShortcut(event) || event.defaultPrevented || busy || palette) return;
+      event.preventDefault();
+      setPalette(true);
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [busy, palette]);
+
   return (
     <main className="screen main">
       <header className="bar">
         <h1 className="title2">pard</h1>
         <span className="spacer" />
+        <button type="button" className="button secondary" disabled={busy} onClick={() => setPalette(true)}>
+          Commands <kbd className="key">Ctrl</kbd><kbd className="key">K</kbd>
+        </button>
         <button type="button" className="button secondary" onClick={onOpenSources}>
           Sources <kbd className="key">Ctrl</kbd>
           <kbd className="key">,</kbd>
@@ -420,17 +419,20 @@ export function Main({
           projectOrder={projectOrder}
           onOpen={onOpenIssue}
           onEditField={editField}
-          onEditLabels={editLabels}
-          onEditAssignees={editAssignees}
+          onEditLabels={(keys, el) => editMembership("labels", keys, el)}
+          onEditAssignees={(keys, el) => editMembership("assignees", keys, el)}
           open={detail === null ? null : openIssue}
           onClose={onCloseIssue}
           onEditIssue={editIssue}
           onCreate={startCreate}
           onToggleState={toggleState}
-          onSelectionChange={onSelectionChange}
+          palette={palette}
+          onClosePalette={() => setPalette(false)}
+          onOpenSources={onOpenSources}
+          onSignOut={onSignOut}
           onReopen={reopen}
           onDiscard={askDiscard}
-          keysOff={keysOff || creating !== null || discarding !== null || editingText}
+          keysOff={busy}
           reveal={reveal}
           priorityIcons={priorityIcons}
           onPriorityIcons={onPriorityIcons}
@@ -462,6 +464,7 @@ export function Main({
             detail={detail}
             onOpen={onOpenIssue}
             onBack={onCloseIssue}
+            onMembership={(field, anchor) => editMembership(field, [openIssue], anchor)}
             onEdit={(role, anchor) => editField([openIssue], role, anchor)}
             priorityIcons={priorityIcons}
             commentWrites={commentWrites}
@@ -485,6 +488,7 @@ export function Main({
           <ConfirmDiscard onDiscard={() => discard(discarding.key, discarding.next)} onCancel={keepIt} />
         )}
       </div>
+      {membership && <MembershipMenu target={membership} store={store} onClose={closeEditing} onProblem={say} />}
       {editing?.plan.kind === "menu" && (
         <FieldMenu
           key={editing.plan.target.menuKey}

@@ -1,3 +1,5 @@
+import { CommandPalette } from "./CommandPalette.tsx";
+import type { ActionTarget } from "./command-palette.ts";
 import {
   useCallback,
   useEffect,
@@ -77,8 +79,10 @@ interface Props {
   onCreate: () => void;
   /** `Shift+C` on the list (selected or focused) or in the detail: closes or reopens issues. */
   onToggleState: (keys: string[], anchor: Element | null) => void;
-  /** Reports the visible selected issue keys in list order whenever selection changes. */
-  onSelectionChange?: (keys: readonly string[]) => void;
+  palette: boolean;
+  onClosePalette: () => void;
+  onOpenSources: () => void;
+  onSignOut: () => void;
   /**
    * `Enter` on a new issue GitHub refused, focused in the list or open in the detail: the
    * new-issue form again. `next` is where the focus goes if it leaves the list.
@@ -128,7 +132,7 @@ export function IssueList({
   onEditIssue,
   onCreate,
   onToggleState,
-  onSelectionChange,
+  palette, onClosePalette, onOpenSources, onSignOut,
   onReopen,
   onDiscard,
   keysOff,
@@ -191,9 +195,6 @@ export function IssueList({
     () => selectedKeys.some((k) => issueByKey(store, k)?.state === "Open"),
     [selectedKeys, store],
   );
-  useEffect(() => {
-    onSelectionChange?.(selectedKeys);
-  }, [onSelectionChange, selectedKeys]);
   const now = useMemo(() => new Date(), []);
   const refusedNew = useCallback(
     (key: string) => {
@@ -260,7 +261,7 @@ export function IssueList({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (keysOff) return;
+      if (keysOff || palette) return;
       const target = e.target instanceof HTMLElement ? e.target : null;
       if (open !== null) {
         const action = detailAction(e, isTyping(target));
@@ -440,6 +441,7 @@ export function IssueList({
     activeRow,
     refusedNew,
     keysOff,
+    palette,
   ]);
 
   const { start, end } = visibleRange(offsets, scrollTop, viewport, OVERSCAN);
@@ -449,9 +451,70 @@ export function IssueList({
     if (row) rendered.push({ row, index });
   }
 
+  const key = open ?? activeKey;
+  const issue = key ? issueByKey(store, key) : undefined;
+  const targets = (target: ActionTarget) => target.kind === "bulk" ? selectedKeys : [target.key];
+  const step = (by: 1 | -1) => {
+    if (open === null) setFocused(moveFocus(rows, activeKey, by));
+    else {
+      const next = stepOpen(rows, open, by);
+      if (next) onOpen(next);
+    }
+  };
+  const openKeys = selectedKeys.filter((id) => issueByKey(store, id)?.state === "Open");
+  const closedKeys = selectedKeys.filter((id) => issueByKey(store, id)?.state === "Closed");
+
   return (
-    // Covered, not unmounted: `visibility: hidden` keeps the scroll and the row heights, and takes
-    // the list out of the focus order and the accessibility tree.
+    <>
+    {palette && <CommandPalette
+      open
+      onClose={onClosePalette}
+      context={{
+        screen: covered ? "detail" : "list",
+        activeIssueKey: key,
+        activeIssueState: issue?.state === "Closed" ? "CLOSED" : "OPEN",
+        activeIssueRefused: issue && isRefusedNew(issue),
+        selectedCount: covered ? 0 : selectedKeys.length,
+        visibleIssueCount: shown.length,
+        hasActiveFilters: filters.text !== "" || filters.priority !== null || filters.cycle !== null || filters.label !== null,
+        priorityIcons,
+      }}
+      actions={{
+        onCreateIssue: onCreate,
+        onOpenIssue: onOpen,
+        onEditIssue,
+        onToggleIssueState: (id) => onToggleState([id], null),
+        onCommentIssue: (id) => {
+          if (!covered) onOpen(id);
+          requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".issue-detail .comment-input")?.focus());
+        },
+        onReopenRefusedIssue: (id) => onReopen(id, neighbour(rows, id)),
+        onDiscardRefusedIssue: (id) => onDiscard(id, neighbour(rows, id)),
+        onChangeStatus: (target) => onEditField(targets(target), "Status", null),
+        onChangePriority: (target) => onEditField(targets(target), "Priority", null),
+        onChangeLabels: (target) => onEditLabels?.(targets(target), null),
+        onChangeAssignees: (target) => onEditAssignees?.(targets(target), null),
+        onToggleSelectIssue: (id) => setSelection((prev) => toggleSelection(prev, id)),
+        onSelectAllIssues: () => {
+          const keys = new Set(shown.map((item) => item.key));
+          setSelection({ keys, anchor: activeKey, rangeBase: keys });
+        },
+        onClearSelection: () => setSelection(clearSelection()),
+        onBulkCloseIssues: openKeys.length ? () => onToggleState(openKeys, null) : undefined,
+        onBulkReopenIssues: closedKeys.length ? () => onToggleState(closedKeys, null) : undefined,
+        onFocusSearch: () => search.current?.focus(),
+        onClearFilters: () => filter(NO_FILTERS),
+        onGoToIssues: onClose,
+        onGoToSources: onOpenSources,
+        onBackToList: onClose,
+        onNextIssue: () => step(1),
+        onPreviousIssue: () => step(-1),
+        onSetPriorityIcons: onPriorityIcons,
+        onSignOut,
+      }}
+    />}
+    {/* Covered, not unmounted: `visibility: hidden` keeps the scroll and the row heights, and takes
+    // the list out of the focus order and the accessibility tree. */}
     <section
       className={`issue-list${covered ? " covered" : ""}${selectedKeys.length > 0 ? " selecting" : ""}`}
       aria-label="Issue list"
@@ -585,6 +648,7 @@ export function IssueList({
         className="issue-scroller"
         role="listbox"
         aria-label="Issues"
+          aria-multiselectable={selectedKeys.length > 0}
         tabIndex={0}
         aria-activedescendant={active >= 0 ? rowId(active) : undefined}
         onScroll={(e: UIEvent<HTMLDivElement>) => setScrollTop(e.currentTarget.scrollTop)}
@@ -618,6 +682,7 @@ export function IssueList({
                 top={offsets[index] ?? 0}
                 active={index === active}
                 checked={selectedSet.has(row.item.key)}
+                selecting={selectedKeys.length > 0}
                 date={shortDate(row.item.issue.updated_at, now)}
                 priorityIcons={priorityIcons}
                 onFocus={() => {
@@ -645,6 +710,7 @@ export function IssueList({
         </div>
       </div>
     </section>
+    </>
   );
 }
 
@@ -661,6 +727,7 @@ interface RowProps {
   top: number;
   active: boolean;
   checked: boolean;
+  selecting: boolean;
   date: string;
   priorityIcons: PriorityIconsView;
   onFocus: () => void;
@@ -678,6 +745,7 @@ function IssueRow({
   top,
   active,
   checked,
+  selecting,
   date,
   priorityIcons,
   onFocus,
@@ -693,7 +761,7 @@ function IssueRow({
       id={id}
       className={`issue-row${active ? " active" : ""}${checked ? " checked" : ""}`}
       role="option"
-      aria-selected={active}
+      aria-selected={selecting ? checked : active}
       aria-label={`${item.key} ${issue.title}`}
       aria-description={note === null ? group : `${group}. ${note.text}`}
       aria-posinset={position}
@@ -705,26 +773,22 @@ function IssueRow({
         if (e.shiftKey) e.preventDefault();
       }}
       onClick={(e) => {
-        if (e.shiftKey) {
+        if (e.target instanceof Element && e.target.closest(".row-check")) {
+          onToggle(e.shiftKey);
+        } else if (e.shiftKey) {
           e.preventDefault();
           onRangeSelect();
         } else {
           onFocus();
         }
       }}
-      onDoubleClick={onOpen}
+      onDoubleClick={(e) => {
+        if (!(e.target instanceof Element && e.target.closest(".row-check"))) onOpen();
+      }}
     >
       <span
         className={`row-check checkbox${checked ? " checked" : ""}`}
         aria-hidden="true"
-        onMouseDown={(e) => {
-        if (e.shiftKey) e.preventDefault();
-      }}
-      onClick={(e) => {
-          e.stopPropagation();
-          onToggle(e.shiftKey);
-        }}
-        onDoubleClick={(e) => e.stopPropagation()}
       />
       <span
         className="priority-marker"

@@ -21,6 +21,7 @@ interface Props {
   onBack: () => void;
   /** A click on the status or priority value: opens its menu under it (`S` and `P` do too). */
   onEdit: (role: FieldRole, anchor: Element) => void;
+  onMembership: (field: "labels" | "assignees", anchor: Element) => void;
   priorityIcons: PriorityIconsView;
   /** The title and description are in the editor (`E`). */
   editing: boolean;
@@ -61,6 +62,7 @@ export function IssueDetail({
   onOpen,
   onBack,
   onEdit,
+  onMembership,
   priorityIcons,
   editing,
   onSaveText,
@@ -194,7 +196,7 @@ export function IssueDetail({
             </p>
           )}
           {cycle !== null && <Field name="Cycle">{cycle}</Field>}
-          <Field name="Assignees" edit="Assignees">
+          <Field name="Assignees" edit="Assignees" onChange={(anchor) => onMembership("assignees", anchor)}>
             {issue.assignees.length === 0 ? (
               <span className="secondary">Unassigned</span>
             ) : (
@@ -208,7 +210,7 @@ export function IssueDetail({
               </ul>
             )}
           </Field>
-          <Field name="Labels" edit="Labels">
+          <Field name="Labels" edit="Labels" onChange={(anchor) => onMembership("labels", anchor)}>
             {issue.labels.length === 0 ? (
               <span className="secondary">None</span>
             ) : (
@@ -274,11 +276,25 @@ function EditButton({
   );
 }
 
-function Field({ name, edit, children }: { name: string; edit?: string; children: ReactNode }) {
+function Field({ name, edit, onChange, children }: {
+  name: string;
+  edit?: string;
+  onChange?: (anchor: Element) => void;
+  children: ReactNode;
+}) {
   return (
     <div className="side-field">
-      <span className="side-name">{name}</span>
-      <span className="side-value" data-edit={edit}>
+      <span className="side-name">
+        {onChange ? (
+          <button type="button" className="side-edit" data-edit={edit}
+            aria-label={`Change ${name.toLowerCase()}`} aria-haspopup="dialog"
+            aria-keyshortcuts={edit === "Labels" ? "L" : "A"}
+            onClick={(e) => onChange(e.currentTarget)}>
+            {name} <kbd className="key">{edit === "Labels" ? "L" : "A"}</kbd>
+          </button>
+        ) : name}
+      </span>
+      <span className="side-value">
         {children}
       </span>
     </div>

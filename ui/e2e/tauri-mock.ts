@@ -105,7 +105,11 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
           if (cmd === "plugin:event|unlisten") return null;
           state.calls.push({ cmd, args });
           if (!(cmd in state.answers)) throw new Error(`no mock for the command ${cmd}`);
-          const answer = state.answers[cmd];
+          let answer = state.answers[cmd];
+          if (answer && typeof answer === "object" && "$byIssue" in answer) {
+            const { $byIssue, fallback } = answer as { $byIssue: Record<string, unknown>; fallback: unknown };
+            answer = $byIssue[String(args?.issueId)] ?? fallback;
+          }
           // A command that never answers, to see a loading state.
           if (answer !== null && typeof answer === "object" && "$pending" in answer) return new Promise(() => {});
           if (answer !== null && typeof answer === "object" && "$error" in answer) {

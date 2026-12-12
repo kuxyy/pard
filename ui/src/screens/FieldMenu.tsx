@@ -162,6 +162,7 @@ export function ChoiceMenu<T extends { name: string; id: string | null }>({
       />
       <div ref={list} id={listId} className="field-menu-list" role="listbox" aria-label={field}>
         {shown.length === 0 ? (
+          // eslint-disable-next-line pard/empty-state -- Inline result in the menu, not a full screen.
           <div className="field-menu-empty secondary">{text.trim() ? "No matches" : empty}</div>
         ) : (
           shown.map((choice, index) => (
