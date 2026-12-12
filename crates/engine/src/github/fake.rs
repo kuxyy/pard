@@ -958,14 +958,9 @@ impl Github for FakeGithub {
 
             let pages = match page_size.filter(|&s| s > 0) {
                 Some(size) => {
-                    let max_items = size * super::real::issue_fields::REPO_OPTIONS_MAX_PAGES;
                     let label_pages = labels.len().div_ceil(size).max(1);
                     let assignee_pages = assignees.len().div_ceil(size).max(1);
-                    labels.truncate(max_items);
-                    assignees.truncate(max_items);
-                    label_pages
-                        .max(assignee_pages)
-                        .min(super::real::issue_fields::REPO_OPTIONS_MAX_PAGES)
+                    label_pages.max(assignee_pages)
                 }
                 None => 1,
             };

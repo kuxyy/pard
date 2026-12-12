@@ -310,8 +310,7 @@ impl RealGithub {
     }
 
     /// A repository's labels and assignable users (with GraphQL ids), from memory or paged
-    /// independently via GraphQL (up to [`issue_fields::REPO_OPTIONS_MAX_PAGES`] pages, 1 point
-    /// per page).
+    /// independently via GraphQL until both connections finish (1 point per page).
     async fn cached_repo_options(
         &self,
         repo: &RepoRef,
@@ -336,10 +335,7 @@ impl RealGithub {
         let mut include_labels = true;
         let mut include_assignees = true;
 
-        for _ in 0..issue_fields::REPO_OPTIONS_MAX_PAGES {
-            if !include_labels && !include_assignees {
-                break;
-            }
+        while include_labels || include_assignees {
             let variables = issue_fields::repo_options_variables(
                 repo,
                 labels_after.as_deref(),
@@ -355,9 +351,13 @@ impl RealGithub {
             })?;
             all_labels.extend(page.labels);
             all_assignees.extend(page.assignees);
-            labels_after = page.labels_end_cursor;
+            labels_after = page
+                .labels_end_cursor
+                .filter(|next| labels_after.as_deref() != Some(next.as_str()));
             include_labels = labels_after.is_some();
-            assignees_after = page.assignees_end_cursor;
+            assignees_after = page
+                .assignees_end_cursor
+                .filter(|next| assignees_after.as_deref() != Some(next.as_str()));
             include_assignees = assignees_after.is_some();
         }
 

@@ -83,3 +83,7 @@ workspace = true
 [[example]]
 name = "project_probe"
 path = "../../scripts/proof/project_probe.rs"
+
+[[example]]
+name = "m4_live_writes"
+path = "../../scripts/proof/m4_live_writes.rs"
