@@ -10,7 +10,7 @@ import {
   type ReactNode,
   type UIEvent,
 } from "react";
-import { issueByKey, projectById, type Project, type Store } from "../store/store.ts";
+import { EMPTY_STORE, issueByKey, projectById, type Project, type Store } from "../store/store.ts";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import {
   ambiguousRepos,
@@ -224,7 +224,15 @@ export function IssueList({
   // The list does not show comments: a comment written or read leaves it as it is.
   const { issues: issueMap, items, projects: projectMap } = store;
   const listed = useMemo(
-    (): Store => ({ issues: issueMap, items, projects: projectMap, comments: NO_COMMENTS }),
+    (): Store => ({
+      issues: issueMap,
+      items,
+      projects: projectMap,
+      comments: NO_COMMENTS,
+      releases: EMPTY_STORE.releases,
+      tags: EMPTY_STORE.tags,
+      milestones: EMPTY_STORE.milestones,
+    }),
     [issueMap, items, projectMap],
   );
 

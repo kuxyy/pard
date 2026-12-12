@@ -6,6 +6,7 @@ import { commands, type InitialReadView, type PriorityIconsView, type SourcesVie
 import { problemText } from "../ipc/use-event.ts";
 import type { StoreHandle } from "../store/use-store.ts";
 import { IssueList } from "./IssueList.tsx";
+import { Releases } from "./Releases.tsx";
 import { FieldMenu, FieldNote, type Anchor } from "./FieldMenu.tsx";
 import {
   bulkEditPlan,
@@ -55,6 +56,8 @@ interface Props {
   themeName: string;
   board: boolean;
   onBoardChange: (board: boolean) => void;
+  releasesOpen?: boolean;
+  onReleasesChange?: (open: boolean) => void;
   sources: SourcesView;
   feed: SyncFeed;
   store: StoreHandle;
@@ -81,6 +84,7 @@ interface Props {
 export function Main({
   appearanceOpen, onAppearance, themeName,
   board, onBoardChange,
+  releasesOpen = false, onReleasesChange,
   sources,
   feed,
   store,
@@ -422,6 +426,9 @@ export function Main({
         <button type="button" className="button secondary" disabled={busy} onClick={() => setPalette(true)}>
           Commands <kbd className="key">Ctrl</kbd><kbd className="key">K</kbd>
         </button>
+        <button type="button" className="button secondary" disabled={busy} onClick={() => onReleasesChange?.(!releasesOpen)}>
+          Releases <kbd className="key">G</kbd><kbd className="key">R</kbd>
+        </button>
         <button type="button" className="button secondary" disabled={busy} onClick={onAppearance}>Appearance</button>
         <button type="button" className="button secondary" onClick={onOpenSources}>
           Sources <kbd className="key">Ctrl</kbd>
@@ -433,6 +440,13 @@ export function Main({
       </header>
 
       <div className="workspace">
+        {releasesOpen ? (
+          <Releases
+            repos={sources.repos}
+            store={store.store}
+            onBackToIssues={() => onReleasesChange?.(false)}
+          />
+        ) : (
         <IssueList
           onAppearance={onAppearance}
           themeName={themeName}
@@ -485,7 +499,8 @@ export function Main({
             )
           }
         />
-        {detail !== null && openIssue !== null && (
+        )}
+        {!releasesOpen && detail !== null && openIssue !== null && (
           <IssueDetail
             detail={detail}
             onOpen={onOpenIssue}

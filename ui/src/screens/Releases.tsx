@@ -1,0 +1,1031 @@
+import "./Releases.css";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  commands,
+  events,
+  type ReleaseComparisonView_Serialize,
+  type ReleaseNotesStateView_Serialize,
+} from "../ipc/bindings.ts";
+import { problemText, useEvent } from "../ipc/use-event.ts";
+import { isTyping } from "../keys.ts";
+import {
+  milestonesOfRepo,
+  releasesOfRepo,
+  tagsOfRepo,
+  type Release,
+  type Store,
+} from "../store/store.ts";
+import { EmptyState } from "./EmptyState.tsx";
+import {
+  buildReleaseRows,
+  defaultBaseRelease,
+  diffDraftFields,
+  draftFromMilestone,
+  draftFromRelease,
+  draftFromTag,
+  nextTemporaryReleaseId,
+  releaseBadge,
+  validateDraftForm,
+  type DraftFormState,
+  type ReleaseListRow,
+} from "./releases.ts";
+
+interface Props {
+  repos: readonly string[];
+  store: Store;
+  onBackToIssues: () => void;
+}
+
+export function Releases({ repos, store, onBackToIssues }: Props) {
+  const [selectedRepo, setSelectedRepo] = useState<string>(repos[0] ?? "");
+  const activeRepo = repos.includes(selectedRepo) ? selectedRepo : (repos[0] ?? "");
+
+  const releases = useMemo(() => releasesOfRepo(store, activeRepo), [store, activeRepo]);
+  const tags = useMemo(() => tagsOfRepo(store, activeRepo), [store, activeRepo]);
+  const milestones = useMemo(() => milestonesOfRepo(store, activeRepo), [store, activeRepo]);
+  const rows = useMemo(() => buildReleaseRows(releases, tags, activeRepo), [releases, tags, activeRepo]);
+
+  const [focusedIndex, setFocusedIndex] = useState(0);
+  const clampedIndex = rows.length === 0 ? 0 : Math.min(focusedIndex, rows.length - 1);
+  const selectedRow: ReleaseListRow | null = rows[clampedIndex] ?? null;
+
+  // Explicit previous tag override for comparison (`undefined` = default base, `""` = none / first release).
+  const [baseOverride, setBaseOverride] = useState<string | undefined>(undefined);
+  const [comparison, setComparison] = useState<ReleaseComparisonView_Serialize | null>(null);
+
+  // Composer / editor state.
+  const [form, setForm] = useState<DraftFormState | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [notesState, setNotesState] = useState<ReleaseNotesStateView_Serialize | null>(null);
+  const [previewDismissed, setPreviewDismissed] = useState(false);
+
+  const draftCounterRef = useRef(1);
+  const notesCounterRef = useRef(1);
+  const activeNotesIdRef = useRef<string | null>(null);
+
+  // When a local draft takes GitHub's real node_id, follow it seamlessly in the open editor.
+  useEvent(events.releaseCreatedEvent, (ev) => {
+    setForm((current) =>
+      current !== null && current.releaseId === ev.temporary_id
+        ? { ...current, releaseId: ev.node_id }
+        : current,
+    );
+  });
+
+  // Resolve target OID and base release for the currently selected row (or active draft).
+  const targetInfo = useMemo(() => {
+    if (form !== null) {
+      const matchedTag = tags.find((t) => t.name === form.tagName) ?? null;
+      const targetOid = matchedTag?.commit_oid ?? form.targetCommitish.trim();
+      const baseRel =
+        form.previousTag !== null
+          ? releases.find((r) => r.tag_name === form.previousTag) ?? null
+          : defaultBaseRelease(releases, activeRepo, form.releaseId, form.tagName || null, null);
+      const baseTagName = form.previousTag ?? baseRel?.tag_name ?? null;
+      const baseOid = baseTagName ? (tags.find((t) => t.name === baseTagName)?.commit_oid ?? null) : null;
+      return {
+        targetRef: form.tagName || form.targetCommitish || "draft",
+        targetOid,
+        baseTag: baseTagName,
+        baseReleaseId: baseRel?.node_id ?? null,
+        baseOid,
+        milestoneId: form.milestoneId,
+        milestoneNumber: form.milestoneNumber,
+      };
+    }
+    if (selectedRow === null) return null;
+    if (selectedRow.kind === "tag") {
+      const baseRel =
+        baseOverride === ""
+          ? null
+          : baseOverride !== undefined
+            ? releases.find((r) => r.tag_name === baseOverride) ?? null
+            : defaultBaseRelease(releases, activeRepo, null, selectedRow.tag.name, null);
+      const baseTagName = baseOverride === "" ? null : (baseOverride ?? baseRel?.tag_name ?? null);
+      const baseOid = baseTagName ? (tags.find((t) => t.name === baseTagName)?.commit_oid ?? null) : null;
+      return {
+        targetRef: selectedRow.tag.name,
+        targetOid: selectedRow.tag.commit_oid,
+        baseTag: baseTagName,
+        baseReleaseId: baseRel?.node_id ?? null,
+        baseOid,
+        milestoneId: null,
+        milestoneNumber: null,
+      };
+    }
+    const rel = selectedRow.release;
+    const baseRel =
+      baseOverride === ""
+        ? null
+        : baseOverride !== undefined
+          ? releases.find((r) => r.tag_name === baseOverride) ?? null
+          : defaultBaseRelease(releases, activeRepo, rel.node_id, rel.tag_name, rel.published_at);
+    const baseTagName = baseOverride === "" ? null : (baseOverride ?? baseRel?.tag_name ?? null);
+    const baseOid = baseTagName ? (tags.find((t) => t.name === baseTagName)?.commit_oid ?? null) : null;
+    const targetOid = selectedRow.tag?.commit_oid ?? rel.target_commitish;
+    return {
+      targetRef: rel.tag_name || rel.target_commitish,
+      targetOid,
+      baseTag: baseTagName,
+      baseReleaseId: baseRel?.node_id ?? null,
+      baseOid,
+      milestoneId: null,
+      milestoneNumber: null,
+    };
+  }, [form, selectedRow, tags, releases, activeRepo, baseOverride]);
+
+  useEffect(() => {
+    if (!activeRepo || !targetInfo || !targetInfo.targetOid) return;
+    let active = true;
+    void commands
+      .requestReleaseComparison({
+        repo: activeRepo,
+        base_tag: targetInfo.baseTag,
+        base_release_id: targetInfo.baseReleaseId,
+        base_oid: targetInfo.baseOid,
+        target_ref: targetInfo.targetRef,
+        target_oid: targetInfo.targetOid,
+        milestone_id: targetInfo.milestoneId,
+        milestone_number: targetInfo.milestoneNumber,
+        page_cursor: null,
+      })
+      .then((res) => {
+        if (active) setComparison(res);
+      }, () => {});
+    return () => {
+      active = false;
+    };
+  }, [activeRepo, targetInfo]);
+
+  const visibleComparison = activeRepo && targetInfo && targetInfo.targetOid ? comparison : null;
+
+  // Refresh comparison or notes when `advance` reports completion.
+  useEvent(events.changed, (ev) => {
+    if (ev.entity === "ReleaseComparisons" && activeRepo && targetInfo && targetInfo.targetOid) {
+      void commands
+        .getReleaseComparison(activeRepo, targetInfo.baseOid, targetInfo.targetOid, targetInfo.milestoneId)
+        .then((fresh) => {
+          if (fresh !== null) setComparison(fresh);
+        }, () => {});
+    }
+    if (ev.entity === "ReleaseNotes") {
+      void commands.getReleaseNotes().then((fresh) => {
+        // Discard late response for a superseded selection!
+        if (fresh !== null && fresh.request_id === activeNotesIdRef.current) {
+          setNotesState(fresh);
+          setPreviewDismissed(false);
+        }
+      }, () => {});
+    }
+  });
+
+  const openNewFromTag = useCallback(() => {
+    if (!activeRepo) return;
+    const tag =
+      selectedRow?.kind === "tag"
+        ? selectedRow.tag
+        : selectedRow?.kind === "release" && selectedRow.tag !== null
+          ? selectedRow.tag
+          : (tags[0] ?? null);
+    activeNotesIdRef.current = null;
+    setNotesState(null);
+    setPreviewDismissed(false);
+    setFormError(null);
+    if (tag !== null) {
+      setForm(draftFromTag(activeRepo, tag, releases));
+    } else {
+      const base = defaultBaseRelease(releases, activeRepo, null, null, null);
+      setForm({
+        releaseId: null,
+        repo: activeRepo,
+        startKind: "tag",
+        tagName: "",
+        targetCommitish: "",
+        name: "",
+        body: "",
+        prerelease: false,
+        previousTag: base?.tag_name ?? null,
+        milestoneId: null,
+        milestoneNumber: null,
+      });
+    }
+  }, [activeRepo, selectedRow, tags, releases]);
+
+  const openNewFromMilestone = useCallback(() => {
+    if (!activeRepo) return;
+    const ms = milestones[0] ?? null;
+    activeNotesIdRef.current = null;
+    setNotesState(null);
+    setPreviewDismissed(false);
+    setFormError(null);
+    if (ms !== null) {
+      setForm(draftFromMilestone(activeRepo, ms, releases));
+    } else {
+      const base = defaultBaseRelease(releases, activeRepo, null, null, null);
+      setForm({
+        releaseId: null,
+        repo: activeRepo,
+        startKind: "milestone",
+        tagName: "",
+        targetCommitish: "",
+        name: "",
+        body: "",
+        prerelease: false,
+        previousTag: base?.tag_name ?? null,
+        milestoneId: null,
+        milestoneNumber: null,
+      });
+    }
+  }, [activeRepo, milestones, releases]);
+
+  const openEditRelease = useCallback(
+    (release: Release) => {
+      activeNotesIdRef.current = null;
+      setNotesState(null);
+      setPreviewDismissed(false);
+      setFormError(null);
+      setForm(draftFromRelease(release, releases));
+    },
+    [releases],
+  );
+
+  const updateForm = (patch: Partial<DraftFormState>, selectionChanged = false) => {
+    setForm((current) => {
+      if (current === null) return null;
+      const next = { ...current, ...patch };
+      if (selectionChanged) {
+        // Supersede any in-flight generate-notes request so a late result cannot apply to a new selection.
+        activeNotesIdRef.current = null;
+        setNotesState(null);
+        void commands.cancelReleaseNotes(null).catch(() => {});
+      }
+      // Persist unsent edits to state.db across restart or refusal.
+      void commands
+        .saveLocalReleaseDraft({
+          draft_id: next.releaseId ?? "composer",
+          repo: next.repo,
+          tag_name: next.tagName,
+          target_commitish: next.targetCommitish,
+          name: next.name,
+          body: next.body,
+          prerelease: next.prerelease,
+          base_tag: next.previousTag,
+          milestone_id: next.milestoneId,
+        })
+        .catch(() => {});
+      return next;
+    });
+  };
+
+  const handleGenerateNotes = useCallback(() => {
+    if (form === null) return;
+    const validation = validateDraftForm(form);
+    if (validation !== null) {
+      setFormError(validation);
+      return;
+    }
+    setFormError(null);
+    const reqId = `notes-${notesCounterRef.current++}`;
+    activeNotesIdRef.current = reqId;
+    setPreviewDismissed(false);
+    void commands
+      .requestReleaseNotes(
+        reqId,
+        form.repo,
+        form.tagName.trim(),
+        form.targetCommitish.trim(),
+        form.previousTag,
+      )
+      .then((state) => {
+        if (state.request_id === activeNotesIdRef.current) {
+          setNotesState(state);
+        }
+      }, (e: unknown) => {
+        setFormError(problemText(e));
+      });
+  }, [form]);
+
+  const handleApplyNotes = () => {
+    if (notesState?.notes == null) return;
+    updateForm({
+      name: notesState.notes.name,
+      body: notesState.notes.body,
+    });
+    setPreviewDismissed(true);
+  };
+
+  const handleDismissNotes = () => {
+    // Preserves all manual edits in `form`!
+    setPreviewDismissed(true);
+    activeNotesIdRef.current = null;
+    void commands.cancelReleaseNotes(null).catch(() => {});
+  };
+
+  const handleSaveDraft = async () => {
+    if (form === null) return;
+    const validation = validateDraftForm(form);
+    if (validation !== null) {
+      setFormError(validation);
+      return;
+    }
+    setFormError(null);
+    if (form.releaseId === null) {
+      const tempId = nextTemporaryReleaseId(draftCounterRef.current++);
+      try {
+        await commands.createReleaseDraft(
+          tempId,
+          form.repo,
+          form.tagName.trim(),
+          form.targetCommitish.trim(),
+          form.name.trim() || form.tagName.trim(),
+          form.body,
+          form.prerelease,
+        );
+        setForm((current) => (current ? { ...current, releaseId: tempId } : null));
+      } catch (e: unknown) {
+        setFormError(problemText(e));
+      }
+      return;
+    }
+    const existing = store.releases.get(form.releaseId);
+    if (!existing) {
+      setFormError("Draft release is no longer in the store.");
+      return;
+    }
+    const diff = diffDraftFields(existing, form);
+    try {
+      await commands.editReleaseDraft(
+        form.releaseId,
+        diff.tagName,
+        diff.targetCommitish,
+        diff.name,
+        diff.body,
+        diff.prerelease,
+      );
+    } catch (e: unknown) {
+      setFormError(problemText(e));
+    }
+  };
+
+  const handlePublish = async (release: Release) => {
+    setFormError(null);
+    const matchedTag = tags.find((t) => t.name === release.tag_name) ?? null;
+    try {
+      await commands.publishRelease(
+        release.node_id,
+        release.updated_at,
+        matchedTag?.commit_oid ?? null,
+      );
+    } catch (e: unknown) {
+      setFormError(problemText(e));
+    }
+  };
+
+  // Keyboard shortcuts on the Releases screen (never fire while typing in a field).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "Escape") {
+        if (notesState !== null && !previewDismissed) {
+          e.preventDefault();
+          handleDismissNotes();
+          return;
+        }
+        if (form !== null) {
+          e.preventDefault();
+          setForm(null);
+          setFormError(null);
+          return;
+        }
+        return;
+      }
+      if (isTyping(e.target)) return;
+      const key = e.key.toLowerCase();
+      if (key === "j" || e.key === "ArrowDown") {
+        if (rows.length > 0) {
+          e.preventDefault();
+          setFocusedIndex((i) => Math.min(rows.length - 1, i + 1));
+          setBaseOverride(undefined);
+        }
+      } else if (key === "k" || e.key === "ArrowUp") {
+        if (rows.length > 0) {
+          e.preventDefault();
+          setFocusedIndex((i) => Math.max(0, i - 1));
+          setBaseOverride(undefined);
+        }
+      } else if (key === "c" || key === "t") {
+        e.preventDefault();
+        openNewFromTag();
+      } else if (key === "m") {
+        e.preventDefault();
+        openNewFromMilestone();
+      } else if (key === "e" && selectedRow?.kind === "release" && selectedRow.release.draft) {
+        e.preventDefault();
+        openEditRelease(selectedRow.release);
+      } else if (key === "n" && form !== null) {
+        e.preventDefault();
+        handleGenerateNotes();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [
+    rows.length,
+    selectedRow,
+    form,
+    notesState,
+    previewDismissed,
+    openNewFromTag,
+    openNewFromMilestone,
+    openEditRelease,
+    handleGenerateNotes,
+  ]);
+
+  const activeDraftRelease = form?.releaseId ? (store.releases.get(form.releaseId) ?? null) : null;
+
+  if (repos.length === 0) {
+    return (
+      <section className="releases-screen" aria-label="Releases">
+        <EmptyState
+          title="No repositories chosen"
+          text="Choose a repository in Sources to view its releases, tags and drafts."
+        >
+          <button type="button" className="button secondary" onClick={onBackToIssues}>
+            Back to issues
+          </button>
+        </EmptyState>
+      </section>
+    );
+  }
+
+  return (
+    <section className="releases-screen" aria-label="Releases">
+      <header className="releases-header">
+        <div className="releases-header-left">
+          <h2 className="release-section-title">Releases</h2>
+          {repos.length > 1 && (
+            <select
+              aria-label="Repository"
+              className="release-select"
+              value={activeRepo}
+              onChange={(e) => {
+                setSelectedRepo(e.target.value);
+                setFocusedIndex(0);
+                setForm(null);
+                setBaseOverride(undefined);
+              }}
+            >
+              {repos.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        <div className="releases-header-actions">
+          <button type="button" className="button secondary" onClick={openNewFromTag}>
+            Draft from tag <kbd className="key">T</kbd>
+          </button>
+          <button type="button" className="button secondary" onClick={openNewFromMilestone}>
+            Draft from milestone <kbd className="key">M</kbd>
+          </button>
+          <button type="button" className="button tertiary" onClick={onBackToIssues}>
+            Issues <kbd className="key">G</kbd>
+            <kbd className="key">I</kbd>
+          </button>
+        </div>
+      </header>
+
+      <div className="releases-layout">
+        <div className="releases-list" role="listbox" aria-label="Releases and tags">
+          {rows.length === 0 ? (
+            <EmptyState
+              title="No releases or tags yet"
+              text="Create a draft from a tag or milestone, or wait for the next sync."
+            />
+          ) : (
+            rows.map((row, index) => {
+              const active = index === clampedIndex && form === null;
+              if (row.kind === "tag") {
+                return (
+                  <button
+                    key={row.key}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    className={active ? "release-row active" : "release-row"}
+                    onClick={() => {
+                      setFocusedIndex(index);
+                      setForm(null);
+                      setBaseOverride(undefined);
+                    }}
+                  >
+                    <div className="release-row-head">
+                      <span className="release-row-title mono">{row.tag.name}</span>
+                      <span className="release-badge">Tag only</span>
+                    </div>
+                    <div className="release-row-meta mono">
+                      <span>{row.tag.commit_oid.slice(0, 7)}</span>
+                    </div>
+                  </button>
+                );
+              }
+              const badge = releaseBadge(row.release);
+              return (
+                <button
+                  key={row.key}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className={active ? "release-row active" : "release-row"}
+                  onClick={() => {
+                    setFocusedIndex(index);
+                    setForm(null);
+                    setBaseOverride(undefined);
+                  }}
+                >
+                  <div className="release-row-head">
+                    <span className="release-row-title">
+                      {row.release.name || row.release.tag_name || "Untitled draft"}
+                    </span>
+                    <span className={`release-badge ${badge.tone}`}>{badge.label}</span>
+                  </div>
+                  <div className="release-row-meta">
+                    <span className="mono">{row.release.tag_name || "No tag"}</span>
+                    <span>{row.release.published_at ?? row.release.created_at}</span>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="release-detail-pane">
+          {form !== null ? (
+            <div className="release-section" aria-label="Release draft composer">
+              <div className="release-actions-row">
+                <h3 className="release-section-title">
+                  {form.releaseId === null ? "New release draft" : "Edit release draft"}
+                </h3>
+                {activeDraftRelease && (
+                  <span className={`release-badge ${releaseBadge(activeDraftRelease).tone}`}>
+                    {releaseBadge(activeDraftRelease).label}
+                  </span>
+                )}
+              </div>
+
+              {form.releaseId === null && (
+                <div className="release-start-tabs" role="tablist" aria-label="Draft starting path">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={form.startKind === "tag"}
+                    className={form.startKind === "tag" ? "button secondary" : "button tertiary"}
+                    onClick={openNewFromTag}
+                  >
+                    From tag
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={form.startKind === "milestone"}
+                    className={form.startKind === "milestone" ? "button secondary" : "button tertiary"}
+                    onClick={openNewFromMilestone}
+                  >
+                    From milestone
+                  </button>
+                </div>
+              )}
+
+              {form.startKind === "tag" && form.releaseId === null && tags.length > 0 && (
+                <div className="release-field">
+                  <label htmlFor="release-start-tag">Existing tag</label>
+                  <select
+                    id="release-start-tag"
+                    className="release-select"
+                    value={form.tagName}
+                    onChange={(e) => {
+                      const chosen = tags.find((t) => t.name === e.target.value);
+                      if (chosen) {
+                        updateForm(
+                          {
+                            tagName: chosen.name,
+                            targetCommitish: chosen.commit_oid,
+                            name: form.name || chosen.name,
+                          },
+                          true,
+                        );
+                      }
+                    }}
+                  >
+                    {tags.map((t) => (
+                      <option key={t.key} value={t.name}>
+                        {t.name} ({t.commit_oid.slice(0, 7)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {form.startKind === "milestone" && form.releaseId === null && (
+                <div className="release-field">
+                  <label htmlFor="release-start-milestone">GitHub milestone</label>
+                  <select
+                    id="release-start-milestone"
+                    className="release-select"
+                    value={form.milestoneId ?? ""}
+                    onChange={(e) => {
+                      const chosen = milestones.find((m) => m.node_id === e.target.value) ?? null;
+                      updateForm(
+                        {
+                          milestoneId: chosen?.node_id ?? null,
+                          milestoneNumber: chosen?.number ?? null,
+                          name: chosen ? chosen.title : form.name,
+                        },
+                        true,
+                      );
+                    }}
+                  >
+                    <option value="">Select a milestone…</option>
+                    {milestones.map((m) => (
+                      <option key={m.node_id} value={m.node_id}>
+                        {m.title} ({m.closed_issues} closed, {m.open_issues} open)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="release-field-grid">
+                <div className="release-field">
+                  <label htmlFor="release-tag-input">Tag name</label>
+                  <input
+                    id="release-tag-input"
+                    className="release-input mono"
+                    value={form.tagName}
+                    placeholder="v1.0.0"
+                    onChange={(e) => updateForm({ tagName: e.target.value }, true)}
+                  />
+                </div>
+                <div className="release-field">
+                  <label htmlFor="release-target-input">Target commit or branch</label>
+                  <input
+                    id="release-target-input"
+                    className="release-input mono"
+                    value={form.targetCommitish}
+                    placeholder="main or commit SHA"
+                    onChange={(e) => updateForm({ targetCommitish: e.target.value }, true)}
+                  />
+                </div>
+              </div>
+
+              <div className="release-field-grid">
+                <div className="release-field">
+                  <label htmlFor="release-name-input">Release title</label>
+                  <input
+                    id="release-name-input"
+                    className="release-input"
+                    value={form.name}
+                    placeholder="Release title"
+                    onChange={(e) => updateForm({ name: e.target.value })}
+                  />
+                </div>
+                <div className="release-field">
+                  <label htmlFor="release-prev-tag">Previous tag (for comparison & notes)</label>
+                  <select
+                    id="release-prev-tag"
+                    className="release-select mono"
+                    value={form.previousTag ?? ""}
+                    onChange={(e) =>
+                      updateForm({ previousTag: e.target.value === "" ? null : e.target.value }, true)
+                    }
+                  >
+                    <option value="">None (first release)</option>
+                    {tags.map((t) => (
+                      <option key={t.key} value={t.name}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="release-field">
+                <label htmlFor="release-body-input">Release notes (Markdown)</label>
+                <textarea
+                  id="release-body-input"
+                  className="release-textarea"
+                  value={form.body}
+                  placeholder="Write release notes or generate them from GitHub…"
+                  onChange={(e) => updateForm({ body: e.target.value })}
+                />
+              </div>
+
+              <label className="release-row-meta">
+                <input
+                  type="checkbox"
+                  checked={form.prerelease}
+                  onChange={(e) => updateForm({ prerelease: e.target.checked })}
+                />
+                Mark as pre-release
+              </label>
+
+              {notesState !== null && !previewDismissed && (
+                <div className="release-notes-preview" aria-label="Generated notes preview">
+                  <div className="release-actions-row">
+                    <strong>Generated notes preview</strong>
+                    <div className="release-header-actions">
+                      {notesState.status.state === "Complete" && notesState.notes !== null && (
+                        <button type="button" className="button primary" onClick={handleApplyNotes}>
+                          Apply notes
+                        </button>
+                      )}
+                      <button type="button" className="button tertiary" onClick={handleDismissNotes}>
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                  {notesState.status.state === "Loading" && (
+                    <p className="release-row-meta">Generating release notes on GitHub…</p>
+                  )}
+                  {notesState.status.state === "Failed" && (
+                    <p className="release-alert danger" role="alert">
+                      Could not generate notes: {notesState.status.error}
+                    </p>
+                  )}
+                  {notesState.notes !== null && (
+                    <>
+                      <div className="release-row-meta">
+                        Proposed title: <strong>{notesState.notes.name}</strong>
+                      </div>
+                      <pre>{notesState.notes.body}</pre>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {activeDraftRelease?.write?.state === "Conflict" && (
+                <div className="release-conflict-box" role="alert" aria-label="Release edit conflict">
+                  <strong>Conflicting remote edit detected</strong>
+                  <div className="release-conflict-grid">
+                    <div>
+                      <div className="release-row-meta">Remote version ({activeDraftRelease.write.remote_updated_at})</div>
+                      <div>{activeDraftRelease.write.remote_name}</div>
+                      <pre>{activeDraftRelease.write.remote_body}</pre>
+                    </div>
+                    <div>
+                      <div className="release-row-meta">Your local version</div>
+                      <div>{activeDraftRelease.write.local_name}</div>
+                      <pre>{activeDraftRelease.write.local_body}</pre>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeDraftRelease?.write &&
+                activeDraftRelease.write.state !== "Conflict" &&
+                releaseBadge(activeDraftRelease).detail && (
+                  <div
+                    role="alert"
+                    className={
+                      activeDraftRelease.write.state === "Rejected"
+                        ? "release-alert danger"
+                        : "release-alert"
+                    }
+                  >
+                    {releaseBadge(activeDraftRelease).detail}
+                  </div>
+                )}
+
+              {formError !== null && (
+                <div className="release-alert danger" role="alert">
+                  {formError}
+                </div>
+              )}
+
+              <div className="release-actions-row">
+                <div className="release-header-actions">
+                  <button type="button" className="button secondary" onClick={handleGenerateNotes}>
+                    Generate notes <kbd className="key">N</kbd>
+                  </button>
+                </div>
+                <div className="release-header-actions">
+                  <button type="button" className="button tertiary" onClick={() => setForm(null)}>
+                    Close <kbd className="key">Esc</kbd>
+                  </button>
+                  <button type="button" className="button primary" onClick={() => void handleSaveDraft()}>
+                    {form.releaseId === null ? "Create draft" : "Save draft"}
+                  </button>
+                  {activeDraftRelease !== null && activeDraftRelease.draft && (
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={
+                        activeDraftRelease.write?.state === "Conflict" ||
+                        activeDraftRelease.write?.state === "Publishing"
+                      }
+                      onClick={() => void handlePublish(activeDraftRelease)}
+                    >
+                      Publish release
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : selectedRow !== null ? (
+            <div className="release-section">
+              {selectedRow.kind === "release" ? (
+                <>
+                  <div className="release-actions-row">
+                    <div>
+                      <h3 className="release-section-title">
+                        {selectedRow.release.name || selectedRow.release.tag_name || "Untitled draft"}
+                      </h3>
+                      <div className="release-row-meta">
+                        <span className="mono">{selectedRow.release.tag_name || "No tag"}</span>
+                        <span className="mono">{selectedRow.release.target_commitish}</span>
+                      </div>
+                    </div>
+                    <div className="release-header-actions">
+                      <span className={`release-badge ${releaseBadge(selectedRow.release).tone}`}>
+                        {releaseBadge(selectedRow.release).label}
+                      </span>
+                      {selectedRow.release.draft && (
+                        <>
+                          <button
+                            type="button"
+                            className="button secondary"
+                            onClick={() => openEditRelease(selectedRow.release)}
+                          >
+                            Edit draft <kbd className="key">E</kbd>
+                          </button>
+                          <button
+                            type="button"
+                            className="button primary"
+                            disabled={
+                              selectedRow.release.write?.state === "Conflict" ||
+                              selectedRow.release.write?.state === "Publishing"
+                            }
+                            onClick={() => void handlePublish(selectedRow.release)}
+                          >
+                            Publish release
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {releaseBadge(selectedRow.release).detail && (
+                    <div
+                      role="alert"
+                      className={
+                        selectedRow.release.write?.state === "Rejected" ||
+                        selectedRow.release.write?.state === "Conflict"
+                          ? "release-alert danger"
+                          : "release-alert"
+                      }
+                    >
+                      {releaseBadge(selectedRow.release).detail}
+                    </div>
+                  )}
+                  {selectedRow.release.body && <pre>{selectedRow.release.body}</pre>}
+                </>
+              ) : (
+                <div className="release-actions-row">
+                  <div>
+                    <h3 className="release-section-title mono">{selectedRow.tag.name}</h3>
+                    <div className="release-row-meta mono">Commit {selectedRow.tag.commit_oid}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="button primary"
+                    onClick={() => setForm(draftFromTag(activeRepo, selectedRow.tag, releases))}
+                  >
+                    Create draft from tag
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <EmptyState
+              title="Select a release or tag"
+              text="Use J and K to browse releases and tags, or press T or M to start a draft."
+            />
+          )}
+
+          {/* Explicit comparison section */}
+          {targetInfo !== null && (
+            <div className="release-section" aria-label="Comparison preview">
+              <div className="release-compare-bar">
+                <span>
+                  Base: <strong className="mono">{targetInfo.baseTag ?? "Repository root (first release)"}</strong>
+                </span>
+                <span>→</span>
+                <span>
+                  Target: <strong className="mono">{targetInfo.targetRef}</strong>
+                  {targetInfo.targetOid ? ` (${targetInfo.targetOid.slice(0, 7)})` : ""}
+                </span>
+                {form === null && (
+                  <select
+                    aria-label="Compare base tag"
+                    className="release-select mono"
+                    value={baseOverride === undefined ? "__default__" : baseOverride}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setBaseOverride(v === "__default__" ? undefined : v);
+                    }}
+                  >
+                    <option value="__default__">Default previous release</option>
+                    <option value="">None (first release)</option>
+                    {tags.map((t) => (
+                      <option key={t.key} value={t.name}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              {visibleComparison?.status.state === "Loading" && (
+                <EmptyState
+                  title="Loading comparison"
+                  text="Resolving commits, merged PRs and linked closed issues."
+                />
+              )}
+              {visibleComparison?.status.state === "Failed" && (
+                <div className="release-alert danger" role="alert">
+                  Comparison failed: {visibleComparison.status.error}
+                </div>
+              )}
+              {visibleComparison?.coverage.kind === "Incomplete" && (
+                <div className="release-alert warning" role="status">
+                  Incomplete coverage: {visibleComparison.coverage.reasons.join(" ")}
+                </div>
+              )}
+
+              {visibleComparison !== null && visibleComparison.status.state !== "Loading" && (
+                <>
+                  <div className="release-section">
+                    <h4 className="release-section-title">
+                      Merged PRs ({visibleComparison.merged_prs.length})
+                    </h4>
+                    <ul className="release-item-list">
+                      {visibleComparison.merged_prs.map((pr) => (
+                        <li key={pr.node_id}>
+                          <span>
+                            <span className="mono">#{pr.number}</span> {pr.title}
+                          </span>
+                          <span className="release-row-meta">{pr.author_login}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="release-section">
+                    <h4 className="release-section-title">
+                      Closed issues ({visibleComparison.closed_issues.length})
+                    </h4>
+                    <ul className="release-item-list">
+                      {visibleComparison.closed_issues.map((issue) => (
+                        <li key={issue.node_id}>
+                          <span>
+                            <span className="mono">#{issue.number}</span> {issue.title}
+                          </span>
+                          <span className="release-row-meta">{issue.state}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  {visibleComparison.milestone_candidates.length > 0 && (
+                    <div className="release-section" aria-label="Milestone candidates">
+                      <h4 className="release-section-title">
+                        Milestone candidates ({visibleComparison.milestone_candidates.length}) — separate from included commits
+                      </h4>
+                      <ul className="release-item-list">
+                        {visibleComparison.milestone_candidates.map((cand) => (
+                          <li key={cand.node_id}>
+                            <span>
+                              <span className="mono">#{cand.number}</span> {cand.title}
+                            </span>
+                            <span className="release-badge">
+                              {cand.kind === "pull_request"
+                                ? cand.merged
+                                  ? "Merged PR"
+                                  : "Unmerged PR"
+                                : cand.state}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
