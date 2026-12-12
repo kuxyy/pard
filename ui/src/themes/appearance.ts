@@ -1,0 +1,380 @@
+// Appearance state, validation, JSON import, font stacks and live application (ADR-0009).
+// Structurally compatible with the Rust IPC contract (`AppearanceView`, `UserThemeView`)
+// without importing generated IPC bindings.
+
+import {
+  BUILT_IN_THEMES,
+  COLOR_TOKENS,
+  DEFAULT_FONTS,
+  DEFAULT_THEME,
+  cssVar,
+  type ColorToken,
+  type ThemeFile,
+} from "./tokens.ts";
+import { auditTheme, isValidHex, type ThemeAudit } from "./contrast.ts";
+
+/** Matches Rust `UserThemeView` in `commands.appearance()` / `commands.setAppearance()`. */
+export interface UserThemeView {
+  name: string;
+  kind: string;
+  colors: Record<string, string>;
+}
+
+/** Matches Rust `AppearanceView` in `commands.appearance()` / `commands.setAppearance()`. */
+export interface AppearanceView {
+  theme: string;
+  ui_font: string | null;
+  mono_font: string | null;
+  themes: UserThemeView[];
+}
+
+export const DEFAULT_APPEARANCE: AppearanceView = {
+  theme: DEFAULT_THEME.name,
+  ui_font: null,
+  mono_font: null,
+  themes: [],
+};
+
+export interface StyleTarget {
+  style: {
+    setProperty(name: string, value: string): void;
+    colorScheme: string;
+  };
+}
+
+export interface TokenDescriptor {
+  token: ColorToken;
+  role: string;
+}
+
+export interface TokenGroup {
+  id: string;
+  label: string;
+  tokens: readonly TokenDescriptor[];
+}
+
+/** All 28 semantic color tokens grouped for the Appearance theme editor (docs/design.md). */
+export const TOKEN_GROUPS: readonly TokenGroup[] = [
+  {
+    id: "surfaces",
+    label: "Surfaces",
+    tokens: [
+      { token: "bg/app", role: "Window background" },
+      { token: "bg/panel", role: "Sidebar, panels" },
+      { token: "bg/elevated", role: "Menus, palette, modal" },
+      { token: "bg/hover", role: "Hovered row or control" },
+      { token: "bg/selected", role: "Selected row or item" },
+    ],
+  },
+  {
+    id: "text",
+    label: "Text",
+    tokens: [
+      { token: "text/primary", role: "Main text" },
+      { token: "text/secondary", role: "Supporting text, metadata" },
+      { token: "text/muted", role: "Placeholder, disabled" },
+    ],
+  },
+  {
+    id: "borders",
+    label: "Borders",
+    tokens: [
+      { token: "border/default", role: "Dividers, subtle outlines" },
+      { token: "border/strong", role: "Field and dialog outlines" },
+    ],
+  },
+  {
+    id: "actions",
+    label: "Actions",
+    tokens: [
+      { token: "accent", role: "Primary action, focus ring" },
+      { token: "accent/text", role: "Text on accent" },
+      { token: "danger", role: "Destructive action, error" },
+      { token: "danger/text", role: "Text on danger" },
+    ],
+  },
+  {
+    id: "status",
+    label: "Status icons",
+    tokens: [
+      { token: "status/backlog", role: "Backlog" },
+      { token: "status/todo", role: "Todo" },
+      { token: "status/in-progress", role: "In progress" },
+      { token: "status/done", role: "Done" },
+      { token: "status/canceled", role: "Canceled" },
+    ],
+  },
+  {
+    id: "priority",
+    label: "Priority icons",
+    tokens: [
+      { token: "priority/urgent", role: "Urgent" },
+      { token: "priority/high", role: "High" },
+      { token: "priority/medium", role: "Medium" },
+      { token: "priority/low", role: "Low" },
+    ],
+  },
+  {
+    id: "checks",
+    label: "Checks and runs",
+    tokens: [
+      { token: "check/success", role: "Passed check" },
+      { token: "check/failure", role: "Failed check" },
+      { token: "check/running", role: "Running check" },
+      { token: "check/skipped", role: "Skipped check" },
+      { token: "check/queued", role: "Queued check" },
+    ],
+  },
+];
+
+const BUILT_IN_NAMES_LOWER = new Set(BUILT_IN_THEMES.map((t) => t.name.toLowerCase()));
+
+export function isBuiltInThemeName(name: string): boolean {
+  return BUILT_IN_NAMES_LOWER.has(name.trim().toLowerCase());
+}
+
+/** Strips characters that could break a CSS font-family declaration and quotes the family name. */
+export function sanitizeFontName(font: string | null | undefined): string | null {
+  if (typeof font !== "string") return null;
+  const cleaned = font.replace(/[\r\n;{}]/g, "").trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+/** Builds a CSS font-family value, falling back to the bundled Geist / Geist Mono stack. */
+export function formatFontStack(font: string | null | undefined, kind: "ui" | "mono"): string {
+  const fallback = kind === "ui" ? DEFAULT_FONTS["font/ui"] : DEFAULT_FONTS["font/mono"];
+  const cleaned = sanitizeFontName(font);
+  if (!cleaned) return fallback;
+  const escaped = cleaned.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+  return `"${escaped}", ${fallback}`;
+}
+
+/**
+ * Validates a custom user theme: runs full token & WCAG AA contrast audit and rejects
+ * collisions with built-in theme names (which prevents spoofing built-in exemptions).
+ */
+export function auditUserTheme(theme: UserThemeView): ThemeAudit {
+  const audit = auditTheme(theme);
+  const problems = [...audit.problems];
+  if (typeof theme.name === "string" && isBuiltInThemeName(theme.name)) {
+    problems.unshift({
+      kind: "meta",
+      message: `name: "${theme.name.trim()}" is a built-in theme name; choose a distinct custom name`,
+    });
+  }
+  return { valid: problems.length === 0, problems };
+}
+
+/** Normalizes a validated theme into a clean `ThemeFile` containing only canonical tokens. */
+function normalizeTheme(theme: UserThemeView): ThemeFile {
+  const colors: Record<string, string> = {};
+  for (const token of COLOR_TOKENS) {
+    colors[token] = (theme.colors[token] as string).toUpperCase();
+  }
+  return {
+    name: theme.name.trim(),
+    kind: theme.kind as "light" | "dark",
+    colors,
+  };
+}
+
+export interface RejectedStoredTheme {
+  name: string;
+  problems: string[];
+}
+
+export interface ResolvedAppearance {
+  theme: ThemeFile;
+  uiFont: string;
+  monoFont: string;
+  validUserThemes: ThemeFile[];
+  rejectedThemes: RejectedStoredTheme[];
+}
+
+/**
+ * Validates stored appearance data: rejects any invalid user themes (missing tokens, bad hex,
+ * invalid kind, built-in name collision, or AA contrast failure) and falls back to Ayu Dark
+ * if the selected theme is missing or invalid.
+ */
+export function resolveAppearance(appearance: AppearanceView | null | undefined): ResolvedAppearance {
+  const raw = appearance ?? DEFAULT_APPEARANCE;
+  const validUserThemes: ThemeFile[] = [];
+  const rejectedThemes: RejectedStoredTheme[] = [];
+  const seenCustomNames = new Set<string>();
+
+  if (Array.isArray(raw.themes)) {
+    for (const candidate of raw.themes) {
+      if (!candidate || typeof candidate !== "object") {
+        rejectedThemes.push({ name: "(unnamed)", problems: ["theme entry is not an object"] });
+        continue;
+      }
+      const audit = auditUserTheme(candidate);
+      if (!audit.valid) {
+        rejectedThemes.push({
+          name: typeof candidate.name === "string" && candidate.name.trim() ? candidate.name.trim() : "(unnamed)",
+          problems: audit.problems.map((p) => p.message),
+        });
+        continue;
+      }
+      const normalized = normalizeTheme(candidate);
+      const key = normalized.name.toLowerCase();
+      if (seenCustomNames.has(key)) {
+        rejectedThemes.push({
+          name: normalized.name,
+          problems: [`name: duplicate custom theme "${normalized.name}"`],
+        });
+        continue;
+      }
+      seenCustomNames.add(key);
+      validUserThemes.push(normalized);
+    }
+  }
+
+  const wanted = typeof raw.theme === "string" ? raw.theme.trim() : "";
+  const matchedBuiltIn = BUILT_IN_THEMES.find((t) => t.name === wanted);
+  const matchedUser = matchedBuiltIn ? undefined : validUserThemes.find((t) => t.name === wanted);
+  const theme = matchedBuiltIn ?? matchedUser ?? DEFAULT_THEME;
+
+  return {
+    theme,
+    uiFont: formatFontStack(raw.ui_font, "ui"),
+    monoFont: formatFontStack(raw.mono_font, "mono"),
+    validUserThemes,
+    rejectedThemes,
+  };
+}
+
+/**
+ * Applies a persisted or draft `AppearanceView` to `root` (defaults to `document.documentElement`).
+ * Invalid stored themes are rejected; missing or invalid active themes fall back to Ayu Dark.
+ */
+export function applyAppearance(
+  appearance: AppearanceView | null | undefined,
+  root: StyleTarget = document.documentElement,
+): ResolvedAppearance {
+  const resolved = resolveAppearance(appearance);
+  for (const token of COLOR_TOKENS) {
+    const value = resolved.theme.colors[token];
+    if (value !== undefined) root.style.setProperty(cssVar(token), value);
+  }
+  root.style.setProperty(cssVar("font/ui"), resolved.uiFont);
+  root.style.setProperty(cssVar("font/mono"), resolved.monoFont);
+  root.style.colorScheme = resolved.theme.kind;
+  return resolved;
+}
+
+/**
+ * Live-previews an in-progress theme edit on `root`, falling back per-token to `fallback`
+ * whenever a hex input is mid-edit and temporarily incomplete.
+ */
+export function applyLiveThemePreview(
+  editing: Pick<UserThemeView, "kind" | "colors">,
+  fonts: { ui_font: string | null; mono_font: string | null },
+  fallback: ThemeFile = DEFAULT_THEME,
+  root: StyleTarget = document.documentElement,
+): void {
+  for (const token of COLOR_TOKENS) {
+    const candidate = editing.colors[token];
+    const value = isValidHex(candidate) ? candidate : fallback.colors[token];
+    if (value !== undefined) root.style.setProperty(cssVar(token), value);
+  }
+  root.style.setProperty(cssVar("font/ui"), formatFontStack(fonts.ui_font, "ui"));
+  root.style.setProperty(cssVar("font/mono"), formatFontStack(fonts.mono_font, "mono"));
+  root.style.colorScheme = editing.kind === "light" || editing.kind === "dark" ? editing.kind : fallback.kind;
+}
+
+/** Maps a theme's color tokens to CSS custom property declarations for miniature preview cards. */
+export function themeToCssVars(
+  theme: Pick<UserThemeView, "colors">,
+  fallback: ThemeFile = DEFAULT_THEME,
+): Record<string, string> {
+  const vars: Record<string, string> = {};
+  for (const token of COLOR_TOKENS) {
+    const candidate = theme.colors[token];
+    const value = isValidHex(candidate) ? candidate : fallback.colors[token];
+    if (value !== undefined) vars[cssVar(token)] = value;
+  }
+  return vars;
+}
+
+/** Creates a unique copy of `source` suitable for opening directly in the theme editor. */
+export function duplicateTheme(source: ThemeFile, existingNames: ReadonlySet<string>): ThemeFile {
+  const taken = new Set([...BUILT_IN_NAMES_LOWER, ...Array.from(existingNames, (n) => n.trim().toLowerCase())]);
+  const base = `${source.name} Copy`;
+  let name = base;
+  let suffix = 2;
+  while (taken.has(name.toLowerCase())) {
+    name = `${base} ${suffix}`;
+    suffix += 1;
+  }
+  return {
+    name,
+    kind: source.kind,
+    colors: { ...source.colors },
+  };
+}
+
+export type ThemeImportResult =
+  | { ok: true; theme: ThemeFile }
+  | { ok: false; problems: string[] };
+
+/**
+ * Parses and validates an imported theme JSON string.
+ * Reports actionable errors for malformed JSON, invalid structure, missing/malformed tokens,
+ * built-in name collisions, and WCAG AA contrast failures.
+ */
+export function parseThemeJson(raw: string): ThemeImportResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, problems: ["Paste a theme JSON object or choose a .json file to import."] };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : "malformed syntax";
+    return { ok: false, problems: [`Invalid JSON: ${detail}`] };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, problems: ['Theme JSON must be an object with "name", "kind" ("light" or "dark"), and "colors".'] };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const candidate: UserThemeView = {
+    name: typeof obj["name"] === "string" ? obj["name"] : "",
+    kind: typeof obj["kind"] === "string" ? obj["kind"] : String(obj["kind"] ?? ""),
+    colors:
+      obj["colors"] && typeof obj["colors"] === "object" && !Array.isArray(obj["colors"])
+        ? (obj["colors"] as Record<string, string>)
+        : (null as unknown as Record<string, string>),
+  };
+
+  const audit = auditUserTheme(candidate);
+  if (!audit.valid) {
+    return { ok: false, problems: audit.problems.map((p) => p.message) };
+  }
+
+  return { ok: true, theme: normalizeTheme(candidate) };
+}
+
+/** Deduplicates and sorts system font names, keeping an active font visible even if missing. */
+export function normalizeSystemFonts(fonts: readonly string[], currentFont: string | null): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const font of fonts) {
+    const cleaned = sanitizeFontName(font);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(cleaned);
+  }
+  const active = sanitizeFontName(currentFont);
+  if (active && !seen.has(active.toLowerCase())) {
+    result.push(active);
+  }
+  result.sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" }));
+  return result;
+}

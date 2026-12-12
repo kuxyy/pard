@@ -39,3 +39,29 @@ test("the focus-ring exemption only covers the two light themes it names", () =>
   const problems = validateTheme({ ...ayuLight, name: "Ayu Light copy" });
   assert.ok(problems.some((p) => p.startsWith("accent on bg/app (focus ring)")), problems.join("\n"));
 });
+
+test("spoofing an exempt built-in name with different colors does not bypass the focus-ring AA check", () => {
+  const ayuLight = BUILT_IN_THEMES.find((t) => t.name === "Ayu Light") as ThemeFile;
+  const problems = validateTheme({
+    ...ayuLight,
+    name: "Ayu Light",
+    colors: { ...ayuLight.colors, accent: "#F5F5F5" },
+  });
+  assert.ok(problems.some((p) => p.startsWith("accent on bg/app (focus ring)")), problems.join("\n"));
+});
+
+test("empty name and invalid kind are rejected", () => {
+  const base = BUILT_IN_THEMES[0] as ThemeFile;
+  const problems = validateTheme({ name: "   ", kind: "midnight", colors: base.colors });
+  assert.ok(problems.some((p) => p.startsWith("name:")), problems.join("\n"));
+  assert.ok(problems.some((p) => p.startsWith("kind:")), problems.join("\n"));
+});
+
+test("missing token does not hide AA contrast failures on other valid pairs", () => {
+  const base = BUILT_IN_THEMES[0] as ThemeFile;
+  const colors: Record<string, string> = { ...base.colors, "text/secondary": "#1A1E26" };
+  delete colors["check/queued"];
+  const problems = validateTheme({ name: "Partial", kind: "dark", colors });
+  assert.ok(problems.includes("check/queued: missing"), problems.join("\n"));
+  assert.ok(problems.some((p) => p.startsWith("text/secondary on bg/app")), problems.join("\n"));
+});
