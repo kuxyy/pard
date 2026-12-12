@@ -79,3 +79,7 @@ path = "../../scripts/proof/item_added_status.rs"
 
 [lints]
 workspace = true
+
+[[example]]
+name = "project_probe"
+path = "../../scripts/proof/project_probe.rs"

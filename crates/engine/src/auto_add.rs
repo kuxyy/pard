@@ -216,15 +216,20 @@ fn queue_one(storage: &Storage, sources: &Sources, project_id: &str) -> Result<C
     let payloads = chain.iter().map(to_payload).collect::<Result<_, _>>()?;
     let id = project_id.to_string();
     let watch = project.enabled_workflow(ITEM_ADDED_WORKFLOW).is_some();
-    write_queue::enqueue_all_and(&storage.state, payloads, move |c| {
-        if !watch {
-            return Ok(());
-        }
-        // Their first status, once read, is what GitHub's "Item added to project" puts.
-        let mut issues = watched(c, &id)?;
-        issues.extend(added);
-        save_watched(c, &id, &issues)
-    })?;
+    write_queue::enqueue_all_and_at(
+        &storage.state,
+        write_queue::Priority::Background,
+        payloads,
+        move |c| {
+            if !watch {
+                return Ok(());
+            }
+            // Their first status, once read, is what GitHub's "Item added to project" puts.
+            let mut issues = watched(c, &id)?;
+            issues.extend(added);
+            save_watched(c, &id, &issues)
+        },
+    )?;
     Ok(changed)
 }
 

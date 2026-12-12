@@ -497,6 +497,17 @@ pub trait Github: Send + Sync {
         query: ProjectItemsQuery,
     ) -> BoxFuture<'_, Result<Metered<Conditional<ProjectItemsPage>>, GithubError>>;
 
+    /// Whether anything in the Project changed since `etag`: REST `GET
+    /// /{users|orgs}/{owner}/projectsV2/{number}` with `If-None-Match`. Its `ETag` follows the
+    /// Project's `updated_at`, which adding or removing an item, a field change and an edit,
+    /// close or reopen of an item's issue all move (api-proof.md › Project probe). 1 REST
+    /// request, nothing on `304`, plus finding the Project when its layout is not known.
+    fn probe_project(
+        &self,
+        project_id: String,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>>;
+
     /// The Project's title and fields the adapter already knows, without a call. Lets a `304`
     /// still bring a layout found during the same read. `None` when it knows none.
     fn cached_project(&self, _project_id: &str) -> Option<RemoteProject> {

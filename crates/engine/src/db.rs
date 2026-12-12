@@ -163,6 +163,9 @@ const STATE_MIGRATIONS: &[&str] = &[
     ) STRICT;",
     // The field that plays estimate (ADR-0013 decision 4: pard can add it when missing).
     "ALTER TABLE project_mapping ADD COLUMN estimate_field_id TEXT;",
+    // Who asked for the write (`write_queue::Priority`): 0 the user, 1 pard in the background
+    // (auto-add). The Sender takes the lowest first, then the oldest.
+    "ALTER TABLE write_queue ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").

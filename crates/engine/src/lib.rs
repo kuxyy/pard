@@ -1168,7 +1168,8 @@ mod tests {
         );
         assert_eq!(
             advanced.spent,
-            Usage::rest(7).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS)),
+            // 7 pages, and the Project probe its first read starts with.
+            Usage::rest(8).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS)),
             "progress costs no call"
         );
 
@@ -1264,8 +1265,8 @@ mod tests {
         engine.advance(Attention::Focused).await;
         assert_eq!(
             github.calls()[calls..],
-            ["list_project_items"],
-            "only the new Project is read; the repository is not due yet"
+            ["probe_project", "list_project_items"],
+            "only the new Project is read (its first read starts with the probe, sync::project_items); the repository is not due yet"
         );
     }
 

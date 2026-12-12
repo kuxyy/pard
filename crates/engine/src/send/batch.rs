@@ -4,8 +4,10 @@
 //! Each batch:
 //! - holds at most [`MAX_BATCH_SIZE`] entries (20: ~2.4 s measured, safely below GitHub's ~36-alias
 //!   `RESOURCE_LIMITS_EXCEEDED` ceiling);
-//! - includes only entries whose temporary ids are already resolved, that are due now, and that do
-//!   not touch the same `(item_id, field_id)` or `(project_id, issue_id)` twice;
+//! - includes only entries right behind the first in the queue's order (priority, then age), whose
+//!   temporary ids are already resolved, that are due now, and that do not touch the same
+//!   `(item_id, field_id)` or `(project_id, issue_id)` twice; background entries join only while
+//!   their share of writes is free (`Budget::background_write_held_until`);
 //! - costs 1 primary GraphQL point and 1 content-generating write in the Budget;
 //! - settles every entry independently from its own alias's answer, preserving queue order.
 
@@ -109,11 +111,14 @@ pub(super) async fn send_batch(
         seen.insert(key);
     }
 
+    // Background entries join only while their share of writes is not spent.
+    let background = budget.background_write_held_until(now).is_none();
     let follow_ups = write_queue::take_consecutive(
         &storage.state,
         first_entry.id,
         now,
         MAX_BATCH_SIZE - 1,
+        background,
         move |payload| {
             let Some(m) = Mutation::parse(payload) else {
                 return false;

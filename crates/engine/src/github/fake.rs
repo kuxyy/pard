@@ -213,6 +213,14 @@ impl FakeGithub {
         }
     }
 
+    /// Removes a Project item, as if someone took it out of the Project on GitHub.
+    #[cfg(test)]
+    pub(crate) fn remove_project_item(&self, project_id: &str, item_id: &str) {
+        if let Some(items) = self.lock().projects.get_mut(project_id) {
+            items.retain(|i| i.node_id != item_id);
+        }
+    }
+
     /// The Project's items, in its order.
     pub fn project_items(&self, project_id: &str) -> Vec<RemoteProjectItem> {
         self.lock()
@@ -662,6 +670,40 @@ impl Github for FakeGithub {
                 value: Conditional::Modified {
                     value: page,
                     etag: Some(etag),
+                },
+                usage,
+            })
+        })
+    }
+
+    fn probe_project(
+        &self,
+        project_id: String,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
+        Box::pin(async move {
+            let layout = if self.lock().forgotten.remove(&project_id) {
+                Usage::graphql(1)
+            } else {
+                Usage::NONE
+            };
+            let Some(now) = self.project_etag(&project_id) else {
+                self.charge("probe_project", Usage::rest(1));
+                return Err(GithubError::NotFound(project_id));
+            };
+            if etag.as_deref() == Some(now.as_str()) {
+                self.charge("probe_project", layout);
+                return Ok(Metered {
+                    value: Conditional::NotModified,
+                    usage: layout,
+                });
+            }
+            let usage = Usage::rest(1).plus(layout);
+            self.charge("probe_project", usage);
+            Ok(Metered {
+                value: Conditional::Modified {
+                    value: (),
+                    etag: Some(now),
                 },
                 usage,
             })
@@ -1181,6 +1223,30 @@ fn content_etag(items: &[RemoteProjectItem], issues: &[RemoteIssue]) -> String {
 }
 
 impl FakeGithub {
+    /// The `ETag` of the Project itself (REST `projectsV2/{n}`). Like GitHub's, it moves with
+    /// the Project's `updated_at`, which every item, every field value and every edit of an
+    /// item's issue moves (api-proof.md › Project probe): the fake hashes them all. `None` for
+    /// an unknown Project.
+    fn project_etag(&self, project_id: &str) -> Option<String> {
+        let state = self.lock();
+        let items = state.projects.get(project_id)?;
+        let by_id: BTreeMap<&str, &RemoteIssue> = state
+            .repos
+            .values()
+            .flat_map(|repo| repo.issues.values())
+            .map(|issue| (issue.node_id.as_str(), issue))
+            .collect();
+        let issues: Vec<&RemoteIssue> = items
+            .iter()
+            .filter_map(|item| by_id.get(item.content_id.as_deref()?).copied())
+            .collect();
+        let title = state.project_meta.get(project_id).map(|p| p.title.as_str());
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        format!("{title:?}{items:?}{issues:?}").hash(&mut hasher);
+        Some(format!("W/\"p{:016x}\"", hasher.finish()))
+    }
+
     fn links_page(&self, query: &LinksQuery) -> Option<LinksPage> {
         let state = self.lock();
         let repo = state.repos.get(&query.repo)?;

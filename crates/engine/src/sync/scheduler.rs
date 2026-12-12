@@ -945,6 +945,11 @@ mod tests {
     /// after each `advance` as `Engine::advance` runs it, adds all 300 and sets their first
     /// status, in batches under the same Budget. Each Project's layout and workflows are read
     /// again on the links' interval (1 GraphQL point each time).
+    ///
+    /// A fifth Project holds 2,000 items all updated today, as after a bulk add: GitHub's day
+    /// filter brings every one back on every read, 20 pages. The Project probe
+    /// (`sync::project_items`) answers a free `304` while nothing changed, so it costs about
+    /// nothing; an agent moves one of its items each focused hour, and each move is read.
     #[tokio::test]
     async fn a_simulated_day_stays_under_30_percent_of_each_limit() {
         use crate::github::fake::scenario::{project as project_layout, single_select};
@@ -970,14 +975,23 @@ mod tests {
         );
         filled.repositories = vec![lacking.clone()];
         w.github.put_project(filled);
+        // The large Project: 2,000 items, all updated today at midnight.
+        const LARGE: u64 = 2_000;
+        for n in 1..=LARGE {
+            w.github
+                .put_project_item(project_item(&project(4), n, "Todo", 0));
+        }
         let mut scopes = w.scheduler.scopes.clone();
         scopes.push(Scope::Issues(lacking.clone()));
         scopes.push(Scope::ProjectItems(project(3)));
+        scopes.push(Scope::ProjectItems(project(4)));
         w.scheduler.set_scopes(scopes);
         let sources = crate::Sources {
             repos: (0..=10).map(repo).collect(),
-            projects: (0..=3).map(project).collect(),
+            projects: (0..=4).map(project).collect(),
         };
+        let mut next_large_move = START.0 + 30 * 60_000;
+        let mut large_moves = 0_u64;
         let burst_at = START.0 + 2 * HOUR_MS;
         let mut burst_done = false;
         let mut peaks = Peaks::default();
@@ -1025,6 +1039,11 @@ mod tests {
                 }
                 next_edit += if focused { 2 * 60_000 } else { 10 * 60_000 };
             }
+            if focused && now.0 >= next_large_move {
+                large_moves += 1;
+                move_item(&w, 4, large_moves * 211 % LARGE + 1);
+                next_large_move += HOUR_MS;
+            }
             if !burst_done && now.0 >= burst_at {
                 bulk_status_change(&w, 100);
                 burst_done = true;
@@ -1056,20 +1075,41 @@ mod tests {
             let hour = w.scheduler.spent_last_hour();
             peak.rest_requests = peak.rest_requests.max(hour.rest_requests);
             peak.graphql_points = peak.graphql_points.max(hour.graphql_points);
-            sleep_until(&w, Timestamp(wake.0.min(next_edit)));
+            sleep_until(
+                &w,
+                Timestamp(wake.0.min(next_edit).min(if focused {
+                    next_large_move
+                } else {
+                    i64::MAX
+                })),
+            );
         }
         assert!(edits > 300, "the day had real activity: {edits} edits");
-        // Every change reached the cache exactly once: the first read of 3,000 issues, 900 items
-        // and 6,000 comments, then one event per change (no two changes to one id fall in the
-        // same interval); a new comment is also an issue change.
+        // Every change reached the cache exactly once: the first read of 3,000 issues, 2,900
+        // items and 6,000 comments, then one event per change (no two changes to one id fall in
+        // the same interval); a new comment is also an issue change.
         assert!(new_comments > 50 && comment_edits > 50);
+        assert_eq!(
+            large_moves, 8,
+            "one move of the large Project per focused hour"
+        );
         assert_eq!(issue_events, 3_300 + issue_edits + new_comments);
-        assert_eq!(item_events, 900 + item_moves);
+        assert_eq!(
+            item_events,
+            900 + 2_000 + item_moves + usize::try_from(large_moves).unwrap()
+        );
         assert_eq!(comment_events, 6_000 + new_comments + comment_edits);
         assert!(
             peak.rest_requests <= target.rest_requests
                 && peak.graphql_points <= target.graphql_points,
             "peak hour {peak:?} is over the target {target:?}"
+        );
+        // Before auto-add the peak hour was 338 REST requests. A Project read that spans pages
+        // must cost about one free probe while unchanged, whatever its size: without the probe
+        // the filled Project alone added 432 an hour, and the large one would add 2,880.
+        assert!(
+            peak.rest_requests <= 338,
+            "peak hour {peak:?}: a Project spanning pages is read in full on every read"
         );
         let expected_batches = 100_usize.div_ceil(crate::send::batch::MAX_BATCH_SIZE);
         let auto_added = 2 * 300_usize.div_ceil(crate::send::batch::MAX_BATCH_SIZE);

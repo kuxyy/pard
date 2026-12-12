@@ -744,6 +744,20 @@ async fn an_item_already_in_the_project_keeps_its_status() {
     assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Todo"));
 }
 
+/// The add and the initial status after it are pard's own writes: they wait behind the user's
+/// (write priority, 2026-12-11).
+#[tokio::test]
+async fn the_add_and_its_initial_status_are_background_writes() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, false, WORKFLOW_EDITED)]);
+    choose_with_initial_status(&w).await;
+
+    step(&w, 0).await; // queues
+
+    let background = crate::replica::write_queue::background(&w.engine.storage.state).unwrap();
+    assert_eq!(super_queue_len(&w.engine), 2, "the add and its status");
+    assert_eq!(background.len(), 2);
+}
+
 /// Owner, 2026-12-11: pard never rewrites a status someone or something already set. The status
 /// auto-add queued for its own add (here Done) leaves the queue when a read shows the item with a
 /// status (Todo), with no call and no refusal.
