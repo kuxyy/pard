@@ -1,24 +1,18 @@
-import { useState } from "react";
-import { commands } from "../ipc/bindings.ts";
-import { problemText } from "../ipc/use-event.ts";
 import type { ProjectHint as Hint } from "./new-project.ts";
 
 interface Props {
   hint: Hint;
   onDismiss: () => void;
+  onOpenSources: () => void;
 }
 
 /**
  * One line under the issue list about the Project just created in pard: while GitHub creates it,
- * why it failed, or, once created, the optional hint to turn on GitHub's auto-add in its
- * Workflows page (ADR-0013 decision 8). Never required; `Dismiss` hides it.
+ * why it failed, or, once created, where its auto-add settings are: the sources picker, which
+ * also links to GitHub's own auto-add (ADR-0013 decisions 6 and 8; GitHub's auto-add is never a
+ * step, owner, 2026-12-11). Never required; `Dismiss` hides it.
  */
-export function ProjectHint({ hint, onDismiss }: Props) {
-  const [problem, setProblem] = useState<string | null>(null);
-  const open = (url: string) => {
-    setProblem(null);
-    commands.openWorkflows(url).catch((e: unknown) => setProblem(problemText(e)));
-  };
+export function ProjectHint({ hint, onDismiss, onOpenSources }: Props) {
   return (
     <div className="project-hint" role="status" aria-label="New Project">
       {hint.kind === "creating" && <span>Creating the Project “{hint.title}” on GitHub…</span>}
@@ -34,18 +28,11 @@ export function ProjectHint({ hint, onDismiss }: Props) {
       )}
       {hint.kind === "created" && (
         <>
-          <span>
-            Project “{hint.title}” created. Optional: GitHub can add new issues to it by itself.
-          </span>
-          <button type="button" className="button tertiary" onClick={() => open(hint.workflows)}>
-            Turn on auto-add in Workflows ↗
+          <span>Project “{hint.title}” created. How new issues get into it is set in Sources.</span>
+          <button type="button" className="button tertiary" onClick={onOpenSources}>
+            Open Sources
           </button>
         </>
-      )}
-      {problem !== null && (
-        <span className="problem" role="alert">
-          {problem}
-        </span>
       )}
       <span className="spacer" />
       {hint.kind !== "creating" && hint.kind !== "retrying" && (

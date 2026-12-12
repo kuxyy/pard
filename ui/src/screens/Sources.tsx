@@ -21,10 +21,12 @@ import {
 import {
   addIssuesLabel,
   checkedRepos,
+  createByDefault,
   defaultProjectTitle,
   newProjectId,
   openIssueCount,
   withNewProject,
+  workflowsUrl,
   type CreatedProject,
 } from "./new-project.ts";
 import { ProjectMapping } from "./ProjectMapping.tsx";
@@ -59,9 +61,14 @@ interface Props {
  * `/` searches and Esc goes back (or leaves the search).
  *
  * With a repository checked, the same step offers to create a Project for the chosen
- * repositories (ADR-0013 decision 2): checked while no Project is chosen, never required, with an
- * editable title and, checked too, the open issues of those repositories. `Tab` reaches it from
- * the list; `Esc` in it gives the keys back to the list.
+ * repositories (ADR-0013 decision 2): checked only on the first setup and while no Project is
+ * checked, unchecked for good once repositories were saved without a Project, never required,
+ * with an editable title and, checked too, the open issues of those repositories. `Tab` reaches
+ * it from the list; `Esc` in it gives the keys back to the list.
+ *
+ * Under each chosen Project, its mapping line ends with pard's auto-add for it (ADR-0013
+ * decision 6), on or off, and a note under it tells pard's auto-add from GitHub's, with a link to
+ * the Project's Workflows page (decision 8 as the owner narrowed it on 2026-12-11).
  */
 export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
   const [load, setLoad] = useState<Load>({ name: "loading" });
@@ -75,6 +82,8 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
   const [createChoice, setCreateChoice] = useState<boolean | null>(null);
   const [titleChoice, setTitleChoice] = useState<string | null>(null);
   const [addIssues, setAddIssues] = useState(true);
+  // What the engine remembers about creating a Project; `null` until it answers.
+  const [createChecked, setCreateChecked] = useState<boolean | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
 
@@ -86,6 +95,11 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
   }, [initial]);
 
   useEffect(fetchAvailable, [fetchAvailable]);
+
+  useEffect(() => {
+    // Unknown, the first-setup rule alone decides.
+    commands.createProjectChecked().then(setCreateChecked, () => undefined);
+  }, []);
 
   const retry = () => {
     setLoad({ name: "loading" });
@@ -117,7 +131,7 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
 
   const repos = checkedRepos(chosen);
   const offerCreate = repos.length > 0;
-  const create = offerCreate && (createChoice ?? ![...chosen].some((k) => k.startsWith("project:")));
+  const create = offerCreate && (createChoice ?? createByDefault(initial, chosen, createChecked));
   const title = titleChoice ?? defaultProjectTitle(repos);
   const issueCount = openIssueCount(store, repos, initial, reads);
 
@@ -136,6 +150,8 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
       return;
     }
     if (!create) {
+      // From now on the step comes unchecked. Losing this only checks it once more.
+      if (repos.length > 0) await commands.declineProject().catch(() => undefined);
       onSaved(sources, null);
       return;
     }
@@ -166,6 +182,26 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
   const addField = (project: Project, role: AddableRole) => {
     setMappingProblem(null);
     commands.addProjectField(project.id, ADDED_FIELD[role]).catch((e: unknown) => setMappingProblem(problemText(e)));
+  };
+
+  // Turned on or off at once on screen, until the engine's `changed` brings the Project back.
+  const [autoAdd, setAutoAdd] = useState<ReadonlyMap<string, { base: Project; on: boolean }>>(new Map());
+  const toggleAutoAdd = (project: Project, on: boolean) => {
+    setMappingProblem(null);
+    setAutoAdd((prev) => new Map(prev).set(project.id, { base: project, on }));
+    commands.setAutoAdd(project.id, on).catch((e: unknown) => {
+      setAutoAdd((prev) => {
+        const next = new Map(prev);
+        next.delete(project.id);
+        return next;
+      });
+      setMappingProblem(problemText(e));
+    });
+  };
+
+  const openWorkflows = (url: string) => {
+    setMappingProblem(null);
+    commands.openWorkflows(workflowsUrl(url)).catch((e: unknown) => setMappingProblem(problemText(e)));
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -334,11 +370,16 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
   );
 
   function mappingLine(item: SourceItem) {
+    const project = projectById(store, item.value);
+    const shown = autoAdd.get(item.value);
     return mappingLineFor(
-      projectById(store, item.value),
+      project,
       picked.get(item.value),
       changeMapping,
       addField,
+      shown !== undefined && shown.base === project ? shown.on : (project?.auto_add ?? true),
+      toggleAutoAdd,
+      openWorkflows,
       `${item.key}:mapping`,
     );
   }
@@ -388,6 +429,9 @@ function mappingLineFor(
   picked: Picked | undefined,
   onChange: (project: Project, mapping: ProjectMappingView_Serialize) => void,
   onAdd: (project: Project, role: AddableRole) => void,
+  autoAdd: boolean,
+  onAutoAdd: (project: Project, on: boolean) => void,
+  onOpenWorkflows: (url: string) => void,
   key: string,
 ) {
   if (project === undefined || !project.fields_loaded) {
@@ -405,6 +449,9 @@ function mappingLineFor(
       mapping={mapping}
       onChange={(m) => onChange(project, m)}
       onAdd={(role) => onAdd(project, role)}
+      autoAdd={autoAdd}
+      onAutoAdd={(on) => onAutoAdd(project, on)}
+      onOpenWorkflows={onOpenWorkflows}
     />
   );
 }

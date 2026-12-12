@@ -85,14 +85,33 @@ impl State {
                 .collect(),
             iterations: vec![],
         };
+        let number = self.project_writes.created.len() + 1;
+        let url = format!("https://github.com/users/{login}/projects/{number}");
         let project = RemoteProject {
             id: id.clone(),
             title: new.title,
             fields: vec![status],
             repositories: vec![new.repo],
+            // A new Project starts with these on (api-proof.md › Create and adapt Projects).
+            workflows: [
+                "Item closed",
+                "Pull request merged",
+                "Auto-close issue",
+                "Auto-add sub-issues to project",
+                "Pull request linked to issue",
+                crate::model::ITEM_ADDED_WORKFLOW,
+            ]
+            .into_iter()
+            .map(|name| crate::model::ProjectWorkflow {
+                id: format!("PWF_{name}"),
+                name: name.to_string(),
+                enabled: true,
+                created_at: at.to_iso(),
+                updated_at: at.to_iso(),
+            })
+            .collect(),
+            url: url.clone(),
         };
-        let number = self.project_writes.created.len() + 1;
-        let url = format!("https://github.com/users/{login}/projects/{number}");
         self.project_writes.created.insert(
             id.clone(),
             (Timestamp(at.0 - self.clock_behind_ms), login, url.clone()),

@@ -140,6 +140,10 @@ pub(crate) struct Scheduler {
     /// renamed Project keeps its schedule.
     titles: HashMap<String, String>,
     last_read: HashMap<Scope, Timestamp>,
+    /// When the last read of each scope that succeeded started.
+    read_ok: HashMap<Scope, Timestamp>,
+    /// When each Project's layout (fields, repositories, workflows) was last found.
+    layout_read: HashMap<String, Timestamp>,
     /// Scopes that hit a secondary limit, until when they wait.
     paused: HashMap<Scope, Timestamp>,
     budget: Budget,
@@ -156,6 +160,8 @@ impl Scheduler {
             scopes,
             titles: HashMap::new(),
             last_read: HashMap::new(),
+            read_ok: HashMap::new(),
+            layout_read: HashMap::new(),
             paused: HashMap::new(),
             budget: Budget::default(),
             initial: HashMap::new(),
@@ -233,6 +239,7 @@ impl Scheduler {
     /// Replaces what is read. A scope kept from before keeps its last read.
     pub(crate) fn set_scopes(&mut self, scopes: Vec<Scope>) {
         self.last_read.retain(|scope, _| scopes.contains(scope));
+        self.read_ok.retain(|scope, _| scopes.contains(scope));
         self.initial.retain(|scope, _| scopes.contains(scope));
         self.paused.retain(|scope, _| scopes.contains(scope));
         self.scopes = scopes;
@@ -270,10 +277,35 @@ impl Scheduler {
         let _ = budget::save(cache, now, spent, fresh);
     }
 
+    /// When the last Project items read of `project_id` that succeeded started, in this run.
+    pub(crate) fn items_read_at(&self, project_id: &str) -> Option<Timestamp> {
+        self.read_ok
+            .get(&Scope::ProjectItems(project_id.to_string()))
+            .copied()
+    }
+
+    /// Whether `project_id`'s layout is due to be found again: on the links' long interval,
+    /// since workflows and fields change rarely. The first read of a run finds it anyway.
+    fn layout_due(&mut self, project_id: &str, attention: Attention, now: Timestamp) -> bool {
+        let interval = match attention {
+            Attention::Focused => LINKS_FOCUSED_MS,
+            Attention::Background => LINKS_BACKGROUND_MS,
+        };
+        let due = self
+            .layout_read
+            .get(project_id)
+            .is_some_and(|last| now.0 >= last.0 + interval);
+        if due || !self.layout_read.contains_key(project_id) {
+            self.layout_read.insert(project_id.to_string(), now);
+        }
+        due
+    }
+
     async fn read(
         &self,
         storage: &Storage,
         scope: &Scope,
+        refresh: bool,
         on_page: OnPage<'_>,
     ) -> Result<Read, SyncError> {
         let github = self.github.as_ref();
@@ -281,7 +313,7 @@ impl Scheduler {
         match scope {
             Scope::Issues(repo) => issues::read(github, cache, repo, on_page).await,
             Scope::ProjectItems(project) => {
-                project_items::read(github, cache, &storage.state, project, on_page).await
+                project_items::read(github, cache, &storage.state, project, refresh, on_page).await
             }
             Scope::Comments(repo) => comments::read(github, cache, repo, on_page).await,
             Scope::Links(repo) => links::read(github, cache, repo, on_page).await,
@@ -293,9 +325,15 @@ impl Scheduler {
         &mut self,
         storage: &Storage,
         scope: &Scope,
+        attention: Attention,
     ) -> Result<Read, SyncError> {
+        let now = self.clock.now();
+        let refresh = match scope {
+            Scope::ProjectItems(project) => self.layout_due(project, attention, now),
+            _ => false,
+        };
         if self.is_done(scope) {
-            return self.read(storage, scope, &|_| {}).await;
+            return self.read(storage, scope, refresh, &|_| {}).await;
         }
         let latest = std::sync::Mutex::new(SoFar::default());
         let on_page = |so_far: SoFar| {
@@ -305,7 +343,7 @@ impl Scheduler {
             self.report(Some((scope, so_far)));
         };
         self.report(Some((scope, SoFar::default())));
-        let result = self.read(storage, scope, &on_page).await;
+        let result = self.read(storage, scope, refresh, &on_page).await;
         let so_far = latest
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -346,10 +384,11 @@ impl Scheduler {
             }
             // A failed read is also a read: it waits its interval before trying again.
             self.last_read.insert(scope.clone(), now);
-            let result = self.read_reporting(storage, &scope).await;
+            let result = self.read_reporting(storage, &scope, attention).await;
             fresh.extend(self.observe_rate_limits());
             match result {
                 Ok(read) => {
+                    self.read_ok.insert(scope.clone(), now);
                     self.budget.record(now, read.usage);
                     advanced.spent = advanced.spent.plus(read.usage);
                     advanced.changed.extend(read.changed);
@@ -911,6 +950,12 @@ mod tests {
     /// through the Sender with the same Budget as the reads, as `Engine::advance` runs them, and
     /// every minute and hour stays under half of GitHub's secondary limits: 450 REST requests
     /// and 1,000 GraphQL points a minute, 40 writes a minute and 250 an hour.
+    ///
+    /// ADR-0013 decision 6: a fourth Project, linked to an eleventh repository with 300 open
+    /// issues none of which it holds and with "Item added to project" off. pard's auto-add, run
+    /// after each `advance` as `Engine::advance` runs it, adds all 300 and sets their first
+    /// status, in batches under the same Budget. Each Project's layout and workflows are read
+    /// again on the links' interval (1 GraphQL point each time).
     #[tokio::test]
     async fn a_simulated_day_stays_under_30_percent_of_each_limit() {
         use crate::github::fake::scenario::{project as project_layout, single_select};
@@ -918,7 +963,8 @@ mod tests {
             GRAPHQL_PER_MINUTE, REST_PER_MINUTE, WRITES_PER_HOUR, WRITES_PER_MINUTE,
         };
         let mut w = world_with_projects(10, 300, 3, 300, 10);
-        spread_issues(&w, 10, 300);
+        // The eleventh repository's issues too: see below.
+        spread_issues(&w, 11, 300);
         with_comments(&mut w, 10, 300, 2);
         w.github.set_clock(w.clock.clone());
         w.github.put_project(project_layout(
@@ -926,6 +972,23 @@ mod tests {
             "Roadmap",
             vec![single_select("Status", &["Todo", "In Progress", "Done"])],
         ));
+        // The eleventh repository and the Project auto-add fills.
+        let lacking = repo(10);
+        let mut filled = project_layout(
+            &project(3),
+            "Intake",
+            vec![single_select("Status", &["Backlog", "Todo", "Done"])],
+        );
+        filled.repositories = vec![lacking.clone()];
+        w.github.put_project(filled);
+        let mut scopes = w.scheduler.scopes.clone();
+        scopes.push(Scope::Issues(lacking.clone()));
+        scopes.push(Scope::ProjectItems(project(3)));
+        w.scheduler.set_scopes(scopes);
+        let sources = crate::Sources {
+            repos: (0..=10).map(repo).collect(),
+            projects: (0..=3).map(project).collect(),
+        };
         let burst_at = START.0 + 2 * HOUR_MS;
         let mut burst_done = false;
         let mut peaks = Peaks::default();
@@ -993,6 +1056,13 @@ mod tests {
                 wake = sent
                     .next_wake
                     .map_or(advanced.next_wake, |w| w.min(advanced.next_wake));
+                let added = crate::auto_add::queue(&w.storage, &sources, now, &|p| {
+                    w.scheduler.items_read_at(p)
+                })
+                .unwrap();
+                if !added.is_empty() {
+                    wake = now;
+                }
                 issue_events += advanced.changed.issues.len();
                 item_events += advanced.changed.project_items.len();
                 comment_events += advanced.changed.comments.len();
@@ -1007,7 +1077,7 @@ mod tests {
         // and 6,000 comments, then one event per change (no two changes to one id fall in the
         // same interval); a new comment is also an issue change.
         assert!(new_comments > 50 && comment_edits > 50);
-        assert_eq!(issue_events, 3_000 + issue_edits + new_comments);
+        assert_eq!(issue_events, 3_300 + issue_edits + new_comments);
         assert_eq!(item_events, 900 + item_moves);
         assert_eq!(comment_events, 6_000 + new_comments + comment_edits);
         assert!(
@@ -1016,7 +1086,20 @@ mod tests {
             "peak hour {peak:?} is over the target {target:?}"
         );
         let expected_batches = 100_usize.div_ceil(crate::send::batch::MAX_BATCH_SIZE);
-        assert_eq!(written, expected_batches, "100 changes sent in 5 batches");
+        let auto_added = 2 * 300_usize.div_ceil(crate::send::batch::MAX_BATCH_SIZE);
+        assert_eq!(
+            written,
+            expected_batches + auto_added,
+            "100 changes sent in 5 batches; 300 adds and 300 statuses in 30"
+        );
+        let filled = w.github.project_items(&project(3));
+        assert_eq!(filled.len(), 300, "every open issue was added");
+        assert!(
+            filled
+                .iter()
+                .all(|i| i.fields.get("Status").map(String::as_str) == Some("Backlog")),
+            "with the Project's first status"
+        );
         assert!(
             crate::replica::write_queue::entries(&w.storage.state)
                 .unwrap()

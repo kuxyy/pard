@@ -28,7 +28,7 @@ use serde::Deserialize;
 use super::{
     AvailablePage, AvailableProject, AvailableRepo, BatchItemMutation, BatchItemResults, BoxFuture,
     COMMENTS_PER_PAGE, CommentsPage, CommentsQuery, Conditional, CreatedIssueQuery, Github,
-    GithubError, ISSUES_PER_PAGE, IssueEdit, IssuesPage, IssuesQuery, ItemFieldChange,
+    GithubError, ISSUES_PER_PAGE, IssueEdit, IssuesPage, IssuesQuery, ItemFieldChange, ItemOrigin,
     LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewIssue,
     PROJECT_ITEMS_PER_PAGE, ProjectAdd, ProjectItemsPage, ProjectItemsQuery, RateReading,
     RateResource, Usage, Viewer,
@@ -40,7 +40,8 @@ use super::{
 use crate::clock::Timestamp;
 use crate::model::{
     Assignee, Comment, FieldIteration, FieldOption, IssueState, Label, ProjectField,
-    ProjectFieldType, RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
+    ProjectFieldType, ProjectWorkflow, RemoteIssue, RemoteIssueLinks, RemoteProject,
+    RemoteProjectItem, RepoRef,
 };
 
 const API: &str = "https://api.github.com";
@@ -827,6 +828,7 @@ pub(crate) const PROJECT_QUERY: &str = "query($id: ID!) {
       title
       owner { __typename ... on User { login } ... on Organization { login } }
       repositories(first: 100) { nodes { nameWithOwner } }
+      workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }
       fields(first: 100) {
         nodes {
           ... on ProjectV2FieldCommon { id databaseId name dataType }
@@ -860,6 +862,25 @@ struct ProjectNode {
     fields: Option<ProjectFields>,
     #[serde(default)]
     repositories: Option<ProjectRepositories>,
+    #[serde(default)]
+    workflows: Option<ProjectWorkflows>,
+}
+
+#[derive(Deserialize)]
+struct ProjectWorkflows {
+    nodes: Vec<Option<GqlWorkflow>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlWorkflow {
+    #[serde(default)]
+    id: String,
+    name: String,
+    enabled: bool,
+    #[serde(default)]
+    created_at: String,
+    updated_at: String,
 }
 
 #[derive(Deserialize)]
@@ -1027,6 +1048,21 @@ pub(crate) fn parse_project_layout(
                     .flatten()
                     .filter_map(|r| repo_ref(&r.name_with_owner))
                     .collect(),
+                workflows: node
+                    .workflows
+                    .map(|w| w.nodes)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .flatten()
+                    .map(|w| ProjectWorkflow {
+                        id: w.id,
+                        name: w.name,
+                        enabled: w.enabled,
+                        created_at: w.created_at,
+                        updated_at: w.updated_at,
+                    })
+                    .collect(),
+                url: format!("https://github.com/{kind}/{login}/projects/{number}"),
             },
         },
         usage: Usage::graphql(data.rate_limit.cost),
@@ -1084,6 +1120,15 @@ struct RestProjectItem {
     updated_at: String,
     #[serde(default)]
     fields: Vec<RestFieldValue>,
+    #[serde(default)]
+    creator: Option<RestCreator>,
+    #[serde(default)]
+    created_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RestCreator {
+    login: String,
 }
 
 /// An item's `content`. For an issue GitHub sends the whole issue; older answers and drafts may
@@ -1600,15 +1645,19 @@ pub(crate) fn find_created(
     Ok(page.issues.into_iter().find(|i| i.node_id == found.node_id))
 }
 
-/// A page of Project items, and the issues their `content` carries.
+/// A page's items, the issues their `content` carries, and who added each issue item.
+pub(crate) type ParsedItems = (Vec<RemoteProjectItem>, Vec<RemoteIssue>, Vec<ItemOrigin>);
+
+/// A page of Project items, the issues their `content` carries, and who added them.
 pub(crate) fn parse_project_items(
     body: &str,
     project_id: &str,
-) -> Result<(Vec<RemoteProjectItem>, Vec<RemoteIssue>), GithubError> {
+) -> Result<ParsedItems, GithubError> {
     let rest: Vec<RestProjectItem> = serde_json::from_str(body)
         .map_err(|e| GithubError::Unexpected(format!("items of {project_id}: {e}")))?;
     let mut items = Vec::with_capacity(rest.len());
     let mut issues = Vec::new();
+    let mut origins = Vec::new();
     for item in rest {
         let draft = item.content_type.as_deref() == Some("DraftIssue");
         let is_issue = item.content_type.as_deref() == Some("Issue");
@@ -1617,6 +1666,16 @@ pub(crate) fn parse_project_items(
             .as_ref()
             .and_then(|c| c.node_id.clone())
             .filter(|_| !draft);
+        if is_issue
+            && let (Some(content_id), Some(creator), Some(created_at)) =
+                (&content_id, &item.creator, &item.created_at)
+        {
+            origins.push(ItemOrigin {
+                content_id: content_id.clone(),
+                creator: creator.login.clone(),
+                created_at: created_at.clone(),
+            });
+        }
         if is_issue && let Some(issue) = item.content.and_then(content_issue) {
             issues.push(issue);
         }
@@ -1632,7 +1691,7 @@ pub(crate) fn parse_project_items(
             updated_at: item.updated_at,
         });
     }
-    Ok((items, issues))
+    Ok((items, issues, origins))
 }
 
 impl Github for RealGithub {
@@ -1755,7 +1814,7 @@ impl Github for RealGithub {
                 self.remember_layout(&query.project_id, None);
                 return Err(error_for(answer.status, &answer.headers, &query.project_id));
             }
-            let (items, issues) = parse_project_items(&answer.body, &query.project_id)?;
+            let (items, issues, origins) = parse_project_items(&answer.body, &query.project_id)?;
             Ok(Metered {
                 value: Conditional::Modified {
                     value: ProjectItemsPage {
@@ -1763,6 +1822,7 @@ impl Github for RealGithub {
                         issues,
                         end_cursor: next_after(header_text(&answer.headers, "link")),
                         project: Some(layout.value.project),
+                        origins,
                     },
                     etag: header_text(&answer.headers, "etag").map(str::to_string),
                 },
@@ -1959,6 +2019,10 @@ impl Github for RealGithub {
 
     fn cached_project(&self, project_id: &str) -> Option<RemoteProject> {
         self.known_layout(project_id).map(|layout| layout.project)
+    }
+
+    fn forget_project(&self, project_id: &str) {
+        self.remember_layout(project_id, None);
     }
 
     fn rate_limits(&self) -> Vec<RateReading> {
@@ -2400,6 +2464,12 @@ mod tests {
     const LAYOUT: &str = r#"{"data":{"node":{"number":1,"title":"teste marco 0",
           "owner":{"__typename":"User","login":"kuxyy"},
           "repositories":{"nodes":[{"nameWithOwner":"kuxyy/pard"},null,{"nameWithOwner":"kuxyy/site"}]},
+          "workflows":{"nodes":[
+            {"id":"PWF_6","name":"Item added to project","enabled":true,
+             "createdAt":"2026-12-08T18:13:24Z","updatedAt":"2026-12-08T18:13:24Z"},
+            null,
+            {"id":"PWF_7","name":"Auto-add to project","enabled":false,
+             "createdAt":"2026-12-12T00:54:20Z","updatedAt":"2026-12-12T00:54:20Z"}]},
           "fields":{"nodes":[
             {"id":"F_title","databaseId":457776128,"name":"Title","dataType":"TITLE"},
             {"id":"F_status","databaseId":457776130,"name":"Status","dataType":"SINGLE_SELECT",
@@ -2417,20 +2487,96 @@ mod tests {
             {"id":"F_est","databaseId":457776160,"name":"Estimate","dataType":"NUMBER"}]}},
           "rateLimit":{"cost":1}}}"#;
 
+    /// ADR-0013 decisions 6 and 7: the layout query brings the Project's workflows at no extra
+    /// cost (api-proof.md › Auto-add).
+    #[test]
+    fn a_project_layout_carries_the_workflows() {
+        let project = parse_project_layout(LAYOUT, "PVT_1").unwrap().value.project;
+        assert_eq!(
+            project.workflows,
+            [
+                ProjectWorkflow {
+                    id: "PWF_6".into(),
+                    name: "Item added to project".into(),
+                    enabled: true,
+                    created_at: "2026-12-08T18:13:24Z".into(),
+                    updated_at: "2026-12-08T18:13:24Z".into(),
+                },
+                ProjectWorkflow {
+                    id: "PWF_7".into(),
+                    name: "Auto-add to project".into(),
+                    enabled: false,
+                    created_at: "2026-12-12T00:54:20Z".into(),
+                    updated_at: "2026-12-12T00:54:20Z".into(),
+                },
+            ]
+        );
+        assert_eq!(
+            project
+                .enabled_workflow(crate::model::ITEM_ADDED_WORKFLOW)
+                .map(|w| w.id.as_str()),
+            Some("PWF_6")
+        );
+        assert_eq!(
+            project.enabled_workflow(crate::model::AUTO_ADD_WORKFLOW),
+            None
+        );
+        assert!(
+            PROJECT_QUERY
+                .contains("workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }")
+        );
+    }
+
+    /// Who added an issue item comes with the REST page, as GitHub's answer of 2026-12-12 had it
+    /// for an item its auto-add made (api-proof.md › Auto-add).
+    #[test]
+    fn an_items_creator_and_creation_date_come_with_the_page() {
+        let body = r#"[
+          {"node_id":"PVTI_1","content_type":"Issue","updated_at":"2026-12-12T00:56:58Z",
+           "created_at":"2026-12-12T00:56:57Z",
+           "creator":{"login":"github-project-automation[bot]","type":"Bot"},
+           "content":{"node_id":"I_11","number":11,"title":"t","state":"open",
+             "updated_at":"2026-12-12T00:56:54Z",
+             "repository_url":"https://api.github.com/repos/kuxyy/pard"},
+           "fields":[]},
+          {"node_id":"PVTI_2","content_type":"PullRequest","updated_at":"2026-12-12T00:56:58Z",
+           "created_at":"2026-12-12T00:56:57Z","creator":{"login":"kuxyy"},
+           "content":{"node_id":"PR_1"},"fields":[]},
+          {"node_id":"PVTI_3","content_type":"Issue","updated_at":"2026-12-12T00:56:58Z",
+           "content":{"node_id":"I_12"},"fields":[]}
+        ]"#;
+        let (_, _, origins) = parse_project_items(body, "PVT_1").unwrap();
+        assert_eq!(
+            origins,
+            [ItemOrigin {
+                content_id: "I_11".into(),
+                creator: crate::github::PROJECT_AUTOMATION_LOGIN.into(),
+                created_at: "2026-12-12T00:56:57Z".into(),
+            }],
+            "pull requests and items without a creator say nothing"
+        );
+    }
+
     #[test]
     fn a_project_layout_keeps_only_the_projects_own_fields() {
         let layout = parse_project_layout(LAYOUT, "PVT_1").unwrap();
         assert_eq!(layout.usage, Usage::graphql(1));
         assert_eq!(layout.value.path, "users/kuxyy/projectsV2/1");
         assert_eq!(
+            layout.value.project.url, "https://github.com/users/kuxyy/projects/1",
+            "its page, where its Workflows page hangs"
+        );
+        assert_eq!(
             layout.value.field_ids,
             [457776130, 457776142, 457776151, 457776160]
         );
         let body = LAYOUT;
         let org = body.replace("\"User\"", "\"Organization\"");
+        let org_layout = parse_project_layout(&org, "PVT_1").unwrap().value;
+        assert_eq!(org_layout.path, "orgs/kuxyy/projectsV2/1");
         assert_eq!(
-            parse_project_layout(&org, "PVT_1").unwrap().value.path,
-            "orgs/kuxyy/projectsV2/1"
+            org_layout.project.url,
+            "https://github.com/orgs/kuxyy/projects/1"
         );
         let missing = r#"{"data":{"node":null,"rateLimit":{"cost":1}}}"#;
         assert_eq!(
@@ -2512,6 +2658,8 @@ mod tests {
                 title: String::new(),
                 fields: vec![],
                 repositories: vec![],
+                workflows: vec![],
+                url: String::new(),
             },
         };
         let query = ProjectItemsQuery {
@@ -2560,7 +2708,7 @@ mod tests {
           {"node_id":"PVTI_2","content_type":"DraftIssue","content":{"node_id":"DI_2"},
            "updated_at":"2026-12-09T00:00:00Z","fields":[]}
         ]"#;
-        let (items, issues) = parse_project_items(body, "PVT_1").unwrap();
+        let (items, issues, _) = parse_project_items(body, "PVT_1").unwrap();
         assert_eq!(issues, [], "content with only a node_id carries no issue");
         let fields: Vec<(&str, &str)> = items[0]
             .fields
@@ -2607,7 +2755,7 @@ mod tests {
              "updated_at":"2026-12-10T03:00:00Z",
              "repository_url":"https://api.github.com/repos/acme/other"},"fields":[]}
         ]"#;
-        let (items, issues) = parse_project_items(body, "PVT_1").unwrap();
+        let (items, issues, _) = parse_project_items(body, "PVT_1").unwrap();
         assert_eq!(items.len(), 4);
         assert_eq!(items[2].content_id.as_deref(), Some("I_11"));
         assert_eq!(

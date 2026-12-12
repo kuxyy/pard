@@ -3,6 +3,7 @@
 //! The design is in `docs/adr/0008-engine-facade-and-replica.md`. Only the facade is public;
 //! every other module is internal to the crate.
 
+mod auto_add;
 pub mod clock;
 mod db;
 pub mod github;
@@ -103,6 +104,9 @@ const PRIORITY_ICONS_KEY: &str = "priority_icons";
 
 /// The `preference` key of the repository the last issue created in pard went to.
 const LAST_ISSUE_REPO_KEY: &str = "last_issue_repo";
+
+/// The `preference` key set once repositories were saved without creating a Project.
+const PROJECT_DECLINED_KEY: &str = "project_declined";
 
 /// Errors from [`Engine::open`].
 #[derive(Debug, thiserror::Error)]
@@ -372,6 +376,35 @@ impl Engine {
         })
     }
 
+    /// Turns pard's auto-add on or off for a chosen Project (ADR-0013 decision 6). Returns the
+    /// Project as changed.
+    pub fn set_auto_add(&self, project_id: &str, on: bool) -> Result<Changed, ActionError> {
+        self.chosen_project(project_id)?;
+        let id = project_id.to_string();
+        self.storage
+            .state
+            .call(move |c| auto_add::set_on(c, &id, on))?;
+        Ok(Changed {
+            projects: vec![project_id.to_string()],
+            ..Changed::default()
+        })
+    }
+
+    /// Whether the sources picker's "Create a Project" comes checked: only on the first setup
+    /// (nothing chosen yet), and never again once repositories were saved without a Project
+    /// (decision log, 2026-12-11).
+    pub fn create_project_checked(&self) -> Result<bool, DbError> {
+        let sources = self.sources()?;
+        let declined = self.preference(PROJECT_DECLINED_KEY)?.is_some();
+        Ok(!declined && sources.repos.is_empty() && sources.projects.is_empty())
+    }
+
+    /// Remembers that the user saved repositories without creating a Project, so the picker's
+    /// "Create a Project" comes unchecked from now on.
+    pub fn decline_project(&self) -> Result<(), DbError> {
+        self.set_preference(PROJECT_DECLINED_KEY, "1")
+    }
+
     /// The repository the last issue created in pard went to, if any (ADR-0013 decision 5).
     pub fn last_issue_repo(&self) -> Result<Option<RepoRef>, DbError> {
         Ok(self.preference(LAST_ISSUE_REPO_KEY)?.and_then(|full| {
@@ -470,6 +503,21 @@ impl Engine {
         // A created Project waits for the open issues of a repository until its first read
         // ends (even with none): they are queued then and go on the next send.
         match send::projects::add_waiting_issues(&self.storage) {
+            Ok(added) if !added.is_empty() => {
+                sent.changed.extend(added);
+                sent.next_wake = Some(self.clock.now());
+            }
+            Ok(_) => {}
+            Err(error) => sent.failed.push(sync::SyncError::Db(error)),
+        }
+        // pard's own auto-add (ADR-0013 decisions 6 and 7): the open issues the chosen Projects
+        // lack, from what this advance and the ones before read.
+        let added = load_sources(&self.storage.state).and_then(|sources| {
+            auto_add::queue(&self.storage, &sources, self.clock.now(), &|project| {
+                scheduler.items_read_at(project)
+            })
+        });
+        match added {
             Ok(added) if !added.is_empty() => {
                 sent.changed.extend(added);
                 sent.next_wake = Some(self.clock.now());
@@ -729,7 +777,7 @@ impl Engine {
             self.storage.state.call(move |c| {
                 wanted
                     .iter()
-                    .map(|id| mapping::load(c, id))
+                    .map(|id| Ok((mapping::load(c, id)?, auto_add::is_on(c, id)?)))
                     .collect::<rusqlite::Result<Vec<_>>>()
             })?
         };
@@ -737,11 +785,12 @@ impl Engine {
             .iter()
             .zip(remote)
             .zip(mappings)
-            .map(|((id, remote), stored)| {
+            .map(|((id, remote), (stored, auto_add))| {
                 let title = titles.get(id).map_or("", String::as_str);
                 let (remote, write) = send::projects::overlay(id, remote, &pending);
                 let mut info = mapping::project_info(id, title, remote, stored.unwrap_or_default());
                 info.write = write;
+                info.auto_add = auto_add;
                 info
             })
             .collect())

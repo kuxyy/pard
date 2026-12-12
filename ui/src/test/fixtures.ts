@@ -128,6 +128,8 @@ export function project(
     iterations: cycleName === null ? [] : (fields.find((f) => f.data_type === "Iteration")?.iterations ?? []),
     fields_loaded: true,
     repositories: [...(options.repositories ?? ["kuxyy/pard"])],
+    url: "https://github.com/users/kuxyy/projects/1",
+    auto_add: true,
     write: null,
   };
 }
@@ -148,6 +150,8 @@ export function unreadProject(id: string, title = ""): Project {
     iterations: [],
     fields_loaded: false,
     repositories: [],
+    url: null,
+    auto_add: true,
     write: null,
   };
 }

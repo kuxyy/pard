@@ -33,14 +33,19 @@ fn learn_project(
 }
 
 /// Reads one Project's items that changed since the day of the last change seen. `on_page`
-/// hears after each page.
+/// hears after each page. With `refresh`, the adapter first forgets the Project's layout, so
+/// the read brings its fields, repositories and workflows as they are now (1 GraphQL point).
 pub(crate) async fn read(
     github: &dyn Github,
     cache: &Writer,
     state: &Writer,
     project_id: &str,
+    refresh: bool,
     on_page: OnPage<'_>,
 ) -> Result<Read, SyncError> {
+    if refresh {
+        github.forget_project(project_id);
+    }
     let cursor = replica::load_cursor(cache, READER, project_id.to_string())?;
     let day = cursor
         .since
@@ -95,6 +100,8 @@ pub(crate) async fn read(
         result
             .changed
             .extend(replica::apply_project_items(cache, page.items)?);
+        // Who added the items: what GitHub's own auto-add covers (ADR-0013 decision 7).
+        crate::auto_add::observe(cache, state, project_id, &page.origins)?;
         on_page(so_far);
         match page.end_cursor {
             Some(next) => after = Some(next),
@@ -135,7 +142,7 @@ mod tests {
         let storage = Storage::open(dir.path()).unwrap();
         let github = github_with(250, 0);
 
-        let read = read(&github, &storage.cache, &storage.state, "P", &|_| {})
+        let read = read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
             .await
             .unwrap();
 
@@ -154,12 +161,12 @@ mod tests {
             item.updated_at = "2026-12-08T12:00:00Z".into();
             github.put_project_item(item);
         }
-        read(&github, &storage.cache, &storage.state, "P", &|_| {})
+        read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
             .await
             .unwrap();
         github.put_project_item(project_item("P", 7, "In progress", 30));
 
-        let after_move = read(&github, &storage.cache, &storage.state, "P", &|_| {})
+        let after_move = read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
             .await
             .unwrap();
         assert_eq!(after_move.changed.project_items, ["PVTI_P_7"]);
@@ -169,7 +176,7 @@ mod tests {
             "the cursor was still on the 8th"
         );
 
-        let next = read(&github, &storage.cache, &storage.state, "P", &|_| {})
+        let next = read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
             .await
             .unwrap();
         assert!(next.changed.is_empty(), "the repeat makes no event");
@@ -181,18 +188,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let github = github_with(20, 0);
-        read(&github, &storage.cache, &storage.state, "P", &|_| {})
+        read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
             .await
             .unwrap();
 
-        let idle = read(&github, &storage.cache, &storage.state, "P", &|_| {})
+        let idle = read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
             .await
             .unwrap();
         assert!(idle.changed.is_empty());
         assert_eq!(idle.usage, Usage::NONE, "a 304 is free");
 
         github.put_project_item(project_item("P", 4, "Done", 5));
-        let moved = read(&github, &storage.cache, &storage.state, "P", &|_| {})
+        let moved = read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
             .await
             .unwrap();
         assert_eq!(moved.changed.project_items, ["PVTI_P_4"]);
@@ -206,12 +213,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let github = github_with(100, 0);
-        read(&github, &storage.cache, &storage.state, "P", &|_| {})
+        read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
             .await
             .unwrap();
 
         github.put_project_item(project_item("P", 101, "Todo", 1));
-        let after_add = read(&github, &storage.cache, &storage.state, "P", &|_| {})
+        let after_add = read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
             .await
             .unwrap();
         assert_eq!(after_add.changed.project_items, ["PVTI_P_101"]);
@@ -223,7 +230,7 @@ mod tests {
         let storage = Storage::open(dir.path()).unwrap();
         let github = FakeGithub::signed_in("octo");
         assert!(
-            read(&github, &storage.cache, &storage.state, "P", &|_| {})
+            read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
                 .await
                 .is_err()
         );

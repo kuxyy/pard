@@ -7,11 +7,11 @@ pub(crate) mod budget;
 mod comments;
 pub(crate) mod issues;
 mod links;
-mod project_items;
+pub(crate) mod project_items;
 mod scheduler;
 
 pub use scheduler::{Attention, InitialPhase, InitialRead, InitialReadListener};
-pub(crate) use scheduler::{Scheduler, Scope};
+pub(crate) use scheduler::{FOCUSED_MS, Scheduler, Scope};
 
 use crate::db::DbError;
 use crate::github::{GithubError, Usage};

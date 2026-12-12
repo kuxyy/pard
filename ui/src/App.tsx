@@ -155,6 +155,10 @@ export function App() {
               <ProjectHint
                 hint={projectHint(createdProject, store.store.projects.get(createdProject.id))}
                 onDismiss={() => setCreatedProject(null)}
+                onOpenSources={() => {
+                  setCreatedProject(null);
+                  setScreen({ name: "sources", current: screen.current });
+                }}
               />
             )
           }

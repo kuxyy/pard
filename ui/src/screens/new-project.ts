@@ -28,6 +28,21 @@ export function defaultProjectTitle(repos: readonly string[]): string {
   return repos.every((r) => r.split("/")[0] === owner) ? owner : name;
 }
 
+/**
+ * Whether "Create a Project" comes checked before the user touches it: only on the first setup
+ * (nothing was chosen when the picker opened), unless the engine remembers repositories saved
+ * without a Project (`createChecked` false; `null` while it has not answered), and never while a
+ * Project is checked in the list.
+ */
+export function createByDefault(
+  initial: SourcesView,
+  chosen: ReadonlySet<string>,
+  createChecked: boolean | null,
+): boolean {
+  const firstSetup = initial.repos.length === 0 && initial.projects.length === 0;
+  return firstSetup && createChecked !== false && ![...chosen].some((k) => k.startsWith("project:"));
+}
+
 /** The repositories checked in the picker, `owner/name`, in the order the picker lists them. */
 export function checkedRepos(chosen: ReadonlySet<string>): string[] {
   return [...chosen].filter((k) => k.startsWith("repo:")).map((k) => k.slice("repo:".length));
@@ -92,19 +107,22 @@ export type ProjectHint =
   | { kind: "creating"; title: string }
   | { kind: "retrying"; title: string; error: string }
   | { kind: "refused"; title: string; reason: string }
-  | { kind: "created"; title: string; workflows: string };
+  | { kind: "created"; title: string };
 
 /** The hint for `created`, from GitHub's answer and the Project's write state in the store. */
 export function projectHint(created: CreatedProject, project: Project | undefined): ProjectHint {
   const title = created.title;
-  if (created.url !== null) return { kind: "created", title, workflows: workflowsUrl(created.url) };
+  if (created.url !== null) return { kind: "created", title };
   const write = project?.write;
   if (write?.state === "Rejected") return { kind: "refused", title, reason: write.reason };
   if (write?.state === "Retrying") return { kind: "retrying", title, error: write.error };
   return { kind: "creating", title };
 }
 
-/** A Project's Workflows page, where GitHub's auto-add is turned on (ADR-0013 decision 8). */
+/**
+ * A Project's Workflows page, where GitHub's auto-add is turned on (ADR-0013 decision 8): linked
+ * from the Project's settings in the sources picker, never a step.
+ */
 export function workflowsUrl(projectUrl: string): string {
   return `${projectUrl.replace(/\/+$/, "")}/workflows`;
 }

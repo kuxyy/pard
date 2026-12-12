@@ -198,6 +198,11 @@ async fn the_chain_goes_out_in_order_and_hands_githubs_ids_on() {
     let p = shown(&w.engine, &id).unwrap();
     assert_eq!(p.write, None);
     assert_eq!(p.title, TITLE);
+    assert_eq!(
+        p.url.as_deref(),
+        Some(created[0].url.as_str()),
+        "its page, for the link to its Workflows in the sources picker"
+    );
     let remote = w.github.project_now(&id).unwrap();
     let by_name = |name: &str| remote.fields.iter().find(|f| f.name == name).unwrap();
     assert_eq!(
@@ -493,6 +498,9 @@ async fn bare_project() -> World {
         })
         .await
         .unwrap();
+    // Q holds none of kuxyy/pard's issues: auto-add (tested in `auto_add`) stays out of these
+    // field tests.
+    w.engine.set_auto_add("Q", false).unwrap();
     assert_eq!(w.engine.advance(Attention::Focused).await.failed, []);
     assert_eq!(shown(&w.engine, "Q").unwrap().priority_field_name, None);
     w
