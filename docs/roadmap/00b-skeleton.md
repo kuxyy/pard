@@ -1,6 +1,6 @@
 # Milestone 0b: Skeleton
 
-- **Status:** To do
+- **Status:** Done (2026-12-12; deliverables merged 2026-12-09, CI passes on Windows, macOS and Linux, app opened on Windows; real-hardware launch on macOS and Linux remains unverified)
 - **Depends on:** Milestone 0
 
 ## Goal
@@ -32,7 +32,7 @@ Have the project running on all three OSes, with the architecture rules already 
 ## Questions and risks
 
 - `tauri-specta` has no stable 2.0: pin the exact release candidate ([ADR-0008](../adr/0008-engine-facade-and-replica.md)).
-- Blank window on Linux with Wayland and NVIDIA.
+- Blank window on Linux with Wayland and NVIDIA. Mitigated defensively at startup in `src-tauri/src/main.rs` (`WEBKIT_DISABLE_DMABUF_RENDERER=1` when `WAYLAND_DISPLAY` is set, an NVIDIA driver device is present, and the user did not override the variable).
 
 ## References
 

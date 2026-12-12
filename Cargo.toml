@@ -8,7 +8,9 @@ license = "AGPL-3.0-only"
 repository = "https://github.com/kuxyy/pard"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Denied workspace-wide; the only allowed site is setting WEBKIT_DISABLE_DMABUF_RENDERER
+# before any thread starts on Linux in src-tauri/src/main.rs.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 # Architecture rule 10: no unwrap or expect outside tests (allowed in tests by clippy.toml).
