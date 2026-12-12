@@ -321,9 +321,13 @@ pub struct ProjectView {
     /// Whether pard adds the open issues of its linked repositories to it (ADR-0013 decision
     /// 6). On unless turned off for this Project.
     pub auto_add: bool,
-    /// The status option id new issues get in it, chosen in Sources (`null`: the Project's
-    /// default): the new-issue form starts on it, and auto-add sets it.
+    /// The status option id new issues get in it, chosen in Sources (`null`: the first option);
+    /// it applies while "Item added to project" is off (owner, 2026-12-11).
     pub initial_status: Option<String>,
+    /// Whether GitHub's "Item added to project" is on: GitHub then decides the initial status.
+    pub status_set_by_github: bool,
+    /// The status option id that workflow puts on new items, once pard learned it.
+    pub github_status: Option<String>,
     /// A Project created or adapted in pard and not settled yet, or the last such change
     /// GitHub refused.
     pub write: Option<ItemWriteView>,
@@ -428,6 +432,8 @@ impl ProjectView {
             url: p.url,
             auto_add: p.auto_add,
             initial_status: p.initial_status,
+            status_set_by_github: p.status_set_by_github,
+            github_status: p.github_status,
             write: p.write.map(ItemWriteView::from_engine),
         }
     }
@@ -1495,6 +1501,8 @@ mod tests {
             url: Some("https://github.com/users/kuxyy/projects/1".into()),
             auto_add: true,
             initial_status: Some("O_done".into()),
+            status_set_by_github: true,
+            github_status: Some("O_done".into()),
             write: Some(engine::model::ItemWrite::Pending),
         }
     }
@@ -1608,6 +1616,8 @@ mod tests {
                     "url": "https://github.com/users/kuxyy/projects/1",
                     "auto_add": true,
                     "initial_status": "O_done",
+                    "status_set_by_github": true,
+                    "github_status": "O_done",
                     "write": {"state": "Pending"},
                 }],
                 "comments": [{

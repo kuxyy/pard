@@ -831,7 +831,11 @@ impl Engine {
                     .map(|id| {
                         Ok((
                             mapping::load(c, id)?,
-                            (auto_add::is_on(c, id)?, auto_add::initial_status(c, id)?),
+                            (
+                                auto_add::is_on(c, id)?,
+                                auto_add::initial_status(c, id)?,
+                                auto_add::github_status(c, id)?,
+                            ),
                         ))
                     })
                     .collect::<rusqlite::Result<Vec<_>>>()
@@ -841,15 +845,23 @@ impl Engine {
             .iter()
             .zip(remote)
             .zip(mappings)
-            .map(|((id, remote), (stored, (auto_add, initial_status)))| {
-                let title = titles.get(id).map_or("", String::as_str);
-                let (remote, write) = send::projects::overlay(id, remote, &pending);
-                let mut info = mapping::project_info(id, title, remote, stored.unwrap_or_default());
-                info.write = write;
-                info.auto_add = auto_add;
-                info.initial_status = initial_status;
-                info
-            })
+            .map(
+                |((id, remote), (stored, (auto_add, initial_status, github_status)))| {
+                    let title = titles.get(id).map_or("", String::as_str);
+                    let (remote, write) = send::projects::overlay(id, remote, &pending);
+                    let status_set_by_github = remote
+                        .as_ref()
+                        .is_some_and(|r| r.enabled_workflow(model::ITEM_ADDED_WORKFLOW).is_some());
+                    let mut info =
+                        mapping::project_info(id, title, remote, stored.unwrap_or_default());
+                    info.write = write;
+                    info.auto_add = auto_add;
+                    info.initial_status = initial_status;
+                    info.status_set_by_github = status_set_by_github;
+                    info.github_status = github_status;
+                    info
+                },
+            )
             .collect())
     }
 

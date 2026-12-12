@@ -593,7 +593,7 @@ async fn the_users_status_on_top_of_the_default_still_goes() {
         picked,
     };
     let payloads = vec![
-        to_payload(&set("Backlog", None, Picked::FirstOption)).unwrap(),
+        to_payload(&set("Backlog", None, Picked::AutoAdd)).unwrap(),
         to_payload(&set("Done", Some("Backlog"), Picked::User)).unwrap(),
     ];
     write_queue::enqueue_all(&w.engine.storage.state, payloads).unwrap();
@@ -665,21 +665,50 @@ async fn choose_with_initial_status(w: &World) {
     w.engine.set_auto_add("P", true).unwrap();
 }
 
-/// Owner, 2026-12-11: with an initial status chosen for the Project, every auto-add sets it,
-/// even with "Item added to project" on, since the API cannot tell which status that workflow
-/// sets.
+/// Owner, 2026-12-11 (one source for the initial status): while "Item added to project" is on,
+/// GitHub decides. pard sends no status on its adds, even with an initial status chosen, and
+/// learns the status that workflow puts from the first read of an item it added.
 #[tokio::test]
-async fn the_add_carries_the_chosen_initial_status_even_with_item_added_on() {
+async fn with_item_added_on_github_decides_and_pard_learns_its_status() {
     let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
     choose_with_initial_status(&w).await;
-    let shown = w.engine.snapshot().unwrap().projects;
-    assert_eq!(shown[0].initial_status.as_deref(), Some("O_Done"));
+    let p = &w.engine.snapshot().unwrap().projects[0];
+    assert!(p.status_set_by_github);
+    assert_eq!(p.github_status, None, "not learned yet");
 
     step(&w, 0).await; // queues
-    step(&w, 0).await; // sends the add, then its status
+    step(&w, 0).await; // sends the add alone
+    assert_eq!(status_on_github(&w, "I_3"), None, "pard sent no status");
+    assert_eq!(super_queue_len(&w.engine), 0);
+
+    // GitHub's workflow puts Todo on the new item; the next read brings it.
+    w.clock.advance(3_000);
+    let mut item = project_item("P", 3, "Todo", 0);
+    item.updated_at = w.clock.now().to_iso();
+    w.github.put_project_item(item);
+    step(&w, FOCUSED_MS).await;
+
+    let p = &w.engine.snapshot().unwrap().projects[0];
+    assert_eq!(p.github_status.as_deref(), Some("O_Todo"));
+    assert_eq!(
+        p.initial_status.as_deref(),
+        Some("O_Done"),
+        "kept for when it is off"
+    );
+}
+
+/// While "Item added to project" is off, pard decides: the initial status chosen in Sources goes
+/// with every auto-add; unset, the first option (the_open_issues_the_project_lacks_...).
+#[tokio::test]
+async fn with_item_added_off_the_initial_status_applies() {
+    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, false, WORKFLOW_EDITED)]);
+    choose_with_initial_status(&w).await;
+    assert!(!w.engine.snapshot().unwrap().projects[0].status_set_by_github);
+
+    step(&w, 0).await;
+    step(&w, 0).await;
 
     assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Done"));
-    assert_eq!(super_queue_len(&w.engine), 0);
     assert!(matches!(
         w.engine.set_initial_status("P", Some("O_Nope".into())),
         Err(crate::ActionError::UnknownOption { .. })
@@ -715,10 +744,11 @@ async fn an_item_already_in_the_project_keeps_its_status() {
     assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Todo"));
 }
 
-/// The initial status goes over the status "Item added to project" gave the item pard's add made,
-/// even once a read brought that status into the cache: no conflict, no refusal.
+/// Owner, 2026-12-11: pard never rewrites a status someone or something already set. The status
+/// auto-add queued for its own add (here Done) leaves the queue when a read shows the item with a
+/// status (Todo), with no call and no refusal.
 #[tokio::test]
-async fn the_initial_status_goes_over_the_workflows_status() {
+async fn pards_status_never_goes_over_a_status_already_set() {
     use crate::replica::write_queue;
     use crate::send::{Mutation, OptionValue, Picked, to_payload};
     let w = world(vec![]);
@@ -735,14 +765,14 @@ async fn the_initial_status_goes_over_the_workflows_status() {
             name: "Done".into(),
         }),
         base: None,
-        picked: Picked::InitialStatus,
+        picked: Picked::AutoAdd,
     };
     write_queue::enqueue(&w.engine.storage.state, to_payload(&set).unwrap()).unwrap();
 
     step(&w, 0).await;
 
     assert_eq!(super_queue_len(&w.engine), 0, "nothing refused");
-    assert_eq!(status_on_github(&w, "I_1").as_deref(), Some("Done"));
+    assert_eq!(status_on_github(&w, "I_1").as_deref(), Some("Todo"));
 }
 
 /// The sources picker's "Create a Project" comes checked only on the first setup, and never

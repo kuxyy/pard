@@ -114,7 +114,7 @@ Owner's question of 2026-12-11: can pard tell the Status that "Item added to pro
 | Can it be told apart from other workflows' values? | Not by `creator`: every built-in workflow ("Item closed", "Item reopened", "Pull request merged") writes through the same bot, and a later change by anyone keeps the first creator. What GitHub shows is narrower: a value whose `creator` is the bot, with `createdAt` = `updatedAt` within seconds of the item's `createdAt`, was set when the item was added and never changed since. A value set later on an empty field by another workflow shows the bot too, with a later `createdAt`. |
 | What does reading it cost? | `fieldValues` is in the GraphQL item read; pard's Project items Reader uses REST, which does not carry it, so this would need a GraphQL read of the items, whose cost this proof did not measure. |
 
-Consequences: pard cannot learn from `creator` alone that the current Status came from "Item added to project"; only "set by the bot when the item was added and never changed" can be recognized, and only through GraphQL. Held for the owner's decision on aligning that workflow's status with pard's initial status (2026-12-11).
+Consequences: pard cannot learn from `creator` alone that the current Status came from "Item added to project"; only "set by the bot when the item was added and never changed" can be recognized, and only through GraphQL. The owner's rule (2026-12-11) needs neither: while that workflow is on, pard learns its status from the first read of the items pard itself added, which no one else has had time to change (architecture.md › Auto-add).
 
 ## Issue writes
 

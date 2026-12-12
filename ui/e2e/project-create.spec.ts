@@ -381,6 +381,46 @@ test("the initial status for new issues is chosen per Project from its mapping l
   await expect(line.getByRole("button", { name: "Initial status: Backlog" })).toBeVisible();
 });
 
+test("while GitHub's Item added to project is on, the initial status is GitHub's, shown read-only", async ({ page }) => {
+  const plan = projectView("PVT_plan", "Planning", {
+    status: [
+      ["Backlog", "Backlog"],
+      ["Todo", "Todo"],
+      ["Done", "Done"],
+    ],
+    priorityName: null,
+    initialStatus: "PVT_plan_status_2",
+    statusSetByGithub: true,
+    githubStatus: "PVT_plan_status_1",
+  });
+  await signedIn(
+    page,
+    { repos: [], projects: [{ id: "PVT_plan", title: "Planning" }] },
+    {
+      available_sources: { repos: [], projects: [{ id: "PVT_plan", title: "Planning", owner: "kuxyy", closed: false }] },
+      snapshot: { issues: [], project_items: [], projects: [plan] },
+    },
+  );
+  await page.goto("/");
+  await expect(page.getByText("Syncing 0 repositories and 1 Project.")).toBeVisible();
+  await page.keyboard.press("Control+Comma");
+  const line = page.getByRole("group", { name: "Fields of Planning" });
+  await expect(line).toContainText("Initial status: Set by GitHub: Todo");
+  await expect(line.getByRole("button", { name: /Initial status/ })).toHaveCount(0);
+  const note = page.getByRole("note", { name: "Auto-add of Planning" });
+  await expect(note).toContainText(
+    "GitHub's “Item added to project” sets the initial status; turn it off there to choose it in pard.",
+  );
+  await expect(note.getByRole("button", { name: "GitHub's auto-add ↗" })).toBeVisible();
+  await page.screenshot({ path: "test-results/sources-initial-status-by-github.png" });
+
+  // Not learned yet: no status named.
+  await answer(page, "fetch", { issues: [], project_items: [], projects: [{ ...plan, github_status: null }] });
+  await emit(page, "changed", { entity: "Projects", ids: ["PVT_plan"] });
+  await expect(line).toContainText("Initial status: Set by GitHub");
+  await expect(line).not.toContainText("Set by GitHub:");
+});
+
 test("a Project whose page is not known yet has no link to GitHub", async ({ page }) => {
   const unknown = projectView("PVT_plain", "Planning", { status: [["Todo", "Todo"]], url: null });
   await signedIn(

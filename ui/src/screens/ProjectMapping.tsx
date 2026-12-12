@@ -104,7 +104,15 @@ export function ProjectMapping({
             Auto-add: {autoAdd ? "on" : "off"}
           </button>
         </span>
-        {project.status_options.length > 0 && (
+        {project.status_options.length > 0 && project.status_set_by_github && (
+          <span className="mapping-part">
+            <span className="mapping-separator" aria-hidden="true">
+              {" · "}
+            </span>
+            <span title={SET_BY_GITHUB_TITLE}>Initial status: {setByGithub(project)}</span>
+          </span>
+        )}
+        {project.status_options.length > 0 && !project.status_set_by_github && (
           <span className="mapping-part">
             <span className="mapping-separator" aria-hidden="true">
               {" · "}
@@ -135,7 +143,9 @@ export function ProjectMapping({
           pard adds issues created outside it on its next sync (about 30 s, up to 5 min in the background), only
           while it is open, and catches up when it opens. GitHub&apos;s auto-add is optional: it only helps issues
           enter while pard is closed, which matters when agents read the Project. With pard closed, issues
-          GitHub&apos;s auto-add brings in get GitHub&apos;s status.{" "}
+          GitHub&apos;s auto-add brings in get GitHub&apos;s status.
+          {project.status_set_by_github &&
+            " GitHub's “Item added to project” sets the initial status; turn it off there to choose it in pard."}{" "}
           <button
             type="button"
             className="mapping-button mapping-link"
@@ -163,10 +173,21 @@ function initialStatusMapping(project: Project, initialStatus: string | null): R
   };
 }
 
+/** The initial status GitHub's "Item added to project" puts, as pard learned it. */
+function setByGithub(project: Project): string {
+  const learned = project.status_options.find((o) => o.id === project.github_status);
+  return learned === undefined ? "Set by GitHub" : `Set by GitHub: ${learned.name}`;
+}
+
+const SET_BY_GITHUB_TITLE =
+  "GitHub's \"Item added to project\" is on for this Project, so GitHub sets the status of every new item and " +
+  "pard sends none; new issues start on the status pard saw it put. Turn it off on the Project's Workflows page " +
+  "to choose the initial status in pard.";
+
 const INITIAL_STATUS_TITLE =
   "The status new issues start with in this Project: the new-issue form starts on it, and pard's auto-add " +
-  'sets it on every issue it adds, over the status GitHub\'s "Item added to project" sets. Project default: ' +
-  "the form starts on Todo, and the status is left to the Project's default.";
+  "sets it on every issue it adds whose status is still empty. Project default: the first option, the " +
+  "Project's default.";
 
 /** What an added field comes with, for the button's tooltip. */
 const ADD_WHAT = {

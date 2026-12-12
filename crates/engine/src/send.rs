@@ -84,14 +84,11 @@ pub(crate) enum Picked {
     /// The user: compared with GitHub's value before sending (architecture.md › Conflicts).
     #[default]
     User,
-    /// Auto-add's fallback, the Project's first status option (no initial status chosen,
-    /// "Item added to project" off): any value GitHub already holds stays, and the change leaves
-    /// the queue without a call or a refusal.
-    FirstOption,
-    /// The Project's initial status chosen in Sources, set on each issue auto-add puts in the
-    /// Project: sent over whatever status GitHub's own workflow gave the new item (owner,
-    /// 2026-12-11).
-    InitialStatus,
+    /// The status auto-add sets on an issue it adds (the Project's initial status, or its
+    /// first option): pard never rewrites a status already set (owner, 2026-12-11), so when
+    /// GitHub already holds any value for the item it stays, and the change leaves the queue
+    /// without a call or a refusal.
+    AutoAdd,
 }
 
 impl Picked {
@@ -1648,9 +1645,6 @@ pub(super) fn settled_without_sending(
             let Some(item) = item else {
                 return Ok(false);
             };
-            // pard never changes the status of an item already in the Project: the status
-            // auto-add queued for its own add leaves with it.
-            drop_auto_statuses(storage, id, item_id)?;
             let remote = crate::model::RemoteProjectItem {
                 node_id: item.node_id,
                 project_id: item.project_id,
@@ -1674,30 +1668,18 @@ pub(super) fn settled_without_sending(
         write_queue::remove(&storage.state, id)?;
         return Ok(true);
     }
-    match (mutation, &remote) {
-        (
-            Mutation::SetItemOption {
-                picked: Picked::FirstOption,
-                ..
-            },
-            Some(held),
-        ) => {
-            // pard's default loses to any value GitHub holds; a change made on top of the
-            // default is made on top of GitHub's value instead.
-            give_way(storage, id, mutation, held.clone())?;
-            return Ok(true);
-        }
-        (
-            Mutation::SetItemOption {
-                picked: Picked::InitialStatus,
-                ..
-            },
-            _,
-        ) => {
-            // Over the status GitHub's "Item added to project" gave the new item.
-            return Ok(false);
-        }
-        _ => {}
+    if let (
+        Mutation::SetItemOption {
+            picked: Picked::AutoAdd,
+            ..
+        },
+        Some(held),
+    ) = (mutation, &remote)
+    {
+        // pard never rewrites a status already set (owner, 2026-12-11); a change made on top
+        // of auto-add's status is made on top of GitHub's value instead.
+        give_way(storage, id, mutation, held.clone())?;
+        return Ok(true);
     }
     if remote != mutation.base_text() {
         let name = match mutation {
@@ -1731,32 +1713,7 @@ fn drop_with_dependents(storage: &Storage, id: MutationId, item_id: &str) -> Res
     Ok(())
 }
 
-/// Takes the statuses auto-add queued for its add `id` (those naming `item_id`, picked by pard)
-/// out of the queue, without a call or a refusal.
-fn drop_auto_statuses(storage: &Storage, id: MutationId, item_id: &str) -> Result<(), DbError> {
-    let mut gone = Vec::new();
-    for entry in write_queue::entries(&storage.state)? {
-        if entry.id.0 <= id.0 {
-            continue;
-        }
-        if let Some(Mutation::SetItemOption {
-            item_id: set,
-            picked,
-            ..
-        }) = Mutation::parse(&entry.payload)
-            && set == item_id
-            && !picked.is_user()
-        {
-            gone.push(entry.id);
-        }
-    }
-    if !gone.is_empty() {
-        write_queue::enqueue_all_and_remove(&storage.state, Vec::new(), gone)?;
-    }
-    Ok(())
-}
-
-/// Takes pard's default ([`Picked::FirstOption`]) out of the queue because GitHub holds `held`: the later
+/// Takes pard's default ([`Picked::AutoAdd`]) out of the queue because GitHub holds `held`: the later
 /// changes to the same field made on top of it take `held` as their base.
 fn give_way(
     storage: &Storage,

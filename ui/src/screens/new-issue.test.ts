@@ -55,8 +55,8 @@ test("a new issue goes into the first chosen Project that links its repository",
   assert.equal(targetProject("kuxyy/other", [roadmap, docs]), null);
 });
 
-test("the status starts on Todo, the priority on none, from the Project's mapping", () => {
-  assert.equal(defaultStatus(roadmap), "PVT_a_status_1");
+test("the status starts on the first option, the priority on none, from the Project's mapping", () => {
+  assert.equal(defaultStatus(roadmap), "PVT_a_status_0");
   assert.deepEqual(
     statusChoices(roadmap).map((c) => c.name),
     ["Backlog", "Todo", "Done", "No status"],
@@ -68,13 +68,18 @@ test("the status starts on Todo, the priority on none, from the Project's mappin
   assert.equal(defaultStatus(docs), null, "a Project with no status options");
 });
 
-test("the status starts on the Project's initial status when one is chosen in Sources", () => {
+test("the status starts on the Project's initial status: pard's while Item added is off, GitHub's while on", () => {
+  // Off: pard decides, the initial status chosen in Sources, else the first option.
   assert.equal(defaultStatus({ ...roadmap, initial_status: "PVT_a_status_2" }), "PVT_a_status_2");
   assert.equal(
     defaultStatus({ ...roadmap, initial_status: "PVT_a_gone" }),
-    "PVT_a_status_1",
-    "an option the Project no longer has: Todo",
+    "PVT_a_status_0",
+    "an option the Project no longer has: the first option",
   );
+  // On: GitHub decides, as pard learned it, whatever was chosen in pard.
+  const byGithub = { ...roadmap, initial_status: "PVT_a_status_2", status_set_by_github: true };
+  assert.equal(defaultStatus({ ...byGithub, github_status: "PVT_a_status_0" }), "PVT_a_status_0");
+  assert.equal(defaultStatus({ ...byGithub, github_status: null }), "PVT_a_status_1", "not learned yet: Todo");
 });
 
 test("the form needs a repository and a title, and knows when text would be lost", () => {

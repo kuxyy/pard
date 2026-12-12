@@ -664,10 +664,14 @@ export type ProjectView_Deserialize = {
 	 */
 	auto_add: boolean,
 	/**
-	 *  The status option id new issues get in it, chosen in Sources (`null`: the Project's
-	 *  default): the new-issue form starts on it, and auto-add sets it.
+	 *  The status option id new issues get in it, chosen in Sources (`null`: the first option);
+	 *  it applies while "Item added to project" is off (owner, 2026-12-11).
 	 */
 	initial_status?: string | null,
+	/**  Whether GitHub's "Item added to project" is on: GitHub then decides the initial status. */
+	status_set_by_github: boolean,
+	/**  The status option id that workflow puts on new items, once pard learned it. */
+	github_status?: string | null,
 	/**
 	 *  A Project created or adapted in pard and not settled yet, or the last such change
 	 *  GitHub refused.
@@ -711,10 +715,14 @@ export type ProjectView_Serialize = {
 	 */
 	auto_add: boolean,
 	/**
-	 *  The status option id new issues get in it, chosen in Sources (`null`: the Project's
-	 *  default): the new-issue form starts on it, and auto-add sets it.
+	 *  The status option id new issues get in it, chosen in Sources (`null`: the first option);
+	 *  it applies while "Item added to project" is off (owner, 2026-12-11).
 	 */
 	initial_status: string | null,
+	/**  Whether GitHub's "Item added to project" is on: GitHub then decides the initial status. */
+	status_set_by_github: boolean,
+	/**  The status option id that workflow puts on new items, once pard learned it. */
+	github_status: string | null,
 	/**
 	 *  A Project created or adapted in pard and not settled yet, or the last such change
 	 *  GitHub refused.

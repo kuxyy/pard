@@ -245,6 +245,8 @@ export function projectView(
     fieldsLoaded?: boolean;
     autoAdd?: boolean;
     initialStatus?: string | null;
+    statusSetByGithub?: boolean;
+    githubStatus?: string | null;
     url?: string | null;
     repositories?: string[];
   } = {},
@@ -296,6 +298,8 @@ export function projectView(
     url: options.url === undefined ? "https://github.com/users/kuxyy/projects/1" : options.url,
     auto_add: options.autoAdd ?? true,
     initial_status: options.initialStatus ?? null,
+    status_set_by_github: options.statusSetByGithub ?? false,
+    github_status: options.githubStatus ?? null,
     write: null,
   };
 }
