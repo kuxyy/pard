@@ -1,6 +1,6 @@
 # Milestone 6: API proof, part 2
 
-- **Status:** To do
+- **Status:** Done (2026-12-12)
 - **Depends on:** Milestone 1 (to measure the budget with the real engine)
 
 ## Goal

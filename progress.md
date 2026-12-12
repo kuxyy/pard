@@ -6,7 +6,7 @@ Updated on 2026-12-12.
 
 ## Current milestone
 
-Milestones 1–4 are implemented. Milestone 5 is implemented and awaits a week of daily use by the owner. See the [roadmap](docs/roadmap/README.md).
+Milestones 1–4 and 6 are done. Milestone 5 is implemented and awaits a week of daily use by the owner. See the [roadmap](docs/roadmap/README.md).
 
 ## State of the branches
 
@@ -48,9 +48,14 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 - Live preview of built-in and custom themes, token editing and JSON import with contrast checks. UI and mono fonts are independent. Appearance is stored in `state.db`.
 - New lint coverage for keyboard actions, IPC, semantic tokens and offline boundaries. The UI suite passed 251 unit and 116 browser tests.
 
+## Done in milestone 6
+
+- Live API proof part 2 (`scripts/proof/api_proof_part2.rs`) run on 2026-12-12 with `pard`'s OAuth device-flow token, `gh` running concurrently on the same account, a throwaway repository (`kuxyy/pard-api-proof-m6`), 10 active account repositories, and 10 large public repositories.
+- Answered every Part 2 question in [api-proof.md](docs/api-proof.md#part-2) and recorded large-repo / multi-repo safeguards for milestones 7–11 (use `If-None-Match` on `/notifications`, explicit `HEAD` + `Range: bytes=start-end` for job log tails, `docs/` subtree `git/trees/{sha}?recursive=1`, light PR rollups with adaptive page size on huge repos, and `ETag` + active-status polling instead of `created>=` for runs).
+
 ## Next step
 
-Use pard for a week in place of Gitsu, covering multiple Projects, offline changes and appearance across restarts. Then proceed to milestone 6, API proof part 2.
+Use pard for a week in place of Gitsu (milestone 5 daily-use check), then start milestone 7 (PRs and checks).
 
 ## Notes for the next session
 
