@@ -35,6 +35,7 @@ use super::Newer;
 use crate::clock::Timestamp;
 use crate::db::{DbError, Storage, Writer};
 use crate::model::{Comment, ProjectField, RemoteIssue, RemoteProject, RemoteProjectItem, RepoRef};
+use crate::prs::{PrComment, PrReview, RemotePullRequest, ReviewDecision};
 use crate::replica::Changed;
 
 /// The id of a write queue entry.
@@ -78,6 +79,28 @@ pub(crate) enum Response {
         link_project: String,
         linked_repo: RepoRef,
     },
+    /// A PR returned by draft/ready/merge mutations.
+    PullRequestUpdated {
+        pull_request: Box<RemotePullRequest>,
+    },
+    /// A PR conversation comment confirmed by GitHub or reconciliation lookup.
+    PrCommentPosted {
+        pr_local_comment_id: String,
+        pr_comment: PrComment,
+    },
+    /// A PR review confirmed by GitHub.
+    PrReviewSubmitted {
+        pr_review: PrReview,
+        updated_decision: Option<ReviewDecision>,
+    },
+    /// A PR head branch deleted on GitHub.
+    PrBranchDeleted {
+        deleted_branch_pr_id: String,
+    },
+    /// An empty acknowledgement for a failed-job retry or check-suite re-request.
+    PrCheckRetried {
+        retried_check_pr_id: String,
+    },
 }
 
 impl Response {
@@ -91,6 +114,15 @@ impl Response {
             Response::ProjectCreated { created_project } => &created_project.id,
             Response::FieldWritten { written_field, .. } => &written_field.id,
             Response::RepositoryLinked { link_project, .. } => link_project,
+            Response::PullRequestUpdated { pull_request } => &pull_request.node_id,
+            Response::PrCommentPosted { pr_comment, .. } => &pr_comment.node_id,
+            Response::PrReviewSubmitted { pr_review, .. } => &pr_review.node_id,
+            Response::PrBranchDeleted {
+                deleted_branch_pr_id,
+            } => deleted_branch_pr_id,
+            Response::PrCheckRetried {
+                retried_check_pr_id,
+            } => retried_check_pr_id,
         }
     }
 
@@ -103,7 +135,12 @@ impl Response {
             Response::CommentDeleted { .. }
             | Response::ProjectCreated { .. }
             | Response::FieldWritten { .. }
-            | Response::RepositoryLinked { .. } => "",
+            | Response::RepositoryLinked { .. }
+            | Response::PrBranchDeleted { .. }
+            | Response::PrCheckRetried { .. } => "",
+            Response::PullRequestUpdated { pull_request } => &pull_request.updated_at,
+            Response::PrCommentPosted { pr_comment, .. } => &pr_comment.updated_at,
+            Response::PrReviewSubmitted { pr_review, .. } => &pr_review.submitted_at,
         }
     }
 
@@ -130,6 +167,25 @@ impl Response {
             }
             Response::RepositoryLinked { link_project, .. } => {
                 changed.projects.push(link_project.clone());
+            }
+            Response::PullRequestUpdated { pull_request } => {
+                changed.pull_requests.push(pull_request.node_id.clone());
+            }
+            Response::PrCommentPosted { pr_comment, .. } => {
+                changed.pull_requests.push(pr_comment.pr_id.clone());
+            }
+            Response::PrReviewSubmitted { pr_review, .. } => {
+                changed.pull_requests.push(pr_review.pr_id.clone());
+            }
+            Response::PrBranchDeleted {
+                deleted_branch_pr_id,
+            } => {
+                changed.pull_requests.push(deleted_branch_pr_id.clone());
+            }
+            Response::PrCheckRetried {
+                retried_check_pr_id,
+            } => {
+                changed.pull_requests.push(retried_check_pr_id.clone());
             }
         }
         changed
@@ -802,6 +858,41 @@ pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool,
             link_project,
             linked_repo,
         } => super::projects::apply_link(cache, &link_project, linked_repo)?,
+        Response::PullRequestUpdated { pull_request } => {
+            super::prs::upsert_pull_requests(cache, vec![*pull_request], Newer::OrSame, false)?
+        }
+        Response::PrCommentPosted { pr_comment, .. } => {
+            super::prs::apply_pr_comments(cache, pr_comment.pr_id.clone(), vec![pr_comment])?
+        }
+        Response::PrReviewSubmitted {
+            pr_review,
+            updated_decision,
+        } => {
+            let pr_id = pr_review.pr_id.clone();
+            let mut ch = super::prs::apply_pr_reviews(cache, pr_id.clone(), vec![pr_review])?;
+            if let Some(decision) = updated_decision {
+                let d = decision.as_str().to_string();
+                let id = pr_id.clone();
+                cache.call(move |c| {
+                    c.execute(
+                        "UPDATE pull_request SET review_decision = ?2 WHERE node_id = ?1",
+                        params![id, d],
+                    )?;
+                    Ok(())
+                })?;
+                ch.pull_requests.push(pr_id);
+            }
+            ch
+        }
+        Response::PrBranchDeleted {
+            deleted_branch_pr_id,
+        } => super::prs::mark_branch_deleted(cache, deleted_branch_pr_id)?,
+        Response::PrCheckRetried {
+            retried_check_pr_id,
+        } => Changed {
+            pull_requests: vec![retried_check_pr_id],
+            ..Changed::default()
+        },
     };
     Ok(!changed.is_empty())
 }

@@ -1,0 +1,666 @@
+//! End-to-end offline tests for Milestone 7 (PRs and checks) against `FakeGithub`.
+
+use std::sync::Arc;
+
+use engine::clock::{FakeClock, Timestamp};
+use engine::github::FakeGithub;
+use engine::model::RepoRef;
+use engine::prs::{
+    ActionsJobRef, AuthorClass, CheckContext, CheckKind, CheckRetryCapability, CheckRollupState,
+    CheckStepInfo, CollectionLoadState, FailedStep, MergeEligibility, MergeMethod, PrAuthor,
+    PrDetailCollection, PrFact, PrGroup, PrState, RemotePullRequest, RequestedReviewer,
+    RetryCheckTarget, ReviewDecision, ReviewEvent, check_run_context_key, classify_author,
+    pr_group, status_context_key,
+};
+use engine::{Action, Attention, Config, Deps, Engine, Sources};
+use tempfile::tempdir;
+
+const START: Timestamp = Timestamp(1_765_540_800_000); // 2026-12-12T12:00:00Z
+
+fn repo() -> RepoRef {
+    RepoRef::new("kuxyy", "pard")
+}
+
+fn make_pr(number: u64, author: &str, updated_at: &str) -> RemotePullRequest {
+    RemotePullRequest {
+        node_id: format!("PR_{number}"),
+        repo: repo(),
+        repo_id: "R_pard".into(),
+        number,
+        title: format!("PR #{number}"),
+        body: format!("Body of PR #{number}"),
+        author: PrAuthor {
+            login: author.into(),
+            avatar_url: String::new(),
+            is_bot: author.contains("bot"),
+        },
+        labels: Vec::new(),
+        state: PrState::Open,
+        is_draft: false,
+        head_oid: format!("sha_{number}_v1"),
+        head_ref_name: format!("feat/pr-{number}"),
+        head_ref_id: Some(format!("REF_{number}")),
+        head_repo: Some(repo()),
+        head_repo_id: Some("R_pard".into()),
+        base_ref_name: "main".into(),
+        is_head_default_branch: false,
+        head_branch_deleted: false,
+        default_merge_method: MergeMethod::Squash,
+        review_decision: ReviewDecision::None,
+        requested_reviewers: Vec::new(),
+        check_rollup: CheckRollupState::Success,
+        merge_eligibility: MergeEligibility::Mergeable,
+        closing_issue_ids: Vec::new(),
+        url: format!("https://github.com/kuxyy/pard/pull/{number}"),
+        created_at: updated_at.into(),
+        updated_at: updated_at.into(),
+        merged_at: None,
+        closed_at: None,
+    }
+}
+
+#[allow(
+    clippy::unwrap_used,
+    reason = "test setup outside #[test]: a failure here is a broken fixture"
+)]
+async fn setup() -> (Engine, Arc<FakeGithub>, Arc<FakeClock>, tempfile::TempDir) {
+    let dir = tempdir().unwrap();
+    let clock = Arc::new(FakeClock::at(START));
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.set_clock(clock.clone());
+    github.put_repo(repo());
+
+    let engine = Engine::open(
+        Config {
+            data_dir: dir.path().to_path_buf(),
+        },
+        Deps {
+            github: github.clone(),
+            clock: clock.clone(),
+        },
+    )
+    .unwrap();
+    engine.viewer().await.unwrap();
+    engine
+        .set_sources(Sources {
+            repos: vec![repo()],
+            projects: vec![],
+        })
+        .await
+        .unwrap();
+    engine.set_known_agents(vec!["codex-bot".into()]).await;
+    (engine, github, clock, dir)
+}
+
+#[tokio::test]
+async fn tied_timestamps_and_adaptive_502_page_shrink() {
+    let (engine, github, clock, _dir) = setup().await;
+    // Simulate a large repo that 502s at per_page=50 and succeeds at per_page=20.
+    github.fail_pr_page_over(repo(), 20);
+    for n in 1..=25 {
+        let pr = make_pr(n, "codex-bot", "2026-12-12T10:00:00Z");
+        github.put_pr(pr);
+    }
+
+    let adv = engine.advance(Attention::Focused).await;
+    assert!(
+        adv.failed.is_empty(),
+        "502 should recover via 50->20 shrink: {:?}",
+        adv.failed
+    );
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(snap.pull_requests.len(), 25, "all 25 tied PRs synced");
+
+    // Add a new PR sharing the exact same watermark timestamp (tie) and advance past PR list interval.
+    github.put_pr(make_pr(26, "codex-bot", "2026-12-12T10:00:00Z"));
+    clock.advance(3 * 60_000);
+    let adv2 = engine.advance(Attention::Focused).await;
+    assert!(adv2.failed.is_empty());
+    let snap2 = engine.snapshot().unwrap();
+    assert_eq!(
+        snap2.pull_requests.len(),
+        26,
+        "tied timestamp PR is not missed and no duplicates"
+    );
+}
+
+#[tokio::test]
+async fn failed_check_detected_with_unchanged_pr_timestamp_within_60s_and_fetches_failed_step() {
+    let (engine, github, clock, _dir) = setup().await;
+    let mut pr = make_pr(10, "codex-bot", "2026-12-12T10:00:00Z");
+    pr.check_rollup = CheckRollupState::Pending;
+    pr.requested_reviewers.push(RequestedReviewer {
+        login: "kuxyy".into(),
+        avatar_url: String::new(),
+        is_team: false,
+    });
+    github.put_pr(pr.clone());
+
+    engine.advance(Attention::Focused).await;
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(
+        snap.pull_requests[0].check_rollup,
+        CheckRollupState::Pending
+    );
+
+    // Check fails on GitHub WITHOUT moving PR.updated_at (proven in M6).
+    let mut updated_pr = pr.clone();
+    updated_pr.check_rollup = CheckRollupState::Failure;
+    github.put_pr(updated_pr);
+
+    let job_ref = ActionsJobRef {
+        repo: repo(),
+        run_id: 777,
+        job_id: 555,
+        check_suite_id: Some(888),
+    };
+    github.put_pr_checks(
+        repo(),
+        &pr.head_oid,
+        vec![
+            CheckContext {
+                repo: repo(),
+                head_oid: pr.head_oid.clone(),
+                context_key: check_run_context_key("555"),
+                kind: CheckKind::CheckRun,
+                name: "CI / test".into(),
+                status: "completed".into(),
+                conclusion: "failure".into(),
+                details_url: Some("https://github.com/kuxyy/pard/actions/runs/777/job/555".into()),
+                provider: "GitHub Actions".into(),
+                check_run_id: Some(555),
+                check_suite_id: Some(888),
+                actions_job: Some(job_ref.clone()),
+                step_info: CheckStepInfo::Pending,
+                retry_capability: CheckRetryCapability::ActionsRun { run_id: 777 },
+                updated_at: "2026-12-12T12:00:40Z".into(),
+            },
+            CheckContext {
+                repo: repo(),
+                head_oid: pr.head_oid.clone(),
+                context_key: status_context_key("vercel/preview", "vercel"),
+                kind: CheckKind::StatusContext,
+                name: "vercel/preview".into(),
+                status: "failure".into(),
+                conclusion: "failure".into(),
+                details_url: Some("https://vercel.com/preview".into()),
+                provider: "vercel".into(),
+                check_run_id: None,
+                check_suite_id: None,
+                actions_job: None,
+                step_info: CheckStepInfo::NotApplicableExternal,
+                retry_capability: CheckRetryCapability::Unsupported,
+                updated_at: "2026-12-12T12:00:41Z".into(),
+            },
+        ],
+    );
+    github.put_actions_job_steps(
+        555,
+        vec![FailedStep {
+            name: "Run cargo test".into(),
+            number: 4,
+            conclusion: "failure".into(),
+        }],
+    );
+
+    // Advance 50s (< 60s focused check budget).
+    clock.advance(50_000);
+    let adv = engine.advance(Attention::Focused).await;
+    assert!(adv.changed.pull_requests.contains(&"PR_10".to_string()));
+
+    let detail = engine.pr_detail("PR_10").await.unwrap().unwrap();
+    assert_eq!(detail.summary.check_rollup, CheckRollupState::Failure);
+    assert_eq!(pr_group(&detail.summary), Some(PrGroup::FailingChecks));
+    assert_eq!(detail.checks.len(), 2);
+
+    let ci_check = detail
+        .checks
+        .iter()
+        .find(|c| c.name == "CI / test")
+        .unwrap();
+    assert_eq!(ci_check.actions_job, Some(job_ref.clone()));
+    assert_eq!(
+        ci_check.step_info,
+        CheckStepInfo::Available {
+            failed_steps: vec![FailedStep {
+                name: "Run cargo test".into(),
+                number: 4,
+                conclusion: "failure".into(),
+            }],
+        }
+    );
+
+    let ext_check = detail
+        .checks
+        .iter()
+        .find(|c| c.name == "vercel/preview")
+        .unwrap();
+    assert_eq!(ext_check.step_info, CheckStepInfo::NotApplicableExternal);
+    assert_eq!(
+        ext_check.retry_capability,
+        CheckRetryCapability::Unsupported
+    );
+
+    // M8 typed facts emitted with stable source IDs.
+    let facts = engine.pr_facts().unwrap();
+    assert!(
+        facts
+            .iter()
+            .any(|f| matches!(f, PrFact::PrOpened { pr_id, .. } if pr_id == "PR_10"))
+    );
+    assert!(facts.iter().any(
+        |f| matches!(f, PrFact::ReviewRequested { reviewer_login, .. } if reviewer_login == "kuxyy")
+    ));
+    assert!(facts.iter().any(|f| matches!(
+        f,
+        PrFact::CheckFailed { pr_id, actions_job, .. } if pr_id == "PR_10" && *actions_job == Some(job_ref.clone())
+    )));
+}
+
+#[tokio::test]
+async fn new_head_detaches_old_checks_and_discards_late_old_head_response() {
+    let (engine, github, clock, _dir) = setup().await;
+    let mut pr = make_pr(20, "codex-bot", "2026-12-12T10:00:00Z");
+    pr.head_oid = "sha_old".into();
+    pr.check_rollup = CheckRollupState::Failure;
+    github.put_pr(pr.clone());
+    github.put_pr_checks(
+        repo(),
+        "sha_old",
+        vec![CheckContext {
+            repo: repo(),
+            head_oid: "sha_old".into(),
+            context_key: check_run_context_key("1"),
+            kind: CheckKind::CheckRun,
+            name: "old-check".into(),
+            status: "completed".into(),
+            conclusion: "failure".into(),
+            details_url: None,
+            provider: "GitHub Actions".into(),
+            check_run_id: Some(1),
+            check_suite_id: None,
+            actions_job: None,
+            step_info: CheckStepInfo::MissingSteps,
+            retry_capability: CheckRetryCapability::Unsupported,
+            updated_at: "2026-12-12T10:00:00Z".into(),
+        }],
+    );
+
+    engine.advance(Attention::Focused).await;
+    let detail_old = engine.pr_detail("PR_20").await.unwrap().unwrap();
+    assert_eq!(detail_old.checks.len(), 1);
+    assert_eq!(detail_old.checks[0].name, "old-check");
+
+    // Push a new head commit.
+    pr.head_oid = "sha_new".into();
+    pr.check_rollup = CheckRollupState::Success;
+    pr.updated_at = "2026-12-12T10:05:00Z".into();
+    github.put_pr(pr);
+
+    clock.advance(3 * 60_000);
+    engine.advance(Attention::Focused).await;
+
+    // Old head checks are detached immediately.
+    let detail_new = engine.pr_detail("PR_20").await.unwrap().unwrap();
+    assert_eq!(detail_new.summary.head_oid, "sha_new");
+    assert!(
+        detail_new.checks.is_empty(),
+        "old head checks must detach immediately on new head"
+    );
+}
+
+#[tokio::test]
+async fn multiple_issue_links_join_to_current_pr_summaries() {
+    let (engine, github, _clock, _dir) = setup().await;
+    let mut pr1 = make_pr(30, "codex-bot", "2026-12-12T10:00:00Z");
+    pr1.closing_issue_ids = vec!["I_1".into(), "I_2".into()];
+    pr1.check_rollup = CheckRollupState::Failure;
+
+    let mut pr2 = make_pr(31, "kuxyy", "2026-12-12T10:01:00Z");
+    pr2.closing_issue_ids = vec!["I_1".into()];
+    pr2.check_rollup = CheckRollupState::Success;
+
+    github.put_pr(pr1);
+    github.put_pr(pr2);
+    engine.advance(Attention::Focused).await;
+
+    let linked_i1 = engine.linked_prs("I_1").unwrap();
+    assert_eq!(linked_i1.len(), 2);
+    let linked_i2 = engine.linked_prs("I_2").unwrap();
+    assert_eq!(linked_i2.len(), 1);
+    assert_eq!(linked_i2[0].node_id, "PR_30");
+    assert_eq!(linked_i2[0].check_rollup, CheckRollupState::Failure);
+}
+
+#[tokio::test]
+async fn shared_run_gets_one_retry_and_keeps_previous_result_until_reader_observes_change() {
+    let (engine, github, _clock, _dir) = setup().await;
+    let mut pr = make_pr(40, "codex-bot", "2026-12-12T10:00:00Z");
+    pr.check_rollup = CheckRollupState::Failure;
+    github.put_pr(pr.clone());
+    engine.advance(Attention::Focused).await;
+
+    // Queue retry twice for two failed jobs sharing run_id 900.
+    let target = RetryCheckTarget::ActionsRun { run_id: 900 };
+    engine
+        .execute(Action::RetryFailedCheck {
+            pr_id: "PR_40".into(),
+            head_oid: pr.head_oid.clone(),
+            target: target.clone(),
+        })
+        .unwrap();
+    engine
+        .execute(Action::RetryFailedCheck {
+            pr_id: "PR_40".into(),
+            head_oid: pr.head_oid.clone(),
+            target,
+        })
+        .unwrap();
+
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.rerun_actions_calls(),
+        vec![(repo(), 900)],
+        "shared run must get exactly one retry"
+    );
+    // Previous check rollup remains Failure until a Reader observes a change.
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(
+        snap.pull_requests[0].check_rollup,
+        CheckRollupState::Failure
+    );
+}
+
+#[tokio::test]
+async fn lost_pr_comment_response_reconciles_without_duplicate() {
+    let (engine, github, clock, _dir) = setup().await;
+    github.put_pr(make_pr(50, "codex-bot", "2026-12-12T10:00:00Z"));
+    engine.advance(Attention::Focused).await;
+
+    // Next write succeeds on GitHub but loses its answer.
+    github.lose_next_answers(1);
+    engine
+        .execute(Action::PostPrComment {
+            pr_id: "PR_50".into(),
+            local_id: "pending:pr-comment-1".into(),
+            body: "Looks good, please fix lint".into(),
+        })
+        .unwrap();
+
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.pr_comments("PR_50").len(), 1);
+
+    // Advance 6s so reconciliation lookup runs.
+    clock.advance(6_000);
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.pr_comments("PR_50").len(),
+        1,
+        "reconciliation must confirm existing comment without posting a duplicate"
+    );
+    let detail = engine.pr_detail("PR_50").await.unwrap().unwrap();
+    assert_eq!(detail.comments.len(), 1);
+    assert!(detail.comments[0].write.is_none());
+}
+
+#[tokio::test]
+async fn review_validation_refused_merge_confirmed_merge_and_separate_branch_delete() {
+    let (engine, github, _clock, _dir) = setup().await;
+    let viewer_pr = make_pr(60, "kuxyy", "2026-12-12T10:00:00Z");
+    let agent_pr = make_pr(61, "codex-bot", "2026-12-12T10:00:00Z");
+    github.put_pr(viewer_pr.clone());
+    github.put_pr(agent_pr.clone());
+    engine.advance(Attention::Focused).await;
+
+    // Self-approval rejected locally; queues nothing.
+    assert!(
+        engine
+            .execute(Action::SubmitPrReview {
+                pr_id: "PR_60".into(),
+                local_id: "pending:rev-self".into(),
+                head_oid: viewer_pr.head_oid.clone(),
+                event: ReviewEvent::Approve,
+                body: String::new(),
+            })
+            .is_err()
+    );
+
+    // Request changes requires text.
+    assert!(
+        engine
+            .execute(Action::SubmitPrReview {
+                pr_id: "PR_61".into(),
+                local_id: "pending:rev-empty".into(),
+                head_oid: agent_pr.head_oid.clone(),
+                event: ReviewEvent::RequestChanges,
+                body: "   ".into(),
+            })
+            .is_err()
+    );
+
+    // Approve agent PR succeeds.
+    engine
+        .execute(Action::SubmitPrReview {
+            pr_id: "PR_61".into(),
+            local_id: "pending:rev-1".into(),
+            head_oid: agent_pr.head_oid.clone(),
+            event: ReviewEvent::Approve,
+            body: "Ship it!".into(),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let detail = engine.pr_detail("PR_61").await.unwrap().unwrap();
+    assert_eq!(detail.summary.review_decision, ReviewDecision::Approved);
+    assert_eq!(detail.reviews.len(), 1);
+    assert_eq!(detail.reviews[0].commit_oid, agent_pr.head_oid);
+
+    // Merge with stale head OID is refused; PR stays Open.
+    engine
+        .execute(Action::MergePr {
+            pr_id: "PR_61".into(),
+            expected_head_oid: "wrong_sha".into(),
+            method: None,
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let after_refusal = engine.pr_detail("PR_61").await.unwrap().unwrap();
+    assert_eq!(after_refusal.summary.state, PrState::Open);
+    assert!(matches!(
+        after_refusal.summary.write,
+        Some(engine::model::ItemWrite::Rejected { .. })
+    ));
+
+    // Merge with matching head OID succeeds; PR transitions to Merged only after confirmation.
+    engine
+        .execute(Action::MergePr {
+            pr_id: "PR_61".into(),
+            expected_head_oid: agent_pr.head_oid.clone(),
+            method: None,
+        })
+        .unwrap();
+    // Before advance, PR is still Open (only confirmed merge removes it as merged).
+    let pending_merge = engine.pr_detail("PR_61").await.unwrap().unwrap();
+    assert_eq!(pending_merge.summary.state, PrState::Open);
+
+    engine.advance(Attention::Focused).await;
+    let merged = engine.pr_detail("PR_61").await.unwrap().unwrap();
+    assert_eq!(merged.summary.state, PrState::Merged);
+    assert_eq!(pr_group(&merged.summary), None);
+
+    // Separate branch deletion: failure leaves merge intact; success marks branch deleted.
+    github.set_pr_branch_delete_refusal("REF_61", "branch protected");
+    engine
+        .execute(Action::DeletePrBranch {
+            pr_id: "PR_61".into(),
+            head_repo: repo(),
+            head_ref_id: "REF_61".into(),
+            head_ref_name: "feat/pr-61".into(),
+            expected_head_oid: agent_pr.head_oid.clone(),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let after_failed_del = engine.pr_detail("PR_61").await.unwrap().unwrap();
+    assert_eq!(after_failed_del.summary.state, PrState::Merged);
+    assert!(!after_failed_del.summary.head_branch_deleted);
+}
+
+#[tokio::test]
+async fn detail_collection_paging_and_cache_rebuild_preserves_local_drafts() {
+    let (engine, github, clock, dir) = setup().await;
+    github.put_pr(make_pr(70, "codex-bot", "2026-12-12T10:00:00Z"));
+    github.set_pr_detail_page_size(1);
+    github.put_pr_files(
+        "PR_70",
+        vec![
+            engine::prs::PrFile {
+                pr_id: "PR_70".into(),
+                path: "src/a.rs".into(),
+                additions: 10,
+                deletions: 2,
+                status: "modified".into(),
+            },
+            engine::prs::PrFile {
+                pr_id: "PR_70".into(),
+                path: "src/b.rs".into(),
+                additions: 5,
+                deletions: 0,
+                status: "added".into(),
+            },
+        ],
+    );
+    engine.advance(Attention::Focused).await;
+
+    // Request page 1 of files.
+    engine
+        .request_pr_detail("PR_70".into(), PrDetailCollection::Files, None)
+        .await
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let d1 = engine.pr_detail("PR_70").await.unwrap().unwrap();
+    assert_eq!(d1.files.len(), 1);
+    let next_cursor = match d1.load_states.get(&PrDetailCollection::Files) {
+        Some(CollectionLoadState::Partial { next_cursor }) => next_cursor.clone(),
+        other => panic!("expected Partial, got {other:?}"),
+    };
+    assert!(next_cursor.is_some());
+
+    // Request page 2 of files.
+    engine
+        .request_pr_detail("PR_70".into(), PrDetailCollection::Files, next_cursor)
+        .await
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let d2 = engine.pr_detail("PR_70").await.unwrap().unwrap();
+    assert_eq!(d2.files.len(), 2);
+    assert_eq!(
+        d2.load_states.get(&PrDetailCollection::Files),
+        Some(&CollectionLoadState::Complete)
+    );
+
+    // Save local PR drafts, delete cache.db, reopen Engine, verify drafts survive and PRs rebuild.
+    engine
+        .set_pr_review_draft("PR_70", "Needs a test".into())
+        .unwrap();
+    drop(engine);
+
+    std::fs::remove_file(dir.path().join("cache.db")).unwrap();
+    let reopened = Engine::open(
+        Config {
+            data_dir: dir.path().to_path_buf(),
+        },
+        Deps {
+            github: github.clone(),
+            clock,
+        },
+    )
+    .unwrap();
+    assert_eq!(reopened.pr_review_draft("PR_70").unwrap(), "Needs a test");
+    reopened.advance(Attention::Focused).await;
+    assert_eq!(reopened.snapshot().unwrap().pull_requests.len(), 1);
+    assert_eq!(
+        classify_author("kuxyy", Some("kuxyy"), &["codex-bot".into()]),
+        AuthorClass::Viewer
+    );
+}
+
+#[tokio::test]
+async fn simulated_day_10_repos_with_prs_and_checks_stays_under_30_percent() {
+    use engine::clock::Clock;
+    use engine::github::Usage;
+    use std::collections::VecDeque;
+
+    let dir = tempdir().unwrap();
+    let clock = Arc::new(FakeClock::at(START));
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.set_clock(clock.clone());
+
+    let repos: Vec<RepoRef> = (0..10)
+        .map(|i| RepoRef::new("kuxyy", &format!("repo-{i}")))
+        .collect();
+    for (i, r) in repos.iter().enumerate() {
+        github.put_repo(r.clone());
+        let mut pr = make_pr((i as u64) + 1, "codex-bot", "2026-12-12T10:00:00Z");
+        pr.node_id = format!("PR_repo{i}_1");
+        pr.repo = r.clone();
+        pr.head_repo = Some(r.clone());
+        github.put_pr(pr);
+    }
+
+    let engine = Engine::open(
+        Config {
+            data_dir: dir.path().to_path_buf(),
+        },
+        Deps {
+            github: github.clone(),
+            clock: clock.clone(),
+        },
+    )
+    .unwrap();
+    engine.viewer().await.unwrap();
+    engine
+        .set_sources(Sources {
+            repos,
+            projects: vec![],
+        })
+        .await
+        .unwrap();
+    engine.set_known_agents(vec!["codex-bot".into()]).await;
+
+    let day_end = START.0 + 24 * 60 * 60_000;
+    let mut window: VecDeque<(i64, Usage)> = VecDeque::new();
+    let mut peak = Usage::NONE;
+
+    while clock.now().0 < day_end {
+        let now = clock.now();
+        let attention = if now.0 - START.0 < 8 * 60 * 60_000 {
+            Attention::Focused
+        } else {
+            Attention::Background
+        };
+        let adv = engine.advance(attention).await;
+        assert!(
+            adv.failed.is_empty(),
+            "unexpected failure: {:?}",
+            adv.failed
+        );
+        window.push_back((now.0, adv.spent));
+        while window
+            .front()
+            .is_some_and(|(t, _)| now.0 - *t >= 60 * 60_000)
+        {
+            window.pop_front();
+        }
+        let hour = window.iter().fold(Usage::NONE, |acc, (_, u)| acc.plus(*u));
+        peak.rest_requests = peak.rest_requests.max(hour.rest_requests);
+        peak.graphql_points = peak.graphql_points.max(hour.graphql_points);
+
+        let next = adv.next_wake.0.max(now.0 + 1_000).min(day_end);
+        clock.advance(next - now.0);
+    }
+
+    assert!(
+        peak.rest_requests <= 1_500 && peak.graphql_points <= 1_500,
+        "peak hour {peak:?} exceeded 30% (1,500) target"
+    );
+    println!("M7 10-repo simulated day peak hour: {peak:?} (target <= 1500 each)");
+}

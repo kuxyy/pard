@@ -8,6 +8,7 @@ mod comments;
 pub(crate) mod issues;
 mod links;
 pub(crate) mod project_items;
+pub(crate) mod prs;
 mod scheduler;
 
 #[cfg(test)]

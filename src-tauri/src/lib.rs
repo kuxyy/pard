@@ -5,6 +5,7 @@
 mod comments;
 mod keychain;
 mod projects;
+mod prs;
 mod sync_loop;
 
 use std::sync::Arc;
@@ -111,6 +112,8 @@ pub enum Entity {
     Projects,
     /// Issue comments written or edited: fetched as comments.
     Comments,
+    /// Pull requests read or updated, or whose checks, reviews or comments changed.
+    PullRequests,
 }
 
 impl Entity {
@@ -121,6 +124,7 @@ impl Entity {
             engine::Entity::Links => Entity::Links,
             engine::Entity::Projects => Entity::Projects,
             engine::Entity::Comments => Entity::Comments,
+            engine::Entity::PullRequests => Entity::PullRequests,
         }
     }
 
@@ -131,6 +135,7 @@ impl Entity {
             Entity::Links => engine::Entity::Links,
             Entity::Projects => engine::Entity::Projects,
             Entity::Comments => engine::Entity::Comments,
+            Entity::PullRequests => engine::Entity::PullRequests,
         }
     }
 }
@@ -564,7 +569,7 @@ pub enum ItemWriteView {
 }
 
 impl ItemWriteView {
-    fn from_engine(write: engine::model::ItemWrite) -> Self {
+    pub(crate) fn from_engine(write: engine::model::ItemWrite) -> Self {
         match write {
             engine::model::ItemWrite::Pending => ItemWriteView::Pending,
             engine::model::ItemWrite::Retrying { error } => ItemWriteView::Retrying { error },
@@ -620,6 +625,8 @@ pub struct SnapshotView {
     pub projects: Vec<ProjectView>,
     /// The chosen repositories' issue comments, by issue and then oldest first.
     pub comments: Vec<CommentView>,
+    /// The chosen repositories' pull request summaries, closed and merged ones included.
+    pub pull_requests: Vec<prs::PullRequestSummaryView>,
 }
 
 impl SnapshotView {
@@ -695,6 +702,11 @@ impl SnapshotView {
                     created_at: c.created_at,
                     updated_at: c.updated_at,
                 })
+                .collect(),
+            pull_requests: snapshot
+                .pull_requests
+                .into_iter()
+                .map(prs::PullRequestSummaryView::from_engine)
                 .collect(),
         }
     }
@@ -1459,7 +1471,22 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             projects::set_auto_add,
             projects::set_initial_status,
             projects::create_project_checked,
-            projects::decline_project
+            projects::decline_project,
+            prs::pr_detail,
+            prs::request_pr_detail,
+            prs::set_visible_prs,
+            prs::set_known_agents,
+            prs::pr_checks,
+            prs::pr_comment_draft,
+            prs::set_pr_comment_draft,
+            prs::pr_review_draft,
+            prs::set_pr_review_draft,
+            prs::post_pr_comment,
+            prs::submit_pr_review,
+            prs::set_pr_draft,
+            prs::retry_failed_check,
+            prs::merge_pr,
+            prs::delete_pr_branch
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
@@ -1741,6 +1768,7 @@ mod tests {
                 updated_at: "2026-12-09T11:00:00Z".into(),
             }],
             comment_writes: Default::default(),
+            pull_requests: vec![],
         });
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(
@@ -1833,6 +1861,7 @@ mod tests {
                     "updated_at": "2026-12-09T11:00:00Z",
                     "write": null,
                 }],
+                "pull_requests": [],
             })
         );
     }
@@ -1975,6 +2004,7 @@ mod tests {
             Entity::Links,
             Entity::Projects,
             Entity::Comments,
+            Entity::PullRequests,
         ] {
             assert_eq!(Entity::from_engine(entity.to_engine()), entity);
         }
@@ -2003,6 +2033,7 @@ mod tests {
                 })
                 .collect(),
             comment_writes: Default::default(),
+            pull_requests: vec![],
         };
         #[expect(
             clippy::disallowed_methods,

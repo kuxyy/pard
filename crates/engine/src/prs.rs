@@ -1,0 +1,850 @@
+//! Pull requests, reviews, checks, projections, and typed facts for downstream milestones (M8/M9).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::{CommentWrite, ItemWrite, Label, RepoRef};
+
+/// Author of a PR, review, or comment. Preserves actual login even when an agent shares the
+/// viewer's account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrAuthor {
+    pub login: String,
+    pub avatar_url: String,
+    #[serde(default)]
+    pub is_bot: bool,
+}
+
+/// Classification of a PR author: viewer first, then known agent, then other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorClass {
+    Viewer,
+    Agent,
+    Other,
+}
+
+/// Classifies an author login against the signed-in viewer and known agent logins.
+/// Viewer always wins first, even if the same login appears in `known_agents`.
+pub fn classify_author(
+    author_login: &str,
+    viewer_login: Option<&str>,
+    known_agents: &[String],
+) -> AuthorClass {
+    if let Some(viewer) = viewer_login
+        && author_login.eq_ignore_ascii_case(viewer)
+    {
+        return AuthorClass::Viewer;
+    }
+    if known_agents
+        .iter()
+        .any(|agent| author_login.eq_ignore_ascii_case(agent))
+    {
+        return AuthorClass::Agent;
+    }
+    AuthorClass::Other
+}
+
+/// Lifecycle state of a pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PrState {
+    Open,
+    Closed,
+    Merged,
+}
+
+impl PrState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PrState::Open => "open",
+            PrState::Closed => "closed",
+            PrState::Merged => "merged",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "open" | "OPEN" => Some(PrState::Open),
+            "closed" | "CLOSED" => Some(PrState::Closed),
+            "merged" | "MERGED" => Some(PrState::Merged),
+            _ => None,
+        }
+    }
+}
+
+/// Open PR grouping in first-match order (docs/roadmap/07-prs-and-checks.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrGroup {
+    Draft,
+    FailingChecks,
+    ChangesRequested,
+    ReadyToMerge,
+    Approved,
+    WaitingForReview,
+}
+
+/// Aggregated review decision from GitHub (`PullRequest.reviewDecision`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewDecision {
+    Approved,
+    ChangesRequested,
+    ReviewRequired,
+    #[default]
+    None,
+}
+
+impl ReviewDecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReviewDecision::Approved => "approved",
+            ReviewDecision::ChangesRequested => "changes_requested",
+            ReviewDecision::ReviewRequired => "review_required",
+            ReviewDecision::None => "none",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "approved" | "APPROVED" => ReviewDecision::Approved,
+            "changes_requested" | "CHANGES_REQUESTED" => ReviewDecision::ChangesRequested,
+            "review_required" | "REVIEW_REQUIRED" => ReviewDecision::ReviewRequired,
+            _ => ReviewDecision::None,
+        }
+    }
+}
+
+/// State of an individual review (`PullRequestReview.state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    Approved,
+    ChangesRequested,
+    Commented,
+    Dismissed,
+    Pending,
+}
+
+impl ReviewState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReviewState::Approved => "approved",
+            ReviewState::ChangesRequested => "changes_requested",
+            ReviewState::Commented => "commented",
+            ReviewState::Dismissed => "dismissed",
+            ReviewState::Pending => "pending",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "approved" | "APPROVED" => ReviewState::Approved,
+            "changes_requested" | "CHANGES_REQUESTED" => ReviewState::ChangesRequested,
+            "dismissed" | "DISMISSED" => ReviewState::Dismissed,
+            "pending" | "PENDING" => ReviewState::Pending,
+            _ => ReviewState::Commented,
+        }
+    }
+}
+
+/// Review action submitted by the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewEvent {
+    Approve,
+    RequestChanges,
+}
+
+impl ReviewEvent {
+    pub fn graphql_str(self) -> &'static str {
+        match self {
+            ReviewEvent::Approve => "APPROVE",
+            ReviewEvent::RequestChanges => "REQUEST_CHANGES",
+        }
+    }
+
+    pub fn review_state(self) -> ReviewState {
+        match self {
+            ReviewEvent::Approve => ReviewState::Approved,
+            ReviewEvent::RequestChanges => ReviewState::ChangesRequested,
+        }
+    }
+}
+
+/// Light check rollup state (`statusCheckRollup.state`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckRollupState {
+    Success,
+    Failure,
+    Pending,
+    Expected,
+    Error,
+    #[default]
+    None,
+}
+
+impl CheckRollupState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckRollupState::Success => "success",
+            CheckRollupState::Failure => "failure",
+            CheckRollupState::Pending => "pending",
+            CheckRollupState::Expected => "expected",
+            CheckRollupState::Error => "error",
+            CheckRollupState::None => "none",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "success" | "SUCCESS" => CheckRollupState::Success,
+            "failure" | "FAILURE" => CheckRollupState::Failure,
+            "pending" | "PENDING" => CheckRollupState::Pending,
+            "expected" | "EXPECTED" => CheckRollupState::Expected,
+            "error" | "ERROR" => CheckRollupState::Error,
+            _ => CheckRollupState::None,
+        }
+    }
+
+    pub fn is_failing(self) -> bool {
+        matches!(self, CheckRollupState::Failure | CheckRollupState::Error)
+    }
+
+    pub fn is_pending(self) -> bool {
+        matches!(self, CheckRollupState::Pending | CheckRollupState::Expected)
+    }
+}
+
+/// Merge eligibility derived from GitHub's `mergeable` and `mergeStateStatus`.
+/// `Unknown` never implies ready to merge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeEligibility {
+    Mergeable,
+    Conflicting,
+    Blocked,
+    #[default]
+    Unknown,
+}
+
+impl MergeEligibility {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MergeEligibility::Mergeable => "mergeable",
+            MergeEligibility::Conflicting => "conflicting",
+            MergeEligibility::Blocked => "blocked",
+            MergeEligibility::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "mergeable" | "CLEAN" | "HAS_HOOKS" | "UNSTABLE" => MergeEligibility::Mergeable,
+            "conflicting" | "CONFLICTING" | "DIRTY" => MergeEligibility::Conflicting,
+            "blocked" | "BLOCKED" | "BEHIND" | "DRAFT" => MergeEligibility::Blocked,
+            _ => MergeEligibility::Unknown,
+        }
+    }
+}
+
+/// Repository default merge method (`mergePullRequest.mergeMethod`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeMethod {
+    #[default]
+    Merge,
+    Squash,
+    Rebase,
+}
+
+impl MergeMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MergeMethod::Merge => "merge",
+            MergeMethod::Squash => "squash",
+            MergeMethod::Rebase => "rebase",
+        }
+    }
+
+    pub fn graphql_str(self) -> &'static str {
+        match self {
+            MergeMethod::Merge => "MERGE",
+            MergeMethod::Squash => "SQUASH",
+            MergeMethod::Rebase => "REBASE",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "squash" | "SQUASH" => MergeMethod::Squash,
+            "rebase" | "REBASE" => MergeMethod::Rebase,
+            _ => MergeMethod::Merge,
+        }
+    }
+}
+
+/// A user or team requested to review a PR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestedReviewer {
+    pub login: String,
+    pub avatar_url: String,
+    #[serde(default)]
+    pub is_team: bool,
+}
+
+/// A PR as returned by GitHub Readers or mutations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePullRequest {
+    pub node_id: String,
+    pub repo: RepoRef,
+    #[serde(default)]
+    pub repo_id: String,
+    pub number: u64,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    pub author: PrAuthor,
+    #[serde(default)]
+    pub labels: Vec<Label>,
+    pub state: PrState,
+    pub is_draft: bool,
+    pub head_oid: String,
+    #[serde(default)]
+    pub head_ref_name: String,
+    #[serde(default)]
+    pub head_ref_id: Option<String>,
+    #[serde(default)]
+    pub head_repo: Option<RepoRef>,
+    #[serde(default)]
+    pub head_repo_id: Option<String>,
+    #[serde(default)]
+    pub base_ref_name: String,
+    #[serde(default)]
+    pub is_head_default_branch: bool,
+    #[serde(default)]
+    pub head_branch_deleted: bool,
+    #[serde(default)]
+    pub default_merge_method: MergeMethod,
+    #[serde(default)]
+    pub review_decision: ReviewDecision,
+    #[serde(default)]
+    pub requested_reviewers: Vec<RequestedReviewer>,
+    #[serde(default)]
+    pub check_rollup: CheckRollupState,
+    #[serde(default)]
+    pub merge_eligibility: MergeEligibility,
+    #[serde(default)]
+    pub closing_issue_ids: Vec<String>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub merged_at: Option<String>,
+    #[serde(default)]
+    pub closed_at: Option<String>,
+}
+
+/// Summary of a PR for the UI store (`Snapshot` / `fetch`) and issue detail joins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequestSummary {
+    pub node_id: String,
+    pub repo: RepoRef,
+    pub repo_id: String,
+    pub number: u64,
+    pub title: String,
+    pub author: PrAuthor,
+    pub labels: Vec<Label>,
+    pub state: PrState,
+    pub is_draft: bool,
+    pub head_oid: String,
+    pub head_ref_name: String,
+    pub head_ref_id: Option<String>,
+    pub head_repo: Option<RepoRef>,
+    pub head_repo_id: Option<String>,
+    pub base_ref_name: String,
+    pub is_head_default_branch: bool,
+    pub head_branch_deleted: bool,
+    pub default_merge_method: MergeMethod,
+    pub review_decision: ReviewDecision,
+    pub requested_reviewers: Vec<RequestedReviewer>,
+    pub check_rollup: CheckRollupState,
+    pub merge_eligibility: MergeEligibility,
+    pub closing_issue_ids: Vec<String>,
+    pub url: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub merged_at: Option<String>,
+    pub closed_at: Option<String>,
+    pub write: Option<ItemWrite>,
+}
+
+/// Computes the PR's open group in strict first-match order:
+/// Draft -> FailingChecks -> ChangesRequested -> ReadyToMerge -> Approved -> WaitingForReview.
+/// Closed and merged PRs return `None` (removed from open groups, kept available by ID).
+pub fn pr_group(pr: &PullRequestSummary) -> Option<PrGroup> {
+    if pr.state != PrState::Open {
+        return None;
+    }
+    if pr.is_draft {
+        return Some(PrGroup::Draft);
+    }
+    if pr.check_rollup.is_failing() {
+        return Some(PrGroup::FailingChecks);
+    }
+    if pr.review_decision == ReviewDecision::ChangesRequested {
+        return Some(PrGroup::ChangesRequested);
+    }
+    // Ready requires confirmed merge eligibility with no outstanding required review or check.
+    // Unknown eligibility never implies ready.
+    let no_outstanding_check = !pr.check_rollup.is_failing() && !pr.check_rollup.is_pending();
+    let no_outstanding_review = matches!(
+        pr.review_decision,
+        ReviewDecision::Approved | ReviewDecision::None
+    );
+    if pr.merge_eligibility == MergeEligibility::Mergeable
+        && no_outstanding_check
+        && no_outstanding_review
+    {
+        return Some(PrGroup::ReadyToMerge);
+    }
+    if pr.review_decision == ReviewDecision::Approved {
+        return Some(PrGroup::Approved);
+    }
+    Some(PrGroup::WaitingForReview)
+}
+
+/// Filters for the PR list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrFilter {
+    pub author_class: Option<AuthorClass>,
+    pub repo: Option<RepoRef>,
+    pub label: Option<String>,
+    pub text: Option<String>,
+}
+
+/// Returns whether `pr` matches `filter`.
+pub fn matches_pr_filter(
+    pr: &PullRequestSummary,
+    filter: &PrFilter,
+    viewer_login: Option<&str>,
+    known_agents: &[String],
+) -> bool {
+    if let Some(want_class) = filter.author_class
+        && classify_author(&pr.author.login, viewer_login, known_agents) != want_class
+    {
+        return false;
+    }
+    if let Some(repo) = &filter.repo
+        && &pr.repo != repo
+    {
+        return false;
+    }
+    if let Some(label) = &filter.label
+        && !pr.labels.iter().any(|l| l.name.eq_ignore_ascii_case(label))
+    {
+        return false;
+    }
+    if let Some(text) = &filter.text {
+        let needle = text.trim().to_lowercase();
+        if !needle.is_empty() {
+            let haystack = format!(
+                "{}#{} {} {}",
+                pr.repo.full_name(),
+                pr.number,
+                pr.title,
+                pr.author.login
+            )
+            .to_lowercase();
+            if !needle
+                .split_whitespace()
+                .all(|word| haystack.contains(word))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Typed Actions job reference passed to Milestone 9 (Actions) when known.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ActionsJobRef {
+    pub repo: RepoRef,
+    pub run_id: u64,
+    pub job_id: u64,
+    pub check_suite_id: Option<u64>,
+}
+
+/// A failed step inside a GitHub Actions job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedStep {
+    pub name: String,
+    pub number: u32,
+    pub conclusion: String,
+}
+
+/// Kind of check context on a commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckKind {
+    CheckRun,
+    StatusContext,
+}
+
+impl CheckKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckKind::CheckRun => "check_run",
+            CheckKind::StatusContext => "status_context",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "status_context" => CheckKind::StatusContext,
+            _ => CheckKind::CheckRun,
+        }
+    }
+}
+
+/// Step-level inspection state for a check context. Keeps external status, provider link,
+/// and missing step information distinct.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CheckStepInfo {
+    /// External status or non-Actions check where Actions job steps do not exist.
+    NotApplicableExternal,
+    /// Actions job was inspected and failed step names were found.
+    Available { failed_steps: Vec<FailedStep> },
+    /// Actions job was inspected (or check failed), but no failed step name was reported.
+    MissingSteps,
+    /// Actions job lookup is queued or in progress.
+    Pending,
+    /// Actions job lookup failed; previous cached check stays readable.
+    Failed { error: String },
+}
+
+/// Whether a failed check context can be retried from pard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CheckRetryCapability {
+    /// GitHub Actions run: retry failed jobs once per run.
+    ActionsRun { run_id: u64 },
+    /// Supported check suite re-request (`POST /check-suites/{id}/rerequest`).
+    CheckSuite { check_suite_id: u64 },
+    /// External commit status or unsupported provider check.
+    Unsupported,
+}
+
+/// Builds the stable context key for a `CheckRun` (by ID).
+pub fn check_run_context_key(id: &str) -> String {
+    format!("check_run:{id}")
+}
+
+/// Builds the stable context key for a `StatusContext` (by name and source/creator).
+pub fn status_context_key(name: &str, source: &str) -> String {
+    format!("status:{name}:{source}")
+}
+
+/// A single check context on a PR's head commit, keyed by `(repo, head_oid, context_key)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckContext {
+    pub repo: RepoRef,
+    pub head_oid: String,
+    pub context_key: String,
+    pub kind: CheckKind,
+    pub name: String,
+    /// Raw status (e.g. `completed`, `in_progress`, `queued`, `pending`).
+    pub status: String,
+    /// Normalized conclusion or state (e.g. `success`, `failure`, `cancelled`, `skipped`, `pending`).
+    pub conclusion: String,
+    pub details_url: Option<String>,
+    /// External provider / app name (e.g. `GitHub Actions`, `Codecov`, `Vercel`).
+    pub provider: String,
+    pub check_run_id: Option<u64>,
+    pub check_suite_id: Option<u64>,
+    /// Populated when this check corresponds to a GitHub Actions job (interface for M9).
+    pub actions_job: Option<ActionsJobRef>,
+    pub step_info: CheckStepInfo,
+    pub retry_capability: CheckRetryCapability,
+    pub updated_at: String,
+}
+
+impl CheckContext {
+    pub fn is_failed(&self) -> bool {
+        matches!(
+            self.conclusion.to_ascii_lowercase().as_str(),
+            "failure" | "error" | "timed_out" | "startup_failure" | "action_required"
+        )
+    }
+}
+
+/// A review on a PR, tied to its reviewed commit OID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrReview {
+    pub node_id: String,
+    pub pr_id: String,
+    pub author: PrAuthor,
+    pub state: ReviewState,
+    pub body: String,
+    pub commit_oid: String,
+    pub submitted_at: String,
+    #[serde(default)]
+    pub write: Option<ItemWrite>,
+}
+
+/// A conversation comment on a PR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrComment {
+    pub node_id: String,
+    pub database_id: u64,
+    pub pr_id: String,
+    pub repo: RepoRef,
+    pub pr_number: u64,
+    pub author_login: String,
+    pub author_avatar_url: String,
+    pub body: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub write: Option<CommentWrite>,
+}
+
+/// A timeline event on a PR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrTimelineEvent {
+    pub node_id: String,
+    pub pr_id: String,
+    pub kind: String,
+    pub actor_login: String,
+    pub detail: String,
+    pub created_at: String,
+}
+
+/// A changed file on a PR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrFile {
+    pub pr_id: String,
+    pub path: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub status: String,
+}
+
+/// Which detail collection of a PR is being paged or inspected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrDetailCollection {
+    Reviews,
+    Comments,
+    Timeline,
+    Files,
+    Checks,
+}
+
+impl PrDetailCollection {
+    pub const ALL: [PrDetailCollection; 5] = [
+        PrDetailCollection::Reviews,
+        PrDetailCollection::Comments,
+        PrDetailCollection::Timeline,
+        PrDetailCollection::Files,
+        PrDetailCollection::Checks,
+    ];
+}
+
+/// Explicit read state per PR detail collection (shared M7–M10 contract).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum CollectionLoadState {
+    #[default]
+    Idle,
+    Loading,
+    Partial {
+        next_cursor: Option<String>,
+    },
+    Complete,
+    Failed {
+        error: String,
+    },
+}
+
+/// On-demand demand request for a PR detail collection.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PrDetailDemand {
+    pub pr_id: String,
+    pub collection: PrDetailCollection,
+    pub cursor: Option<String>,
+    /// Head OID at the time of demand, so late pages for a superseded head are discarded.
+    pub expected_head_oid: String,
+}
+
+/// Full detail view of a PR assembled from `cache.db` and the write overlay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequestDetail {
+    pub summary: PullRequestSummary,
+    pub body: String,
+    pub reviews: Vec<PrReview>,
+    pub comments: Vec<PrComment>,
+    pub timeline: Vec<PrTimelineEvent>,
+    pub files: Vec<PrFile>,
+    pub checks: Vec<CheckContext>,
+    pub load_states: BTreeMap<PrDetailCollection, CollectionLoadState>,
+}
+
+/// Typed facts emitted by Milestone 7 for Milestone 8 (Inbox) with stable source IDs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PrFact {
+    PrOpened {
+        pr_id: String,
+        repo: RepoRef,
+        number: u64,
+        author_login: String,
+        title: String,
+        occurred_at: String,
+    },
+    ReviewRequested {
+        pr_id: String,
+        repo: RepoRef,
+        number: u64,
+        reviewer_login: String,
+        occurred_at: String,
+    },
+    ReviewReceived {
+        pr_id: String,
+        review_id: String,
+        repo: RepoRef,
+        number: u64,
+        author_login: String,
+        state: ReviewState,
+        commit_oid: String,
+        occurred_at: String,
+    },
+    CheckFailed {
+        pr_id: String,
+        repo: RepoRef,
+        number: u64,
+        head_oid: String,
+        context_key: String,
+        check_name: String,
+        actions_job: Option<ActionsJobRef>,
+        occurred_at: String,
+    },
+}
+
+/// Target for retrying a failed check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RetryCheckTarget {
+    ActionsRun { run_id: u64 },
+    CheckSuite { check_suite_id: u64 },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_pr() -> PullRequestSummary {
+        PullRequestSummary {
+            node_id: "PR_1".into(),
+            repo: RepoRef::new("kuxyy", "pard"),
+            repo_id: "R_1".into(),
+            number: 1,
+            title: "Add PRs".into(),
+            author: PrAuthor {
+                login: "codex-bot".into(),
+                avatar_url: String::new(),
+                is_bot: true,
+            },
+            labels: Vec::new(),
+            state: PrState::Open,
+            is_draft: false,
+            head_oid: "abc123".into(),
+            head_ref_name: "feat/prs".into(),
+            head_ref_id: Some("REF_1".into()),
+            head_repo: Some(RepoRef::new("kuxyy", "pard")),
+            head_repo_id: Some("R_1".into()),
+            base_ref_name: "main".into(),
+            is_head_default_branch: false,
+            head_branch_deleted: false,
+            default_merge_method: MergeMethod::Squash,
+            review_decision: ReviewDecision::None,
+            requested_reviewers: Vec::new(),
+            check_rollup: CheckRollupState::Success,
+            merge_eligibility: MergeEligibility::Unknown,
+            closing_issue_ids: Vec::new(),
+            url: "https://github.com/kuxyy/pard/pull/1".into(),
+            created_at: "2026-12-12T10:00:00Z".into(),
+            updated_at: "2026-12-12T10:00:00Z".into(),
+            merged_at: None,
+            closed_at: None,
+            write: None,
+        }
+    }
+
+    #[test]
+    fn classify_author_prioritizes_viewer_then_agent_then_other() {
+        let agents = vec!["codex-bot".to_string(), "kuxyy".to_string()];
+        assert_eq!(
+            classify_author("kuxyy", Some("kuxyy"), &agents),
+            AuthorClass::Viewer
+        );
+        assert_eq!(
+            classify_author("CODEX-BOT", Some("kuxyy"), &agents),
+            AuthorClass::Agent
+        );
+        assert_eq!(
+            classify_author("octocat", Some("kuxyy"), &agents),
+            AuthorClass::Other
+        );
+    }
+
+    #[test]
+    fn grouping_follows_strict_first_match_order_and_unknown_eligibility_never_implies_ready() {
+        let mut pr = sample_pr();
+        // Draft wins over failing checks, changes requested, and approved.
+        pr.is_draft = true;
+        pr.check_rollup = CheckRollupState::Failure;
+        pr.review_decision = ReviewDecision::ChangesRequested;
+        pr.merge_eligibility = MergeEligibility::Mergeable;
+        assert_eq!(pr_group(&pr), Some(PrGroup::Draft));
+
+        // Failing checks wins over changes requested and approved.
+        pr.is_draft = false;
+        assert_eq!(pr_group(&pr), Some(PrGroup::FailingChecks));
+
+        // Changes requested wins over ready/approved.
+        pr.check_rollup = CheckRollupState::Success;
+        assert_eq!(pr_group(&pr), Some(PrGroup::ChangesRequested));
+
+        // Unknown eligibility never implies ready, even when approved and checks pass.
+        pr.review_decision = ReviewDecision::Approved;
+        pr.merge_eligibility = MergeEligibility::Unknown;
+        assert_eq!(pr_group(&pr), Some(PrGroup::Approved));
+
+        // Confirmed mergeable + passing checks + no required review => ReadyToMerge.
+        pr.merge_eligibility = MergeEligibility::Mergeable;
+        assert_eq!(pr_group(&pr), Some(PrGroup::ReadyToMerge));
+
+        // Pending check prevents ReadyToMerge, falls back to Approved.
+        pr.check_rollup = CheckRollupState::Pending;
+        assert_eq!(pr_group(&pr), Some(PrGroup::Approved));
+
+        // Review required prevents ReadyToMerge, falls back to WaitingForReview.
+        pr.check_rollup = CheckRollupState::Success;
+        pr.review_decision = ReviewDecision::ReviewRequired;
+        assert_eq!(pr_group(&pr), Some(PrGroup::WaitingForReview));
+
+        // Closed and merged PRs are removed from open groups.
+        pr.state = PrState::Merged;
+        assert_eq!(pr_group(&pr), None);
+        pr.state = PrState::Closed;
+        assert_eq!(pr_group(&pr), None);
+    }
+}

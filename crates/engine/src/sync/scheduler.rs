@@ -13,17 +13,18 @@
 //! goes: at the start of each `advance`, after each page and when a read ends. It costs no call:
 //! the counts come from the pages read anyway.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::clock::{Clock, Timestamp};
 use crate::db::{Storage, Writer};
 use crate::github::{Github, GithubError, RateReading, RateResource, Usage};
 use crate::model::RepoRef;
+use crate::prs::{CollectionLoadState, PrDetailCollection, PrDetailDemand};
 use crate::replica::{self, Changed};
 
 use super::budget::{self, Budget, MINUTE_MS};
-use super::{OnPage, Read, SoFar, SyncError, comments, issues, links, project_items};
+use super::{OnPage, Read, SoFar, SyncError, comments, issues, links, project_items, prs};
 
 /// Whether the user is looking at the app (ADR-0004 point 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,13 +60,15 @@ pub struct InitialRead {
 /// Hears every scope's initial read, in the order of the sources.
 pub type InitialReadListener = Arc<dyn Fn(&[InitialRead]) + Send + Sync>;
 
-/// What one Reader reads: a repository's issues, comments or links, or a Project's items.
+/// What one Reader reads: a repository's issues, comments, links, PRs or head checks, or a Project's items.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Scope {
     Issues(RepoRef),
     ProjectItems(String),
     Comments(RepoRef),
     Links(RepoRef),
+    PullRequests(RepoRef),
+    PrChecks(RepoRef),
 }
 
 /// Issues, comments and Project items: an agent's change shows up within 30 s while focused (PRD), so
@@ -76,6 +79,15 @@ pub(crate) const BACKGROUND_MS: i64 = 5 * 60_000;
 /// Links are read again in full, so they get a long interval (architecture.md › Sync).
 pub(crate) const LINKS_FOCUSED_MS: i64 = 10 * 60_000;
 pub(crate) const LINKS_BACKGROUND_MS: i64 = 60 * 60_000;
+
+/// PR list: 2 min focused, 10 min background.
+pub(crate) const PR_LIST_FOCUSED_MS: i64 = 2 * 60_000;
+pub(crate) const PR_LIST_BACKGROUND_MS: i64 = 10 * 60_000;
+
+/// Head checks for viewer, agent, and visible open PRs: 50 s focused (within the 60 s PRD budget),
+/// 10 min background.
+pub(crate) const PR_CHECKS_FOCUSED_MS: i64 = 50_000;
+pub(crate) const PR_CHECKS_BACKGROUND_MS: i64 = 10 * 60_000;
 
 impl Scope {
     /// For people: `issues of kuxyy/pard`, `items of Project Roadmap`. A Project is named by
@@ -89,6 +101,8 @@ impl Scope {
             }
             Scope::Comments(repo) => format!("comments of {}", repo.full_name()),
             Scope::Links(repo) => format!("links of {}", repo.full_name()),
+            Scope::PullRequests(repo) => format!("pull requests of {}", repo.full_name()),
+            Scope::PrChecks(repo) => format!("checks of {}", repo.full_name()),
         }
     }
 
@@ -99,6 +113,8 @@ impl Scope {
             Scope::ProjectItems(project) => (project_items::READER, project.clone()),
             Scope::Comments(repo) => (comments::READER, repo.full_name()),
             Scope::Links(repo) => (links::READER, repo.full_name()),
+            Scope::PullRequests(repo) => (prs::PR_READER, repo.full_name()),
+            Scope::PrChecks(repo) => (prs::CHECKS_READER, repo.full_name()),
         }
     }
 
@@ -106,7 +122,7 @@ impl Scope {
     fn resource(&self) -> RateResource {
         match self {
             Scope::Issues(_) | Scope::ProjectItems(_) | Scope::Comments(_) => RateResource::Rest,
-            Scope::Links(_) => RateResource::Graphql,
+            Scope::Links(_) | Scope::PullRequests(_) | Scope::PrChecks(_) => RateResource::Graphql,
         }
     }
 
@@ -114,6 +130,10 @@ impl Scope {
         match (self, attention) {
             (Scope::Links(_), Attention::Focused) => LINKS_FOCUSED_MS,
             (Scope::Links(_), Attention::Background) => LINKS_BACKGROUND_MS,
+            (Scope::PullRequests(_), Attention::Focused) => PR_LIST_FOCUSED_MS,
+            (Scope::PullRequests(_), Attention::Background) => PR_LIST_BACKGROUND_MS,
+            (Scope::PrChecks(_), Attention::Focused) => PR_CHECKS_FOCUSED_MS,
+            (Scope::PrChecks(_), Attention::Background) => PR_CHECKS_BACKGROUND_MS,
             (_, Attention::Focused) => FOCUSED_MS,
             (_, Attention::Background) => BACKGROUND_MS,
         }
@@ -148,6 +168,16 @@ pub(crate) struct Scheduler {
     /// Each scope's initial read, filled at the start of `advance`.
     initial: HashMap<Scope, (InitialPhase, SoFar)>,
     listener: Option<InitialReadListener>,
+    /// Viewer login for PR author classification and head-check targeting.
+    viewer_login: Option<String>,
+    /// Known agent logins for PR author classification and head-check targeting.
+    known_agents: Vec<String>,
+    /// Currently visible open PR IDs whose head checks refresh on the short interval.
+    visible_pr_ids: HashSet<String>,
+    /// Queued on-demand PR detail collection fetches, drained during `advance`.
+    pr_detail_demands: VecDeque<PrDetailDemand>,
+    /// Per-(pr_id, collection) load state exposed to the UI.
+    pr_detail_states: HashMap<(String, PrDetailCollection), CollectionLoadState>,
 }
 
 impl Scheduler {
@@ -163,7 +193,47 @@ impl Scheduler {
             budget: Budget::default(),
             initial: HashMap::new(),
             listener: None,
+            viewer_login: None,
+            known_agents: Vec::new(),
+            visible_pr_ids: HashSet::new(),
+            pr_detail_demands: VecDeque::new(),
+            pr_detail_states: HashMap::new(),
         }
+    }
+
+    pub(crate) fn set_viewer_login(&mut self, login: Option<String>) {
+        self.viewer_login = login;
+    }
+
+    pub(crate) fn set_known_agents(&mut self, agents: Vec<String>) {
+        self.known_agents = agents;
+    }
+
+    pub(crate) fn set_visible_prs(&mut self, pr_ids: Vec<String>) {
+        self.visible_pr_ids = pr_ids.into_iter().collect();
+    }
+
+    pub(crate) fn request_pr_detail(&mut self, demand: PrDetailDemand) {
+        self.pr_detail_states.insert(
+            (demand.pr_id.clone(), demand.collection),
+            CollectionLoadState::Loading,
+        );
+        if !self.pr_detail_demands.contains(&demand) {
+            self.pr_detail_demands.push_back(demand);
+        }
+    }
+
+    pub(crate) fn pr_detail_load_states(
+        &self,
+        pr_id: &str,
+    ) -> BTreeMap<PrDetailCollection, CollectionLoadState> {
+        let mut out = BTreeMap::new();
+        for col in PrDetailCollection::ALL {
+            if let Some(state) = self.pr_detail_states.get(&(pr_id.to_string(), col)) {
+                out.insert(col, state.clone());
+            }
+        }
+        out
     }
 
     /// Replaces the Project titles used to name scopes.
@@ -175,7 +245,11 @@ impl Scheduler {
     pub(crate) fn describe(&self, scope: &Scope) -> String {
         let title = match scope {
             Scope::ProjectItems(project) => self.titles.get(project).map(String::as_str),
-            Scope::Issues(_) | Scope::Comments(_) | Scope::Links(_) => None,
+            Scope::Issues(_)
+            | Scope::Comments(_)
+            | Scope::Links(_)
+            | Scope::PullRequests(_)
+            | Scope::PrChecks(_) => None,
         };
         scope.describe(title)
     }
@@ -192,6 +266,8 @@ impl Scheduler {
                 let (reader, key) = scope.cursor();
                 let phase = match replica::has_cursor(cache, reader, key) {
                     Ok(true) => InitialPhase::Done,
+                    // Head checks only refresh PRs the list already read: no initial read.
+                    _ if matches!(scope, Scope::PrChecks(_)) => InitialPhase::Done,
                     _ => InitialPhase::Waiting,
                 };
                 self.initial
@@ -212,6 +288,7 @@ impl Scheduler {
         let all: Vec<InitialRead> = self
             .scopes
             .iter()
+            .filter(|scope| !matches!(scope, Scope::PrChecks(_)))
             .map(|scope| {
                 let (phase, so_far) = match reading {
                     Some((current, so_far)) if current == scope => (InitialPhase::Reading, so_far),
@@ -306,6 +383,20 @@ impl Scheduler {
             }
             Scope::Comments(repo) => comments::read(github, cache, repo, on_page).await,
             Scope::Links(repo) => links::read(github, cache, repo, on_page).await,
+            Scope::PullRequests(repo) => {
+                prs::read_pull_requests(github, cache, repo, on_page).await
+            }
+            Scope::PrChecks(repo) => {
+                prs::read_head_checks(
+                    github,
+                    cache,
+                    repo,
+                    self.viewer_login.as_deref(),
+                    &self.known_agents,
+                    &self.visible_pr_ids,
+                )
+                .await
+            }
         }
     }
 
@@ -395,6 +486,54 @@ impl Scheduler {
                         self.paused.insert(scope.clone(), until);
                     }
                     advanced.failed.push((scope, error));
+                }
+            }
+        }
+        // Drain on-demand PR detail collection requests during advance (only advance hits network).
+        while let Some(demand) = self.pr_detail_demands.pop_front() {
+            if self.budget.held_until(RateResource::Graphql, now).is_some() {
+                self.pr_detail_demands.push_front(demand);
+                break;
+            }
+            let pr_meta = replica::prs::read_pull_requests_by_ids(
+                &storage.cache_reader,
+                std::slice::from_ref(&demand.pr_id),
+            )
+            .ok()
+            .and_then(|mut v| v.pop());
+            let Some(pr) = pr_meta else {
+                self.pr_detail_states.insert(
+                    (demand.pr_id.clone(), demand.collection),
+                    CollectionLoadState::Failed {
+                        error: format!("pull request {} not found in cache", demand.pr_id),
+                    },
+                );
+                continue;
+            };
+            let result = prs::read_pr_detail_demand(
+                self.github.as_ref(),
+                cache,
+                &pr.repo,
+                pr.number,
+                &demand,
+            )
+            .await;
+            fresh.extend(self.observe_rate_limits());
+            match result {
+                Ok((read, load_state)) => {
+                    self.budget.record(now, read.usage);
+                    advanced.spent = advanced.spent.plus(read.usage);
+                    advanced.changed.extend(read.changed);
+                    self.pr_detail_states
+                        .insert((demand.pr_id, demand.collection), load_state);
+                }
+                Err(error) => {
+                    self.pr_detail_states.insert(
+                        (demand.pr_id, demand.collection),
+                        CollectionLoadState::Failed {
+                            error: error.to_string(),
+                        },
+                    );
                 }
             }
         }
