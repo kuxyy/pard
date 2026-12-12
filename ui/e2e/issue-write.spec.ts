@@ -235,6 +235,33 @@ test("C opens the new-issue form on the Project's repository with its first stat
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
 });
 
+test("while GitHub's Item added to project is on, an untouched status is left to GitHub and a picked one is sent", async ({ page }) => {
+  const byGithub = {
+    ...ROADMAP,
+    status_set_by_github: true,
+    github_status: "PVT_roadmap_status_1",
+  };
+  await withSnapshot(page, { ...SMALL, projects: [byGithub] });
+  await page.goto("/");
+  await expect(issues(page)).toBeVisible();
+
+  await page.keyboard.press("c");
+  await expect(form(page).getByRole("combobox", { name: "Status" }).locator("option:checked")).toHaveText("Todo");
+  await page.keyboard.type("Left to GitHub");
+  await page.keyboard.press("Control+Enter");
+  await expect(form(page)).toHaveCount(0);
+
+  await page.keyboard.press("c");
+  await page.keyboard.type("Picked by hand");
+  await form(page).getByRole("combobox", { name: "Status" }).selectOption({ label: "In progress" });
+  await form(page).getByRole("textbox", { name: "Title" }).focus();
+  await page.keyboard.press("Control+Enter");
+  await expect(form(page)).toHaveCount(0);
+
+  const sent = (await calls(page, "create_issue")).map((c) => (c.args as { project: { status_option_id: string | null } }).project.status_option_id);
+  expect(sent).toEqual([null, "PVT_roadmap_status_2"]);
+});
+
 test("a new issue open in the detail stays open under its number when GitHub answers", async ({ page }) => {
   await withSnapshot(page, SMALL);
   await page.goto("/");
