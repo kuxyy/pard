@@ -7,6 +7,8 @@ import { noLiteralColorsCss, noLiteralColorsTs } from "./eslint/no-literal-color
 import { emptyState } from "./eslint/empty-state.js";
 import { keyboardAccessible } from "./eslint/keyboard-accessible.js";
 import { noUiNetwork } from "./eslint/no-ui-network.js";
+import { placeholderKeys } from "./eslint/placeholder-keys.js";
+import { keyChip } from "./eslint/key-chip.js";
 
 const pard = {
   rules: {
@@ -15,6 +17,8 @@ const pard = {
     "empty-state": emptyState,
     "keyboard-accessible": keyboardAccessible,
     "no-ui-network": noUiNetwork,
+    "placeholder-keys": placeholderKeys,
+    "key-chip": keyChip,
   },
 };
 
@@ -100,9 +104,14 @@ export default tseslint.config(
   },
   // Design rule: empty, loading and waiting states go through <EmptyState>, which is the one place
   // that draws them. Keyboard-first rule: interactive controls must be keyboard-accessible.
+  // Keys are shown as <kbd> key chips, never written into a placeholder (docs/design.md › Key).
   {
     files: ["src/**/*.tsx"],
-    rules: { "pard/keyboard-accessible": "error" },
+    rules: {
+      "pard/keyboard-accessible": "error",
+      "pard/placeholder-keys": "error",
+      "pard/key-chip": "error",
+    },
   },
   {
     files: ["src/**/*.tsx"],

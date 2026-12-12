@@ -62,4 +62,32 @@ describe("eslint.config.js integration", () => {
     const msgs = await lint("src/example.css", ".card { background: var(--bg-surface); }\n");
     assert.ok(msgs.some((m) => m.ruleId === "pard/no-literal-colors-css"), JSON.stringify(msgs));
   });
+
+  it("enforces placeholder-keys on TSX screens, interpolated modifiers included", async () => {
+    const bad = await lint(
+      "src/screens/Example.tsx",
+      'const MODIFIER = "Ctrl";\nexport function Example() { return <textarea placeholder={`Comment, ${MODIFIER}+Enter to send`} />; }\n',
+    );
+    assert.ok(bad.some((m) => m.ruleId === "pard/placeholder-keys"), JSON.stringify(bad));
+
+    const ok = await lint(
+      "src/screens/Example.tsx",
+      'export function Example() { return <textarea placeholder="Leave a comment..." />; }\n',
+    );
+    assert.equal(ok.filter((m) => m.ruleId === "pard/placeholder-keys").length, 0, JSON.stringify(ok));
+  });
+
+  it("enforces key-chip on TSX screens", async () => {
+    const bad = await lint(
+      "src/screens/Example.tsx",
+      'export function Example() { return <p><kbd>Esc</kbd> back <span className="key">D</span> run</p>; }\n',
+    );
+    assert.equal(bad.filter((m) => m.ruleId === "pard/key-chip").length, 2, JSON.stringify(bad));
+
+    const ok = await lint(
+      "src/screens/Example.tsx",
+      'export function Example() { return <p><kbd className="key">Esc</kbd> back <kbd className="palette-key">D</kbd> run</p>; }\n',
+    );
+    assert.equal(ok.filter((m) => m.ruleId === "pard/key-chip").length, 0, JSON.stringify(ok));
+  });
 });
