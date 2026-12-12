@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::clock::Timestamp;
 use crate::db::{DbError, Storage, Writer};
 use crate::model::RepoRef;
+use crate::releases::ReleaseTransition;
 use crate::replica::Changed;
 use crate::replica::write_queue::{self, EntryState};
 use crate::send::Mutation;
@@ -617,6 +618,73 @@ fn ingest_release_draft(
             preserve_first_time: true,
         },
     )
+}
+
+/// Wires M10's release lifecycle into the Inbox, in order: a draft created or edited raises or
+/// refreshes its alert (first observation keeps its time and revision, so an edit never brings
+/// it back as unread); a publication or deletion retires it. Returns the Inbox rows touched.
+pub(crate) fn apply_release_transitions(
+    cache: &Writer,
+    transitions: &[ReleaseTransition],
+) -> Result<Changed, DbError> {
+    if transitions.is_empty() {
+        return Ok(Changed::default());
+    }
+    let transitions = transitions.to_vec();
+    cache.call(move |c| {
+        let tx = c.transaction()?;
+        let mut changed = Vec::new();
+        for transition in transitions {
+            match transition {
+                ReleaseTransition::DraftCreated {
+                    release_id,
+                    repo,
+                    tag_name,
+                    name,
+                    at,
+                }
+                | ReleaseTransition::DraftUpdated {
+                    release_id,
+                    repo,
+                    tag_name,
+                    name,
+                    at,
+                } => {
+                    let title = if name.trim().is_empty() {
+                        tag_name.clone()
+                    } else {
+                        name
+                    };
+                    let input = ReleaseDraftAlertInput {
+                        repo,
+                        repo_id: None,
+                        release_id,
+                        tag_name,
+                        title,
+                        observed_at: at,
+                    };
+                    if let Some(key) = ingest_release_draft(&tx, input)? {
+                        changed.push(key);
+                    }
+                }
+                ReleaseTransition::Published { release_id, .. }
+                | ReleaseTransition::DraftDeleted { release_id, .. } => {
+                    let reason = InboxReason::ReleaseDraft;
+                    let key = local_row_key(&reason, &release_id, "observed");
+                    if tx.execute("DELETE FROM inbox_alert WHERE row_key = ?1", [&key])? > 0 {
+                        changed.push(key);
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        let mut result = Changed {
+            inbox: changed,
+            ..Changed::default()
+        };
+        result.dedup();
+        Ok(result)
+    })
 }
 
 /// Stores a snooze deadline in `state.db`. Does not affect mute or remote read state.

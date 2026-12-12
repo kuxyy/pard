@@ -111,6 +111,44 @@ test("opening follows the typed target; a missing destination says why", () => {
   assert.deepEqual(run, { kind: "unavailable", text: "Run 77 (attempt 2) of kuxyy/pard cannot be opened in pard yet." });
 });
 
+test("a release target opens that release; a release the store lacks says why", () => {
+  const draft = {
+    node_id: "RE_2",
+    database_id: "2",
+    repo: "kuxyy/pard",
+    tag_name: "v2.0.0",
+    target_commitish: "main",
+    name: "v2",
+    body: "",
+    draft: true,
+    prerelease: false,
+    author_login: "kuxyy",
+    author_avatar_url: "",
+    created_at: "2026-12-10T00:00:00Z",
+    published_at: null,
+    updated_at: "2026-12-10T00:00:00Z",
+    html_url: "",
+    write: null,
+  };
+  const s = loadStore({ issues: [], project_items: [], projects: [], comments: [], releases: [draft] });
+  const releaseTarget = (releaseId: string): InboxItem["target"] => ({
+    kind: "Release",
+    repo: "kuxyy/pard",
+    repo_id: null,
+    release_id: releaseId,
+    tag_name: "v2.0.0",
+  });
+  assert.deepEqual(openTarget(s, row("1", "t", { target: releaseTarget("RE_2") })), {
+    kind: "release",
+    repo: "kuxyy/pard",
+    releaseId: "RE_2",
+  });
+  assert.deepEqual(openTarget(s, row("1", "t", { target: releaseTarget("RE_9") })), {
+    kind: "unavailable",
+    text: "Release v2.0.0 of kuxyy/pard is not in your chosen sources.",
+  });
+});
+
 test("snooze choices are all in the future and in order", () => {
   const now = new Date(2026, 11, 12, 15, 30).getTime(); // a Saturday
   const choices = snoozeChoices(now);

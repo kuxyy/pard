@@ -50,6 +50,15 @@ impl FakeGithub {
         rr.releases.insert(release.database_id, release);
     }
 
+    /// Deletes a remote release from `repo`, as when a draft is discarded on GitHub.
+    pub fn delete_release(&self, repo: &RepoRef, database_id: u64) {
+        let mut state = self.lock();
+        if let Some(rr) = state.releases.get_mut(repo) {
+            rr.releases_rev += 1;
+            rr.releases.remove(&database_id);
+        }
+    }
+
     /// Seeds or updates a git tag in `repo` (resolved to `commit_oid`).
     pub fn put_tag(&self, tag: Tag) {
         let mut state = self.lock();

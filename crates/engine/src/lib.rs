@@ -775,6 +775,15 @@ impl Engine {
         advanced.spent = advanced.spent.plus(sent.spent);
         let mut changed = sent.changed;
         changed.extend(advanced.changed);
+        // M10 → M8: release drafts seen by a read or confirmed by a write raise their Inbox alert;
+        // a publication or deletion retires it.
+        match inbox::store::apply_release_transitions(
+            &self.storage.cache,
+            &changed.release_transitions,
+        ) {
+            Ok(inbox_changed) => changed.extend(inbox_changed),
+            Err(error) => sent.failed.push(sync::SyncError::Db(error)),
+        }
         // Expire any snooze deadlines reached by the injected clock and clamp `next_wake` to the
         // earliest future snooze so hidden rows reappear on time.
         match inbox::store::expire_snoozes(&self.storage.state, self.clock.now()) {

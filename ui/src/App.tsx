@@ -9,6 +9,7 @@ import { SignIn } from "./screens/SignIn.tsx";
 import { Sources } from "./screens/Sources.tsx";
 import { Main, type SyncFeed } from "./screens/Main.tsx";
 import { Inbox } from "./screens/Inbox.tsx";
+import type { ReleaseFocus } from "./screens/releases.ts";
 import { isEmpty } from "./screens/sources-list.ts";
 import { projectHint, withCreatedProject, type CreatedProject } from "./screens/new-project.ts";
 import { ProjectHint } from "./screens/ProjectHint.tsx";
@@ -149,6 +150,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   // The Inbox in place of the issue list (`G N`).
   const [inbox, setInbox] = useState(false);
   const [releasesOpen, setReleasesOpen] = useState(false);
+  // The release an Inbox row opened; a new object each time so opening it again selects it again.
+  const [releaseFocus, setReleaseFocus] = useState<ReleaseFocus | null>(null);
   const [sourcePalette, setSourcePalette] = useState(false);
   useLayoutEffect(() => {
     if (screen.name !== "sources" || appearanceOpen) return;
@@ -161,6 +164,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     return () => window.removeEventListener("keydown", shortcut);
   }, [screen.name, appearanceOpen]);
   const jump = (to: Jump) => {
+    setReleaseFocus(null);
     if (to === "inbox") {
       setInbox(true);
       setOpenKey(null);
@@ -229,6 +233,13 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
               setInbox(false);
               setOpenKey(key);
             }}
+            onOpenRelease={(repo, releaseId) => {
+              setInbox(false);
+              setBoard(false);
+              setOpenKey(null);
+              setReleaseFocus({ repo, releaseId });
+              setReleasesOpen(true);
+            }}
           />
         );
       }
@@ -244,6 +255,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           board={board}
           onBoardChange={setBoard}
           releasesOpen={releasesOpen}
+          releaseFocus={releaseFocus}
           onReleasesChange={setReleasesOpen}
           sources={screen.current}
           feed={feed}

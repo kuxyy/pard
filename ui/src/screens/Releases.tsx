@@ -25,8 +25,10 @@ import {
   draftFromTag,
   nextTemporaryReleaseId,
   releaseBadge,
+  releaseRowIndex,
   validateDraftForm,
   type DraftFormState,
+  type ReleaseFocus,
   type ReleaseListRow,
 } from "./releases.ts";
 
@@ -34,10 +36,12 @@ interface Props {
   repos: readonly string[];
   store: Store;
   onBackToIssues: () => void;
+  /** A release to select, as an Inbox row opened it; a new object selects it again. */
+  focus?: ReleaseFocus | null;
 }
 
-export function Releases({ repos, store, onBackToIssues }: Props) {
-  const [selectedRepo, setSelectedRepo] = useState<string>(repos[0] ?? "");
+export function Releases({ repos, store, onBackToIssues, focus = null }: Props) {
+  const [selectedRepo, setSelectedRepo] = useState<string>(focus?.repo ?? repos[0] ?? "");
   const activeRepo = repos.includes(selectedRepo) ? selectedRepo : (repos[0] ?? "");
 
   const releases = useMemo(() => releasesOfRepo(store, activeRepo), [store, activeRepo]);
@@ -46,6 +50,19 @@ export function Releases({ repos, store, onBackToIssues }: Props) {
   const rows = useMemo(() => buildReleaseRows(releases, tags, activeRepo), [releases, tags, activeRepo]);
 
   const [focusedIndex, setFocusedIndex] = useState(0);
+  // An Inbox row opened a release: its repository, then its row, once that row is in the list.
+  const [pendingFocus, setPendingFocus] = useState<ReleaseFocus | null>(focus);
+  const [lastFocus, setLastFocus] = useState(focus);
+  if (lastFocus !== focus) {
+    setLastFocus(focus);
+    setPendingFocus(focus);
+    if (focus !== null) setSelectedRepo(focus.repo);
+  }
+  const listRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (lastFocus === null) return;
+    listRef.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')?.focus();
+  }, [lastFocus, focusedIndex]);
   const clampedIndex = rows.length === 0 ? 0 : Math.min(focusedIndex, rows.length - 1);
   const selectedRow: ReleaseListRow | null = rows[clampedIndex] ?? null;
 
@@ -58,6 +75,15 @@ export function Releases({ repos, store, onBackToIssues }: Props) {
   const [formError, setFormError] = useState<string | null>(null);
   const [notesState, setNotesState] = useState<ReleaseNotesStateView_Serialize | null>(null);
   const [previewDismissed, setPreviewDismissed] = useState(false);
+  const focusedRow = pendingFocus !== null && pendingFocus.repo === activeRepo
+    ? releaseRowIndex(rows, pendingFocus.releaseId)
+    : -1;
+  if (pendingFocus !== null && focusedRow >= 0) {
+    setPendingFocus(null);
+    setFocusedIndex(focusedRow);
+    setForm(null);
+    setBaseOverride(undefined);
+  }
 
   const draftCounterRef = useRef(1);
   const notesCounterRef = useRef(1);
@@ -498,7 +524,7 @@ export function Releases({ repos, store, onBackToIssues }: Props) {
       </header>
 
       <div className="releases-layout">
-        <div className="releases-list" role="listbox" aria-label="Releases and tags">
+        <div className="releases-list" role="listbox" aria-label="Releases and tags" ref={listRef}>
           {rows.length === 0 ? (
             <EmptyState
               title="No releases or tags yet"

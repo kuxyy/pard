@@ -25,6 +25,8 @@ interface Props {
   store: StoreHandle;
   /** Opens an issue in the detail, by key `owner/name#12`. */
   onOpenIssue: (key: string) => void;
+  /** Opens a release on the Releases screen, by repository `owner/name` and release `node_id`. */
+  onOpenRelease: (repo: string, releaseId: string) => void;
   /** Back to the issue list. */
   onBack: () => void;
   /** Another layer (Appearance) holds the keyboard. */
@@ -44,7 +46,7 @@ interface Undo {
  * `J`/`K` move, `Enter` opens, `U` marks read, `H` snoozes, `M` mutes, `Z` undoes the last
  * snooze or mute and `Shift+H` shows what is hidden, where `H` and `M` take a snooze or a mute back.
  */
-export function Inbox({ store, onOpenIssue, onBack, keysOff }: Props) {
+export function Inbox({ store, onOpenIssue, onOpenRelease, onBack, keysOff }: Props) {
   const { store: current, edit, refresh, loaded } = store;
   const [hidden, setHidden] = useState(false);
   const rows = useMemo(() => shownRows(current, hidden), [current, hidden]);
@@ -162,6 +164,7 @@ export function Inbox({ store, onOpenIssue, onBack, keysOff }: Props) {
   const open = (row: InboxItem) => {
     const opening = openTarget(current, row);
     if (opening.kind === "issue") onOpenIssue(opening.key);
+    else if (opening.kind === "release") onOpenRelease(opening.repo, opening.releaseId);
     else say(opening.text, row.key);
   };
 

@@ -55,10 +55,13 @@ export function rowsOfStateKey(store: Store, stateKey: string): Set<string> {
   return keys;
 }
 
-/** What opening a row does: the issue to open, or why nothing opens (focus stays on the row). */
-export type Opening = { kind: "issue"; key: string } | { kind: "unavailable"; text: string };
+/** What opening a row does: the issue or release to open, or why nothing opens (focus stays on the row). */
+export type Opening =
+  | { kind: "issue"; key: string }
+  | { kind: "release"; repo: string; releaseId: string }
+  | { kind: "unavailable"; text: string };
 
-/** Opens a row by its typed target; only issues in the chosen sources have a screen today. */
+/** Opens a row by its typed target; issues and releases in the chosen sources have a screen today. */
 export function openTarget(store: Store, item: InboxItem): Opening {
   const target = item.target;
   if (target === null) return { kind: "unavailable", text: "This item has nothing to open in pard." };
@@ -67,6 +70,11 @@ export function openTarget(store: Store, item: InboxItem): Opening {
     return issueByKey(store, key) === undefined
       ? { kind: "unavailable", text: `${key} is not in your chosen sources.` }
       : { kind: "issue", key };
+  }
+  if (target.kind === "Release") {
+    return store.releases.has(target.release_id)
+      ? { kind: "release", repo: target.repo, releaseId: target.release_id }
+      : { kind: "unavailable", text: `${targetName(target)} is not in your chosen sources.` };
   }
   return { kind: "unavailable", text: `${targetName(target)} cannot be opened in pard yet.` };
 }

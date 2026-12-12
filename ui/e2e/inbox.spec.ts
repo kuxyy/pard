@@ -144,3 +144,80 @@ test("Enter opens an issue target; a missing destination keeps focus on the row"
   await expect(page.getByRole("region", { name: "Issue kuxyy/pard#1" })).toBeVisible();
   expect(await calls(page, "mark_inbox_read")).toEqual([]);
 });
+
+function releaseView(nodeId: string, repo: string, tag: string, name: string, draft: boolean) {
+  return {
+    node_id: nodeId,
+    database_id: nodeId.replace("RE_", ""),
+    repo,
+    tag_name: tag,
+    target_commitish: "main",
+    name,
+    body: "",
+    draft,
+    prerelease: false,
+    author_login: "kuxyy",
+    author_avatar_url: "",
+    created_at: "2026-12-10T00:00:00Z",
+    published_at: draft ? null : "2026-12-10T00:00:00Z",
+    updated_at: "2026-12-10T00:00:00Z",
+    html_url: "",
+    write: null,
+  };
+}
+
+test("Enter on a draft release alert opens Releases on that release, in its repository", async ({ page }) => {
+  const draftAlert = (releaseId: string, repo: string, tag: string, at: string) =>
+    inboxView(`alert:release_draft:${releaseId}:observed`, `Draft ${tag}`, at, {
+      state_key: `local:release_draft:${releaseId}`,
+      thread_id: null,
+      source: "ReleaseDraft",
+      reason: "release_draft",
+      repo,
+      target: { kind: "Release", repo, repo_id: null, release_id: releaseId, tag_name: tag },
+    });
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    auth_state: true,
+    sources: { repos: ["kuxyy/pard", "kuxyy/other"], projects: [] },
+    available_sources: { repos: [], projects: [] },
+    set_sources: null,
+    sign_out: null,
+    snapshot: {
+      ...EMPTY_SNAPSHOT,
+      releases: [
+        releaseView("RE_1", "kuxyy/pard", "v1.0.0", "Stable one", false),
+        releaseView("RE_2", "kuxyy/other", "v0.1.0", "First draft", true),
+        releaseView("RE_3", "kuxyy/other", "v0.2.0", "Second draft", true),
+      ],
+      inbox: [
+        draftAlert("RE_3", "kuxyy/other", "v0.2.0", "2026-12-10T12:00:00Z"),
+        draftAlert("RE_9", "kuxyy/other", "v0.9.0", "2026-12-10T11:00:00Z"),
+      ],
+    },
+    fetch: EMPTY_SNAPSHOT,
+  });
+  await page.goto("/");
+  await expect(page.getByRole("listbox", { name: "Issues" })).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("n");
+  await expect(inbox(page)).toBeFocused();
+
+  // RE_9 is not in the store: focus stays on the row and the reason is said.
+  await page.keyboard.press("j");
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("status").filter({ hasText: "Release v0.9.0 of kuxyy/other is not in your chosen sources." }),
+  ).toBeVisible();
+  await expect(inbox(page)).toBeFocused();
+
+  // RE_3 is the second release of the second repository.
+  await page.keyboard.press("k");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("region", { name: "Releases" })).toBeVisible();
+  const selected = page.getByRole("listbox", { name: "Releases and tags" }).getByRole("option", { selected: true });
+  await expect(selected).toHaveCount(1);
+  await expect(selected).toContainText("Second draft");
+  await expect(selected).toBeFocused();
+  expect(await calls(page, "mark_inbox_read")).toEqual([]);
+});

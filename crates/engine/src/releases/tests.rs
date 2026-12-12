@@ -898,3 +898,179 @@ async fn target_drift_blocks_publish_and_cache_rebuild_preserves_local_drafts() 
     engine.advance(Attention::Focused).await;
     assert_eq!(engine.snapshot().unwrap().releases.len(), 1);
 }
+
+// --- M10 → M8: release transitions reach the Inbox ---
+
+/// Past the focused release read interval (`LINKS_FOCUSED_MS`, 10 minutes).
+const NEXT_RELEASE_READ_MS: i64 = 11 * 60_000;
+
+fn release_alerts(engine: &Engine) -> Vec<crate::inbox::InboxItem> {
+    engine
+        .snapshot()
+        .unwrap()
+        .inbox
+        .into_iter()
+        .filter(|i| i.source == crate::inbox::InboxSource::ReleaseDraft)
+        .collect()
+}
+
+fn release_target(item: &crate::inbox::InboxItem) -> Option<(&str, &str)> {
+    match item.target.as_ref()? {
+        crate::inbox::InboxTarget::Release {
+            release_id,
+            tag_name,
+            ..
+        } => Some((release_id.as_str(), tag_name.as_str())),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn a_draft_read_raises_one_inbox_alert_that_an_edit_keeps_read_and_publication_retires() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    github.put_release(make_release(
+        1,
+        "v0.9.0",
+        false,
+        false,
+        Some("2026-12-01T10:00:00Z"),
+        "2026-12-01T10:00:00Z",
+    ));
+    github.put_release(make_release(
+        2,
+        "v1.0.0",
+        true,
+        false,
+        None,
+        "2026-12-10T10:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+
+    // First read: only the draft raises an alert, aimed at its release.
+    let first = engine.advance(Attention::Focused).await;
+    let alerts = release_alerts(&engine);
+    assert_eq!(alerts.len(), 1, "one alert per draft, none for published");
+    let alert = alerts[0].clone();
+    assert_eq!(release_target(&alert), Some(("RE_2", "v1.0.0")));
+    assert_eq!(alert.title, "Release v1.0.0");
+    assert!(alert.unread);
+    assert!(first.changed.inbox.contains(&alert.key));
+
+    // Read it, then the draft is edited on GitHub: same row, new title, still read.
+    engine
+        .execute(Action::MarkInboxRead {
+            key: alert.key.clone(),
+            observed_revision: alert.revision.clone(),
+        })
+        .unwrap();
+    let mut edited = make_release(2, "v1.0.0", true, false, None, "2026-12-11T10:00:00Z");
+    edited.name = "Big one".into();
+    github.put_release(edited);
+    clock.advance(NEXT_RELEASE_READ_MS);
+    engine.advance(Attention::Focused).await;
+    let alerts = release_alerts(&engine);
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].key, alert.key);
+    assert_eq!(alerts[0].title, "Big one");
+    assert_eq!(alerts[0].event_time, alert.event_time, "first observation");
+    assert!(!alerts[0].unread, "an edit does not bring the draft back");
+
+    // Published on GitHub: the alert is retired and the UI hears about it.
+    github.put_release(make_release(
+        2,
+        "v1.0.0",
+        false,
+        false,
+        Some("2026-12-12T10:00:00Z"),
+        "2026-12-12T10:00:00Z",
+    ));
+    clock.advance(NEXT_RELEASE_READ_MS);
+    let published = engine.advance(Attention::Focused).await;
+    assert!(release_alerts(&engine).is_empty());
+    assert!(published.changed.inbox.contains(&alert.key));
+}
+
+#[tokio::test]
+async fn a_draft_deleted_on_github_retires_its_inbox_alert() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    github.put_release(make_release(
+        3,
+        "v2.0.0",
+        true,
+        false,
+        None,
+        "2026-12-10T10:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+    let key = release_alerts(&engine)[0].key.clone();
+
+    github.delete_release(&repo(), 3);
+    clock.advance(NEXT_RELEASE_READ_MS);
+    let deleted = engine.advance(Attention::Focused).await;
+    assert!(release_alerts(&engine).is_empty());
+    assert!(deleted.changed.inbox.contains(&key));
+}
+
+#[tokio::test]
+async fn a_draft_created_and_published_in_pard_raises_then_retires_its_inbox_alert() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    engine
+        .execute(Action::CreateReleaseDraft {
+            temporary_id: "draft-release-9".into(),
+            repo: repo(),
+            tag_name: "v3.0.0".into(),
+            target_commitish: "main".into(),
+            name: String::new(),
+            body: "Body".into(),
+            prerelease: false,
+        })
+        .unwrap();
+    assert!(
+        release_alerts(&engine).is_empty(),
+        "an unconfirmed draft has no release ID to point at"
+    );
+    let created = engine.advance(Attention::Focused).await;
+    let real_id = created.changed.created_releases[0].node_id.clone();
+    let alerts = release_alerts(&engine);
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(
+        release_target(&alerts[0]),
+        Some((real_id.as_str(), "v3.0.0"))
+    );
+    assert_eq!(
+        alerts[0].title, "v3.0.0",
+        "an unnamed draft is titled by its tag"
+    );
+
+    let draft = engine
+        .snapshot()
+        .unwrap()
+        .releases
+        .into_iter()
+        .find(|r| r.node_id == real_id)
+        .unwrap();
+    clock.advance(2_000);
+    engine
+        .execute(Action::PublishRelease {
+            release_id: real_id.clone(),
+            reviewed_revision: draft.updated_at,
+            expected_target_oid: None,
+        })
+        .unwrap();
+    let published = engine.advance(Attention::Focused).await;
+    assert!(release_alerts(&engine).is_empty());
+    assert!(published.changed.inbox.contains(&alerts[0].key));
+}

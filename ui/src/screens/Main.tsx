@@ -7,6 +7,7 @@ import { problemText } from "../ipc/use-event.ts";
 import type { StoreHandle } from "../store/use-store.ts";
 import { IssueList } from "./IssueList.tsx";
 import { Releases } from "./Releases.tsx";
+import type { ReleaseFocus } from "./releases.ts";
 import { FieldMenu, FieldNote, type Anchor } from "./FieldMenu.tsx";
 import {
   bulkEditPlan,
@@ -59,6 +60,8 @@ interface Props {
   onBoardChange: (board: boolean) => void;
   releasesOpen?: boolean;
   onReleasesChange?: (open: boolean) => void;
+  /** The release an Inbox row opened, selected when Releases shows. */
+  releaseFocus?: ReleaseFocus | null;
   sources: SourcesView;
   feed: SyncFeed;
   store: StoreHandle;
@@ -87,7 +90,7 @@ interface Props {
 export function Main({
   appearanceOpen, onAppearance, themeName,
   board, onBoardChange,
-  releasesOpen = false, onReleasesChange,
+  releasesOpen = false, onReleasesChange, releaseFocus = null,
   sources,
   feed,
   store,
@@ -454,6 +457,7 @@ export function Main({
             repos={sources.repos}
             store={store.store}
             onBackToIssues={() => onReleasesChange?.(false)}
+            focus={releaseFocus}
           />
         ) : (
         <IssueList

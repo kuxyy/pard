@@ -5,6 +5,19 @@ import type { Release, RepoMilestone, Tag } from "../store/store.ts";
 
 export const NEW_RELEASE_PREFIX = "draft-release-";
 
+/** A release to select when the screen opens, as an Inbox row names it. */
+export interface ReleaseFocus {
+  /** `owner/name`. */
+  repo: string;
+  /** The release `node_id`. */
+  releaseId: string;
+}
+
+/** Where the focused release sits in its repository's rows, or `-1` when it is not there. */
+export function releaseRowIndex(rows: readonly ReleaseListRow[], releaseId: string): number {
+  return rows.findIndex((row) => row.kind === "release" && row.release.node_id === releaseId);
+}
+
 /** A row in the Releases & Tags list: either a release (draft or published) or an untagged/unreleased tag. */
 export type ReleaseListRow =
   | {
