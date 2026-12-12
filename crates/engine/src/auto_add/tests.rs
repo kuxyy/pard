@@ -718,6 +718,96 @@ async fn the_users_change_stays_shown_when_githubs_item_arrives_first() {
     }
 }
 
+/// The user's Done on I_3, worked out while the add of I_3 is still queued.
+fn plan_done(w: &World) -> crate::send::Planned {
+    let project = w.engine.chosen_project("P").unwrap();
+    crate::send::plan(
+        &w.engine.storage,
+        &project,
+        "I_3".into(),
+        crate::FieldRole::Status,
+        Some("O_Done".into()),
+    )
+    .unwrap()
+    .unwrap()
+}
+
+/// The item ids the queued status changes name.
+fn queued_status_items(w: &World) -> Vec<String> {
+    crate::replica::write_queue::entries(&w.engine.storage.state)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match crate::send::Mutation::parse(&e.payload) {
+            Some(crate::send::Mutation::SetItemOption { item_id, .. }) => Some(item_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Review finding 9: the user's change is worked out while the add of its item is queued, and
+/// the Sender confirms that add before the change is queued (`execute` does not wait for the
+/// Sender). The change is worked out again and names GitHub's item, never the temporary id that
+/// is gone.
+#[tokio::test]
+async fn a_change_made_while_its_add_is_confirmed_names_githubs_item() {
+    let w = world(vec![]);
+    choose(&w).await;
+    step(&w, 0).await; // queues the add of I_3 and pard's status
+    let planned = plan_done(&w);
+    step(&w, 0).await; // the add is confirmed and leaves the queue
+
+    let changed = crate::send::commit(&w.engine.storage, planned)
+        .unwrap()
+        .map(Ok)
+        .unwrap_or_else(|| {
+            w.engine.execute(Action::SetField {
+                issue_id: "I_3".into(),
+                project_id: "P".into(),
+                role: crate::FieldRole::Status,
+                option_id: Some("O_Done".into()),
+            })
+        })
+        .unwrap();
+
+    assert_eq!(queued_status_items(&w), ["PVTI_P_3"]);
+    assert!(changed.project_items.contains(&"PVTI_P_3".to_string()));
+    step(&w, 0).await;
+    assert_eq!(status_on_github(&w, "I_3").as_deref(), Some("Done"));
+    assert_eq!(super_queue_len(&w.engine), 0);
+}
+
+/// Review finding 9: confirmed in step 1 but not yet out of the queue, the add hands GitHub's
+/// item id to the change queued in that moment.
+#[tokio::test]
+async fn a_change_queued_between_its_adds_confirmation_steps_takes_githubs_id() {
+    use crate::replica::write_queue::{self, Response};
+    let w = world(vec![]);
+    choose(&w).await;
+    step(&w, 0).await;
+    let planned = plan_done(&w);
+    let add = write_queue::entries(&w.engine.storage.state).unwrap()[0].id;
+    let item = crate::model::RemoteProjectItem {
+        node_id: "PVTI_P_3".into(),
+        project_id: "P".into(),
+        content_id: Some("I_3".into()),
+        fields: Default::default(),
+        updated_at: w.clock.now().to_iso(),
+    };
+    write_queue::mark_confirmed(&w.engine.storage.state, add, Response::ProjectItem(item)).unwrap();
+
+    assert!(
+        crate::send::commit(&w.engine.storage, planned)
+            .unwrap()
+            .is_some()
+    );
+
+    assert_eq!(
+        queued_status_items(&w),
+        ["new-add:P:I_3", "PVTI_P_3"],
+        "pard's own (not rewritten by this bare step 1), and the user's with GitHub's id"
+    );
+}
+
 /// A refused add refuses the status queued after it with a reason about the add, not about a
 /// create that never happened.
 #[tokio::test]

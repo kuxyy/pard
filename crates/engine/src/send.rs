@@ -573,7 +573,8 @@ fn mapped_option(
 
 /// Queues `action` (a [`Action::SetField`]) against `project` (a chosen Project, with its fields
 /// and mapping) and says which item now shows something else. A change to the value already
-/// shown queues nothing.
+/// shown queues nothing. Worked out again when the add of its item left the queue meanwhile
+/// ([`commit`]).
 pub(crate) fn propose(
     storage: &Storage,
     project: &ProjectInfo,
@@ -581,6 +582,41 @@ pub(crate) fn propose(
     role: FieldRole,
     option_id: Option<String>,
 ) -> Result<Changed, ActionError> {
+    // Twice is enough: once the add left the queue, its item is in the cache, or it is gone.
+    for _ in 0..3 {
+        let Some(planned) = plan(storage, project, issue_id.clone(), role, option_id.clone())?
+        else {
+            return Ok(Changed::default());
+        };
+        if let Some(changed) = commit(storage, planned)? {
+            return Ok(changed);
+        }
+    }
+    Err(ActionError::NotInProject {
+        issue_id,
+        project_id: project.id.clone(),
+    })
+}
+
+/// A change worked out against the queue and the cache as they were, for [`commit`].
+pub(crate) struct Planned {
+    mutation: Mutation,
+    promoted: Vec<MutationId>,
+    /// The entry that makes the temporary item the change names, when it does.
+    maker: Option<(MutationId, String)>,
+    project_id: String,
+    /// The issue whose watch a status change ends (`auto_add::unwatch`).
+    unwatch: Option<String>,
+}
+
+/// Works out [`propose`]'s change; `None` when it would change nothing.
+pub(crate) fn plan(
+    storage: &Storage,
+    project: &ProjectInfo,
+    issue_id: String,
+    role: FieldRole,
+    option_id: Option<String>,
+) -> Result<Option<Planned>, ActionError> {
     let (field, target) = mapped_option(project, role, option_id)?;
     // The queue first, then the cache: an entry settled in between shows up in the cache.
     let entries = write_queue::entries(&storage.state)?;
@@ -609,9 +645,12 @@ pub(crate) fn propose(
     overlay::apply(std::slice::from_mut(&mut item), &parsed);
     let base = item.fields.get(&field.name).cloned();
     if base.as_deref() == target.as_ref().map(|t| t.name.as_str()) {
-        return Ok(Changed::default());
+        return Ok(None);
     }
     forget_refusals_of(storage, &parsed, &item.node_id)?;
+    let maker = parsed.iter().find_map(|(entry, m)| {
+        (m.makes() == Some(item.node_id.as_str())).then(|| (entry.id, item.node_id.clone()))
+    });
     let mutation = Mutation::SetItemOption {
         project_id: project.id.clone(),
         item_id: item.node_id.clone(),
@@ -622,20 +661,64 @@ pub(crate) fn propose(
         picked: Picked::User,
     };
     let promoted = depended_on(storage, &parsed, std::slice::from_ref(&mutation))?;
-    write_queue::enqueue_all_promoting(&storage.state, vec![to_payload(&mutation)?], promoted)?;
-    if role == FieldRole::Status
-        && let Some(issue) = item.content_id.clone()
-    {
+    Ok(Some(Planned {
+        mutation,
+        promoted,
+        maker,
+        project_id: project.id.clone(),
+        unwatch: (role == FieldRole::Status)
+            .then_some(item.content_id)
+            .flatten(),
+    }))
+}
+
+/// Queues a [`plan`]ned change, checking in the same transaction that the add of its item is
+/// still queued, or taking GitHub's item id when it was just confirmed. `None`: the add left the
+/// queue since the plan, so nothing was queued and the change must be worked out again.
+pub(crate) fn commit(storage: &Storage, planned: Planned) -> Result<Option<Changed>, DbError> {
+    let Planned {
+        mutation,
+        promoted,
+        maker,
+        project_id,
+        unwatch,
+    } = planned;
+    let rename = |payload: &str, from: &str, to: &str| {
+        let renamed = Mutation::parse(payload)?.renamed(from, to)?;
+        to_payload(&renamed).ok()
+    };
+    let queued = write_queue::enqueue_checked(
+        &storage.state,
+        vec![to_payload(&mutation)?],
+        promoted,
+        maker.into_iter().collect(),
+        rename,
+    )?;
+    let Some(ids) = queued else {
+        return Ok(None);
+    };
+    if let Some(issue) = unwatch {
         // What the item shows next is the user's, not GitHub's workflow's.
-        let project_id = project.id.clone();
+        let project = project_id.clone();
         storage
             .state
-            .call(move |c| crate::auto_add::unwatch(c, &project_id, &issue))?;
+            .call(move |c| crate::auto_add::unwatch(c, &project, &issue))?;
     }
-    Ok(Changed {
-        project_items: vec![item.node_id],
+    // The item as it was queued: GitHub's id when the add was confirmed meanwhile.
+    let entries = write_queue::entries(&storage.state)?;
+    let item = entries
+        .iter()
+        .filter(|e| ids.contains(&e.id))
+        .find_map(|e| Mutation::parse(&e.payload)?.item_id().map(str::to_string));
+    let mut project_items: Vec<String> =
+        mutation.item_id().map(str::to_string).into_iter().collect();
+    project_items.extend(item);
+    let mut changed = Changed {
+        project_items,
         ..Changed::default()
-    })
+    };
+    changed.dedup();
+    Ok(Some(changed))
 }
 
 /// The background entries the user's `changes` depend on, which must take the user's priority so
