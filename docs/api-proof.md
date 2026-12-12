@@ -67,6 +67,28 @@ Consequences for milestone 3:
 - `copyProjectV2` exists in the schema (`{ projectId, ownerId, title, includeDraftIssues }`) but was not called to keep the proof to one throwaway Project. Read in GitHub's docs, not tested: a copy, or a Project made from a template, keeps the configured workflows except auto-add. Since a new Project already starts with six workflows on, copying a template adds nothing pard needs.
 - A second check on 2026-12-10 confirmed it independently: introspection finds no workflow mutation besides `deleteProjectV2Workflow`, no create, update or copy input carries workflow settings, the REST API has no workflow endpoint (`GET users/{login}/projectsV2/{n}/workflows` is 404), and GitHub's docs describe turning workflows on only in the web UI.
 
+### Status replaced, and what "Item added to project" does then
+
+Milestone 3, slice 5. Done on 2026-12-11 with `scripts/proof/project_workflow.rs` (`cargo run -p engine --example project_workflow`) on two throwaway Projects linked to `kuxyy/pard`, test issues #1 to #3 added only to them, both deleted at the end. Each run added #3 first and waited for its status (the control), replaced Status's options, added #1 and #2, and polled their Status every 4 s for 20 s.
+
+| Question | Answer |
+|---|---|
+| After pard replaces Status's options, does "Item added to project" still set a status, and which? | **It depends on the ids.** Replaced **without** ids (`Backlog`, `Todo`, `In progress`, `In review`, `Done`, `Canceled` all new), GitHub turns off the five workflows that name an option (`Item added to project`, `Item closed`, `Pull request merged`, `Auto-close issue`, `Pull request linked to issue`; only `Auto-add sub-issues` stays on), the control item's `Todo` is cleared, and #1 and #2 got no status in 20 s. Replaced **keeping the ids** of `Todo`, `In Progress` (renamed `In progress`) and `Done`, all six workflows stay on, the control keeps `Todo`, and #1 and #2 got `Todo` within about 4 s. |
+
+Consequences: pard replaces Status keeping the three built-in ids, so the workflow keeps setting `Todo` on every add and pard sets no status itself. `Auto-close issue` stays on too (setting `Done` closes the issue), as ADR-0013 already says.
+
+### The real adapter's Project writes
+
+Done on 2026-12-11 with `scripts/proof/project_create.rs` (`cargo run -p engine --example project_create`) through `RealGithub`, on one throwaway Project linked to `kuxyy/pard`, deleted at the end.
+
+| Question | Answer |
+|---|---|
+| Does `createProjectV2` with `repositoryId` answer what the cache stores? | Yes: the Project's id, title, `url` (`https://github.com/users/<login>/projects/<n>`), its one field `Status` with options and its linked repository. 2 points: the owner and repository ids (a query), then the mutation. |
+| Can a create whose answer was lost be found? | Yes, at once: `viewer.projectsV2(first: 20, orderBy: { field: CREATED_AT, direction: DESC })` showed it, matched by exact title and `createdAt` since a minute before the send; another title found nothing. |
+| Do `updateProjectV2Field` and `createProjectV2Field` answer the field as GitHub keeps it? | Yes. Status kept the three ids sent back; Priority came with its four option ids; Cycle with three iterations of 14 days from this week's Monday (2026-12-07, 2026-12-21, 2027-01-04); Estimate as a `NUMBER` field. Each answer equals the field read back afterwards, so a confirmation writes the cache without a read. |
+| What does a second field with a taken name do? | Refused: `Name has already been taken`. A lost field create is therefore looked up by name before it is sent again. |
+| Linking a repository the Project already has? | Answers the repository, no error. pard still skips it when the cache shows the link. |
+
 ## Issue writes
 
 Milestone 3 pre-work ([ADR-0005](adr/0005-optimistic-writes-without-refetch.md), [ADR-0008](adr/0008-engine-facade-and-replica.md)). Done on 2026-12-11 with `scripts/proof/issue_writes.rs` (`cargo run -p engine --example issue_writes`), run twice, against test issues #1 and #3 of `kuxyy/pard` and the test Project "teste marco 0". #3 is the test issue outside the Project, so closing it does not run the Project's "Item closed" workflow. Each run created two issues (#6 to #9) and deleted them at the end with `deleteIssue` (the owner is an admin of the repository; a deleted issue answers `410 Gone` and leaves a gap in the numbers). Everything was undone, and a final read checked it: #1 to #3 have the same title, body, state, labels and assignees, no comment of the proof is left on #1, and the Project has the same 2 items with the same field values. What can't be undone: the issues' `updatedAt` and timeline (edit history, closed and reopened events), #3's `stateReason` is now `REOPENED`, and #1's Project item `updatedAt` moved.
