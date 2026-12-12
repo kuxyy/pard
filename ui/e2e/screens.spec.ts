@@ -336,6 +336,8 @@ test("the store loads after sign-in and follows changed events", async ({ page }
   await page.getByRole("listbox", { name: "Sources" }).focus();
   await page.keyboard.press("ArrowDown"); // kuxyy/notes
   await page.keyboard.press("Space");
+  // The default path also creates a Project for the chosen repositories; not this time.
+  await page.getByRole("checkbox", { name: "Create a Project for these repositories" }).uncheck();
   await page.keyboard.press("Enter");
   await expect(page.getByText("Syncing 2 repositories and 0 Projects.")).toBeVisible();
   await expect(page.getByText("2 issues loaded.")).toBeVisible();
@@ -400,9 +402,11 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
   await expect(list).toBeFocused();
 
   const pt = page.getByRole("group", { name: "Fields of teste marco 0" });
-  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo");
+  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo · Estimate: not found Add it");
   const plain = page.getByRole("group", { name: "Fields of Planning" });
-  await expect(plain).toHaveText("Status: Status · Priority: not found · Cycle: not found");
+  await expect(plain).toHaveText(
+    "Status: Status · Priority: not found Add it · Cycle: not found Add it · Estimate: not found Add it",
+  );
   const missing = plain.getByRole("button", { name: "Priority: not found" });
   await expect(missing).toHaveAttribute("title", /No field plays priority in this Project\..*saving works without it/);
   // A Project checked now has no fields read yet: a quiet note, no line.
@@ -429,11 +433,16 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
   await expect(menu.getByRole("menuitemradio", { name: "Área" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
-  await expect(pt).toHaveText("Status: Status · Priority: Área · Cycle: Ciclo");
+  await expect(pt).toHaveText("Status: Status · Priority: Área · Cycle: Ciclo · Estimate: not found Add it");
   expect((await calls(page, "set_project_mapping")).map((c) => c.args)).toEqual([
     {
       projectId: "PVT_pt",
-      mapping: { status_field_id: "PVT_pt_status", priority_field_id: "PVT_pt_area", cycle_field_id: "PVT_pt_cycle" },
+      mapping: {
+        status_field_id: "PVT_pt_status",
+        priority_field_id: "PVT_pt_area",
+        cycle_field_id: "PVT_pt_cycle",
+        estimate_field_id: null,
+      },
     },
   ]);
   // Clicking the line never toggles the Project, and nothing was saved yet.
@@ -463,7 +472,7 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
     projects: [{ ...PT, mapping: { ...PT.mapping, priority_field_id: null }, priority_field_name: null }],
   });
   await emit(page, "changed", { entity: "Projects", ids: ["PVT_pt"] });
-  await expect(pt).toHaveText("Status: Status · Priority: not found · Cycle: Ciclo");
+  await expect(pt).toHaveText("Status: Status · Priority: not found Add it · Cycle: Ciclo · Estimate: not found Add it");
 
   // The list keeps its keys, and Enter saves with every chosen Project's title.
   await page.keyboard.press("Enter");
@@ -502,7 +511,7 @@ test("a mapping the engine refuses is shown and the line goes back to what it wa
   await pt.getByRole("button", { name: "Priority: Prioridade" }).click();
   await page.getByRole("menu", { name: "Priority" }).getByRole("menuitemradio", { name: "None" }).click();
   await expect(page.getByRole("alert")).toHaveText("state.db is locked");
-  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo");
+  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo · Estimate: not found Add it");
 });
 
 /** Sets an answer before the page's first command runs. */

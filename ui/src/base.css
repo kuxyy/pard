@@ -383,6 +383,104 @@ p {
   padding-top: 4px;
 }
 
+/*
+ * The new Project under the sources list (ADR-0013 decision 2): one checkbox row, and when
+ * checked the title field, the open issues checkbox and a short note, indented under its label.
+ */
+.create-project {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+/* A native checkbox drawn as the list's (14 x 14 px, 3 px corners). */
+input.checkbox {
+  appearance: none;
+  margin: 0;
+  background: none;
+  cursor: pointer;
+}
+
+input.checkbox:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+input.checkbox:checked::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 3px;
+  height: 7px;
+  border: solid var(--accent-text);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+input.checkbox:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.create-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 24px;
+}
+
+.create-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 420px;
+}
+
+.create-title .field {
+  height: 32px;
+  font-size: 13px;
+}
+
+.create-note {
+  font-size: 12px;
+}
+
+/* The line about a Project just created in pard, at the top of the sync status. */
+.project-hint {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.project-hint .button {
+  height: 24px;
+  padding: 0 8px;
+}
+
+/* "Add it" after a role no field plays: the same quiet button, in the accent color. */
+.mapping-button.mapping-add {
+  margin-left: 4px;
+  color: var(--accent);
+}
+
+.mapping-problem {
+  margin-left: 8px;
+  color: var(--danger);
+}
+
 /* Main placeholder */
 .status {
   display: flex;

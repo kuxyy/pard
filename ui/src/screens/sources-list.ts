@@ -22,8 +22,12 @@ export function projectKey(id: string): string {
   return `project:${id}`;
 }
 
-/** Every row, repositories first, in the order the engine gave them. */
-export function sourceItems(available: AvailableView): SourceItem[] {
+/**
+ * Every row, repositories first, in the order the engine gave them. A Project created in pard
+ * that GitHub has not confirmed (`new-…`, in `initial`) is listed last among the Projects, noted
+ * "being created", so it can be seen and unchecked.
+ */
+export function sourceItems(available: AvailableView, initial?: SourcesView): SourceItem[] {
   const repos = available.repos.map((r): SourceItem => ({
     key: repoKey(r.full_name),
     kind: "repo",
@@ -38,7 +42,16 @@ export function sourceItems(available: AvailableView): SourceItem[] {
     label: p.title,
     notes: [p.owner, ...(p.closed ? ["closed"] : [])],
   }));
-  return [...repos, ...projects];
+  const creating = (initial?.projects ?? [])
+    .filter((p) => p.id.startsWith("new-") && !available.projects.some((a) => a.id === p.id))
+    .map((p): SourceItem => ({
+      key: projectKey(p.id),
+      kind: "project",
+      value: p.id,
+      label: p.title,
+      notes: ["being created"],
+    }));
+  return [...repos, ...projects, ...creating];
 }
 
 /** The rows whose label or owner contains every word of `query`, ignoring case. */
@@ -85,7 +98,7 @@ export function toSourcesView(chosen: ReadonlySet<string>, titles: ReadonlyMap<s
 }
 
 /** The roles a Project's fields play (ADR-0013). */
-export type MappingRole = "status" | "priority" | "cycle";
+export type MappingRole = "status" | "priority" | "cycle" | "estimate";
 
 /** One role of the mapping line under a chosen Project: `Priority: Prioridade`. */
 export interface RoleMapping {
@@ -94,18 +107,43 @@ export interface RoleMapping {
   /** The field playing it; `null` when none does. */
   fieldId: string | null;
   fieldName: string | null;
-  /** The fields that can play it: single selects for status and priority, iterations for cycle. */
+  /**
+   * The fields that can play it: single selects for status and priority, iterations for cycle,
+   * numbers for estimate.
+   */
   choices: { id: string; name: string }[];
+  /**
+   * Whether pard can add the field (ADR-0013 decision 4): none plays the role, the fields were
+   * read and none has the role's name. Never for status, which every Project has.
+   */
+  canAdd: boolean;
 }
 
-const ROLES: readonly { role: MappingRole; label: string; type: "SingleSelect" | "Iteration" }[] = [
+const ROLES: readonly { role: MappingRole; label: string; type: "SingleSelect" | "Iteration" | "Number" }[] = [
   { role: "status", label: "Status", type: "SingleSelect" },
   { role: "priority", label: "Priority", type: "SingleSelect" },
   { role: "cycle", label: "Cycle", type: "Iteration" },
+  { role: "estimate", label: "Estimate", type: "Number" },
 ];
 
-const FIELD_ID = { status: "status_field_id", priority: "priority_field_id", cycle: "cycle_field_id" } as const;
-const FIELD_NAME = { status: "status_field_name", priority: "priority_field_name", cycle: "cycle_field_name" } as const;
+const FIELD_ID = {
+  status: "status_field_id",
+  priority: "priority_field_id",
+  cycle: "cycle_field_id",
+  estimate: "estimate_field_id",
+} as const;
+const FIELD_NAME = {
+  status: "status_field_name",
+  priority: "priority_field_name",
+  cycle: "cycle_field_name",
+  estimate: "estimate_field_name",
+} as const;
+
+/** A role whose field pard can add. */
+export type AddableRole = Exclude<MappingRole, "status">;
+
+/** The field pard adds for a role, as the engine's command names it. */
+export const ADDED_FIELD = { priority: "Priority", cycle: "Cycle", estimate: "Estimate" } as const;
 
 /** The mapping line of a Project whose fields are loaded, with `mapping` (the Project's own by default). */
 export function roleMappings(project: Project, mapping: ProjectMappingView_Serialize = project.mapping): RoleMapping[] {
@@ -115,7 +153,9 @@ export function roleMappings(project: Project, mapping: ProjectMappingView_Seria
     const fieldName =
       fieldId === null ? null : (byId ?? (fieldId === project.mapping[FIELD_ID[role]] ? project[FIELD_NAME[role]] : null));
     const choices = project.fields.filter((f) => f.data_type === type).map((f) => ({ id: f.id, name: f.name }));
-    return { role, label, fieldId, fieldName, choices };
+    const nameTaken = project.fields.some((f) => f.name.toLowerCase() === label.toLowerCase());
+    const canAdd = role !== "status" && fieldId === null && project.fields_loaded && !nameTaken;
+    return { role, label, fieldId, fieldName, choices, canAdd };
   });
 }
 

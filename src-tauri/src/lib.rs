@@ -4,6 +4,7 @@
 
 mod comments;
 mod keychain;
+mod projects;
 mod sync_loop;
 
 use std::sync::Arc;
@@ -250,12 +251,15 @@ pub struct ProjectFieldView {
     pub iterations: Vec<FieldIterationView>,
 }
 
-/// Which field ids play status, priority and cycle; `null` when none does.
+/// Which field ids play status, priority, cycle and estimate; `null` when none does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ProjectMappingView {
     pub status_field_id: Option<String>,
     pub priority_field_id: Option<String>,
     pub cycle_field_id: Option<String>,
+    /// A number field.
+    #[serde(default)]
+    pub estimate_field_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -302,6 +306,7 @@ pub struct ProjectView {
     pub status_field_name: Option<String>,
     pub priority_field_name: Option<String>,
     pub cycle_field_name: Option<String>,
+    pub estimate_field_name: Option<String>,
     pub status_options: Vec<MappedStatusOptionView>,
     pub priority_options: Vec<MappedPriorityOptionView>,
     /// The cycle field's iterations, oldest first.
@@ -310,6 +315,9 @@ pub struct ProjectView {
     /// The repositories linked to the Project (`owner/name`): a new issue in one of them goes
     /// into it.
     pub repositories: Vec<String>,
+    /// A Project created or adapted in pard and not settled yet, or the last such change
+    /// GitHub refused.
+    pub write: Option<ItemWriteView>,
 }
 
 impl ProjectMappingView {
@@ -318,6 +326,7 @@ impl ProjectMappingView {
             status_field_id: m.status_field_id,
             priority_field_id: m.priority_field_id,
             cycle_field_id: m.cycle_field_id,
+            estimate_field_id: m.estimate_field_id,
         }
     }
 
@@ -326,6 +335,7 @@ impl ProjectMappingView {
             status_field_id: self.status_field_id,
             priority_field_id: self.priority_field_id,
             cycle_field_id: self.cycle_field_id,
+            estimate_field_id: self.estimate_field_id,
         }
     }
 }
@@ -373,6 +383,7 @@ impl ProjectView {
             status_field_name: p.status_field_name,
             priority_field_name: p.priority_field_name,
             cycle_field_name: p.cycle_field_name,
+            estimate_field_name: p.estimate_field_name,
             status_options: p
                 .status_options
                 .into_iter()
@@ -405,6 +416,7 @@ impl ProjectView {
             iterations: p.iterations.into_iter().map(iteration_view).collect(),
             fields_loaded: p.fields_loaded,
             repositories: p.repositories.iter().map(RepoRef::full_name).collect(),
+            write: p.write.map(ItemWriteView::from_engine),
         }
     }
 }
@@ -1095,7 +1107,7 @@ async fn last_issue_repo(state: State<'_, App>) -> Result<Option<String>, String
 }
 
 /// Runs an action: on a change, the UI hears `changed` at once and the Sender wakes.
-fn queued(app: &AppHandle, state: &App, action: engine::Action) -> Result<bool, String> {
+pub(crate) fn queued(app: &AppHandle, state: &App, action: engine::Action) -> Result<bool, String> {
     let changed = state.engine.execute(action).map_err(|e| e.to_string())?;
     if changed.is_empty() {
         return Ok(false);
@@ -1107,6 +1119,7 @@ fn queued(app: &AppHandle, state: &App, action: engine::Action) -> Result<bool, 
 }
 
 fn emit_changed(app: &AppHandle, changed: &engine::Changed) {
+    projects::emit_created(app, changed);
     for created in &changed.created {
         let _sent = IssueCreated {
             temporary_id: created.temporary_id.clone(),
@@ -1219,14 +1232,18 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             comments::set_comment_draft,
             comments::post_comment,
             comments::edit_comment,
-            comments::delete_comment
+            comments::delete_comment,
+            projects::create_project,
+            projects::add_project_field,
+            projects::open_workflows
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
             Changed,
             SyncStatus,
             InitialReadProgress,
-            IssueCreated
+            IssueCreated,
+            projects::ProjectCreated
         ])
 }
 
@@ -1440,10 +1457,12 @@ mod tests {
                 status_field_id: Some("F_status".into()),
                 priority_field_id: None,
                 cycle_field_id: Some("F_cycle".into()),
+                estimate_field_id: None,
             },
             status_field_name: Some("Status".into()),
             priority_field_name: None,
             cycle_field_name: Some("Ciclo".into()),
+            estimate_field_name: None,
             status_options: vec![MappedStatusOption {
                 id: "O_done".into(),
                 name: "Done".into(),
@@ -1457,6 +1476,7 @@ mod tests {
             iterations: vec![cycle],
             fields_loaded: true,
             repositories: vec![RepoRef::new("kuxyy", "pard")],
+            write: Some(engine::model::ItemWrite::Pending),
         }
     }
 
@@ -1466,6 +1486,7 @@ mod tests {
             status_field_id: Some("F_status".into()),
             priority_field_id: None,
             cycle_field_id: Some("F_cycle".into()),
+            estimate_field_id: Some("F_estimate".into()),
         };
         let engine = view.clone().into_engine();
         assert_eq!(engine.status_field_id.as_deref(), Some("F_status"));
@@ -1549,10 +1570,12 @@ mod tests {
                         "status_field_id": "F_status",
                         "priority_field_id": null,
                         "cycle_field_id": "F_cycle",
+                        "estimate_field_id": null,
                     },
                     "status_field_name": "Status",
                     "priority_field_name": null,
                     "cycle_field_name": "Ciclo",
+                    "estimate_field_name": null,
                     "status_options": [{"id": "O_done", "name": "Done", "meaning": "Done"}],
                     "priority_options": [{"id": "O_p0", "name": "P0", "level": "Urgent"}],
                     "iterations": [{
@@ -1563,6 +1586,7 @@ mod tests {
                     }],
                     "fields_loaded": true,
                     "repositories": ["kuxyy/pard"],
+                    "write": {"state": "Pending"},
                 }],
                 "comments": [{
                     "node_id": "IC_1",

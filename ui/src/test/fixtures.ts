@@ -117,15 +117,18 @@ export function project(
       status_field_id: `${id}_status`,
       priority_field_id: priorityName === null ? null : `${id}_priority`,
       cycle_field_id: cycleName === null ? null : `${id}_cycle`,
+      estimate_field_id: null,
     },
     status_field_name: "Status",
     priority_field_name: priorityName,
     cycle_field_name: cycleName,
+    estimate_field_name: null,
     status_options: status.map(([name, meaning], at) => ({ id: `${id}_status_${at}`, name, meaning })),
     priority_options: priority.map(([name, level], at) => ({ id: `${id}_priority_${at}`, name, level })),
     iterations: cycleName === null ? [] : (fields.find((f) => f.data_type === "Iteration")?.iterations ?? []),
     fields_loaded: true,
     repositories: [...(options.repositories ?? ["kuxyy/pard"])],
+    write: null,
   };
 }
 
@@ -135,14 +138,16 @@ export function unreadProject(id: string, title = ""): Project {
     id,
     title,
     fields: [],
-    mapping: { status_field_id: null, priority_field_id: null, cycle_field_id: null },
+    mapping: { status_field_id: null, priority_field_id: null, cycle_field_id: null, estimate_field_id: null },
     status_field_name: null,
     priority_field_name: null,
     cycle_field_name: null,
+    estimate_field_name: null,
     status_options: [],
     priority_options: [],
     iterations: [],
     fields_loaded: false,
     repositories: [],
+    write: null,
   };
 }

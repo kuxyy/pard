@@ -16,6 +16,7 @@
 pub mod auth;
 mod batch;
 mod comment_writes;
+mod project_writes;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, RwLock};
@@ -33,6 +34,9 @@ use super::{
     RateResource, Usage, Viewer,
 };
 use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
+use super::{
+    CreatedProject, CreatedProjectQuery, FieldOptions, NewField, NewProject, RepositoryLink,
+};
 use crate::clock::Timestamp;
 use crate::model::{
     Assignee, Comment, FieldIteration, FieldOption, IssueState, Label, ProjectField,
@@ -1962,6 +1966,126 @@ impl Github for RealGithub {
             .lock()
             .map(|rates| rates.values().copied().collect())
             .unwrap_or_default()
+    }
+
+    fn create_project(
+        &self,
+        new: NewProject,
+    ) -> BoxFuture<'_, Result<Metered<CreatedProject>, GithubError>> {
+        Box::pin(async move {
+            let what = new.repo.full_name();
+            let variables = serde_json::json!({ "owner": new.repo.owner, "name": new.repo.name });
+            let ids = self
+                .graphql(project_writes::OWNER_AND_REPO_QUERY, variables)
+                .await?;
+            let ids = read_graphql(&ids, &what, |body| {
+                project_writes::parse_owner_and_repo(body, &new.repo)
+            })?;
+            let (owner, repo) = &ids.value;
+            let (query, variables) =
+                project_writes::create_project_request(owner, repo, &new.title);
+            let answer = self.graphql_write(&query, variables).await?;
+            let created = comment_writes::read_write(&answer, &new.title, |body| {
+                project_writes::parse_created_project(body, &new.title)
+            })?;
+            Ok(Metered {
+                value: created.value,
+                usage: created.usage.plus(ids.usage),
+            })
+        })
+    }
+
+    fn set_field_options(
+        &self,
+        change: FieldOptions,
+    ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = project_writes::set_options_request(&change);
+            let answer = self.graphql_write(&query, variables).await?;
+            let field = comment_writes::read_write(&answer, &change.field_id, |body| {
+                project_writes::parse_field(body, &change.field_id)
+            })?;
+            // The items read asks for the fields it knows: find them again.
+            self.remember_layout(&change.project_id, None);
+            Ok(field)
+        })
+    }
+
+    fn create_field(
+        &self,
+        new: NewField,
+    ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = project_writes::create_field_request(&new);
+            let answer = self.graphql_write(&query, variables).await?;
+            let field = comment_writes::read_write(&answer, &new.name, |body| {
+                project_writes::parse_field(body, &new.name)
+            })?;
+            self.remember_layout(&new.project_id, None);
+            Ok(field)
+        })
+    }
+
+    fn link_repository(
+        &self,
+        link: RepositoryLink,
+    ) -> BoxFuture<'_, Result<Metered<RepoRef>, GithubError>> {
+        Box::pin(async move {
+            let repo_id = self.repo_id(&link.repo).await?;
+            let variables = serde_json::json!({
+                "project": link.project_id,
+                "repo": repo_id.value,
+            });
+            let answer = self
+                .graphql_write(project_writes::LINK_MUTATION, variables)
+                .await?;
+            let linked = comment_writes::read_write(&answer, &link.repo.full_name(), |body| {
+                project_writes::parse_link(body, &link.repo)
+            })?;
+            self.remember_layout(&link.project_id, None);
+            Ok(Metered {
+                value: linked.value,
+                usage: linked.usage.plus(repo_id.usage),
+            })
+        })
+    }
+
+    fn find_created_project(
+        &self,
+        query: CreatedProjectQuery,
+    ) -> BoxFuture<'_, Result<Metered<Option<CreatedProject>>, GithubError>> {
+        Box::pin(async move {
+            let request = format!(
+                "{}\n{}\n{}",
+                project_writes::NEWEST_PROJECTS_QUERY,
+                project_writes::PROJECT_FRAGMENT,
+                project_writes::FIELD_FRAGMENT
+            );
+            let answer = self.graphql(&request, serde_json::json!({})).await?;
+            read_graphql(&answer, &query.title, |body| {
+                project_writes::parse_newest_projects(body, &query)
+            })
+        })
+    }
+
+    fn read_project(
+        &self,
+        project_id: String,
+    ) -> BoxFuture<'_, Result<Metered<Option<RemoteProject>>, GithubError>> {
+        Box::pin(async move {
+            let request = format!(
+                "{}\n{}\n{}",
+                project_writes::READ_PROJECT_QUERY,
+                project_writes::PROJECT_FRAGMENT,
+                project_writes::FIELD_FRAGMENT
+            );
+            let answer = self
+                .graphql(&request, serde_json::json!({ "id": project_id }))
+                .await?;
+            read_graphql(&answer, &project_id, |body| {
+                project_writes::parse_read_project(body, &project_id)
+            })
+        })
     }
 }
 

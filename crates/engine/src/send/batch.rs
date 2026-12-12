@@ -31,6 +31,13 @@ pub(crate) const MAX_BATCH_SIZE: usize = 20;
 /// True when `mutation` can travel in an aliased Project item batch: `AddToProject` or
 /// `SetItemOption` with no unresolved temporary id.
 pub(super) fn is_batchable(mutation: &Mutation) -> bool {
+    // An entry naming a Project created in pard and not confirmed goes alone (`send_one`).
+    if mutation
+        .project_id()
+        .is_some_and(super::projects::is_temporary)
+    {
+        return false;
+    }
     match mutation {
         Mutation::AddToProject { issue_id, .. } => !issue_id.starts_with(NEW_ISSUE_PREFIX),
         Mutation::SetItemOption { item_id, .. } => !item_id.starts_with(NEW_ISSUE_PREFIX),

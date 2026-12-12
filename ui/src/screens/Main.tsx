@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { commands, type InitialReadView, type PriorityIconsView, type SourcesView, type SyncStatus } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import type { StoreHandle } from "../store/use-store.ts";
@@ -56,6 +56,8 @@ interface Props {
    * GitHub answers; `undefined` when the issue is gone.
    */
   follow: (key: string) => string | undefined;
+  /** A line at the top of the sync status: the Project just created in pard. */
+  notice?: ReactNode;
 }
 
 /** The start screen: the issue list, with what is synced and how the sync is doing below it. */
@@ -71,6 +73,7 @@ export function Main({
   priorityIcons,
   onPriorityIcons,
   follow,
+  notice,
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
@@ -395,6 +398,7 @@ export function Main({
       )}
 
       <section className="status" aria-label="Sync status">
+        {notice}
         <p>
           Syncing {plural(sources.repos.length, "repository", "repositories")} and{" "}
           {plural(sources.projects.length, "Project", "Projects")}.

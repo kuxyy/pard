@@ -1,15 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { commands, type AvailableView, type ProjectMappingView_Serialize, type SourcesView } from "../ipc/bindings.ts";
+import {
+  commands,
+  type AvailableView,
+  type InitialReadView,
+  type ProjectMappingView_Serialize,
+  type SourcesView,
+} from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import { projectById, type Project, type Store } from "../store/store.ts";
 import {
+  ADDED_FIELD,
   chosenKeys,
   filterItems,
   projectTitles,
   sourceItems,
   toSourcesView,
+  type AddableRole,
   type SourceItem,
 } from "./sources-list.ts";
+import {
+  addIssuesLabel,
+  checkedRepos,
+  defaultProjectTitle,
+  newProjectId,
+  openIssueCount,
+  withNewProject,
+  type CreatedProject,
+} from "./new-project.ts";
 import { ProjectMapping } from "./ProjectMapping.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 
@@ -28,7 +45,10 @@ interface Props {
   initial: SourcesView;
   /** The chosen Projects' fields and mapping, for the line under each one. */
   store: Store;
-  onSaved: (sources: SourcesView) => void;
+  /** Each source's first read, to know whether the open issues can be counted yet. */
+  reads: readonly InitialReadView[];
+  /** Saved; with the Project created for the chosen repositories, if one was. */
+  onSaved: (sources: SourcesView, created: CreatedProject | null) => void;
   /** Null on the first run, when there is nothing to go back to. */
   onBack: (() => void) | null;
 }
@@ -37,8 +57,13 @@ interface Props {
  * Picks the repositories and Projects to sync. Nothing is checked by default, so the views are
  * not flooded; what is already chosen starts checked. Up/Down move, Space toggles, Enter saves,
  * `/` searches and Esc goes back (or leaves the search).
+ *
+ * With a repository checked, the same step offers to create a Project for the chosen
+ * repositories (ADR-0013 decision 2): checked while no Project is chosen, never required, with an
+ * editable title and, checked too, the open issues of those repositories. `Tab` reaches it from
+ * the list; `Esc` in it gives the keys back to the list.
  */
-export function Sources({ initial, store, onSaved, onBack }: Props) {
+export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
   const [load, setLoad] = useState<Load>({ name: "loading" });
   const [chosen, setChosen] = useState<Set<string>>(() => chosenKeys(initial));
   const [query, setQuery] = useState("");
@@ -46,15 +71,19 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
   const [saving, setSaving] = useState<{ problem: string | null } | null>(null);
   const [picked, setPicked] = useState<ReadonlyMap<string, Picked>>(new Map());
   const [mappingProblem, setMappingProblem] = useState<string | null>(null);
+  // The new Project: `null` until the user touches it, then what they chose or typed.
+  const [createChoice, setCreateChoice] = useState<boolean | null>(null);
+  const [titleChoice, setTitleChoice] = useState<string | null>(null);
+  const [addIssues, setAddIssues] = useState(true);
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
 
   const fetchAvailable = useCallback(() => {
     commands.availableSources().then(
-      (available) => setLoad({ name: "ready", items: sourceItems(available), available }),
+      (available) => setLoad({ name: "ready", items: sourceItems(available, initial), available }),
       (e: unknown) => setLoad({ name: "failed", problem: problemText(e) }),
     );
-  }, []);
+  }, [initial]);
 
   useEffect(fetchAvailable, [fetchAvailable]);
 
@@ -65,7 +94,7 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
 
   const shown = useMemo(() => (load.name === "ready" ? filterItems(load.items, query) : []), [load, query]);
   const current = Math.min(active, Math.max(shown.length - 1, 0));
-  const repos = shown.filter((i) => i.kind === "repo");
+  const shownRepos = shown.filter((i) => i.kind === "repo");
   const projects = shown.filter((i) => i.kind === "project");
 
   useEffect(() => {
@@ -86,16 +115,39 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
     });
   };
 
+  const repos = checkedRepos(chosen);
+  const offerCreate = repos.length > 0;
+  const create = offerCreate && (createChoice ?? ![...chosen].some((k) => k.startsWith("project:")));
+  const title = titleChoice ?? defaultProjectTitle(repos);
+  const issueCount = openIssueCount(store, repos, initial, reads);
+
   const save = async () => {
     if (saving && saving.problem === null) return;
+    if (create && title.trim() === "") {
+      setSaving({ problem: "Give the new Project a title, or uncheck it." });
+      return;
+    }
     const sources = toSourcesView(chosen, projectTitles(initial, load.name === "ready" ? load.available : null));
     setSaving({ problem: null });
     try {
       await commands.setSources(sources);
-      onSaved(sources);
     } catch (e) {
       setSaving({ problem: problemText(e) });
+      return;
     }
+    if (!create) {
+      onSaved(sources, null);
+      return;
+    }
+    const id = newProjectId();
+    const name = title.trim();
+    try {
+      await commands.createProject(id, name, repos, addIssues);
+    } catch (e) {
+      setSaving({ problem: `Sources saved; the Project was not created: ${problemText(e)}` });
+      return;
+    }
+    onSaved(withNewProject(sources, id, name), { id, title: name, url: null });
   };
 
   const changeMapping = (project: Project, mapping: ProjectMappingView_Serialize) => {
@@ -111,8 +163,23 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
     });
   };
 
+  const addField = (project: Project, role: AddableRole) => {
+    setMappingProblem(null);
+    commands.addProjectField(project.id, ADDED_FIELD[role]).catch((e: unknown) => setMappingProblem(problemText(e)));
+  };
+
   const onKeyDown = (e: KeyboardEvent) => {
     const inSearch = e.target === search.current;
+    // The new Project's fields keep their own keys; Esc gives the keys back to the list and
+    // Enter still saves.
+    if (e.target instanceof Element && e.target.closest(".create-project") !== null) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        list.current?.focus();
+        return;
+      }
+      if (e.key !== "Enter") return;
+    }
     // Esc on a field of the mapping line gives the keys back to the list.
     if (e.key === "Escape" && e.target instanceof Element && e.target.closest(".mapping") !== null) {
       e.preventDefault();
@@ -194,9 +261,49 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
           tabIndex={0}
           aria-activedescendant={shown[current] ? optionId(current) : undefined}
         >
-          {section("Repositories", repos, "No repository matches.")}
+          {section("Repositories", shownRepos, "No repository matches.")}
           {section("Projects", projects, "No Project matches.")}
         </div>
+      )}
+
+      {load.name === "ready" && offerCreate && (
+        <section className="create-project" aria-label="New Project">
+          <label className="check-row">
+            <input
+              type="checkbox"
+              className="checkbox"
+              checked={create}
+              onChange={(e) => setCreateChoice(e.target.checked)}
+            />
+            <span>Create a Project for {repos.length === 1 ? "this repository" : "these repositories"}</span>
+          </label>
+          {create && (
+            <div className="create-fields">
+              <label className="create-title">
+                <span className="secondary">Title</span>
+                <input
+                  className="field"
+                  value={title}
+                  aria-label="Project title"
+                  onChange={(e) => setTitleChoice(e.target.value)}
+                />
+              </label>
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  className="checkbox"
+                  checked={addIssues}
+                  onChange={(e) => setAddIssues(e.target.checked)}
+                />
+                <span>{addIssuesLabel(issueCount, repos.length)}</span>
+              </label>
+              <p className="secondary create-note">
+                With Status, Priority, Cycle and Estimate set up, linked to{" "}
+                {repos.length === 1 ? repos[0] : `${repos.length} repositories`}. Created on GitHub in the background.
+              </p>
+            </div>
+          )}
+        </section>
       )}
 
       <footer className="bar actions">
@@ -227,7 +334,13 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
   );
 
   function mappingLine(item: SourceItem) {
-    return mappingLineFor(projectById(store, item.value), picked.get(item.value), changeMapping, `${item.key}:mapping`);
+    return mappingLineFor(
+      projectById(store, item.value),
+      picked.get(item.value),
+      changeMapping,
+      addField,
+      `${item.key}:mapping`,
+    );
   }
 
   function section(title: string, items: SourceItem[], empty: string) {
@@ -274,6 +387,7 @@ function mappingLineFor(
   project: Project | undefined,
   picked: Picked | undefined,
   onChange: (project: Project, mapping: ProjectMappingView_Serialize) => void,
+  onAdd: (project: Project, role: AddableRole) => void,
   key: string,
 ) {
   if (project === undefined || !project.fields_loaded) {
@@ -284,7 +398,15 @@ function mappingLineFor(
     );
   }
   const mapping = picked !== undefined && picked.base === project ? picked.mapping : project.mapping;
-  return <ProjectMapping key={key} project={project} mapping={mapping} onChange={(m) => onChange(project, m)} />;
+  return (
+    <ProjectMapping
+      key={key}
+      project={project}
+      mapping={mapping}
+      onChange={(m) => onChange(project, m)}
+      onAdd={(role) => onAdd(project, role)}
+    />
+  );
 }
 
 /** By position in the filtered list: keys may hold characters an id should not. */

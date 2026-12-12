@@ -158,6 +158,8 @@ const STATE_MIGRATIONS: &[&str] = &[
         body TEXT NOT NULL,
         sha TEXT
     ) STRICT;",
+    // The field that plays estimate (ADR-0013 decision 4: pard can add it when missing).
+    "ALTER TABLE project_mapping ADD COLUMN estimate_field_id TEXT;",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").

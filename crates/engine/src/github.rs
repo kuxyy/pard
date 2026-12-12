@@ -11,7 +11,8 @@ use std::pin::Pin;
 pub use fake::FakeGithub;
 
 use crate::model::{
-    Comment, IssueState, RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
+    Comment, IssueState, ProjectField, RemoteIssue, RemoteIssueLinks, RemoteProject,
+    RemoteProjectItem, RepoRef,
 };
 
 /// A boxed future, so `Github` can be used as `dyn Github`.
@@ -397,6 +398,81 @@ pub struct IssueCommentsQuery {
     pub since: Option<String>,
 }
 
+/// Creates a Project owned by the signed-in user, linked to `repo`: GraphQL `createProjectV2`
+/// with `repositoryId` (ADR-0013 decision 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewProject {
+    pub title: String,
+    pub repo: RepoRef,
+}
+
+/// A Project GitHub created, or a lookup found: its title, fields (the built-in `Status` among
+/// them) and repositories, and its page on github.com.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedProject {
+    pub project: RemoteProject,
+    /// `https://github.com/users/<login>/projects/<n>`.
+    pub url: String,
+}
+
+/// A single-select option to send: with `id`, an option the field already has, kept so item
+/// values that use it stay (api-proof.md › Create and adapt Projects); without, a new one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionInput {
+    pub id: Option<String>,
+    pub name: String,
+    /// GitHub's color name: `GRAY`, `BLUE`, `GREEN`, `YELLOW`, `ORANGE`, `RED`, `PINK`, `PURPLE`.
+    pub color: String,
+    pub description: String,
+}
+
+/// Replaces a single-select field's options: GraphQL `updateProjectV2Field`. An existing option
+/// left out is deleted, and so are item values that used it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldOptions {
+    pub project_id: String,
+    pub field_id: String,
+    pub options: Vec<OptionInput>,
+}
+
+/// What kind of field [`NewField`] creates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewFieldKind {
+    SingleSelect(Vec<OptionInput>),
+    /// Iterations of `duration` days from `start_date` (`YYYY-MM-DD`), with these titles.
+    Iteration {
+        start_date: String,
+        duration: u32,
+        titles: Vec<String>,
+    },
+    Number,
+}
+
+/// Adds a field to a Project: GraphQL `createProjectV2Field`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewField {
+    pub project_id: String,
+    pub name: String,
+    pub kind: NewFieldKind,
+}
+
+/// Links a repository to a Project: GraphQL `linkProjectV2ToRepository`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryLink {
+    pub project_id: String,
+    pub repo: RepoRef,
+}
+
+/// Looks for a Project a create may have made although its answer never came: one of the
+/// signed-in user's, created at or after `created_since`, with exactly this title (the rule the
+/// owner chose for issues and comments, decision log 2026-12-11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedProjectQuery {
+    pub title: String,
+    /// GitHub's ISO 8601 UTC text.
+    pub created_since: String,
+}
+
 /// The port. Methods grow with the Readers and the Sender that need them.
 pub trait Github: Send + Sync {
     /// Who the token belongs to. GraphQL `viewer { login }`, 1 point.
@@ -526,4 +602,45 @@ pub trait Github: Send + Sync {
         &self,
         query: IssueCommentsQuery,
     ) -> BoxFuture<'_, Result<Metered<Vec<Comment>>, GithubError>>;
+
+    /// Creates a Project and answers it with its fields and repositories. Not idempotent: a
+    /// second call makes a second Project. [`MUTATION_POINTS`], plus finding the user's and the
+    /// repository's ids the first time.
+    fn create_project(
+        &self,
+        new: NewProject,
+    ) -> BoxFuture<'_, Result<Metered<CreatedProject>, GithubError>>;
+
+    /// Replaces a single-select field's options and answers the field as it is now.
+    /// [`MUTATION_POINTS`].
+    fn set_field_options(
+        &self,
+        change: FieldOptions,
+    ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>>;
+
+    /// Adds a field to a Project and answers it. Not idempotent. [`MUTATION_POINTS`].
+    fn create_field(
+        &self,
+        new: NewField,
+    ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>>;
+
+    /// Links a repository to a Project and answers the repository. [`MUTATION_POINTS`], plus
+    /// finding the repository's id the first time.
+    fn link_repository(
+        &self,
+        link: RepositoryLink,
+    ) -> BoxFuture<'_, Result<Metered<RepoRef>, GithubError>>;
+
+    /// The Project a create left without an answer, if GitHub shows it. 1 GraphQL point.
+    fn find_created_project(
+        &self,
+        query: CreatedProjectQuery,
+    ) -> BoxFuture<'_, Result<Metered<Option<CreatedProject>>, GithubError>>;
+
+    /// A Project's title, fields and repositories as they are now, to look up a field whose
+    /// create lost its answer. `None` when the Project is gone. 1 GraphQL point.
+    fn read_project(
+        &self,
+        project_id: String,
+    ) -> BoxFuture<'_, Result<Metered<Option<RemoteProject>>, GithubError>>;
 }

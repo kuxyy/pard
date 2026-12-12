@@ -521,6 +521,7 @@ async fn an_action_that_cannot_apply_says_why_and_queues_nothing() {
                 status_field_id: Some("F_Status".into()),
                 priority_field_id: None,
                 cycle_field_id: None,
+                estimate_field_id: None,
             },
         )
         .unwrap();

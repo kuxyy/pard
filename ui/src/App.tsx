@@ -5,6 +5,8 @@ import { SignIn } from "./screens/SignIn.tsx";
 import { Sources } from "./screens/Sources.tsx";
 import { Main, type SyncFeed } from "./screens/Main.tsx";
 import { isEmpty } from "./screens/sources-list.ts";
+import { projectHint, withCreatedProject, type CreatedProject } from "./screens/new-project.ts";
+import { ProjectHint } from "./screens/ProjectHint.tsx";
 import { useStore } from "./store/use-store.ts";
 import { followKey } from "./store/store.ts";
 import { GO_TIMEOUT_MS, goKey, isTyping, type Jump } from "./keys.ts";
@@ -76,6 +78,18 @@ export function App() {
   useEvent(events.issueCreated, (c) => setRenamed((m) => new Map(m).set(c.temporary_id, c.node_id)));
   const follow = useCallback((key: string) => followKey(store.store, key, renamed), [store.store, renamed]);
 
+  // The Project just created in pard, for the hint under the list, until dismissed. GitHub's id
+  // replaces the temporary one in the chosen sources as soon as it is known.
+  const [createdProject, setCreatedProject] = useState<CreatedProject | null>(null);
+  useEvent(events.projectCreated, (c) => {
+    setScreen((s) =>
+      s.name === "main" || s.name === "sources"
+        ? { ...s, current: withCreatedProject(s.current, c.temporary_id, c.node_id) }
+        : s,
+    );
+    setCreatedProject((p) => (p?.id === c.temporary_id ? { ...p, id: c.node_id, url: c.url } : p));
+  });
+
   // The issue open in the detail, by key; `null` shows the list.
   const [openKey, setOpenKey] = useState<string | null>(null);
   const closeIssue = useCallback(() => setOpenKey(null), []);
@@ -114,7 +128,11 @@ export function App() {
         <Sources
           initial={screen.current}
           store={store.store}
-          onSaved={(current) => setScreen({ name: "main", current })}
+          reads={feed.initial}
+          onSaved={(current, created) => {
+            if (created !== null) setCreatedProject(created);
+            setScreen({ name: "main", current });
+          }}
           onBack={isEmpty(screen.current) ? null : () => setScreen({ name: "main", current: screen.current })}
         />
       );
@@ -132,6 +150,14 @@ export function App() {
           priorityIcons={priorityIcons}
           onPriorityIcons={changePriorityIcons}
           follow={follow}
+          notice={
+            createdProject && (
+              <ProjectHint
+                hint={projectHint(createdProject, store.store.projects.get(createdProject.id))}
+                onDismiss={() => setCreatedProject(null)}
+              />
+            )
+          }
         />
       );
   }

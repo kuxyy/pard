@@ -58,6 +58,14 @@ name = "issue_edit_create"
 path = "../../scripts/proof/issue_edit_create.rs"
 
 [[example]]
+name = "project_workflow"
+path = "../../scripts/proof/project_workflow.rs"
+
+[[example]]
+name = "project_create"
+path = "../../scripts/proof/project_create.rs"
+
+[[example]]
 name = "aliased_mutations"
 path = "../../scripts/proof/aliased_mutations.rs"
 

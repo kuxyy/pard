@@ -23,7 +23,7 @@ pub(crate) fn parse(entries: &[Entry]) -> Vec<(Entry, Mutation)> {
 /// Where the changes made to one object stand: retrying, with the error of the oldest unsettled
 /// entry whose send failed (the one holding the object, whatever was queued after it, and a rate
 /// limit on the first send too), else pending, else the last refusal when nothing is pending.
-fn write_of<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Option<ItemWrite> {
+pub(crate) fn write_of<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Option<ItemWrite> {
     let mut pending = false;
     let mut failing: Option<&String> = None;
     let mut rejected = None;
