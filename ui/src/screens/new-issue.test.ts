@@ -92,7 +92,7 @@ test("the form needs a repository and a title, and knows when text would be lost
 });
 
 test("a new issue shows at once with number 0, a temporary key and its item", () => {
-  const store = loadStore({ issues: [], project_items: [], projects: [roadmap], comments: [] });
+  const store = loadStore({ issues: [], project_items: [], projects: [roadmap], comments: [], pull_requests: [] });
   const draft: NewIssueDraft = {
     repo: "kuxyy/pard",
     title: " Crash on start ",
@@ -158,7 +158,7 @@ test("a refused issue opens the form with what it was made with, on its reposito
 });
 
 test("a discarded new issue leaves the store with its item", () => {
-  const empty = loadStore({ issues: [], project_items: [], projects: [roadmap], comments: [] });
+  const empty = loadStore({ issues: [], project_items: [], projects: [roadmap], comments: [], pull_requests: [] });
   const draft: NewIssueDraft = {
     repo: "kuxyy/pard",
     title: "Crash",
@@ -174,7 +174,7 @@ test("a discarded new issue leaves the store with its item", () => {
 });
 
 test("while GitHub's Item added to project is on, an untouched status is left to GitHub; a picked one is sent", () => {
-  const store = loadStore({ issues: [], project_items: [], projects: [roadmap], comments: [] });
+  const store = loadStore({ issues: [], project_items: [], projects: [roadmap], comments: [], pull_requests: [] });
   const byGithub = { ...roadmap, status_set_by_github: true, github_status: "PVT_a_status_1" };
   const draft: NewIssueDraft = {
     repo: "kuxyy/pard",

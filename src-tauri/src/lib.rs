@@ -7,6 +7,7 @@ mod comments;
 mod inbox;
 mod keychain;
 mod projects;
+mod prs;
 mod releases;
 mod sync_loop;
 
@@ -130,6 +131,8 @@ pub enum Entity {
     ActionsRuns,
     ActionsCommands,
     ActionsTransitions,
+    /// Pull requests read or updated, or whose checks, reviews or comments changed.
+    PullRequests,
 }
 
 impl Entity {
@@ -150,6 +153,7 @@ impl Entity {
             engine::Entity::ActionsRuns => Entity::ActionsRuns,
             engine::Entity::ActionsCommands => Entity::ActionsCommands,
             engine::Entity::ActionsTransitions => Entity::ActionsTransitions,
+            engine::Entity::PullRequests => Entity::PullRequests,
         }
     }
 
@@ -170,6 +174,7 @@ impl Entity {
             Entity::ActionsRuns => engine::Entity::ActionsRuns,
             Entity::ActionsCommands => engine::Entity::ActionsCommands,
             Entity::ActionsTransitions => engine::Entity::ActionsTransitions,
+            Entity::PullRequests => engine::Entity::PullRequests,
         }
     }
 }
@@ -603,7 +608,7 @@ pub enum ItemWriteView {
 }
 
 impl ItemWriteView {
-    fn from_engine(write: engine::model::ItemWrite) -> Self {
+    pub(crate) fn from_engine(write: engine::model::ItemWrite) -> Self {
         match write {
             engine::model::ItemWrite::Pending => ItemWriteView::Pending,
             engine::model::ItemWrite::Retrying { error } => ItemWriteView::Retrying { error },
@@ -687,6 +692,8 @@ pub struct SnapshotView {
     // valid; the store reads a missing list as empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions_transitions: Vec<actions::ActionsRunTransitionView>,
+    /// The chosen repositories' pull request summaries, closed and merged ones included.
+    pub pull_requests: Vec<prs::PullRequestSummaryView>,
 }
 
 impl SnapshotView {
@@ -790,6 +797,11 @@ impl SnapshotView {
                 .actions_transitions
                 .into_iter()
                 .map(actions::ActionsRunTransitionView::from_engine)
+                .collect(),
+            pull_requests: snapshot
+                .pull_requests
+                .into_iter()
+                .map(prs::PullRequestSummaryView::from_engine)
                 .collect(),
         }
     }
@@ -1579,7 +1591,22 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             actions::actions_dispatch_schema,
             actions::actions_dispatch_workflow,
             actions::actions_rerun_workflow_run,
-            actions::actions_cancel_workflow_run
+            actions::actions_cancel_workflow_run,
+            prs::pr_detail,
+            prs::request_pr_detail,
+            prs::set_visible_prs,
+            prs::set_known_agents,
+            prs::pr_checks,
+            prs::pr_comment_draft,
+            prs::set_pr_comment_draft,
+            prs::pr_review_draft,
+            prs::set_pr_review_draft,
+            prs::post_pr_comment,
+            prs::submit_pr_review,
+            prs::set_pr_draft,
+            prs::retry_failed_check,
+            prs::merge_pr,
+            prs::delete_pr_branch
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
@@ -2012,6 +2039,7 @@ mod tests {
                 "releases": [],
                 "tags": [],
                 "milestones": [],
+                "pull_requests": [],
             })
         );
     }
@@ -2158,6 +2186,7 @@ mod tests {
             Entity::ActionsRuns,
             Entity::ActionsCommands,
             Entity::ActionsTransitions,
+            Entity::PullRequests,
         ] {
             assert_eq!(Entity::from_engine(entity.to_engine()), entity);
         }

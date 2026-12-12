@@ -15,7 +15,8 @@ import { isEmpty } from "./screens/sources-list.ts";
 import { projectHint, withCreatedProject, type CreatedProject } from "./screens/new-project.ts";
 import { ProjectHint } from "./screens/ProjectHint.tsx";
 import { useStore } from "./store/use-store.ts";
-import { followKey } from "./store/store.ts";
+import { followKey, issueById, issueKey } from "./store/store.ts";
+import { PullRequests } from "./screens/PullRequests.tsx";
 import { GO_TIMEOUT_MS, goKey, isTyping, type Jump } from "./keys.ts";
 
 type Screen =
@@ -147,6 +148,34 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     if (now !== openKey) setOpenKey(now ?? null);
   }
 
+  // The pull requests screen (`G P`) and the PR open in its detail, by key.
+  const [prs, setPrs] = useState(false);
+  const [openPr, setOpenPr] = useState<string | null>(null);
+  const closePr = useCallback(() => setOpenPr(null), []);
+  const [viewer, setViewer] = useState<string | null>(null);
+  const signedIn = screen.name === "main" || screen.name === "sources";
+  useEffect(() => {
+    if (!signedIn) return;
+    let active = true;
+    commands.viewer().then((login) => active && setViewer(login), () => {});
+    return () => {
+      active = false;
+    };
+  }, [signedIn]);
+  const openPrFromIssue = useCallback((key: string) => {
+    setPrs(true);
+    setOpenPr(key);
+  }, []);
+  const openIssueFromPr = useCallback(
+    (nodeId: string) => {
+      const issue = issueById(store.store, nodeId);
+      if (issue === undefined) return;
+      setPrs(false);
+      setOpenKey(issueKey(issue));
+    },
+    [store.store],
+  );
+
   // G followed by a letter jumps between screens (src/keys.ts).
   const [board, setBoard] = useState(false);
   // The Inbox in place of the issue list (`G N`).
@@ -170,14 +199,20 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     setReleaseFocus(null);
     if (to === "inbox") {
       setInbox(true);
+      setPrs(false);
+      setOpenPr(null);
       setOpenKey(null);
       if (screen.name !== "main" && !isEmpty(screen.current)) setScreen({ name: "main", current: screen.current });
     } else if (to === "actions") {
       if (!isEmpty(screen.current)) setScreen({ name: "actions", current: screen.current });
     } else if (to !== "sources") {
       setInbox(false);
-      setBoard(to === "board");
-      setReleasesOpen(to === "releases");
+      setPrs(to === "prs");
+      setOpenPr(null);
+      if (to !== "prs") {
+        setBoard(to === "board");
+        setReleasesOpen(to === "releases");
+      }
       setOpenKey(null);
       if (screen.name !== "main" && !isEmpty(screen.current)) setScreen({ name: "main", current: screen.current });
     } else if (screen.name !== "sources") {
@@ -260,12 +295,43 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           />
         );
       }
+      if (prs) {
+        return (
+          <main className="screen main">
+            <header className="bar">
+              <h1 className="title2">pard</h1>
+              <span className="spacer" />
+              <button type="button" className="button secondary" onClick={() => jump("issues")}>
+                Issues <kbd className="key">G</kbd>
+                <kbd className="key">I</kbd>
+              </button>
+              <button type="button" className="button secondary" onClick={() => setScreen({ name: "sources", current: screen.current })}>
+                Sources <kbd className="key">Ctrl</kbd>
+                <kbd className="key">,</kbd>
+              </button>
+            </header>
+            <div className="workspace">
+              <PullRequests
+                store={store.store}
+                loaded={store.loaded}
+                viewer={viewer}
+                open={openPr}
+                onOpen={setOpenPr}
+                onClose={closePr}
+                onOpenIssue={openIssueFromPr}
+                keysOff={appearanceOpen}
+              />
+            </div>
+          </main>
+        );
+      }
       return (
         <Main
           onOpenInbox={() => {
             setInbox(true);
             setOpenKey(null);
           }}
+          onOpenPr={openPrFromIssue}
           themeName={themeName}
           appearanceOpen={appearanceOpen}
           onAppearance={openAppearance}

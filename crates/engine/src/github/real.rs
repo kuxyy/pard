@@ -20,6 +20,7 @@ mod comment_writes;
 pub(crate) mod issue_fields;
 mod notifications;
 mod project_writes;
+mod prs;
 mod releases;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -39,7 +40,9 @@ use super::{
 };
 use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use super::{
-    CreatedProject, CreatedProjectQuery, FieldOptions, NewField, NewProject, RepositoryLink,
+    CreatedProject, CreatedProjectQuery, DeleteRefRequest, FieldOptions, MergePrRequest, NewField,
+    NewPrReview, NewProject, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
+    PullRequestsQuery, RepositoryLink, SubmittedPrReview,
 };
 use crate::clock::Timestamp;
 use crate::model::{
@@ -2852,6 +2855,87 @@ impl Github for RealGithub {
             self.actions_get_signed_url_range(signed_url, start, end, max_bytes)
                 .await
         })
+    }
+
+    fn list_pull_requests(
+        &self,
+        query: PullRequestsQuery,
+    ) -> BoxFuture<'_, Result<Metered<PullRequestsPage>, GithubError>> {
+        Box::pin(self.list_pull_requests_impl(query))
+    }
+
+    fn read_pr_head_checks(
+        &self,
+        pr_ids: Vec<String>,
+    ) -> BoxFuture<'_, Result<Metered<Vec<PrHeadChecks>>, GithubError>> {
+        Box::pin(self.read_pr_head_checks_impl(pr_ids))
+    }
+
+    fn read_pr_detail_collection(
+        &self,
+        query: PrDetailQuery,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailCollectionPage>, GithubError>> {
+        Box::pin(self.read_pr_detail_collection_impl(query))
+    }
+
+    fn read_actions_job_steps(
+        &self,
+        job: crate::prs::ActionsJobRef,
+    ) -> BoxFuture<'_, Result<Metered<Vec<crate::prs::FailedStep>>, GithubError>> {
+        Box::pin(self.read_actions_job_steps_impl(job))
+    }
+
+    fn add_pr_comment(
+        &self,
+        pr_id: String,
+        body: String,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::PrComment>, GithubError>> {
+        Box::pin(self.add_pr_comment_impl(pr_id, body))
+    }
+
+    fn submit_pr_review(
+        &self,
+        review: NewPrReview,
+    ) -> BoxFuture<'_, Result<Metered<SubmittedPrReview>, GithubError>> {
+        Box::pin(self.submit_pr_review_impl(review))
+    }
+
+    fn set_pr_draft(
+        &self,
+        pr_id: String,
+        is_draft: bool,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>> {
+        Box::pin(self.set_pr_draft_impl(pr_id, is_draft))
+    }
+
+    fn rerun_failed_actions_jobs(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(self.rerun_failed_actions_jobs_impl(repo, run_id))
+    }
+
+    fn rerequest_check_suite(
+        &self,
+        repo: RepoRef,
+        check_suite_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(self.rerequest_check_suite_impl(repo, check_suite_id))
+    }
+
+    fn merge_pr(
+        &self,
+        req: MergePrRequest,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>> {
+        Box::pin(self.merge_pr_impl(req))
+    }
+
+    fn delete_pr_branch(
+        &self,
+        req: DeleteRefRequest,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(self.delete_pr_branch_impl(req))
     }
 }
 

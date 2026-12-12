@@ -1,11 +1,12 @@
 // Engine answers for the unit tests, in the shapes of src/ipc/bindings.ts.
 
 import type {
+  CheckContextView_Serialize,
   MappedPriorityOptionView,
   MappedStatusOptionView,
   ProjectFieldView,
 } from "../ipc/bindings.ts";
-import type { Comment, Issue, Project, ProjectItem } from "../store/store.ts";
+import type { Comment, Issue, Project, ProjectItem, PullRequest } from "../store/store.ts";
 
 /** Issue `number` of kuxyy/pard, open, with nothing set. */
 export function issue(number: number, extra: Partial<Issue> = {}): Issue {
@@ -159,5 +160,62 @@ export function unreadProject(id: string, title = ""): Project {
     status_set_by_github: false,
     github_status: null,
     write: null,
+  };
+}
+
+/** Open pull request `number` of kuxyy/pard by `author`, waiting for review, with passing checks. */
+export function pullRequest(number: number, overrides: Partial<PullRequest> = {}): PullRequest {
+  return {
+    node_id: `PR_${number}`,
+    repo: "kuxyy/pard",
+    repo_id: "R_pard",
+    number,
+    title: `PR ${number}`,
+    author: { login: "octo-agent[bot]", avatar_url: "", is_bot: true },
+    labels: [],
+    state: "open",
+    is_draft: false,
+    head_oid: `sha${number}aaaaaaa`,
+    head_ref_name: `agent/pr-${number}`,
+    head_ref_id: `REF_${number}`,
+    head_repo: "kuxyy/pard",
+    head_repo_id: "R_pard",
+    base_ref_name: "main",
+    is_head_default_branch: false,
+    head_branch_deleted: false,
+    default_merge_method: "Squash",
+    review_decision: "review_required",
+    requested_reviewers: [],
+    check_rollup: "success",
+    merge_eligibility: "mergeable",
+    group: "WaitingForReview",
+    closing_issue_ids: [],
+    url: `https://github.com/kuxyy/pard/pull/${number}`,
+    created_at: "2026-12-12T10:00:00Z",
+    updated_at: `2026-12-12T11:${String(number % 60).padStart(2, "0")}:00Z`,
+    merged_at: null,
+    closed_at: null,
+    write: null,
+    ...overrides,
+  };
+}
+
+/** A failed Actions check on `head_oid`, from run 20123456789, with its failed step named. */
+export function failedCheck(head_oid: string, overrides: Partial<CheckContextView_Serialize> = {}): CheckContextView_Serialize {
+  return {
+    repo: "kuxyy/pard",
+    head_oid,
+    context_key: "check_run:555",
+    kind: "check_run",
+    name: "CI / test",
+    status: "completed",
+    conclusion: "failure",
+    details_url: "https://github.com/kuxyy/pard/actions/runs/20123456789/job/57000000001",
+    provider: "GitHub Actions",
+    actions_job: { repo: "kuxyy/pard", run_id: "20123456789", job_id: "57000000001", check_suite_id: "48000000002" },
+    step_info: { kind: "Available", failed_steps: [{ name: "Run cargo test", number: 4, conclusion: "failure" }] },
+    retry_capability: { kind: "ActionsRun", run_id: "20123456789" },
+    updated_at: "2026-12-12T11:30:00Z",
+    ...overrides,
   };
 }

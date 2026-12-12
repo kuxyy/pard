@@ -11,6 +11,7 @@ import type {
   ProjectView_Serialize,
   ReleaseView_Serialize,
   RepoMilestoneView_Serialize,
+  PullRequestSummaryView_Serialize,
   SnapshotView_Serialize,
   TagView,
 } from "../ipc/bindings.ts";
@@ -20,9 +21,9 @@ export type Issue = IssueView_Serialize;
 export type ProjectItem = ProjectItemView_Serialize;
 /** A chosen Project: its fields, the mapping of status, priority and cycle, and their options. */
 export type Project = ProjectView_Serialize;
-type Optional = "inbox" | "releases" | "tags" | "milestones";
+type Optional = "inbox" | "releases" | "tags" | "milestones" | "pull_requests";
 /**
- * What `snapshot` and `fetch` answer. `inbox` and the M10 arrays are optional here so a snapshot
+ * What `snapshot` and `fetch` answer. `inbox`, the M10 arrays and `pull_requests` are optional here so a snapshot
  * built by a test, or a later milestone's snapshot field, does not have to name every entity.
  */
 export type Snapshot = Omit<SnapshotView_Serialize, Optional> & Partial<Pick<SnapshotView_Serialize, Optional>>;
@@ -40,6 +41,8 @@ export type ActionsWorkflow = ActionsWorkflowView;
 export type ActionsRun = ActionsRunView_Serialize;
 export type ActionsCommandStatus = ActionsCommandStatusView_Serialize;
 export type ActionsRunTransition = ActionsRunTransitionView;
+/** A pull request summary: open ones carry their group; closed and merged ones stay by id. */
+export type PullRequest = PullRequestSummaryView_Serialize;
 
 /**
  * The workspace entities in memory (ADR-0006): loaded once from the engine's `snapshot`, then
@@ -72,6 +75,8 @@ export interface Store {
   readonly actionsCommands: ReadonlyMap<string, ActionsCommandStatus>;
   /** Actions run transitions keyed by `key`. */
   readonly actionsTransitions: ReadonlyMap<string, ActionsRunTransition>;
+  /** By `node_id`, most recently updated first for what the snapshot loaded. */
+  readonly pullRequests: ReadonlyMap<string, PullRequest>;
 }
 
 export const EMPTY_STORE: Store = {
@@ -87,6 +92,7 @@ export const EMPTY_STORE: Store = {
   actionsRuns: new Map(),
   actionsCommands: new Map(),
   actionsTransitions: new Map(),
+  pullRequests: new Map(),
 };
 
 /** A store with exactly what the snapshot holds. */
@@ -104,6 +110,7 @@ export function loadStore(snapshot: Snapshot): Store {
     actionsRuns: new Map((snapshot.actions_runs ?? []).map((r) => [`${r.repo}:${r.id}`, r])),
     actionsCommands: new Map((snapshot.actions_commands ?? []).map((c) => [c.action_id, c])),
     actionsTransitions: new Map((snapshot.actions_transitions ?? []).map((t) => [t.key, t])),
+    pullRequests: new Map((snapshot.pull_requests ?? []).map((p) => [p.node_id, p])),
   };
 }
 
@@ -155,6 +162,11 @@ export function applyFetched(store: Store, entity: Entity, ids: readonly string[
         ...store,
         actionsTransitions: patch(store.actionsTransitions, ids, fetched.actions_transitions ?? [], (t) => t.key),
       };
+    case "PullRequests":
+      return {
+        ...store,
+        pullRequests: patch(store.pullRequests, ids, fetched.pull_requests ?? [], (p) => p.node_id),
+      };
   }
 }
 
@@ -179,6 +191,24 @@ function patch<T>(
 /** Every issue, in repository and number order for what the snapshot loaded; new ones at the end. */
 export function allIssues(store: Store): Issue[] {
   return [...store.issues.values()];
+}
+
+/** How people name a pull request: `owner/name#12`. */
+export function prKey(pr: Pick<PullRequest, "repo" | "number">): string {
+  return `${pr.repo}#${pr.number}`;
+}
+
+/** A pull request by its key, `owner/name#12`. */
+export function prByKey(store: Store, key: string): PullRequest | undefined {
+  return index(byPrKey, store.pullRequests, (prs) => new Map([...prs.values()].map((p) => [prKey(p), p]))).get(key);
+}
+
+/**
+ * The pull requests that close the issue `nodeId` (`Closes #12` and the like), each as its
+ * current summary: open first, then by number.
+ */
+export function pullRequestsOfIssue(store: Store, nodeId: string): readonly PullRequest[] {
+  return index(byClosedIssue, store.pullRequests, groupByClosedIssue).get(nodeId) ?? [];
 }
 
 /** Every chosen Project, in source order for what the snapshot loaded; new ones at the end. */
@@ -272,6 +302,8 @@ export function commentsOfIssue(store: Store, key: string): readonly Comment[] {
 // makes a new map, so they never go stale.
 const byKey = new WeakMap<ReadonlyMap<string, Issue>, Map<string, Issue>>();
 const byIssue = new WeakMap<ReadonlyMap<string, ProjectItem>, Map<string, ProjectItem[]>>();
+const byPrKey = new WeakMap<ReadonlyMap<string, PullRequest>, Map<string, PullRequest>>();
+const byClosedIssue = new WeakMap<ReadonlyMap<string, PullRequest>, Map<string, PullRequest[]>>();
 // By issue key, filled as issues are asked for.
 const byIssueKey = new WeakMap<ReadonlyMap<string, Comment>, Map<string, Comment[]>>();
 
@@ -292,6 +324,21 @@ function groupByIssue(items: ReadonlyMap<string, ProjectItem>): Map<string, Proj
     if (group) group.push(item);
     else groups.set(item.content_id, [item]);
   }
+  return groups;
+}
+
+function groupByClosedIssue(prs: ReadonlyMap<string, PullRequest>): Map<string, PullRequest[]> {
+  const groups = new Map<string, PullRequest[]>();
+  for (const pr of prs.values()) {
+    for (const issueId of pr.closing_issue_ids) {
+      const group = groups.get(issueId);
+      if (group) group.push(pr);
+      else groups.set(issueId, [pr]);
+    }
+  }
+  const order = (a: PullRequest, b: PullRequest) =>
+    a.state === b.state ? a.number - b.number : a.state === "open" ? -1 : b.state === "open" ? 1 : 0;
+  for (const group of groups.values()) group.sort(order);
   return groups;
 }
 

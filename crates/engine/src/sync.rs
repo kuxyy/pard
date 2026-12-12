@@ -9,6 +9,7 @@ pub(crate) mod issues;
 mod links;
 pub(crate) mod notifications;
 pub(crate) mod project_items;
+pub(crate) mod prs;
 pub(crate) mod releases;
 mod scheduler;
 

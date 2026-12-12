@@ -23,7 +23,7 @@ import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
 import { initialReadPercent, initialReadRunning, initialReadText } from "./initial-read.ts";
-import { issueById, issueByKey, issueKey } from "../store/store.ts";
+import { issueById, issueByKey, issueKey, pullRequestsOfIssue } from "../store/store.ts";
 import { bulkStatePlan, cannotWrite, textChange, withBulkState, withText } from "./issue-edit.ts";
 import { ConfirmDiscard, NewIssue } from "./NewIssue.tsx";
 import {
@@ -84,6 +84,8 @@ interface Props {
   notice?: ReactNode;
   /** Shows the Inbox in place of the list (`G N`). */
   onOpenInbox: () => void;
+  /** Opens a pull request linked to the open issue, by key `owner/name#12`. */
+  onOpenPr?: (key: string) => void;
 }
 
 /** The start screen: the issue list, with what is synced and how the sync is doing below it. */
@@ -104,6 +106,7 @@ export function Main({
   follow,
   notice,
   onOpenInbox,
+  onOpenPr,
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
@@ -526,6 +529,8 @@ export function Main({
             onSaveText={saveText}
             onCancelEdit={() => setTextEditing(null)}
             onToggleState={() => toggleState([openIssue], null)}
+            pullRequests={pullRequestsOfIssue(store.store, detail.issue.node_id)}
+            onOpenPr={onOpenPr}
           />
         )}
         {creating !== null && (

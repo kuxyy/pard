@@ -13,6 +13,7 @@ pub mod inbox;
 mod local;
 mod mapping;
 pub mod model;
+pub mod prs;
 pub mod releases;
 mod replica;
 mod send;
@@ -78,6 +79,8 @@ impl Sources {
             )
             .chain(repos.clone().map(|r| Scope::Comments(r.clone())))
             .chain(repos.clone().map(|r| Scope::Links(r.clone())))
+            .chain(repos.clone().map(|r| Scope::PullRequests(r.clone())))
+            .chain(repos.clone().map(|r| Scope::PrChecks(r.clone())))
             .chain(repos.clone().map(|r| Scope::Releases(r.clone())))
             .chain(repos.clone().map(|r| Scope::Tags(r.clone())))
             .chain(repos.clone().map(|r| Scope::Milestones(r.clone())))
@@ -204,6 +207,8 @@ pub struct Snapshot {
     pub actions_commands: Vec<actions::ActionsCommandStatus>,
     /// Typed run failure/stuck transitions for M8 Inbox.
     pub actions_transitions: Vec<actions::RunTransition>,
+    /// Pull request summaries for the chosen repositories (including closed/merged by ID).
+    pub pull_requests: Vec<prs::PullRequestSummary>,
 }
 
 /// At most this many pages of repositories (100 each) are listed for the picker.
@@ -247,6 +252,9 @@ impl Engine {
         let mut scheduler =
             Scheduler::new(deps.github.clone(), deps.clock.clone(), sources.scopes());
         scheduler.set_titles(load_titles(&storage.state)?.into_iter().collect());
+        if let Ok(viewer) = local::viewer_login(&storage.state) {
+            scheduler.set_viewer_login(viewer);
+        }
         Ok(Engine {
             storage,
             github: deps.github,
@@ -476,6 +484,73 @@ impl Engine {
             Action::DiscardReleaseDraft { repo, release_id } => {
                 send::releases::discard_draft(&self.storage, &repo, &release_id)
             }
+            Action::PostPrComment {
+                pr_id,
+                local_id,
+                body,
+            } => {
+                let viewer =
+                    local::viewer_login(&self.storage.state)?.ok_or(ActionError::ViewerUnknown)?;
+                let changed = send::prs::propose_comment(
+                    &self.storage,
+                    pr_id.clone(),
+                    local_id,
+                    body,
+                    viewer,
+                    self.clock.now(),
+                )?;
+                let _ = self.set_pr_comment_draft(&pr_id, String::new());
+                Ok(changed)
+            }
+            Action::SubmitPrReview {
+                pr_id,
+                local_id,
+                head_oid,
+                event,
+                body,
+            } => {
+                let viewer =
+                    local::viewer_login(&self.storage.state)?.ok_or(ActionError::ViewerUnknown)?;
+                send::prs::propose_review(
+                    &self.storage,
+                    send::prs::ReviewInput {
+                        pr_id,
+                        local_id,
+                        head_oid,
+                        event,
+                        body,
+                    },
+                    viewer,
+                    self.clock.now(),
+                )
+            }
+            Action::SetPrDraft { pr_id, is_draft } => {
+                send::prs::propose_draft(&self.storage, pr_id, is_draft)
+            }
+            Action::RetryFailedCheck {
+                pr_id,
+                head_oid,
+                target,
+            } => send::prs::propose_retry_check(&self.storage, pr_id, head_oid, target),
+            Action::MergePr {
+                pr_id,
+                expected_head_oid,
+                method,
+            } => send::prs::propose_merge(&self.storage, pr_id, expected_head_oid, method),
+            Action::DeletePrBranch {
+                pr_id,
+                head_repo,
+                head_ref_id,
+                head_ref_name,
+                expected_head_oid,
+            } => send::prs::propose_delete_branch(
+                &self.storage,
+                pr_id,
+                head_repo,
+                head_ref_id,
+                head_ref_name,
+                expected_head_oid,
+            ),
         }
     }
 
@@ -680,10 +755,10 @@ impl Engine {
             return Ok(login);
         }
         let viewer = self.github.viewer().await?;
-        self.scheduler
-            .lock()
-            .await
-            .record(&self.storage.cache, viewer.usage);
+        let mut scheduler = self.scheduler.lock().await;
+        scheduler.record(&self.storage.cache, viewer.usage);
+        scheduler.set_viewer_login(Some(viewer.value.login.clone()));
+        drop(scheduler);
         local::save_viewer_login(&self.storage.state, viewer.value.login.clone())?;
         Ok(viewer.value.login)
     }
@@ -701,6 +776,96 @@ impl Engine {
             local::draft::comment_key(issue_id),
             body,
         )
+    }
+
+    /// Sets the known agent logins used for PR author classification and head-check targeting.
+    pub async fn set_known_agents(&self, agents: Vec<String>) {
+        self.scheduler.lock().await.set_known_agents(agents);
+    }
+
+    /// Sets the currently visible PR IDs so head checks refresh on the short interval.
+    pub async fn set_visible_prs(&self, pr_ids: Vec<String>) {
+        self.scheduler.lock().await.set_visible_prs(pr_ids);
+    }
+
+    /// Registers an on-demand PR detail collection fetch; network work runs in `advance`.
+    pub async fn request_pr_detail(
+        &self,
+        pr_id: String,
+        collection: prs::PrDetailCollection,
+        cursor: Option<String>,
+    ) -> Result<(), DbError> {
+        let head_oid = replica::prs::read_pull_requests_by_ids(
+            &self.storage.cache_reader,
+            std::slice::from_ref(&pr_id),
+        )?
+        .into_iter()
+        .next()
+        .map(|p| p.head_oid)
+        .unwrap_or_default();
+        self.scheduler
+            .lock()
+            .await
+            .request_pr_detail(prs::PrDetailDemand {
+                pr_id,
+                collection,
+                cursor,
+                expected_head_oid: head_oid,
+            });
+        Ok(())
+    }
+
+    /// Reads one PR's full detail from `cache.db` with pending write overlays and load states.
+    pub async fn pr_detail(&self, pr_id: &str) -> Result<Option<prs::PullRequestDetail>, DbError> {
+        let Some(mut detail) = replica::prs::read_pr_detail(&self.storage.cache_reader, pr_id)?
+        else {
+            return Ok(None);
+        };
+        replica::prs::apply_detail_overlays(&self.storage.state, &mut detail)?;
+        detail.load_states = self.scheduler.lock().await.pr_detail_load_states(pr_id);
+        Ok(Some(detail))
+    }
+
+    /// Returns PRs linked to an issue (`closing_issue_ids`), joined to their current summaries.
+    pub fn linked_prs(&self, issue_id: &str) -> Result<Vec<prs::PullRequestSummary>, DbError> {
+        let mut prs =
+            replica::prs::read_linked_prs_for_issue(&self.storage.cache_reader, issue_id)?;
+        replica::prs::apply_summary_overlays(&self.storage.state, &mut prs)?;
+        Ok(prs)
+    }
+
+    /// Returns check contexts for a specific `(repo, head_oid)` from `cache.db`.
+    pub fn pr_checks(
+        &self,
+        repo: &RepoRef,
+        head_oid: &str,
+    ) -> Result<Vec<prs::CheckContext>, DbError> {
+        replica::prs::read_checks_for_head(&self.storage.cache_reader, repo, head_oid)
+    }
+
+    /// Returns typed M8 facts emitted by PR and check readers.
+    pub fn pr_facts(&self) -> Result<Vec<prs::PrFact>, DbError> {
+        replica::prs::read_pr_facts(&self.storage.cache_reader)
+    }
+
+    /// Draft text for a PR comment box, kept in `state.db`.
+    pub fn pr_comment_draft(&self, pr_id: &str) -> Result<String, DbError> {
+        local::draft::load(&self.storage.state, format!("pr_comment:{pr_id}"))
+    }
+
+    /// Saves draft text for a PR comment box; blank removes it.
+    pub fn set_pr_comment_draft(&self, pr_id: &str, body: String) -> Result<(), DbError> {
+        local::draft::save(&self.storage.state, format!("pr_comment:{pr_id}"), body)
+    }
+
+    /// Draft text for a PR review box, kept in `state.db`.
+    pub fn pr_review_draft(&self, pr_id: &str) -> Result<String, DbError> {
+        local::draft::load(&self.storage.state, format!("pr_review:{pr_id}"))
+    }
+
+    /// Saves draft text for a PR review box; blank removes it.
+    pub fn set_pr_review_draft(&self, pr_id: &str, body: String) -> Result<(), DbError> {
+        local::draft::save(&self.storage.state, format!("pr_review:{pr_id}"), body)
     }
 
     /// Sends the due writes, then runs every read that is due, and says when to call again
@@ -958,6 +1123,7 @@ impl Engine {
             Entity::ActionsRuns => Part::ActionsRuns,
             Entity::ActionsCommands => Part::ActionsCommands,
             Entity::ActionsTransitions => Part::ActionsTransitions,
+            Entity::PullRequests => Part::PullRequests,
         };
         self.read(Some(ids), part)
     }
@@ -1017,6 +1183,7 @@ impl Engine {
                     actions_runs: Vec::new(),
                     actions_commands: Vec::new(),
                     actions_transitions: Vec::new(),
+                    pull_requests: Vec::new(),
                 },
                 remote_releases,
             ))
@@ -1075,6 +1242,18 @@ impl Engine {
                     .into_iter()
                     .filter(|t| wanted(&t.key))
                     .collect();
+        }
+        if matches!(part, Part::All | Part::PullRequests) {
+            let mut prs = match only {
+                Some(ids) => {
+                    replica::prs::read_pull_requests_by_ids(&self.storage.cache_reader, ids)?
+                }
+                None => {
+                    replica::prs::read_pull_requests(&self.storage.cache_reader, &sources.repos)?
+                }
+            };
+            replica::prs::apply_summary_overlays(&self.storage.state, &mut prs)?;
+            snapshot.pull_requests = prs;
         }
         Ok(snapshot)
     }
@@ -1407,6 +1586,7 @@ enum Part {
     ActionsRuns,
     ActionsCommands,
     ActionsTransitions,
+    PullRequests,
 }
 
 /// Project id → title, for every chosen Project; empty while unknown.
@@ -1593,6 +1773,7 @@ mod tests {
                 "items of Project P",
                 "comments of kuxyy/pard",
                 "links of kuxyy/pard",
+                "pull requests of kuxyy/pard",
                 "notifications"
             ]
         );
@@ -1639,14 +1820,16 @@ mod tests {
                 (InitialPhase::Done, 2, Some(2), 120),
                 (InitialPhase::Done, 3, Some(3), 250),
                 (InitialPhase::Done, 1, Some(1), 0),
+                (InitialPhase::Done, 1, Some(1), 0),
             ]
         );
         assert_eq!(
             advanced.spent,
             // 7 pages, the Project probe its first read starts with, 1 notifications page, the
-            // first page of releases, tags and milestones (milestone 10) and the Actions reads
-            // (workflows, runs, in-progress runs, queued runs), which the progress leaves out.
-            Usage::rest(12 + 4).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS)),
+            // first page of releases, tags and milestones (milestone 10), the Actions reads
+            // (workflows, runs, in-progress runs, queued runs), which the progress leaves out,
+            // and one PR list page (milestone 7).
+            Usage::rest(12 + 4).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS + 1)),
             "progress costs no call"
         );
 
@@ -1867,8 +2050,8 @@ mod tests {
         let advanced = engine.advance(Attention::Focused).await;
         assert_eq!(
             advanced.failed.len(),
-            3,
-            "issues, comments and links of an unknown repository"
+            4,
+            "issues, comments, links and pull requests of an unknown repository"
         );
         assert_eq!(advanced.failed[0].what, "issues of kuxyy/pard");
         assert_eq!(
@@ -2282,10 +2465,19 @@ mod tests {
         let mut reordered = teste_marco_0();
         reordered.fields[0].options.reverse();
         github.put_project(reordered);
+        let before_reorder = github.calls_len();
         clock.advance(60_000);
         let moved = engine.advance(Attention::Focused).await;
         assert_eq!(moved.changed.projects, ["P"]);
-        assert_eq!(moved.spent, Usage::NONE, "known at no cost");
+        let pr_lists = github.calls()[before_reorder..]
+            .iter()
+            .filter(|c| **c == "list_pull_requests")
+            .count();
+        assert_eq!(
+            moved.spent,
+            Usage::graphql(u32::try_from(pr_lists).unwrap()),
+            "known at no cost; only the PR list Reader spends"
+        );
         let names: Vec<String> = engine.snapshot().unwrap().projects[0]
             .status_options
             .iter()
@@ -2422,6 +2614,7 @@ mod tests {
                 "items of Project Roadmap",
                 "comments of kuxyy/pard",
                 "links of kuxyy/pard",
+                "pull requests of kuxyy/pard",
                 "notifications"
             ]
         );

@@ -3,6 +3,7 @@
 //! Two adapters: the real one (`github::real`, the only module allowed to use the HTTP client) and [`FakeGithub`], which keeps state in memory and counts what each call costs.
 
 pub(crate) mod fake;
+pub mod prs;
 pub mod real;
 pub mod releases;
 
@@ -17,6 +18,11 @@ use std::future::Future;
 use std::pin::Pin;
 
 pub use fake::FakeGithub;
+pub use prs::{
+    DeleteRefRequest, MergePrRequest, NewPrReview, PR_DEFAULT_PER_PAGE, PR_FALLBACK_PER_PAGE,
+    PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage, PullRequestsQuery,
+    SubmittedPrReview,
+};
 
 use crate::actions::model::{Workflow, WorkflowJob, WorkflowRun};
 use crate::model::{
@@ -143,6 +149,10 @@ pub enum GithubError {
     /// out (api-proof.md › Issue writes). Only writes give it; a read that fails so is `Network`.
     #[error("GitHub's answer never arrived: {0}")]
     NoAnswer(String),
+    /// A read hit GitHub's gateway timeout (502/504). Readers that support adaptive page sizing
+    /// retry the same boundary with a smaller page before backing off.
+    #[error("GitHub timed out answering the request: {0}")]
+    GatewayTimeout(String),
     #[error("GitHub answered something unexpected: {0}")]
     Unexpected(String),
 }
@@ -908,6 +918,76 @@ pub trait Github: Send + Sync {
         end: u64,
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<SignedRangeResponse, GithubError>>;
+
+    /// One page of pull requests ordered by descending `UPDATED_AT`, with light rollup state.
+    fn list_pull_requests(
+        &self,
+        query: PullRequestsQuery,
+    ) -> BoxFuture<'_, Result<Metered<PullRequestsPage>, GithubError>>;
+
+    /// Reads current head OID, light rollup, and check contexts for the given open PR IDs.
+    fn read_pr_head_checks(
+        &self,
+        pr_ids: Vec<String>,
+    ) -> BoxFuture<'_, Result<Metered<Vec<PrHeadChecks>>, GithubError>>;
+
+    /// Reads one page of a PR detail collection (reviews, comments, timeline, files, or checks).
+    fn read_pr_detail_collection(
+        &self,
+        query: PrDetailQuery,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailCollectionPage>, GithubError>>;
+
+    /// Minimal Actions job lookup for failed step names (`GET /repos/{o}/{r}/actions/jobs/{id}`).
+    fn read_actions_job_steps(
+        &self,
+        job: crate::prs::ActionsJobRef,
+    ) -> BoxFuture<'_, Result<Metered<Vec<crate::prs::FailedStep>>, GithubError>>;
+
+    /// Posts a conversation comment on a pull request. Not idempotent.
+    fn add_pr_comment(
+        &self,
+        pr_id: String,
+        body: String,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::PrComment>, GithubError>>;
+
+    /// Submits an APPROVE or REQUEST_CHANGES review against a reviewed commit OID.
+    fn submit_pr_review(
+        &self,
+        review: NewPrReview,
+    ) -> BoxFuture<'_, Result<Metered<SubmittedPrReview>, GithubError>>;
+
+    /// Converts a PR to draft or marks it ready for review.
+    fn set_pr_draft(
+        &self,
+        pr_id: String,
+        is_draft: bool,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>>;
+
+    /// Retries failed jobs of an Actions workflow run (`POST /repos/{o}/{r}/actions/runs/{id}/rerun-failed-jobs`).
+    fn rerun_failed_actions_jobs(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    /// Requests a re-run of a supported check suite (`POST /repos/{o}/{r}/check-suites/{id}/rerequest`).
+    fn rerequest_check_suite(
+        &self,
+        repo: RepoRef,
+        check_suite_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    /// Merges a pull request with `expected_head_oid` precondition and merge method.
+    fn merge_pr(
+        &self,
+        req: MergePrRequest,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>>;
+
+    /// Deletes a merged PR's head branch ref (`deleteRef`).
+    fn delete_pr_branch(
+        &self,
+        req: DeleteRefRequest,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
 }
 
 /// Notifications per page of `GET /notifications`.

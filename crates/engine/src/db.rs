@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 14;
+const CACHE_SCHEMA_VERSION: i64 = 15;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -217,7 +217,6 @@ CREATE TABLE inbox_check_state (
     active_occurrence TEXT,
     episode INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (pr_id, head_oid)
-
 ) STRICT;
 
 -- Actions workflows per repository (milestone 9).
@@ -293,6 +292,133 @@ CREATE TABLE actions_run_transition (
     active INTEGER NOT NULL,
     head_sha TEXT NOT NULL,
     head_branch TEXT NOT NULL
+) STRICT;
+
+-- Pull requests (milestone 7). Closed and merged PRs stay readable by ID.
+CREATE TABLE pull_request (
+    node_id TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    repo_id TEXT NOT NULL DEFAULT '',
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    author_login TEXT NOT NULL,
+    author_avatar_url TEXT NOT NULL DEFAULT '',
+    author_is_bot INTEGER NOT NULL DEFAULT 0,
+    labels TEXT NOT NULL DEFAULT '[]',
+    state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')),
+    is_draft INTEGER NOT NULL DEFAULT 0,
+    head_oid TEXT NOT NULL DEFAULT '',
+    head_ref_name TEXT NOT NULL DEFAULT '',
+    head_ref_id TEXT,
+    head_repo TEXT,
+    head_repo_id TEXT,
+    base_ref_name TEXT NOT NULL DEFAULT '',
+    is_head_default_branch INTEGER NOT NULL DEFAULT 0,
+    head_branch_deleted INTEGER NOT NULL DEFAULT 0,
+    default_merge_method TEXT NOT NULL DEFAULT 'merge',
+    review_decision TEXT NOT NULL DEFAULT 'none',
+    requested_reviewers TEXT NOT NULL DEFAULT '[]',
+    check_rollup TEXT NOT NULL DEFAULT 'none',
+    merge_eligibility TEXT NOT NULL DEFAULT 'unknown',
+    url TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    merged_at TEXT,
+    closed_at TEXT,
+    UNIQUE (repo, number)
+) STRICT;
+
+CREATE INDEX pull_request_by_repo ON pull_request (repo, state, updated_at);
+
+-- Closing issue references for each PR (milestone 7).
+CREATE TABLE linked_pr (
+    issue_id TEXT NOT NULL,
+    pr_id TEXT NOT NULL,
+    PRIMARY KEY (issue_id, pr_id)
+) STRICT;
+
+CREATE INDEX linked_pr_by_pr ON linked_pr (pr_id);
+
+-- Reviews on a PR, tied to their reviewed commit OID.
+CREATE TABLE pr_review (
+    node_id TEXT PRIMARY KEY,
+    pr_id TEXT NOT NULL,
+    author_login TEXT NOT NULL,
+    author_avatar_url TEXT NOT NULL DEFAULT '',
+    author_is_bot INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    commit_oid TEXT NOT NULL DEFAULT '',
+    submitted_at TEXT NOT NULL DEFAULT ''
+) STRICT;
+
+CREATE INDEX pr_review_by_pr ON pr_review (pr_id, submitted_at);
+
+-- Conversation comments on a PR.
+CREATE TABLE pr_comment (
+    node_id TEXT PRIMARY KEY,
+    database_id INTEGER NOT NULL DEFAULT 0,
+    pr_id TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    author_login TEXT NOT NULL,
+    author_avatar_url TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX pr_comment_by_pr ON pr_comment (pr_id, created_at);
+
+-- Timeline events on a PR.
+CREATE TABLE pr_timeline (
+    node_id TEXT PRIMARY KEY,
+    pr_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    actor_login TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX pr_timeline_by_pr ON pr_timeline (pr_id, created_at);
+
+-- Changed files on a PR.
+CREATE TABLE pr_file (
+    pr_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    additions INTEGER NOT NULL DEFAULT 0,
+    deletions INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'modified',
+    PRIMARY KEY (pr_id, path)
+) STRICT;
+
+-- Check runs and commit statuses keyed by (repo, head_oid, context_key).
+-- A new head_oid detaches old checks immediately.
+CREATE TABLE check_context (
+    repo TEXT NOT NULL,
+    head_oid TEXT NOT NULL,
+    context_key TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('check_run', 'status_context')),
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    conclusion TEXT NOT NULL,
+    details_url TEXT,
+    provider TEXT NOT NULL DEFAULT '',
+    check_run_id INTEGER,
+    check_suite_id INTEGER,
+    actions_job TEXT,
+    step_info TEXT NOT NULL,
+    retry_capability TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (repo, head_oid, context_key)
+) STRICT;
+
+-- Typed facts emitted by PR and check readers for Milestone 8 (Inbox).
+CREATE TABLE pr_fact (
+    fact_key TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    occurred_at TEXT NOT NULL
 ) STRICT;";
 
 /// `state.db` migrations, in order. `PRAGMA user_version` is the number already applied.

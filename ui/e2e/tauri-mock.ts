@@ -60,6 +60,23 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   edit_release_draft: true,
   publish_release: null,
   discard_release_draft: null,
+  // Pull requests: the engine told what is on screen and who the agents are; no detail read yet;
+  // empty drafts; writes queued.
+  set_visible_prs: null,
+  set_known_agents: null,
+  pr_detail: null,
+  request_pr_detail: null,
+  pr_checks: [],
+  pr_comment_draft: "",
+  set_pr_comment_draft: null,
+  pr_review_draft: "",
+  set_pr_review_draft: null,
+  post_pr_comment: null,
+  submit_pr_review: null,
+  set_pr_draft: true,
+  retry_failed_check: true,
+  merge_pr: true,
+  delete_pr_branch: true,
 };
 
 /** One command call the page made, with its arguments. */
@@ -137,7 +154,7 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
             throw (answer as Failure).$error;
           }
           state.answeredAt[cmd] = performance.now();
-          // A snapshot written before comments/releases existed holds none.
+          // A snapshot written before comments, releases or pull requests existed holds none.
           if ((cmd === "snapshot" || cmd === "fetch") && answer !== null && typeof answer === "object") {
             const obj = answer as Record<string, unknown>;
             return {
@@ -145,6 +162,7 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
               releases: [],
               tags: [],
               milestones: [],
+              pull_requests: [],
               ...obj,
             };
           }
@@ -196,6 +214,7 @@ export const EMPTY_SNAPSHOT = {
   releases: [],
   tags: [],
   milestones: [],
+  pull_requests: [],
 };
 
 /** Comment `id` on issue `number` of kuxyy/pard as `snapshot` and `fetch` return it. */

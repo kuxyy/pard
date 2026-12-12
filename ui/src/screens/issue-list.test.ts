@@ -54,7 +54,7 @@ const label = (name: string) => ({ name, color: "d73a4a" });
 const shape = (rows: Row[]) => rows.map((r) => (r.kind === "group" ? `[${r.name} ${r.count}]` : r.item.key));
 
 test("an issue takes Status and Priority from the first chosen Project that holds it", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1), issue(2), issue(3)],
     project_items: [
       item(1, "PVT_b", { Status: "Done", Priority: "P2" }),
@@ -144,7 +144,7 @@ const PORTUGUESE = project("PVT_pt", "teste marco 0", {
 });
 
 test("an issue reads status, priority and cycle through its Project's mapped fields", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1), issue(2), issue(3), issue(4)],
     project_items: [
       item(1, "PVT_pt", { Status: "Em andamento", Prioridade: "Alta", Ciclo: "Ciclo 2", Priority: "P0" }),
@@ -170,7 +170,7 @@ test("an issue reads status, priority and cycle through its Project's mapped fie
 });
 
 test("a Project with no priority or cycle field gives its issues none, whatever the fields are named", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1)],
     project_items: [item(1, "PVT_x", { Status: "Todo", Priority: "P0", Iteration: "Cycle 4" })],
     projects: [project("PVT_x", "No priority", { status: [["Todo", "Todo"]], priorityName: null })],
@@ -266,7 +266,7 @@ test("the cycle filter keeps any cycle, no cycle or one cycle, and its menu foll
 });
 
 test("mapped priority options order the priority menu by level", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1), issue(2), issue(3)],
     project_items: [
       item(1, "PVT_pt", { Prioridade: "Baixa" }),
@@ -417,7 +417,7 @@ test("E edits the focused issue, C creates one, and Shift+C closes or reopens", 
 
 test("a new issue reads #new, and its own change shows before its item's", () => {
   assert.equal(numberLabel({ repo: "kuxyy/pard", number: 0 }), "pard#new");
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1, { write: { state: "Rejected", reason: "locked" } }), issue(2)],
     project_items: [{ ...item(1, "PVT_a", { Status: "Todo" }), write: { state: "Pending" } }, { ...item(2, "PVT_a", {}), write: { state: "Pending" } }],
     projects: [],
@@ -444,7 +444,7 @@ test("project scope filter keeps all, no-project, or one Project and uses that P
     status: [["Queued", "Todo"], ["Shipped", "Done"]],
     priority: [["Low", "Low"]],
   });
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1), issue(2), issue(3)],
     project_items: [
       item(1, "PVT_a", { Status: "In progress", Priority: "P0" }),

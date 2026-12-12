@@ -220,7 +220,13 @@ pub(crate) fn propose(
         | Action::CreateReleaseDraft { .. }
         | Action::EditReleaseDraft { .. }
         | Action::PublishRelease { .. }
-        | Action::DiscardReleaseDraft { .. } => Ok(Changed::default()),
+        | Action::DiscardReleaseDraft { .. }
+        | Action::PostPrComment { .. }
+        | Action::SubmitPrReview { .. }
+        | Action::SetPrDraft { .. }
+        | Action::RetryFailedCheck { .. }
+        | Action::MergePr { .. }
+        | Action::DeletePrBranch { .. } => Ok(Changed::default()),
     }
 }
 

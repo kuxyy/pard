@@ -212,6 +212,21 @@ export const commands = {
 	actionsRerunWorkflowRun: (repo: string, runId: string, observedAttempt: number, failedOnly: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string>("actions_rerun_workflow_run", { repo, runId, observedAttempt, failedOnly }, options),
 	/** Validates and queues a cancellation for an active run attempt. Returns the action ID. */
 	actionsCancelWorkflowRun: (repo: string, runId: string, observedAttempt: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("actions_cancel_workflow_run", { repo, runId, observedAttempt }, options),
+	prDetail: (prId: string, options?: InvokeOptions) => __TAURI_INVOKE<PullRequestDetailView_Serialize | null>("pr_detail", { prId }, options),
+	requestPrDetail: (prId: string, collection: PrDetailCollectionView, cursor: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("request_pr_detail", { prId, collection, cursor }, options),
+	setVisiblePrs: (prIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_visible_prs", { prIds }, options),
+	setKnownAgents: (agents: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_known_agents", { agents }, options),
+	prChecks: (repo: string, headOid: string, options?: InvokeOptions) => __TAURI_INVOKE<CheckContextView_Serialize[]>("pr_checks", { repo, headOid }, options),
+	prCommentDraft: (prId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("pr_comment_draft", { prId }, options),
+	setPrCommentDraft: (prId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_pr_comment_draft", { prId, body }, options),
+	prReviewDraft: (prId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("pr_review_draft", { prId }, options),
+	setPrReviewDraft: (prId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_pr_review_draft", { prId, body }, options),
+	postPrComment: (prId: string, localId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("post_pr_comment", { prId, localId, body }, options),
+	submitPrReview: (prId: string, localId: string, headOid: string, event: ReviewEventView, body: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("submit_pr_review", { prId, localId, headOid, event, body }, options),
+	setPrDraft: (prId: string, isDraft: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_pr_draft", { prId, isDraft }, options),
+	retryFailedCheck: (prId: string, headOid: string, target: RetryCheckTargetView, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("retry_failed_check", { prId, headOid, target }, options),
+	mergePr: (prId: string, expectedHeadOid: string, method: MergeMethodView | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("merge_pr", { prId, expectedHeadOid, method }, options),
+	deletePrBranch: (prId: string, headRepo: string, headRefId: string, headRefName: string, expectedHeadOid: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_pr_branch", { prId, headRepo, headRefId, headRefName, expectedHeadOid }, options),
 };
 
 /** Events */
@@ -287,6 +302,24 @@ export type ActionsCommandStatusView_Serialize = {
 	state: string,
 	reason: string | null,
 	updated_at: number | null,
+};
+
+export type ActionsJobRefView = ActionsJobRefView_Serialize | ActionsJobRefView_Deserialize;
+
+export type ActionsJobRefView_Deserialize = {
+	repo: string,
+	/**  Ids in decimal: Actions ids are past `u32::MAX` and JavaScript numbers lose them. */
+	run_id: string,
+	job_id: string,
+	check_suite_id?: string | null,
+};
+
+export type ActionsJobRefView_Serialize = {
+	repo: string,
+	/**  Ids in decimal: Actions ids are past `u32::MAX` and JavaScript numbers lose them. */
+	run_id: string,
+	job_id: string,
+	check_suite_id: string | null,
 };
 
 export type ActionsJobStepView = ActionsJobStepView_Serialize | ActionsJobStepView_Deserialize;
@@ -528,6 +561,50 @@ export type Changed = {
 	ids: string[],
 };
 
+export type CheckContextView = CheckContextView_Serialize | CheckContextView_Deserialize;
+
+export type CheckContextView_Deserialize = {
+	repo: string,
+	head_oid: string,
+	context_key: string,
+	kind: string,
+	name: string,
+	status: string,
+	conclusion: string,
+	details_url?: string | null,
+	provider: string,
+	actions_job?: ActionsJobRefView_Deserialize | null,
+	step_info: CheckStepInfoView,
+	retry_capability: CheckRetryCapabilityView,
+	updated_at: string,
+};
+
+export type CheckContextView_Serialize = {
+	repo: string,
+	head_oid: string,
+	context_key: string,
+	kind: string,
+	name: string,
+	status: string,
+	conclusion: string,
+	details_url: string | null,
+	provider: string,
+	actions_job: ActionsJobRefView_Serialize | null,
+	step_info: CheckStepInfoView,
+	retry_capability: CheckRetryCapabilityView,
+	updated_at: string,
+};
+
+export type CheckRetryCapabilityView = { kind: "ActionsRun"; run_id: string } | { kind: "CheckSuite"; check_suite_id: string } | { kind: "Unsupported" };
+
+export type CheckStepInfoView = { kind: "NotApplicableExternal" } | { kind: "Available"; failed_steps: FailedStepView[] } | { kind: "MissingSteps" } | { kind: "Pending" } | { kind: "Failed"; error: string };
+
+export type CollectionLoadStateView = CollectionLoadStateView_Serialize | CollectionLoadStateView_Deserialize;
+
+export type CollectionLoadStateView_Deserialize = { state: "Idle" } | { state: "Loading" } | { state: "Partial"; next_cursor?: string | null } | { state: "Complete" } | { state: "Failed"; error: string };
+
+export type CollectionLoadStateView_Serialize = { state: "Idle" } | { state: "Loading" } | { state: "Partial"; next_cursor: string | null } | { state: "Complete" } | { state: "Failed"; error: string };
+
 /**
  *  A comment on an issue. Its issue is `repo` and `issue_number`, so the UI finds it by key
  *  (`owner/name#12`).
@@ -675,7 +752,15 @@ export type Entity = "Issues" | "ProjectItems" |
 /**  Release comparison previews updated by `advance` (M10). */
 "ReleaseComparisons" | 
 /**  Release generated notes updated by `advance` (M10). */
-"ReleaseNotes" | "ActionsWorkflows" | "ActionsRuns" | "ActionsCommands" | "ActionsTransitions";
+"ReleaseNotes" | "ActionsWorkflows" | "ActionsRuns" | "ActionsCommands" | "ActionsTransitions" | 
+/**  Pull requests read or updated, or whose checks, reviews or comments changed. */
+"PullRequests";
+
+export type FailedStepView = {
+	name: string,
+	number: number,
+	conclusion: string,
+};
 
 export type FieldIterationView = {
 	id: string,
@@ -993,6 +1078,8 @@ export type MappedStatusOptionView = {
 	meaning: StatusMeaningView,
 };
 
+export type MergeMethodView = "Merge" | "Squash" | "Rebase";
+
 export type MilestoneCandidateView = {
 	node_id: string,
 	number: number,
@@ -1030,6 +1117,84 @@ export type NewIssueProjectView_Serialize = {
 	project_id: string,
 	status_option_id: string | null,
 	priority_option_id: string | null,
+};
+
+export type PrAuthorView = {
+	login: string,
+	avatar_url: string,
+	is_bot: boolean,
+};
+
+export type PrCommentView = PrCommentView_Serialize | PrCommentView_Deserialize;
+
+export type PrCommentView_Deserialize = {
+	node_id: string,
+	pr_id: string,
+	repo: string,
+	pr_number: number,
+	author_login: string,
+	author_avatar_url: string,
+	body: string,
+	created_at: string,
+	updated_at: string,
+	write?: CommentWriteView | null,
+};
+
+export type PrCommentView_Serialize = {
+	node_id: string,
+	pr_id: string,
+	repo: string,
+	pr_number: number,
+	author_login: string,
+	author_avatar_url: string,
+	body: string,
+	created_at: string,
+	updated_at: string,
+	write: CommentWriteView | null,
+};
+
+export type PrDetailCollectionView = "Reviews" | "Comments" | "Timeline" | "Files" | "Checks";
+
+export type PrFileView = {
+	path: string,
+	additions: number,
+	deletions: number,
+	status: string,
+};
+
+/**  The PR list's groups, in the order the list shows them. */
+export type PrGroupView = "Draft" | "FailingChecks" | "ChangesRequested" | "ReadyToMerge" | "Approved" | "WaitingForReview";
+
+export type PrReviewView = PrReviewView_Serialize | PrReviewView_Deserialize;
+
+export type PrReviewView_Deserialize = {
+	node_id: string,
+	pr_id: string,
+	author: PrAuthorView,
+	state: string,
+	body: string,
+	commit_oid: string,
+	submitted_at: string,
+	write?: ItemWriteView | null,
+};
+
+export type PrReviewView_Serialize = {
+	node_id: string,
+	pr_id: string,
+	author: PrAuthorView,
+	state: string,
+	body: string,
+	commit_oid: string,
+	submitted_at: string,
+	write: ItemWriteView | null,
+};
+
+export type PrTimelineEventView = {
+	node_id: string,
+	kind: string,
+	actor_login: string,
+	detail: string,
+	created_at: string,
 };
 
 /**  How the UI draws priority (a preference kept by the engine). */
@@ -1223,6 +1388,100 @@ export type ProjectView_Serialize = {
 	 *  A Project created or adapted in pard and not settled yet, or the last such change
 	 *  GitHub refused.
 	 */
+	write: ItemWriteView | null,
+};
+
+export type PullRequestDetailView = PullRequestDetailView_Serialize | PullRequestDetailView_Deserialize;
+
+export type PullRequestDetailView_Deserialize = {
+	summary: PullRequestSummaryView_Deserialize,
+	body: string,
+	reviews: PrReviewView_Deserialize[],
+	comments: PrCommentView_Deserialize[],
+	timeline: PrTimelineEventView[],
+	files: PrFileView[],
+	checks: CheckContextView_Deserialize[],
+	load_states: { [key in string]: CollectionLoadStateView_Deserialize },
+};
+
+export type PullRequestDetailView_Serialize = {
+	summary: PullRequestSummaryView_Serialize,
+	body: string,
+	reviews: PrReviewView_Serialize[],
+	comments: PrCommentView_Serialize[],
+	timeline: PrTimelineEventView[],
+	files: PrFileView[],
+	checks: CheckContextView_Serialize[],
+	load_states: { [key in string]: CollectionLoadStateView_Serialize },
+};
+
+export type PullRequestSummaryView = PullRequestSummaryView_Serialize | PullRequestSummaryView_Deserialize;
+
+export type PullRequestSummaryView_Deserialize = {
+	node_id: string,
+	repo: string,
+	repo_id: string,
+	number: number,
+	title: string,
+	author: PrAuthorView,
+	labels: LabelView[],
+	state: string,
+	is_draft: boolean,
+	head_oid: string,
+	head_ref_name: string,
+	head_ref_id?: string | null,
+	head_repo?: string | null,
+	head_repo_id?: string | null,
+	base_ref_name: string,
+	is_head_default_branch: boolean,
+	head_branch_deleted: boolean,
+	default_merge_method: MergeMethodView,
+	review_decision: string,
+	requested_reviewers: RequestedReviewerView[],
+	check_rollup: string,
+	merge_eligibility: string,
+	/**  The open group, by the engine's first-match order; `None` once closed or merged. */
+	group?: PrGroupView | null,
+	closing_issue_ids: string[],
+	url: string,
+	created_at: string,
+	updated_at: string,
+	merged_at?: string | null,
+	closed_at?: string | null,
+	write?: ItemWriteView | null,
+};
+
+export type PullRequestSummaryView_Serialize = {
+	node_id: string,
+	repo: string,
+	repo_id: string,
+	number: number,
+	title: string,
+	author: PrAuthorView,
+	labels: LabelView[],
+	state: string,
+	is_draft: boolean,
+	head_oid: string,
+	head_ref_name: string,
+	head_ref_id: string | null,
+	head_repo: string | null,
+	head_repo_id: string | null,
+	base_ref_name: string,
+	is_head_default_branch: boolean,
+	head_branch_deleted: boolean,
+	default_merge_method: MergeMethodView,
+	review_decision: string,
+	requested_reviewers: RequestedReviewerView[],
+	check_rollup: string,
+	merge_eligibility: string,
+	/**  The open group, by the engine's first-match order; `None` once closed or merged. */
+	group: PrGroupView | null,
+	closing_issue_ids: string[],
+	url: string,
+	created_at: string,
+	updated_at: string,
+	merged_at: string | null,
+	closed_at: string | null,
 	write: ItemWriteView | null,
 };
 
@@ -1445,6 +1704,18 @@ export type RepoMilestoneView_Serialize = {
 	updated_at: string,
 };
 
+export type RequestedReviewerView = {
+	login: string,
+	avatar_url: string,
+	is_team: boolean,
+};
+
+export type RetryCheckTargetView = 
+/**  `run_id` in decimal: Actions ids are past `u32::MAX` and JavaScript numbers lose them. */
+{ kind: "ActionsRun"; run_id: string } | { kind: "CheckSuite"; check_suite_id: string };
+
+export type ReviewEventView = "Approve" | "RequestChanges";
+
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
 export type SnapshotView = SnapshotView_Serialize | SnapshotView_Deserialize;
 
@@ -1472,6 +1743,8 @@ export type SnapshotView_Deserialize = {
 	actions_commands?: ActionsCommandStatusView_Deserialize[],
 	/**  Typed Actions run failure/stuck transitions for M8 Inbox. */
 	actions_transitions?: ActionsRunTransitionView[],
+	/**  The chosen repositories' pull request summaries, closed and merged ones included. */
+	pull_requests: PullRequestSummaryView_Deserialize[],
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
@@ -1498,6 +1771,8 @@ export type SnapshotView_Serialize = {
 	actions_commands?: ActionsCommandStatusView_Serialize[],
 	/**  Typed Actions run failure/stuck transitions for M8 Inbox. */
 	actions_transitions?: ActionsRunTransitionView[],
+	/**  The chosen repositories' pull request summaries, closed and merged ones included. */
+	pull_requests: PullRequestSummaryView_Serialize[],
 };
 
 /**  Repositories as `owner/name`, Projects by `node_id` with their title. */

@@ -34,6 +34,7 @@ pub(crate) mod batch;
 pub(crate) mod comments;
 pub(crate) mod notifications;
 pub(crate) mod projects;
+pub(crate) mod prs;
 pub(crate) mod releases;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -210,6 +211,18 @@ pub(crate) enum Mutation {
     PublishRelease(releases::PublishDraft),
     /// Actions control command (dispatch, re-run, cancel).
     Actions(crate::actions::send::ActionsMutation),
+    /// Posts a comment on a pull request (`send::prs`).
+    PostPrComment(prs::PostPrComment),
+    /// Submits an approve or request-changes review on a pull request (`send::prs`).
+    SubmitPrReview(prs::SubmitPrReview),
+    /// Converts a PR to draft or marks it ready for review (`send::prs`).
+    SetPrDraft(prs::SetPrDraft),
+    /// Retries failed jobs of an Actions run or re-requests a check suite (`send::prs`).
+    RetryFailedCheck(prs::RetryFailedCheck),
+    /// Merges a pull request with expected head OID precondition (`send::prs`).
+    MergePr(prs::MergePr),
+    /// Deletes a merged PR's head branch (`send::prs`).
+    DeletePrBranch(prs::DeletePrBranch),
 }
 
 impl Mutation {
@@ -243,6 +256,19 @@ impl Mutation {
             Mutation::CreateReleaseDraft(c) => Some(&c.temporary_id),
             Mutation::EditReleaseDraft(e) => Some(&e.release_id),
             Mutation::PublishRelease(p) => Some(&p.release_id),
+            _ => None,
+        }
+    }
+
+    /// The pull request it changes, if any.
+    pub(crate) fn pr_id(&self) -> Option<&str> {
+        match self {
+            Mutation::PostPrComment(m) => Some(&m.pr_id),
+            Mutation::SubmitPrReview(m) => Some(&m.pr_id),
+            Mutation::SetPrDraft(m) => Some(&m.pr_id),
+            Mutation::RetryFailedCheck(m) => Some(&m.pr_id),
+            Mutation::MergePr(m) => Some(&m.pr_id),
+            Mutation::DeletePrBranch(m) => Some(&m.pr_id),
             _ => None,
         }
     }
@@ -333,6 +359,7 @@ impl Mutation {
                 | Mutation::CreateField(_)
                 | Mutation::CreateReleaseDraft(_)
                 | Mutation::PublishRelease(_)
+                | Mutation::PostPrComment(_)
         )
     }
 
@@ -465,7 +492,13 @@ impl Mutation {
             | Mutation::CreateReleaseDraft(_)
             | Mutation::EditReleaseDraft(_)
             | Mutation::PublishRelease(_)
-            | Mutation::Actions(_) => {}
+            | Mutation::Actions(_)
+            | Mutation::PostPrComment(_)
+            | Mutation::SubmitPrReview(_)
+            | Mutation::SetPrDraft(_)
+            | Mutation::RetryFailedCheck(_)
+            | Mutation::MergePr(_)
+            | Mutation::DeletePrBranch(_) => {}
         }
         Some(renamed)
     }
@@ -641,6 +674,42 @@ pub enum Action {
     },
     /// Discards a local/refused release draft and its unsent state (M10).
     DiscardReleaseDraft { repo: RepoRef, release_id: String },
+    /// Posts a conversation comment on a pull request.
+    PostPrComment {
+        pr_id: String,
+        local_id: String,
+        body: String,
+    },
+    /// Submits an approve or request-changes review on a pull request.
+    SubmitPrReview {
+        pr_id: String,
+        local_id: String,
+        head_oid: String,
+        event: crate::prs::ReviewEvent,
+        body: String,
+    },
+    /// Converts a pull request to draft or marks it ready for review.
+    SetPrDraft { pr_id: String, is_draft: bool },
+    /// Retries a supported failed check (Actions run failed jobs or check suite re-request).
+    RetryFailedCheck {
+        pr_id: String,
+        head_oid: String,
+        target: crate::prs::RetryCheckTarget,
+    },
+    /// Merges a pull request with expected head OID precondition and optional merge method.
+    MergePr {
+        pr_id: String,
+        expected_head_oid: String,
+        method: Option<crate::prs::MergeMethod>,
+    },
+    /// Deletes a merged PR's head branch on a separate request.
+    DeletePrBranch {
+        pr_id: String,
+        head_repo: RepoRef,
+        head_ref_id: String,
+        head_ref_name: String,
+        expected_head_oid: String,
+    },
 }
 
 /// Why an action was not taken. Nothing was queued.
@@ -683,12 +752,12 @@ pub enum ActionError {
     NoRepository,
     #[error("this Project already has a {0} field")]
     FieldExists(String),
+    #[error("{0}")]
+    Invalid(String),
     #[error("the Project is not created on GitHub yet; try again once it is")]
     ProjectNotCreatedYet(String),
     #[error("{0} cannot be both added and removed in the same action")]
     ConflictingChange(String),
-    #[error("{0}")]
-    Invalid(String),
     #[error("the release {0} is not in the local copy")]
     UnknownRelease(String),
     #[error("{0}")]
@@ -1802,6 +1871,14 @@ pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Ans
         Mutation::Actions(_) => Err(GithubError::Unexpected(
             "an Actions command is sent by actions::send".into(),
         )),
+        Mutation::PostPrComment(_)
+        | Mutation::SubmitPrReview(_)
+        | Mutation::SetPrDraft(_)
+        | Mutation::RetryFailedCheck(_)
+        | Mutation::MergePr(_)
+        | Mutation::DeletePrBranch(_) => Err(GithubError::Unexpected(
+            "a PR write is sent by send::prs".into(),
+        )),
     }
 }
 
@@ -1851,6 +1928,10 @@ async fn send_each(
                 Mutation::PostComment(post) => {
                     let entry = Sending { id, attempts, now };
                     comments::look_up(github, storage, budget, sent, entry, post).await?
+                }
+                Mutation::PostPrComment(post) => {
+                    let entry = Sending { id, attempts, now };
+                    prs::look_up(github, storage, budget, sent, entry, post).await?
                 }
                 project @ (Mutation::CreateProject(_) | Mutation::CreateField(_)) => {
                     let entry = Sending { id, attempts, now };
@@ -1962,6 +2043,14 @@ async fn send_each(
                         }
                     }
                 }
+            }
+            pr @ (Mutation::PostPrComment(_)
+            | Mutation::SubmitPrReview(_)
+            | Mutation::SetPrDraft(_)
+            | Mutation::RetryFailedCheck(_)
+            | Mutation::MergePr(_)
+            | Mutation::DeletePrBranch(_)) => {
+                prs::send(github, storage, budget, sent, entry, pr).await?
             }
             other if batch::is_batchable(&other) => {
                 batch::send_batch(github, storage, budget, sent, entry, other).await?
@@ -2558,7 +2647,13 @@ pub(super) fn settled_without_sending(
         | Mutation::CreateReleaseDraft(_)
         | Mutation::EditReleaseDraft(_)
         | Mutation::PublishRelease(_)
-        | Mutation::Actions(_) => return Ok(false),
+        | Mutation::Actions(_)
+        | Mutation::PostPrComment(_)
+        | Mutation::SubmitPrReview(_)
+        | Mutation::SetPrDraft(_)
+        | Mutation::RetryFailedCheck(_)
+        | Mutation::MergePr(_)
+        | Mutation::DeletePrBranch(_) => return Ok(false),
     };
     if remote == mutation.target_text() {
         write_queue::remove(&storage.state, id)?;

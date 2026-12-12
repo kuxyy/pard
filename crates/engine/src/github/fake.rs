@@ -14,7 +14,9 @@ use super::{
     ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
 };
 use super::{
-    CreatedProject, CreatedProjectQuery, FieldOptions, NewField, NewProject, RepositoryLink,
+    CreatedProject, CreatedProjectQuery, DeleteRefRequest, FieldOptions, MergePrRequest, NewField,
+    NewPrReview, NewProject, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
+    PullRequestsQuery, RepositoryLink, SubmittedPrReview,
 };
 use crate::clock::Clock;
 use crate::model::{
@@ -25,6 +27,7 @@ use crate::model::{
 pub mod actions;
 mod notifications;
 mod projects;
+mod prs;
 mod releases;
 
 #[derive(Default)]
@@ -95,6 +98,8 @@ struct State {
     releases: BTreeMap<RepoRef, releases::RepoReleases>,
     /// Actions state (`fake::actions`).
     actions: actions::ActionsState,
+    /// Pull requests, reviews, checks, and Actions job steps (`fake::prs`).
+    prs: prs::PrStateStore,
     /// Monotonic revisions for O(1) 304 ETag caching across unchanged polls.
     project_rev: u64,
     write_rev: u64,
@@ -136,6 +141,10 @@ impl FakeGithub {
         fake
     }
 
+    fn require_signed_in(&self) -> Result<Viewer, GithubError> {
+        self.lock().viewer.clone().ok_or(GithubError::Unauthorized)
+    }
+
     /// A repository with no issues yet.
     pub fn put_repo(&self, repo: RepoRef) {
         self.lock().repos.entry(repo).or_default();
@@ -149,6 +158,102 @@ impl FakeGithub {
     /// Sets the catalog of assignable users in `repo`, for `list_repo_options` and validation.
     pub fn put_repo_assignees(&self, repo: RepoRef, assignees: Vec<Assignee>) {
         self.lock().repos.entry(repo).or_default().assignees = assignees;
+    }
+
+    /// Inserts or replaces a pull request in `FakeGithub`.
+    pub fn put_pr(&self, pr: crate::prs::RemotePullRequest) {
+        let mut s = self.lock();
+        s.repos.entry(pr.repo.clone()).or_default();
+        s.prs.prs.insert(pr.node_id.clone(), pr);
+    }
+
+    /// Sets check contexts for `(repo, head_oid)`.
+    pub fn put_pr_checks(
+        &self,
+        repo: RepoRef,
+        head_oid: &str,
+        checks: Vec<crate::prs::CheckContext>,
+    ) {
+        self.lock()
+            .prs
+            .checks
+            .insert((repo.full_name(), head_oid.to_string()), checks);
+    }
+
+    /// Sets reviews for a PR.
+    pub fn put_pr_reviews(&self, pr_id: &str, reviews: Vec<crate::prs::PrReview>) {
+        self.lock().prs.reviews.insert(pr_id.to_string(), reviews);
+    }
+
+    /// Sets conversation comments for a PR.
+    pub fn put_pr_comments(&self, pr_id: &str, comments: Vec<crate::prs::PrComment>) {
+        self.lock().prs.comments.insert(pr_id.to_string(), comments);
+    }
+
+    /// Sets timeline events for a PR.
+    pub fn put_pr_timeline(&self, pr_id: &str, events: Vec<crate::prs::PrTimelineEvent>) {
+        self.lock().prs.timeline.insert(pr_id.to_string(), events);
+    }
+
+    /// Sets changed files for a PR.
+    pub fn put_pr_files(&self, pr_id: &str, files: Vec<crate::prs::PrFile>) {
+        self.lock().prs.files.insert(pr_id.to_string(), files);
+    }
+
+    /// Sets failed steps returned by `read_actions_job_steps` for `job_id`.
+    pub fn put_actions_job_steps(&self, job_id: u64, steps: Vec<crate::prs::FailedStep>) {
+        self.lock().prs.job_steps.insert(job_id, steps);
+    }
+
+    /// Makes `list_pull_requests` return `GatewayTimeout` whenever `per_page > max_per_page`.
+    pub fn fail_pr_page_over(&self, repo: RepoRef, max_per_page: u32) {
+        self.lock().prs.max_page_size.insert(repo, max_per_page);
+    }
+
+    /// Sets the page size for PR detail collections in tests.
+    pub fn set_pr_detail_page_size(&self, size: usize) {
+        self.lock().prs.detail_page_size = Some(size);
+    }
+
+    /// Scripts a merge refusal for `pr_id`.
+    pub fn set_pr_merge_refusal(&self, pr_id: &str, reason: &str) {
+        self.lock()
+            .prs
+            .merge_refusals
+            .insert(pr_id.to_string(), reason.to_string());
+    }
+
+    /// Scripts a branch deletion refusal for `ref_id`.
+    pub fn set_pr_branch_delete_refusal(&self, ref_id: &str, reason: &str) {
+        self.lock()
+            .prs
+            .branch_delete_refusals
+            .insert(ref_id.to_string(), reason.to_string());
+    }
+
+    /// Recorded `rerun_failed_actions_jobs` calls `(repo, run_id)`.
+    pub fn rerun_actions_calls(&self) -> Vec<(RepoRef, u64)> {
+        self.lock().prs.rerun_calls.clone()
+    }
+
+    /// Recorded `rerequest_check_suite` calls `(repo, check_suite_id)`.
+    pub fn rerequest_suite_calls(&self) -> Vec<(RepoRef, u64)> {
+        self.lock().prs.rerequest_suite_calls.clone()
+    }
+
+    /// Current PR comments stored in `FakeGithub` for `pr_id`.
+    pub fn pr_comments(&self, pr_id: &str) -> Vec<crate::prs::PrComment> {
+        self.lock()
+            .prs
+            .comments
+            .get(pr_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Current PR stored in `FakeGithub` by `pr_id`.
+    pub fn pr(&self, pr_id: &str) -> Option<crate::prs::RemotePullRequest> {
+        self.lock().prs.prs.get(pr_id).cloned()
     }
 
     /// Makes `list_available` page every `size` repositories, to test paging.
@@ -1301,7 +1406,7 @@ impl Github for FakeGithub {
             self.scripted_failure("list_comments_of_issue", &query.repo)?;
             let usage = Usage::rest(1);
             self.charge("list_comments_of_issue", usage);
-            let comments: Vec<Comment> = self
+            let mut comments: Vec<Comment> = self
                 .comments_on(&query.repo, query.issue_number)
                 .into_iter()
                 .filter(|c| {
@@ -1311,6 +1416,21 @@ impl Github for FakeGithub {
                         .is_none_or(|s| c.updated_at.as_str() >= s)
                 })
                 .collect();
+            {
+                let s = self.lock();
+                if let Some(repo) = s.repos.get(&query.repo) {
+                    for c in repo.pull_request_comments.values() {
+                        if c.issue_number == query.issue_number
+                            && query
+                                .since
+                                .as_deref()
+                                .is_none_or(|since| c.updated_at.as_str() >= since)
+                        {
+                            comments.push(c.clone());
+                        }
+                    }
+                }
+            }
             self.lock()
                 .read_ids
                 .extend(comments.iter().map(|c| c.node_id.clone()));
@@ -1587,6 +1707,169 @@ impl Github for FakeGithub {
             self.lock()
                 .actions
                 .get_signed_url_range(signed_url, start, end, max_bytes)
+        })
+    }
+
+    fn list_pull_requests(
+        &self,
+        query: PullRequestsQuery,
+    ) -> BoxFuture<'_, Result<Metered<PullRequestsPage>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            self.scripted_failure("list_pull_requests", &query.repo)?;
+            // GitHub answers 404 for a repository the token cannot see; it still counts.
+            if !self.lock().repos.contains_key(&query.repo) {
+                self.charge("list_pull_requests", Usage::graphql(1));
+                return Err(GithubError::NotFound(query.repo.full_name()));
+            }
+            let res = self.lock().prs.list_pull_requests(&query)?;
+            self.charge("list_pull_requests", res.usage);
+            Ok(res)
+        })
+    }
+
+    fn read_pr_head_checks(
+        &self,
+        pr_ids: Vec<String>,
+    ) -> BoxFuture<'_, Result<Metered<Vec<PrHeadChecks>>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            let res = self.lock().prs.read_pr_head_checks(&pr_ids)?;
+            self.charge("read_pr_head_checks", res.usage);
+            Ok(res)
+        })
+    }
+
+    fn read_pr_detail_collection(
+        &self,
+        query: PrDetailQuery,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailCollectionPage>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            self.scripted_failure("read_pr_detail_collection", &query.repo)?;
+            let res = self.lock().prs.read_pr_detail_collection(&query)?;
+            self.charge("read_pr_detail_collection", res.usage);
+            Ok(res)
+        })
+    }
+
+    fn read_actions_job_steps(
+        &self,
+        job: crate::prs::ActionsJobRef,
+    ) -> BoxFuture<'_, Result<Metered<Vec<crate::prs::FailedStep>>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            let res = self.lock().prs.read_actions_job_steps(&job)?;
+            self.charge("read_actions_job_steps", res.usage);
+            Ok(res)
+        })
+    }
+
+    fn add_pr_comment(
+        &self,
+        pr_id: String,
+        body: String,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::PrComment>, GithubError>> {
+        Box::pin(async move {
+            let viewer = self.require_signed_in()?.login;
+            let mut s = self.lock();
+            let now = s.begin_write("add_pr_comment")?;
+            let (pr_comment, issue_comment) = s.prs.add_pr_comment(&pr_id, body, &viewer, now)?;
+            s.repos
+                .entry(issue_comment.repo.clone())
+                .or_default()
+                .pull_request_comments
+                .insert(issue_comment.node_id.clone(), issue_comment);
+            s.answer(pr_comment)
+        })
+    }
+
+    fn submit_pr_review(
+        &self,
+        review: NewPrReview,
+    ) -> BoxFuture<'_, Result<Metered<SubmittedPrReview>, GithubError>> {
+        Box::pin(async move {
+            let viewer = self.require_signed_in()?.login;
+            let mut s = self.lock();
+            let now = s.begin_write("submit_pr_review")?;
+            let res = s.prs.submit_pr_review(review, &viewer, now)?;
+            s.answer(res.value)
+        })
+    }
+
+    fn set_pr_draft(
+        &self,
+        pr_id: String,
+        is_draft: bool,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            let mut s = self.lock();
+            let now = s.begin_write("set_pr_draft")?;
+            let res = s.prs.set_pr_draft(&pr_id, is_draft, now)?;
+            s.answer(res.value)
+        })
+    }
+
+    fn rerun_failed_actions_jobs(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            let mut s = self.lock();
+            if let Some(error) = s.write_failures.pop_front() {
+                s.calls.push(("rerun_failed_actions_jobs", Usage::NONE));
+                return Err(error);
+            }
+            let res = s.prs.rerun_failed_actions_jobs(repo, run_id)?;
+            s.calls.push(("rerun_failed_actions_jobs", res.usage));
+            Ok(res)
+        })
+    }
+
+    fn rerequest_check_suite(
+        &self,
+        repo: RepoRef,
+        check_suite_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            let mut s = self.lock();
+            if let Some(error) = s.write_failures.pop_front() {
+                s.calls.push(("rerequest_check_suite", Usage::NONE));
+                return Err(error);
+            }
+            let res = s.prs.rerequest_check_suite(repo, check_suite_id)?;
+            s.calls.push(("rerequest_check_suite", res.usage));
+            Ok(res)
+        })
+    }
+
+    fn merge_pr(
+        &self,
+        req: MergePrRequest,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            let mut s = self.lock();
+            let now = s.begin_write("merge_pr")?;
+            let res = s.prs.merge_pr(req, now)?;
+            s.answer(res.value)
+        })
+    }
+
+    fn delete_pr_branch(
+        &self,
+        req: DeleteRefRequest,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            let mut s = self.lock();
+            let _ = s.begin_write("delete_pr_branch")?;
+            s.prs.delete_pr_branch(req)?;
+            s.answer(())
         })
     }
 }
