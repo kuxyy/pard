@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { loadStore, type Issue } from "../store/store.ts";
 import { issue, item, project, unreadProject } from "../test/fixtures.ts";
 import {
+  ambiguousRepos,
   buildRows,
   facets,
   filterIssues,
@@ -15,9 +16,11 @@ import {
   NO_CYCLE,
   NO_FILTERS,
   NO_PRIORITY,
+  NO_PROJECT,
   numberLabel,
   numberWidth,
   priorityLevel,
+  scopedProjectOrder,
   shortDate,
   statusTone,
   type ListIssue,
@@ -29,8 +32,21 @@ function listed(
   status: string | null = null,
   priority: string | null = null,
   cycle: string | null = null,
+  projectId: string | null = null,
+  projectIds: readonly string[] = projectId === null ? [] : [projectId],
 ): ListIssue {
-  return { issue, key: `${issue.repo}#${issue.number}`, status, priority, cycle, level: priorityLevel(priority), write: null };
+  return {
+    issue,
+    key: `${issue.repo}#${issue.number}`,
+    status,
+    priority,
+    cycle,
+    level: priorityLevel(priority),
+    write: null,
+    projectId,
+    projectTitle: null,
+    projectIds,
+  };
 }
 
 const label = (name: string) => ({ name, color: "d73a4a" });
@@ -417,4 +433,90 @@ test("the date shows month and day, and the year only when it is not the current
   assert.equal(shortDate("2026-12-09T00:00:00Z", now, "UTC"), "Dec 9");
   assert.equal(shortDate("2025-03-02T00:00:00Z", now, "UTC"), "Mar 2, 2025");
   assert.equal(shortDate("not a date", now, "UTC"), "");
+});
+
+test("project scope filter keeps all, no-project, or one Project and uses that Project for values", () => {
+  const pA = project("PVT_a", "Roadmap", {
+    status: [["Todo", "Todo"], ["In progress", "InProgress"]],
+    priority: [["P0", "Urgent"], ["P1", "High"]],
+  });
+  const pB = project("PVT_b", "Infra", {
+    status: [["Queued", "Todo"], ["Shipped", "Done"]],
+    priority: [["Low", "Low"]],
+  });
+  const store = loadStore({
+    issues: [issue(1), issue(2), issue(3)],
+    project_items: [
+      item(1, "PVT_a", { Status: "In progress", Priority: "P0" }),
+      item(1, "PVT_b", { Status: "Shipped", Priority: "Low" }),
+      item(2, "PVT_b", { Status: "Queued", Priority: "Low" }),
+    ],
+    projects: [pA, pB],
+    comments: [],
+  });
+
+  // Unscoped: first chosen Project wins for issue #1, and all 3 issues appear with origin metadata.
+  const allOrder = scopedProjectOrder(["PVT_a", "PVT_b"], null);
+  assert.deepEqual(allOrder, ["PVT_a", "PVT_b"]);
+  const all = listIssues(store, allOrder);
+  assert.deepEqual(
+    all.map((i) => [i.issue.number, i.projectId, i.projectTitle, i.status, i.projectIds]),
+    [
+      [1, "PVT_a", "Roadmap", "In progress", ["PVT_a", "PVT_b"]],
+      [2, "PVT_b", "Infra", "Queued", ["PVT_b"]],
+      [3, null, null, null, []],
+    ],
+  );
+  assert.deepEqual(
+    filterIssues(all, { ...NO_FILTERS, project: NO_PROJECT }).map((i) => i.issue.number),
+    [3],
+  );
+
+  // Single-Project scope: PVT_b takes precedence for issue #1 and excludes issue #3.
+  const bOrder = scopedProjectOrder(["PVT_a", "PVT_b"], "PVT_b");
+  assert.deepEqual(bOrder, ["PVT_b"]);
+  const scopedB = filterIssues(listIssues(store, bOrder), { ...NO_FILTERS, project: "PVT_b" });
+  assert.deepEqual(
+    scopedB.map((i) => [i.issue.number, i.projectId, i.projectTitle, i.status, i.priority]),
+    [
+      [1, "PVT_b", "Infra", "Shipped", "Low"],
+      [2, "PVT_b", "Infra", "Queued", "Low"],
+    ],
+  );
+});
+
+test("ambiguous repo short names across owners disambiguate with owner/name", () => {
+  const issues = [
+    listed({ ...issue(1), repo: "kuxyy/app" }),
+    listed({ ...issue(2), repo: "acme/app" }),
+    listed({ ...issue(3), repo: "kuxyy/pard" }),
+  ];
+  const dupes = ambiguousRepos(issues);
+  assert.equal(dupes.has("kuxyy/app"), true);
+  assert.equal(dupes.has("acme/app"), true);
+  assert.equal(dupes.has("kuxyy/pard"), false);
+  const first = issues[0];
+  const third = issues[2];
+  assert.ok(first && third);
+  assert.equal(numberLabel(first.issue, dupes.has("kuxyy/app")), "kuxyy/app#1");
+  assert.equal(numberLabel(third.issue, dupes.has("kuxyy/pard")), "pard#3");
+  assert.equal(numberWidth(issues), "kuxyy/app#1".length);
+});
+
+test("board mode maps arrow left/right and direct move shortcuts while keeping L for labels", () => {
+  const key = (k: string, shiftKey = false) => ({ key: k, ctrlKey: false, metaKey: false, altKey: false, shiftKey });
+  // In list mode, arrows left/right and brackets do nothing.
+  assert.equal(listAction(key("ArrowLeft"), null, "", false, false), null);
+  assert.equal(listAction(key("ArrowRight"), null, "", false, false), null);
+  assert.equal(listAction(key("["), null, "", false, false), null);
+  assert.equal(listAction(key("]"), null, "", false, false), null);
+  // In board mode, arrows move columns, Shift+Arrow / [ / ] move cards, and L stays labels.
+  assert.equal(listAction(key("ArrowLeft"), null, "", false, true), "left");
+  assert.equal(listAction(key("ArrowRight"), null, "", false, true), "right");
+  assert.equal(listAction(key("ArrowLeft", true), null, "", false, true), "move-left");
+  assert.equal(listAction(key("ArrowRight", true), null, "", false, true), "move-right");
+  assert.equal(listAction(key("["), null, "", false, true), "move-left");
+  assert.equal(listAction(key("]"), null, "", false, true), "move-right");
+  assert.equal(listAction(key("l"), null, "", false, true), "labels");
+  assert.equal(listAction(key("["), "search", "", false, true), null);
 });

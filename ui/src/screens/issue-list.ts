@@ -27,11 +27,16 @@ export interface ListIssue {
   cycle: string | null;
   /** The priority's marker: from the Project's priority options, else from the value's name. */
   level: PriorityLevel;
-  /**
-   * The latest change made in pard to the issue (title, body, state, creation), else to that
+  /** The latest change made in pard to the issue (title, body, state, creation), else to that
    * Project's item, while unsettled or refused.
    */
   write: ItemWriteView | null;
+  /** The active chosen Project giving this issue its status/priority/cycle, or `null` when none. */
+  projectId: string | null;
+  /** Title of `projectId`, or `null` when none or not loaded yet. */
+  projectTitle: string | null;
+  /** All Project ids holding this issue, in `projectOrder` order. */
+  projectIds: readonly string[];
 }
 
 /** The colour family of a status or priority marker, one of the `status/*` and `priority/*` tokens. */
@@ -47,11 +52,22 @@ export interface Filters {
   priority: string | null;
   /** Keeps issues in this cycle; `null` keeps everything, `NO_CYCLE` those without one. */
   cycle: string | null;
+  /** Keeps issues in this Project; `null` keeps all, `NO_PROJECT` those in no chosen Project. */
+  project: string | null;
 }
 
 export const NO_PRIORITY = "";
 export const NO_CYCLE = "";
-export const NO_FILTERS: Filters = { text: "", label: null, priority: null, cycle: null };
+export const NO_PROJECT = "";
+export const NO_FILTERS: Filters = { text: "", label: null, priority: null, cycle: null, project: null };
+
+/**
+ * The effective Project order for display and editing: when scoped to a single Project, that
+ * Project takes precedence so status, priority, cycle and edits target it (ADR-0011).
+ */
+export function scopedProjectOrder(projectOrder: readonly string[], projectFilter: string | null): readonly string[] {
+  return projectFilter !== null && projectFilter !== NO_PROJECT ? [projectFilter] : projectOrder;
+}
 
 /**
  * A list row. An issue row carries its group's name and its place among all the issues (from 1),
@@ -103,7 +119,8 @@ export function mappedValues(
  */
 export function listIssues(store: Store, projectOrder: readonly string[]): ListIssue[] {
   return allIssues(store).map((issue) => {
-    const item = orderedItems(store, issue.node_id, projectOrder)[0];
+    const items = orderedItems(store, issue.node_id, projectOrder);
+    const item = items[0];
     const { status, priority, cycle, project } = mappedValues(store, item);
     return {
       issue,
@@ -114,6 +131,9 @@ export function listIssues(store: Store, projectOrder: readonly string[]): ListI
       level: projectPriorityLevel(project, priority),
       // The issue's own change (title, body, state, creation) first, else its item's.
       write: issue.write ?? item?.write ?? null,
+      projectId: item?.project_id ?? null,
+      projectTitle: project?.title || null,
+      projectIds: items.map((it) => it.project_id),
     };
   });
 }
@@ -147,7 +167,9 @@ export function filterIssues(issues: readonly ListIssue[], filters: Filters): Li
       (text === "" || i.issue.title.toLowerCase().includes(text)) &&
       (filters.label === null || i.issue.labels.some((l) => l.name === filters.label)) &&
       (filters.priority === null || (i.priority ?? NO_PRIORITY) === filters.priority) &&
-      (filters.cycle === null || (i.cycle ?? NO_CYCLE) === filters.cycle),
+      (filters.cycle === null || (i.cycle ?? NO_CYCLE) === filters.cycle) &&
+      (filters.project === null ||
+        (filters.project === NO_PROJECT ? i.projectIds.length === 0 : i.projectIds.includes(filters.project))),
   );
 }
 
@@ -325,10 +347,33 @@ export function buildRows(issues: readonly ListIssue[], projects: readonly Proje
 
 const KEY_ORDER = new Intl.Collator("en", { numeric: true });
 
-/** The issue's short key in the list: the repository's name without the owner, and the number. */
-export function numberLabel(issue: { repo: string; number: number }): string {
+/** Full `owner/name` repos whose short `name` appears under more than one owner. */
+export function ambiguousRepos(issues: readonly ListIssue[]): ReadonlySet<string> {
+  const ownersByName = new Map<string, Set<string>>();
+  for (const i of issues) {
+    const slash = i.issue.repo.indexOf("/");
+    const name = i.issue.repo.slice(slash + 1);
+    let set = ownersByName.get(name);
+    if (!set) {
+      set = new Set<string>();
+      ownersByName.set(name, set);
+    }
+    set.add(i.issue.repo);
+  }
+  const dupes = new Set<string>();
+  for (const repos of ownersByName.values()) {
+    if (repos.size > 1) {
+      for (const r of repos) dupes.add(r);
+    }
+  }
+  return dupes;
+}
+
+/** The issue's short key in the list: the repository's name (with owner when ambiguous) and number. */
+export function numberLabel(issue: { repo: string; number: number }, disambiguate = false): string {
   // A new issue shows `#new` until GitHub gives it its number.
-  return `${issue.repo.slice(issue.repo.indexOf("/") + 1)}#${issue.number === 0 ? "new" : issue.number}`;
+  const repo = disambiguate ? issue.repo : issue.repo.slice(issue.repo.indexOf("/") + 1);
+  return `${repo}#${issue.number === 0 ? "new" : issue.number}`;
 }
 
 /**
@@ -336,8 +381,9 @@ export function numberLabel(issue: { repo: string; number: number }): string {
  * all the issues, so the titles start on one line and a filter never moves them.
  */
 export function numberWidth(issues: readonly ListIssue[]): number {
+  const dupes = ambiguousRepos(issues);
   let width = 0;
-  for (const i of issues) width = Math.max(width, numberLabel(i.issue).length);
+  for (const i of issues) width = Math.max(width, numberLabel(i.issue, dupes.has(i.issue.repo)).length);
   return width;
 }
 
@@ -381,6 +427,10 @@ export function neighbour(rows: readonly Row[], key: string): string | null {
 export type ListAction =
   | "down"
   | "up"
+  | "left"
+  | "right"
+  | "move-left"
+  | "move-right"
   | "select-down"
   | "select-up"
   | "toggle-select"
@@ -401,14 +451,15 @@ export type ListAction =
   | "discard";
 
 /**
- * The list's keys. `field` says where the key was pressed: the text filter, another form control
- * (a filter menu), or neither. Single letters never fire while typing in a field.
+ * The list's (and board's) keys. `field` says where the key was pressed: the text filter, another
+ * form control (a filter menu), or neither. Single letters never fire while typing in a field.
  */
 export function listAction(
   e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey?: boolean },
   field: "search" | "control" | null,
   searchText: string,
   hasSelection = false,
+  board = false,
 ): ListAction | null {
   if (e.ctrlKey || e.metaKey || e.altKey) return null;
   if (field === "search") {
@@ -417,6 +468,12 @@ export function listAction(
     return null;
   }
   if (field === "control") return e.key === "Escape" ? "leave" : null;
+  if (board) {
+    if (e.key === "ArrowLeft") return e.shiftKey === true ? "move-left" : "left";
+    if (e.key === "ArrowRight") return e.shiftKey === true ? "move-right" : "right";
+    if (e.key === "[") return "move-left";
+    if (e.key === "]") return "move-right";
+  }
   switch (e.key) {
     case "j":
     case "J":

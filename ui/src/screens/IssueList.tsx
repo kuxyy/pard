@@ -10,8 +10,11 @@ import {
   type ReactNode,
   type UIEvent,
 } from "react";
-import { issueByKey, projectById, type Project, type Store } from "../store/store.ts";
+import { issueByKey, projectById, type Project, type ProjectItem, type Store } from "../store/store.ts";
+import { commands, type PriorityIconsView } from "../ipc/bindings.ts";
+import { problemText } from "../ipc/use-event.ts";
 import {
+  ambiguousRepos,
   buildRows,
   facets,
   filterIssues,
@@ -23,9 +26,11 @@ import {
   NO_CYCLE,
   NO_FILTERS,
   NO_PRIORITY,
+  NO_PROJECT,
   numberLabel,
   numberWidth,
   rowHeight,
+  scopedProjectOrder,
   shortDate,
   type Filters,
   type ListIssue,
@@ -37,10 +42,10 @@ import { isTyping } from "../keys.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { DisplayMenu } from "./DisplayMenu.tsx";
 import { Avatar } from "./Avatar.tsx";
+import { FieldNote, type Anchor } from "./FieldMenu.tsx";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
-import type { PriorityIconsView } from "../ipc/bindings.ts";
-import { writeNote, type FieldRole } from "./field-edit.ts";
+import { withBulkChanges, writeNote, type FieldRole } from "./field-edit.ts";
 import { isRefusedNew } from "./new-issue.ts";
 import {
   clearSelection,
@@ -50,6 +55,17 @@ import {
   visibleSelection,
   type SelectionState,
 } from "./selection.ts";
+import {
+  adjacentMoveTarget,
+  applyBoardOverlay,
+  buildColumns,
+  moveBoardFocusHorizontal,
+  moveBoardFocusVertical,
+  planBoardMove,
+  type BoardColumn,
+} from "./board.ts";
+import { boardCardId, IssueBoard } from "./IssueBoard.tsx";
+import "./IssueBoard.css";
 
 interface Props {
   store: Store;
@@ -59,9 +75,29 @@ interface Props {
   onOpen: (key: string) => void;
   /**
    * `S` or `P` on the selected issues (or the focused/open issue): opens the status or priority
-   * menu under `anchor`.
+   * menu under `anchor`. When scoped to a single Project, `scopeProjectOrder` names that Project
+   * so editing targets it.
    */
-  onEditField: (keys: string[], role: FieldRole, anchor: Element | null) => void;
+  onEditField: (
+    keys: string[],
+    role: FieldRole,
+    anchor: Element | null,
+    scopeProjectOrder?: readonly string[],
+  ) => void;
+  /** Controlled board view mode (`false` = list, `true` = board). Defaults to `false` when omitted. */
+  board?: boolean;
+  /** Called when the user toggles between List and Board view. */
+  onBoardChange?: (board: boolean) => void;
+  /**
+   * Direct status move (board drag/drop or move shortcut). When omitted, `IssueList` applies an
+   * optimistic overlay and queues `commands.setIssueField` directly.
+   */
+  onMoveStatus?: (
+    keys: string[],
+    status: string | null,
+    projectOrder: readonly string[],
+    anchor: Element | null,
+  ) => void;
   /** `L` on the selected issues (or the focused/open issue): opens the labels menu when wired. */
   onEditLabels?: (keys: string[], anchor: Element | null) => void;
   /** `A` on the selected issues (or the focused/open issue): opens the assignees menu when wired. */
@@ -79,8 +115,6 @@ interface Props {
   onCreate: () => void;
   /** `Shift+C` on the list (selected or focused) or in the detail: closes or reopens issues. */
   onToggleState: (keys: string[], anchor: Element | null) => void;
-  board: boolean;
-  onBoardChange: (board: boolean) => void;
   onAppearance: () => void;
   themeName: string;
   palette: boolean;
@@ -119,9 +153,23 @@ const ROW_AVATARS = 3;
 /** The filter menus' "no filter" value: a label, priority or cycle can be any text, but not this. */
 const ANY = "\u0000any";
 
+interface OverlayEntry {
+  base: ProjectItem | undefined;
+  next: ProjectItem;
+}
+
+function noteAnchor(element: Element | null): Anchor {
+  if (element !== null) {
+    const box = element.getBoundingClientRect();
+    return { left: box.left, top: box.top, bottom: box.bottom };
+  }
+  const middle = window.innerHeight / 3;
+  return { left: window.innerWidth / 2 - 105, top: middle, bottom: middle };
+}
+
 /**
- * The issue list, the start screen: grouped by status, filtered by label, priority and title,
- * virtualized (only the rows in view are in the DOM). `J`/`K` or the arrows move, `Enter` opens,
+ * The issue list (and status board), the start screen: grouped by status, filtered by label,
+ * priority, cycle, project and title, virtualized. `J`/`K` or the arrows move, `Enter` opens,
  * `/` goes to the text filter and `Esc` clears it, then leaves it.
  */
 export function IssueList({
@@ -129,6 +177,9 @@ export function IssueList({
   projectOrder,
   onOpen,
   onEditField,
+  board,
+  onBoardChange,
+  onMoveStatus,
   onEditLabels,
   onEditAssignees,
   open,
@@ -136,7 +187,6 @@ export function IssueList({
   onEditIssue,
   onCreate,
   onToggleState,
-  board, onBoardChange,
   onAppearance, themeName,
   palette, onClosePalette, onOpenSources, onSignOut,
   onReopen,
@@ -147,9 +197,22 @@ export function IssueList({
   priorityIcons,
   onPriorityIcons,
 }: Props) {
+  const [internalBoard, setInternalBoard] = useState(false);
+  const isBoard = board ?? internalBoard;
+  const setBoardMode = useCallback(
+    (next: boolean) => {
+      if (next === isBoard) return;
+      if (board === undefined) setInternalBoard(next);
+      onBoardChange?.(next);
+    },
+    [board, isBoard, onBoardChange],
+  );
+
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [focused, setFocused] = useState<string | null>(open);
   const [selection, setSelection] = useState<SelectionState>(NO_SELECTION);
+  const [boardOverlay, setBoardOverlay] = useState<ReadonlyMap<string, OverlayEntry>>(() => new Map());
+  const [boardNote, setBoardNote] = useState<{ text: string; anchor: Anchor } | null>(null);
   // The focus follows the open issue, also one opened from a link, so going back lands on it.
   const [followed, setFollowed] = useState(open);
   if (open !== followed) {
@@ -165,14 +228,25 @@ export function IssueList({
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
+  const boardRef = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
+
+  const focusView = useCallback(() => {
+    (isBoard ? boardRef.current : scroller.current)?.focus();
+  }, [isBoard]);
 
   // The list does not show comments: a comment written or read leaves it as it is.
   const { issues: issueMap, items, projects: projectMap } = store;
-  const listed = useMemo(
-    (): Store => ({ issues: issueMap, items, projects: projectMap, comments: NO_COMMENTS }),
-    [issueMap, items, projectMap],
-  );
+  const listed = useMemo((): Store => {
+    const base: Store = { issues: issueMap, items, projects: projectMap, comments: NO_COMMENTS };
+    if (boardOverlay.size === 0) return base;
+    const activeOverlay = new Map<string, ProjectItem>();
+    for (const [id, entry] of boardOverlay) {
+      if (items.get(id) === entry.base) activeOverlay.set(id, entry.next);
+    }
+    return applyBoardOverlay(base, activeOverlay);
+  }, [issueMap, items, projectMap, boardOverlay]);
+
   const projects = useMemo(
     () =>
       projectOrder.flatMap((id): Project[] => {
@@ -181,11 +255,25 @@ export function IssueList({
       }),
     [listed, projectOrder],
   );
-  const issues = useMemo(() => listIssues(listed, projectOrder), [listed, projectOrder]);
-  const menus = useMemo(() => facets(issues, projects), [issues, projects]);
+  const effectiveProjectOrder = useMemo(
+    () => scopedProjectOrder(projectOrder, filters.project),
+    [projectOrder, filters.project],
+  );
+  const scopedProjects = useMemo(
+    () =>
+      filters.project !== null && filters.project !== NO_PROJECT
+        ? projects.filter((p) => p.id === filters.project)
+        : projects,
+    [projects, filters.project],
+  );
+  const issues = useMemo(() => listIssues(listed, effectiveProjectOrder), [listed, effectiveProjectOrder]);
+  const menus = useMemo(() => facets(issues, scopedProjects), [issues, scopedProjects]);
   const shown = useMemo(() => filterIssues(issues, filters), [issues, filters]);
+  const ambiguous = useMemo(() => ambiguousRepos(issues), [issues]);
+  const showProjectOrigin = projects.length > 1 && filters.project === null;
   const numberChars = useMemo(() => numberWidth(issues), [issues]);
-  const rows = useMemo(() => buildRows(shown, projects), [shown, projects]);
+  const rows = useMemo(() => buildRows(shown, scopedProjects), [shown, scopedProjects]);
+  const columns = useMemo(() => (isBoard ? buildColumns(shown, scopedProjects) : []), [isBoard, shown, scopedProjects]);
   const offsets = useMemo(() => rowOffsets(rows.map(rowHeight)), [rows]);
   const active = focusIndex(rows, focused);
   const activeRow = rows[active];
@@ -218,23 +306,93 @@ export function IssueList({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [isBoard]);
 
-  useEffect(() => scroller.current?.focus(), []);
+  useEffect(() => {
+    if (!keysOff && !covered) focusView();
+  }, [focusView, keysOff, covered]);
 
-  // Back from the new-issue form over the list: the keys return to the list.
+  // Back from the new-issue form over the list: the keys return to the list or board.
   const wasOff = useRef(keysOff);
   useEffect(() => {
-    if (wasOff.current && !keysOff && !covered) scroller.current?.focus();
+    if (wasOff.current && !keysOff && !covered) focusView();
     wasOff.current = keysOff;
-  }, [keysOff, covered]);
+  }, [keysOff, covered, focusView]);
 
-  // Back from the detail: the keys return to the list, at the scroll it had.
+  // Back from the detail: the keys return to the list or board, at the scroll it had.
   const wasCovered = useRef(covered);
   useEffect(() => {
-    if (wasCovered.current && !covered) scroller.current?.focus();
+    if (wasCovered.current && !covered) focusView();
     wasCovered.current = covered;
-  }, [covered]);
+  }, [covered, focusView]);
+
+  // Move cards directly to a board column via optimistic queue, guarding invalid moves/drops.
+  const moveCardsToColumn = useCallback(
+    (keys: string[], column: BoardColumn, primaryKey: string | null, anchorEl: Element | null) => {
+      if (primaryKey !== null) setFocused(primaryKey);
+      const plan = planBoardMove(listed, keys, column, effectiveProjectOrder);
+      if (plan.kind === "noop") {
+        focusView();
+        return;
+      }
+      if (plan.kind === "invalid") {
+        setBoardNote({ text: plan.reason, anchor: noteAnchor(anchorEl) });
+        focusView();
+        return;
+      }
+      if (onMoveStatus !== undefined) {
+        onMoveStatus(keys, column.targetStatus ?? null, effectiveProjectOrder, anchorEl);
+        focusView();
+        return;
+      }
+      const nextStore = withBulkChanges(listed, plan.updates);
+      setBoardOverlay((prev) => {
+        const next = new Map(prev);
+        for (const u of plan.updates) {
+          const updated = nextStore.items.get(u.itemId);
+          if (updated) next.set(u.itemId, { base: store.items.get(u.itemId), next: updated });
+        }
+        return next;
+      });
+      focusView();
+      void Promise.allSettled(
+        plan.updates.map((u) => commands.setIssueField(u.issueId, u.projectId, "Status", u.optionId)),
+      ).then((results) => {
+        const dropIds: string[] = [];
+        const errors: string[] = [];
+        results.forEach((result, idx) => {
+          const u = plan.updates[idx];
+          if (u === undefined) return;
+          if (result.status === "fulfilled") {
+            if (!result.value) dropIds.push(u.itemId);
+          } else {
+            dropIds.push(u.itemId);
+            errors.push(problemText(result.reason));
+          }
+        });
+        if (dropIds.length > 0) {
+          setBoardOverlay((prev) => {
+            const next = new Map(prev);
+            for (const id of dropIds) next.delete(id);
+            return next;
+          });
+        }
+        if (errors.length > 0) {
+          const text =
+            plan.updates.length === 1
+              ? (errors[0] ?? "Could not update issue.")
+              : `Could not update ${errors.length} of ${plan.updates.length} issues: ${errors[0]}`;
+          setBoardNote({ text, anchor: noteAnchor(anchorEl) });
+        } else if (plan.skipped > 0) {
+          setBoardNote({
+            text: `Updated ${plan.updates.length} ${plan.updates.length === 1 ? "issue" : "issues"}; ${plan.skipped} skipped (no matching status).`,
+            anchor: noteAnchor(anchorEl),
+          });
+        }
+      });
+    },
+    [listed, effectiveProjectOrder, onMoveStatus, store.items, focusView],
+  );
 
   // The focused issue stays in view, with its group header when it is the group's first. Only a
   // focus change scrolls, or the user's own change moving the focused issue to another group:
@@ -328,34 +486,61 @@ export function IssueList({
               target?.isContentEditable
             ? "control"
             : null;
-      const action = listAction(e, field, filters.text, selectedKeys.length > 0);
+      const action = listAction(e, field, filters.text, selectedKeys.length > 0, isBoard);
       if (action === null) return;
       e.preventDefault();
       const targetKeys = selectedKeys.length > 0 ? selectedKeys : activeKey !== null ? [activeKey] : [];
+      const activeAnchor = isBoard
+        ? activeKey !== null
+          ? document.getElementById(boardCardId(activeKey))
+          : null
+        : document.getElementById(rowId(active));
       switch (action) {
         case "down":
         case "up": {
-          const step = action === "down" ? 1 : -1;
-          // Functional update: two rapid presses before a re-render each step from the previous one.
-          setFocused((prev) => {
-            const current = rows[focusIndex(rows, prev)];
-            const key = current?.kind === "issue" ? current.item.key : null;
-            return moveFocus(rows, key, step);
-          });
-          scroller.current?.focus();
+          const step: 1 | -1 = action === "down" ? 1 : -1;
+          if (isBoard) {
+            setFocused((prev) => moveBoardFocusVertical(columns, prev ?? activeKey, step));
+          } else {
+            // Functional update: two rapid presses before a re-render each step from the previous one.
+            setFocused((prev) => {
+              const current = rows[focusIndex(rows, prev)];
+              const key = current?.kind === "issue" ? current.item.key : null;
+              return moveFocus(rows, key, step);
+            });
+          }
+          focusView();
+          break;
+        }
+        case "left":
+        case "right": {
+          const step: 1 | -1 = action === "right" ? 1 : -1;
+          setFocused((prev) => moveBoardFocusHorizontal(columns, prev ?? activeKey, step));
+          focusView();
+          break;
+        }
+        case "move-left":
+        case "move-right": {
+          const step: 1 | -1 = action === "move-right" ? 1 : -1;
+          const targetCol = adjacentMoveTarget(columns, activeKey, step);
+          if (targetCol !== null && targetKeys.length > 0) {
+            moveCardsToColumn(targetKeys, targetCol, activeKey, activeAnchor);
+          }
           break;
         }
         case "select-down":
         case "select-up": {
-          const step = action === "select-down" ? 1 : -1;
+          const step: 1 | -1 = action === "select-down" ? 1 : -1;
           const currentKey = latestFocus.current ?? activeKey;
-          const next = moveFocus(rows, currentKey, step);
+          const next = isBoard
+            ? moveBoardFocusVertical(columns, currentKey, step)
+            : moveFocus(rows, currentKey, step);
           if (next !== null) {
             latestFocus.current = next;
             setFocused(next);
             setSelection((prev) => extendSelection(prev, rows, currentKey, next));
           }
-          scroller.current?.focus();
+          focusView();
           break;
         }
         case "toggle-select": {
@@ -365,12 +550,12 @@ export function IssueList({
             setFocused(currentKey);
             setSelection((prev) => toggleSelection(prev, currentKey));
           }
-          scroller.current?.focus();
+          focusView();
           break;
         }
         case "clear-selection":
           setSelection(clearSelection());
-          scroller.current?.focus();
+          focusView();
           break;
         case "open":
           if (activeRow?.kind !== "issue") break;
@@ -389,7 +574,7 @@ export function IssueList({
         case "toggle-state":
           if (targetKeys.length > 0) {
             if (activeKey !== null) setFocused(activeKey);
-            onToggleState(targetKeys, document.getElementById(rowId(active)));
+            onToggleState(targetKeys, activeAnchor);
           }
           break;
         case "status":
@@ -400,7 +585,8 @@ export function IssueList({
             onEditField(
               targetKeys,
               action === "status" ? "Status" : "Priority",
-              document.getElementById(rowId(active)),
+              activeAnchor,
+              effectiveProjectOrder,
             );
           }
           break;
@@ -409,7 +595,7 @@ export function IssueList({
           if (targetKeys.length > 0) {
             if (activeKey !== null) setFocused(activeKey);
             const handler = action === "labels" ? onEditLabels : onEditAssignees;
-            handler?.(targetKeys, document.getElementById(rowId(active)));
+            handler?.(targetKeys, activeAnchor);
           }
           break;
         case "search":
@@ -420,7 +606,7 @@ export function IssueList({
           filter({ text: "" });
           break;
         case "leave":
-          scroller.current?.focus();
+          focusView();
           break;
       }
     };
@@ -428,10 +614,13 @@ export function IssueList({
     return () => window.removeEventListener("keydown", onKey);
   }, [
     rows,
+    columns,
+    isBoard,
     activeKey,
     active,
     selectedKeys,
     filters.text,
+    effectiveProjectOrder,
     onOpen,
     onEditField,
     onEditLabels,
@@ -448,6 +637,8 @@ export function IssueList({
     refusedNew,
     keysOff,
     palette,
+    focusView,
+    moveCardsToColumn,
   ]);
 
   const { start, end } = visibleRange(offsets, scrollTop, viewport, OVERSCAN);
@@ -496,8 +687,8 @@ export function IssueList({
         },
         onReopenRefusedIssue: (id) => onReopen(id, neighbour(rows, id)),
         onDiscardRefusedIssue: (id) => onDiscard(id, neighbour(rows, id)),
-        onChangeStatus: (target) => onEditField(targets(target), "Status", null),
-        onChangePriority: (target) => onEditField(targets(target), "Priority", null),
+        onChangeStatus: (target) => onEditField(targets(target), "Status", null, effectiveProjectOrder),
+        onChangePriority: (target) => onEditField(targets(target), "Priority", null, effectiveProjectOrder),
         onChangeLabels: (target) => onEditLabels?.(targets(target), null),
         onChangeAssignees: (target) => onEditAssignees?.(targets(target), null),
         onToggleSelectIssue: (id) => setSelection((prev) => toggleSelection(prev, id)),
@@ -585,7 +776,70 @@ export function IssueList({
             </option>
           ))}
         </select>
+        {projects.length > 0 && (
+          <select
+            className="field filter-menu"
+            aria-label="Filter by project"
+            value={filters.project ?? ANY}
+            onChange={(e) => filter({ project: e.target.value === ANY ? null : e.target.value })}
+          >
+            <option value={ANY}>All projects</option>
+            <option value={NO_PROJECT}>No project</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.title || p.id}
+              </option>
+            ))}
+          </select>
+        )}
         <DisplayMenu priorityIcons={priorityIcons} onPriorityIcons={onPriorityIcons} />
+        <div className="view-switch" role="group" aria-label="View">
+          <button
+            type="button"
+            className={`view-switch-btn${!isBoard ? " active" : ""}`}
+            aria-pressed={!isBoard}
+            onClick={() => setBoardMode(false)}
+          >
+            <svg
+              className="view-switch-icon"
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+            </svg>
+            List
+          </button>
+          <button
+            type="button"
+            className={`view-switch-btn${isBoard ? " active" : ""}`}
+            aria-pressed={isBoard}
+            onClick={() => setBoardMode(true)}
+          >
+            <svg
+              className="view-switch-icon"
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="2" y="2.5" width="3.5" height="11" rx="1" />
+              <rect x="6.5" y="2.5" width="3.5" height="7.5" rx="1" />
+              <rect x="11" y="2.5" width="3" height="9.5" rx="1" />
+            </svg>
+            Board
+          </button>
+        </div>
         <span className="secondary filter-count">
           {shown.length === issues.length ? `${issues.length}` : `${shown.length} of ${issues.length}`}
         </span>
@@ -599,7 +853,7 @@ export function IssueList({
               type="button"
               className="button tertiary selection-action"
               aria-keyshortcuts="S"
-              onClick={(e) => onEditField(selectedKeys, "Status", e.currentTarget)}
+              onClick={(e) => onEditField(selectedKeys, "Status", e.currentTarget, effectiveProjectOrder)}
             >
               Status <kbd className="key">S</kbd>
             </button>
@@ -607,7 +861,7 @@ export function IssueList({
               type="button"
               className="button tertiary selection-action"
               aria-keyshortcuts="P"
-              onClick={(e) => onEditField(selectedKeys, "Priority", e.currentTarget)}
+              onClick={(e) => onEditField(selectedKeys, "Priority", e.currentTarget, effectiveProjectOrder)}
             >
               Priority <kbd className="key">P</kbd>
             </button>
@@ -644,7 +898,7 @@ export function IssueList({
             aria-keyshortcuts="Escape"
             onClick={() => {
               setSelection(clearSelection());
-              scroller.current?.focus();
+              focusView();
             }}
           >
             Clear <kbd className="key">Esc</kbd>
@@ -652,72 +906,114 @@ export function IssueList({
         </div>
       )}
 
-      <div
-        ref={scroller}
-        className="issue-scroller"
-        role="listbox"
-        aria-label="Issues"
-          aria-multiselectable={selectedKeys.length > 0}
-        tabIndex={0}
-        aria-activedescendant={active >= 0 ? rowId(active) : undefined}
-        onScroll={(e: UIEvent<HTMLDivElement>) => setScrollTop(e.currentTarget.scrollTop)}
-      >
-        {rows.length === 0 &&
-          (issues.length === 0 ? (
-            empty
-          ) : (
-            <EmptyState title="No matches" text="No issues match the filters." />
-          ))}
+      {isBoard ? (
+        <IssueBoard
+          boardRef={boardRef}
+          store={listed}
+          columns={columns}
+          effectiveProjectOrder={effectiveProjectOrder}
+          activeKey={activeKey}
+          selectedKeys={selectedKeys}
+          selectedSet={selectedSet}
+          ambiguous={ambiguous}
+          showProjectOrigin={showProjectOrigin}
+          hasAnyIssues={issues.length > 0}
+          hasShownIssues={shown.length > 0}
+          empty={empty}
+          now={now}
+          priorityIcons={priorityIcons}
+          onFocus={(key) => {
+            setFocused(key);
+            boardRef.current?.focus();
+          }}
+          onToggle={(key, shift) => {
+            setFocused(key);
+            setSelection((prev) =>
+              shift ? extendSelection(prev, rows, activeKey, key) : toggleSelection(prev, key),
+            );
+            boardRef.current?.focus();
+          }}
+          onRangeSelect={(key) => {
+            setFocused(key);
+            setSelection((prev) => extendSelection(prev, rows, activeKey, key));
+            boardRef.current?.focus();
+          }}
+          onOpen={onOpen}
+          onDropColumn={moveCardsToColumn}
+        />
+      ) : (
         <div
-          className="issue-rows"
-          style={{ height: offsets[rows.length] ?? 0, ["--number-width" as string]: `${numberChars}ch` }}
+          ref={scroller}
+          className="issue-scroller"
+          role="listbox"
+          aria-label="Issues"
+          aria-multiselectable={selectedKeys.length > 0}
+          tabIndex={0}
+          aria-activedescendant={active >= 0 ? rowId(active) : undefined}
+          onScroll={(e: UIEvent<HTMLDivElement>) => setScrollTop(e.currentTarget.scrollTop)}
         >
-          {rendered.map(({ row, index }) =>
-            row.kind === "group" ? (
-              // Hidden from screen readers: each option says its group (see `Row`).
-              <div key={`g:${row.name}`} className="group-row" aria-hidden="true" style={{ top: offsets[index] }}>
-                <StatusIcon tone={row.tone} />
-                <span className="group-name">{row.name}</span>
-                <span className="group-count">{row.count}</span>
-              </div>
+          {rows.length === 0 &&
+            (issues.length === 0 ? (
+              empty
             ) : (
-              <IssueRow
-                key={row.item.key}
-                id={rowId(index)}
-                item={row.item}
-                group={row.group}
-                position={row.position}
-                total={shown.length}
-                top={offsets[index] ?? 0}
-                active={index === active}
-                checked={selectedSet.has(row.item.key)}
-                selecting={selectedKeys.length > 0}
-                date={shortDate(row.item.issue.updated_at, now)}
-                priorityIcons={priorityIcons}
-                onFocus={() => {
-                  setFocused(row.item.key);
-                  scroller.current?.focus();
-                }}
-                onToggle={(shift) => {
-                  setFocused(row.item.key);
-                  setSelection((prev) =>
-                    shift
-                      ? extendSelection(prev, rows, activeKey, row.item.key)
-                      : toggleSelection(prev, row.item.key),
-                  );
-                  scroller.current?.focus();
-                }}
-                onRangeSelect={() => {
-                  setFocused(row.item.key);
-                  setSelection((prev) => extendSelection(prev, rows, activeKey, row.item.key));
-                  scroller.current?.focus();
-                }}
-                onOpen={() => onOpen(row.item.key)}
-              />
-            ),
-          )}
+              <EmptyState title="No matches" text="No issues match the filters." />
+            ))}
+          <div
+            className="issue-rows"
+            style={{ height: offsets[rows.length] ?? 0, ["--number-width" as string]: `${numberChars}ch` }}
+          >
+            {rendered.map(({ row, index }) =>
+              row.kind === "group" ? (
+                // Hidden from screen readers: each option says its group (see `Row`).
+                <div key={`g:${row.name}`} className="group-row" aria-hidden="true" style={{ top: offsets[index] }}>
+                  <StatusIcon tone={row.tone} />
+                  <span className="group-name">{row.name}</span>
+                  <span className="group-count">{row.count}</span>
+                </div>
+              ) : (
+                <IssueRow
+                  key={row.item.key}
+                  id={rowId(index)}
+                  item={row.item}
+                  group={row.group}
+                  position={row.position}
+                  total={shown.length}
+                  top={offsets[index] ?? 0}
+                  active={index === active}
+                  checked={selectedSet.has(row.item.key)}
+                  selecting={selectedKeys.length > 0}
+                  disambiguateRepo={ambiguous.has(row.item.issue.repo)}
+                  showProjectOrigin={showProjectOrigin}
+                  date={shortDate(row.item.issue.updated_at, now)}
+                  priorityIcons={priorityIcons}
+                  onFocus={() => {
+                    setFocused(row.item.key);
+                    scroller.current?.focus();
+                  }}
+                  onToggle={(shift) => {
+                    setFocused(row.item.key);
+                    setSelection((prev) =>
+                      shift
+                        ? extendSelection(prev, rows, activeKey, row.item.key)
+                        : toggleSelection(prev, row.item.key),
+                    );
+                    scroller.current?.focus();
+                  }}
+                  onRangeSelect={() => {
+                    setFocused(row.item.key);
+                    setSelection((prev) => extendSelection(prev, rows, activeKey, row.item.key));
+                    scroller.current?.focus();
+                  }}
+                  onOpen={() => onOpen(row.item.key)}
+                />
+              ),
+            )}
+          </div>
         </div>
-      </div>
+      )}
+      {boardNote !== null && (
+        <FieldNote text={boardNote.text} anchor={boardNote.anchor} onClose={() => setBoardNote(null)} />
+      )}
     </section>
     </>
   );
@@ -737,6 +1033,8 @@ interface RowProps {
   active: boolean;
   checked: boolean;
   selecting: boolean;
+  disambiguateRepo: boolean;
+  showProjectOrigin: boolean;
   date: string;
   priorityIcons: PriorityIconsView;
   onFocus: () => void;
@@ -755,6 +1053,8 @@ function IssueRow({
   active,
   checked,
   selecting,
+  disambiguateRepo,
+  showProjectOrigin,
   date,
   priorityIcons,
   onFocus,
@@ -795,7 +1095,9 @@ function IssueRow({
         if (!(e.target instanceof Element && e.target.closest(".row-check"))) onOpen();
       }}
     >
-      <span
+      <button
+        type="button"
+        tabIndex={-1}
         className={`row-check checkbox${checked ? " checked" : ""}`}
         aria-hidden="true"
       />
@@ -806,10 +1108,15 @@ function IssueRow({
       >
         <PriorityIcon level={item.level} style={priorityIcons} />
       </span>
-      <span className="issue-number">
-        {numberLabel(issue)}
+      <span className="issue-number" title={item.key}>
+        {numberLabel(issue, disambiguateRepo)}
       </span>
       <span className="issue-title">{issue.title}</span>
+      {showProjectOrigin && item.projectTitle !== null && (
+        <span className="origin-project" title={`Project: ${item.projectTitle}`}>
+          {item.projectTitle}
+        </span>
+      )}
       {note !== null && <span className={`write-mark ${note.kind}`} title={note.text} aria-hidden="true" />}
       <span className="issue-date">{date}</span>
       {issue.assignees.length > 0 && (
