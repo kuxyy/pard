@@ -158,6 +158,8 @@ pub struct PullRequestSummaryView {
     pub requested_reviewers: Vec<RequestedReviewerView>,
     pub check_rollup: String,
     pub merge_eligibility: String,
+    /// The open group, by the engine's first-match order; `None` once closed or merged.
+    pub group: Option<PrGroupView>,
     pub closing_issue_ids: Vec<String>,
     pub url: String,
     pub created_at: String,
@@ -167,9 +169,35 @@ pub struct PullRequestSummaryView {
     pub write: Option<ItemWriteView>,
 }
 
+/// The PR list's groups, in the order the list shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum PrGroupView {
+    Draft,
+    FailingChecks,
+    ChangesRequested,
+    ReadyToMerge,
+    Approved,
+    WaitingForReview,
+}
+
+impl PrGroupView {
+    fn from_engine(group: engine::prs::PrGroup) -> Self {
+        match group {
+            engine::prs::PrGroup::Draft => Self::Draft,
+            engine::prs::PrGroup::FailingChecks => Self::FailingChecks,
+            engine::prs::PrGroup::ChangesRequested => Self::ChangesRequested,
+            engine::prs::PrGroup::ReadyToMerge => Self::ReadyToMerge,
+            engine::prs::PrGroup::Approved => Self::Approved,
+            engine::prs::PrGroup::WaitingForReview => Self::WaitingForReview,
+        }
+    }
+}
+
 impl PullRequestSummaryView {
     pub(crate) fn from_engine(pr: engine::prs::PullRequestSummary) -> Self {
+        let group = engine::prs::pr_group(&pr).map(PrGroupView::from_engine);
         Self {
+            group,
             node_id: pr.node_id,
             repo: pr.repo.full_name(),
             repo_id: pr.repo_id,

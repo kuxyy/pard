@@ -255,6 +255,17 @@ async fn failed_check_detected_with_unchanged_pr_timestamp_within_60s_and_fetche
         f,
         PrFact::CheckFailed { pr_id, actions_job, .. } if pr_id == "PR_10" && *actions_job == Some(job_ref.clone())
     )));
+    // The Inbox rows name the repository by its stable id and show the PR's title.
+    for fact in facts.iter().filter(|f| {
+        matches!(f, PrFact::ReviewRequested { pr_id, .. } | PrFact::CheckFailed { pr_id, .. } if pr_id == "PR_10")
+    }) {
+        let (PrFact::ReviewRequested { repo_id, title, .. } | PrFact::CheckFailed { repo_id, title, .. }) = fact
+        else {
+            unreachable!()
+        };
+        assert_eq!(repo_id, "R_pard", "{fact:?}");
+        assert_eq!(title, "PR #10", "{fact:?}");
+    }
 }
 
 #[tokio::test]

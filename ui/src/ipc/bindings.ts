@@ -727,6 +727,9 @@ export type PrFileView = {
 	status: string,
 };
 
+/**  The PR list's groups, in the order the list shows them. */
+export type PrGroupView = "Draft" | "FailingChecks" | "ChangesRequested" | "ReadyToMerge" | "Approved" | "WaitingForReview";
+
 export type PrReviewView = PrReviewView_Serialize | PrReviewView_Deserialize;
 
 export type PrReviewView_Deserialize = {
@@ -1002,6 +1005,8 @@ export type PullRequestSummaryView_Deserialize = {
 	requested_reviewers: RequestedReviewerView[],
 	check_rollup: string,
 	merge_eligibility: string,
+	/**  The open group, by the engine's first-match order; `None` once closed or merged. */
+	group?: PrGroupView | null,
 	closing_issue_ids: string[],
 	url: string,
 	created_at: string,
@@ -1034,6 +1039,8 @@ export type PullRequestSummaryView_Serialize = {
 	requested_reviewers: RequestedReviewerView[],
 	check_rollup: string,
 	merge_eligibility: string,
+	/**  The open group, by the engine's first-match order; `None` once closed or merged. */
+	group: PrGroupView | null,
 	closing_issue_ids: string[],
 	url: string,
 	created_at: string,

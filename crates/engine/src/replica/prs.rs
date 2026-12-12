@@ -225,6 +225,7 @@ pub(crate) fn upsert_pull_requests(
                 let fact = PrFact::PrOpened {
                     pr_id: pr.node_id.clone(),
                     repo: pr.repo.clone(),
+                    repo_id: pr.repo_id.clone(),
                     number: pr.number,
                     author_login: pr.author.login.clone(),
                     title: pr.title.clone(),
@@ -241,7 +242,9 @@ pub(crate) fn upsert_pull_requests(
                     let fact = PrFact::ReviewRequested {
                         pr_id: pr.node_id.clone(),
                         repo: pr.repo.clone(),
+                        repo_id: pr.repo_id.clone(),
                         number: pr.number,
+                        title: pr.title.clone(),
                         reviewer_login: reviewer.login.clone(),
                         occurred_at: pr.updated_at.clone(),
                     };
@@ -278,14 +281,26 @@ pub(crate) fn apply_pr_checks(
 ) -> Result<Changed, DbError> {
     cache.call(move |c| {
         let tx = c.transaction()?;
-        let row: Option<(String, String, i64, String)> = tx
+        let row: Option<(String, String, i64, String, String, String)> = tx
             .query_row(
-                "SELECT head_oid, check_rollup, number, updated_at FROM pull_request WHERE node_id = ?1",
+                "SELECT head_oid, check_rollup, number, updated_at, repo_id, title
+                 FROM pull_request WHERE node_id = ?1",
                 [&pr_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((current_head, current_rollup, pr_number, pr_updated_at)) = row else {
+        let Some((current_head, current_rollup, pr_number, pr_updated_at, pr_repo_id, pr_title)) =
+            row
+        else {
             return Ok(Changed::default());
         };
         if !allow_head_advance && !current_head.is_empty() && current_head != head_oid {
@@ -294,8 +309,7 @@ pub(crate) fn apply_pr_checks(
         }
 
         let mut changed = false;
-        let next_rollup =
-            check_rollup.unwrap_or_else(|| CheckRollupState::parse(&current_rollup));
+        let next_rollup = check_rollup.unwrap_or_else(|| CheckRollupState::parse(&current_rollup));
         if (allow_head_advance && current_head != head_oid)
             || next_rollup.as_str() != current_rollup
         {
@@ -331,11 +345,7 @@ pub(crate) fn apply_pr_checks(
                 _ => check.step_info.clone(),
             };
 
-            let actions_job_json = check
-                .actions_job
-                .as_ref()
-                .map(to_sql_json)
-                .transpose()?;
+            let actions_job_json = check.actions_job.as_ref().map(to_sql_json).transpose()?;
             let step_info_json = to_sql_json(&step_info)?;
             let retry_json = to_sql_json(&check.retry_capability)?;
 
@@ -388,7 +398,9 @@ pub(crate) fn apply_pr_checks(
                 let fact = PrFact::CheckFailed {
                     pr_id: pr_id.clone(),
                     repo: repo.clone(),
+                    repo_id: pr_repo_id.clone(),
                     number: u64::try_from(pr_number).unwrap_or(0),
+                    title: pr_title.clone(),
                     head_oid: head_oid.clone(),
                     context_key: check.context_key.clone(),
                     check_name: check.name.clone(),
@@ -462,11 +474,11 @@ pub(crate) fn apply_pr_reviews(
     }
     cache.call(move |c| {
         let tx = c.transaction()?;
-        let pr_meta: Option<(String, i64)> = tx
+        let pr_meta: Option<(String, i64, String, String)> = tx
             .query_row(
-                "SELECT repo, number FROM pull_request WHERE node_id = ?1",
+                "SELECT repo, number, repo_id, title FROM pull_request WHERE node_id = ?1",
                 [&pr_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
         let mut changed = false;
@@ -503,12 +515,14 @@ pub(crate) fn apply_pr_reviews(
             if existed.as_deref() != Some(review.state.as_str()) {
                 changed = true;
             }
-            if let Some((ref repo_full, pr_number)) = pr_meta {
+            if let Some((ref repo_full, pr_number, ref repo_id, ref title)) = pr_meta {
                 let fact = PrFact::ReviewReceived {
                     pr_id: pr_id.clone(),
                     review_id: review.node_id.clone(),
                     repo: parse_repo(repo_full),
+                    repo_id: repo_id.clone(),
                     number: u64::try_from(pr_number).unwrap_or(0),
+                    title: title.clone(),
                     author_login: review.author.login.clone(),
                     state: review.state,
                     commit_oid: review.commit_oid.clone(),

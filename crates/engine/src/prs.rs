@@ -697,13 +697,18 @@ pub struct PullRequestDetail {
     pub load_states: BTreeMap<PrDetailCollection, CollectionLoadState>,
 }
 
-/// Typed facts emitted by Milestone 7 for Milestone 8 (Inbox) with stable source IDs.
+/// Typed facts emitted by Milestone 7 for Milestone 8 (Inbox) with stable source IDs. Every
+/// fact names the PR's stable repository id and its title, which the Inbox rows show; older
+/// stored payloads without them read as empty. The failed step of a `CheckFailed` is read from
+/// `Engine::pr_checks(repo, head_oid)` by `context_key`, since its lookup lands after the fact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PrFact {
     PrOpened {
         pr_id: String,
         repo: RepoRef,
+        #[serde(default)]
+        repo_id: String,
         number: u64,
         author_login: String,
         title: String,
@@ -712,7 +717,11 @@ pub enum PrFact {
     ReviewRequested {
         pr_id: String,
         repo: RepoRef,
+        #[serde(default)]
+        repo_id: String,
         number: u64,
+        #[serde(default)]
+        title: String,
         reviewer_login: String,
         occurred_at: String,
     },
@@ -720,7 +729,11 @@ pub enum PrFact {
         pr_id: String,
         review_id: String,
         repo: RepoRef,
+        #[serde(default)]
+        repo_id: String,
         number: u64,
+        #[serde(default)]
+        title: String,
         author_login: String,
         state: ReviewState,
         commit_oid: String,
@@ -729,7 +742,11 @@ pub enum PrFact {
     CheckFailed {
         pr_id: String,
         repo: RepoRef,
+        #[serde(default)]
+        repo_id: String,
         number: u64,
+        #[serde(default)]
+        title: String,
         head_oid: String,
         context_key: String,
         check_name: String,
