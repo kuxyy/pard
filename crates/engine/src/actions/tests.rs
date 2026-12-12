@@ -963,3 +963,219 @@ async fn simulated_day_with_10_repos_including_actions_stays_under_30_percent() 
         "peak GraphQL hour {peak_gql_hour} exceeded 30% budget (1,500)"
     );
 }
+
+/// 2026-12-12T10:00:00Z: run, job and step times in these tests are on the same clock.
+const STUCK_START_MS: i64 = 1_797_069_600_000;
+const MINUTE: i64 = 60_000;
+
+fn iso_at(minutes: i64) -> String {
+    Timestamp(STUCK_START_MS + minutes * MINUTE).to_iso()
+}
+
+fn running_run(id: u64, status: RunStatus, updated_minute: i64) -> WorkflowRun {
+    sample_run(id, 1, 1, status, None, &iso_at(0), &iso_at(updated_minute))
+}
+
+/// A running job whose first `done` steps finished five minutes apart and whose next step
+/// started at `started_minute`.
+fn advancing_job(id: u64, run_id: u64, done: u32, started_minute: i64) -> WorkflowJob {
+    let mut steps: Vec<JobStep> = (1..=done)
+        .map(|n| JobStep {
+            number: n,
+            name: format!("step {n}"),
+            status: RunStatus::Completed,
+            conclusion: Some(RunConclusion::Success),
+            started_at: Some(iso_at(i64::from(n - 1) * 5)),
+            completed_at: Some(iso_at(i64::from(n) * 5)),
+        })
+        .collect();
+    steps.push(JobStep {
+        number: done + 1,
+        name: format!("step {}", done + 1),
+        status: RunStatus::InProgress,
+        conclusion: None,
+        started_at: Some(iso_at(started_minute)),
+        completed_at: None,
+    });
+    let mut job = sample_job(id, run_id, 1, RunStatus::InProgress, None, steps);
+    job.started_at = Some(iso_at(0));
+    job
+}
+
+fn stuck_transitions(engine: &Engine) -> Vec<(u64, bool)> {
+    engine
+        .actions_transitions()
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.kind == RunTransitionKind::Stuck)
+        .map(|t| (t.run_id, t.active))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_run_whose_steps_advance_is_never_stuck_even_with_its_detail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_run(running_run(300, RunStatus::InProgress, 0));
+    github.put_job(advancing_job(3001, 300, 0, 0));
+    let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+    let before = github.calls_len();
+
+    // Every five minutes a step finishes and the next starts. Nobody opens the run, and the
+    // run's status never changes: only its jobs show the progress.
+    for done in 1..=8u32 {
+        clock.advance(5 * MINUTE);
+        let minute = i64::from(done) * 5;
+        github.put_run(running_run(300, RunStatus::InProgress, minute));
+        github.put_job(advancing_job(3001, 300, done, minute));
+        engine.advance(Attention::Focused).await;
+        assert_eq!(
+            stuck_transitions(&engine),
+            Vec::<(u64, bool)>::new(),
+            "minute {minute}: a run with step progress is not stuck"
+        );
+    }
+
+    // Only a run about to cross the threshold has its jobs read, not every run on every read.
+    let job_reads = github.count_calls_since(before, |c| c == "list_run_jobs");
+    assert!(
+        (1..=2).contains(&job_reads),
+        "40 minutes of progress cost {job_reads} job reads"
+    );
+}
+
+#[tokio::test]
+async fn updated_at_moving_without_step_progress_is_still_stuck() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_run(running_run(301, RunStatus::InProgress, 0));
+    github.put_job(advancing_job(3011, 301, 0, 0));
+    let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+
+    for minute in (5..=25).step_by(5) {
+        clock.advance(5 * MINUTE);
+        github.put_run(running_run(301, RunStatus::InProgress, minute));
+        engine.advance(Attention::Focused).await;
+    }
+    assert!(stuck_transitions(&engine).is_empty());
+
+    clock.advance(5 * MINUTE);
+    github.put_run(running_run(301, RunStatus::InProgress, 30));
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        stuck_transitions(&engine),
+        vec![(301, true)],
+        "a newer updated_at alone does not prove progress"
+    );
+}
+
+#[tokio::test]
+async fn a_queued_run_gets_stuck_and_clears_when_it_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_run(running_run(302, RunStatus::Queued, 0));
+    let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+
+    clock.advance(STUCK_RUN_THRESHOLD_MS - 1);
+    engine.advance(Attention::Focused).await;
+    assert!(
+        stuck_transitions(&engine).is_empty(),
+        "29:59.999 is not stuck"
+    );
+
+    clock.advance(10_000);
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        stuck_transitions(&engine),
+        vec![(302, true)],
+        "queued 30 min"
+    );
+
+    clock.advance(MINUTE);
+    github.put_run(running_run(302, RunStatus::InProgress, 31));
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        stuck_transitions(&engine),
+        vec![(302, false)],
+        "starting is a status transition and clears the stuck run"
+    );
+}
+
+#[tokio::test]
+async fn step_progress_after_stuck_clears_it_without_the_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_run(running_run(303, RunStatus::InProgress, 0));
+    github.put_job(advancing_job(3031, 303, 0, 0));
+    let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+    clock.advance(30 * MINUTE);
+    engine.advance(Attention::Focused).await;
+    assert_eq!(stuck_transitions(&engine), vec![(303, true)]);
+
+    // While stuck, each read does not read the jobs again.
+    let before = github.calls_len();
+    for _ in 0..6 {
+        clock.advance(10_000);
+        engine.advance(Attention::Focused).await;
+    }
+    assert_eq!(
+        github.count_calls_since(before, |c| c == "list_run_jobs"),
+        0,
+        "a stuck run's jobs are read again only after an interval"
+    );
+
+    // The step finally finishes at minute 33; nobody opens the run.
+    github.put_job(advancing_job(3031, 303, 1, 33));
+    for _ in 0..60 {
+        clock.advance(10_000);
+        engine.advance(Attention::Focused).await;
+    }
+    assert_eq!(
+        stuck_transitions(&engine),
+        vec![(303, false)],
+        "step progress clears the stuck run"
+    );
+}
+
+#[tokio::test]
+async fn job_reads_for_stuck_candidates_are_capped_per_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    for id in 310..314 {
+        github.put_run(running_run(id, RunStatus::InProgress, 0));
+    }
+    let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+
+    clock.advance(30 * MINUTE);
+    let before = github.calls_len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.count_calls_since(before, |c| c == "list_run_jobs"),
+        2,
+        "at most two job reads per runs read"
+    );
+    assert_eq!(
+        stuck_transitions(&engine).len(),
+        2,
+        "a run whose jobs were not read waits for its read before it is stuck"
+    );
+
+    clock.advance(10_000);
+    engine.advance(Attention::Focused).await;
+    assert_eq!(stuck_transitions(&engine).len(), 4);
+}

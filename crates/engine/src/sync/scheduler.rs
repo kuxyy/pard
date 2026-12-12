@@ -223,6 +223,9 @@ pub(crate) struct Scheduler {
     listener: Option<InitialReadListener>,
     /// Server-advertised `X-Poll-Interval` for `/notifications`, in ms (floored at 60 s).
     notifications_poll_ms: i64,
+    /// The Budget's stretch at the start of the current `advance`, for reads that space out
+    /// extra requests of their own (the Runs Reader's job reads for stuck runs).
+    stretch: i64,
 }
 
 impl Scheduler {
@@ -239,6 +242,7 @@ impl Scheduler {
             initial: HashMap::new(),
             listener: None,
             notifications_poll_ms: NOTIFICATIONS_FOCUSED_MS,
+            stretch: 1,
         }
     }
 
@@ -434,8 +438,15 @@ impl Scheduler {
                 None,
             )),
             Scope::ActionsRuns(repo) => Ok((
-                crate::actions::sync::read_runs(github, storage, repo, self.clock.now(), on_page)
-                    .await?,
+                crate::actions::sync::read_runs(
+                    github,
+                    storage,
+                    repo,
+                    self.clock.now(),
+                    self.stretch,
+                    on_page,
+                )
+                .await?,
                 None,
             )),
         }
@@ -495,6 +506,7 @@ impl Scheduler {
             self.report(None);
         }
         let stretch = self.budget.stretch(now);
+        self.stretch = stretch;
         let due: Vec<Scope> = self
             .scopes
             .iter()

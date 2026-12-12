@@ -33,6 +33,41 @@ impl Timestamp {
     }
 }
 
+/// Days since 1970-01-01 of a civil date (Howard Hinnant's `days_from_civil`).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+impl Timestamp {
+    /// Reads GitHub's ISO 8601 UTC text, `2026-12-09T10:00:00Z` (fractions of a second are
+    /// dropped). `None` when it is not one.
+    pub fn from_iso(text: &str) -> Option<Timestamp> {
+        let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
+        let mut d = date.split('-').map(str::parse::<i64>);
+        let (y, m, day) = (d.next()?.ok()?, d.next()?.ok()?, d.next()?.ok()?);
+        let time = time.split('.').next()?;
+        let mut t = time.split(':').map(str::parse::<i64>);
+        let (h, min, s) = (t.next()?.ok()?, t.next()?.ok()?, t.next()?.ok()?);
+        if d.next().is_some()
+            || t.next().is_some()
+            || !(1..=12).contains(&m)
+            || !(1..=31).contains(&day)
+            || !(0..24).contains(&h)
+            || !(0..60).contains(&min)
+            || !(0..61).contains(&s)
+        {
+            return None;
+        }
+        let secs = days_from_civil(y, m, day) * 86_400 + h * 3600 + min * 60 + s;
+        Some(Timestamp(secs.checked_mul(1000)?))
+    }
+}
+
 /// A `YYYY-MM-DD` date plus `days`; `None` when `date` is not one.
 pub fn add_days(date: &str, days: u32) -> Option<String> {
     let mut parts = date.split('-').map(str::parse::<i64>);
@@ -44,13 +79,8 @@ pub fn add_days(date: &str, days: u32) -> Option<String> {
     if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
     }
-    // Days from the civil date (Howard Hinnant's `days_from_civil`), then back with `to_iso`.
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let epoch_days = era * 146_097 + doe - 719_468 + i64::from(days);
+    // Days from the civil date, then back with `to_iso`.
+    let epoch_days = days_from_civil(y, m, d) + i64::from(days);
     Timestamp(epoch_days * 86_400_000)
         .to_iso()
         .get(..10)
@@ -134,6 +164,29 @@ mod tests {
             "2026-12-09T10:20:30Z"
         );
         assert_eq!(Timestamp(951_782_400_000).to_iso(), "2000-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn githubs_iso_text_reads_back_as_the_same_timestamp() {
+        for ms in [0, 951_782_400_000, 1_796_774_400_000 + 37_230_000] {
+            assert_eq!(
+                Timestamp::from_iso(&Timestamp(ms).to_iso()),
+                Some(Timestamp(ms))
+            );
+        }
+        assert_eq!(
+            Timestamp::from_iso("2026-12-09T10:20:30.123Z"),
+            Some(Timestamp(1_796_774_400_000 + 37_230_000))
+        );
+        for bad in [
+            "",
+            "2026-12-09",
+            "2026-12-09T10:20:30",
+            "2026-13-09T10:20:30Z",
+            "x",
+        ] {
+            assert_eq!(Timestamp::from_iso(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 14;
+const CACHE_SCHEMA_VERSION: i64 = 15;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -258,6 +258,9 @@ CREATE TABLE actions_run (
     completed_at TEXT,
     last_transition_at INTEGER NOT NULL,
     last_active_observed_at INTEGER,
+    -- When the jobs of the current attempt were last read, by the run detail or by the
+    -- Runs Reader looking for step progress before calling a run stuck.
+    jobs_read_at INTEGER,
     PRIMARY KEY (repo, id)
 ) STRICT;
 
