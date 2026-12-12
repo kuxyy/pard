@@ -127,7 +127,7 @@ export function Actions({ sources, store, lastSync, onBack }: Props) {
     <main className="actions-screen" aria-label="Actions">
       <header className="actions-header">
         <div className="actions-header-left">
-          <h1 className="actions-pane-title">Actions</h1>
+          <h1 className="actions-title">Actions</h1>
           <label className="actions-field">
             <span className="secondary">Repository</span>
             <select
@@ -147,7 +147,16 @@ export function Actions({ sources, store, lastSync, onBack }: Props) {
             </select>
           </label>
         </div>
-        <button type="button" className="button secondary" onClick={onBack}>Back to issues</button>
+        <div className="actions-header-right">
+          <span className="actions-hint">
+            <kbd className="key">J</kbd>
+            <kbd className="key">K</kbd> move <kbd className="key">Enter</kbd> open <kbd className="key">Esc</kbd> back
+          </span>
+          <button type="button" className="button secondary" onClick={onBack}>
+            Back to issues <kbd className="key">G</kbd>
+            <kbd className="key">I</kbd>
+          </button>
+        </div>
       </header>
 
       {repoCommands.slice(0, 1).map((c) => (
@@ -201,7 +210,7 @@ export function Actions({ sources, store, lastSync, onBack }: Props) {
           </ul>
           {workflows[workflowIndex - 1]?.dispatchable && (
             <button type="button" className="button secondary" onClick={() => setDispatching(workflows[workflowIndex - 1] ?? null)}>
-              Run workflow <span className="key">D</span>
+              Run workflow <kbd className="key">D</kbd>
             </button>
           )}
         </section>
@@ -293,11 +302,11 @@ function RunRow({ run, now, active, open, onOpen }: {
       className={`actions-row${active ? " selected" : ""}`}
       onClick={onOpen}
     >
-      <span>
-        <span>{run.name || run.workflow_name}</span>
+      <span className="actions-run-text">
+        <span className="actions-run-title">{run.name || run.workflow_name}</span>
         <span className="actions-run-meta">
-          <span>{run.workflow_name}</span>
-          <span className="mono">{run.head_branch}</span>
+          {run.name && run.name !== run.workflow_name && <span>{run.workflow_name}</span>}
+          <span className="mono actions-branch" title={run.head_branch}>{run.head_branch}</span>
           <span>{run.actor_login}</span>
           {run.attempt > 1 && <span>attempt {run.attempt}</span>}
           <span className="mono">{formatElapsed(run, now)}</span>
@@ -375,12 +384,12 @@ function RunDetail({ run, store, lastSync, now }: { run: ActionsRun; store: Stor
       <h2 className="actions-pane-title">{run.name || run.workflow_name}</h2>
       <div className="actions-run-meta">
         <StatusBadge status={run.status} conclusion={run.conclusion} />
-        <span className="mono">{run.head_sha.slice(0, 7)}</span>
-        <span className="mono">{run.head_branch}</span>
+        <span className="mono" title={run.head_sha}>{run.head_sha.slice(0, 7)}</span>
+        <span className="mono actions-branch" title={run.head_branch}>{run.head_branch}</span>
         <span>{run.actor_login}</span>
         <span className="mono">{formatElapsed(run, now)}</span>
         {run.attempt > 1 && (
-          <label>
+          <label className="actions-attempt">
             Attempt{" "}
             <select
               aria-label="Attempt"
@@ -430,7 +439,7 @@ function RunDetail({ run, store, lastSync, now }: { run: ActionsRun; store: Stor
           const failedSteps = job.steps.filter((s) => isFailureConclusion(s.conclusion));
           return (
             <li key={job.id} className="actions-job-card" aria-label={`Job ${job.name}`}>
-              <div className="actions-step-row">
+              <div className="actions-step-row actions-job-head">
                 <span>{job.name}</span>
                 <StatusBadge status={job.status} conclusion={job.conclusion} />
               </div>
@@ -441,7 +450,7 @@ function RunDetail({ run, store, lastSync, now }: { run: ActionsRun; store: Stor
                     <span>
                       <StatusBadge status={step.status} conclusion={step.conclusion} />
                       {isFailureConclusion(step.conclusion) && (
-                        <button type="button" onClick={() => requestLog(job.id)}>Show log</button>
+                        <button type="button" className="actions-step-button" onClick={() => requestLog(job.id)}>Show log</button>
                       )}
                     </span>
                   </li>
@@ -454,7 +463,7 @@ function RunDetail({ run, store, lastSync, now }: { run: ActionsRun; store: Stor
                 <section className="actions-log-panel" aria-label="Log tail">
                   <strong>{tail.heading}</strong>
                   {tail.meta && <span className="secondary">{tail.meta}</span>}
-                  {tail.text !== null && <pre className="actions-log-pre">{tail.text}</pre>}
+                  {tail.text !== null && <pre className="actions-log-pre" tabIndex={0} aria-label="Log text">{tail.text}</pre>}
                   {tail.canRetry && (
                     <button type="button" className="button secondary" onClick={() => requestLog(job.id)}>Retry</button>
                   )}
@@ -557,7 +566,7 @@ function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
         }
       }}
     >
-      <strong>Run {workflow.name}</strong>
+      <strong className="actions-dispatch-title">Run {workflow.name}</strong>
       <div className="actions-field">
         <label htmlFor="dispatch-ref">Branch or tag</label>
         <input
@@ -568,8 +577,9 @@ function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
           onChange={(e) => setGitRef(e.target.value)}
           onBlur={() => gitRef.trim() && setAskedRef(gitRef.trim())}
           aria-invalid={errors.__ref !== undefined}
+          aria-describedby={errors.__ref ? "dispatch-ref-error" : undefined}
         />
-        {errors.__ref && <span className="actions-field-error">{errors.__ref}</span>}
+        {errors.__ref && <span id="dispatch-ref-error" className="actions-field-error">{errors.__ref}</span>}
       </div>
       {result?.phase.state === "failed" && (
         <span className="actions-field-error" role="alert">Inputs could not be read: {result.phase.message}</span>
@@ -593,8 +603,12 @@ function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
       ))}
       {problem && <span className="actions-field-error" role="alert">{problem}</span>}
       <div className="actions-controls">
-        <button type="submit" className="button primary" disabled={sending || schema === null}>Run workflow</button>
-        <button type="button" className="button secondary" onClick={onClose}>Cancel</button>
+        <button type="submit" className="button primary" disabled={sending || schema === null}>
+          Run workflow <kbd className="key">Enter</kbd>
+        </button>
+        <button type="button" className="button secondary" onClick={onClose}>
+          Cancel <kbd className="key">Esc</kbd>
+        </button>
       </div>
     </form>
   );
@@ -609,12 +623,13 @@ function DispatchInput({ spec, value, error, onChange }: {
   const id = `dispatch-input-${spec.name}`;
   const label = `${spec.name}${spec.required ? " (required)" : ""}`;
   const options = spec.input_type === "choice" ? spec.options : spec.input_type === "boolean" ? ["true", "false"] : null;
+  const described = [spec.description ? `${id}-description` : null, error ? `${id}-error` : null].filter(Boolean).join(" ") || undefined;
   return (
     <div className="actions-field">
       <label htmlFor={id}>{label}</label>
-      {spec.description && <span className="secondary">{spec.description}</span>}
+      {spec.description && <span id={`${id}-description`} className="actions-field-note">{spec.description}</span>}
       {options ? (
-        <select id={id} data-input={spec.name} value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={error !== undefined}>
+        <select id={id} data-input={spec.name} value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={error !== undefined} aria-describedby={described}>
           {!options.includes(value) && <option value={value}>{value || "—"}</option>}
           {options.map((o) => (
             <option key={o} value={o}>{o}</option>
@@ -628,9 +643,10 @@ function DispatchInput({ spec, value, error, onChange }: {
           value={value}
           onChange={(e) => onChange(e.target.value)}
           aria-invalid={error !== undefined}
+          aria-describedby={described}
         />
       )}
-      {error && <span className="actions-field-error">{error}</span>}
+      {error && <span id={`${id}-error`} className="actions-field-error">{error}</span>}
     </div>
   );
 }

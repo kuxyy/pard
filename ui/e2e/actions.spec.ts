@@ -220,3 +220,41 @@ test("a failed step's log tail tells a missing tail from an empty one", async ({
   await expect(tail).toContainText("Failed step: Run tests");
   await expect(tail).toContainText("error: assertion failed");
 });
+
+test("the empty run detail stays inside its pane and a narrow window never scrolls sideways", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 800 });
+  await start(page);
+  const pane = await page.getByRole("region", { name: "Run detail" }).boundingBox();
+  const empty = await page.getByRole("region", { name: "No run open" }).boundingBox();
+  expect(pane).not.toBeNull();
+  expect(empty).not.toBeNull();
+  if (pane === null || empty === null) return;
+  expect(empty.x).toBeGreaterThanOrEqual(pane.x);
+  expect(empty.y).toBeGreaterThanOrEqual(pane.y);
+  expect(empty.x + empty.width).toBeLessThanOrEqual(pane.x + pane.width + 0.5);
+  expect(empty.y + empty.height).toBeLessThanOrEqual(pane.y + pane.height + 0.5);
+  const overflow = await page.locator(".actions-screen").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  // Rows keep their status badge inside the list.
+  const list = await page.getByRole("listbox", { name: "Runs" }).boundingBox();
+  const badge = await page.locator("#run-102 .actions-badge").boundingBox();
+  if (list === null || badge === null) throw new Error("missing box");
+  expect(badge.x + badge.width).toBeLessThanOrEqual(list.x + list.width + 0.5);
+});
+
+test("shortcut hints are key chips and a dispatch input is described by its note and error", async ({ page }) => {
+  await start(page);
+  const header = page.locator(".actions-header");
+  await expect(header.locator("kbd.key")).toHaveText(["J", "K", "Enter", "Esc", "G", "I"]);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("button", { name: "Run workflow D" })).toBeVisible();
+  await page.keyboard.press("d");
+  const form = page.getByRole("form", { name: "Run Deploy" });
+  await expect(form.getByRole("button", { name: "Run workflow Enter" })).toBeVisible();
+  await expect(form.getByRole("button", { name: "Cancel Esc" })).toBeVisible();
+  const target = form.getByLabel("target (required)");
+  await expect(target).toHaveAccessibleDescription("Where to deploy");
+  await form.getByRole("button", { name: /Run workflow/ }).click();
+  await expect(target).toHaveAccessibleDescription("Where to deploy Required input 'target' is missing.");
+});
