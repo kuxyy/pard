@@ -48,6 +48,18 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   unsnooze_inbox: true,
   mute_inbox: true,
   unmute_inbox: true,
+  // Releases (milestone 10)
+  request_release_comparison: null,
+  get_release_comparison: null,
+  request_release_notes: null,
+  cancel_release_notes: null,
+  get_release_notes: null,
+  local_release_draft: null,
+  save_local_release_draft: null,
+  create_release_draft: null,
+  edit_release_draft: true,
+  publish_release: null,
+  discard_release_draft: null,
 };
 
 /** One command call the page made, with its arguments. */
@@ -125,9 +137,16 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
             throw (answer as Failure).$error;
           }
           state.answeredAt[cmd] = performance.now();
-          // A snapshot written before comments existed holds none.
-          if ((cmd === "snapshot" || cmd === "fetch") && answer !== null && typeof answer === "object" && !("comments" in answer)) {
-            return { ...answer, comments: [] };
+          // A snapshot written before comments/releases existed holds none.
+          if ((cmd === "snapshot" || cmd === "fetch") && answer !== null && typeof answer === "object") {
+            const obj = answer as Record<string, unknown>;
+            return {
+              comments: [],
+              releases: [],
+              tags: [],
+              milestones: [],
+              ...obj,
+            };
           }
           return answer;
         },
@@ -169,7 +188,15 @@ export async function calls(page: Page, cmd: string): Promise<Call[]> {
 }
 
 /** What `snapshot` and `fetch` answer when the cache holds nothing. */
-export const EMPTY_SNAPSHOT = { issues: [], project_items: [], projects: [], comments: [] };
+export const EMPTY_SNAPSHOT = {
+  issues: [],
+  project_items: [],
+  projects: [],
+  comments: [],
+  releases: [],
+  tags: [],
+  milestones: [],
+};
 
 /** Comment `id` on issue `number` of kuxyy/pard as `snapshot` and `fetch` return it. */
 export function commentView(id: number, number: number, body = `Comment ${id}`, minute = 0) {

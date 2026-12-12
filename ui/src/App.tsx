@@ -148,6 +148,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   const [board, setBoard] = useState(false);
   // The Inbox in place of the issue list (`G N`).
   const [inbox, setInbox] = useState(false);
+  const [releasesOpen, setReleasesOpen] = useState(false);
   const [sourcePalette, setSourcePalette] = useState(false);
   useLayoutEffect(() => {
     if (screen.name !== "sources" || appearanceOpen) return;
@@ -167,6 +168,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     } else if (to !== "sources") {
       setInbox(false);
       setBoard(to === "board");
+      setReleasesOpen(to === "releases");
       setOpenKey(null);
       if (screen.name === "sources" && !isEmpty(screen.current)) setScreen({ name: "main", current: screen.current });
     } else if (screen.name === "main") {
@@ -207,6 +209,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           actions={{
             onGoToIssues: isEmpty(screen.current) ? undefined : () => jump("issues"),
             onGoToBoard: isEmpty(screen.current) ? undefined : () => jump("board"),
+            onGoToReleases: isEmpty(screen.current) ? undefined : () => jump("releases"),
             onSetPriorityIcons: changePriorityIcons,
             onChangeTheme: openAppearance,
             onOpenAppearance: openAppearance,
@@ -240,6 +243,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           onAppearance={openAppearance}
           board={board}
           onBoardChange={setBoard}
+          releasesOpen={releasesOpen}
+          onReleasesChange={setReleasesOpen}
           sources={screen.current}
           feed={feed}
           store={store}

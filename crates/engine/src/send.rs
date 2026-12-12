@@ -34,6 +34,7 @@ pub(crate) mod batch;
 pub(crate) mod comments;
 pub(crate) mod notifications;
 pub(crate) mod projects;
+pub(crate) mod releases;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -201,6 +202,12 @@ pub(crate) enum Mutation {
         thread_id: String,
         observed_revision: String,
     },
+    /// Creates a remote release draft (`draft=true`, M10).
+    CreateReleaseDraft(releases::CreateDraft),
+    /// Edits changed fields of a release draft (M10).
+    EditReleaseDraft(releases::EditDraft),
+    /// Explicitly publishes a release draft (`draft=false`, M10).
+    PublishRelease(releases::PublishDraft),
 }
 
 impl Mutation {
@@ -224,6 +231,16 @@ impl Mutation {
             | Mutation::AddIssueAssignees { issue_id, .. }
             | Mutation::RemoveIssueAssignees { issue_id, .. }
             | Mutation::CreateIssue { issue_id, .. } => Some(issue_id),
+            _ => None,
+        }
+    }
+
+    /// The release it creates, edits or publishes (M10).
+    pub(crate) fn release_id(&self) -> Option<&str> {
+        match self {
+            Mutation::CreateReleaseDraft(c) => Some(&c.temporary_id),
+            Mutation::EditReleaseDraft(e) => Some(&e.release_id),
+            Mutation::PublishRelease(p) => Some(&p.release_id),
             _ => None,
         }
     }
@@ -312,6 +329,8 @@ impl Mutation {
                 | Mutation::PostComment(_)
                 | Mutation::CreateProject(_)
                 | Mutation::CreateField(_)
+                | Mutation::CreateReleaseDraft(_)
+                | Mutation::PublishRelease(_)
         )
     }
 
@@ -440,7 +459,10 @@ impl Mutation {
             | Mutation::SetFieldOptions(_)
             | Mutation::CreateField(_)
             | Mutation::LinkRepository(_)
-            | Mutation::MarkThreadRead { .. } => {}
+            | Mutation::MarkThreadRead { .. }
+            | Mutation::CreateReleaseDraft(_)
+            | Mutation::EditReleaseDraft(_)
+            | Mutation::PublishRelease(_) => {}
         }
         Some(renamed)
     }
@@ -589,6 +611,33 @@ pub enum Action {
     MuteInbox { state_key: String },
     /// Unmutes a previously muted `state_key`.
     UnmuteInbox { state_key: String },
+    /// Creates a remote release draft (`draft=true`, M10).
+    CreateReleaseDraft {
+        temporary_id: String,
+        repo: RepoRef,
+        tag_name: String,
+        target_commitish: String,
+        name: String,
+        body: String,
+        prerelease: bool,
+    },
+    /// Patches only changed fields of a release draft (M10).
+    EditReleaseDraft {
+        release_id: String,
+        tag_name: Option<String>,
+        target_commitish: Option<String>,
+        name: Option<String>,
+        body: Option<String>,
+        prerelease: Option<bool>,
+    },
+    /// Explicitly publishes a saved release draft (`draft=false`, M10).
+    PublishRelease {
+        release_id: String,
+        reviewed_revision: String,
+        expected_target_oid: Option<String>,
+    },
+    /// Discards a local/refused release draft and its unsent state (M10).
+    DiscardReleaseDraft { repo: RepoRef, release_id: String },
 }
 
 /// Why an action was not taken. Nothing was queued.
@@ -637,6 +686,10 @@ pub enum ActionError {
     ConflictingChange(String),
     #[error("{0}")]
     Invalid(String),
+    #[error("the release {0} is not in the local copy")]
+    UnknownRelease(String),
+    #[error("{0}")]
+    InvalidRelease(String),
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -1719,6 +1772,11 @@ pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Ans
         Mutation::MarkThreadRead { .. } => Err(GithubError::Unexpected(
             "a notification write is sent by send::notifications".into(),
         )),
+        Mutation::CreateReleaseDraft(_)
+        | Mutation::EditReleaseDraft(_)
+        | Mutation::PublishRelease(_) => Err(GithubError::Unexpected(
+            "a release write is sent by send::releases".into(),
+        )),
     }
 }
 
@@ -1773,6 +1831,10 @@ async fn send_each(
                     let entry = Sending { id, attempts, now };
                     projects::look_up(github, storage, budget, sent, entry, project).await?
                 }
+                rel @ (Mutation::CreateReleaseDraft(_) | Mutation::PublishRelease(_)) => {
+                    let entry = Sending { id, attempts, now };
+                    releases::look_up(github, storage, budget, sent, entry, rel).await?
+                }
                 Mutation::CreateIssue { .. } => {
                     if look_up(github, storage, now, budget, sent, id, &payload, attempts).await? {
                         Flow::Next
@@ -1820,6 +1882,11 @@ async fn send_each(
                     observed_revision,
                 };
                 notifications::send_mark_read(github, storage, budget, sent, entry, mark).await?
+            }
+            rel @ (Mutation::CreateReleaseDraft(_)
+            | Mutation::EditReleaseDraft(_)
+            | Mutation::PublishRelease(_)) => {
+                releases::send(github, storage, budget, sent, entry, rel).await?
             }
             other if batch::is_batchable(&other) => {
                 batch::send_batch(github, storage, budget, sent, entry, other).await?
@@ -2412,7 +2479,10 @@ pub(super) fn settled_without_sending(
         | Mutation::SetFieldOptions(_)
         | Mutation::CreateField(_)
         | Mutation::LinkRepository(_)
-        | Mutation::MarkThreadRead { .. } => return Ok(false),
+        | Mutation::MarkThreadRead { .. }
+        | Mutation::CreateReleaseDraft(_)
+        | Mutation::EditReleaseDraft(_)
+        | Mutation::PublishRelease(_) => return Ok(false),
     };
     if remote == mutation.target_text() {
         write_queue::remove(&storage.state, id)?;

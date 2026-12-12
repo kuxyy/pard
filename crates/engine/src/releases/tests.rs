@@ -1,0 +1,900 @@
+//! End-to-end offline engine tests for Milestone 10 (Releases).
+
+use std::sync::Arc;
+
+use crate::clock::{FakeClock, Timestamp};
+use crate::github::{CompareCommitsResult, FakeGithub, GithubError};
+use crate::model::RepoRef;
+use crate::releases::{
+    CandidateKind, ComparisonCoverage, ComparisonRequest, DemandStatus, IncludedIssue, IncludedPr,
+    LocalReleaseDraft, MilestoneCandidate, NotesRequest, ReleaseCommit, ReleaseTransition,
+    ReleaseWrite, RemoteRelease, RepoMilestone, Tag, default_base_release,
+};
+use crate::{Action, Attention, Config, Deps, Engine, Sources};
+
+fn repo() -> RepoRef {
+    RepoRef::new("kuxyy", "pard")
+}
+
+fn make_release(
+    db_id: u64,
+    tag: &str,
+    draft: bool,
+    prerelease: bool,
+    published_at: Option<&str>,
+    updated_at: &str,
+) -> RemoteRelease {
+    RemoteRelease {
+        node_id: format!("RE_{db_id}"),
+        database_id: db_id,
+        repo: repo(),
+        tag_name: tag.to_string(),
+        target_commitish: "main".to_string(),
+        name: format!("Release {tag}"),
+        body: format!("Notes for {tag}"),
+        draft,
+        prerelease,
+        author_login: "kuxyy".to_string(),
+        author_avatar_url: String::new(),
+        created_at: updated_at.to_string(),
+        published_at: published_at.map(str::to_string),
+        updated_at: updated_at.to_string(),
+        html_url: format!("https://github.com/kuxyy/pard/releases/tag/{tag}"),
+    }
+}
+
+async fn open_engine(
+    dir: &std::path::Path,
+    github: Arc<FakeGithub>,
+    clock: Arc<FakeClock>,
+) -> Engine {
+    let engine = Engine::open(
+        Config {
+            data_dir: dir.to_path_buf(),
+        },
+        Deps { github, clock },
+    )
+    .unwrap();
+    engine
+        .set_sources(Sources {
+            repos: vec![repo()],
+            projects: vec![],
+        })
+        .await
+        .unwrap();
+    engine
+}
+
+#[tokio::test]
+async fn first_release_omits_previous_tag_and_uses_reachable_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    github.put_tag(Tag {
+        repo: repo(),
+        name: "v0.1.0".into(),
+        commit_oid: "aaa111".into(),
+    });
+    github.put_comparison(
+        repo(),
+        None,
+        "aaa111".into(),
+        CompareCommitsResult {
+            commits: vec![ReleaseCommit {
+                oid: "aaa111".into(),
+                headline: "feat: initial release".into(),
+                author_login: "kuxyy".into(),
+                committed_at: "2026-12-10T10:00:00Z".into(),
+            }],
+            merged_prs: vec![IncludedPr {
+                node_id: "PR_1".into(),
+                number: 1,
+                title: "Initial PR".into(),
+                author_login: "kuxyy".into(),
+                merged_at: "2026-12-10T10:00:00Z".into(),
+                html_url: "https://github.com/kuxyy/pard/pull/1".into(),
+            }],
+            closed_issues: vec![IncludedIssue {
+                node_id: "I_1".into(),
+                number: 1,
+                title: "Ship v0.1.0".into(),
+                state: "closed".into(),
+                html_url: "https://github.com/kuxyy/pard/issues/1".into(),
+            }],
+            coverage: ComparisonCoverage::Complete,
+            next_cursor: None,
+        },
+    );
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+
+    engine.advance(Attention::Focused).await;
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(snap.releases.len(), 0);
+    assert_eq!(snap.tags.len(), 1);
+    assert!(default_base_release(&snap.releases, &repo(), None, Some("v0.1.0"), None).is_none());
+
+    // Request comparison with no base (first release) and generate notes omitting previous_tag_name.
+    let req = ComparisonRequest {
+        repo: repo(),
+        base_tag: None,
+        base_release_id: None,
+        base_oid: None,
+        target_ref: "v0.1.0".into(),
+        target_oid: "aaa111".into(),
+        milestone_id: None,
+        milestone_number: None,
+        page_cursor: None,
+    };
+    let initial = engine.request_release_comparison(req.clone());
+    assert_eq!(initial.status, DemandStatus::Loading);
+
+    engine.request_release_notes(NotesRequest {
+        request_id: "notes-1".into(),
+        repo: repo(),
+        tag_name: "v0.1.0".into(),
+        target_commitish: "aaa111".into(),
+        previous_tag_name: None,
+    });
+
+    engine.advance(Attention::Focused).await;
+
+    let comp = engine.release_comparison(&req.key()).unwrap();
+    assert_eq!(comp.status, DemandStatus::Complete);
+    assert_eq!(comp.commits.len(), 1);
+    assert_eq!(comp.merged_prs.len(), 1);
+    assert_eq!(comp.closed_issues.len(), 1);
+
+    let notes_calls = github.notes_calls(&repo());
+    assert_eq!(notes_calls.len(), 1);
+    assert_eq!(notes_calls[0].previous_tag_name, None);
+    let notes = engine.release_notes().unwrap();
+    assert_eq!(notes.status, DemandStatus::Complete);
+    assert!(notes.notes.unwrap().body.contains("Initial release"));
+}
+
+#[tokio::test]
+async fn default_base_skips_prereleases_and_drafts_and_preserves_untagged_drafts_and_unreleased_tags()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    github.put_release(make_release(
+        1,
+        "v1.0.0",
+        false,
+        false,
+        Some("2026-12-01T00:00:00Z"),
+        "2026-12-01T00:00:00Z",
+    ));
+    github.put_release(make_release(
+        2,
+        "v1.1.0-rc.1",
+        false,
+        true,
+        Some("2026-12-05T00:00:00Z"),
+        "2026-12-05T00:00:00Z",
+    ));
+    // Draft without a materialized tag
+    github.put_release(make_release(
+        3,
+        "",
+        true,
+        false,
+        None,
+        "2026-12-06T00:00:00Z",
+    ));
+    // Tag without a release
+    github.put_tag(Tag {
+        repo: repo(),
+        name: "v1.1.0".into(),
+        commit_oid: "bbb222".into(),
+    });
+    github.put_tag(Tag {
+        repo: repo(),
+        name: "v1.0.0".into(),
+        commit_oid: "aaa111".into(),
+    });
+
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(snap.releases.len(), 3);
+    assert!(
+        snap.releases
+            .iter()
+            .any(|r| r.draft && r.tag_name.is_empty())
+    );
+    assert_eq!(snap.tags.len(), 2);
+
+    // Default base for v1.1.0 must skip v1.1.0-rc.1 (prerelease) and the draft, picking v1.0.0.
+    let base = default_base_release(&snap.releases, &repo(), None, Some("v1.1.0"), None).unwrap();
+    assert_eq!(base.tag_name, "v1.0.0");
+
+    // Second poll after interval gets 304 NotModified at 0 REST cost and preserves rows.
+    clock.advance(11 * 60_000);
+    let second = engine.advance(Attention::Focused).await;
+    assert_eq!(second.changed.releases.len(), 0);
+    assert_eq!(second.changed.tags.len(), 0);
+    assert_eq!(engine.snapshot().unwrap().releases.len(), 3);
+    assert_eq!(engine.snapshot().unwrap().tags.len(), 2);
+}
+
+#[tokio::test]
+async fn comparison_deduplicates_links_surfaces_missing_history_and_invalidates_on_moved_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    github.put_tag(Tag {
+        repo: repo(),
+        name: "v1.0.0".into(),
+        commit_oid: "oid_base".into(),
+    });
+    github.put_tag(Tag {
+        repo: repo(),
+        name: "v1.1.0".into(),
+        commit_oid: "oid_v1".into(),
+    });
+    github.put_comparison(
+        repo(),
+        Some("oid_base".into()),
+        "oid_v1".into(),
+        CompareCommitsResult {
+            commits: vec![
+                ReleaseCommit {
+                    oid: "c1".into(),
+                    headline: "commit 1".into(),
+                    author_login: "kuxyy".into(),
+                    committed_at: "2026-12-10T10:00:00Z".into(),
+                },
+                ReleaseCommit {
+                    oid: "c2".into(),
+                    headline: "commit 2".into(),
+                    author_login: "kuxyy".into(),
+                    committed_at: "2026-12-10T11:00:00Z".into(),
+                },
+            ],
+            // Duplicate PRs and issues across commits
+            merged_prs: vec![
+                IncludedPr {
+                    node_id: "PR_10".into(),
+                    number: 10,
+                    title: "Feature A".into(),
+                    author_login: "kuxyy".into(),
+                    merged_at: "2026-12-10T11:00:00Z".into(),
+                    html_url: "https://github.com/kuxyy/pard/pull/10".into(),
+                },
+                IncludedPr {
+                    node_id: "PR_10".into(),
+                    number: 10,
+                    title: "Feature A".into(),
+                    author_login: "kuxyy".into(),
+                    merged_at: "2026-12-10T11:00:00Z".into(),
+                    html_url: "https://github.com/kuxyy/pard/pull/10".into(),
+                },
+            ],
+            closed_issues: vec![
+                IncludedIssue {
+                    node_id: "I_42".into(),
+                    number: 42,
+                    title: "Bug 42".into(),
+                    state: "closed".into(),
+                    html_url: "https://github.com/kuxyy/pard/issues/42".into(),
+                },
+                IncludedIssue {
+                    node_id: "I_42".into(),
+                    number: 42,
+                    title: "Bug 42".into(),
+                    state: "closed".into(),
+                    html_url: "https://github.com/kuxyy/pard/issues/42".into(),
+                },
+            ],
+            coverage: ComparisonCoverage::Complete,
+            next_cursor: None,
+        },
+    );
+
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    let req = ComparisonRequest {
+        repo: repo(),
+        base_tag: Some("v1.0.0".into()),
+        base_release_id: None,
+        base_oid: Some("oid_base".into()),
+        target_ref: "v1.1.0".into(),
+        target_oid: "oid_v1".into(),
+        milestone_id: None,
+        milestone_number: None,
+        page_cursor: None,
+    };
+    engine.request_release_comparison(req.clone());
+    engine.advance(Attention::Focused).await;
+
+    let comp = engine.release_comparison(&req.key()).unwrap();
+    assert_eq!(
+        comp.merged_prs.len(),
+        1,
+        "PRs deduplicated by stable node_id"
+    );
+    assert_eq!(
+        comp.closed_issues.len(),
+        1,
+        "issues deduplicated by stable node_id"
+    );
+
+    // Move tag v1.1.0 to a new commit OID whose history is missing on GitHub.
+    github.put_tag(Tag {
+        repo: repo(),
+        name: "v1.1.0".into(),
+        commit_oid: "oid_v2_missing".into(),
+    });
+    clock.advance(11 * 60_000);
+    engine.advance(Attention::Focused).await;
+
+    // Old cached comparison for oid_v1 was invalidated when tag moved!
+    assert!(engine.release_comparison(&req.key()).is_none());
+
+    // Request comparison for the new moved OID (no history seeded -> Incomplete coverage).
+    let moved_req = ComparisonRequest {
+        target_oid: "oid_v2_missing".into(),
+        ..req
+    };
+    engine.request_release_comparison(moved_req.clone());
+    engine.advance(Attention::Focused).await;
+    let moved_comp = engine.release_comparison(&moved_req.key()).unwrap();
+    assert!(matches!(
+        moved_comp.coverage,
+        ComparisonCoverage::Incomplete { .. }
+    ));
+}
+
+#[tokio::test]
+async fn milestone_unmerged_work_stays_separate_from_included_commits_and_requires_explicit_target()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    github.put_milestone(RepoMilestone {
+        node_id: "MI_1".into(),
+        repo: repo(),
+        number: 1,
+        title: "v2.0.0".into(),
+        description: "Next release".into(),
+        state: "open".into(),
+        due_on: None,
+        open_issues: 1,
+        closed_issues: 1,
+        updated_at: "2026-12-10T10:00:00Z".into(),
+    });
+    github.put_milestone_candidates(
+        repo(),
+        1,
+        vec![
+            MilestoneCandidate {
+                node_id: "PR_99".into(),
+                number: 99,
+                title: "Unmerged feature".into(),
+                kind: CandidateKind::PullRequest,
+                state: "open".into(),
+                merged: false,
+                html_url: "https://github.com/kuxyy/pard/pull/99".into(),
+            },
+            MilestoneCandidate {
+                node_id: "I_50".into(),
+                number: 50,
+                title: "Open issue in milestone".into(),
+                kind: CandidateKind::Issue,
+                state: "open".into(),
+                merged: false,
+                html_url: "https://github.com/kuxyy/pard/issues/50".into(),
+            },
+        ],
+    );
+    github.put_comparison(
+        repo(),
+        None,
+        "sha_main".into(),
+        CompareCommitsResult {
+            commits: vec![ReleaseCommit {
+                oid: "sha_main".into(),
+                headline: "merged commit".into(),
+                author_login: "kuxyy".into(),
+                committed_at: "2026-12-10T10:00:00Z".into(),
+            }],
+            merged_prs: vec![],
+            closed_issues: vec![],
+            coverage: ComparisonCoverage::Complete,
+            next_cursor: None,
+        },
+    );
+
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    // Creating a draft without explicit target_commitish is rejected (never inferred from milestone title).
+    let err = engine.execute(Action::CreateReleaseDraft {
+        temporary_id: "draft-release-1".into(),
+        repo: repo(),
+        tag_name: "v2.0.0".into(),
+        target_commitish: "   ".into(),
+        name: "v2.0.0".into(),
+        body: String::new(),
+        prerelease: false,
+    });
+    assert!(err.is_err());
+
+    let req = ComparisonRequest {
+        repo: repo(),
+        base_tag: None,
+        base_release_id: None,
+        base_oid: None,
+        target_ref: "main".into(),
+        target_oid: "sha_main".into(),
+        milestone_id: Some("MI_1".into()),
+        milestone_number: Some(1),
+        page_cursor: None,
+    };
+    engine.request_release_comparison(req.clone());
+    engine.advance(Attention::Focused).await;
+
+    let comp = engine.release_comparison(&req.key()).unwrap();
+    assert!(
+        comp.merged_prs.is_empty(),
+        "unmerged PR must not appear in merged_prs"
+    );
+    assert!(
+        comp.closed_issues.is_empty(),
+        "open issue must not appear in closed_issues"
+    );
+    assert_eq!(comp.milestone_candidates.len(), 2);
+    assert!(!comp.milestone_candidates[0].merged);
+}
+
+#[tokio::test]
+async fn delayed_notes_response_for_changed_selection_is_discarded_and_preserves_manual_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+
+    // Save manual draft edits in state.db.
+    engine
+        .save_local_release_draft(&LocalReleaseDraft {
+            draft_id: "composer".into(),
+            repo: repo(),
+            tag_name: "v1.0.0".into(),
+            target_commitish: "main".into(),
+            name: "My manual title".into(),
+            body: "My manual notes".into(),
+            prerelease: false,
+            base_tag: None,
+            milestone_id: None,
+        })
+        .unwrap();
+
+    // Request notes for v1.0.0, then supersede/cancel before advance completes.
+    engine.request_release_notes(NotesRequest {
+        request_id: "req-old".into(),
+        repo: repo(),
+        tag_name: "v1.0.0".into(),
+        target_commitish: "main".into(),
+        previous_tag_name: None,
+    });
+    engine.cancel_release_notes(Some("req-new".into()));
+    engine.advance(Attention::Focused).await;
+
+    // Old request was discarded and manual edits are untouched.
+    assert_eq!(engine.release_notes().unwrap().request_id, "req-old");
+    assert!(engine.release_notes().unwrap().notes.is_none());
+    let saved = engine
+        .local_release_draft(&repo(), "composer")
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.name, "My manual title");
+    assert_eq!(saved.body, "My manual notes");
+}
+
+#[tokio::test]
+async fn single_release_id_through_publication_no_confirmation_get_and_emits_m8_transitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    // 1. Create remote draft.
+    engine
+        .execute(Action::CreateReleaseDraft {
+            temporary_id: "draft-release-1".into(),
+            repo: repo(),
+            tag_name: "v1.0.0".into(),
+            target_commitish: "main".into(),
+            name: "v1.0.0".into(),
+            body: "Initial body".into(),
+            prerelease: false,
+        })
+        .unwrap();
+    let before_confirm = engine.snapshot().unwrap();
+    assert_eq!(before_confirm.releases.len(), 1);
+    assert_eq!(
+        before_confirm.releases[0].write,
+        Some(ReleaseWrite::Pending)
+    );
+
+    let adv_create = engine.advance(Attention::Focused).await;
+    assert_eq!(adv_create.changed.created_releases.len(), 1);
+    let real_id = adv_create.changed.created_releases[0].node_id.clone();
+    assert!(
+        adv_create
+            .changed
+            .release_transitions
+            .iter()
+            .any(|t| matches!(
+                t,
+                ReleaseTransition::DraftCreated { release_id, .. } if release_id == &real_id
+            ))
+    );
+
+    // 2. Edit only the body (patch must carry only `body: Some(...)`).
+    clock.advance(2_000);
+    engine
+        .execute(Action::EditReleaseDraft {
+            release_id: real_id.clone(),
+            tag_name: None,
+            target_commitish: None,
+            name: None,
+            body: Some("Edited body".into()),
+            prerelease: None,
+        })
+        .unwrap();
+    let _adv_edit = engine.advance(Attention::Focused).await;
+    let patches = github.release_patch_calls(&repo());
+    assert_eq!(patches.len(), 1);
+    assert_eq!(patches[0].body.as_deref(), Some("Edited body"));
+    assert!(patches[0].name.is_none());
+    assert!(patches[0].tag_name.is_none());
+    assert!(patches[0].draft.is_none());
+
+    // 3. Publish the SAME release ID.
+    let draft = engine
+        .snapshot()
+        .unwrap()
+        .releases
+        .into_iter()
+        .find(|r| r.node_id == real_id)
+        .unwrap();
+    assert!(draft.draft);
+    clock.advance(2_000);
+    engine
+        .execute(Action::PublishRelease {
+            release_id: real_id.clone(),
+            reviewed_revision: draft.updated_at.clone(),
+            expected_target_oid: None,
+        })
+        .unwrap();
+
+    // Before confirmation, `draft` MUST remain true (never shown published before confirmed!).
+    let publishing = engine
+        .snapshot()
+        .unwrap()
+        .releases
+        .into_iter()
+        .find(|r| r.node_id == real_id)
+        .unwrap();
+    assert!(publishing.draft);
+    assert_eq!(publishing.write, Some(ReleaseWrite::Publishing));
+
+    let adv_pub = engine.advance(Attention::Focused).await;
+    let published = engine
+        .snapshot()
+        .unwrap()
+        .releases
+        .into_iter()
+        .find(|r| r.node_id == real_id)
+        .unwrap();
+    assert!(!published.draft);
+    assert!(published.published_at.is_some());
+    assert!(published.write.is_none());
+
+    // Single release ID through publication, DraftCreated -> Published transition emitted for M8.
+    assert_eq!(github.remote_releases(&repo()).len(), 1);
+    assert_eq!(github.remote_releases(&repo())[0].node_id, real_id);
+    assert!(adv_pub.changed.release_transitions.iter().any(|t| matches!(
+        t,
+        ReleaseTransition::Published { release_id, .. } if release_id == &real_id
+    )));
+
+    // No confirmation GET after success!
+    assert!(
+        !github.calls().contains(&"get_release"),
+        "confirmed release create/edit/publish must never trigger a confirmation GET"
+    );
+}
+
+#[tokio::test]
+async fn refused_edit_retains_unsent_text_across_restart_and_conflict_blocks_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    github.put_release(make_release(
+        10,
+        "v1.0.0",
+        true,
+        false,
+        None,
+        "2026-12-10T10:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    {
+        let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+        engine.advance(Attention::Focused).await;
+
+        // Refused edit keeps unsent text in state.db across restart.
+        github.fail_next_writes(vec![GithubError::Unexpected(
+            "422 validation failed".into(),
+        )]);
+        engine
+            .execute(Action::EditReleaseDraft {
+                release_id: "RE_10".into(),
+                tag_name: None,
+                target_commitish: None,
+                name: None,
+                body: Some("Unsent draft text".into()),
+                prerelease: None,
+            })
+            .unwrap();
+        engine.advance(Attention::Focused).await;
+
+        let rel = engine
+            .snapshot()
+            .unwrap()
+            .releases
+            .into_iter()
+            .find(|r| r.node_id == "RE_10")
+            .unwrap();
+        assert!(matches!(rel.write, Some(ReleaseWrite::Rejected { .. })));
+    }
+
+    // Reopen after restart: unsent draft text is still preserved in state.db!
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let saved = engine
+        .local_release_draft(&repo(), "RE_10")
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.body, "Unsent draft text");
+
+    // Simulate conflicting remote edit: queue local edit, then remote changes before send.
+    engine
+        .execute(Action::EditReleaseDraft {
+            release_id: "RE_10".into(),
+            tag_name: None,
+            target_commitish: None,
+            name: Some("Local title".into()),
+            body: None,
+            prerelease: None,
+        })
+        .unwrap();
+
+    // Remote edits the same draft title while local edit is queued.
+    let mut remote_changed = make_release(10, "v1.0.0", true, false, None, "2026-12-10T12:00:00Z");
+    remote_changed.name = "Remote title".into();
+    github.put_release(remote_changed);
+    // Sync cache with remote change first by advancing past release reader interval after conflict check:
+    // Directly simulate remote edit arriving in cache before send by advancing releases reader in a separate step:
+    // Actually `advance` runs writes first, so let's seed cache via a fresh read before queuing:
+    let _ = engine.advance(Attention::Focused).await;
+
+    // Now test clean conflict: cache has "Remote title" at 12:00, we queue an edit based on stale "Local title"
+    // by updating remote + syncing cache, while another edit was already queued.
+    let mut remote_v3 = make_release(10, "v1.0.0", true, false, None, "2026-12-10T14:00:00Z");
+    remote_v3.name = "Remote title v3".into();
+    github.put_release(remote_v3);
+    clock.advance(11 * 60_000);
+    engine.advance(Attention::Focused).await;
+    let current = engine
+        .snapshot()
+        .unwrap()
+        .releases
+        .into_iter()
+        .find(|r| r.node_id == "RE_10")
+        .unwrap();
+    assert_eq!(current.name, "Remote title v3");
+
+    // Queue an edit on RE_10 while offline. Remote changes while it waits; the retry fails again,
+    // so the reader that follows in the same advance makes the remote edit known before the next
+    // send. GitHub has no precondition on release PATCH, so only a known edit can conflict.
+    github.fail_next_writes(vec![
+        GithubError::Network("offline".into()),
+        GithubError::Network("offline".into()),
+    ]);
+    engine
+        .execute(Action::EditReleaseDraft {
+            release_id: "RE_10".into(),
+            tag_name: None,
+            target_commitish: None,
+            name: Some("My conflicting local title".into()),
+            body: None,
+            prerelease: None,
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+
+    let mut remote_v4 = make_release(10, "v1.0.0", true, false, None, "2026-12-10T15:00:00Z");
+    remote_v4.name = "Someone else edited on GitHub".into();
+    github.put_release(remote_v4);
+    clock.advance(11 * 60_000);
+    engine.advance(Attention::Focused).await;
+    clock.advance(11 * 60_000);
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.remote_releases(&repo())[0].name,
+        "Someone else edited on GitHub",
+        "a known conflicting remote edit is never overwritten"
+    );
+
+    let conflicted = engine
+        .snapshot()
+        .unwrap()
+        .releases
+        .into_iter()
+        .find(|r| r.node_id == "RE_10")
+        .unwrap();
+    match &conflicted.write {
+        Some(ReleaseWrite::Conflict(c)) => {
+            assert_eq!(c.remote_name, "Someone else edited on GitHub");
+            assert_eq!(c.local_name, "My conflicting local title");
+        }
+        other => panic!("expected Conflict with both versions, got {other:?}"),
+    }
+
+    // Publish must be blocked while conflict is unresolved!
+    let pub_res = engine.execute(Action::PublishRelease {
+        release_id: "RE_10".into(),
+        reviewed_revision: conflicted.updated_at.clone(),
+        expected_target_oid: None,
+    });
+    assert!(pub_res.is_err());
+}
+
+#[tokio::test]
+async fn lost_create_and_lost_publish_reconcile_across_restart_without_duplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+
+    // 1. Lost create (NoAnswer after GitHub actually created the draft).
+    {
+        let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+        engine.advance(Attention::Focused).await;
+        github.lose_next_answers(1);
+        engine
+            .execute(Action::CreateReleaseDraft {
+                temporary_id: "draft-release-1".into(),
+                repo: repo(),
+                tag_name: "v3.0.0".into(),
+                target_commitish: "main".into(),
+                name: "v3.0.0".into(),
+                body: "Lost create body".into(),
+                prerelease: false,
+            })
+            .unwrap();
+        engine.advance(Attention::Focused).await;
+        let rel = engine.snapshot().unwrap().releases.pop().unwrap();
+        assert!(matches!(rel.write, Some(ReleaseWrite::Unconfirmed { .. })));
+    }
+
+    // Restart engine and advance past reconcile wait -> finds exact draft, confirms without duplicate!
+    clock.advance(6_000);
+    let real_id = {
+        let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+        let adv = engine.advance(Attention::Focused).await;
+        assert_eq!(github.remote_releases(&repo()).len(), 1);
+        assert_eq!(adv.changed.created_releases.len(), 1);
+        let id = adv.changed.created_releases[0].node_id.clone();
+
+        // 2. Lost publish (NoAnswer after GitHub actually published the release).
+        let draft = engine
+            .snapshot()
+            .unwrap()
+            .releases
+            .into_iter()
+            .find(|r| r.node_id == id)
+            .unwrap();
+        github.lose_next_answers(1);
+        engine
+            .execute(Action::PublishRelease {
+                release_id: id.clone(),
+                reviewed_revision: draft.updated_at.clone(),
+                expected_target_oid: None,
+            })
+            .unwrap();
+        engine.advance(Attention::Focused).await;
+        id
+    };
+
+    // Restart engine and advance past reconcile wait -> reconciles by release ID and confirms Published!
+    clock.advance(6_000);
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let adv = engine.advance(Attention::Focused).await;
+    let published = engine
+        .snapshot()
+        .unwrap()
+        .releases
+        .into_iter()
+        .find(|r| r.node_id == real_id)
+        .unwrap();
+    assert!(!published.draft);
+    assert!(published.write.is_none());
+    assert!(adv.changed.release_transitions.iter().any(|t| matches!(
+        t,
+        ReleaseTransition::Published { release_id, .. } if release_id == &real_id
+    )));
+    assert_eq!(github.remote_releases(&repo()).len(), 1);
+}
+
+#[tokio::test]
+async fn target_drift_blocks_publish_and_cache_rebuild_preserves_local_drafts() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    github.put_tag(Tag {
+        repo: repo(),
+        name: "v4.0.0".into(),
+        commit_oid: "oid_new".into(),
+    });
+    github.put_release(make_release(
+        40,
+        "v4.0.0",
+        true,
+        false,
+        None,
+        "2026-12-10T10:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    {
+        let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+        engine.advance(Attention::Focused).await;
+
+        // Save a local draft in state.db.
+        engine
+            .save_local_release_draft(&LocalReleaseDraft {
+                draft_id: "RE_40".into(),
+                repo: repo(),
+                tag_name: "v4.0.0".into(),
+                target_commitish: "oid_old".into(),
+                name: "v4.0.0".into(),
+                body: "Local notes survive cache rebuild".into(),
+                prerelease: false,
+                base_tag: None,
+                milestone_id: None,
+            })
+            .unwrap();
+
+        // Publish with stale expected_target_oid -> blocked due to target drift!
+        let err = engine.execute(Action::PublishRelease {
+            release_id: "RE_40".into(),
+            reviewed_revision: "2026-12-10T10:00:00Z".into(),
+            expected_target_oid: Some("oid_old".into()),
+        });
+        assert!(err.is_err());
+    }
+
+    // Delete cache.db completely and reopen Engine: state.db local draft survives!
+    std::fs::remove_file(dir.path().join("cache.db")).unwrap();
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let saved = engine
+        .local_release_draft(&repo(), "RE_40")
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.body, "Local notes survive cache rebuild");
+    engine.advance(Attention::Focused).await;
+    assert_eq!(engine.snapshot().unwrap().releases.len(), 1);
+}

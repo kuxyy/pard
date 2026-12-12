@@ -216,7 +216,11 @@ pub(crate) fn propose(
         | Action::SnoozeInbox { .. }
         | Action::UnsnoozeInbox { .. }
         | Action::MuteInbox { .. }
-        | Action::UnmuteInbox { .. } => Ok(Changed::default()),
+        | Action::UnmuteInbox { .. }
+        | Action::CreateReleaseDraft { .. }
+        | Action::EditReleaseDraft { .. }
+        | Action::PublishRelease { .. }
+        | Action::DiscardReleaseDraft { .. } => Ok(Changed::default()),
     }
 }
 

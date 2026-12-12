@@ -5,7 +5,10 @@ import type {
   IssueView_Serialize,
   ProjectItemView_Serialize,
   ProjectView_Serialize,
+  ReleaseView_Serialize,
+  RepoMilestoneView_Serialize,
   SnapshotView_Serialize,
+  TagView,
 } from "../ipc/bindings.ts";
 
 /** An issue, as the engine sends it. */
@@ -13,15 +16,22 @@ export type Issue = IssueView_Serialize;
 export type ProjectItem = ProjectItemView_Serialize;
 /** A chosen Project: its fields, the mapping of status, priority and cycle, and their options. */
 export type Project = ProjectView_Serialize;
+type Optional = "inbox" | "releases" | "tags" | "milestones";
 /**
- * What `snapshot` and `fetch` answer. `inbox` is optional here so a snapshot built by a test, or
- * a later milestone's snapshot field, does not have to name every entity.
+ * What `snapshot` and `fetch` answer. `inbox` and the M10 arrays are optional here so a snapshot
+ * built by a test, or a later milestone's snapshot field, does not have to name every entity.
  */
-export type Snapshot = Omit<SnapshotView_Serialize, "inbox"> & { inbox?: InboxItem[] };
+export type Snapshot = Omit<SnapshotView_Serialize, Optional> & Partial<Pick<SnapshotView_Serialize, Optional>>;
 /** An Inbox row: a GitHub notification thread or one of the app's own alerts. */
 export type InboxItem = InboxItemView_Serialize;
 /** A comment on an issue; its issue is `repo` and `issue_number`. */
 export type Comment = CommentView_Serialize;
+/** A GitHub release (draft or published) in a chosen repository (M10). */
+export type Release = ReleaseView_Serialize;
+/** A git tag resolved to a commit OID (M10). */
+export type Tag = TagView;
+/** A GitHub milestone in a chosen repository (M10). */
+export type RepoMilestone = RepoMilestoneView_Serialize;
 
 /**
  * The workspace entities in memory (ADR-0006): loaded once from the engine's `snapshot`, then
@@ -40,6 +50,12 @@ export interface Store {
   readonly comments: ReadonlyMap<string, Comment>;
   /** By row `key`; read them newest first with `inboxRows` (screens/inbox.ts). */
   readonly inbox: ReadonlyMap<string, InboxItem>;
+  /** By `node_id` (M10). */
+  readonly releases: ReadonlyMap<string, Release>;
+  /** By `key` (`owner/name:tag`, M10). */
+  readonly tags: ReadonlyMap<string, Tag>;
+  /** By `node_id` (M10). */
+  readonly milestones: ReadonlyMap<string, RepoMilestone>;
 }
 
 export const EMPTY_STORE: Store = {
@@ -48,6 +64,9 @@ export const EMPTY_STORE: Store = {
   projects: new Map(),
   comments: new Map(),
   inbox: new Map(),
+  releases: new Map(),
+  tags: new Map(),
+  milestones: new Map(),
 };
 
 /** A store with exactly what the snapshot holds. */
@@ -58,6 +77,9 @@ export function loadStore(snapshot: Snapshot): Store {
     projects: new Map(snapshot.projects.map((p) => [p.id, p])),
     comments: new Map(snapshot.comments.map((c) => [c.node_id, c])),
     inbox: new Map((snapshot.inbox ?? []).map((i) => [i.key, i])),
+    releases: new Map((snapshot.releases ?? []).map((r) => [r.node_id, r])),
+    tags: new Map((snapshot.tags ?? []).map((t) => [t.key, t])),
+    milestones: new Map((snapshot.milestones ?? []).map((m) => [m.node_id, m])),
   };
 }
 
@@ -80,6 +102,15 @@ export function applyFetched(store: Store, entity: Entity, ids: readonly string[
       return { ...store, comments: patch(store.comments, ids, fetched.comments, (c) => c.node_id) };
     case "Inbox":
       return { ...store, inbox: patch(store.inbox, ids, fetched.inbox ?? [], (i) => i.key) };
+    case "Releases":
+      return { ...store, releases: patch(store.releases, ids, fetched.releases ?? [], (r) => r.node_id) };
+    case "Tags":
+      return { ...store, tags: patch(store.tags, ids, fetched.tags ?? [], (t) => t.key) };
+    case "Milestones":
+      return { ...store, milestones: patch(store.milestones, ids, fetched.milestones ?? [], (m) => m.node_id) };
+    case "ReleaseComparisons":
+    case "ReleaseNotes":
+      return store;
   }
 }
 
@@ -109,6 +140,24 @@ export function allIssues(store: Store): Issue[] {
 /** Every chosen Project, in source order for what the snapshot loaded; new ones at the end. */
 export function allProjects(store: Store): Project[] {
   return [...store.projects.values()];
+}
+
+/** Releases of `repo` (or all repos if omitted). */
+export function releasesOfRepo(store: Store, repo?: string): Release[] {
+  const all = [...store.releases.values()];
+  return repo === undefined ? all : all.filter((r) => r.repo === repo);
+}
+
+/** Tags of `repo` (or all repos if omitted). */
+export function tagsOfRepo(store: Store, repo?: string): Tag[] {
+  const all = [...store.tags.values()];
+  return repo === undefined ? all : all.filter((t) => t.repo === repo);
+}
+
+/** Milestones of `repo` (or all repos if omitted). */
+export function milestonesOfRepo(store: Store, repo?: string): RepoMilestone[] {
+  const all = [...store.milestones.values()];
+  return repo === undefined ? all : all.filter((m) => m.repo === repo);
 }
 
 /** A Project by `id`; `undefined` until the engine sent it. */

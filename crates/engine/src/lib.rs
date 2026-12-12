@@ -12,6 +12,7 @@ pub mod inbox;
 mod local;
 mod mapping;
 pub mod model;
+pub mod releases;
 mod replica;
 mod send;
 mod sync;
@@ -75,7 +76,10 @@ impl Sources {
                     .map(|p| Scope::ProjectItems(p.clone())),
             )
             .chain(repos.clone().map(|r| Scope::Comments(r.clone())))
-            .chain(repos.map(|r| Scope::Links(r.clone())))
+            .chain(repos.clone().map(|r| Scope::Links(r.clone())))
+            .chain(repos.clone().map(|r| Scope::Releases(r.clone())))
+            .chain(repos.clone().map(|r| Scope::Tags(r.clone())))
+            .chain(repos.map(|r| Scope::Milestones(r.clone())))
             .chain(has_any.then_some(Scope::Notifications))
             .collect()
     }
@@ -183,6 +187,12 @@ pub struct Snapshot {
     /// then by key. Includes snoozed and muted rows with their `visibility` so the UI can expose
     /// hidden items for undo.
     pub inbox: Vec<inbox::InboxItem>,
+    /// Releases (drafts and published) of the chosen repositories (M10).
+    pub releases: Vec<releases::Release>,
+    /// Git tags of the chosen repositories, resolved to commit OIDs (M10).
+    pub tags: Vec<releases::Tag>,
+    /// Milestones of the chosen repositories (M10).
+    pub milestones: Vec<releases::RepoMilestone>,
 }
 
 /// At most this many pages of repositories (100 each) are listed for the picker.
@@ -200,6 +210,7 @@ pub struct Engine {
     github: Arc<dyn Github>,
     clock: Arc<dyn Clock>,
     scheduler: tokio::sync::Mutex<Scheduler>,
+    release_demands: sync::releases::ReleaseDemands,
 }
 
 impl Engine {
@@ -229,6 +240,7 @@ impl Engine {
             github: deps.github,
             clock: deps.clock,
             scheduler: tokio::sync::Mutex::new(scheduler),
+            release_demands: sync::releases::ReleaseDemands::default(),
         })
     }
 
@@ -403,7 +415,118 @@ impl Engine {
             }
             Action::MuteInbox { state_key } => inbox::propose_mute(&self.storage, state_key),
             Action::UnmuteInbox { state_key } => inbox::propose_unmute(&self.storage, state_key),
+            Action::CreateReleaseDraft {
+                temporary_id,
+                repo,
+                tag_name,
+                target_commitish,
+                name,
+                body,
+                prerelease,
+            } => send::releases::propose_create_draft(
+                &self.storage,
+                temporary_id,
+                repo,
+                tag_name,
+                target_commitish,
+                name,
+                body,
+                prerelease,
+                self.clock.now(),
+            ),
+            Action::EditReleaseDraft {
+                release_id,
+                tag_name,
+                target_commitish,
+                name,
+                body,
+                prerelease,
+            } => send::releases::propose_edit_draft(
+                &self.storage,
+                release_id,
+                tag_name,
+                target_commitish,
+                name,
+                body,
+                prerelease,
+            ),
+            Action::PublishRelease {
+                release_id,
+                reviewed_revision,
+                expected_target_oid,
+            } => send::releases::propose_publish(
+                &self.storage,
+                release_id,
+                reviewed_revision,
+                expected_target_oid,
+            ),
+            Action::DiscardReleaseDraft { repo, release_id } => {
+                send::releases::discard_draft(&self.storage, &repo, &release_id)
+            }
         }
+    }
+
+    /// Registers an on-demand release comparison preview without touching the network.
+    /// Fulfilled by the next [`Engine::advance`].
+    pub fn request_release_comparison(
+        &self,
+        req: releases::ComparisonRequest,
+    ) -> releases::ReleaseComparison {
+        self.release_demands
+            .request_comparison(&self.storage, req, self.clock.now().to_iso())
+    }
+
+    /// Reads the latest known release comparison preview for `key` from memory or `cache.db`.
+    pub fn release_comparison(
+        &self,
+        key: &releases::ComparisonKey,
+    ) -> Option<releases::ReleaseComparison> {
+        self.release_demands.get_comparison(&self.storage, key)
+    }
+
+    /// Registers an on-demand generate-notes request without touching the network.
+    /// Fulfilled by the next [`Engine::advance`]; supersedes any earlier selection.
+    pub fn request_release_notes(
+        &self,
+        req: releases::NotesRequest,
+    ) -> releases::ReleaseNotesState {
+        self.release_demands.request_notes(req)
+    }
+
+    /// Cancels or supersedes an active generate-notes request (discarding any late response).
+    pub fn cancel_release_notes(&self, next_request_id: Option<String>) {
+        self.release_demands.cancel_notes(next_request_id);
+    }
+
+    /// Reads the latest generate-notes state, if any.
+    pub fn release_notes(&self) -> Option<releases::ReleaseNotesState> {
+        self.release_demands.notes_state()
+    }
+
+    /// Loads an unsent local release draft from `state.db`.
+    pub fn local_release_draft(
+        &self,
+        repo: &RepoRef,
+        draft_id: &str,
+    ) -> Result<Option<releases::LocalReleaseDraft>, DbError> {
+        send::releases::load_local_draft(&self.storage.state, repo, draft_id)
+    }
+
+    /// Saves an unsent local release draft in `state.db` across restart or refusal.
+    pub fn save_local_release_draft(
+        &self,
+        draft: &releases::LocalReleaseDraft,
+    ) -> Result<(), DbError> {
+        send::releases::save_local_draft(&self.storage.state, draft)
+    }
+
+    /// Deletes an unsent local release draft from `state.db`.
+    pub fn delete_local_release_draft(
+        &self,
+        repo: &RepoRef,
+        draft_id: &str,
+    ) -> Result<(), DbError> {
+        send::releases::delete_local_draft(&self.storage.state, repo, draft_id)
     }
 
     /// Ingests typed producer inputs from M7 (PRs & checks), M9 (Actions runs) and M10 (draft
@@ -594,6 +717,24 @@ impl Engine {
             }
         }
         let mut advanced = scheduler.advance(&self.storage, attention).await;
+        if !advanced.changed.tags.is_empty() {
+            // A tag moved or changed: invalidate in-memory cached comparisons so stale previews
+            // are never returned.
+            self.release_demands.invalidate_comparisons();
+        }
+        // Fulfill on-demand release comparisons and generate-notes requests inside `advance`
+        // (shared contract: only `advance` performs network work).
+        if self.release_demands.has_pending() {
+            let (demand_usage, demand_changed) = self
+                .release_demands
+                .fulfill(self.github.as_ref(), &self.storage, self.clock.as_ref())
+                .await;
+            if demand_usage != Usage::NONE {
+                scheduler.record(&self.storage.cache, demand_usage);
+                advanced.spent = advanced.spent.plus(demand_usage);
+            }
+            advanced.changed.extend(demand_changed);
+        }
         if !advanced.changed.project_items.is_empty() {
             // An item the read brought for an issue whose add waits settles that add now, so the
             // issue never shows twice and the changes queued on it follow GitHub's item.
@@ -776,6 +917,10 @@ impl Engine {
             Entity::Projects => Part::Projects,
             Entity::Comments => Part::Comments,
             Entity::Inbox => Part::Inbox,
+            Entity::Releases => Part::Releases,
+            Entity::Tags => Part::Tags,
+            Entity::Milestones => Part::Milestones,
+            Entity::ReleaseComparisons | Entity::ReleaseNotes => return Ok(Snapshot::default()),
         };
         self.read(Some(ids), part)
     }
@@ -787,35 +932,58 @@ impl Engine {
         // one proposed in between comes with its own `changed`.
         let pending = if matches!(
             part,
-            Part::All | Part::ProjectItems | Part::Issues | Part::Comments
+            Part::All | Part::ProjectItems | Part::Issues | Part::Comments | Part::Releases
         ) {
             replica::overlay::parse(&replica::write_queue::entries(&self.storage.state)?)
         } else {
             Vec::new()
         };
         let wanted = |id: &str| only.is_none_or(|only| only.iter().any(|o| o == id));
-        let mut snapshot = self.storage.cache_reader.call(|c| {
-            Ok(Snapshot {
-                issues: if matches!(part, Part::All | Part::Issues) {
-                    replica::read_issues(c, &repos, &sources.projects, only)?
-                } else {
-                    Vec::new()
+        let (mut snapshot, remote_releases) = self.storage.cache_reader.call(|c| {
+            let remote_releases = if matches!(part, Part::All | Part::Releases) {
+                replica::releases::read_releases(c, &repos, only)?
+            } else {
+                Vec::new()
+            };
+            Ok((
+                Snapshot {
+                    issues: if matches!(part, Part::All | Part::Issues) {
+                        replica::read_issues(c, &repos, &sources.projects, only)?
+                    } else {
+                        Vec::new()
+                    },
+                    project_items: if matches!(part, Part::All | Part::ProjectItems) {
+                        replica::read_project_items(c, &sources.projects, only)?
+                    } else {
+                        Vec::new()
+                    },
+                    projects: Vec::new(),
+                    comments: if matches!(part, Part::All | Part::Comments) {
+                        replica::read_comments(c, &repos, only)?
+                    } else {
+                        Vec::new()
+                    },
+                    comment_writes: BTreeMap::new(),
+                    releases: Vec::new(),
+                    tags: if matches!(part, Part::All | Part::Tags) {
+                        replica::releases::read_tags(c, &repos, only)?
+                    } else {
+                        Vec::new()
+                    },
+                    milestones: if matches!(part, Part::All | Part::Milestones) {
+                        replica::releases::read_milestones(c, &repos, only)?
+                    } else {
+                        Vec::new()
+                    },
+                    inbox: Vec::new(),
                 },
-                project_items: if matches!(part, Part::All | Part::ProjectItems) {
-                    replica::read_project_items(c, &sources.projects, only)?
-                } else {
-                    Vec::new()
-                },
-                projects: Vec::new(),
-                comments: if matches!(part, Part::All | Part::Comments) {
-                    replica::read_comments(c, &repos, only)?
-                } else {
-                    Vec::new()
-                },
-                comment_writes: BTreeMap::new(),
-                inbox: Vec::new(),
-            })
+                remote_releases,
+            ))
         })?;
+        if matches!(part, Part::All | Part::Releases) {
+            snapshot.releases =
+                replica::releases::apply_release_overlay(remote_releases, &repos, only, &pending);
+        }
         if matches!(part, Part::All | Part::ProjectItems) {
             // An item an add is putting into a chosen Project. A read that brings GitHub's item
             // for the same issue settles the add (`send::settle_read_adds`), so it shows once.
@@ -1038,6 +1206,9 @@ enum Part {
     Projects,
     Comments,
     Inbox,
+    Releases,
+    Tags,
+    Milestones,
 }
 
 /// Project id → title, for every chosen Project; empty while unknown.
@@ -1274,8 +1445,9 @@ mod tests {
         );
         assert_eq!(
             advanced.spent,
-            // 7 pages, the Project probe its first read starts with, and 1 notifications page.
-            Usage::rest(9).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS)),
+            // 7 pages, the Project probe its first read starts with, 1 notifications page and the
+            // first page of releases, tags and milestones (milestone 10).
+            Usage::rest(12).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS)),
             "progress costs no call"
         );
 

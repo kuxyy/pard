@@ -24,7 +24,7 @@ use crate::replica::{self, Changed};
 
 use super::budget::{self, Budget, MINUTE_MS};
 use super::{
-    OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, project_items,
+    OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, project_items, releases,
 };
 
 /// Whether the user is looking at the app (ADR-0004 point 2).
@@ -70,6 +70,9 @@ pub(crate) enum Scope {
     Comments(RepoRef),
     Links(RepoRef),
     Notifications,
+    Releases(RepoRef),
+    Tags(RepoRef),
+    Milestones(RepoRef),
 }
 
 /// Issues, comments and Project items: an agent's change shows up within 30 s while focused (PRD), so
@@ -98,6 +101,9 @@ impl Scope {
             Scope::Comments(repo) => format!("comments of {}", repo.full_name()),
             Scope::Links(repo) => format!("links of {}", repo.full_name()),
             Scope::Notifications => "notifications".to_string(),
+            Scope::Releases(repo) => format!("releases of {}", repo.full_name()),
+            Scope::Tags(repo) => format!("tags of {}", repo.full_name()),
+            Scope::Milestones(repo) => format!("milestones of {}", repo.full_name()),
         }
     }
 
@@ -109,7 +115,19 @@ impl Scope {
             Scope::Comments(repo) => (comments::READER, repo.full_name()),
             Scope::Links(repo) => (links::READER, repo.full_name()),
             Scope::Notifications => (notifications::READER, notifications::SCOPE_KEY.to_string()),
+            Scope::Releases(repo) => (releases::RELEASES_READER, repo.full_name()),
+            Scope::Tags(repo) => (releases::TAGS_READER, repo.full_name()),
+            Scope::Milestones(repo) => (releases::MILESTONES_READER, repo.full_name()),
         }
+    }
+
+    /// Whether its first read is shown as initial-read progress. Releases, tags and milestones
+    /// are long-interval background reads (milestone 10) and never hold up the issue list.
+    fn shows_initial_progress(&self) -> bool {
+        !matches!(
+            self,
+            Scope::Releases(_) | Scope::Tags(_) | Scope::Milestones(_)
+        )
     }
 
     /// The limit its reads spend.
@@ -118,15 +136,24 @@ impl Scope {
             Scope::Issues(_)
             | Scope::ProjectItems(_)
             | Scope::Comments(_)
-            | Scope::Notifications => RateResource::Rest,
+            | Scope::Notifications
+            | Scope::Releases(_)
+            | Scope::Tags(_)
+            | Scope::Milestones(_) => RateResource::Rest,
             Scope::Links(_) => RateResource::Graphql,
         }
     }
 
     fn base_interval(&self, attention: Attention, notifications_poll_ms: i64) -> i64 {
         match (self, attention) {
-            (Scope::Links(_), Attention::Focused) => LINKS_FOCUSED_MS,
-            (Scope::Links(_), Attention::Background) => LINKS_BACKGROUND_MS,
+            (
+                Scope::Links(_) | Scope::Releases(_) | Scope::Tags(_) | Scope::Milestones(_),
+                Attention::Focused,
+            ) => LINKS_FOCUSED_MS,
+            (
+                Scope::Links(_) | Scope::Releases(_) | Scope::Tags(_) | Scope::Milestones(_),
+                Attention::Background,
+            ) => LINKS_BACKGROUND_MS,
             (Scope::Notifications, Attention::Focused) => {
                 NOTIFICATIONS_FOCUSED_MS.max(notifications_poll_ms)
             }
@@ -197,7 +224,13 @@ impl Scheduler {
     pub(crate) fn describe(&self, scope: &Scope) -> String {
         let title = match scope {
             Scope::ProjectItems(project) => self.titles.get(project).map(String::as_str),
-            Scope::Issues(_) | Scope::Comments(_) | Scope::Links(_) | Scope::Notifications => None,
+            Scope::Issues(_)
+            | Scope::Comments(_)
+            | Scope::Links(_)
+            | Scope::Releases(_)
+            | Scope::Tags(_)
+            | Scope::Milestones(_)
+            | Scope::Notifications => None,
         };
         scope.describe(title)
     }
@@ -234,6 +267,7 @@ impl Scheduler {
         let all: Vec<InitialRead> = self
             .scopes
             .iter()
+            .filter(|scope| scope.shows_initial_progress())
             .map(|scope| {
                 let (phase, so_far) = match reading {
                     Some((current, so_far)) if current == scope => (InitialPhase::Reading, so_far),
@@ -336,6 +370,18 @@ impl Scheduler {
                 let res = notifications::read(github, cache, on_page).await?;
                 Ok((res.read, res.poll_interval_secs))
             }
+            Scope::Releases(repo) => Ok((
+                releases::read_releases(github, cache, repo, on_page).await?,
+                None,
+            )),
+            Scope::Tags(repo) => Ok((
+                releases::read_tags(github, cache, repo, on_page).await?,
+                None,
+            )),
+            Scope::Milestones(repo) => Ok((
+                releases::read_milestones(github, cache, repo, on_page).await?,
+                None,
+            )),
         }
     }
 

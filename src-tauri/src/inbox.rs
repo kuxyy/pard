@@ -146,7 +146,9 @@ impl InboxTargetView {
 pub enum InboxVisibilityView {
     Visible,
     /// Hidden until `until`, GitHub-style ISO 8601 UTC text.
-    Snoozed { until: String },
+    Snoozed {
+        until: String,
+    },
     Muted,
 }
 
