@@ -69,5 +69,9 @@ path = "../../scripts/proof/project_create.rs"
 name = "aliased_mutations"
 path = "../../scripts/proof/aliased_mutations.rs"
 
+[[example]]
+name = "auto_add"
+path = "../../scripts/proof/auto_add.rs"
+
 [lints]
 workspace = true
