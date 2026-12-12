@@ -538,18 +538,9 @@ impl Engine {
             }
         }
         let mut advanced = scheduler.advance(&self.storage, attention).await;
-        // A created Project waits for the open issues of a repository until its first read
-        // ends (even with none): they are queued then and go on the next send.
-        match send::projects::add_waiting_issues(&self.storage) {
-            Ok(added) if !added.is_empty() => {
-                sent.changed.extend(added);
-                sent.next_wake = Some(self.clock.now());
-            }
-            Ok(_) => {}
-            Err(error) => sent.failed.push(sync::SyncError::Db(error)),
-        }
         // pard's own auto-add (ADR-0013 decision 6, ADR-0017): the open issues the chosen Projects
-        // lack, from what this advance and the ones before read.
+        // lack, from what this advance and the ones before read. A Project created with its
+        // repositories' open issues gets those of a repository read after it here too.
         let added = load_sources(&self.storage.state)
             .and_then(|sources| auto_add::queue(&self.storage, &sources));
         match added {

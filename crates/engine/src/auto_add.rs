@@ -109,8 +109,22 @@ pub(crate) fn set_on(c: &Connection, project_id: &str, on: bool) -> rusqlite::Re
 }
 
 /// The temporary id of the item an auto-add makes, until GitHub answers.
-fn item_id(project_id: &str, issue_id: &str) -> String {
+pub(crate) fn item_id(project_id: &str, issue_id: &str) -> String {
     format!("{NEW_ISSUE_PREFIX}add:{project_id}:{issue_id}")
+}
+
+/// The adds of `issues` into `project_id`, as auto-add queues them: the one path for every add
+/// pard makes on its own, also those of a Project created with its repositories' open issues
+/// (`send::projects::propose_create`), so they settle, drop and batch alike.
+pub(crate) fn adds(project_id: &str, issues: &[String]) -> Vec<Mutation> {
+    issues
+        .iter()
+        .map(|issue| Mutation::AddToProject {
+            project_id: project_id.to_string(),
+            item_id: item_id(project_id, issue),
+            issue_id: issue.clone(),
+        })
+        .collect()
 }
 
 /// Whether `item_id` is the temporary id of an item auto-add is putting into a Project.
@@ -187,14 +201,7 @@ fn queue_one(storage: &Storage, sources: &Sources, project_id: &str) -> Result<C
     if added.is_empty() {
         return Ok(Changed::default());
     }
-    let mut chain: Vec<Mutation> = added
-        .iter()
-        .map(|issue| Mutation::AddToProject {
-            project_id: project_id.to_string(),
-            item_id: item_id(project_id, issue),
-            issue_id: issue.clone(),
-        })
-        .collect();
+    let mut chain = adds(project_id, &added);
     // The sets go after every add, so the adds travel together in batches; each set names its
     // add's item, which GitHub's answer renames.
     if let Some((field_id, field_name, option)) = status_to_set(storage, &project)? {

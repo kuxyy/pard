@@ -820,3 +820,126 @@ async fn the_open_issues_of_a_repository_not_read_yet_are_added_after_its_first_
         "nothing waits any more"
     );
 }
+
+/// A world with `kuxyy/web` chosen but not read yet, holding one open issue, `I_W1`, and a new
+/// Project for both repositories, created with their open issues.
+async fn web_not_read_yet() -> World {
+    let w = world(2).await;
+    w.github.put_repo(web());
+    let mut other = issue(1, 0);
+    other.node_id = "I_W1".into();
+    other.repo = web();
+    w.github.put_issue(other);
+    w.engine
+        .set_sources(Sources {
+            repos: vec![repo(), web()],
+            projects: vec!["P".into()],
+        })
+        .await
+        .unwrap();
+    create(&w.engine, true).unwrap();
+    w
+}
+
+/// The status option named `name` of the chosen Project `id`.
+fn status_option(engine: &Engine, id: &str, name: &str) -> String {
+    let p = shown(engine, id).unwrap();
+    p.status_options
+        .iter()
+        .find(|o| o.name == name)
+        .unwrap()
+        .id
+        .clone()
+}
+
+/// Review finding 1: the add a new Project queues for an issue read after GitHub confirmed the
+/// Project names its item by a temporary id like every other add (`new-add:…`), so a status the
+/// user sets on that issue meanwhile goes after the add, never in the same batch with an item id
+/// GitHub does not know.
+#[tokio::test]
+async fn a_status_set_on_an_issue_read_after_the_project_was_created_goes_after_its_add() {
+    let w = web_not_read_yet().await;
+    // Sends the chain and the read issues' adds, reads kuxyy/web, then queues the add of I_W1.
+    assert_eq!(w.engine.advance(Attention::Focused).await.failed, []);
+    let id = created_id(&w);
+    assert_eq!(queue_len(&w.engine), 1, "the add of I_W1 waits");
+    let in_progress = status_option(&w.engine, &id, "In progress");
+
+    w.engine
+        .execute(Action::SetField {
+            issue_id: "I_W1".into(),
+            project_id: id.clone(),
+            role: crate::FieldRole::Status,
+            option_id: Some(in_progress),
+        })
+        .unwrap();
+    assert_eq!(w.engine.advance(Attention::Focused).await.failed, []);
+
+    let rejected: Vec<String> = crate::replica::write_queue::entries(&w.engine.storage.state)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| e.error)
+        .collect();
+    assert_eq!(rejected, [] as [String; 0]);
+    let status = w
+        .github
+        .project_items(&id)
+        .into_iter()
+        .find(|i| i.content_id.as_deref() == Some("I_W1"))
+        .and_then(|i| i.fields.get("Status").cloned());
+    assert_eq!(status.as_deref(), Some("In progress"));
+}
+
+/// Review finding 3: a new Project's open-issue adds are auto-add's adds. Leaving the Project out
+/// of the sources before they are sent takes them out of the queue (its own chain stays: the
+/// user asked for it).
+#[tokio::test]
+async fn unchoosing_a_new_project_drops_its_open_issue_adds() {
+    let w = two_repos().await;
+    create(&w.engine, true).unwrap();
+
+    w.engine
+        .set_sources(Sources {
+            repos: vec![repo(), web()],
+            projects: vec!["P".into()],
+        })
+        .await
+        .unwrap();
+
+    let adds = adds_and_priorities(&w)
+        .into_iter()
+        .filter(|(add, _)| *add)
+        .count();
+    assert_eq!(adds, 0);
+}
+
+/// Review finding 3: an issue closed on GitHub while its add from a new Project waits is not
+/// added, as with auto-add.
+#[tokio::test]
+async fn a_new_projects_add_of_an_issue_closed_meanwhile_is_dropped() {
+    let w = two_repos().await;
+    create(&w.engine, true).unwrap();
+    // The first two sends fail; the read after the second brings I_3 closed.
+    let offline = || GithubError::Network("offline".into());
+    w.github.fail_next_writes(vec![offline(), offline()]);
+    w.engine.advance(Attention::Focused).await;
+    let mut closed = issue(3, 0);
+    closed.state = IssueState::Closed;
+    closed.updated_at = crate::clock::Clock::now(w.clock.as_ref()).to_iso();
+    w.github.put_issue(closed);
+    w.clock.advance(crate::sync::FOCUSED_MS);
+    w.engine.advance(Attention::Focused).await;
+
+    w.clock.advance(60_000);
+    assert_eq!(w.engine.advance(Attention::Focused).await.failed, []);
+
+    let id = created_id(&w);
+    let added: Vec<String> = w
+        .github
+        .project_items(&id)
+        .into_iter()
+        .filter_map(|i| i.content_id)
+        .collect();
+    assert_eq!(added, ["I_1", "I_2"]);
+    assert_eq!(queue_len(&w.engine), 0, "nothing refused");
+}
