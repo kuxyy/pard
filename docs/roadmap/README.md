@@ -10,7 +10,7 @@ Milestones in delivery order, one file per milestone. Each milestone ends with a
 | [0b. Skeleton](00b-skeleton.md) | To do |
 | [1. Read engine](01-read-engine.md) | Done (2026-12-10) |
 | [2. List and detail](02-list-and-detail.md) | Done (2026-12-10) |
-| [3. Optimistic writes](03-optimistic-writes.md) | In progress |
+| [3. Optimistic writes](03-optimistic-writes.md) | Done (2026-12-12) |
 | [4. Palette and bulk actions](04-palette-and-bulk.md) | To do |
 | [5. Board, cross-project view and personalization](05-board-and-cross-project-view.md) | To do |
 | [6. API proof, part 2](06-api-proof-part-2.md) | To do |

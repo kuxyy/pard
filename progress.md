@@ -2,16 +2,16 @@
 
 Session summary: current milestone, what is in progress, next step. The official status lives in the GitHub issues; milestones live in the [roadmap](docs/roadmap/README.md). Whoever closes the session updates this file.
 
-Updated on 2026-12-11.
+Updated on 2026-12-12.
 
 ## Current milestone
 
-3. Optimistic writes. Milestones 1 (read engine) and 2 (list and detail) are done.
+4 (bulk actions), not started. Milestones 1 (read engine), 2 (list and detail) and 3 (optimistic writes) are done.
 
 ## State of the branches
 
 - Local `main` holds milestones 1 and 2, ADR-0013 and the UI sharpen pass (contrast, filter menus, number column, `/` key chips, `pard/empty-state` lint).
-- Milestone 3 is integrated on the local branch `kuxyy/m3` (from `main`): `kuxyy/m3-proof`, `kuxyy/m3-comments` and `kuxyy/m3-fields` are merged there. Tests: 162 Rust; UI 88 unit and 49 e2e.
+- Milestone 3 is done on the local branch `kuxyy/m3` (from `main`), not yet merged into `main`. Tests: 322 engine and 15 app in Rust; UI 127 unit and 88 e2e.
 - Not pushed: `origin/main` is still at the end of milestone 0b. The repository is private, so CI minutes cost money; push only when the owner asks, and run the CI checks locally.
 - `feat/1-finish`, `feat/2-list-detail`, `feat/2-ui-polish`, `kuxyy/feat-5-project-api-proof`, `kuxyy/feat-2-finish` and its child branches (`kuxyy/engine-m2`, `kuxyy/ui-m2`, `kuxyy/ui-markdown-html`, `kuxyy/docs-m2`) are in `main` and can be deleted.
 
@@ -34,28 +34,19 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 - Project names stored with the chosen Projects and shown.
 - GitHub's safe HTML subset in Markdown (`rehype-sanitize`'s default schema), so `<details>` works.
 
-## In progress in milestone 3
+## Done in milestone 3
 
-- Done on `kuxyy/m3`: the write path (Sender, overlay, rollback, retry with backoff, recover, no re-fetch test) with status and priority changes from `S`/`P` menus; issue comments read and shown in the detail; the API proof of issue writes ([api-proof.md](docs/api-proof.md#issue-writes)).
-- Accepted 2026-12-11: [ADR-0015](docs/adr/0015-confirmed-write-keeps-reader-cursor.md) (a confirmed write does not move a Reader's cursor).
-- Decided 2026-12-11: a timed-out create is looked up by exact text before resending.
-- Next slices: edit and create issues (`E`, `C`, the new issue into the Project), post comments, then Project writes (ADR-0013). Before the auto-add slice the owner turns on "Auto-add to project" by hand in "teste marco 0" (ADR-0013 decision 7).
-
-## Decided on 2026-12-10, to build in milestone 3
-
-- **Projects as the home of the workflow** ([ADR-0013](docs/adr/0013-project-is-the-home-of-the-workflow.md)): create and adapt Projects, and pard's own auto-add of new issues, with the writes. The API proof is done (issue #5): GitHub's workflows cannot be turned on through the API.
-
-Small follow-ups from the milestone 2 review:
-
-- A Project's mapping is detected once, on its first read, and then kept. A field added to the Project later (a priority, say) stays "not found" until it is chosen by hand, and "None" chosen by hand looks the same as nothing detected.
-- The priority field menu also offers the `Status` field.
-- `<style>` is removed but its CSS stays as inert text in the description.
-
-Postponed by the owner: opening the app on macOS and Linux, the Linux scroll measurement and timing the initial read.
+- Write queue in `state.db` with the Sender: optimistic changes, rollback with the reason, retry with backoff, recovery on open, no re-fetch after a confirmed write, user writes before background ones (20% of the write share kept for them), and bulk writes batched 20 per aliased GraphQL request (300 adds in about 36 s).
+- Issues: status and priority (`S`/`P`), edit (`E`), create (`C`, into the Project with status and priority; a refused create reopens its form), close and reopen (`Shift+C`); comments read, posted, edited and deleted (`R`), with drafts kept. A lost create is looked up by exact text before it is sent again.
+- Projects: pard's default Project created from Sources (optionally with the open issues), missing fields added on request, pard's own auto-add of every missing open issue ([ADR-0017](docs/adr/0017-auto-add-does-not-depend-on-githubs.md)), one source for the initial status (GitHub's "Item added to project" while on, pard's per-Project menu while off), and GitHub's workflows as an optional link in Sources.
+- Readers fixed after the review: pull requests move `since`, the ETag is kept only with room left, items shifted mid-read are read again, and a Project read that spans pages starts with a free probe (peak hour REST 244 of 1,500 in the simulated day).
+- Accepted on 2026-12-11: ADR-0015, ADR-0016 and ADR-0017.
+- Known gaps: a new Project whose auto-add is turned off before a repository's first read does not get that repository's open issues; a new issue whose status is left to GitHub shows no status until the next read.
 
 ## Next step
 
-- Milestone 3, second wave: edit and create issues, post comments ([roadmap](docs/roadmap/03-optimistic-writes.md)).
+- The owner reviews milestone 3 on `kuxyy/m3` and decides when to merge it into `main`; a docs cleanup of the ADRs (one living ADR per subject) waits on that branch.
+- Then milestone 4, bulk actions ([roadmap](docs/roadmap/README.md)). Also proposed: an optional paid server (GitHub App webhooks for always-on automations and settings sync), to write as a draft ADR.
 
 ## Notes for the next session
 
