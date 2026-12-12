@@ -943,3 +943,32 @@ async fn a_new_projects_add_of_an_issue_closed_meanwhile_is_dropped() {
     assert_eq!(added, ["I_1", "I_2"]);
     assert_eq!(queue_len(&w.engine), 0, "nothing refused");
 }
+
+/// Review finding 8: a new Project keeps GitHub's "Item added to project" on (its Status keeps
+/// GitHub's ids), so it shows at once that GitHub sets the status of added items, before GitHub
+/// answers.
+#[tokio::test]
+async fn a_new_project_shows_at_once_that_github_sets_the_status_of_added_items() {
+    let w = two_repos().await;
+    create(&w.engine, true).unwrap();
+
+    assert!(shown(&w.engine, NEW).unwrap().status_set_by_github);
+}
+
+/// Review finding 8: a new Project's open-issue adds are watched once GitHub confirms them, so
+/// their first read teaches pard the status GitHub's workflow puts.
+#[tokio::test]
+async fn a_new_projects_confirmed_adds_are_watched() {
+    let w = two_repos().await;
+    create(&w.engine, true).unwrap();
+    assert_eq!(w.engine.advance(Attention::Focused).await.failed, []);
+
+    let id = created_id(&w);
+    let watched = w
+        .engine
+        .storage
+        .state
+        .call(move |c| crate::auto_add::watched(c, &id))
+        .unwrap();
+    assert_eq!(watched, ["I_1", "I_2", "I_3"]);
+}

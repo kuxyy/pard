@@ -603,7 +603,15 @@ pub(crate) fn overlay(
                 iterations: vec![],
             }],
             repositories: vec![create.repo.clone()],
-            workflows: Vec::new(),
+            // A new Project starts with "Item added to project" on, and pard's Status keeps
+            // the ids it names (module docs), so GitHub sets the status of the items added.
+            workflows: vec![crate::model::ProjectWorkflow {
+                id: String::new(),
+                name: crate::model::ITEM_ADDED_WORKFLOW.into(),
+                enabled: true,
+                created_at: String::new(),
+                updated_at: String::new(),
+            }],
             // Known once GitHub answers.
             url: String::new(),
         },
