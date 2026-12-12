@@ -320,7 +320,9 @@ function InboxRow({
     >
       <span className="inbox-dot" aria-hidden="true" />
       <span className="inbox-text">
-        <span className="inbox-title">{item.title}</span>
+        <span className="inbox-title" title={item.title}>
+          {item.title}
+        </span>
         <span className={`inbox-detail secondary${item.write?.state === "Rejected" ? " problem" : ""}`}>
           {secondLine}
         </span>
@@ -328,6 +330,11 @@ function InboxRow({
       <span className="inbox-date secondary mono">{date}</span>
     </div>
   );
+}
+
+/** The snooze choice the menu's `aria-activedescendant` names; one menu is open at a time. */
+function snoozeOptionId(index: number): string {
+  return `inbox-snooze-${index}`;
 }
 
 /** `H`: in 1 hour, tomorrow or next Monday. `J`/`K` or arrows move, `Enter` picks, `Esc` leaves. */
@@ -366,6 +373,7 @@ function SnoozeMenu({
       role="menu"
       aria-label="Snooze until"
       tabIndex={-1}
+      aria-activedescendant={snoozeOptionId(active)}
       style={{ position: "fixed", top: anchor.bottom + 4, left: anchor.left, right: "auto" }}
       onKeyDown={onKeyDown}
       onBlur={(e) => {
@@ -376,9 +384,9 @@ function SnoozeMenu({
       {choices.map((choice, i) => (
         <div
           key={choice.label}
+          id={snoozeOptionId(i)}
           className={`option${i === active ? " active" : ""}`}
           role="menuitem"
-          aria-current={i === active}
           onMouseEnter={() => setActive(i)}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => onPick(choice)}

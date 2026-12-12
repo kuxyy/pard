@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { answer, calls, emit, mockIpc } from "./tauri-mock.ts";
 
 const SOURCES = { repos: ["kuxyy/pard"], projects: [] };
@@ -209,4 +209,153 @@ test("both starting paths by keyboard, preview/dismiss notes without losing edit
   await answer(page, "fetch", { ...SNAPSHOT, releases: [publishedRel] });
   await emit(page, "changed", { entity: "Releases", ids: ["draft-release-1", "RE_2"] });
   await expect(page.locator(".release-badge.published").first()).toHaveText("Published");
+});
+
+/** An element's box, failing the test when it is not laid out. */
+async function boxOf(locator: Locator) {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error("the element is not laid out");
+  return box;
+}
+
+test("with no releases or tags one empty state shows, and a loading comparison stays in the detail", async ({
+  page,
+}) => {
+  await mockIpc(page, {
+    auth_state: true,
+    sources: SOURCES,
+    snapshot: { ...SNAPSHOT, releases: [], tags: [] },
+    request_release_comparison: {
+      cache_key: "k",
+      repo: "kuxyy/pard",
+      base_tag: null,
+      base_release_id: null,
+      base_oid: null,
+      target_ref: "v2.0.0",
+      target_oid: "main",
+      milestone_id: null,
+      commits: [],
+      merged_prs: [],
+      closed_issues: [],
+      milestone_candidates: [],
+      coverage: { kind: "Complete" },
+      status: { state: "Loading" },
+      next_cursor: null,
+      updated_at: "",
+    },
+  });
+  await page.goto("/");
+  await expect(page.getByRole("region", { name: "Issue list" })).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("r");
+  const screen = page.getByRole("region", { name: "Releases", exact: true });
+  await expect(screen).toBeVisible();
+  // Before: the list's and the detail's empty states were drawn on top of each other.
+  await expect(screen.locator(".empty-state")).toHaveCount(1);
+  await expect(page.getByRole("region", { name: "No releases or tags yet" })).toBeVisible();
+
+  await page.keyboard.press("t");
+  await page.getByLabel("Tag name").fill("v2.0.0");
+  await page.getByLabel("Target commit or branch").fill("main");
+  const loading = page.getByRole("region", { name: "Loading comparison" });
+  await expect(loading).toBeVisible();
+  // The loading state sits under the composer, never over its fields.
+  const pane = await boxOf(page.locator(".release-detail-pane"));
+  const box = await boxOf(loading);
+  const fields = await boxOf(page.getByLabel("Release notes (Markdown)"));
+  expect(box.x).toBeGreaterThanOrEqual(pane.x);
+  expect(box.y).toBeGreaterThan(fields.y + fields.height);
+});
+
+test("release rows read short dates, actions keep their gap, Esc is hinted where it acts, long content wraps", async ({
+  page,
+}) => {
+  const LONG = "Investigate why the background sync loop keeps re-reading the Project items after a confirmed write";
+  const draft = {
+    ...SNAPSHOT.releases[0],
+    node_id: "RE_9",
+    tag_name: "v1.1.0",
+    name: "Next",
+    draft: true,
+    published_at: null,
+    created_at: "2026-12-05T12:00:00Z",
+    body: `**Full Changelog**: ${"https://github.com/kuxyy/pard/compare/v1.0.0...v1.1.0".repeat(3)}`,
+  };
+  await page.setViewportSize({ width: 720, height: 760 });
+  await mockIpc(page, {
+    auth_state: true,
+    sources: SOURCES,
+    snapshot: { ...SNAPSHOT, releases: [draft, SNAPSHOT.releases[0]] },
+    request_release_comparison: {
+      cache_key: "k",
+      repo: "kuxyy/pard",
+      base_tag: "v1.0.0",
+      base_release_id: "RE_1",
+      base_oid: "aaa1111",
+      target_ref: "v1.1.0",
+      target_oid: "bbb2222",
+      milestone_id: null,
+      commits: [],
+      merged_prs: [
+        { node_id: "PR_1", number: 1300, title: LONG, author_login: "someone-with-a-long-login", merged_at: "", html_url: "" },
+      ],
+      closed_issues: [],
+      milestone_candidates: [],
+      coverage: { kind: "Complete" },
+      status: { state: "Complete" },
+      next_cursor: null,
+      updated_at: "",
+    },
+    request_release_notes: {
+      request_id: "notes-1",
+      status: { state: "Complete" },
+      notes: {
+        request_id: "notes-1",
+        repo: "kuxyy/pard",
+        tag_name: "v1.1.0",
+        target_commitish: "bbb2222",
+        previous_tag_name: "v1.0.0",
+        name: "Generated v1.1.0",
+        body: "## What's Changed",
+      },
+    },
+  });
+  await page.goto("/");
+  await expect(page.getByRole("region", { name: "Issue list" })).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("r");
+  const row = page.getByRole("option", { name: /Next/ });
+  await expect(row).toBeVisible();
+  // Before: the raw timestamp, 2026-12-05T12:00:00Z.
+  await expect(row).toContainText(/Dec 5/);
+  await expect(row).not.toContainText("T12:00:00Z");
+
+  // Before: the badge, Edit draft and Publish release touched (their row had no layout rule).
+  const edit = await boxOf(page.getByRole("button", { name: /Edit draft/ }));
+  const publish = await boxOf(page.getByRole("button", { name: "Publish release" }));
+  const sameLine = Math.abs(edit.y - publish.y) < 2;
+  expect(sameLine ? publish.x - (edit.x + edit.width) : publish.y - (edit.y + edit.height)).toBeGreaterThanOrEqual(8);
+
+  // Long notes and long PR rows wrap inside the detail instead of running out of it.
+  const pane = page.locator(".release-detail-pane");
+  expect(await pane.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const author = await boxOf(page.getByText("someone-with-a-long-login"));
+  expect(author.height).toBeLessThan(24);
+
+  // At this width the composer's paired fields stack instead of squeezing their labels.
+  await page.keyboard.press("e");
+  const tag = await boxOf(page.getByLabel("Tag name"));
+  const target = await boxOf(page.getByLabel("Target commit or branch"));
+  expect(target.y).toBeGreaterThan(tag.y + tag.height);
+
+  // Esc dismisses the preview first: the hint sits on Dismiss, then back on Close.
+  const close = page.getByRole("button", { name: /^Close/ });
+  await expect(close).toContainText("Esc");
+  await page.keyboard.press("n");
+  const dismiss = page.getByRole("button", { name: /^Dismiss/ });
+  await expect(dismiss).toContainText("Esc");
+  await expect(close).not.toContainText("Esc");
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("Generated notes preview")).toBeHidden();
+  await expect(close).toContainText("Esc");
 });

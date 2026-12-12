@@ -26,12 +26,33 @@
   gap: 8px;
 }
 
+/* The screen's own heading: above the 13 px section titles inside the detail. */
+.releases-title {
+  margin: 0;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+}
+
+/* A badge and buttons beside a title, a preview's or the composer's foot: kept apart, wrapping. */
+.release-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .releases-layout {
   display: grid;
-  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  /* The list gives way on narrow windows so the detail keeps room for its fields. */
+  grid-template-columns: minmax(220px, min(340px, 36%)) minmax(0, 1fr);
   gap: 20px;
   flex: 1;
   min-height: 0;
+}
+
+.releases-layout.single {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .releases-list {
@@ -130,7 +151,9 @@
   border-color: var(--danger);
 }
 
+/* Positioned so an empty state centers in the pane, not over the whole screen. */
 .release-detail-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -168,9 +191,10 @@
   color: var(--text-secondary);
 }
 
+/* Two fields side by side; one above the other when the pane is too narrow for both labels. */
 .release-field-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 12px;
 }
 
@@ -219,11 +243,14 @@
   background: var(--bg-elevated);
 }
 
-.release-notes-preview pre {
+.release-notes-preview pre,
+.release-text {
   margin: 0;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: 12px;
+  line-height: 1.5;
   color: var(--text-primary);
 }
 
@@ -239,7 +266,7 @@
 
 .release-conflict-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 12px;
 }
 
@@ -281,6 +308,23 @@
   border-radius: 4px;
 }
 
+/* A long title wraps; the author or state stays on one line, under the title when cramped. */
+.release-item-list li {
+  flex-wrap: wrap;
+}
+
+.release-item-list li > :first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.release-item-list li > :last-child {
+  flex: none;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
 .release-item-list li:hover {
   background: var(--bg-hover);
 }
@@ -296,4 +340,10 @@
 .release-start-tabs {
   display: flex;
   gap: 8px;
+}
+
+/* Holds the comparison's loading state under the composer, centered in its own box. */
+.release-compare-loading {
+  position: relative;
+  min-height: 260px;
 }

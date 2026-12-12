@@ -16,6 +16,7 @@ import {
   type Store,
 } from "../store/store.ts";
 import { EmptyState } from "./EmptyState.tsx";
+import { shortDate } from "./issue-list.ts";
 import {
   buildReleaseRows,
   defaultBaseRelease,
@@ -468,6 +469,9 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
   ]);
 
   const activeDraftRelease = form?.releaseId ? (store.releases.get(form.releaseId) ?? null) : null;
+  // Esc dismisses an open notes preview before it closes the composer; its key chip follows.
+  const previewOpen = notesState !== null && !previewDismissed;
+  const now = new Date();
 
   if (repos.length === 0) {
     return (
@@ -488,7 +492,7 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
     <section className="releases-screen" aria-label="Releases">
       <header className="releases-header">
         <div className="releases-header-left">
-          <h2 className="release-section-title">Releases</h2>
+          <h2 className="releases-title">Releases</h2>
           {repos.length > 1 && (
             <select
               aria-label="Repository"
@@ -523,15 +527,10 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
         </div>
       </header>
 
-      <div className="releases-layout">
+      <div className={rows.length === 0 ? "releases-layout single" : "releases-layout"}>
+        {rows.length > 0 && (
         <div className="releases-list" role="listbox" aria-label="Releases and tags" ref={listRef}>
-          {rows.length === 0 ? (
-            <EmptyState
-              title="No releases or tags yet"
-              text="Create a draft from a tag or milestone, or wait for the next sync."
-            />
-          ) : (
-            rows.map((row, index) => {
+          {rows.map((row, index) => {
               const active = index === clampedIndex && form === null;
               if (row.kind === "tag") {
                 return (
@@ -572,20 +571,22 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
                   }}
                 >
                   <div className="release-row-head">
-                    <span className="release-row-title">
+                    <span className="release-row-title" title={row.release.name || undefined}>
                       {row.release.name || row.release.tag_name || "Untitled draft"}
                     </span>
                     <span className={`release-badge ${badge.tone}`}>{badge.label}</span>
                   </div>
                   <div className="release-row-meta">
                     <span className="mono">{row.release.tag_name || "No tag"}</span>
-                    <span>{row.release.published_at ?? row.release.created_at}</span>
+                    <span title={row.release.published_at ?? row.release.created_at}>
+                      {shortDate(row.release.published_at ?? row.release.created_at, now)}
+                    </span>
                   </div>
                 </button>
               );
-            })
-          )}
+            })}
         </div>
+        )}
 
         <div className="release-detail-pane">
           {form !== null ? (
@@ -757,10 +758,10 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
                 Mark as pre-release
               </label>
 
-              {notesState !== null && !previewDismissed && (
+              {previewOpen && (
                 <div className="release-notes-preview" aria-label="Generated notes preview">
                   <div className="release-actions-row">
-                    <strong>Generated notes preview</strong>
+                    <strong className="release-section-title">Generated notes preview</strong>
                     <div className="release-header-actions">
                       {notesState.status.state === "Complete" && notesState.notes !== null && (
                         <button type="button" className="button primary" onClick={handleApplyNotes}>
@@ -768,7 +769,7 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
                         </button>
                       )}
                       <button type="button" className="button tertiary" onClick={handleDismissNotes}>
-                        Dismiss
+                        Dismiss <kbd className="key">Esc</kbd>
                       </button>
                     </div>
                   </div>
@@ -796,14 +797,16 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
                   <strong>Conflicting remote edit detected</strong>
                   <div className="release-conflict-grid">
                     <div>
-                      <div className="release-row-meta">Remote version ({activeDraftRelease.write.remote_updated_at})</div>
+                      <div className="release-row-meta" title={activeDraftRelease.write.remote_updated_at}>
+                        Remote version ({shortDate(activeDraftRelease.write.remote_updated_at, now)})
+                      </div>
                       <div>{activeDraftRelease.write.remote_name}</div>
-                      <pre>{activeDraftRelease.write.remote_body}</pre>
+                      <pre className="release-text">{activeDraftRelease.write.remote_body}</pre>
                     </div>
                     <div>
                       <div className="release-row-meta">Your local version</div>
                       <div>{activeDraftRelease.write.local_name}</div>
-                      <pre>{activeDraftRelease.write.local_body}</pre>
+                      <pre className="release-text">{activeDraftRelease.write.local_body}</pre>
                     </div>
                   </div>
                 </div>
@@ -838,7 +841,7 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
                 </div>
                 <div className="release-header-actions">
                   <button type="button" className="button tertiary" onClick={() => setForm(null)}>
-                    Close <kbd className="key">Esc</kbd>
+                    Close{!previewOpen && <kbd className="key">Esc</kbd>}
                   </button>
                   <button type="button" className="button primary" onClick={() => void handleSaveDraft()}>
                     {form.releaseId === null ? "Create draft" : "Save draft"}
@@ -914,7 +917,7 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
                       {releaseBadge(selectedRow.release).detail}
                     </div>
                   )}
-                  {selectedRow.release.body && <pre>{selectedRow.release.body}</pre>}
+                  {selectedRow.release.body && <pre className="release-text">{selectedRow.release.body}</pre>}
                 </>
               ) : (
                 <div className="release-actions-row">
@@ -933,9 +936,10 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
               )}
             </div>
           ) : (
+            // Rows always select one, so this is the repository with no release and no tag.
             <EmptyState
-              title="Select a release or tag"
-              text="Use J and K to browse releases and tags, or press T or M to start a draft."
+              title="No releases or tags yet"
+              text="Create a draft from a tag or milestone, or wait for the next sync."
             />
           )}
 
@@ -973,10 +977,12 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
               </div>
 
               {visibleComparison?.status.state === "Loading" && (
-                <EmptyState
-                  title="Loading comparison"
-                  text="Resolving commits, merged PRs and linked closed issues."
-                />
+                <div className="release-compare-loading">
+                  <EmptyState
+                    title="Loading comparison"
+                    text="Resolving commits, merged PRs and linked closed issues."
+                  />
+                </div>
               )}
               {visibleComparison?.status.state === "Failed" && (
                 <div className="release-alert danger" role="alert">
