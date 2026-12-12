@@ -1,5 +1,4 @@
 <p align="center">
-  <img src="assets/brand/icon.svg" alt="pard app icon" width="88">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
     <img src="assets/brand/logo-light.svg" alt="pard" height="72">
@@ -8,9 +7,9 @@
 
 <h3 align="center">less noise. more progress.</h3>
 
-<p align="center">plan your work. see what needs you next.<br>A keyboard-first GitHub client for developers who work with coding agents.</p>
+<p align="center">plan your work. see what needs you next.</p>
 
-A desktop client for GitHub Issues, Projects, Pull Requests, Actions and Releases. GitHub is the whole backend; the app keeps only a cache and its own state on disk.
+A keyboard-first GitHub client for developers with taste. Issues, Projects, Pull Requests, Actions and Releases. Your data stays on GitHub; the app keeps only a cache and its own state on disk.
 
 ## Current status
 
