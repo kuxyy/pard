@@ -39,6 +39,12 @@ pub(crate) const TARGET_PERCENT: u32 = 30;
 pub(crate) const WRITES_PER_MINUTE: usize = 40;
 pub(crate) const WRITES_PER_HOUR: usize = 250;
 
+/// What writes queued in the background (auto-add) may fill of those shares: 80%, 32 a minute
+/// and 200 an hour, every write counted. The last 20% stays for the user's own writes (decision
+/// log, 2026-12-11).
+pub(crate) const BACKGROUND_WRITES_PER_MINUTE: usize = WRITES_PER_MINUTE * 4 / 5;
+pub(crate) const BACKGROUND_WRITES_PER_HOUR: usize = WRITES_PER_HOUR * 4 / 5;
+
 /// The most an interval is stretched, so nothing stops being read.
 const MAX_STRETCH: i64 = 16;
 
@@ -59,6 +65,25 @@ impl Budget {
     /// Until when the next write must wait: the minute or the hour already holds the app's
     /// share of writes, or nothing is left of the GraphQL limit. `None` when it may go now.
     pub(crate) fn write_held_until(&mut self, now: Timestamp) -> Option<Timestamp> {
+        self.writes_held_until(now, WRITES_PER_MINUTE, WRITES_PER_HOUR)
+    }
+
+    /// [`Budget::write_held_until`] for a write queued in the background: it stops at 80% of
+    /// each share, so the user's writes always find room.
+    pub(crate) fn background_write_held_until(&mut self, now: Timestamp) -> Option<Timestamp> {
+        self.writes_held_until(
+            now,
+            BACKGROUND_WRITES_PER_MINUTE,
+            BACKGROUND_WRITES_PER_HOUR,
+        )
+    }
+
+    fn writes_held_until(
+        &mut self,
+        now: Timestamp,
+        per_minute: usize,
+        per_hour: usize,
+    ) -> Option<Timestamp> {
         while self
             .writes
             .front()
@@ -78,8 +103,8 @@ impl Budget {
                 .and_then(|at| inside.get(at))
                 .map(|at| Timestamp(at.0 + window_ms))
         };
-        let minute = frees(MINUTE_MS, WRITES_PER_MINUTE);
-        let hour = frees(HOUR_MS, WRITES_PER_HOUR);
+        let minute = frees(MINUTE_MS, per_minute);
+        let hour = frees(HOUR_MS, per_hour);
         minute
             .max(hour)
             .max(self.held_until(RateResource::Graphql, now))
@@ -380,6 +405,44 @@ mod tests {
             Some(Timestamp(start.0 + HOUR_MS)),
             "the hour holds 250: until the first leaves it"
         );
+    }
+
+    #[test]
+    fn background_writes_stop_at_80_percent_of_each_share_while_user_writes_still_go() {
+        assert_eq!(
+            (BACKGROUND_WRITES_PER_MINUTE, BACKGROUND_WRITES_PER_HOUR),
+            (32, 200)
+        );
+        let mut budget = Budget::default();
+        let start = Timestamp(HOUR_MS);
+        for n in 0..31 {
+            budget.record_write(Timestamp(start.0 + n));
+        }
+        let now = Timestamp(start.0 + 31);
+        assert_eq!(budget.background_write_held_until(now), None, "31 sent");
+        budget.record_write(now);
+        assert_eq!(
+            budget.background_write_held_until(now),
+            Some(Timestamp(start.0 + MINUTE_MS)),
+            "32 in the minute: the background waits for the first to leave it"
+        );
+        assert_eq!(
+            budget.write_held_until(now),
+            None,
+            "the user's writes still go"
+        );
+
+        // 200 in the hour, spread so no minute holds 32.
+        let mut budget = Budget::default();
+        for n in 0..200 {
+            budget.record_write(Timestamp(start.0 + n * 10_000));
+        }
+        let after = Timestamp(start.0 + 200 * 10_000);
+        assert_eq!(
+            budget.background_write_held_until(after),
+            Some(Timestamp(start.0 + HOUR_MS))
+        );
+        assert_eq!(budget.write_held_until(after), None);
     }
 
     #[test]
