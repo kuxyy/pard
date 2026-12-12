@@ -16,6 +16,7 @@
 pub mod auth;
 mod batch;
 mod comment_writes;
+pub(crate) mod issue_fields;
 mod project_writes;
 
 use std::collections::{BTreeMap, HashMap};
@@ -26,12 +27,12 @@ use reqwest::header::{self, HeaderMap};
 use serde::Deserialize;
 
 use super::{
-    AvailablePage, AvailableProject, AvailableRepo, BatchItemMutation, BatchItemResults, BoxFuture,
-    COMMENTS_PER_PAGE, CommentsPage, CommentsQuery, Conditional, CreatedIssueQuery, Github,
-    GithubError, ISSUES_PER_PAGE, IssueEdit, IssuesPage, IssuesQuery, ItemFieldChange,
-    LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewIssue,
-    PROJECT_ITEMS_PER_PAGE, ProjectAdd, ProjectItemsPage, ProjectItemsQuery, RateReading,
-    RateResource, Usage, Viewer,
+    AvailablePage, AvailableProject, AvailableRepo, BatchIssueMutation, BatchIssueResults,
+    BatchItemMutation, BatchItemResults, BoxFuture, COMMENTS_PER_PAGE, CommentsPage, CommentsQuery,
+    Conditional, CreatedIssueQuery, Github, GithubError, ISSUES_PER_PAGE, IssueAssigneeChange,
+    IssueEdit, IssueLabelChange, IssuesPage, IssuesQuery, ItemFieldChange, LINKS_PER_PAGE,
+    LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewIssue, PROJECT_ITEMS_PER_PAGE, ProjectAdd,
+    ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
 };
 use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use super::{
@@ -41,7 +42,7 @@ use crate::clock::Timestamp;
 use crate::model::{
     Assignee, Comment, FieldIteration, FieldOption, IssueState, Label, ProjectField,
     ProjectFieldType, ProjectWorkflow, RemoteIssue, RemoteIssueLinks, RemoteProject,
-    RemoteProjectItem, RepoRef,
+    RemoteProjectItem, RepoIssueOptions, RepoRef,
 };
 
 const API: &str = "https://api.github.com";
@@ -59,6 +60,11 @@ pub struct RealGithub {
     rates: Mutex<BTreeMap<RateResource, RateReading>>,
     /// Repository `owner/name` → its `node_id`, which `createIssue` takes. Found once per run.
     repo_ids: Mutex<HashMap<String, String>>,
+    /// Repository `owner/name` → its labels and assignable users with GraphQL ids. Found once per
+    /// run (refreshed once if a requested label is missing).
+    repo_options: Mutex<HashMap<String, issue_fields::CachedRepoOptions>>,
+    /// Lowercase user login → GraphQL `node_id`. Filled from `repo_options` and `user(login:)`.
+    user_ids: Mutex<HashMap<String, String>>,
     /// The signed-in user's login, which the lookup of a create lists by. Found once per run.
     login: Mutex<Option<String>>,
 }
@@ -71,6 +77,8 @@ impl RealGithub {
             layouts: Mutex::new(HashMap::new()),
             rates: Mutex::new(BTreeMap::new()),
             repo_ids: Mutex::new(HashMap::new()),
+            repo_options: Mutex::new(HashMap::new()),
+            user_ids: Mutex::new(HashMap::new()),
             login: Mutex::new(None),
         }
     }
@@ -227,6 +235,171 @@ impl RealGithub {
             value: viewer.value.login,
             usage: viewer.usage,
         })
+    }
+
+    /// A repository's labels and assignable users (with GraphQL ids), from memory or paged
+    /// independently via GraphQL (up to [`issue_fields::REPO_OPTIONS_MAX_PAGES`] pages, 1 point
+    /// per page).
+    async fn cached_repo_options(
+        &self,
+        repo: &RepoRef,
+        force_refresh: bool,
+    ) -> Result<Metered<issue_fields::CachedRepoOptions>, GithubError> {
+        let key = repo.full_name();
+        if !force_refresh
+            && let Some(options) = self
+                .repo_options
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&key).cloned())
+        {
+            return Ok(Metered {
+                value: options,
+                usage: Usage::NONE,
+            });
+        }
+        let mut all_labels = Vec::new();
+        let mut all_assignees = Vec::new();
+        let mut labels_after: Option<String> = None;
+        let mut assignees_after: Option<String> = None;
+        let mut include_labels = true;
+        let mut include_assignees = true;
+        let mut total_usage = Usage::NONE;
+
+        for _ in 0..issue_fields::REPO_OPTIONS_MAX_PAGES {
+            if !include_labels && !include_assignees {
+                break;
+            }
+            let variables = issue_fields::repo_options_variables(
+                repo,
+                labels_after.as_deref(),
+                include_labels,
+                assignees_after.as_deref(),
+                include_assignees,
+            );
+            let answer = self
+                .graphql(issue_fields::REPO_OPTIONS_QUERY, variables)
+                .await?;
+            let page = read_graphql(&answer, &key, |body| {
+                issue_fields::parse_repo_options_page(body, repo)
+            })?;
+            total_usage = total_usage.plus(page.usage);
+            all_labels.extend(page.value.labels);
+            all_assignees.extend(page.value.assignees);
+            labels_after = page.value.labels_end_cursor;
+            include_labels = labels_after.is_some();
+            assignees_after = page.value.assignees_end_cursor;
+            include_assignees = assignees_after.is_some();
+        }
+
+        let merged = issue_fields::finalize_repo_options(repo.clone(), all_labels, all_assignees);
+        if let Ok(mut users) = self.user_ids.lock() {
+            for user in &merged.assignees {
+                users.insert(user.login.to_lowercase(), user.id.clone());
+            }
+        }
+        if let Ok(mut map) = self.repo_options.lock() {
+            map.insert(key, merged.clone());
+        }
+        Ok(Metered {
+            value: merged,
+            usage: total_usage,
+        })
+    }
+
+    /// Resolves label names in `repo` to GraphQL label `node_id`s, refreshing the repo's label
+    /// cache once if any name is missing.
+    async fn resolve_label_ids(
+        &self,
+        repo: &RepoRef,
+        names: &[String],
+    ) -> Result<Metered<Vec<String>>, GithubError> {
+        let mut usage = Usage::NONE;
+        let cached = self.cached_repo_options(repo, false).await?;
+        usage = usage.plus(cached.usage);
+        let lookup = |opts: &issue_fields::CachedRepoOptions| -> Result<Vec<String>, String> {
+            names
+                .iter()
+                .map(|name| {
+                    opts.labels
+                        .iter()
+                        .find(|l| l.name.eq_ignore_ascii_case(name))
+                        .map(|l| l.id.clone())
+                        .ok_or_else(|| name.clone())
+                })
+                .collect()
+        };
+        match lookup(&cached.value) {
+            Ok(ids) => Ok(Metered { value: ids, usage }),
+            Err(_) if cached.usage == Usage::NONE => {
+                // Came from memory: refresh once in case the label was created recently.
+                let refreshed = self.cached_repo_options(repo, true).await?;
+                usage = usage.plus(refreshed.usage);
+                let ids = lookup(&refreshed.value).map_err(|missing| {
+                    GithubError::NotFound(format!("label {missing} in {}", repo.full_name()))
+                })?;
+                Ok(Metered { value: ids, usage })
+            }
+            Err(missing) => Err(GithubError::NotFound(format!(
+                "label {missing} in {}",
+                repo.full_name()
+            ))),
+        }
+    }
+
+    /// Resolves user logins to GraphQL user `node_id`s, using `repo`'s assignable users first
+    /// and falling back to `user(login:)` for logins outside the first 100.
+    async fn resolve_assignee_ids(
+        &self,
+        repo: &RepoRef,
+        logins: &[String],
+    ) -> Result<Metered<Vec<String>>, GithubError> {
+        let mut usage = Usage::NONE;
+        let mut ids = Vec::with_capacity(logins.len());
+        let mut repo_loaded = false;
+        for login in logins {
+            let key = login.to_lowercase();
+            if let Some(id) = self
+                .user_ids
+                .lock()
+                .ok()
+                .and_then(|users| users.get(&key).cloned())
+            {
+                ids.push(id);
+                continue;
+            }
+            if !repo_loaded {
+                let opts = self.cached_repo_options(repo, false).await?;
+                usage = usage.plus(opts.usage);
+                repo_loaded = true;
+                if let Some(id) = self
+                    .user_ids
+                    .lock()
+                    .ok()
+                    .and_then(|users| users.get(&key).cloned())
+                {
+                    ids.push(id);
+                    continue;
+                }
+            }
+            let answer = self
+                .graphql(
+                    issue_fields::USER_ID_QUERY,
+                    serde_json::json!({ "login": login }),
+                )
+                .await?;
+            let what = format!("user {login}");
+            let user = read_graphql(&answer, &what, |body| {
+                issue_fields::parse_user_id(body, login)
+            })?;
+            usage = usage.plus(user.usage);
+            if let Ok(mut users) = self.user_ids.lock() {
+                users.insert(user.value.login.to_lowercase(), user.value.id.clone());
+                users.insert(key, user.value.id.clone());
+            }
+            ids.push(user.value.id);
+        }
+        Ok(Metered { value: ids, usage })
     }
 
     /// Keeps the answer's rate-limit reading, if it has one.
@@ -1490,6 +1663,47 @@ struct GqlAssignee {
     avatar_url: Option<String>,
 }
 
+/// Converts a GraphQL `ISSUE_FRAGMENT` payload into [`RemoteIssue`].
+fn issue_from_gql(issue: GqlIssue) -> Result<RemoteIssue, GithubError> {
+    let repo = repo_ref(&issue.repository.name_with_owner).ok_or_else(|| {
+        GithubError::Unexpected(format!(
+            "{} is not owner/name",
+            issue.repository.name_with_owner
+        ))
+    })?;
+    Ok(RemoteIssue {
+        node_id: issue.id,
+        repo,
+        number: issue.number,
+        title: issue.title,
+        body: issue.body.unwrap_or_default(),
+        state: issue_state(&issue.state.to_lowercase()),
+        labels: issue
+            .labels
+            .map(|l| l.nodes)
+            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .map(|l| Label {
+                name: l.name,
+                color: l.color.unwrap_or_default(),
+            })
+            .collect(),
+        assignees: issue
+            .assignees
+            .map(|a| a.nodes)
+            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .map(|a| Assignee {
+                login: a.login,
+                avatar_url: a.avatar_url.unwrap_or_default(),
+            })
+            .collect(),
+        updated_at: issue.updated_at,
+    })
+}
+
 /// The issue an issue mutation answered, as the REST read gives it: state in lowercase, labels
 /// with their color, assignees with their avatar.
 pub(crate) fn parse_issue_mutation(
@@ -1501,44 +1715,8 @@ pub(crate) fn parse_issue_mutation(
         .answer
         .and_then(|a| a.issue)
         .ok_or_else(|| GithubError::Unexpected(format!("{what} came back empty")))?;
-    let repo = repo_ref(&issue.repository.name_with_owner).ok_or_else(|| {
-        GithubError::Unexpected(format!(
-            "{} is not owner/name",
-            issue.repository.name_with_owner
-        ))
-    })?;
     Ok(Metered {
-        value: RemoteIssue {
-            node_id: issue.id,
-            repo,
-            number: issue.number,
-            title: issue.title,
-            body: issue.body.unwrap_or_default(),
-            state: issue_state(&issue.state.to_lowercase()),
-            labels: issue
-                .labels
-                .map(|l| l.nodes)
-                .unwrap_or_default()
-                .into_iter()
-                .flatten()
-                .map(|l| Label {
-                    name: l.name,
-                    color: l.color.unwrap_or_default(),
-                })
-                .collect(),
-            assignees: issue
-                .assignees
-                .map(|a| a.nodes)
-                .unwrap_or_default()
-                .into_iter()
-                .flatten()
-                .map(|a| Assignee {
-                    login: a.login,
-                    avatar_url: a.avatar_url.unwrap_or_default(),
-                })
-                .collect(),
-            updated_at: issue.updated_at,
-        },
+        value: issue_from_gql(issue)?,
         usage: Usage::graphql(MUTATION_POINTS),
     })
 }
@@ -1895,6 +2073,198 @@ impl Github for RealGithub {
             let answer = self.graphql_write(&query, variables).await?;
             comment_writes::read_write(&answer, &issue_id, |body| {
                 parse_issue_mutation(body, &issue_id)
+            })
+        })
+    }
+
+    fn list_repo_options(
+        &self,
+        repo: RepoRef,
+    ) -> BoxFuture<'_, Result<Metered<RepoIssueOptions>, GithubError>> {
+        Box::pin(async move {
+            let opts = self.cached_repo_options(&repo, false).await?;
+            Ok(Metered {
+                value: opts.value.to_public(),
+                usage: opts.usage,
+            })
+        })
+    }
+
+    fn add_issue_labels(
+        &self,
+        change: IssueLabelChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let resolved = self.resolve_label_ids(&change.repo, &change.labels).await?;
+            let (query, variables) =
+                issue_fields::add_labels_mutation(&change.issue_id, &resolved.value);
+            let answer = self.graphql_write(&query, variables).await?;
+            let written = comment_writes::read_write(&answer, &change.issue_id, |body| {
+                issue_fields::parse_labelable_mutation(body, &change.issue_id)
+            })?;
+            Ok(Metered {
+                value: written.value,
+                usage: written.usage.plus(resolved.usage),
+            })
+        })
+    }
+
+    fn remove_issue_labels(
+        &self,
+        change: IssueLabelChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let resolved = self.resolve_label_ids(&change.repo, &change.labels).await?;
+            let (query, variables) =
+                issue_fields::remove_labels_mutation(&change.issue_id, &resolved.value);
+            let answer = self.graphql_write(&query, variables).await?;
+            let written = comment_writes::read_write(&answer, &change.issue_id, |body| {
+                issue_fields::parse_labelable_mutation(body, &change.issue_id)
+            })?;
+            Ok(Metered {
+                value: written.value,
+                usage: written.usage.plus(resolved.usage),
+            })
+        })
+    }
+
+    fn add_issue_assignees(
+        &self,
+        change: IssueAssigneeChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let resolved = self
+                .resolve_assignee_ids(&change.repo, &change.assignees)
+                .await?;
+            let (query, variables) =
+                issue_fields::add_assignees_mutation(&change.issue_id, &resolved.value);
+            let answer = self.graphql_write(&query, variables).await?;
+            let written = comment_writes::read_write(&answer, &change.issue_id, |body| {
+                issue_fields::parse_assignable_mutation(body, &change.issue_id)
+            })?;
+            Ok(Metered {
+                value: written.value,
+                usage: written.usage.plus(resolved.usage),
+            })
+        })
+    }
+
+    fn remove_issue_assignees(
+        &self,
+        change: IssueAssigneeChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let resolved = self
+                .resolve_assignee_ids(&change.repo, &change.assignees)
+                .await?;
+            let (query, variables) =
+                issue_fields::remove_assignees_mutation(&change.issue_id, &resolved.value);
+            let answer = self.graphql_write(&query, variables).await?;
+            let written = comment_writes::read_write(&answer, &change.issue_id, |body| {
+                issue_fields::parse_assignable_mutation(body, &change.issue_id)
+            })?;
+            Ok(Metered {
+                value: written.value,
+                usage: written.usage.plus(resolved.usage),
+            })
+        })
+    }
+
+    fn batch_issue_writes(
+        &self,
+        mutations: Vec<BatchIssueMutation>,
+    ) -> BoxFuture<'_, Result<Metered<BatchIssueResults>, GithubError>> {
+        Box::pin(async move {
+            let mut lookup_usage = Usage::NONE;
+            let mut outcomes: Vec<Option<Result<RemoteIssue, GithubError>>> =
+                vec![None; mutations.len()];
+            let mut resolved_ops = Vec::new();
+            let mut resolved_indices = Vec::new();
+
+            for (idx, mutation) in mutations.into_iter().enumerate() {
+                let res = match mutation {
+                    BatchIssueMutation::AddLabels(change) => self
+                        .resolve_label_ids(&change.repo, &change.labels)
+                        .await
+                        .map(|m| {
+                            lookup_usage = lookup_usage.plus(m.usage);
+                            issue_fields::ResolvedIssueMutation::AddLabels {
+                                issue_id: change.issue_id,
+                                label_ids: m.value,
+                            }
+                        }),
+                    BatchIssueMutation::RemoveLabels(change) => self
+                        .resolve_label_ids(&change.repo, &change.labels)
+                        .await
+                        .map(|m| {
+                            lookup_usage = lookup_usage.plus(m.usage);
+                            issue_fields::ResolvedIssueMutation::RemoveLabels {
+                                issue_id: change.issue_id,
+                                label_ids: m.value,
+                            }
+                        }),
+                    BatchIssueMutation::AddAssignees(change) => self
+                        .resolve_assignee_ids(&change.repo, &change.assignees)
+                        .await
+                        .map(|m| {
+                            lookup_usage = lookup_usage.plus(m.usage);
+                            issue_fields::ResolvedIssueMutation::AddAssignees {
+                                issue_id: change.issue_id,
+                                assignee_ids: m.value,
+                            }
+                        }),
+                    BatchIssueMutation::RemoveAssignees(change) => self
+                        .resolve_assignee_ids(&change.repo, &change.assignees)
+                        .await
+                        .map(|m| {
+                            lookup_usage = lookup_usage.plus(m.usage);
+                            issue_fields::ResolvedIssueMutation::RemoveAssignees {
+                                issue_id: change.issue_id,
+                                assignee_ids: m.value,
+                            }
+                        }),
+                };
+                match res {
+                    Ok(op) => {
+                        resolved_ops.push(op);
+                        resolved_indices.push(idx);
+                    }
+                    Err(
+                        err @ (GithubError::Network(_)
+                        | GithubError::NoAnswer(_)
+                        | GithubError::RateLimited { .. }
+                        | GithubError::Unauthorized),
+                    ) => return Err(err),
+                    Err(err) => {
+                        outcomes[idx] = Some(Err(err));
+                    }
+                }
+            }
+
+            let mut total_usage = lookup_usage;
+            if !resolved_ops.is_empty() {
+                let (query, variables) = issue_fields::build_batch_request(&resolved_ops);
+                let answer = self.graphql_write(&query, variables).await?;
+                let parsed = comment_writes::read_write(&answer, "batch issue writes", |body| {
+                    issue_fields::parse_batch_response(body, &resolved_ops)
+                })?;
+                total_usage = total_usage.plus(parsed.usage);
+                for (idx, result) in resolved_indices.into_iter().zip(parsed.value) {
+                    outcomes[idx] = Some(result);
+                }
+            }
+
+            let results = outcomes
+                .into_iter()
+                .map(|o| {
+                    o.unwrap_or_else(|| {
+                        Err(GithubError::Unexpected("missing batch outcome".into()))
+                    })
+                })
+                .collect();
+            Ok(Metered {
+                value: results,
+                usage: total_usage,
             })
         })
     }

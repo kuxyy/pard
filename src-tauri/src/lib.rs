@@ -280,6 +280,40 @@ pub struct AssigneeView {
     pub avatar_url: String,
 }
 
+/// Available labels and assignable users of a repository (`owner/name`), for the label (`L`)
+/// and assignee (`A`) pickers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct RepoIssueOptionsView {
+    /// `owner/name`.
+    pub repo: String,
+    pub labels: Vec<LabelView>,
+    pub assignees: Vec<AssigneeView>,
+}
+
+impl From<engine::model::RepoIssueOptions> for RepoIssueOptionsView {
+    fn from(o: engine::model::RepoIssueOptions) -> Self {
+        Self {
+            repo: o.repo.full_name(),
+            labels: o
+                .labels
+                .into_iter()
+                .map(|l| LabelView {
+                    name: l.name,
+                    color: l.color,
+                })
+                .collect(),
+            assignees: o
+                .assignees
+                .into_iter()
+                .map(|a| AssigneeView {
+                    login: a.login,
+                    avatar_url: a.avatar_url,
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub enum ProjectFieldTypeView {
     SingleSelect,
@@ -1099,6 +1133,79 @@ async fn set_issue_state(
     )
 }
 
+/// Adds and/or removes labels on one or many issues without touching their other labels.
+/// Never waits on GitHub: the UI hears `changed` for the affected issues at once, and the
+/// changes are sent in the background (ADR-0005), batched up to 20 per GraphQL request.
+/// Answers whether any change was queued: `false` when every issue already shows the result.
+/// Fails, with nothing queued, if any issue is unknown or not created on GitHub yet, or if a
+/// label appears in both `add` and `remove`.
+#[tauri::command]
+async fn change_issue_labels(
+    app: AppHandle,
+    state: State<'_, App>,
+    issue_ids: Vec<String>,
+    add: Vec<String>,
+    remove: Vec<String>,
+) -> Result<bool, String> {
+    queued(
+        &app,
+        &state,
+        engine::Action::ChangeIssueLabels {
+            issue_ids,
+            add,
+            remove,
+        },
+    )
+}
+
+/// Adds and/or removes assignees (by login) on one or many issues without touching their other
+/// assignees. Never waits on GitHub: the UI hears `changed` for the affected issues at once,
+/// and the changes are sent in the background (ADR-0005), batched up to 20 per GraphQL request.
+/// Answers whether any change was queued: `false` when every issue already shows the result.
+/// Fails, with nothing queued, if any issue is unknown or not created on GitHub yet, or if a
+/// login appears in both `add` and `remove`.
+#[tauri::command]
+async fn change_issue_assignees(
+    app: AppHandle,
+    state: State<'_, App>,
+    issue_ids: Vec<String>,
+    add: Vec<String>,
+    remove: Vec<String>,
+) -> Result<bool, String> {
+    queued(
+        &app,
+        &state,
+        engine::Action::ChangeIssueAssignees {
+            issue_ids,
+            add,
+            remove,
+        },
+    )
+}
+
+/// Available labels and assignable users for each repository in `repos` (`owner/name`).
+/// Asked of GitHub once per repository per run (1 GraphQL point each, counted in the Budget)
+/// and cached in memory thereafter.
+#[tauri::command]
+async fn repo_issue_options(
+    state: State<'_, App>,
+    repos: Vec<String>,
+) -> Result<Vec<RepoIssueOptionsView>, String> {
+    let mut parsed = Vec::with_capacity(repos.len());
+    for full_name in &repos {
+        let (owner, name) = full_name
+            .split_once('/')
+            .ok_or_else(|| format!("{full_name} is not owner/name"))?;
+        parsed.push(RepoRef::new(owner.trim(), name.trim()));
+    }
+    state
+        .engine
+        .repo_options(&parsed)
+        .await
+        .map(|list| list.into_iter().map(RepoIssueOptionsView::from).collect())
+        .map_err(|e| e.to_string())
+}
+
 /// The Project a new issue goes into, with its status and priority (option ids of the mapped
 /// fields; `null` leaves one empty).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
@@ -1333,6 +1440,9 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             set_issue_field,
             edit_issue,
             set_issue_state,
+            change_issue_labels,
+            change_issue_assignees,
+            repo_issue_options,
             create_issue,
             refused_create,
             discard_issue,
@@ -1830,6 +1940,29 @@ mod tests {
                         }
                     }
                 ]
+            })
+        );
+    }
+
+    #[test]
+    fn repo_issue_options_map_to_the_ui_view() {
+        let view = RepoIssueOptionsView::from(engine::model::RepoIssueOptions {
+            repo: RepoRef::new("kuxyy", "pard"),
+            labels: vec![engine::model::Label {
+                name: "bug".into(),
+                color: "d73a4a".into(),
+            }],
+            assignees: vec![engine::model::Assignee {
+                login: "kuxyy".into(),
+                avatar_url: "https://avatars.githubusercontent.com/u/1".into(),
+            }],
+        });
+        assert_eq!(
+            serde_json::to_value(&view).unwrap(),
+            serde_json::json!({
+                "repo": "kuxyy/pard",
+                "labels": [{ "name": "bug", "color": "d73a4a" }],
+                "assignees": [{ "login": "kuxyy", "avatar_url": "https://avatars.githubusercontent.com/u/1" }],
             })
         );
     }

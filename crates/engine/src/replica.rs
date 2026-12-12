@@ -331,6 +331,51 @@ pub(crate) fn avatar_of(conn: &Connection, login: &str) -> rusqlite::Result<Stri
         .unwrap_or_default())
 }
 
+/// The color GitHub gave `label_name` (case-insensitive) on any cached issue of `repo`; empty
+/// when unknown.
+pub(crate) fn label_color_of(
+    conn: &Connection,
+    repo: &RepoRef,
+    label_name: &str,
+) -> rusqlite::Result<String> {
+    let mut stmt =
+        conn.prepare_cached("SELECT labels FROM issue WHERE repo = ?1 AND labels <> '[]'")?;
+    let mut rows = stmt.query([repo.full_name()])?;
+    while let Some(row) = rows.next()? {
+        let raw: String = row.get(0)?;
+        if let Ok(labels) = serde_json::from_str::<Vec<crate::model::Label>>(&raw)
+            && let Some(found) = labels
+                .into_iter()
+                .find(|l| l.name.eq_ignore_ascii_case(label_name) && !l.color.is_empty())
+        {
+            return Ok(found.color);
+        }
+    }
+    Ok(String::new())
+}
+
+/// The avatar GitHub gave `login` (case-insensitive) on any cached issue assignee or comment;
+/// empty when unknown.
+pub(crate) fn assignee_avatar_of(conn: &Connection, login: &str) -> rusqlite::Result<String> {
+    let from_comment = avatar_of(conn, login)?;
+    if !from_comment.is_empty() {
+        return Ok(from_comment);
+    }
+    let mut stmt = conn.prepare_cached("SELECT assignees FROM issue WHERE assignees <> '[]'")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let raw: String = row.get(0)?;
+        if let Ok(assignees) = serde_json::from_str::<Vec<crate::model::Assignee>>(&raw)
+            && let Some(found) = assignees
+                .into_iter()
+                .find(|a| a.login.eq_ignore_ascii_case(login) && !a.avatar_url.is_empty())
+        {
+            return Ok(found.avatar_url);
+        }
+    }
+    Ok(String::new())
+}
+
 fn comments_where(
     conn: &Connection,
     filter: &str,

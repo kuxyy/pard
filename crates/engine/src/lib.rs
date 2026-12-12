@@ -29,7 +29,10 @@ pub use sync::{Attention, InitialPhase, InitialRead, InitialReadListener};
 
 use clock::{Clock, Timestamp};
 use github::{AvailablePage, Github, GithubError, Usage};
-use model::{Comment, CommentWrite, Issue, ProjectInfo, ProjectItem, ProjectMapping, RepoRef};
+use model::{
+    Comment, CommentWrite, Issue, ProjectInfo, ProjectItem, ProjectMapping, RepoIssueOptions,
+    RepoRef,
+};
 use rusqlite::OptionalExtension;
 use sync::{Scheduler, Scope};
 
@@ -320,6 +323,16 @@ impl Engine {
             Action::SetIssueState { issue_id, state } => {
                 send::propose_state(&self.storage, &issue_id, state)
             }
+            Action::ChangeIssueLabels {
+                issue_ids,
+                add,
+                remove,
+            } => send::propose_labels(&self.storage, issue_ids, add, remove),
+            Action::ChangeIssueAssignees {
+                issue_ids,
+                add,
+                remove,
+            } => send::propose_assignees(&self.storage, issue_ids, add, remove),
             Action::CreateIssue {
                 temporary_id,
                 repo,
@@ -632,6 +645,43 @@ impl Engine {
     /// counts come from the pages read anyway; no call is added.
     pub async fn on_initial_read(&self, listener: InitialReadListener) {
         self.scheduler.lock().await.set_listener(listener);
+    }
+
+    /// Available labels and assignable users for each repository in `repos` (deduplicated,
+    /// preserving order). Asked of GitHub once per repository per run (1 GraphQL point each,
+    /// counted in the Budget) and cached in memory thereafter.
+    pub async fn repo_options(
+        &self,
+        repos: &[RepoRef],
+    ) -> Result<Vec<RepoIssueOptions>, GithubError> {
+        let mut unique = Vec::with_capacity(repos.len());
+        for repo in repos {
+            if !unique.contains(repo) {
+                unique.push(repo.clone());
+            }
+        }
+        let mut options = Vec::with_capacity(unique.len());
+        let mut spent = Usage::NONE;
+        let mut result = Ok(());
+        for repo in unique {
+            match self.github.list_repo_options(repo).await {
+                Ok(found) => {
+                    spent = spent.plus(found.usage);
+                    options.push(found.value);
+                }
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+        if spent != Usage::NONE {
+            self.scheduler
+                .lock()
+                .await
+                .record(&self.storage.cache, spent);
+        }
+        result.map(|()| options)
     }
 
     /// What the user can choose to sync, for the sources picker: repositories most recently

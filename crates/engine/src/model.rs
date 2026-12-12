@@ -70,6 +70,15 @@ pub struct Assignee {
     pub avatar_url: String,
 }
 
+/// Available labels and assignable users of a repository, for the label (`L`) and assignee (`A`)
+/// pickers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoIssueOptions {
+    pub repo: RepoRef,
+    pub labels: Vec<Label>,
+    pub assignees: Vec<Assignee>,
+}
+
 /// A comment on an issue, as GitHub returned it and the cache holds it. Its issue is named by
 /// repository and number, which is all a comment carries: the UI's store finds the issue by its
 /// key (`owner/name#12`), whether or not the issue was read first.

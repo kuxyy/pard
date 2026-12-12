@@ -62,6 +62,30 @@ export const commands = {
 	/** Closes or reopens an issue. Like `set_issue_field`. */
 	setIssueState: (issueId: string, issueState: IssueStateView, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_issue_state", { issueId, issueState }, options),
 	/**
+	 * Adds and/or removes labels on one or many issues without touching their other labels.
+	 * Never waits on GitHub: the UI hears `changed` for the affected issues at once, and the
+	 * changes are sent in the background (ADR-0005), batched up to 20 per GraphQL request.
+	 * Answers whether any change was queued: `false` when every issue already shows the result.
+	 * Fails, with nothing queued, if any issue is unknown or not created on GitHub yet, or if a
+	 * label appears in both `add` and `remove`.
+	 */
+	changeIssueLabels: (issueIds: string[], add: string[], remove: string[], options?: InvokeOptions) => __TAURI_INVOKE<boolean>("change_issue_labels", { issueIds, add, remove }, options),
+	/**
+	 * Adds and/or removes assignees (by login) on one or many issues without touching their other
+	 * assignees. Never waits on GitHub: the UI hears `changed` for the affected issues at once,
+	 * and the changes are sent in the background (ADR-0005), batched up to 20 per GraphQL request.
+	 * Answers whether any change was queued: `false` when every issue already shows the result.
+	 * Fails, with nothing queued, if any issue is unknown or not created on GitHub yet, or if a
+	 * login appears in both `add` and `remove`.
+	 */
+	changeIssueAssignees: (issueIds: string[], add: string[], remove: string[], options?: InvokeOptions) => __TAURI_INVOKE<boolean>("change_issue_assignees", { issueIds, add, remove }, options),
+	/**
+	 * Available labels and assignable users for each repository in `repos` (`owner/name`).
+	 * Asked of GitHub once per repository per run (1 GraphQL point each, counted in the Budget)
+	 * and cached in memory thereafter.
+	 */
+	repoIssueOptions: (repos: string[], options?: InvokeOptions) => __TAURI_INVOKE<RepoIssueOptionsView[]>("repo_issue_options", { repos }, options),
+	/**
 	 * Creates an issue in `repo` (`owner/name`), and puts it into `project` when given. The UI
 	 * names it with `temporary_id` (`new-` and letters, digits, `-` or `_`): the issue shows at once
 	 * under that id with number 0, and `issueCreated` tells when it has GitHub's. `replaces` names
@@ -805,6 +829,17 @@ export type RefusedCreateView_Serialize = {
 	priority_option_id: string | null,
 	/**  GitHub's reason. */
 	reason: string,
+};
+
+/**
+ *  Available labels and assignable users of a repository (`owner/name`), for the label (`L`)
+ *  and assignee (`A`) pickers.
+ */
+export type RepoIssueOptionsView = {
+	/**  `owner/name`. */
+	repo: string,
+	labels: LabelView[],
+	assignees: AssigneeView[],
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */

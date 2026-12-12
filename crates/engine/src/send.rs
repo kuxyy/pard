@@ -41,11 +41,12 @@ use serde::{Deserialize, Serialize};
 use crate::clock::Timestamp;
 use crate::db::{DbError, Storage};
 use crate::github::{
-    CreatedIssueQuery, Github, GithubError, IssueEdit, ItemFieldChange, Metered, NewIssue,
-    ProjectAdd, RateReading, Usage,
+    CreatedIssueQuery, Github, GithubError, IssueAssigneeChange, IssueEdit, IssueLabelChange,
+    ItemFieldChange, Metered, NewIssue, ProjectAdd, RateReading, Usage,
 };
 use crate::model::{
-    Issue, IssueState, NEW_ISSUE_PREFIX, ProjectFieldType, ProjectInfo, RepoRef, new_item_id,
+    Assignee, Issue, IssueState, Label, NEW_ISSUE_PREFIX, ProjectFieldType, ProjectInfo, RepoRef,
+    new_item_id,
 };
 use crate::replica::write_queue::{self, MutationId, Next, Response};
 use crate::replica::{self, Changed, Created, overlay};
@@ -134,6 +135,30 @@ pub(crate) enum Mutation {
         target: IssueState,
         base: IssueState,
     },
+    /// Adds labels to an issue without touching its other labels.
+    AddIssueLabels {
+        issue_id: String,
+        repo: RepoRef,
+        labels: Vec<Label>,
+    },
+    /// Removes labels from an issue without touching its other labels.
+    RemoveIssueLabels {
+        issue_id: String,
+        repo: RepoRef,
+        labels: Vec<String>,
+    },
+    /// Adds assignees to an issue without touching its other assignees.
+    AddIssueAssignees {
+        issue_id: String,
+        repo: RepoRef,
+        assignees: Vec<Assignee>,
+    },
+    /// Removes assignees from an issue without touching its other assignees.
+    RemoveIssueAssignees {
+        issue_id: String,
+        repo: RepoRef,
+        assignees: Vec<String>,
+    },
     /// Creates an issue. `issue_id` is the temporary id it is shown with until GitHub answers.
     CreateIssue {
         issue_id: String,
@@ -187,6 +212,10 @@ impl Mutation {
         match self {
             Mutation::SetIssueText { issue_id, .. }
             | Mutation::SetIssueState { issue_id, .. }
+            | Mutation::AddIssueLabels { issue_id, .. }
+            | Mutation::RemoveIssueLabels { issue_id, .. }
+            | Mutation::AddIssueAssignees { issue_id, .. }
+            | Mutation::RemoveIssueAssignees { issue_id, .. }
             | Mutation::CreateIssue { issue_id, .. } => Some(issue_id),
             _ => None,
         }
@@ -228,6 +257,38 @@ impl Mutation {
                 TextField::Body => issue.body.clone_from(target),
             },
             Mutation::SetIssueState { target, .. } => issue.state = *target,
+            Mutation::AddIssueLabels { labels, .. } => {
+                for label in labels {
+                    if !issue
+                        .labels
+                        .iter()
+                        .any(|l| l.name.eq_ignore_ascii_case(&label.name))
+                    {
+                        issue.labels.push(label.clone());
+                    }
+                }
+            }
+            Mutation::RemoveIssueLabels { labels, .. } => {
+                issue
+                    .labels
+                    .retain(|l| !labels.iter().any(|r| l.name.eq_ignore_ascii_case(r)));
+            }
+            Mutation::AddIssueAssignees { assignees, .. } => {
+                for assignee in assignees {
+                    if !issue
+                        .assignees
+                        .iter()
+                        .any(|a| a.login.eq_ignore_ascii_case(&assignee.login))
+                    {
+                        issue.assignees.push(assignee.clone());
+                    }
+                }
+            }
+            Mutation::RemoveIssueAssignees { assignees, .. } => {
+                issue
+                    .assignees
+                    .retain(|a| !assignees.iter().any(|r| a.login.eq_ignore_ascii_case(r)));
+            }
             _ => {}
         }
     }
@@ -354,6 +415,10 @@ impl Mutation {
             Mutation::SetItemOption { item_id, .. } => swap(item_id),
             Mutation::SetIssueText { issue_id, .. }
             | Mutation::SetIssueState { issue_id, .. }
+            | Mutation::AddIssueLabels { issue_id, .. }
+            | Mutation::RemoveIssueLabels { issue_id, .. }
+            | Mutation::AddIssueAssignees { issue_id, .. }
+            | Mutation::RemoveIssueAssignees { issue_id, .. }
             | Mutation::CreateIssue { issue_id, .. } => swap(issue_id),
             Mutation::AddToProject {
                 item_id, issue_id, ..
@@ -446,6 +511,19 @@ pub enum Action {
     },
     /// Closes or reopens an issue.
     SetIssueState { issue_id: String, state: IssueState },
+    /// Adds and/or removes labels on one or many issues without touching their other labels.
+    ChangeIssueLabels {
+        issue_ids: Vec<String>,
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
+    /// Adds and/or removes assignees (by login) on one or many issues without touching their
+    /// other assignees.
+    ChangeIssueAssignees {
+        issue_ids: Vec<String>,
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
     /// Creates an issue in `repo`, and puts it into `project` when given (ADR-0011 decision 5).
     /// `temporary_id` names it until GitHub answers: the UI chooses it, so the issue it shows
     /// at once is the one the engine shows; it starts with `new-`.
@@ -533,6 +611,8 @@ pub enum ActionError {
     FieldExists(String),
     #[error("the Project is not created on GitHub yet; try again once it is")]
     ProjectNotCreatedYet(String),
+    #[error("{0} cannot be both added and removed in the same action")]
+    ConflictingChange(String),
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -856,6 +936,266 @@ pub(crate) fn propose_state(
         }]
     };
     queue_issue_changes(storage, &parsed, &issue.node_id, changes)
+}
+
+/// Trims, drops empties, deduplicates case-insensitively (preserving first-seen casing), and
+/// rejects any value present in both `add` and `remove`.
+fn normalize_delta(
+    add: Vec<String>,
+    remove: Vec<String>,
+) -> Result<(Vec<String>, Vec<String>), ActionError> {
+    let dedup = |values: Vec<String>| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for value in values {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !out
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+            {
+                out.push(trimmed.to_string());
+            }
+        }
+        out
+    };
+    let add = dedup(add);
+    let remove = dedup(remove);
+    for value in &add {
+        if remove.iter().any(|r| r.eq_ignore_ascii_case(value)) {
+            return Err(ActionError::ConflictingChange(value.clone()));
+        }
+    }
+    Ok((add, remove))
+}
+
+type ParsedQueue = Vec<(write_queue::Entry, Mutation)>;
+
+/// Loads all `issue_ids` (deduplicated, preserving order) with the write-queue overlay applied.
+/// Fails up front if any issue is temporary (`new-...`) or missing from the cache.
+fn load_shown_issues(
+    storage: &Storage,
+    issue_ids: Vec<String>,
+) -> Result<(Vec<Issue>, ParsedQueue), ActionError> {
+    let mut unique_ids = Vec::with_capacity(issue_ids.len());
+    let mut seen = BTreeSet::new();
+    for id in issue_ids {
+        if id.starts_with(NEW_ISSUE_PREFIX) {
+            return Err(ActionError::NotCreatedYet(id));
+        }
+        if seen.insert(id.clone()) {
+            unique_ids.push(id);
+        }
+    }
+    if unique_ids.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let entries = write_queue::entries(&storage.state)?;
+    let remotes = storage.cache_reader.call(|c| {
+        let mut found = Vec::with_capacity(unique_ids.len());
+        for id in &unique_ids {
+            found.push((id.clone(), replica::read_issue(c, id)?));
+        }
+        Ok(found)
+    })?;
+    let mut issues = Vec::with_capacity(remotes.len());
+    for (id, remote) in remotes {
+        let remote = remote.ok_or(ActionError::UnknownIssue(id))?;
+        issues.push(Issue {
+            node_id: remote.node_id,
+            repo: remote.repo,
+            number: remote.number,
+            title: remote.title,
+            body: remote.body,
+            state: remote.state,
+            labels: remote.labels,
+            assignees: remote.assignees,
+            updated_at: remote.updated_at,
+            sub_issues: vec![],
+            blocked_by: vec![],
+            write: None,
+        });
+    }
+    let parsed = overlay::parse(&entries);
+    overlay::apply_issues(&mut issues, &parsed);
+    Ok((issues, parsed))
+}
+
+/// Queues label additions and/or removals across one or many issues in a single transaction,
+/// without touching any other labels. No-op issues are skipped.
+pub(crate) fn propose_labels(
+    storage: &Storage,
+    issue_ids: Vec<String>,
+    add: Vec<String>,
+    remove: Vec<String>,
+) -> Result<Changed, ActionError> {
+    let (add, remove) = normalize_delta(add, remove)?;
+    if issue_ids.is_empty() || (add.is_empty() && remove.is_empty()) {
+        return Ok(Changed::default());
+    }
+    let (issues, parsed) = load_shown_issues(storage, issue_ids)?;
+    let repos: BTreeSet<RepoRef> = issues.iter().map(|i| i.repo.clone()).collect();
+    let colors: BTreeMap<(RepoRef, String), String> = if add.is_empty() {
+        BTreeMap::new()
+    } else {
+        storage.cache_reader.call(|c| {
+            let mut map = BTreeMap::new();
+            for repo in &repos {
+                for name in &add {
+                    let color = replica::label_color_of(c, repo, name)?;
+                    map.insert((repo.clone(), name.to_lowercase()), color);
+                }
+            }
+            Ok(map)
+        })?
+    };
+
+    let mut changes = Vec::new();
+    let mut affected = Vec::new();
+    for issue in issues {
+        let to_add: Vec<Label> = add
+            .iter()
+            .filter(|name| {
+                !issue
+                    .labels
+                    .iter()
+                    .any(|l| l.name.eq_ignore_ascii_case(name))
+            })
+            .map(|name| Label {
+                name: name.clone(),
+                color: colors
+                    .get(&(issue.repo.clone(), name.to_lowercase()))
+                    .cloned()
+                    .unwrap_or_default(),
+            })
+            .collect();
+        let to_remove: Vec<String> = remove
+            .iter()
+            .filter(|name| {
+                issue
+                    .labels
+                    .iter()
+                    .any(|l| l.name.eq_ignore_ascii_case(name))
+            })
+            .cloned()
+            .collect();
+        if !to_add.is_empty() || !to_remove.is_empty() {
+            affected.push(issue.node_id.clone());
+        }
+        if !to_add.is_empty() {
+            changes.push(Mutation::AddIssueLabels {
+                issue_id: issue.node_id.clone(),
+                repo: issue.repo.clone(),
+                labels: to_add,
+            });
+        }
+        if !to_remove.is_empty() {
+            changes.push(Mutation::RemoveIssueLabels {
+                issue_id: issue.node_id.clone(),
+                repo: issue.repo.clone(),
+                labels: to_remove,
+            });
+        }
+    }
+    queue_multi_issue_changes(storage, &parsed, affected, changes)
+}
+
+/// Queues assignee additions and/or removals across one or many issues in a single transaction,
+/// without touching any other assignees. No-op issues are skipped.
+pub(crate) fn propose_assignees(
+    storage: &Storage,
+    issue_ids: Vec<String>,
+    add: Vec<String>,
+    remove: Vec<String>,
+) -> Result<Changed, ActionError> {
+    let (add, remove) = normalize_delta(add, remove)?;
+    if issue_ids.is_empty() || (add.is_empty() && remove.is_empty()) {
+        return Ok(Changed::default());
+    }
+    let (issues, parsed) = load_shown_issues(storage, issue_ids)?;
+    let avatars: BTreeMap<String, String> = if add.is_empty() {
+        BTreeMap::new()
+    } else {
+        storage.cache_reader.call(|c| {
+            let mut map = BTreeMap::new();
+            for login in &add {
+                let avatar = replica::assignee_avatar_of(c, login)?;
+                map.insert(login.to_lowercase(), avatar);
+            }
+            Ok(map)
+        })?
+    };
+
+    let mut changes = Vec::new();
+    let mut affected = Vec::new();
+    for issue in issues {
+        let to_add: Vec<Assignee> = add
+            .iter()
+            .filter(|login| {
+                !issue
+                    .assignees
+                    .iter()
+                    .any(|a| a.login.eq_ignore_ascii_case(login))
+            })
+            .map(|login| Assignee {
+                login: login.clone(),
+                avatar_url: avatars
+                    .get(&login.to_lowercase())
+                    .cloned()
+                    .unwrap_or_default(),
+            })
+            .collect();
+        let to_remove: Vec<String> = remove
+            .iter()
+            .filter(|login| {
+                issue
+                    .assignees
+                    .iter()
+                    .any(|a| a.login.eq_ignore_ascii_case(login))
+            })
+            .cloned()
+            .collect();
+        if !to_add.is_empty() || !to_remove.is_empty() {
+            affected.push(issue.node_id.clone());
+        }
+        if !to_add.is_empty() {
+            changes.push(Mutation::AddIssueAssignees {
+                issue_id: issue.node_id.clone(),
+                repo: issue.repo.clone(),
+                assignees: to_add,
+            });
+        }
+        if !to_remove.is_empty() {
+            changes.push(Mutation::RemoveIssueAssignees {
+                issue_id: issue.node_id.clone(),
+                repo: issue.repo.clone(),
+                assignees: to_remove,
+            });
+        }
+    }
+    queue_multi_issue_changes(storage, &parsed, affected, changes)
+}
+
+fn queue_multi_issue_changes(
+    storage: &Storage,
+    parsed: &[(write_queue::Entry, Mutation)],
+    affected: Vec<String>,
+    changes: Vec<Mutation>,
+) -> Result<Changed, ActionError> {
+    if changes.is_empty() {
+        return Ok(Changed::default());
+    }
+    for issue_id in &affected {
+        forget_refusals_of(storage, parsed, issue_id)?;
+    }
+    let payloads = changes.iter().map(to_payload).collect::<Result<_, _>>()?;
+    let promoted = depended_on(storage, parsed, &changes)?;
+    write_queue::enqueue_all_promoting(&storage.state, payloads, promoted)?;
+    Ok(Changed {
+        issues: affected,
+        ..Changed::default()
+    })
 }
 
 fn queue_issue_changes(
@@ -1272,6 +1612,54 @@ pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Ans
             .set_issue_state(issue_id, target)
             .await
             .map(Answer::Issue),
+        Mutation::AddIssueLabels {
+            issue_id,
+            repo,
+            labels,
+        } => github
+            .add_issue_labels(IssueLabelChange {
+                issue_id,
+                repo,
+                labels: labels.into_iter().map(|l| l.name).collect(),
+            })
+            .await
+            .map(Answer::Issue),
+        Mutation::RemoveIssueLabels {
+            issue_id,
+            repo,
+            labels,
+        } => github
+            .remove_issue_labels(IssueLabelChange {
+                issue_id,
+                repo,
+                labels,
+            })
+            .await
+            .map(Answer::Issue),
+        Mutation::AddIssueAssignees {
+            issue_id,
+            repo,
+            assignees,
+        } => github
+            .add_issue_assignees(IssueAssigneeChange {
+                issue_id,
+                repo,
+                assignees: assignees.into_iter().map(|a| a.login).collect(),
+            })
+            .await
+            .map(Answer::Issue),
+        Mutation::RemoveIssueAssignees {
+            issue_id,
+            repo,
+            assignees,
+        } => github
+            .remove_issue_assignees(IssueAssigneeChange {
+                issue_id,
+                repo,
+                assignees,
+            })
+            .await
+            .map(Answer::Issue),
         Mutation::CreateIssue {
             repo, title, body, ..
         } => github
@@ -1391,6 +1779,9 @@ async fn send_each(
             }
             other if batch::is_batchable(&other) => {
                 batch::send_batch(github, storage, budget, sent, entry, other).await?
+            }
+            other if batch::is_issue_batchable(&other) => {
+                batch::send_issue_batch(github, storage, budget, sent, entry, other).await?
             }
             other => send_one(github, storage, budget, sent, entry, other).await?,
         };
@@ -1827,6 +2218,90 @@ pub(super) fn settled_without_sending(
             };
             Some(issue.state.as_str().to_string())
         }
+        Mutation::AddIssueLabels {
+            issue_id, labels, ..
+        } => {
+            let Some(issue) = storage
+                .cache_reader
+                .call(|c| replica::read_issue(c, issue_id))?
+            else {
+                return Ok(false);
+            };
+            if labels.iter().all(|wanted| {
+                issue
+                    .labels
+                    .iter()
+                    .any(|l| l.name.eq_ignore_ascii_case(&wanted.name))
+            }) {
+                write_queue::remove(&storage.state, id)?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        Mutation::RemoveIssueLabels {
+            issue_id, labels, ..
+        } => {
+            let Some(issue) = storage
+                .cache_reader
+                .call(|c| replica::read_issue(c, issue_id))?
+            else {
+                return Ok(false);
+            };
+            if !labels.iter().any(|gone| {
+                issue
+                    .labels
+                    .iter()
+                    .any(|l| l.name.eq_ignore_ascii_case(gone))
+            }) {
+                write_queue::remove(&storage.state, id)?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        Mutation::AddIssueAssignees {
+            issue_id,
+            assignees,
+            ..
+        } => {
+            let Some(issue) = storage
+                .cache_reader
+                .call(|c| replica::read_issue(c, issue_id))?
+            else {
+                return Ok(false);
+            };
+            if assignees.iter().all(|wanted| {
+                issue
+                    .assignees
+                    .iter()
+                    .any(|a| a.login.eq_ignore_ascii_case(&wanted.login))
+            }) {
+                write_queue::remove(&storage.state, id)?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        Mutation::RemoveIssueAssignees {
+            issue_id,
+            assignees,
+            ..
+        } => {
+            let Some(issue) = storage
+                .cache_reader
+                .call(|c| replica::read_issue(c, issue_id))?
+            else {
+                return Ok(false);
+            };
+            if !assignees.iter().any(|gone| {
+                issue
+                    .assignees
+                    .iter()
+                    .any(|a| a.login.eq_ignore_ascii_case(gone))
+            }) {
+                write_queue::remove(&storage.state, id)?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
         Mutation::AddToProject {
             project_id,
             item_id,
@@ -2111,6 +2586,8 @@ pub(crate) fn to_payload(mutation: &Mutation) -> Result<String, DbError> {
         .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))
 }
 
+#[cfg(test)]
+mod field_tests;
 #[cfg(test)]
 mod issue_tests;
 #[cfg(test)]
