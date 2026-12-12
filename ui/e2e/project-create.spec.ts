@@ -282,14 +282,17 @@ test("auto-add is turned off and on per Project from its mapping line", async ({
   const line = page.getByRole("group", { name: "Fields of Planning" });
   const toggle = line.getByRole("button", { name: "Auto-add: on" });
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect(toggle).toHaveAttribute("title", /pard adds the open issues of kuxyy\/pard, and new ones as they come/);
+  // kuxyy/pard, its only linked repository, is not chosen: auto-add has nothing to read.
+  await expect(toggle).toHaveAttribute(
+    "title",
+    /pard adds nothing yet: none of this Project's linked repositories \(kuxyy\/pard\) is chosen/,
+  );
   // Under the line, pard's auto-add told from GitHub's, with the link to its Workflows page.
   const note = page.getByRole("note", { name: "Auto-add of Planning" });
   await expect(note).toHaveText(
     "pard adds issues created outside it on its next sync (about 30 s, up to 5 min in the background), only " +
-      "while it is open, and catches up when it opens. GitHub's auto-add adds them within seconds, even with " +
-      "pard closed, which matters when agents read the Project; pard then stays out of the repositories it " +
-      "covers. GitHub's auto-add ↗",
+      "while it is open, and catches up when it opens. GitHub's auto-add is optional: it only helps issues " +
+      "enter while pard is closed, which matters when agents read the Project. GitHub's auto-add ↗",
   );
   await note.getByRole("button", { name: "GitHub's auto-add ↗" }).click();
   expect((await calls(page, "open_workflows")).map((c) => c.args)).toEqual([

@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ProjectMappingView_Serialize } from "../ipc/bindings.ts";
 import type { Project } from "../store/store.ts";
-import { roleMappings, withRole, type AddableRole, type MappingRole, type RoleMapping } from "./sources-list.ts";
+import {
+  autoAddTitle,
+  roleMappings,
+  withRole,
+  type AddableRole,
+  type MappingRole,
+  type RoleMapping,
+} from "./sources-list.ts";
 
 interface Props {
   project: Project;
@@ -13,6 +20,8 @@ interface Props {
   /** Whether pard adds the linked repositories' open issues to the Project (decision 6). */
   autoAdd: boolean;
   onAutoAdd: (on: boolean) => void;
+  /** The repositories checked in the picker (`owner/name`): auto-add reads only those. */
+  chosenRepos: readonly string[];
   /** Opens the Workflows page of the Project at this URL, where GitHub's auto-add lives. */
   onOpenWorkflows: (url: string) => void;
 }
@@ -28,7 +37,16 @@ interface Props {
  * tells pard's auto-add from GitHub's, with a link to the Project's Workflows page: GitHub's
  * auto-add is never a step, only an option (owner, 2026-12-11).
  */
-export function ProjectMapping({ project, mapping, onChange, onAdd, autoAdd, onAutoAdd, onOpenWorkflows }: Props) {
+export function ProjectMapping({
+  project,
+  mapping,
+  onChange,
+  onAdd,
+  autoAdd,
+  onAutoAdd,
+  chosenRepos,
+  onOpenWorkflows,
+}: Props) {
   const [open, setOpen] = useState<MappingRole | null>(null);
   const roles = roleMappings(project, mapping);
   const name = project.title || "the Project";
@@ -75,7 +93,7 @@ export function ProjectMapping({ project, mapping, onChange, onAdd, autoAdd, onA
             type="button"
             className="mapping-button"
             aria-pressed={autoAdd}
-            title={autoAddTitle(project, autoAdd)}
+            title={autoAddTitle(project, autoAdd, chosenRepos)}
             onClick={() => onAutoAdd(!autoAdd)}
           >
             Auto-add: {autoAdd ? "on" : "off"}
@@ -90,9 +108,8 @@ export function ProjectMapping({ project, mapping, onChange, onAdd, autoAdd, onA
       {url !== null && (
         <p className="mapping-note" role="note" aria-label={`Auto-add of ${name}`}>
           pard adds issues created outside it on its next sync (about 30 s, up to 5 min in the background), only
-          while it is open, and catches up when it opens. GitHub&apos;s auto-add adds them within seconds, even with
-          pard closed, which matters when agents read the Project; pard then stays out of the repositories it
-          covers.{" "}
+          while it is open, and catches up when it opens. GitHub&apos;s auto-add is optional: it only helps issues
+          enter while pard is closed, which matters when agents read the Project.{" "}
           <button
             type="button"
             className="mapping-button mapping-link"
@@ -105,16 +122,6 @@ export function ProjectMapping({ project, mapping, onChange, onAdd, autoAdd, onA
       )}
     </>
   );
-}
-
-/** What the auto-add toggle does, for its tooltip. */
-function autoAddTitle(project: Project, on: boolean): string {
-  const [only] = project.repositories;
-  const repos = project.repositories.length === 1 && only !== undefined ? only : "its linked repositories";
-  const what = `the open issues of ${repos}, and new ones as they come`;
-  return on
-    ? `pard adds ${what}, to this Project. Click to turn it off.`
-    : `Off: pard adds nothing to this Project. Click to add ${what}.`;
 }
 
 /** What an added field comes with, for the button's tooltip. */

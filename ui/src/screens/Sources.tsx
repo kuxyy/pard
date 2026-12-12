@@ -379,6 +379,7 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
       addField,
       shown !== undefined && shown.base === project ? shown.on : (project?.auto_add ?? true),
       toggleAutoAdd,
+      repos,
       openWorkflows,
       `${item.key}:mapping`,
     );
@@ -431,6 +432,7 @@ function mappingLineFor(
   onAdd: (project: Project, role: AddableRole) => void,
   autoAdd: boolean,
   onAutoAdd: (project: Project, on: boolean) => void,
+  chosenRepos: readonly string[],
   onOpenWorkflows: (url: string) => void,
   key: string,
 ) {
@@ -451,6 +453,7 @@ function mappingLineFor(
       onAdd={(role) => onAdd(project, role)}
       autoAdd={autoAdd}
       onAutoAdd={(on) => onAutoAdd(project, on)}
+      chosenRepos={chosenRepos}
       onOpenWorkflows={onOpenWorkflows}
     />
   );
