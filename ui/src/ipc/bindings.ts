@@ -31,6 +31,15 @@ export const commands = {
 	fetch: (entity: Entity, ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<SnapshotView_Serialize>("fetch", { entity, ids }, options),
 	priorityIcons: (options?: InvokeOptions) => __TAURI_INVOKE<PriorityIconsView>("priority_icons", undefined, options),
 	setPriorityIcons: (icons: PriorityIconsView, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_priority_icons", { icons }, options),
+	/** Active theme, optional UI/mono font overrides and user themes, from `state.db` (ADR-0009). */
+	appearance: (options?: InvokeOptions) => __TAURI_INVOKE<AppearanceView_Serialize>("appearance", undefined, options),
+	/** Saves the active theme, optional UI/mono font overrides and user themes in `state.db`. */
+	setAppearance: (appearance: AppearanceView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_appearance", { appearance }, options),
+	/**
+	 * Installed font family names on this machine, sorted and deduplicated. Runs on a blocking
+	 * worker thread so the UI never stalls while font files are scanned.
+	 */
+	systemFonts: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("system_fonts", undefined, options),
 	/**
 	 * Corrects which fields of a Project play status, priority and cycle. The UI hears it as a
 	 * `changed` of that Project and fetches it.
@@ -182,6 +191,34 @@ export type AppInfo = {
 	name: string,
 	header: string,
 	version: string,
+};
+
+/**
+ *  Appearance preferences: active theme, optional font overrides (`null` for each bundled
+ *  default) and user themes, kept in `state.db` (ADR-0009).
+ */
+export type AppearanceView = AppearanceView_Serialize | AppearanceView_Deserialize;
+
+/**
+ *  Appearance preferences: active theme, optional font overrides (`null` for each bundled
+ *  default) and user themes, kept in `state.db` (ADR-0009).
+ */
+export type AppearanceView_Deserialize = {
+	theme: string,
+	ui_font?: string | null,
+	mono_font?: string | null,
+	themes: UserThemeView[],
+};
+
+/**
+ *  Appearance preferences: active theme, optional font overrides (`null` for each bundled
+ *  default) and user themes, kept in `state.db` (ADR-0009).
+ */
+export type AppearanceView_Serialize = {
+	theme: string,
+	ui_font: string | null,
+	mono_font: string | null,
+	themes: UserThemeView[],
 };
 
 /**  A user assigned to an issue. */
@@ -807,6 +844,13 @@ export type SyncStatus = {
 	graphql_points: number,
 	/**  For people: `issues of kuxyy/pard: …`. */
 	failures: string[],
+};
+
+/**  A theme created, duplicated or imported by the user, kept in `state.db` (ADR-0009). */
+export type UserThemeView = {
+	name: string,
+	kind: string,
+	colors: { [key in string]: string },
 };
 
 /* Tauri Specta runtime */

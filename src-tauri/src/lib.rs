@@ -135,6 +135,70 @@ impl Entity {
     }
 }
 
+/// A theme created, duplicated or imported by the user, kept in `state.db` (ADR-0009).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UserThemeView {
+    pub name: String,
+    pub kind: String,
+    pub colors: std::collections::BTreeMap<String, String>,
+}
+
+impl UserThemeView {
+    fn from_engine(theme: engine::UserTheme) -> Self {
+        Self {
+            name: theme.name,
+            kind: theme.kind,
+            colors: theme.colors,
+        }
+    }
+
+    fn into_engine(self) -> engine::UserTheme {
+        engine::UserTheme {
+            name: self.name,
+            kind: self.kind,
+            colors: self.colors,
+        }
+    }
+}
+
+/// Appearance preferences: active theme, optional font overrides (`null` for each bundled
+/// default) and user themes, kept in `state.db` (ADR-0009).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AppearanceView {
+    pub theme: String,
+    pub ui_font: Option<String>,
+    pub mono_font: Option<String>,
+    pub themes: Vec<UserThemeView>,
+}
+
+impl AppearanceView {
+    fn from_engine(appearance: engine::Appearance) -> Self {
+        Self {
+            theme: appearance.theme,
+            ui_font: appearance.ui_font,
+            mono_font: appearance.mono_font,
+            themes: appearance
+                .themes
+                .into_iter()
+                .map(UserThemeView::from_engine)
+                .collect(),
+        }
+    }
+
+    fn into_engine(self) -> engine::Appearance {
+        engine::Appearance {
+            theme: self.theme,
+            ui_font: self.ui_font,
+            mono_font: self.mono_font,
+            themes: self
+                .themes
+                .into_iter()
+                .map(UserThemeView::into_engine)
+                .collect(),
+        }
+    }
+}
+
 /// How the UI draws priority (a preference kept by the engine).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum PriorityIconsView {
@@ -888,6 +952,31 @@ async fn set_priority_icons(state: State<'_, App>, icons: PriorityIconsView) -> 
         .map_err(|e| e.to_string())
 }
 
+/// Active theme, optional UI/mono font overrides and user themes, from `state.db` (ADR-0009).
+#[tauri::command]
+async fn appearance(state: State<'_, App>) -> Result<AppearanceView, String> {
+    let appearance = state.engine.appearance().map_err(|e| e.to_string())?;
+    Ok(AppearanceView::from_engine(appearance))
+}
+
+/// Saves the active theme, optional UI/mono font overrides and user themes in `state.db`.
+#[tauri::command]
+async fn set_appearance(state: State<'_, App>, appearance: AppearanceView) -> Result<(), String> {
+    state
+        .engine
+        .set_appearance(appearance.into_engine())
+        .map_err(|e| e.to_string())
+}
+
+/// Installed font family names on this machine, sorted and deduplicated. Runs on a blocking
+/// worker thread so the UI never stalls while font files are scanned.
+#[tauri::command]
+async fn system_fonts() -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(engine::system_fonts)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn set_sources(state: State<'_, App>, sources: SourcesView) -> Result<(), String> {
     let mut repos = Vec::new();
@@ -1237,6 +1326,9 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             fetch,
             priority_icons,
             set_priority_icons,
+            appearance,
+            set_appearance,
+            system_fonts,
             set_project_mapping,
             set_issue_field,
             edit_issue,
@@ -1700,6 +1792,45 @@ mod tests {
         assert_eq!(
             FieldRoleView::Priority.to_engine(),
             engine::FieldRole::Priority
+        );
+    }
+
+    #[test]
+    fn appearance_view_maps_to_the_engine_and_serializes_ipc_shape() {
+        let mut colors = std::collections::BTreeMap::new();
+        colors.insert("bg/app".into(), "#10141C".into());
+        colors.insert("text/primary".into(), "#BFBDB6".into());
+        let view = AppearanceView {
+            theme: "Custom".into(),
+            ui_font: Some("Inter".into()),
+            mono_font: None,
+            themes: vec![UserThemeView {
+                name: "Custom".into(),
+                kind: "dark".into(),
+                colors,
+            }],
+        };
+        assert_eq!(
+            AppearanceView::from_engine(view.clone().into_engine()),
+            view
+        );
+        assert_eq!(
+            serde_json::to_value(&view).unwrap(),
+            serde_json::json!({
+                "theme": "Custom",
+                "ui_font": "Inter",
+                "mono_font": null,
+                "themes": [
+                    {
+                        "name": "Custom",
+                        "kind": "dark",
+                        "colors": {
+                            "bg/app": "#10141C",
+                            "text/primary": "#BFBDB6"
+                        }
+                    }
+                ]
+            })
         );
     }
 

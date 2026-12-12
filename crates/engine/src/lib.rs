@@ -6,6 +6,7 @@
 mod auto_add;
 pub mod clock;
 mod db;
+mod fonts;
 pub mod github;
 mod local;
 mod mapping;
@@ -19,6 +20,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use db::DbError;
+pub use fonts::{system_fonts, system_fonts_in_dirs};
+pub use local::appearance::{Appearance, DEFAULT_THEME_NAME, UserTheme};
 pub use replica::{Changed, Created, Entity};
 pub use send::projects::{MissingField, ProjectCreated};
 pub use send::{Action, ActionError, FieldRole, NewIssueProject, RefusedCreate};
@@ -283,6 +286,16 @@ impl Engine {
             )
             .map(|_| ())
         })
+    }
+
+    /// Active theme, optional UI/mono font overrides and user themes, from `state.db` (ADR-0009).
+    pub fn appearance(&self) -> Result<Appearance, DbError> {
+        local::appearance::load(&self.storage.state)
+    }
+
+    /// Saves the active theme, optional UI/mono font overrides and user themes in `state.db`.
+    pub fn set_appearance(&self, appearance: Appearance) -> Result<(), DbError> {
+        local::appearance::save(&self.storage.state, appearance)
     }
 
     /// Takes a change the user made (ADR-0008 decision 1): never touches the network, returns
@@ -1327,6 +1340,37 @@ mod tests {
     fn an_unknown_priority_icons_value_falls_back_to_lines() {
         assert_eq!(PriorityIcons::parse("bars"), PriorityIcons::Bars);
         assert_eq!(PriorityIcons::parse("dots"), PriorityIcons::Lines);
+    }
+
+    #[test]
+    fn appearance_starts_with_defaults_and_survives_reopen_and_cache_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        let cfg = Config {
+            data_dir: dir.path().to_path_buf(),
+        };
+        let mut custom_colors = BTreeMap::new();
+        custom_colors.insert("bg/app".into(), "#10141C".into());
+        custom_colors.insert("text/primary".into(), "#BFBDB6".into());
+        let saved = Appearance {
+            theme: "Custom Night".into(),
+            ui_font: Some("Inter".into()),
+            mono_font: Some("JetBrains Mono".into()),
+            themes: vec![UserTheme {
+                name: "Custom Night".into(),
+                kind: "dark".into(),
+                colors: custom_colors,
+            }],
+        };
+        {
+            let engine = Engine::open(cfg.clone(), deps(&github)).unwrap();
+            assert_eq!(engine.appearance().unwrap(), Appearance::default());
+            engine.set_appearance(saved.clone()).unwrap();
+        }
+        // Architecture rule 8: deleting `cache.db` must never lose `state.db` appearance settings.
+        std::fs::remove_file(dir.path().join("cache.db")).unwrap();
+        let engine = Engine::open(cfg, deps(&github)).unwrap();
+        assert_eq!(engine.appearance().unwrap(), saved);
     }
 
     #[tokio::test]
