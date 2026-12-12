@@ -17,6 +17,7 @@ test("G then I jumps to the issue list, G then S to the sources", () => {
   assert.deepEqual(goKey(true, press("i"), false), { pending: false, jump: "issues", consumed: true });
   assert.deepEqual(goKey(true, press("b"), false), { pending: false, jump: "board", consumed: true });
   assert.deepEqual(goKey(true, press("S"), false), { pending: false, jump: "sources", consumed: true });
+  assert.deepEqual(goKey(true, press("n"), false), { pending: false, jump: "inbox", consumed: true });
   // Shift on its way to a capital letter keeps the G waiting.
   assert.deepEqual(goKey(true, press("Shift"), false), { pending: true, jump: null, consumed: false });
 });

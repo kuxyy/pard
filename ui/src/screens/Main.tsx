@@ -38,6 +38,7 @@ import {
   type NewIssueStart,
 } from "./new-issue.ts";
 import { useCommentWrites } from "./use-comment-writes.ts";
+import { unreadCount } from "./inbox.ts";
 
 /**
  * What the sync reported since the app started: the last `syncStatus`, the ids `changed` named
@@ -75,6 +76,8 @@ interface Props {
   follow: (key: string) => string | undefined;
   /** A line at the top of the sync status: the Project just created in pard. */
   notice?: ReactNode;
+  /** Shows the Inbox in place of the list (`G N`). */
+  onOpenInbox: () => void;
 }
 
 /** The start screen: the issue list, with what is synced and how the sync is doing below it. */
@@ -93,6 +96,7 @@ export function Main({
   onPriorityIcons,
   follow,
   notice,
+  onOpenInbox,
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
@@ -402,6 +406,7 @@ export function Main({
     if (from !== null && replaced !== undefined) discard(issueKey(replaced), from.next);
   };
 
+  const inboxUnread = useMemo(() => unreadCount(current), [current]);
   const [palette, setPalette] = useState(false);
   const busy = appearanceOpen || creating !== null || discarding !== null || editingText || membership !== null || editing?.plan.kind === "menu";
   useLayoutEffect(() => {
@@ -419,6 +424,10 @@ export function Main({
       <header className="bar">
         <h1 className="title2">pard</h1>
         <span className="spacer" />
+        <button type="button" className="button secondary" disabled={busy} onClick={onOpenInbox}>
+          Inbox{inboxUnread > 0 ? ` ${inboxUnread}` : ""} <kbd className="key">G</kbd>
+          <kbd className="key">N</kbd>
+        </button>
         <button type="button" className="button secondary" disabled={busy} onClick={() => setPalette(true)}>
           Commands <kbd className="key">Ctrl</kbd><kbd className="key">K</kbd>
         </button>

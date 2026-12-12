@@ -8,6 +8,7 @@ import { problemText, useEvent } from "./ipc/use-event.ts";
 import { SignIn } from "./screens/SignIn.tsx";
 import { Sources } from "./screens/Sources.tsx";
 import { Main, type SyncFeed } from "./screens/Main.tsx";
+import { Inbox } from "./screens/Inbox.tsx";
 import { isEmpty } from "./screens/sources-list.ts";
 import { projectHint, withCreatedProject, type CreatedProject } from "./screens/new-project.ts";
 import { ProjectHint } from "./screens/ProjectHint.tsx";
@@ -145,6 +146,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
 
   // G followed by a letter jumps between screens (src/keys.ts).
   const [board, setBoard] = useState(false);
+  // The Inbox in place of the issue list (`G N`).
+  const [inbox, setInbox] = useState(false);
   const [sourcePalette, setSourcePalette] = useState(false);
   useLayoutEffect(() => {
     if (screen.name !== "sources" || appearanceOpen) return;
@@ -157,7 +160,12 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     return () => window.removeEventListener("keydown", shortcut);
   }, [screen.name, appearanceOpen]);
   const jump = (to: Jump) => {
-    if (to !== "sources") {
+    if (to === "inbox") {
+      setInbox(true);
+      setOpenKey(null);
+      if (screen.name === "sources" && !isEmpty(screen.current)) setScreen({ name: "main", current: screen.current });
+    } else if (to !== "sources") {
+      setInbox(false);
       setBoard(to === "board");
       setOpenKey(null);
       if (screen.name === "sources" && !isEmpty(screen.current)) setScreen({ name: "main", current: screen.current });
@@ -208,8 +216,25 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
         </>
       );
     case "main":
+      if (inbox) {
+        return (
+          <Inbox
+            store={store}
+            keysOff={appearanceOpen}
+            onBack={() => setInbox(false)}
+            onOpenIssue={(key) => {
+              setInbox(false);
+              setOpenKey(key);
+            }}
+          />
+        );
+      }
       return (
         <Main
+          onOpenInbox={() => {
+            setInbox(true);
+            setOpenKey(null);
+          }}
           themeName={themeName}
           appearanceOpen={appearanceOpen}
           onAppearance={openAppearance}
