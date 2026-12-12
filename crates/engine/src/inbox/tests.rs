@@ -1,0 +1,747 @@
+//! Offline deterministic tests for Milestone 8 (Inbox).
+
+use std::sync::Arc;
+
+use crate::clock::{FakeClock, Timestamp};
+use crate::github::{FakeGithub, GithubError};
+use crate::inbox::{
+    CheckSignalState, FailedCheckDetail, InboxInput, InboxReason, InboxSource, InboxTarget,
+    InboxVisibility, InboxWrite, PrAlertInput, PrCheckAlertInput, ReleaseDraftAlertInput,
+    RemoteNotification, RunAlertInput, RunAlertKind, local_state_key, thread_state_key,
+};
+use crate::model::RepoRef;
+use crate::{Action, ActionError, Attention, Config, Deps, Engine, Entity, Sources};
+
+const START: Timestamp = Timestamp(1_797_120_000_000); // 2026-12-13T00:00:00Z
+
+fn repo() -> RepoRef {
+    RepoRef::new("kuxyy", "pard")
+}
+
+fn thread(
+    id: &str,
+    reason: &str,
+    subject_type: &str,
+    title: &str,
+    unread: bool,
+    updated_at: &str,
+) -> RemoteNotification {
+    let url = match subject_type {
+        "Issue" => Some(format!(
+            "https://api.github.com/repos/kuxyy/pard/issues/{id}"
+        )),
+        "PullRequest" => Some(format!(
+            "https://api.github.com/repos/kuxyy/pard/pulls/{id}"
+        )),
+        _ => None,
+    };
+    RemoteNotification {
+        thread_id: id.to_string(),
+        repo: repo(),
+        repo_id: Some("R_pard".to_string()),
+        reason: reason.to_string(),
+        subject_type: subject_type.to_string(),
+        subject_title: title.to_string(),
+        subject_url: url,
+        latest_comment_url: None,
+        subject_id: None,
+        subject_number: None,
+        unread,
+        updated_at: updated_at.to_string(),
+        last_read_at: None,
+    }
+}
+
+async fn open_engine(
+    dir: &std::path::Path,
+    github: Arc<FakeGithub>,
+    clock: Arc<FakeClock>,
+) -> Engine {
+    github.put_repo(repo());
+    let engine = Engine::open(
+        Config {
+            data_dir: dir.to_path_buf(),
+        },
+        Deps { github, clock },
+    )
+    .unwrap();
+    engine
+        .set_sources(Sources {
+            repos: vec![repo()],
+            projects: Vec::new(),
+        })
+        .await
+        .unwrap();
+    engine
+}
+
+#[tokio::test]
+async fn honors_304_with_120s_interval_and_surfaces_m7_check_failure_within_60s() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.set_notifications_poll_interval(Some(120));
+    github.put_notification(thread(
+        "101",
+        "mention",
+        "Issue",
+        "Ping on issue 101",
+        true,
+        "2026-12-13T00:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+
+    // Initial poll gets 200 with X-Poll-Interval: 120.
+    let first = engine.advance(Attention::Focused).await;
+    assert!(first.failed.is_empty());
+    let notif_calls_1 = github.count_calls_since(0, |c| c == "list_notifications");
+    assert_eq!(notif_calls_1, 1);
+
+    // Advance 60 s: notifications must NOT poll yet because X-Poll-Interval is 120 s.
+    clock.advance(60_000);
+    let at_60 = engine.advance(Attention::Focused).await;
+    assert!(at_60.failed.is_empty());
+    assert_eq!(
+        github.count_calls_since(0, |c| c == "list_notifications"),
+        1,
+        "must honor 120 s X-Poll-Interval instead of polling at 60 s"
+    );
+
+    // Advance to 120 s: second poll gets 304 (0 REST cost) and still advertises 120 s.
+    clock.advance(60_000);
+    let before_304 = github.calls_len();
+    let at_120 = engine.advance(Attention::Focused).await;
+    assert!(at_120.failed.is_empty());
+    assert_eq!(
+        github.count_calls_since(before_304, |c| c == "list_notifications"),
+        1
+    );
+    // 10 s after the 304 poll (well inside the 120 s poll interval and < 60 s target),
+    // M7 reports a failing check on the viewer's PR.
+    clock.advance(10_000);
+    let changed = engine
+        .ingest_inbox_inputs(vec![InboxInput::PrCheck(PrCheckAlertInput {
+            repo: repo(),
+            repo_id: Some("R_pard".to_string()),
+            pr_id: "PR_42".to_string(),
+            number: 42,
+            pr_title: "Add inbox screen".to_string(),
+            head_oid: "abc1234".to_string(),
+            state: CheckSignalState::Failing,
+            observed_at: "2026-12-13T00:02:10Z".to_string(),
+            failed_check: None,
+        })])
+        .unwrap();
+    assert_eq!(changed.inbox.len(), 1);
+
+    // Visible immediately without waiting for the 120 s notifications poll.
+    let snap = engine.snapshot().unwrap();
+    let check_alerts: Vec<_> = snap
+        .inbox
+        .iter()
+        .filter(|item| item.reason == InboxReason::CheckFailed)
+        .collect();
+    assert_eq!(check_alerts.len(), 1);
+    assert_eq!(check_alerts[0].visibility, InboxVisibility::Visible);
+    assert!(check_alerts[0].unread);
+    assert!(matches!(
+        check_alerts[0].target,
+        Some(InboxTarget::PullRequestChecks {
+            number: 42,
+            ref head_oid,
+            ..
+        }) if head_oid == "abc1234"
+    ));
+
+    // Confirm notifications still hasn't polled again at 120 + 60 = 180 s (only at 240 s).
+    clock.advance(50_000);
+    let _ = engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.count_calls_since(before_304, |c| c == "list_notifications"),
+        1,
+        "304 must also honor X-Poll-Interval: 120"
+    );
+}
+
+#[tokio::test]
+async fn check_suite_with_null_urls_stays_visible_with_no_guessed_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "500",
+        "ci_activity",
+        "CheckSuite",
+        "CI workflow failed for main",
+        true,
+        "2026-12-13T01:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github, clock).await;
+
+    let adv = engine.advance(Attention::Focused).await;
+    assert!(adv.failed.is_empty());
+
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(snap.inbox.len(), 1);
+    let row = &snap.inbox[0];
+    assert_eq!(row.key, "500");
+    assert_eq!(row.reason, InboxReason::CiActivity);
+    assert_eq!(
+        row.target, None,
+        "must not guess a target when subject.url is null"
+    );
+    assert_eq!(row.visibility, InboxVisibility::Visible);
+}
+
+#[tokio::test]
+async fn rollup_enrichment_replay_recovery_and_restart_preserve_occurrence_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+
+    // 1. Initial failure from rollup only (no check details yet).
+    let c1 = engine
+        .ingest_inbox_inputs(vec![InboxInput::PrCheck(PrCheckAlertInput {
+            repo: repo(),
+            repo_id: Some("R_pard".to_string()),
+            pr_id: "PR_7".to_string(),
+            number: 7,
+            pr_title: "Refactor parser".to_string(),
+            head_oid: "deadbeef".to_string(),
+            state: CheckSignalState::Failing,
+            observed_at: "2026-12-13T01:00:00Z".to_string(),
+            failed_check: None,
+        })])
+        .unwrap();
+    assert_eq!(c1.inbox.len(), 1);
+    let first_key = c1.inbox[0].clone();
+
+    // 2. Repeated failing sample with details enriches the SAME occurrence (no duplicate row).
+    let c2 = engine
+        .ingest_inbox_inputs(vec![InboxInput::PrCheck(PrCheckAlertInput {
+            repo: repo(),
+            repo_id: Some("R_pard".to_string()),
+            pr_id: "PR_7".to_string(),
+            number: 7,
+            pr_title: "Refactor parser".to_string(),
+            head_oid: "deadbeef".to_string(),
+            state: CheckSignalState::Failing,
+            observed_at: "2026-12-13T01:00:15Z".to_string(),
+            failed_check: Some(FailedCheckDetail {
+                check_id: Some("CR_99".to_string()),
+                attempt_id: Some("att-1".to_string()),
+                name: "cargo test".to_string(),
+                failed_step: Some("Run unit tests".to_string()),
+                job_id: Some(777),
+            }),
+        })])
+        .unwrap();
+    assert_eq!(c2.inbox, vec![first_key.clone()]);
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(snap.inbox.len(), 1);
+    assert_eq!(
+        snap.inbox[0].detail.as_deref(),
+        Some("cargo test — failed at Run unit tests")
+    );
+    assert!(matches!(
+        snap.inbox[0].target,
+        Some(InboxTarget::PullRequestChecks {
+            check_id: Some(ref cid),
+            job_id: Some(777),
+            ..
+        }) if cid == "CR_99"
+    ));
+
+    // 3. Restart engine and replay another failing sample: must still be the SAME occurrence.
+    drop(engine);
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let c3 = engine
+        .ingest_inbox_inputs(vec![InboxInput::PrCheck(PrCheckAlertInput {
+            repo: repo(),
+            repo_id: Some("R_pard".to_string()),
+            pr_id: "PR_7".to_string(),
+            number: 7,
+            pr_title: "Refactor parser".to_string(),
+            head_oid: "deadbeef".to_string(),
+            state: CheckSignalState::Failing,
+            observed_at: "2026-12-13T01:00:30Z".to_string(),
+            failed_check: Some(FailedCheckDetail {
+                check_id: Some("CR_99".to_string()),
+                attempt_id: Some("att-1".to_string()),
+                name: "cargo test".to_string(),
+                failed_step: Some("Run unit tests".to_string()),
+                job_id: Some(777),
+            }),
+        })])
+        .unwrap();
+    assert_eq!(c3.inbox, vec![first_key.clone()]);
+    assert_eq!(engine.snapshot().unwrap().inbox.len(), 1);
+
+    // 4. Recovery (Passing) followed by another failure starts a NEW occurrence.
+    engine
+        .ingest_inbox_inputs(vec![InboxInput::PrCheck(PrCheckAlertInput {
+            repo: repo(),
+            repo_id: Some("R_pard".to_string()),
+            pr_id: "PR_7".to_string(),
+            number: 7,
+            pr_title: "Refactor parser".to_string(),
+            head_oid: "deadbeef".to_string(),
+            state: CheckSignalState::Passing,
+            observed_at: "2026-12-13T01:05:00Z".to_string(),
+            failed_check: None,
+        })])
+        .unwrap();
+    let c4 = engine
+        .ingest_inbox_inputs(vec![InboxInput::PrCheck(PrCheckAlertInput {
+            repo: repo(),
+            repo_id: Some("R_pard".to_string()),
+            pr_id: "PR_7".to_string(),
+            number: 7,
+            pr_title: "Refactor parser".to_string(),
+            head_oid: "deadbeef".to_string(),
+            state: CheckSignalState::Failing,
+            observed_at: "2026-12-13T01:10:00Z".to_string(),
+            failed_check: None,
+        })])
+        .unwrap();
+    assert_eq!(c4.inbox.len(), 1);
+    assert_ne!(
+        c4.inbox[0], first_key,
+        "recovery followed by failure must start a new occurrence"
+    );
+    assert_eq!(engine.snapshot().unwrap().inbox.len(), 2);
+}
+
+#[tokio::test]
+async fn mark_read_205_preserves_newer_unread_race_and_rejection_restores_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "201",
+        "mention",
+        "Issue",
+        "Race test thread",
+        true,
+        "2026-12-13T02:00:00Z",
+    ));
+    github.put_notification(thread(
+        "202",
+        "mention",
+        "Issue",
+        "Reject test thread",
+        true,
+        "2026-12-13T01:50:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    // Optimistically mark 201 read at observed_revision 02:00:00Z.
+    let queued = engine
+        .execute(Action::MarkInboxRead {
+            key: "201".to_string(),
+            observed_revision: "2026-12-13T02:00:00Z".to_string(),
+        })
+        .unwrap();
+    assert_eq!(queued.inbox, vec!["201"]);
+    let pending_snap = engine.snapshot().unwrap();
+    let row_201 = pending_snap.inbox.iter().find(|r| r.key == "201").unwrap();
+    assert!(!row_201.unread, "optimistic mark-read hides unread");
+    assert_eq!(row_201.write, Some(InboxWrite::Pending));
+
+    // Simulate a newer unread update arriving in cache BEFORE the 205 settles.
+    crate::inbox::store::apply_notifications(
+        &engine.storage.cache,
+        vec![thread(
+            "201",
+            "mention",
+            "Issue",
+            "Race test thread",
+            true,
+            "2026-12-13T02:05:00Z",
+        )],
+    )
+    .unwrap();
+    // Even while PATCH is pending, newer unread update must stay unread in overlay!
+    let race_snap = engine.snapshot().unwrap();
+    let row_201 = race_snap.inbox.iter().find(|r| r.key == "201").unwrap();
+    assert!(
+        row_201.unread,
+        "newer unread update in flight must be preserved in overlay"
+    );
+
+    // Advance sends PATCH (205). Settling must NOT clear the newer 02:05:00Z unread update!
+    let adv = engine.advance(Attention::Focused).await;
+    assert!(adv.failed.is_empty());
+    let settled_snap = engine.snapshot().unwrap();
+    let row_201 = settled_snap.inbox.iter().find(|r| r.key == "201").unwrap();
+    assert!(
+        row_201.unread,
+        "205 for 02:00:00Z must preserve newer 02:05:00Z unread update"
+    );
+    assert_eq!(row_201.write, None);
+
+    // Now test rejection on 202: push a 404 NotFound failure on mark_notification_read.
+    github.fail_mark_notification_read(GithubError::NotFound("thread 202".to_string()));
+    engine
+        .execute(Action::MarkInboxRead {
+            key: "202".to_string(),
+            observed_revision: "2026-12-13T01:50:00Z".to_string(),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let rejected_snap = engine.snapshot().unwrap();
+    let row_202 = rejected_snap.inbox.iter().find(|r| r.key == "202").unwrap();
+    assert!(row_202.unread, "rejection must restore unread state");
+    assert!(matches!(row_202.write, Some(InboxWrite::Rejected { .. })));
+}
+
+#[tokio::test]
+async fn snooze_expiry_and_mute_survive_restarts_and_cache_rebuild_without_touching_github() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "301",
+        "mention",
+        "Issue",
+        "Snooze me",
+        true,
+        "2026-12-13T03:00:00Z",
+    ));
+    github.put_notification(thread(
+        "302",
+        "mention",
+        "Issue",
+        "Mute me",
+        true,
+        "2026-12-13T02:55:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    // Validation: past or current deadline is rejected without writing anything.
+    let bad = engine.execute(Action::SnoozeInbox {
+        state_key: thread_state_key("301"),
+        until_ms: START.0,
+    });
+    assert!(matches!(bad, Err(ActionError::Invalid(_))));
+
+    // Snooze 301 for 1 hour; snooze AND mute 302 (mute must win over snooze).
+    let deadline = START.0 + 3_600_000;
+    engine
+        .execute(Action::SnoozeInbox {
+            state_key: thread_state_key("301"),
+            until_ms: deadline,
+        })
+        .unwrap();
+    engine
+        .execute(Action::SnoozeInbox {
+            state_key: thread_state_key("302"),
+            until_ms: deadline,
+        })
+        .unwrap();
+    engine
+        .execute(Action::MuteInbox {
+            state_key: thread_state_key("302"),
+        })
+        .unwrap();
+
+    // Neither snooze nor mute touches GitHub or marks anything read.
+    assert_eq!(
+        github.count_calls_since(0, |c| c == "mark_notification_read"),
+        0
+    );
+    let snap = engine.snapshot().unwrap();
+    let r301 = snap.inbox.iter().find(|r| r.key == "301").unwrap();
+    let r302 = snap.inbox.iter().find(|r| r.key == "302").unwrap();
+    assert!(r301.unread && r302.unread);
+    assert_eq!(
+        r301.visibility,
+        InboxVisibility::Snoozed { until_ms: deadline }
+    );
+    assert_eq!(
+        r302.visibility,
+        InboxVisibility::Muted,
+        "mute must win over snooze"
+    );
+
+    // Restart: snooze and mute still apply before deadline.
+    drop(engine);
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let after_restart = engine.snapshot().unwrap();
+    assert_eq!(
+        after_restart
+            .inbox
+            .iter()
+            .find(|r| r.key == "301")
+            .unwrap()
+            .visibility,
+        InboxVisibility::Snoozed { until_ms: deadline }
+    );
+    assert_eq!(
+        after_restart
+            .inbox
+            .iter()
+            .find(|r| r.key == "302")
+            .unwrap()
+            .visibility,
+        InboxVisibility::Muted
+    );
+
+    // Advance clock to deadline: 301 becomes visible again; 302 stays muted.
+    clock.advance(3_600_000);
+    let adv = engine.advance(Attention::Focused).await;
+    assert!(adv.changed.inbox.contains(&"301".to_string()));
+    let after_expiry = engine.snapshot().unwrap();
+    assert_eq!(
+        after_expiry
+            .inbox
+            .iter()
+            .find(|r| r.key == "301")
+            .unwrap()
+            .visibility,
+        InboxVisibility::Visible
+    );
+    assert_eq!(
+        after_expiry
+            .inbox
+            .iter()
+            .find(|r| r.key == "302")
+            .unwrap()
+            .visibility,
+        InboxVisibility::Muted
+    );
+
+    // Delete cache.db (simulate cache rebuild) and re-sync: mute on 302 must survive!
+    drop(engine);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(dir.path().join(format!("cache.db{suffix}")));
+    }
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+    let rebuilt = engine.snapshot().unwrap();
+    assert_eq!(
+        rebuilt
+            .inbox
+            .iter()
+            .find(|r| r.key == "302")
+            .unwrap()
+            .visibility,
+        InboxVisibility::Muted,
+        "mute in state.db must survive cache rebuild"
+    );
+
+    // Mute on a local subject/reason hides later occurrences too.
+    let check_state_key = local_state_key(&InboxReason::CheckFailed, "PR_99");
+    engine
+        .execute(Action::MuteInbox {
+            state_key: check_state_key.clone(),
+        })
+        .unwrap();
+    engine
+        .ingest_inbox_inputs(vec![InboxInput::PrCheck(PrCheckAlertInput {
+            repo: repo(),
+            repo_id: Some("R_pard".to_string()),
+            pr_id: "PR_99".to_string(),
+            number: 99,
+            pr_title: "Muted PR".to_string(),
+            head_oid: "cafebabe".to_string(),
+            state: CheckSignalState::Failing,
+            observed_at: "2026-12-13T04:00:00Z".to_string(),
+            failed_check: None,
+        })])
+        .unwrap();
+    let muted_snap = engine.snapshot().unwrap();
+    let muted_check = muted_snap
+        .inbox
+        .iter()
+        .find(|r| r.state_key == check_state_key)
+        .unwrap();
+    assert_eq!(muted_check.visibility, InboxVisibility::Muted);
+
+    // Unmute restores visibility.
+    engine
+        .execute(Action::UnmuteInbox {
+            state_key: check_state_key.clone(),
+        })
+        .unwrap();
+    let unmuted = engine
+        .fetch(Entity::Inbox, std::slice::from_ref(&muted_check.key))
+        .unwrap();
+    assert_eq!(unmuted.inbox.len(), 1);
+    assert_eq!(unmuted.inbox[0].visibility, InboxVisibility::Visible);
+}
+
+#[tokio::test]
+async fn m7_m9_m10_fixtures_replay_local_read_and_deduplication() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github, clock).await;
+
+    let fixtures = vec![
+        InboxInput::Pr(PrAlertInput::AgentPrOpened {
+            repo: repo(),
+            repo_id: Some("R_pard".to_string()),
+            pr_id: "PR_10".to_string(),
+            number: 10,
+            title: "Agent: implement parser".to_string(),
+            author_login: "codex-bot".to_string(),
+            observed_at: "2026-12-13T05:00:00Z".to_string(),
+        }),
+        InboxInput::Run(RunAlertInput {
+            repo: repo(),
+            repo_id: Some("R_pard".to_string()),
+            run_id: "RUN_500".to_string(),
+            attempt: 1,
+            workflow_name: "CI".to_string(),
+            title: "CI / test".to_string(),
+            branch: Some("main".to_string()),
+            kind: RunAlertKind::Failed,
+            observed_at: "2026-12-13T05:01:00Z".to_string(),
+        }),
+        InboxInput::Run(RunAlertInput {
+            repo: repo(),
+            repo_id: Some("R_pard".to_string()),
+            run_id: "RUN_500".to_string(),
+            attempt: 1,
+            workflow_name: "CI".to_string(),
+            title: "CI / test".to_string(),
+            branch: Some("main".to_string()),
+            kind: RunAlertKind::Stuck,
+            observed_at: "2026-12-13T05:31:00Z".to_string(),
+        }),
+        InboxInput::ReleaseDraft(ReleaseDraftAlertInput {
+            repo: repo(),
+            repo_id: Some("R_pard".to_string()),
+            release_id: "REL_1".to_string(),
+            tag_name: "v0.8.0".to_string(),
+            title: "v0.8.0 draft".to_string(),
+            observed_at: "2026-12-13T05:02:00Z".to_string(),
+        }),
+    ];
+
+    engine.ingest_inbox_inputs(fixtures.clone()).unwrap();
+    // Replay must not create duplicate rows.
+    let replay = engine.ingest_inbox_inputs(fixtures).unwrap();
+    assert!(replay.inbox.is_empty(), "identical replay must be a no-op");
+
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(snap.inbox.len(), 4);
+    // Ordered newest first: RunStuck (05:31) -> ReleaseDraft (05:02) -> RunFailed (05:01) -> AgentPrOpened (05:00).
+    assert_eq!(snap.inbox[0].reason, InboxReason::RunStuck);
+    assert_eq!(snap.inbox[0].source, InboxSource::ActionsRun);
+    assert_eq!(snap.inbox[1].reason, InboxReason::ReleaseDraft);
+    assert_eq!(snap.inbox[1].source, InboxSource::ReleaseDraft);
+    assert_eq!(snap.inbox[2].reason, InboxReason::RunFailed);
+    assert_eq!(snap.inbox[3].reason, InboxReason::AgentPrOpened);
+
+    // Local-only mark read stores revision in state.db and survives restart.
+    let draft_key = snap.inbox[1].key.clone();
+    let draft_rev = snap.inbox[1].revision.clone();
+    engine
+        .execute(Action::MarkInboxRead {
+            key: draft_key.clone(),
+            observed_revision: draft_rev,
+        })
+        .unwrap();
+    let after_read = engine
+        .fetch(Entity::Inbox, std::slice::from_ref(&draft_key))
+        .unwrap();
+    assert!(!after_read.inbox[0].unread);
+}
+
+#[tokio::test]
+async fn combines_sources_only_for_same_occurrence_and_pages_all_notifications() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.set_notifications_page_size(2);
+    // Page 1 & Page 2: 3 threads including a read thread (`all=true`).
+    let mut review_thread = thread(
+        "901",
+        "review_requested",
+        "PullRequest",
+        "Add inbox screen",
+        true,
+        "2026-12-13T06:00:00Z",
+    );
+    review_thread.subject_id = Some("PR_901".to_string());
+    github.put_notification(review_thread);
+    github.put_notification(thread(
+        "902",
+        "mention",
+        "Issue",
+        "Already read mention",
+        false,
+        "2026-12-13T05:50:00Z",
+    ));
+    github.put_notification(thread(
+        "903",
+        "subscribed",
+        "Issue",
+        "Page 2 thread",
+        true,
+        "2026-12-13T05:40:00Z",
+    ));
+
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let adv = engine.advance(Attention::Focused).await;
+    assert_eq!(adv.failed, []);
+    // 2 pages fetched for 3 notifications (page size 2).
+    assert_eq!(
+        github.count_calls_since(0, |c| c == "list_notifications"),
+        2
+    );
+
+    // Same occurrence as thread 901 (same subject_id, reason, timestamp) -> combined into 901.
+    // Distinct reason on same PR (CheckFailed) -> stays a separate row.
+    engine
+        .ingest_inbox_inputs(vec![
+            InboxInput::Pr(PrAlertInput::ReviewRequested {
+                repo: repo(),
+                repo_id: Some("R_pard".to_string()),
+                pr_id: "PR_901".to_string(),
+                number: 901,
+                title: "Add inbox screen".to_string(),
+                event_id: "ev-1".to_string(),
+                requester_login: Some("alice".to_string()),
+                observed_at: "2026-12-13T06:00:00Z".to_string(),
+            }),
+            InboxInput::PrCheck(PrCheckAlertInput {
+                repo: repo(),
+                repo_id: Some("R_pard".to_string()),
+                pr_id: "PR_901".to_string(),
+                number: 901,
+                pr_title: "Add inbox screen".to_string(),
+                head_oid: "112233".to_string(),
+                state: CheckSignalState::Failing,
+                observed_at: "2026-12-13T06:01:00Z".to_string(),
+                failed_check: None,
+            }),
+        ])
+        .unwrap();
+
+    let snap = engine.snapshot().unwrap();
+    // 3 threads (901 combined with review alert, 902 read, 903 page 2) + 1 separate check failure = 4.
+    assert_eq!(snap.inbox.len(), 4);
+    let combined = snap.inbox.iter().find(|r| r.key == "901").unwrap();
+    assert_eq!(combined.thread_id.as_deref(), Some("901"));
+    assert_eq!(
+        combined.detail.as_deref(),
+        Some("Review requested by alice")
+    );
+    assert!(matches!(
+        combined.target,
+        Some(InboxTarget::PullRequest { pr_id: Some(ref id), .. }) if id == "PR_901"
+    ));
+    assert!(!snap.inbox.iter().find(|r| r.key == "902").unwrap().unread);
+    assert!(snap.inbox.iter().any(|r| r.key == "903"));
+    assert!(
+        snap.inbox
+            .iter()
+            .any(|r| r.reason == InboxReason::CheckFailed)
+    );
+}

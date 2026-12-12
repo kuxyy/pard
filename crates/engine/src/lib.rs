@@ -8,6 +8,7 @@ pub mod clock;
 mod db;
 mod fonts;
 pub mod github;
+pub mod inbox;
 mod local;
 mod mapping;
 pub mod model;
@@ -62,6 +63,7 @@ impl Sources {
     /// first, so the list fills before the detail's comments.
     fn scopes(&self) -> Vec<Scope> {
         let repos = self.repos.iter();
+        let has_any = !self.repos.is_empty() || !self.projects.is_empty();
         repos
             .clone()
             .map(|r| Scope::Issues(r.clone()))
@@ -74,6 +76,7 @@ impl Sources {
             )
             .chain(repos.clone().map(|r| Scope::Comments(r.clone())))
             .chain(repos.map(|r| Scope::Links(r.clone())))
+            .chain(has_any.then_some(Scope::Notifications))
             .collect()
     }
 }
@@ -176,6 +179,10 @@ pub struct Snapshot {
     pub comments: Vec<Comment>,
     /// Where each comment written in pard and not settled stands, by comment id.
     pub comment_writes: BTreeMap<String, CommentWrite>,
+    /// Projected Inbox rows (GitHub threads and derived M7/M9/M10 alerts), sorted newest first,
+    /// then by key. Includes snoozed and muted rows with their `visibility` so the UI can expose
+    /// hidden items for undo.
+    pub inbox: Vec<inbox::InboxItem>,
 }
 
 /// At most this many pages of repositories (100 each) are listed for the picker.
@@ -383,7 +390,26 @@ impl Engine {
                 let project = self.chosen_project(&project_id)?;
                 send::projects::propose_add_field(&self.storage, &project, field, self.clock.now())
             }
+            Action::MarkInboxRead {
+                key,
+                observed_revision,
+            } => inbox::propose_mark_read(&self.storage, key, observed_revision),
+            Action::SnoozeInbox {
+                state_key,
+                until_ms,
+            } => inbox::propose_snooze(&self.storage, state_key, until_ms, self.clock.now()),
+            Action::UnsnoozeInbox { state_key } => {
+                inbox::propose_unsnooze(&self.storage, state_key)
+            }
+            Action::MuteInbox { state_key } => inbox::propose_mute(&self.storage, state_key),
+            Action::UnmuteInbox { state_key } => inbox::propose_unmute(&self.storage, state_key),
         }
+    }
+
+    /// Ingests typed producer inputs from M7 (PRs & checks), M9 (Actions runs) and M10 (draft
+    /// releases) into the Inbox projection without waiting for the `/notifications` poll.
+    pub fn ingest_inbox_inputs(&self, inputs: Vec<inbox::InboxInput>) -> Result<Changed, DbError> {
+        inbox::store::ingest_inputs(&self.storage.cache, inputs)
     }
 
     /// A new issue GitHub refused, as it was made, for the new-issue form; `None` unless GitHub
@@ -608,6 +634,22 @@ impl Engine {
         advanced.spent = advanced.spent.plus(sent.spent);
         let mut changed = sent.changed;
         changed.extend(advanced.changed);
+        // Expire any snooze deadlines reached by the injected clock and clamp `next_wake` to the
+        // earliest future snooze so hidden rows reappear on time.
+        match inbox::store::expire_snoozes(&self.storage.state, self.clock.now()) {
+            Ok((expired_keys, next_snooze)) => {
+                if !expired_keys.is_empty()
+                    && let Ok(row_keys) =
+                        inbox::store::row_keys_for_state_keys(&self.storage, &expired_keys)
+                {
+                    changed.inbox.extend(row_keys);
+                }
+                if let Some(wake) = next_snooze {
+                    advanced.next_wake = advanced.next_wake.min(wake);
+                }
+            }
+            Err(error) => sent.failed.push(sync::SyncError::Db(error)),
+        }
         changed.dedup();
         advanced.changed = changed;
         if let Some(wake) = sent.next_wake {
@@ -733,6 +775,7 @@ impl Engine {
             Entity::ProjectItems => Part::ProjectItems,
             Entity::Projects => Part::Projects,
             Entity::Comments => Part::Comments,
+            Entity::Inbox => Part::Inbox,
         };
         self.read(Some(ids), part)
     }
@@ -770,6 +813,7 @@ impl Engine {
                     Vec::new()
                 },
                 comment_writes: BTreeMap::new(),
+                inbox: Vec::new(),
             })
         })?;
         if matches!(part, Part::All | Part::ProjectItems) {
@@ -791,6 +835,9 @@ impl Engine {
         }
         if matches!(part, Part::All | Part::Projects) {
             snapshot.projects = self.read_projects(&sources.projects, only)?;
+        }
+        if matches!(part, Part::All | Part::Inbox) {
+            snapshot.inbox = inbox::store::read_inbox(&self.storage, self.clock.now(), only)?;
         }
         Ok(snapshot)
     }
@@ -990,6 +1037,7 @@ enum Part {
     ProjectItems,
     Projects,
     Comments,
+    Inbox,
 }
 
 /// Project id → title, for every chosen Project; empty while unknown.
@@ -1175,7 +1223,8 @@ mod tests {
                 "issues of kuxyy/pard",
                 "items of Project P",
                 "comments of kuxyy/pard",
-                "links of kuxyy/pard"
+                "links of kuxyy/pard",
+                "notifications"
             ]
         );
         assert!(
@@ -1220,12 +1269,13 @@ mod tests {
                 (InitialPhase::Done, 2, Some(2), 150),
                 (InitialPhase::Done, 2, Some(2), 120),
                 (InitialPhase::Done, 3, Some(3), 250),
+                (InitialPhase::Done, 1, Some(1), 0),
             ]
         );
         assert_eq!(
             advanced.spent,
-            // 7 pages, and the Project probe its first read starts with.
-            Usage::rest(8).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS)),
+            // 7 pages, the Project probe its first read starts with, and 1 notifications page.
+            Usage::rest(9).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS)),
             "progress costs no call"
         );
 
@@ -1266,6 +1316,7 @@ mod tests {
     async fn a_failed_initial_read_goes_back_to_waiting() {
         let dir = tempfile::tempdir().unwrap();
         let github = Arc::new(FakeGithub::signed_in("octo"));
+        github.set_notifications_error(Some(GithubError::Network("offline".into())));
         let engine = Engine::open(
             Config {
                 data_dir: dir.path().to_path_buf(),
@@ -1999,7 +2050,8 @@ mod tests {
                 "items of Project Old board",
                 "items of Project Roadmap",
                 "comments of kuxyy/pard",
-                "links of kuxyy/pard"
+                "links of kuxyy/pard",
+                "notifications"
             ]
         );
         assert_eq!(advanced.failed.len(), 1);
@@ -2065,6 +2117,7 @@ mod tests {
     async fn the_snapshot_of_2000_issues_reads_well_under_a_second() {
         let dir = tempfile::tempdir().unwrap();
         let github = Arc::new(FakeGithub::signed_in("octo"));
+        github.set_notifications_error(Some(GithubError::Network("offline".into())));
         let engine = Engine::open(
             Config {
                 data_dir: dir.path().to_path_buf(),

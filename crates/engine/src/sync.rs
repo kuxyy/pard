@@ -7,6 +7,7 @@ pub(crate) mod budget;
 mod comments;
 pub(crate) mod issues;
 mod links;
+pub(crate) mod notifications;
 pub(crate) mod project_items;
 mod scheduler;
 

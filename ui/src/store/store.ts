@@ -1,6 +1,7 @@
 import type {
   CommentView_Serialize,
   Entity,
+  InboxItemView_Serialize,
   IssueView_Serialize,
   ProjectItemView_Serialize,
   ProjectView_Serialize,
@@ -12,7 +13,13 @@ export type Issue = IssueView_Serialize;
 export type ProjectItem = ProjectItemView_Serialize;
 /** A chosen Project: its fields, the mapping of status, priority and cycle, and their options. */
 export type Project = ProjectView_Serialize;
-export type Snapshot = SnapshotView_Serialize;
+/**
+ * What `snapshot` and `fetch` answer. `inbox` is optional here so a snapshot built by a test, or
+ * a later milestone's snapshot field, does not have to name every entity.
+ */
+export type Snapshot = Omit<SnapshotView_Serialize, "inbox"> & { inbox?: InboxItem[] };
+/** An Inbox row: a GitHub notification thread or one of the app's own alerts. */
+export type InboxItem = InboxItemView_Serialize;
 /** A comment on an issue; its issue is `repo` and `issue_number`. */
 export type Comment = CommentView_Serialize;
 
@@ -31,9 +38,17 @@ export interface Store {
   readonly projects: ReadonlyMap<string, Project>;
   /** By `node_id`; read them by issue with `commentsOfIssue`. */
   readonly comments: ReadonlyMap<string, Comment>;
+  /** By row `key`; read them newest first with `inboxRows` (screens/inbox.ts). */
+  readonly inbox: ReadonlyMap<string, InboxItem>;
 }
 
-export const EMPTY_STORE: Store = { issues: new Map(), items: new Map(), projects: new Map(), comments: new Map() };
+export const EMPTY_STORE: Store = {
+  issues: new Map(),
+  items: new Map(),
+  projects: new Map(),
+  comments: new Map(),
+  inbox: new Map(),
+};
 
 /** A store with exactly what the snapshot holds. */
 export function loadStore(snapshot: Snapshot): Store {
@@ -42,6 +57,7 @@ export function loadStore(snapshot: Snapshot): Store {
     items: new Map(snapshot.project_items.map((p) => [p.node_id, p])),
     projects: new Map(snapshot.projects.map((p) => [p.id, p])),
     comments: new Map(snapshot.comments.map((c) => [c.node_id, c])),
+    inbox: new Map((snapshot.inbox ?? []).map((i) => [i.key, i])),
   };
 }
 
@@ -49,7 +65,7 @@ export function loadStore(snapshot: Snapshot): Store {
  * Applies the answer of `fetch(entity, ids)`: every id the answer holds is inserted or replaced,
  * and every id it left out is dropped (the engine leaves out what is no longer in the chosen
  * sources). `Issues` and `Links` name issues; `ProjectItems` names Project items; `Projects`
- * names Projects, by `id`; `Comments` names comments.
+ * names Projects, by `id`; `Comments` names comments; `Inbox` names Inbox rows, by `key`.
  */
 export function applyFetched(store: Store, entity: Entity, ids: readonly string[], fetched: Snapshot): Store {
   switch (entity) {
@@ -62,6 +78,8 @@ export function applyFetched(store: Store, entity: Entity, ids: readonly string[
       return { ...store, issues: patch(store.issues, ids, fetched.issues, (i) => i.node_id) };
     case "Comments":
       return { ...store, comments: patch(store.comments, ids, fetched.comments, (c) => c.node_id) };
+    case "Inbox":
+      return { ...store, inbox: patch(store.inbox, ids, fetched.inbox ?? [], (i) => i.key) };
   }
 }
 

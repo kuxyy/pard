@@ -211,7 +211,12 @@ pub(crate) fn propose(
         | Action::CreateIssue { .. }
         | Action::CreateProject { .. }
         | Action::AddProjectField { .. }
-        | Action::DiscardCreate { .. } => Ok(Changed::default()),
+        | Action::DiscardCreate { .. }
+        | Action::MarkInboxRead { .. }
+        | Action::SnoozeInbox { .. }
+        | Action::UnsnoozeInbox { .. }
+        | Action::MuteInbox { .. }
+        | Action::UnmuteInbox { .. } => Ok(Changed::default()),
     }
 }
 

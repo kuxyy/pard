@@ -32,6 +32,8 @@ pub struct Changed {
     pub projects: Vec<String>,
     /// Issue comments written or edited.
     pub comments: Vec<String>,
+    /// Inbox row keys whose thread, alert, read state or visibility changed.
+    pub inbox: Vec<String>,
     /// Issues created in pard that GitHub confirmed: the temporary `node_id` they were shown
     /// with, and GitHub's. Both are also in `issues`.
     pub created: Vec<Created>,
@@ -60,6 +62,8 @@ pub enum Entity {
     Projects,
     /// Comment `node_id`s written or edited: fetch them as comments.
     Comments,
+    /// Inbox row keys whose thread, alert, read state or visibility changed.
+    Inbox,
 }
 
 impl Changed {
@@ -71,6 +75,7 @@ impl Changed {
             (Entity::Comments, self.comments.as_slice()),
             (Entity::ProjectItems, self.project_items.as_slice()),
             (Entity::Links, self.links.as_slice()),
+            (Entity::Inbox, self.inbox.as_slice()),
         ]
         .into_iter()
         .filter(|(_, ids)| !ids.is_empty())
@@ -82,6 +87,7 @@ impl Changed {
             && self.links.is_empty()
             && self.projects.is_empty()
             && self.comments.is_empty()
+            && self.inbox.is_empty()
             && self.created.is_empty()
             && self.created_projects.is_empty()
     }
@@ -94,6 +100,7 @@ impl Changed {
             &mut self.links,
             &mut self.projects,
             &mut self.comments,
+            &mut self.inbox,
         ] {
             let mut seen = std::collections::HashSet::new();
             ids.retain(|id| seen.insert(id.clone()));
@@ -111,6 +118,7 @@ impl Changed {
         self.links.extend(other.links);
         self.projects.extend(other.projects);
         self.comments.extend(other.comments);
+        self.inbox.extend(other.inbox);
         self.created.extend(other.created);
         self.created_projects.extend(other.created_projects);
     }
@@ -939,6 +947,7 @@ mod tests {
             links: twice(&["I_3"]),
             projects: twice(&["PVT_1"]),
             comments: twice(&["IC_1", "IC_2"]),
+            inbox: twice(&["101"]),
             created: vec![],
             created_projects: vec![],
         };
@@ -953,6 +962,7 @@ mod tests {
                 links: vec!["I_3".into()],
                 projects: vec!["PVT_1".into()],
                 comments: vec!["IC_1".into(), "IC_2".into()],
+                inbox: vec!["101".into()],
                 created: vec![],
                 created_projects: vec![],
             }

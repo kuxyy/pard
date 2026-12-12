@@ -42,6 +42,12 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   set_initial_status: null,
   create_project_checked: true,
   decline_project: null,
+  // The Inbox: a read queued, a snooze or a mute stored and taken back.
+  mark_inbox_read: true,
+  snooze_inbox: true,
+  unsnooze_inbox: true,
+  mute_inbox: true,
+  unmute_inbox: true,
 };
 
 /** One command call the page made, with its arguments. */
@@ -193,6 +199,28 @@ export const AGENT_COMMENT = [
   "cargo test -p engine simulated_day -- --nocapture",
   "```",
 ].join("\n");
+
+/** Inbox row `key` as `snapshot` and `fetch` return it: an unread GitHub thread, by default. */
+export function inboxView(key: string, title: string, at: string, extra: Record<string, unknown> = {}) {
+  return {
+    key,
+    state_key: `thread:${key}`,
+    thread_id: key,
+    source: "GitHubThread",
+    repo: "kuxyy/pard",
+    repo_id: null,
+    reason: "mention",
+    title,
+    detail: null,
+    event_time: at,
+    revision: at,
+    unread: true,
+    target: null,
+    visibility: { kind: "Visible" },
+    write: null,
+    ...extra,
+  };
+}
 
 /** A 1 × 1 PNG avatar, so no test reaches the network for a picture. */
 export const AVATAR =

@@ -161,6 +161,19 @@ export const commands = {
 	createProjectChecked: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("create_project_checked", undefined, options),
 	/** Remembers that repositories were saved without creating a Project. */
 	declineProject: (options?: InvokeOptions) => __TAURI_INVOKE<null>("decline_project", undefined, options),
+	/**
+	 * Marks an Inbox item read. For a GitHub thread, queues `PATCH /notifications/threads/{id}`
+	 * with `observed_revision`; for a local-only alert, persists the read revision in `state.db`.
+	 */
+	markInboxRead: (key: string, observedRevision: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("mark_inbox_read", { key, observedRevision }, options),
+	/** Snoozes a thread or local subject/reason `state_key` until a future UTC timestamp (`until_ms`). */
+	snoozeInbox: (stateKey: string, untilMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("snooze_inbox", { stateKey, untilMs }, options),
+	/** Clears a snooze on `state_key` (undo snooze). */
+	unsnoozeInbox: (stateKey: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("unsnooze_inbox", { stateKey }, options),
+	/** Mutes a thread or local subject/reason `state_key` until unmuted, hiding future occurrences. */
+	muteInbox: (stateKey: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("mute_inbox", { stateKey }, options),
+	/** Unmutes a previously muted `state_key`. */
+	unmuteInbox: (stateKey: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("unmute_inbox", { stateKey }, options),
 };
 
 /** Events */
@@ -389,7 +402,9 @@ export type Entity = "Issues" | "ProjectItems" |
 /**  Projects whose title, fields or mapping changed: fetched as Projects. */
 "Projects" | 
 /**  Issue comments written or edited: fetched as comments. */
-"Comments";
+"Comments" | 
+/**  Inbox rows whose thread, alert, read state or visibility changed. */
+"Inbox";
 
 export type FieldIterationView = {
 	id: string,
@@ -407,6 +422,76 @@ export type FieldOptionView = {
 
 /**  Which of pard's fields a change sets, through the Project's mapping. */
 export type FieldRoleView = "Status" | "Priority";
+
+/**  One projected row in the Inbox, sorted newest first then by key. */
+export type InboxItemView = InboxItemView_Serialize | InboxItemView_Deserialize;
+
+/**  One projected row in the Inbox, sorted newest first then by key. */
+export type InboxItemView_Deserialize = {
+	key: string,
+	state_key: string,
+	thread_id?: string | null,
+	source: InboxSourceView,
+	repo: string,
+	repo_id?: string | null,
+	reason: string,
+	title: string,
+	detail?: string | null,
+	event_time: string,
+	revision: string,
+	unread: boolean,
+	target?: InboxTargetView_Deserialize | null,
+	visibility: InboxVisibilityView,
+	write?: InboxWriteView | null,
+};
+
+/**  One projected row in the Inbox, sorted newest first then by key. */
+export type InboxItemView_Serialize = {
+	key: string,
+	state_key: string,
+	thread_id: string | null,
+	source: InboxSourceView,
+	repo: string,
+	repo_id: string | null,
+	reason: string,
+	title: string,
+	detail: string | null,
+	event_time: string,
+	revision: string,
+	unread: boolean,
+	target: InboxTargetView_Serialize | null,
+	visibility: InboxVisibilityView,
+	write: InboxWriteView | null,
+};
+
+/**  Where an [`InboxItemView`] originated. */
+export type InboxSourceView = "GitHubThread" | "PullRequest" | "PullRequestCheck" | "ActionsRun" | "ReleaseDraft";
+
+/**
+ *  Typed navigation destination for an [`InboxItemView`]. `None` leaves the row readable with an
+ *  unavailable open action.
+ */
+export type InboxTargetView = InboxTargetView_Serialize | InboxTargetView_Deserialize;
+
+/**
+ *  Typed navigation destination for an [`InboxItemView`]. `None` leaves the row readable with an
+ *  unavailable open action.
+ */
+export type InboxTargetView_Deserialize = { kind: "Issue"; repo: string; repo_id?: string | null; issue_id?: string | null; number: number } | { kind: "PullRequest"; repo: string; repo_id?: string | null; pr_id?: string | null; number: number } | { kind: "PullRequestChecks"; repo: string; repo_id?: string | null; pr_id?: string | null; number: number; head_oid: string; check_id?: string | null; job_id?: string | null } | { kind: "RunAttempt"; repo: string; repo_id?: string | null; run_id: string; attempt: number } | { kind: "Release"; repo: string; repo_id?: string | null; release_id: string; tag_name: string };
+
+/**
+ *  Typed navigation destination for an [`InboxItemView`]. `None` leaves the row readable with an
+ *  unavailable open action.
+ */
+export type InboxTargetView_Serialize = { kind: "Issue"; repo: string; repo_id: string | null; issue_id: string | null; number: number } | { kind: "PullRequest"; repo: string; repo_id: string | null; pr_id: string | null; number: number } | { kind: "PullRequestChecks"; repo: string; repo_id: string | null; pr_id: string | null; number: number; head_oid: string; check_id: string | null; job_id: string | null } | { kind: "RunAttempt"; repo: string; repo_id: string | null; run_id: string; attempt: number } | { kind: "Release"; repo: string; repo_id: string | null; release_id: string; tag_name: string };
+
+/**  Local visibility of an [`InboxItemView`], stored in `state.db`. */
+export type InboxVisibilityView = { kind: "Visible" } | 
+/**  Hidden until `until`, GitHub-style ISO 8601 UTC text. */
+{ kind: "Snoozed"; until: string } | { kind: "Muted" };
+
+/**  Write status for a queued GitHub thread mark-read PATCH. */
+export type InboxWriteView = { state: "Pending" } | { state: "Retrying"; error: string } | { state: "Rejected"; reason: string };
 
 export type InitialPhaseView = 
 /**  Never fully read and not being read now (not due yet, or its last try failed). */
@@ -853,6 +938,8 @@ export type SnapshotView_Deserialize = {
 	projects: ProjectView_Deserialize[],
 	/**  The chosen repositories' issue comments, by issue and then oldest first. */
 	comments: CommentView_Deserialize[],
+	/**  Projected Inbox rows (GitHub threads and derived alerts), newest first. */
+	inbox: InboxItemView_Deserialize[],
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
@@ -863,6 +950,8 @@ export type SnapshotView_Serialize = {
 	projects: ProjectView_Serialize[],
 	/**  The chosen repositories' issue comments, by issue and then oldest first. */
 	comments: CommentView_Serialize[],
+	/**  Projected Inbox rows (GitHub threads and derived alerts), newest first. */
+	inbox: InboxItemView_Serialize[],
 };
 
 /**  Repositories as `owner/name`, Projects by `node_id` with their title. */
