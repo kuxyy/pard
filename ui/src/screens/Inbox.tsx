@@ -27,6 +27,10 @@ interface Props {
   onOpenIssue: (key: string) => void;
   /** Opens a release on the Releases screen, by repository `owner/name` and release `node_id`. */
   onOpenRelease: (repo: string, releaseId: string) => void;
+  /** Opens a pull request by key `owner/name#12`; `checks` lands on its checks (a check alert). */
+  onOpenPr: (key: string, checks: boolean) => void;
+  /** Opens a run on the Actions screen at the attempt the alert names (`runKey` is `owner/name:id`). */
+  onOpenRun: (repo: string, runKey: string, attempt: number) => void;
   /** Back to the issue list. */
   onBack: () => void;
   /** Another layer (Appearance) holds the keyboard. */
@@ -46,7 +50,7 @@ interface Undo {
  * `J`/`K` move, `Enter` opens, `U` marks read, `H` snoozes, `M` mutes, `Z` undoes the last
  * snooze or mute and `Shift+H` shows what is hidden, where `H` and `M` take a snooze or a mute back.
  */
-export function Inbox({ store, onOpenIssue, onOpenRelease, onBack, keysOff }: Props) {
+export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, onBack, keysOff }: Props) {
   const { store: current, edit, refresh, loaded } = store;
   const [hidden, setHidden] = useState(false);
   const rows = useMemo(() => shownRows(current, hidden), [current, hidden]);
@@ -165,6 +169,8 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onBack, keysOff }: Pr
     const opening = openTarget(current, row);
     if (opening.kind === "issue") onOpenIssue(opening.key);
     else if (opening.kind === "release") onOpenRelease(opening.repo, opening.releaseId);
+    else if (opening.kind === "pr") onOpenPr(opening.key, opening.checks);
+    else if (opening.kind === "run") onOpenRun(opening.repo, opening.runKey, opening.attempt);
     else say(opening.text, row.key);
   };
 

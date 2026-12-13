@@ -86,6 +86,36 @@ impl<'a> M7ActionsBridge<'a> {
         }))
     }
 
+    /// Reads cached job steps for a check M7 knows by `(repo, run_id, job_id)` only. The job's
+    /// own attempt comes back in the summary, so M7 and the Actions screen open the attempt the
+    /// check belongs to, not the run's latest one.
+    pub fn lookup_job(
+        &self,
+        repo: &RepoRef,
+        run_id: u64,
+        job_id: u64,
+    ) -> Result<Option<JobStepSummary>, DbError> {
+        let repo = repo.clone();
+        let job = self
+            .storage
+            .cache_reader
+            .call(move |c| storage::find_job(c, &repo, run_id, job_id))?;
+        Ok(job.map(|job| {
+            let failed_step_names = job.failed_step_names();
+            JobStepSummary {
+                repo: job.repo,
+                run_id: job.run_id,
+                attempt: job.run_attempt,
+                job_id: job.id,
+                job_name: job.name,
+                status: job.status,
+                conclusion: job.conclusion,
+                steps: job.steps,
+                failed_step_names,
+            }
+        }))
+    }
+
     /// Registers detail demand so the next `Engine::advance` fetches jobs for `(repo, run_id, attempt)`
     /// without starting a second poller.
     pub fn request_job_lookup(&self, repo: RepoRef, run_id: u64, attempt: u32) -> u64 {

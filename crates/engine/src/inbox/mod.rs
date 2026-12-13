@@ -2,6 +2,7 @@
 //! runs, M10 draft releases), and local visibility state (`state.db`).
 
 pub mod model;
+pub(crate) mod producers;
 pub(crate) mod store;
 
 #[cfg(test)]

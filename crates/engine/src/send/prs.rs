@@ -210,6 +210,13 @@ pub(crate) fn propose_retry_check(
             "Pull request head changed; refresh checks before retrying.".into(),
         ));
     }
+    // M9 knows the run's current attempt: retry only the attempt this head's check failed on,
+    // and only once per run whichever screen asked first.
+    if let RetryCheckTarget::ActionsRun { run_id } = target
+        && crate::actions::send::validate_check_retry(storage, &pr.repo, &head_oid, run_id)?
+    {
+        return Ok(Changed::default());
+    }
     // Deduplicate retries for the same Actions run or check suite already queued/in-flight.
     let existing = write_queue::entries(&storage.state)?;
     for entry in existing {

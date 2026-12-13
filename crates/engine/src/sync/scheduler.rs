@@ -287,6 +287,11 @@ impl Scheduler {
         self.known_agents = agents;
     }
 
+    /// The known agent logins, for the Inbox's author classification (`inbox::producers`).
+    pub(crate) fn known_agents(&self) -> &[String] {
+        &self.known_agents
+    }
+
     pub(crate) fn set_visible_prs(&mut self, pr_ids: Vec<String>) {
         self.visible_pr_ids = pr_ids.into_iter().collect();
     }

@@ -2,7 +2,7 @@
 // leaves, what opening a row does, the snooze choices and the optimistic changes (docs/roadmap/08-inbox.md).
 
 import type { InboxTargetView_Serialize, InboxVisibilityView } from "../ipc/bindings.ts";
-import { issueByKey, type InboxItem, type Store } from "../store/store.ts";
+import { issueByKey, prByKey, type InboxItem, type Store } from "../store/store.ts";
 
 /** Every Inbox row, newest first, then by key (the engine's order). */
 export function inboxRows(store: Store): InboxItem[] {
@@ -55,13 +55,18 @@ export function rowsOfStateKey(store: Store, stateKey: string): Set<string> {
   return keys;
 }
 
-/** What opening a row does: the issue or release to open, or why nothing opens (focus stays on the row). */
+/**
+ * What opening a row does: the issue, pull request (on its checks for a check alert), run
+ * attempt or release to open, or why nothing opens (focus stays on the row).
+ */
 export type Opening =
   | { kind: "issue"; key: string }
+  | { kind: "pr"; key: string; checks: boolean }
+  | { kind: "run"; repo: string; runKey: string; attempt: number }
   | { kind: "release"; repo: string; releaseId: string }
   | { kind: "unavailable"; text: string };
 
-/** Opens a row by its typed target; issues and releases in the chosen sources have a screen today. */
+/** Opens a row by its typed target, when the store holds what it points at. */
 export function openTarget(store: Store, item: InboxItem): Opening {
   const target = item.target;
   if (target === null) return { kind: "unavailable", text: "This item has nothing to open in pard." };
@@ -71,12 +76,24 @@ export function openTarget(store: Store, item: InboxItem): Opening {
       ? { kind: "unavailable", text: `${key} is not in your chosen sources.` }
       : { kind: "issue", key };
   }
+  if (target.kind === "PullRequest" || target.kind === "PullRequestChecks") {
+    const key = `${target.repo}#${target.number}`;
+    return prByKey(store, key) === undefined
+      ? { kind: "unavailable", text: `${targetName(target)} is not in your chosen sources.` }
+      : { kind: "pr", key, checks: target.kind === "PullRequestChecks" };
+  }
+  if (target.kind === "RunAttempt") {
+    const runKey = `${target.repo}:${target.run_id}`;
+    return store.actionsRuns.has(runKey)
+      ? { kind: "run", repo: target.repo, runKey, attempt: target.attempt }
+      : { kind: "unavailable", text: `${targetName(target)} is not in your chosen sources.` };
+  }
   if (target.kind === "Release") {
     return store.releases.has(target.release_id)
       ? { kind: "release", repo: target.repo, releaseId: target.release_id }
       : { kind: "unavailable", text: `${targetName(target)} is not in your chosen sources.` };
   }
-  return { kind: "unavailable", text: `${targetName(target)} cannot be opened in pard yet.` };
+  return { kind: "unavailable", text: "This item has nothing to open in pard." };
 }
 
 /** How a target is named for people: `owner/name#12`, a run, a release. */

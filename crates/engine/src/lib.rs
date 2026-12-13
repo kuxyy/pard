@@ -973,6 +973,16 @@ impl Engine {
             Ok(inbox_changed) => changed.extend(inbox_changed),
             Err(error) => sent.failed.push(sync::SyncError::Db(error)),
         }
+        // M7 and M9 → M8: new PR facts, the changed PRs' check rollups and the changed run
+        // transitions raise, refresh or retire their Inbox alerts.
+        let audience = inbox::producers::Audience {
+            viewer: local::viewer_login(&self.storage.state).ok().flatten(),
+            agents: scheduler.known_agents().to_vec(),
+        };
+        match inbox::producers::apply(&self.storage.cache, &changed, audience) {
+            Ok(inbox_changed) => changed.extend(inbox_changed),
+            Err(error) => sent.failed.push(sync::SyncError::Db(error)),
+        }
         // Expire any snooze deadlines reached by the injected clock and clamp `next_wake` to the
         // earliest future snooze so hidden rows reappear on time.
         match inbox::store::expire_snoozes(&self.storage.state, self.clock.now()) {

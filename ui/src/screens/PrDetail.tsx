@@ -43,6 +43,8 @@ interface Props {
   onOpenIssue: (nodeId: string) => void;
   /** A problem for the line under the title: a refused command. */
   keysOff: boolean;
+  /** Opens on the checks section (an Inbox check alert), with the keys still on the page. */
+  focusChecks?: boolean;
 }
 
 /**
@@ -50,9 +52,10 @@ interface Props {
  * `advance` and says `changed` for the PR, which reads the detail again. The summary comes from
  * the store, so the group, checks rollup and state never wait for the detail.
  */
-export function PrDetail({ pr, viewer, onBack, onOpenIssue, keysOff }: Props) {
+export function PrDetail({ pr, viewer, onBack, onOpenIssue, keysOff, focusChecks = false }: Props) {
   const detail = usePrDetail(pr.node_id);
   const main = useRef<HTMLDivElement>(null);
+  const checksSection = useRef<HTMLElement>(null);
   const [box, setBox] = useState<"comment" | "review" | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -72,8 +75,13 @@ export function PrDetail({ pr, viewer, onBack, onOpenIssue, keysOff }: Props) {
   }, [detail, viewer, pr.node_id]);
 
   // Mounted per PR (`key`), so each opens with the keys on its page and nothing left over.
+  // An Inbox check alert lands on the checks; only on mount, later the focus follows the keys.
+  const landOnChecks = useRef(focusChecks);
   useLayoutEffect(() => {
-    main.current?.focus();
+    if (landOnChecks.current && checksSection.current) {
+      checksSection.current.focus();
+      checksSection.current.scrollIntoView({ block: "start" });
+    } else main.current?.focus();
   }, []);
 
   // A merge GitHub confirmed: the next step is the branch, so its button takes the focus.
@@ -244,7 +252,7 @@ export function PrDetail({ pr, viewer, onBack, onOpenIssue, keysOff }: Props) {
           )}
         </div>
 
-        <section className="pr-section" aria-label="Checks">
+        <section className="pr-section" aria-label="Checks" ref={checksSection} tabIndex={-1}>
           <h2 className="detail-section-heading">
             Checks <span className="secondary">{rollup.text}</span>
             {targets.length > 0 && (

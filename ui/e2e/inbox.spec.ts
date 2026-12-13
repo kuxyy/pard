@@ -221,3 +221,136 @@ test("Enter on a draft release alert opens Releases on that release, in its repo
   await expect(selected).toBeFocused();
   expect(await calls(page, "mark_inbox_read")).toEqual([]);
 });
+
+test("Enter on a check alert opens the PR on its checks; on a run alert, the run at the alert's attempt", async ({ page }) => {
+  const pr = {
+    node_id: "PR_7",
+    repo: "kuxyy/pard",
+    repo_id: "R_pard",
+    number: 7,
+    title: "Agent PR",
+    author: { login: "codex-bot", avatar_url: "", is_bot: true },
+    labels: [],
+    state: "open",
+    is_draft: false,
+    head_oid: "abc0000",
+    head_ref_name: "agent/pr-7",
+    head_ref_id: "REF_7",
+    head_repo: "kuxyy/pard",
+    head_repo_id: "R_pard",
+    base_ref_name: "main",
+    is_head_default_branch: false,
+    head_branch_deleted: false,
+    default_merge_method: "Squash",
+    review_decision: "review_required",
+    requested_reviewers: [],
+    check_rollup: "failure",
+    merge_eligibility: "mergeable",
+    group: "FailingChecks",
+    closing_issue_ids: [],
+    url: "https://github.com/kuxyy/pard/pull/7",
+    created_at: "2026-12-12T10:00:00Z",
+    updated_at: "2026-12-12T11:00:00Z",
+    merged_at: null,
+    closed_at: null,
+    write: null,
+  };
+  const run = {
+    id: "300",
+    node_id: "WFR_300",
+    repo: "kuxyy/pard",
+    workflow_id: "10",
+    workflow_name: "CI",
+    name: "CI",
+    run_number: 300,
+    attempt: 3,
+    status: "completed",
+    conclusion: "failure",
+    head_sha: "abc0000",
+    head_branch: "main",
+    event: "push",
+    actor_login: "kuxyy",
+    actor_avatar_url: "",
+    html_url: "",
+    created_at: "2026-12-12T10:00:00Z",
+    started_at: "2026-12-12T10:00:00Z",
+    updated_at: "2026-12-12T10:05:00Z",
+    completed_at: "2026-12-12T10:05:00Z",
+    last_transition_at: null,
+    last_active_observed_at: null,
+  };
+  const checkAlert = inboxView("alert:check_failed:PR_7:abc0000:1", "Agent PR", "2026-12-12T12:00:00Z", {
+    state_key: "local:check_failed:PR_7",
+    thread_id: null,
+    source: "PullRequestCheck",
+    reason: "check_failed",
+    target: {
+      kind: "PullRequestChecks",
+      repo: "kuxyy/pard",
+      repo_id: null,
+      pr_id: "PR_7",
+      number: 7,
+      head_oid: "abc0000",
+      check_id: "check_run:555",
+      job_id: "555",
+    },
+  });
+  const runAlert = inboxView("alert:run_failed:300:attempt-2", "CI", "2026-12-12T11:00:00Z", {
+    state_key: "local:run_failed:kuxyy/pard:300",
+    thread_id: null,
+    source: "ActionsRun",
+    reason: "run_failed",
+    target: { kind: "RunAttempt", repo: "kuxyy/pard", repo_id: null, run_id: "300", attempt: 2 },
+  });
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    auth_state: true,
+    sources: { repos: ["kuxyy/pard"], projects: [] },
+    available_sources: { repos: [], projects: [] },
+    set_sources: null,
+    sign_out: null,
+    snapshot: {
+      ...EMPTY_SNAPSHOT,
+      issues: [issueView(1, "Fix the sync loop")],
+      inbox: [checkAlert, runAlert],
+      pull_requests: [pr],
+      actions_runs: [run],
+    },
+    fetch: EMPTY_SNAPSHOT,
+    pr_detail: {
+      summary: pr,
+      body: "",
+      reviews: [],
+      comments: [],
+      timeline: [],
+      files: [],
+      checks: [],
+      load_states: {},
+    },
+    actions_request_run_detail: 1,
+    actions_run_detail: { repo: "kuxyy/pard", run_id: "300", attempt: 2, run: null, jobs: [], jobs_read: { state: "complete" }, log_job_id: null, log_tail: null },
+  });
+  await page.goto("/");
+  await expect(page.getByRole("listbox", { name: "Issues" })).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("n");
+  await expect(inbox(page)).toBeFocused();
+
+  // The check alert lands on the PR's checks, with the keys there.
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("region", { name: "Pull request kuxyy/pard#7" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Checks" })).toBeFocused();
+
+  // Back to the Inbox; the run alert opens attempt 2 of the run, not its latest attempt 3.
+  await page.keyboard.press("g");
+  await page.keyboard.press("n");
+  await expect(inbox(page)).toBeFocused();
+  await page.keyboard.press("j");
+  expect(await active(page)).toBe("alert:run_failed:300:attempt-2");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("region", { name: "Run detail" })).toBeFocused();
+  await expect(page.getByRole("combobox", { name: "Attempt" })).toHaveValue("2");
+  await expect
+    .poll(async () => (await calls(page, "actions_request_run_detail")).map((c) => c.args))
+    .toContainEqual({ repo: "kuxyy/pard", runId: "300", attempt: 2 });
+});

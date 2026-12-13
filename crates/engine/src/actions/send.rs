@@ -46,6 +46,92 @@ pub(crate) enum ActionsMutation {
     },
 }
 
+/// Whether a live (pending, sending or unknown) write already retries `run_id` of `repo`, from
+/// the Actions screen (`RerunWorkflowRun`) or from a PR check (`RetryFailedCheck`). A shared run
+/// gets one retry, whichever screen asks first.
+pub(crate) fn run_retry_queued(
+    storage: &Storage,
+    repo: &RepoRef,
+    run_id: u64,
+) -> Result<bool, DbError> {
+    use crate::prs::RetryCheckTarget;
+    use crate::replica::write_queue::EntryState;
+    Ok(write_queue::entries(&storage.state)?
+        .into_iter()
+        .any(|entry| {
+            matches!(
+                entry.state,
+                EntryState::Pending | EntryState::Sending | EntryState::Unknown
+            ) && match serde_json::from_str::<Mutation>(&entry.payload) {
+                Ok(Mutation::Actions(ActionsMutation::RerunWorkflowRun {
+                    repo: r,
+                    run_id: id,
+                    ..
+                })) => &r == repo && id == run_id,
+                Ok(Mutation::RetryFailedCheck(retry)) => {
+                    &retry.repo == repo && retry.target == RetryCheckTarget::ActionsRun { run_id }
+                }
+                _ => false,
+            }
+        }))
+}
+
+/// Checks a PR check's "retry failed jobs" against what M9 knows of the run, so M7 retries the
+/// attempt its check failed on. Returns `Ok(true)` when a retry of the run is already queued
+/// (nothing more to queue), `Ok(false)` when M7 may queue it. A run M9 never read passes.
+pub(crate) fn validate_check_retry(
+    storage: &Storage,
+    repo: &RepoRef,
+    head_oid: &str,
+    run_id: u64,
+) -> Result<bool, ActionError> {
+    if run_retry_queued(storage, repo, run_id)? {
+        return Ok(true);
+    }
+    let Some(run) = storage::read_run(&storage.cache_reader, repo, run_id)? else {
+        return Ok(false);
+    };
+    if !run.status.is_completed() {
+        return Err(ActionError::Invalid(format!(
+            "Run {run_id} is already running again (attempt {}).",
+            run.attempt
+        )));
+    }
+    // The attempts the failed checks of this head ran in, from their jobs' identity.
+    let checks = crate::replica::prs::read_checks_for_head(&storage.cache_reader, repo, head_oid)?;
+    let jobs: Vec<u64> = checks
+        .iter()
+        .filter(|c| c.is_failed())
+        .filter_map(|c| c.actions_job.as_ref())
+        .filter(|job| job.run_id == run_id)
+        .map(|job| job.job_id)
+        .collect();
+    let job_repo = repo.clone();
+    let attempts = storage.cache_reader.call(move |c| {
+        jobs.iter()
+            .map(|job| storage::find_job(c, &job_repo, run_id, *job))
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    if let Some(old) = attempts
+        .iter()
+        .flatten()
+        .map(|job| job.run_attempt)
+        .find(|attempt| *attempt < run.attempt)
+    {
+        return Err(ActionError::Invalid(format!(
+            "This check failed on attempt {old}; run {run_id} is on attempt {} now.",
+            run.attempt
+        )));
+    }
+    if !run.conclusion.is_some_and(RunConclusion::is_failure) {
+        return Err(ActionError::Invalid(format!(
+            "Run {run_id} attempt {} has no failed jobs to retry.",
+            run.attempt
+        )));
+    }
+    Ok(false)
+}
+
 /// Validates and queues a `workflow_dispatch` command. Queues nothing on validation failure.
 pub(crate) fn propose_dispatch(
     storage: &Storage,
@@ -108,6 +194,11 @@ pub(crate) fn propose_rerun(
     mode: RerunMode,
 ) -> Result<(MutationId, Changed), ActionError> {
     validate_rerun_precondition(storage, &repo, run_id, observed_attempt, mode)?;
+    if run_retry_queued(storage, &repo, run_id)? {
+        return Err(ActionError::Invalid(format!(
+            "A retry of run {run_id} is already queued."
+        )));
+    }
 
     let kind = match mode {
         RerunMode::All => ActionsCommandKind::RerunAll,

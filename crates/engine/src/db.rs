@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 15;
+const CACHE_SCHEMA_VERSION: i64 = 16;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -419,6 +419,12 @@ CREATE TABLE pr_fact (
     fact_key TEXT PRIMARY KEY,
     payload TEXT NOT NULL,
     occurred_at TEXT NOT NULL
+) STRICT;
+
+-- PR facts the Inbox already consumed (`inbox::producers`). Rebuilt with `pr_fact`, so a cache
+-- rebuild replays every fact once.
+CREATE TABLE inbox_fact_seen (
+    fact_key TEXT PRIMARY KEY
 ) STRICT;";
 
 /// `state.db` migrations, in order. `PRAGMA user_version` is the number already applied.

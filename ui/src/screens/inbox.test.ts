@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyFetched, loadStore, type InboxItem } from "../store/store.ts";
+import { applyFetched, loadStore, type ActionsRun, type InboxItem, type PullRequest } from "../store/store.ts";
 import { issue } from "../test/fixtures.ts";
 import {
   focusAfter,
@@ -104,11 +104,58 @@ test("opening follows the typed target; a missing destination says why", () => {
     text: "kuxyy/pard#9 is not in your chosen sources.",
   });
   assert.equal(openTarget(s, row("1", "t")).kind, "unavailable");
-  const run = openTarget(
-    s,
-    row("1", "t", { target: { kind: "RunAttempt", repo: "kuxyy/pard", repo_id: null, run_id: "77", attempt: 2 } }),
-  );
-  assert.deepEqual(run, { kind: "unavailable", text: "Run 77 (attempt 2) of kuxyy/pard cannot be opened in pard yet." });
+});
+
+test("a PR alert opens the PR, a check alert its checks, a run alert the run at its attempt", () => {
+  const s = loadStore({
+    issues: [],
+    project_items: [],
+    projects: [],
+    comments: [],
+    pull_requests: [{ node_id: "PR_7", repo: "kuxyy/pard", number: 7 } as unknown as PullRequest],
+    actions_runs: [{ id: "77", repo: "kuxyy/pard", attempt: 3 } as unknown as ActionsRun],
+  });
+  const prTarget = (number: number): InboxItem["target"] => ({
+    kind: "PullRequest",
+    repo: "kuxyy/pard",
+    repo_id: null,
+    pr_id: `PR_${number}`,
+    number,
+  });
+  const checksTarget: InboxItem["target"] = {
+    kind: "PullRequestChecks",
+    repo: "kuxyy/pard",
+    repo_id: null,
+    pr_id: "PR_7",
+    number: 7,
+    head_oid: "abc",
+    check_id: "check_run:555",
+    job_id: "555",
+  };
+  const runTarget = (runId: string): InboxItem["target"] => ({
+    kind: "RunAttempt",
+    repo: "kuxyy/pard",
+    repo_id: null,
+    run_id: runId,
+    attempt: 2,
+  });
+  assert.deepEqual(openTarget(s, row("1", "t", { target: prTarget(7) })), { kind: "pr", key: "kuxyy/pard#7", checks: false });
+  assert.deepEqual(openTarget(s, row("1", "t", { target: checksTarget })), { kind: "pr", key: "kuxyy/pard#7", checks: true });
+  // The alert's attempt, not the run's latest one.
+  assert.deepEqual(openTarget(s, row("1", "t", { target: runTarget("77") })), {
+    kind: "run",
+    repo: "kuxyy/pard",
+    runKey: "kuxyy/pard:77",
+    attempt: 2,
+  });
+  assert.deepEqual(openTarget(s, row("1", "t", { target: prTarget(8) })), {
+    kind: "unavailable",
+    text: "kuxyy/pard#8 is not in your chosen sources.",
+  });
+  assert.deepEqual(openTarget(s, row("1", "t", { target: runTarget("78") })), {
+    kind: "unavailable",
+    text: "Run 78 (attempt 2) of kuxyy/pard is not in your chosen sources.",
+  });
 });
 
 test("a release target opens that release; a release the store lacks says why", () => {

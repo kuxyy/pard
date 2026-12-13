@@ -121,9 +121,12 @@ Full-text search with FTS5 over titles, bodies, comments and documents.
 - Actions: list of runs per repository with ETag; runs in progress are re-read until they finish.
 - Releases: list per repository with ETag, on a long interval.
 - Notifications: list with `If-None-Match` and the stored ETag, honoring `X-Poll-Interval` on both 200 and 304 ([API proof](api-proof.md#part-2)).
+- Inbox alerts: no read of their own. At the end of each `advance`, `inbox::producers` turns what the PR and Actions Readers wrote into the app's alerts, in one `cache.db` transaction, and adds the rows to the same `Changed`. Each PR fact (`pr_fact`) is used once (`inbox_fact_seen`): an agent's new PR, a review requested from the viewer, a review on the viewer's PR. A changed open PR of the viewer or an agent samples its head's checks rollup: failing raises one check alert per head and episode, enriched with the failed check, its step and its Actions job; passing, a new head, a merge or a close retires it. An active failed or stuck run transition raises a run alert that targets its attempt; a stuck run that moves on, or a later attempt that succeeds, retires it. Who the viewer and the agents are comes from `state.db` and the PR screen; until the agents are known, an agent's PR raises nothing.
 - Documents: tree of the chosen folder with ETag; only blobs whose `sha` changed are downloaded.
 
 See [API proof, part 1](api-proof.md#part-1) for issue and Project reads and [part 2](api-proof.md#part-2) for the later Readers and remaining write cases.
+
+**PR checks and Actions share one job lookup and one retry.** A PR check knows its run and job but not the attempt; GitHub gives each attempt's jobs new IDs, so the job names its attempt and `M7ActionsBridge::lookup_job` finds it in the Actions cache. A PR's "retry failed jobs" goes through the Actions rules first (`actions::send::validate_check_retry`): it is refused while the run is running again or when the check failed on an older attempt than the run's current one, and a run gets one retry in the write queue, whichever screen asked first.
 
 **Writes.** See [ADR-0005](adr/0005-optimistic-writes-without-refetch.md) and [ADR-0008](adr/0008-engine-facade-and-replica.md). Documents are sent with `createCommitOnBranch` ([ADR-0007](adr/0007-documents-as-markdown-in-repo.md)).
 

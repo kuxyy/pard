@@ -31,6 +31,8 @@ interface Props {
   onOpenIssue: (nodeId: string) => void;
   /** Another screen (a menu, the palette) has the keys. */
   keysOff: boolean;
+  /** The open PR lands on its checks (an Inbox check alert opened it). */
+  focusChecks?: boolean;
 }
 
 const AUTHORS: readonly { value: AuthorClass | null; label: string }[] = [
@@ -47,7 +49,7 @@ const VISIBLE_CHECKS = 40;
  * The PR list, grouped by state (docs/prd.md › Screens), with the detail over it when a PR is
  * open. `J`/`K` and the arrows move the focus, `Enter` opens, `/` filters, `Esc` goes back.
  */
-export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onOpenIssue, keysOff }: Props) {
+export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onOpenIssue, keysOff, focusChecks = false }: Props) {
   const [filters, setFilters] = useState<PrFilters>(NO_PR_FILTERS);
   const prs = store.pullRequests;
   const agents = useMemo(() => agentLogins(prs.values()), [prs]);
@@ -243,7 +245,15 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
         </div>
       </div>
       {openPr !== undefined && (
-        <PrDetail key={openPr.node_id} pr={openPr} viewer={viewer} onBack={onClose} onOpenIssue={onOpenIssue} keysOff={keysOff} />
+        <PrDetail
+          key={openPr.node_id}
+          pr={openPr}
+          viewer={viewer}
+          onBack={onClose}
+          onOpenIssue={onOpenIssue}
+          keysOff={keysOff}
+          focusChecks={focusChecks}
+        />
       )}
     </div>
   );

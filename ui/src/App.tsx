@@ -11,6 +11,7 @@ import { Main, type SyncFeed } from "./screens/Main.tsx";
 import { Inbox } from "./screens/Inbox.tsx";
 import type { ReleaseFocus } from "./screens/releases.ts";
 import { Actions } from "./screens/Actions.tsx";
+import type { RunFocus } from "./screens/actions.ts";
 import { isEmpty } from "./screens/sources-list.ts";
 import { projectHint, withCreatedProject, type CreatedProject } from "./screens/new-project.ts";
 import { ProjectHint } from "./screens/ProjectHint.tsx";
@@ -151,6 +152,10 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   // The pull requests screen (`G P`) and the PR open in its detail, by key.
   const [prs, setPrs] = useState(false);
   const [openPr, setOpenPr] = useState<string | null>(null);
+  // The open PR lands on its checks: an Inbox check alert opened it.
+  const [prChecks, setPrChecks] = useState(false);
+  // The run an Inbox alert opened on the Actions screen; a new object each time it is opened.
+  const [runFocus, setRunFocus] = useState<RunFocus | null>(null);
   const closePr = useCallback(() => setOpenPr(null), []);
   const [viewer, setViewer] = useState<string | null>(null);
   const signedIn = screen.name === "main" || screen.name === "sources";
@@ -164,6 +169,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   }, [signedIn]);
   const openPrFromIssue = useCallback((key: string) => {
     setPrs(true);
+    setPrChecks(false);
     setOpenPr(key);
   }, []);
   const openIssueFromPr = useCallback(
@@ -197,6 +203,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   const jump = (to: Jump) => {
     if (screen.name !== "main" && screen.name !== "sources" && screen.name !== "actions") return;
     setReleaseFocus(null);
+    setRunFocus(null);
+    setPrChecks(false);
     if (to === "inbox") {
       setInbox(true);
       setPrs(false);
@@ -271,6 +279,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           sources={screen.current}
           store={store.store}
           lastSync={feed.last}
+          focus={runFocus}
           onBack={() => setScreen({ name: "main", current: screen.current })}
         />
       );
@@ -284,6 +293,17 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
             onOpenIssue={(key) => {
               setInbox(false);
               setOpenKey(key);
+            }}
+            onOpenPr={(key, checks) => {
+              setInbox(false);
+              setPrs(true);
+              setOpenPr(key);
+              setPrChecks(checks);
+            }}
+            onOpenRun={(repo, runKey, attempt) => {
+              setInbox(false);
+              setRunFocus({ repo, runKey, attempt });
+              setScreen({ name: "actions", current: screen.current });
             }}
             onOpenRelease={(repo, releaseId) => {
               setInbox(false);
@@ -316,7 +336,11 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
                 loaded={store.loaded}
                 viewer={viewer}
                 open={openPr}
-                onOpen={setOpenPr}
+                focusChecks={prChecks}
+                onOpen={(key) => {
+                  setPrChecks(false);
+                  setOpenPr(key);
+                }}
                 onClose={closePr}
                 onOpenIssue={openIssueFromPr}
                 keysOff={appearanceOpen}

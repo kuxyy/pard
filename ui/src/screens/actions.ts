@@ -33,6 +33,14 @@ export function workflowsForRepo(
 }
 
 /** Filters runs by repository and optional workflow ID, sorted newest first. */
+/** A run an Inbox alert opens on the Actions screen: its repository, store key and attempt. */
+export interface RunFocus {
+  repo: string;
+  /** `owner/name:run_id`, the key of `Store.actionsRuns`. */
+  runKey: string;
+  attempt: number;
+}
+
 export function runsForFilter(
   runs: ReadonlyMap<string, ActionsRun>,
   repo: string | null,

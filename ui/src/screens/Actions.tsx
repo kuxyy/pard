@@ -30,6 +30,7 @@ import {
   validateDispatchInputs,
   workflowsForRepo,
   commandText,
+  type RunFocus,
 } from "./actions.ts";
 import "./Actions.css";
 
@@ -38,12 +39,14 @@ interface Props {
   store: Store;
   /** The last sync's status: a new one means `advance` ended, so the detail is read again. */
   lastSync: SyncStatus | null;
+  /** A run to open at an attempt (an Inbox alert); a new object each time it is opened. */
+  focus?: RunFocus | null;
   onBack: () => void;
 }
 
 type Pane = "workflows" | "runs" | "detail";
 
-export function Actions({ sources, store, lastSync, onBack }: Props) {
+export function Actions({ sources, store, lastSync, focus = null, onBack }: Props) {
   const [repo, setRepo] = useState<string | null>(sources.repos[0] ?? null);
   const workflows = useMemo(() => workflowsForRepo(store.actionsWorkflows, repo), [store.actionsWorkflows, repo]);
   // Index 0 is "All workflows"; the rest follow `workflows`.
@@ -53,6 +56,17 @@ export function Actions({ sources, store, lastSync, onBack }: Props) {
   const [runIndex, setRunIndex] = useState(0);
   const [openRunKey, setOpenRunKey] = useState<string | null>(null);
   const [dispatching, setDispatching] = useState<ActionsWorkflow | null>(null);
+  // An Inbox alert's run: its repository, all workflows, the run open at the alert's attempt.
+  const [focusSeen, setFocusSeen] = useState<RunFocus | null>(null);
+  if (focus !== null && focus !== focusSeen) {
+    setFocusSeen(focus);
+    setRepo(focus.repo);
+    setWorkflowIndex(0);
+    setWorkflowId(null);
+    setOpenRunKey(focus.runKey);
+    const index = runsForFilter(store.actionsRuns, focus.repo, null).findIndex((r) => `${r.repo}:${r.id}` === focus.runKey);
+    setRunIndex(Math.max(index, 0));
+  }
 
   const workflowList = useRef<HTMLUListElement>(null);
   const runList = useRef<HTMLUListElement>(null);
@@ -65,6 +79,11 @@ export function Actions({ sources, store, lastSync, onBack }: Props) {
   useLayoutEffect(() => {
     workflowList.current?.focus();
   }, []);
+
+  // The run an alert opened has the keys in the detail; later the focus follows the keys.
+  useLayoutEffect(() => {
+    if (focusSeen !== null) focusPane("detail");
+  }, [focusSeen, focusPane]);
 
   const now = useNow(runs.some((r) => isRunActive(r.status)));
   const openRun = openRunKey === null ? null : (store.actionsRuns.get(openRunKey) ?? null);
@@ -251,7 +270,14 @@ export function Actions({ sources, store, lastSync, onBack }: Props) {
           }}
         >
           {openRun ? (
-            <RunDetail key={openRunKey} run={openRun} store={store} lastSync={lastSync} now={now} />
+            <RunDetail
+              key={`${openRunKey}@${focusSeen?.runKey === openRunKey ? focusSeen.attempt : "latest"}`}
+              run={openRun}
+              store={store}
+              lastSync={lastSync}
+              now={now}
+              initialAttempt={focusSeen?.runKey === openRunKey ? focusSeen.attempt : undefined}
+            />
           ) : (
             <EmptyState title="No run open" text="Choose a run and press Enter to see its jobs." />
           )}
@@ -339,10 +365,23 @@ function useRunDetail(repo: string, runId: string, attempt: number, logJobId: st
   return { detail, problem, reread: () => setReload((n) => n + 1) };
 }
 
-function RunDetail({ run, store, lastSync, now }: { run: ActionsRun; store: Store; lastSync: SyncStatus | null; now: number }) {
-  const [attempt, setAttempt] = useState(run.attempt);
-  // A newer attempt replaces the summary: follow it unless the user chose an older one.
-  const followLatest = useRef(true);
+function RunDetail({
+  run,
+  store,
+  lastSync,
+  now,
+  initialAttempt,
+}: {
+  run: ActionsRun;
+  store: Store;
+  lastSync: SyncStatus | null;
+  now: number;
+  /** The attempt an Inbox alert named; the latest one otherwise. */
+  initialAttempt?: number;
+}) {
+  const [attempt, setAttempt] = useState(initialAttempt ?? run.attempt);
+  // A newer attempt replaces the summary: follow it unless the user (or an alert) chose an older one.
+  const followLatest = useRef(initialAttempt === undefined || initialAttempt === run.attempt);
   useEffect(() => {
     if (followLatest.current) setAttempt(run.attempt);
   }, [run.attempt]);

@@ -627,6 +627,31 @@ pub(crate) fn read_job(
     })
 }
 
+/// Finds a cached job by its own identity, whatever attempt it belongs to. GitHub gives each
+/// attempt's jobs new IDs, so the job ID names its attempt: M7 knows a check's run and job but
+/// not the attempt (`M7ActionsBridge::lookup_job`).
+pub(crate) fn find_job(
+    conn: &Connection,
+    repo: &RepoRef,
+    run_id: u64,
+    job_id: u64,
+) -> Result<Option<WorkflowJob>, rusqlite::Error> {
+    conn.query_row(
+        "SELECT repo, run_id, run_attempt, id, name, status, conclusion,
+                started_at, completed_at, html_url, steps
+         FROM actions_job
+         WHERE repo = ?1 AND run_id = ?2 AND id = ?3
+         ORDER BY run_attempt DESC LIMIT 1",
+        params![
+            repo.full_name(),
+            i64::try_from(run_id).unwrap_or(i64::MAX),
+            i64::try_from(job_id).unwrap_or(i64::MAX)
+        ],
+        row_to_job,
+    )
+    .optional()
+}
+
 /// Reads all run transitions (failed / stuck) for the chosen repositories, newest first.
 pub(crate) fn read_run_transitions(
     cache_reader: &Reader,

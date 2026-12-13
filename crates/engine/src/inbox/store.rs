@@ -331,7 +331,10 @@ fn upsert_alert(tx: &Connection, row: AlertRowWrite) -> rusqlite::Result<Option<
     }
 }
 
-fn ingest_pr_alert(tx: &Connection, pr: PrAlertInput) -> rusqlite::Result<Option<String>> {
+pub(super) fn ingest_pr_alert(
+    tx: &Connection,
+    pr: PrAlertInput,
+) -> rusqlite::Result<Option<String>> {
     let row = match pr {
         PrAlertInput::AgentPrOpened {
             repo,
@@ -437,7 +440,10 @@ fn ingest_pr_alert(tx: &Connection, pr: PrAlertInput) -> rusqlite::Result<Option
     upsert_alert(tx, row)
 }
 
-fn ingest_pr_check(tx: &Connection, check: PrCheckAlertInput) -> rusqlite::Result<Option<String>> {
+pub(super) fn ingest_pr_check(
+    tx: &Connection,
+    check: PrCheckAlertInput,
+) -> rusqlite::Result<Option<String>> {
     let existing: Option<(Option<String>, i64)> = tx
         .query_row(
             "SELECT active_occurrence, episode
@@ -536,7 +542,10 @@ fn format_check_detail(detail: Option<&FailedCheckDetail>) -> Option<String> {
     }
 }
 
-fn ingest_run_alert(tx: &Connection, run: RunAlertInput) -> rusqlite::Result<Option<String>> {
+pub(super) fn ingest_run_alert(
+    tx: &Connection,
+    run: RunAlertInput,
+) -> rusqlite::Result<Option<String>> {
     let reason = match run.kind {
         RunAlertKind::Failed => InboxReason::RunFailed,
         RunAlertKind::Stuck => InboxReason::RunStuck,
