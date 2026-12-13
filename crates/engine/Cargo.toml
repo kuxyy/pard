@@ -91,3 +91,7 @@ path = "../../scripts/proof/m4_live_writes.rs"
 [[example]]
 name = "api_proof_part2"
 path = "../../scripts/proof/api_proof_part2.rs"
+
+[[example]]
+name = "idle_probes_proof"
+path = "../../scripts/proof/idle_probes_proof.rs"
