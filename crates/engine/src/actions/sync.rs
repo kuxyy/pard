@@ -100,13 +100,15 @@ pub(crate) async fn read_workflows(
     }
 
     let changed_wf = storage::upsert_workflows(&storage.cache, all_workflows)?;
+    // Keep the ETag only when every workflow fit on page 1 (so a change on page 2 can't hide
+    // behind a page-1 304).
     replica::save_cursor(
         &storage.cache,
         READER_WORKFLOWS,
         scope_key,
         Cursor {
             since: None,
-            etag: first_etag,
+            etag: if page_num == 1 { first_etag } else { None },
             etag_page: None,
         },
     )?;
@@ -861,7 +863,74 @@ impl ActionsDemandHub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::GithubError;
+    use crate::actions::model::{Workflow, WorkflowState};
+    use crate::github::{ACTIONS_PER_PAGE, FakeGithub, GithubError};
+
+    fn put_workflows(github: &FakeGithub, repo: &RepoRef, count: u64) {
+        for id in 1..=count {
+            github.put_workflow(Workflow {
+                id,
+                node_id: format!("W_{id}"),
+                repo: repo.clone(),
+                name: format!("Workflow {id}"),
+                path: format!(".github/workflows/w{id}.yml"),
+                state: WorkflowState::Active,
+                dispatchable: false,
+                html_url: String::new(),
+                updated_at: "2026-12-12T10:00:00Z".into(),
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn workflows_on_one_page_keep_the_etag_and_answer_304_for_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = FakeGithub::signed_in("octo");
+        let repo = RepoRef::new("kuxyy", "pard");
+        put_workflows(&github, &repo, 3);
+
+        let first = read_workflows(&github, &storage, &repo, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(first.usage, Usage::rest(1));
+        let cursor =
+            replica::load_cursor(&storage.cache, READER_WORKFLOWS, repo.full_name()).unwrap();
+        assert!(cursor.etag.is_some());
+
+        let idle = read_workflows(&github, &storage, &repo, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(idle.usage, Usage::NONE, "a page-1 304");
+    }
+
+    /// Issue #31: a page-1 ETag covers page 1 only. Kept for a list over one page, a change on
+    /// page 2 would hide behind a page-1 `304`.
+    #[tokio::test]
+    async fn workflows_over_one_page_drop_the_etag_and_read_every_page_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = FakeGithub::signed_in("octo");
+        let repo = RepoRef::new("kuxyy", "pard");
+        put_workflows(&github, &repo, ACTIONS_PER_PAGE as u64 + 1);
+
+        let first = read_workflows(&github, &storage, &repo, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(first.usage, Usage::rest(2));
+        let cursor =
+            replica::load_cursor(&storage.cache, READER_WORKFLOWS, repo.full_name()).unwrap();
+        assert_eq!(cursor.etag, None, "page 1's ETag does not cover page 2");
+
+        let again = read_workflows(&github, &storage, &repo, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(
+            again.usage,
+            Usage::rest(2),
+            "no ETag is sent, so both pages are read"
+        );
+    }
 
     #[test]
     fn a_runs_read_failing_after_it_spent_keeps_the_spend() {

@@ -1009,6 +1009,17 @@ pub(crate) fn has_cursor(
     })
 }
 
+/// Whether `cache.db` holds at least one open issue of the repository `repo` (its full name).
+pub(crate) fn has_open_issue(cache: &Writer, repo: String) -> Result<bool, DbError> {
+    cache.call(move |c| {
+        c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM issue WHERE repo = ?1 AND state = ?2)",
+            params![repo, IssueState::Open.as_str()],
+            |r| r.get(0),
+        )
+    })
+}
+
 pub(crate) fn save_cursor(
     cache: &Writer,
     reader: &'static str,
