@@ -19,7 +19,12 @@ export const COLOR_TOKEN_VARS = new Set(
   Object.keys(defaultTheme.colors).map((token) => `--${token.replaceAll("/", "-")}`),
 );
 export const FONT_TOKEN_VARS = new Set(["--font-ui", "--font-mono"]);
-export const ALL_TOKEN_VARS = new Set([...COLOR_TOKEN_VARS, ...FONT_TOKEN_VARS]);
+// Whole `box-shadow` values, not colors: they go in no other color property.
+const SHADOWS_PATH = resolve(dirname(THEME_PATH), "shadows.json");
+export const SHADOW_TOKEN_VARS = new Set(
+  Object.keys(JSON.parse(readFileSync(SHADOWS_PATH, "utf8")).dark).map((token) => `--${token.replaceAll("/", "-")}`),
+);
+export const ALL_TOKEN_VARS = new Set([...COLOR_TOKEN_VARS, ...FONT_TOKEN_VARS, ...SHADOW_TOKEN_VARS]);
 
 const TOKEN_PREFIXES = [
   "--bg-",
@@ -31,6 +36,7 @@ const TOKEN_PREFIXES = [
   "--priority-",
   "--check-",
   "--font-",
+  "--shadow-",
 ];
 
 const COLOR_CSS_PROPS = new Set([
@@ -156,7 +162,8 @@ export const noLiteralColorsCss = {
               reportedUnknownFontVar = true;
             }
           } else if (isColorProp) {
-            if (!COLOR_TOKEN_VARS.has(varName)) {
+            const shadow = property === "box-shadow" && SHADOW_TOKEN_VARS.has(varName);
+            if (!COLOR_TOKEN_VARS.has(varName) && !shadow) {
               context.report({ node, message: unknownTokenMessage(varName) });
             }
           } else if (isTokenNamespace(varName) && !ALL_TOKEN_VARS.has(varName)) {

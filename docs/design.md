@@ -309,6 +309,19 @@ New icons the scope needs:
 
 The ids marked "in" and the kit's full icon list still need one Figma read: list the `COMPONENT`s of 16 px or less on `8:2`.
 
+## Shadows
+
+Elevation tokens, read from the kit's Shadows (`14:136`) on 2026-12-13, as `x y blur spread color`. The values live in `ui/src/themes/shadows.json`. They are not part of a theme file and not editable: every theme, built in or custom, takes those of its kind, dark or light. The 0.5 px outlines stay: in dark themes the outline separates, the shadow adds depth. Rows, list groups, the sidebar and confirmations written into the page have none. The list a native `<select>` opens is drawn by the system and takes no shadow.
+
+| Token | Use | Dark | Light |
+|---|---|---|---|
+| `shadow/raised` | Primary button | `0 1 2 0 #00000017` | `0 1 2 0 #0000000F` |
+| `shadow/tooltip` | Tooltips | `0 2 4 0 #0000001A` | `0 2 4 0 #00000014` |
+| `shadow/menu` | Menus, popovers, the note in a menu's place | `0 4 24 0 #00000033` | `0 4 24 0 #0000001F` |
+| `shadow/dialog` | Command palette, Appearance editor, new-issue and discard dialogs | `0 16 70 0 #00000080` | `0 16 70 0 #00000038` |
+
+The kit's 120 px background blur behind the command bar is not used.
+
 ## Component measurements
 
 - **Board.** Status columns have a 40 px heading, a count, and a vertically virtualized stack of 104 px cards with 8 px gaps. Four columns fit at 1200 px. Smaller windows scroll horizontally and the filter bar wraps. Focus uses the accent outline, selection uses a check.
@@ -363,7 +376,7 @@ The file is still a copy of the reference kit. To turn it into the app's design 
 2. **Typography.** Today there are 18 text styles in Inter. Switch the family to Geist and add Geist Mono for issue numbers, keys and code. Revisit the 100% line heights.
 3. **Icons.** The status, priority and navigation icons are the kit's. Follow the curation in "Icons".
 4. **Radii and spacing.** Today they are loose values. Create number variables (radius 3, 4, 6; spacing 4, 6, 8, 12, 16) and bind the components.
-5. **Shadows.** Keep the four (button, tooltip, menu, palette), without the glow on the destructive button.
+5. **Shadows.** Bind the components to the four elevations in "Shadows", without the glow on the destructive button.
 6. **Sample text.** Replace "My Workspace" and the `MY-4` numbers with the app's format (`repository#123`).
 7. **Pages.** Delete "Thumbnail" and "To Do", or reuse one as "Themes" (one screen in each mode).
 

@@ -275,6 +275,7 @@ p {
 .button.primary {
   background: var(--accent);
   color: var(--accent-text);
+  box-shadow: var(--shadow-raised);
 }
 
 .button.secondary {
@@ -1057,6 +1058,7 @@ input.checkbox:focus-visible {
   border: 0.5px solid var(--border-strong);
   border-radius: 6px;
   background: var(--bg-elevated);
+  box-shadow: var(--shadow-menu);
 }
 
 .menu-heading {
@@ -1862,6 +1864,7 @@ input.checkbox:focus-visible {
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 18px;
+  box-shadow: var(--shadow-menu);
 }
 
 /* The detail's status and priority: the value itself opens the menu; its hover hangs outside. */
@@ -2040,6 +2043,7 @@ input.checkbox:focus-visible {
   border: 0.5px solid var(--border-strong);
   border-radius: 8px;
   background: var(--bg-elevated);
+  box-shadow: var(--shadow-dialog);
 }
 
 .new-issue-head {
@@ -2095,6 +2099,7 @@ input.checkbox:focus-visible {
   border-radius: 8px;
   background: var(--bg-elevated);
   font-size: 13px;
+  box-shadow: var(--shadow-dialog);
 }
 
 /* A 24 px property chip (design.md › Property chips) holding a native menu. */

@@ -4,6 +4,7 @@ import type { AppearanceView_Serialize, UserThemeView } from "../ipc/bindings.ts
 import {
   BUILT_IN_THEMES,
   COLOR_TOKENS,
+  applyShadows,
   DEFAULT_FONTS,
   DEFAULT_THEME,
   cssVar,
@@ -246,6 +247,7 @@ export function applyAppearance(
   }
   root.style.setProperty(cssVar("font/ui"), resolved.uiFont);
   root.style.setProperty(cssVar("font/mono"), resolved.monoFont);
+  applyShadows(resolved.theme.kind, root);
   root.style.colorScheme = resolved.theme.kind;
   return resolved;
 }
@@ -267,7 +269,9 @@ export function applyLiveThemePreview(
   }
   root.style.setProperty(cssVar("font/ui"), formatFontStack(fonts.ui_font, "ui"));
   root.style.setProperty(cssVar("font/mono"), formatFontStack(fonts.mono_font, "mono"));
-  root.style.colorScheme = editing.kind === "light" || editing.kind === "dark" ? editing.kind : fallback.kind;
+  const kind = editing.kind === "light" || editing.kind === "dark" ? editing.kind : fallback.kind;
+  applyShadows(kind, root);
+  root.style.colorScheme = kind;
 }
 
 /** Maps a theme's color tokens to CSS custom property declarations for miniature preview cards. */

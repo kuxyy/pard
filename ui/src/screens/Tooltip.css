@@ -20,6 +20,7 @@
   flex-direction: column;
   justify-content: center;
   gap: 2px;
+  box-shadow: var(--shadow-tooltip);
   min-height: 27px;
   width: max-content;
   max-width: min(360px, calc(100vw - 8px));
@@ -52,6 +53,7 @@
   max-width: min(280px, calc(100vw - 8px));
   max-height: calc(100vh - 56px);
   overflow-y: auto;
+  box-shadow: var(--shadow-menu);
   padding: 8px 10px;
   border-radius: 6px;
   overflow-wrap: anywhere;
