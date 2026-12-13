@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use crate::actions::model::{RunConclusion, RunStatus, WorkflowJob};
 use crate::db::{Storage, Writer};
 use crate::github::{
-    Github, GithubError, PR_DEFAULT_PER_PAGE, PR_FALLBACK_PER_PAGE, PrDetailQuery,
+    Conditional, Github, GithubError, PR_DEFAULT_PER_PAGE, PR_FALLBACK_PER_PAGE, PrDetailQuery,
     PullRequestsQuery, Usage,
 };
 use crate::model::RepoRef;
@@ -19,9 +19,18 @@ use crate::sync::{OnPage, PartialRead, Read, SoFar, SyncError};
 pub(crate) const PR_READER: &str = "pull_requests";
 pub(crate) const CHECKS_READER: &str = "pr_checks";
 
+/// Where the pull request probe's `ETag` is kept: a cursor of its own per repository, saved
+/// with the list's watermark at the end of a full read.
+const PR_PROBE_READER: &str = "pr_probe";
+
 /// Pull request list Reader: pages by descending `UPDATED_AT` through the previous watermark
 /// (including ties), deduplicates by ID, retries 502/504 at the same cursor with a smaller page
 /// (50 → 20), and advances the durable watermark only after all required pages succeed.
+///
+/// It starts with a REST probe of the repository's pull requests (`ETag`): a `304` ends the
+/// read for free, with no GraphQL point, so an unchanged repository costs nothing. The probe's
+/// `ETag` is the one taken before the pages and is saved only with the watermark, so a change
+/// made while they are read, or a read that failed part way, is read again next time.
 pub(crate) async fn read_pull_requests(
     github: &dyn Github,
     cache: &Writer,
@@ -29,12 +38,24 @@ pub(crate) async fn read_pull_requests(
     on_page: OnPage<'_>,
 ) -> Result<Read, SyncError> {
     let scope_key = repo.full_name();
+    let probe = replica::load_cursor(cache, PR_PROBE_READER, scope_key.clone())?;
+    let answer = github.probe_pull_requests(repo.clone(), probe.etag).await?;
+    let mut usage = answer.usage;
+    let probed_etag = match answer.value {
+        Conditional::NotModified => {
+            return Ok(Read {
+                changed: Changed::default(),
+                usage,
+            });
+        }
+        Conditional::Modified { etag, .. } => etag,
+    };
+
     let cursor = replica::load_cursor(cache, PR_READER, scope_key.clone())?;
     let watermark = cursor.since.clone();
 
     let mut after: Option<String> = None;
     let mut per_page = PR_DEFAULT_PER_PAGE;
-    let mut usage = Usage::NONE;
     let mut seen_ids = HashSet::new();
     let mut collected: Vec<RemotePullRequest> = Vec::new();
     let mut newest_updated: Option<String> = watermark.clone();
@@ -98,11 +119,20 @@ pub(crate) async fn read_pull_requests(
     replica::save_cursor(
         cache,
         PR_READER,
-        scope_key,
+        scope_key.clone(),
         Cursor {
             since: newest_updated,
             etag: None,
             etag_page: None,
+        },
+    )?;
+    replica::save_cursor(
+        cache,
+        PR_PROBE_READER,
+        scope_key,
+        Cursor {
+            etag: probed_etag,
+            ..Cursor::default()
         },
     )?;
 
@@ -465,6 +495,268 @@ mod tests {
             started_at: None,
             completed_at: None,
         }
+    }
+
+    /// Pull request `number` of `repo()`, by someone else, updated at `minute` of 2026-12-09.
+    fn pr(number: u64, minute: u32) -> RemotePullRequest {
+        use crate::prs::{
+            CheckRollupState, MergeEligibility, MergeMethod, PrAuthor, PrState, ReviewDecision,
+        };
+        RemotePullRequest {
+            node_id: format!("PR_{number}"),
+            repo: repo(),
+            repo_id: "R_pard".into(),
+            number,
+            title: format!("PR #{number}"),
+            body: String::new(),
+            author: PrAuthor {
+                login: "someone".into(),
+                avatar_url: String::new(),
+                is_bot: false,
+            },
+            labels: Vec::new(),
+            state: PrState::Open,
+            is_draft: false,
+            head_oid: format!("sha_{number}"),
+            head_ref_name: format!("feat/{number}"),
+            head_ref_id: Some(format!("REF_{number}")),
+            head_repo: Some(repo()),
+            head_repo_id: Some("R_pard".into()),
+            base_ref_name: "main".into(),
+            is_head_default_branch: false,
+            head_branch_deleted: false,
+            default_merge_method: MergeMethod::Squash,
+            review_decision: ReviewDecision::None,
+            requested_reviewers: Vec::new(),
+            check_rollup: CheckRollupState::Success,
+            merge_eligibility: MergeEligibility::Mergeable,
+            closing_issue_ids: Vec::new(),
+            url: String::new(),
+            created_at: "2026-12-09T00:00:00Z".into(),
+            updated_at: format!("2026-12-09T00:{minute:02}:00Z"),
+            merged_at: None,
+            closed_at: None,
+        }
+    }
+
+    /// A GitHub with `prs` pull requests in `repo()`, and a clock an hour after them for writes.
+    fn github_with_prs(prs: u64) -> FakeGithub {
+        let github = FakeGithub::signed_in("octo");
+        github.set_clock(std::sync::Arc::new(crate::clock::FakeClock::at(Timestamp(
+            1_796_778_000_000, // 2026-12-09 01:00 UTC
+        ))));
+        github.put_repo(repo());
+        for n in 1..=prs {
+            github.put_pr(pr(n, u32::try_from(n).unwrap()));
+        }
+        github
+    }
+
+    async fn read_prs(github: &FakeGithub, storage: &Storage) -> Result<Read, SyncError> {
+        read_pull_requests(github, &storage.cache, &repo(), &|_| {}).await
+    }
+
+    fn list_calls(github: &FakeGithub) -> usize {
+        github.count_calls_since(0, |c| c == "list_pull_requests")
+    }
+
+    const PROBE_AND_ONE_PAGE: Usage = Usage {
+        rest_requests: 1,
+        graphql_points: 1,
+    };
+
+    /// Issue #29: the probe answers `304` for free while no pull request changed, so the
+    /// GraphQL list is read only after a change.
+    #[tokio::test]
+    async fn the_first_read_probes_then_lists_and_an_unchanged_repeat_is_free() {
+        let storage = Storage::open_in_memory().unwrap();
+        let github = github_with_prs(3);
+
+        let first = read_prs(&github, &storage).await.unwrap();
+        assert_eq!(first.changed.pull_requests.len(), 3);
+        assert_eq!(
+            first.usage, PROBE_AND_ONE_PAGE,
+            "the probe's 200, then one page"
+        );
+        assert_eq!(
+            github.calls(),
+            ["probe_pull_requests", "list_pull_requests"]
+        );
+
+        for _ in 0..3 {
+            let idle = read_prs(&github, &storage).await.unwrap();
+            assert!(idle.changed.is_empty());
+            assert_eq!(idle.usage, Usage::NONE, "a 304 is free");
+        }
+        assert_eq!(list_calls(&github), 1, "no GraphQL read while unchanged");
+    }
+
+    /// Every kind of pull request change moves its `updated_at` on GitHub, and with it the
+    /// probe's `ETag`: each one is read, and the read after it is free again.
+    #[tokio::test]
+    async fn every_pull_request_change_is_read_after_the_probe() {
+        use crate::github::{MergePrRequest, NewPrReview};
+        use crate::prs::{MergeMethod, PrState, ReviewEvent};
+
+        let storage = Storage::open_in_memory().unwrap();
+        let github = github_with_prs(3);
+        read_prs(&github, &storage).await.unwrap();
+
+        let mut edited = pr(2, 30);
+        edited.title = "Edited on GitHub".into();
+        let mut closed = pr(3, 31);
+        closed.state = PrState::Closed;
+        closed.closed_at = Some(closed.updated_at.clone());
+        // A new pull request, an edit, a close.
+        for changed in [pr(4, 20), edited, closed] {
+            let id = changed.node_id.clone();
+            github.put_pr(changed);
+            let read = read_prs(&github, &storage).await.unwrap();
+            assert_eq!(read.changed.pull_requests, [id]);
+            assert_eq!(read.usage, PROBE_AND_ONE_PAGE);
+            assert_eq!(
+                read_prs(&github, &storage).await.unwrap().usage,
+                Usage::NONE
+            );
+        }
+
+        github.set_pr_draft("PR_1".into(), true).await.unwrap();
+        let drafted = read_prs(&github, &storage).await.unwrap();
+        assert_eq!(drafted.changed.pull_requests, ["PR_1"]);
+        assert_eq!(
+            read_prs(&github, &storage).await.unwrap().usage,
+            Usage::NONE
+        );
+
+        github
+            .submit_pr_review(NewPrReview {
+                pr_id: "PR_2".into(),
+                head_oid: "sha_2".into(),
+                event: ReviewEvent::Approve,
+                body: String::new(),
+            })
+            .await
+            .unwrap();
+        let reviewed = read_prs(&github, &storage).await.unwrap();
+        assert_eq!(reviewed.changed.pull_requests, ["PR_2"]);
+        assert_eq!(
+            read_prs(&github, &storage).await.unwrap().usage,
+            Usage::NONE
+        );
+
+        github
+            .merge_pr(MergePrRequest {
+                pr_id: "PR_4".into(),
+                expected_head_oid: "sha_4".into(),
+                method: MergeMethod::Squash,
+            })
+            .await
+            .unwrap();
+        let merged = read_prs(&github, &storage).await.unwrap();
+        assert_eq!(merged.changed.pull_requests, ["PR_4"]);
+        assert_eq!(
+            read_prs(&github, &storage).await.unwrap().usage,
+            Usage::NONE
+        );
+    }
+
+    /// A check finishing does not move `PR.updatedAt` on GitHub (api-proof.md › Part 2), so it
+    /// does not move the probe either: the head-check Reader covers it.
+    #[tokio::test]
+    async fn a_check_finishing_leaves_the_probe_unchanged() {
+        let storage = Storage::open_in_memory().unwrap();
+        let github = github_with_prs(1);
+        read_prs(&github, &storage).await.unwrap();
+
+        let mut failing = pr(1, 1);
+        failing.check_rollup = crate::prs::CheckRollupState::Failure;
+        github.put_pr(failing);
+        github.put_pr_checks(repo(), "sha_1", vec![check()]);
+
+        let read = read_prs(&github, &storage).await.unwrap();
+        assert_eq!(read.usage, Usage::NONE);
+        assert_eq!(list_calls(&github), 1);
+    }
+
+    #[tokio::test]
+    async fn an_empty_repository_is_free_until_its_first_pull_request() {
+        let storage = Storage::open_in_memory().unwrap();
+        let github = github_with_prs(0);
+
+        let first = read_prs(&github, &storage).await.unwrap();
+        assert!(first.changed.is_empty());
+        assert_eq!(first.usage, PROBE_AND_ONE_PAGE);
+        for _ in 0..2 {
+            assert_eq!(
+                read_prs(&github, &storage).await.unwrap().usage,
+                Usage::NONE
+            );
+        }
+
+        github.put_pr(pr(1, 5));
+        let opened = read_prs(&github, &storage).await.unwrap();
+        assert_eq!(opened.changed.pull_requests, ["PR_1"]);
+        assert_eq!(opened.usage, PROBE_AND_ONE_PAGE);
+    }
+
+    /// The probe's `ETag` is saved only with the watermark: a list that fails after a `200`
+    /// keeps the probe's spend, and the next read lists again instead of answering `304`.
+    #[tokio::test]
+    async fn a_list_that_fails_after_the_probe_is_retried_by_the_next_read() {
+        let storage = Storage::open_in_memory().unwrap();
+        let github = github_with_prs(2);
+        read_prs(&github, &storage).await.unwrap();
+        let saved =
+            replica::load_cursor(&storage.cache, PR_PROBE_READER, repo().full_name()).unwrap();
+
+        github.put_pr(pr(3, 10));
+        // Every page size fails with 502/504, the smaller retry included.
+        github.fail_pr_page_over(repo(), 0);
+        match read_prs(&github, &storage).await {
+            Err(SyncError::Partial(partial)) => {
+                assert!(matches!(
+                    partial.error,
+                    SyncError::Github(GithubError::GatewayTimeout(_))
+                ));
+                assert_eq!(
+                    partial.read.usage,
+                    Usage::rest(1),
+                    "the probe's 200 still counts"
+                );
+                assert!(partial.read.changed.is_empty());
+            }
+            other => panic!("expected a partial read, got {other:?}"),
+        }
+        assert_eq!(
+            replica::load_cursor(&storage.cache, PR_PROBE_READER, repo().full_name()).unwrap(),
+            saved,
+            "the probe cursor did not move"
+        );
+
+        github.fail_pr_page_over(repo(), 100);
+        let retried = read_prs(&github, &storage).await.unwrap();
+        assert_eq!(retried.changed.pull_requests, ["PR_3"]);
+        assert_eq!(retried.usage, PROBE_AND_ONE_PAGE);
+        assert_eq!(
+            read_prs(&github, &storage).await.unwrap().usage,
+            Usage::NONE
+        );
+    }
+
+    /// The probe's `ETag` is the one taken before the pages, so a change made while they are
+    /// read is seen by the next read.
+    #[tokio::test]
+    async fn a_change_made_during_the_list_is_seen_by_the_next_read() {
+        let storage = Storage::open_in_memory().unwrap();
+        let github = github_with_prs(2);
+        read_pull_requests(&github, &storage.cache, &repo(), &|_| {
+            github.put_pr(pr(1, 40));
+        })
+        .await
+        .unwrap();
+
+        let next = read_prs(&github, &storage).await.unwrap();
+        assert_eq!(next.changed.pull_requests, ["PR_1"]);
     }
 
     /// The Actions Readers already hold the completed job: its failed steps come from

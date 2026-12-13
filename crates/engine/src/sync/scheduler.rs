@@ -446,7 +446,15 @@ impl Scheduler {
     /// Budget holding its limit.
     fn held_until(&self, scope: &Scope, now: Timestamp) -> Option<Timestamp> {
         let paused = self.paused.get(scope).copied().filter(|until| *until > now);
-        paused.max(self.budget.held_until(scope.resource(), now))
+        // The pull request list starts with a REST probe before its GraphQL pages: it waits
+        // for both limits.
+        let probe = match scope {
+            Scope::PullRequests(_) => self.budget.held_until(RateResource::Rest, now),
+            _ => None,
+        };
+        paused
+            .max(self.budget.held_until(scope.resource(), now))
+            .max(probe)
     }
 
     /// Takes the adapter's latest rate-limit readings. Returns those that said something new.
@@ -1138,6 +1146,32 @@ mod tests {
         w.clock.advance(reset.0 - w.clock.now().0);
         w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(links_calls(&w), 1, "read at the reset");
+    }
+
+    /// The pull request list spends REST on its probe before GraphQL on its pages: an empty
+    /// REST limit holds it too, though GraphQL has room.
+    #[tokio::test]
+    async fn an_empty_rest_limit_holds_the_pull_request_list_until_the_reset() {
+        let mut w = world(1, 5);
+        let mut scopes = w.scheduler.scopes.clone();
+        scopes.push(Scope::PullRequests(repo(0)));
+        w.scheduler.set_scopes(scopes);
+        let reset = Timestamp(START.0 + 30 * MINUTE_MS);
+        w.github
+            .set_rate_limit(reading(RateResource::Rest, 0, reset));
+        let probes = |w: &World| {
+            w.github.count_calls_since(0, |c| {
+                c == "probe_pull_requests" || c == "list_pull_requests"
+            })
+        };
+        // The issues read brings the reading; the pull request list is the last scope.
+        let advanced = w.scheduler.advance(&w.storage, Attention::Focused).await;
+        assert_eq!(probes(&w), 0, "REST has nothing left");
+        assert!(advanced.failed.is_empty());
+
+        w.clock.advance(reset.0 - w.clock.now().0);
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
+        assert_eq!(probes(&w), 2, "the probe and the list, at the reset");
     }
 
     #[tokio::test]

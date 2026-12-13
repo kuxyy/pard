@@ -1859,8 +1859,8 @@ mod tests {
             // 7 pages, the Project probe its first read starts with, 1 notifications page, the
             // first page of releases, tags and milestones (milestone 10), the Actions reads
             // (workflows, runs, in-progress runs, queued runs), which the progress leaves out,
-            // and one PR list page (milestone 7).
-            Usage::rest(12 + 4).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS + 1)),
+            // and the PR probe and one PR list page (milestone 7).
+            Usage::rest(12 + 4 + 1).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS + 1)),
             "progress costs no call"
         );
 
