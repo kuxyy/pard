@@ -7,7 +7,8 @@
 //! checked on its own:
 //!
 //! - A Reader with a REST `ETag` (issues, comments, Project items, notifications, releases, tags,
-//!   milestones, workflows, runs) spends nothing once warm: its reads are free `304`s.
+//!   milestones, workflows, runs, pull requests) spends nothing once warm: its reads are free
+//!   `304`s.
 //! - A call that still spends while nothing changes is listed in `ALLOWED`, with the reason no
 //!   free probe exists yet and the most it may spend per read. Anything else that spends fails
 //!   the test.
@@ -102,34 +103,18 @@ impl Allowed {
 /// Every call allowed to spend while idle. Tighten an entry when its Reader gets a free probe;
 /// add one only with a reason proven in docs/api-proof.md.
 const ALLOWED: &[Allowed] = &[
-    // TODO(#29): a conditional REST `ETag` probe before the GraphQL list makes an idle read a
-    // free `304`; then remove this entry.
-    Allowed {
-        calls: &["list_pull_requests"],
-        max_per_call: Usage {
-            graphql_points: 1,
-            rest_requests: 0,
-        },
-        scopes: REPOS,
-        focused_ms: 2 * MINUTE,
-        background_ms: 10 * MINUTE,
-        reason: "PR list is GraphQL ordered by UPDATED_AT with no conditional request: one \
-                 page (1 point) per repository per read even when no PR moved",
-    },
-    // TODO(#28): one `nodes(ids:)` request for the open PRs of every repository (up to 50 per
-    // point); then `scopes` becomes 1.
     Allowed {
         calls: &["read_pr_head_checks"],
         max_per_call: Usage {
             graphql_points: 1,
             rest_requests: 0,
         },
-        scopes: REPOS,
+        scopes: 1,
         focused_ms: 50 * SECOND,
         background_ms: 10 * MINUTE,
         reason: "a check's completion moves neither the PR's updatedAt nor /events \
-                 (api-proof.md, part 2), so heads are read again on a short interval; one \
-                 request per repository today",
+                 (api-proof.md, part 2), so watched open PR heads are batched across all chosen \
+                 repositories via nodes(ids:) (up to 50 PRs per point, issue #28)",
     },
     Allowed {
         calls: &["list_issue_links"],
@@ -186,7 +171,7 @@ const EXPECTED: &[&str] = &[
     "list_milestones",
     "list_workflows",
     "list_workflow_runs",
-    "list_pull_requests",
+    "probe_pull_requests",
     "read_pr_head_checks",
 ];
 
@@ -201,6 +186,8 @@ const FREE_WHEN_IDLE: &[&str] = &[
     "list_workflows",
     "list_workflow_runs",
     "get_workflow_run",
+    "probe_pull_requests",
+    "list_pull_requests",
 ];
 
 /// The Reader a call belongs to, for the report.
@@ -216,7 +203,7 @@ fn reader_of(call: &str) -> &str {
         "list_milestones" => "milestones",
         "list_workflows" => "actions workflows",
         "list_workflow_runs" | "get_workflow_run" | "list_run_jobs" => "actions runs",
-        "list_pull_requests" => "pull requests",
+        "probe_pull_requests" | "list_pull_requests" => "pull requests",
         "read_pr_head_checks" | "read_actions_job_steps" => "pr checks",
         other => other,
     }
@@ -308,6 +295,7 @@ impl Github for Recording {
         rerun_workflow_run(rerun: RerunWorkflowCall) -> ();
         cancel_workflow_run(repo: RepoRef, run_id: u64) -> ();
         get_job_log_redirect(repo: RepoRef, job_id: u64) -> String;
+        probe_pull_requests(repo: RepoRef, etag: Option<String>) -> Conditional<()>;
         list_pull_requests(query: PullRequestsQuery) -> PullRequestsPage;
         read_pr_head_checks(pr_ids: Vec<String>) -> Vec<PrHeadChecks>;
         read_pr_detail_collection(query: PrDetailQuery) -> PrDetailCollectionPage;
