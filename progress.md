@@ -55,7 +55,7 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 
 ## Milestones 7–10
 
-The integration branch `kuxyy/contracts-m7-m10` brings together PRs, checks, Inbox, Actions and Releases. Offline verification at e416ec2 passed the engine and app suites, 329 UI tests and 149 browser tests. The unified simulated day peaked at 173 REST requests and 1,148 GraphQL points per hour across ten repositories.
+The integration branch `kuxyy/contracts-m7-m10` brings together PRs, checks, Inbox, Actions and Releases, including the post-integration audit fixes. Offline verification passed `cargo fmt`, `cargo clippy -- -D warnings`, 448 engine unit + 31 integration tests, 24 app tests, 336 UI unit tests and 162 browser tests. The unified simulated day peaked at 173 REST requests and 1,148 GraphQL points per hour across ten repositories.
 
 ## Next step
 

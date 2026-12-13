@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { commands, events, type AppInfo, type PriorityIconsView, type SourcesView } from "./ipc/bindings.ts";
 import { problemText, useEvent } from "./ipc/use-event.ts";
 import { SignIn } from "./screens/SignIn.tsx";
+import { EmptyState } from "./screens/EmptyState.tsx";
 import { Sources } from "./screens/Sources.tsx";
 import { Main, type SyncFeed } from "./screens/Main.tsx";
 import { Inbox } from "./screens/Inbox.tsx";
@@ -241,7 +242,11 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
 
   switch (screen.name) {
     case "starting":
-      return <main className="screen" aria-busy="true" />;
+      return (
+        <main className="screen" aria-busy="true">
+          <EmptyState title="Starting pard" text="Checking your account." />
+        </main>
+      );
     case "signed-out":
       return <SignIn key={attempt} info={info} problem={screen.problem} />;
     case "sources":
