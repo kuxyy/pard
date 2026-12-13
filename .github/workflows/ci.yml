@@ -6,6 +6,17 @@ on:
     branches: [main]
 
 jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Self-test secret and private .env blocker
+        run: sh scripts/check-secrets.sh --self-test
+      - name: Check tracked files and PR commit messages for secrets or private .env files
+        run: sh scripts/check-secrets.sh --ci "origin/${{ github.base_ref }}"
+
   rust:
     name: rust (${{ matrix.os }})
     strategy:
