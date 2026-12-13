@@ -200,12 +200,17 @@
 }
 
 .popover .initial-read {
-  width: 262px;
+  width: 338px;
   margin: 0;
   font-size: 12px;
 }
 
-/* The popover is narrow: a scope's name wraps instead of being cut. */
+/* A scope's row holds a name and its counts: wider than a text popover, and a long name wraps
+   instead of being cut. */
+.popover:has(.initial-read) {
+  max-width: min(360px, calc(100vw - 16px));
+}
+
 .popover .initial-read-what {
   white-space: normal;
 }
