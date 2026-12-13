@@ -14,7 +14,7 @@ use super::model::{
     ActionsCommandKind, ActionsCommandState, ActionsCommandStatus, RerunMode, RunConclusion,
     WorkflowDispatchSchema,
 };
-use super::storage;
+use super::storage::{self, QueueSettle};
 use crate::clock::Timestamp;
 use crate::db::{DbError, Storage};
 use crate::github::{Github, GithubError, RerunWorkflowCall, Usage, WorkflowDispatchCall};
@@ -163,11 +163,11 @@ pub(crate) fn propose_dispatch(
     });
     let payload = serde_json::to_string(&mutation)
         .map_err(|e| ActionError::Invalid(format!("could not serialize dispatch: {e}")))?;
-    let id = write_queue::enqueue(&storage.state, payload)?;
-    storage::save_command_status(
+    let id = storage::enqueue_command(
         &storage.state,
+        payload,
         ActionsCommandStatus {
-            action_id: id.0,
+            action_id: 0,
             repo,
             workflow_id: Some(workflow_id),
             run_id: None,
@@ -212,11 +212,11 @@ pub(crate) fn propose_rerun(
     });
     let payload = serde_json::to_string(&mutation)
         .map_err(|e| ActionError::Invalid(format!("could not serialize rerun: {e}")))?;
-    let id = write_queue::enqueue(&storage.state, payload)?;
-    storage::save_command_status(
+    let id = storage::enqueue_command(
         &storage.state,
+        payload,
         ActionsCommandStatus {
-            action_id: id.0,
+            action_id: 0,
             repo,
             workflow_id: None,
             run_id: Some(run_id),
@@ -249,11 +249,11 @@ pub(crate) fn propose_cancel(
     });
     let payload = serde_json::to_string(&mutation)
         .map_err(|e| ActionError::Invalid(format!("could not serialize cancel: {e}")))?;
-    let id = write_queue::enqueue(&storage.state, payload)?;
-    storage::save_command_status(
+    let id = storage::enqueue_command(
         &storage.state,
+        payload,
         ActionsCommandStatus {
-            action_id: id.0,
+            action_id: 0,
             repo,
             workflow_id: None,
             run_id: Some(run_id),
@@ -364,15 +364,14 @@ pub(crate) async fn send_actions_mutation(
     };
 
     if let Err(err) = precheck {
-        let reason = err.to_string();
-        write_queue::reject(&storage.state, id, reason.clone())?;
-        storage::update_command_state(
+        storage::settle_command(
             &storage.state,
-            id.0,
+            id,
+            QueueSettle::Reject,
             ActionsCommandState::Rejected {
-                reason: reason.clone(),
+                reason: err.to_string(),
             },
-            now,
+            Some(now),
         )?;
         let mut changed = Changed::default();
         changed.actions_commands.push(id.0.to_string());
@@ -417,12 +416,12 @@ pub(crate) async fn send_actions_mutation(
     match result {
         Ok(metered) => {
             // An empty acknowledgement confirms only the requested operation; never synthesize a run.
-            write_queue::remove(&storage.state, id)?;
-            storage::update_command_state(
+            storage::settle_command(
                 &storage.state,
-                id.0,
+                id,
+                QueueSettle::Remove,
                 ActionsCommandState::Accepted,
-                now,
+                Some(now),
             )?;
             let mut changed = Changed::default();
             changed.actions_commands.push(id.0.to_string());
@@ -434,14 +433,12 @@ pub(crate) async fn send_actions_mutation(
         Err(GithubError::NoAnswer(detail)) => {
             // Never repeat a dispatch/rerun/cancel after a lost response without evidence it failed.
             let reason = format!("No response from GitHub ({detail}); outcome is unknown.");
-            write_queue::remove(&storage.state, id)?;
-            storage::update_command_state(
+            storage::settle_command(
                 &storage.state,
-                id.0,
-                ActionsCommandState::Unknown {
-                    reason: reason.clone(),
-                },
-                now,
+                id,
+                QueueSettle::Remove,
+                ActionsCommandState::Unknown { reason },
+                Some(now),
             )?;
             let mut changed = Changed::default();
             changed.actions_commands.push(id.0.to_string());
@@ -453,15 +450,14 @@ pub(crate) async fn send_actions_mutation(
             | GithubError::Unauthorized),
         ) => Ok(ActionsSendOutcome::Retry { err }),
         Err(err) => {
-            let reason = err.to_string();
-            write_queue::reject(&storage.state, id, reason.clone())?;
-            storage::update_command_state(
+            storage::settle_command(
                 &storage.state,
-                id.0,
+                id,
+                QueueSettle::Reject,
                 ActionsCommandState::Rejected {
-                    reason: reason.clone(),
+                    reason: err.to_string(),
                 },
-                now,
+                Some(now),
             )?;
             let mut changed = Changed::default();
             changed.actions_commands.push(id.0.to_string());
@@ -471,4 +467,29 @@ pub(crate) async fn send_actions_mutation(
             })
         }
     }
+}
+
+/// The reason shown for an Actions command the app was sending when it stopped.
+pub(crate) const CRASH_UNKNOWN_REASON: &str = "The app stopped while sending this command; its outcome is unknown. Check the runs before trying again.";
+
+/// An Actions command found `unknown` in the queue (the app stopped while sending it): its
+/// status becomes `Unknown` and it leaves the queue in one transaction. It is never sent again:
+/// a dispatch or a re-run that reached GitHub would start a second run.
+pub(crate) fn settle_lost(
+    storage: &Storage,
+    id: MutationId,
+    now: Option<Timestamp>,
+) -> Result<Changed, DbError> {
+    storage::settle_command(
+        &storage.state,
+        id,
+        QueueSettle::Remove,
+        ActionsCommandState::Unknown {
+            reason: CRASH_UNKNOWN_REASON.into(),
+        },
+        now,
+    )?;
+    let mut changed = Changed::default();
+    changed.actions_commands.push(id.0.to_string());
+    Ok(changed)
 }

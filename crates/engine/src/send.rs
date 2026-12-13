@@ -360,6 +360,13 @@ impl Mutation {
                 | Mutation::CreateReleaseDraft(_)
                 | Mutation::PublishRelease(_)
                 | Mutation::PostPrComment(_)
+                | Mutation::SubmitPrReview(_)
+                | Mutation::RetryFailedCheck(_)
+                | Mutation::MergePr(_)
+                | Mutation::Actions(
+                    crate::actions::send::ActionsMutation::DispatchWorkflow { .. }
+                        | crate::actions::send::ActionsMutation::RerunWorkflowRun { .. }
+                )
         )
     }
 
@@ -1604,10 +1611,15 @@ pub(crate) fn refused_create(
 
 /// Sends again every entry a crash or a database error left `unknown` whose mutation is
 /// idempotent, in its place in the queue. Runs on open, after `write_queue::recover`, and at the
-/// start of every send. An `unknown` create stays: it is looked up first.
-pub(crate) fn resume(storage: &Storage) -> Result<(), DbError> {
+/// start of every send. An `unknown` create stays: it is looked up first. An `unknown` Actions
+/// command is never sent again: it leaves the queue with an unknown outcome
+/// (`actions::send::settle_lost`), and the commands whose status changed are returned. Any
+/// other write that is not idempotent stays `unknown` for `send_each`, which refuses it with an
+/// unknown outcome instead of sending it again.
+pub(crate) fn resume(storage: &Storage, now: Option<Timestamp>) -> Result<Changed, DbError> {
     let entries = write_queue::entries(&storage.state)?;
     let mut ids = Vec::new();
+    let mut changed = Changed::default();
     for entry in entries {
         if entry.state != write_queue::EntryState::Unknown {
             continue;
@@ -1615,21 +1627,14 @@ pub(crate) fn resume(storage: &Storage) -> Result<(), DbError> {
         match Mutation::parse(&entry.payload) {
             Some(Mutation::Actions(_)) => {
                 // Actions commands whose response was lost on crash are never auto-replayed.
-                write_queue::remove(&storage.state, entry.id)?;
-                crate::actions::storage::update_command_state(
-                    &storage.state,
-                    entry.id.0,
-                    crate::actions::model::ActionsCommandState::Unknown {
-                        reason: "App closed while sending command; outcome is unknown.".into(),
-                    },
-                    Timestamp(0),
-                )?;
+                changed.extend(crate::actions::send::settle_lost(storage, entry.id, now)?);
             }
             Some(m) if m.is_idempotent() => ids.push(entry.id),
             _ => {}
         }
     }
-    write_queue::resend(&storage.state, ids)
+    write_queue::resend(&storage.state, ids)?;
+    Ok(changed)
 }
 
 /// What one [`send_due`] did.
@@ -1894,7 +1899,7 @@ async fn send_each(
     for response in finished {
         sent.changed.extend(response.changed());
     }
-    resume(storage)?;
+    sent.changed.extend(resume(storage, Some(now))?);
     loop {
         if let Some(until) = budget.write_held_until(now) {
             sent.next_wake = Some(until);
@@ -1948,6 +1953,20 @@ async fn send_each(
                         Flow::Stop
                     }
                 }
+                // An Actions command is never sent again: a dispatch or a re-run that reached
+                // GitHub would start a second run. Its outcome is shown as unknown.
+                Mutation::Actions(_) => {
+                    let changed = crate::actions::send::settle_lost(storage, id, Some(now))?;
+                    sent.changed.extend(changed);
+                    Flow::Next
+                }
+                // A review, a check retry or a merge that may have reached GitHub is not sent
+                // again either: the entry is refused with an unknown outcome, so the user checks
+                // the pull request and decides. Refusing it (not parking it) keeps the queue
+                // moving.
+                Mutation::SubmitPrReview(ref m) => lost_pr_write(storage, sent, id, &m.pr_id)?,
+                Mutation::RetryFailedCheck(ref m) => lost_pr_write(storage, sent, id, &m.pr_id)?,
+                Mutation::MergePr(ref m) => lost_pr_write(storage, sent, id, &m.pr_id)?,
                 // Only a create or a post stays `unknown` (`resume`); anything else is safe to
                 // send again.
                 _ => {
@@ -2026,12 +2045,12 @@ async fn send_each(
                         after_write(github, budget, entry.now, sent);
                         match classify_idempotent(&err, entry.now, entry.attempts) {
                             Outcome::Rejected(reason) => {
-                                write_queue::reject(&storage.state, entry.id, reason.clone())?;
-                                crate::actions::storage::update_command_state(
+                                crate::actions::storage::settle_command(
                                     &storage.state,
-                                    entry.id.0,
+                                    entry.id,
+                                    crate::actions::storage::QueueSettle::Reject,
                                     crate::actions::model::ActionsCommandState::Rejected { reason },
-                                    entry.now,
+                                    Some(entry.now),
                                 )?;
                                 sent.changed.actions_commands.push(entry.id.0.to_string());
                                 Flow::Next
@@ -2064,6 +2083,22 @@ async fn send_each(
             return Ok(());
         }
     }
+}
+
+/// The reason a non-idempotent PR write found `unknown` is refused with.
+pub(crate) const LOST_PR_WRITE_REASON: &str = "The app stopped while sending this change; it may have reached GitHub. Check the pull request before trying again.";
+
+/// A PR write that must not be sent twice was found `unknown`: it is refused with an unknown
+/// outcome instead of being sent again, and its pull request is told to show it.
+fn lost_pr_write(
+    storage: &Storage,
+    sent: &mut Sent,
+    id: MutationId,
+    pr_id: &str,
+) -> Result<Flow, DbError> {
+    write_queue::reject(&storage.state, id, LOST_PR_WRITE_REASON.into())?;
+    sent.changed.pull_requests.push(pr_id.to_string());
+    Ok(Flow::Next)
 }
 
 /// The entry being sent: its id, how many sends failed before, and the time of this `advance`.

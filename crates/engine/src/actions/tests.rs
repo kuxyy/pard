@@ -616,8 +616,8 @@ async fn bounded_log_tail_exact_range_empty_short_ignored_expired_and_step_label
         }],
     ));
 
-    // Build a 45,765-byte log ending with known step markers.
-    let tail_marker = "##[group]Run tests\nerror: assertion failed\n##[endgroup]\n";
+    // Build a 45,765-byte log ending with known step markers (a header starts a line).
+    let tail_marker = "\n##[group]Run tests\n##[endgroup]\nerror: assertion failed\n";
     let mut big_log = vec![b'x'; 45_765 - tail_marker.len()];
     big_log.extend_from_slice(tail_marker.as_bytes());
     assert_eq!(big_log.len(), 45_765);
@@ -1331,4 +1331,445 @@ async fn an_unchanged_active_list_costs_no_read_per_running_run() {
         .find(|r| r.id == 402)
         .unwrap();
     assert_eq!(done.status, RunStatus::Completed);
+}
+
+/// Marks every queued write `sending`, as a crash in the middle of a send leaves it.
+fn crash_while_sending(engine: &Engine) {
+    engine
+        .storage
+        .state
+        .call(|c| {
+            c.execute(
+                "UPDATE write_queue SET state = 'sending' WHERE state = 'pending'",
+                [],
+            )
+        })
+        .unwrap();
+}
+
+fn queued_writes(engine: &Engine) -> i64 {
+    engine
+        .storage
+        .state
+        .call(|c| c.query_row("SELECT count(*) FROM write_queue", [], |r| r.get(0)))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_dispatch_and_a_rerun_left_sending_by_a_crash_become_unknown_and_are_never_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_workflow(sample_workflow(
+        10,
+        "Release",
+        ".github/workflows/release.yml",
+        true,
+    ));
+    github.put_workflow_file(
+        repo(),
+        ".github/workflows/release.yml",
+        "main",
+        "on:\n  workflow_dispatch:\n",
+    );
+    github.put_run(sample_run(
+        301,
+        10,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:05:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+    engine.request_dispatch_schema(repo(), 10, "main".into());
+    engine.advance(Attention::Focused).await;
+
+    let (dispatch_id, _) = engine
+        .dispatch_workflow(DispatchRequest {
+            repo: repo(),
+            workflow_id: 10,
+            git_ref: "main".into(),
+            inputs: BTreeMap::new(),
+        })
+        .unwrap();
+    let (rerun_id, _) = engine
+        .rerun_workflow_run(repo(), 301, 1, super::model::RerunMode::All)
+        .unwrap();
+    // Queue and status were written together.
+    assert_eq!(queued_writes(&engine), 2);
+    assert_eq!(engine.snapshot().unwrap().actions_commands.len(), 2);
+
+    // The app stops while both are `sending`: GitHub may or may not have them.
+    crash_while_sending(&engine);
+    drop(engine);
+    let reopened = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+
+    let commands = reopened.snapshot().unwrap().actions_commands;
+    for id in [dispatch_id, rerun_id] {
+        let command = commands.iter().find(|c| c.action_id == id).unwrap();
+        assert!(
+            matches!(command.state, ActionsCommandState::Unknown { .. }),
+            "command {id} must show an unknown outcome, got {:?}",
+            command.state
+        );
+    }
+    assert_eq!(
+        queued_writes(&reopened),
+        0,
+        "an unknown command leaves the queue"
+    );
+
+    for _ in 0..3 {
+        clock.advance(60_000);
+        reopened.advance(Attention::Focused).await;
+    }
+    assert!(
+        github.actions_dispatches().is_empty(),
+        "never dispatched again"
+    );
+    assert!(github.actions_reruns().is_empty(), "never re-run again");
+}
+
+#[tokio::test]
+async fn an_actions_command_left_unknown_mid_run_settles_unknown_and_reports_the_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_run(sample_run(
+        302,
+        10,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:05:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+    let (rerun_id, _) = engine
+        .rerun_workflow_run(repo(), 302, 1, super::model::RerunMode::FailedJobs)
+        .unwrap();
+    // A database error cut the send short: the entry is `sending` in this run.
+    crash_while_sending(&engine);
+
+    let report = engine.advance(Attention::Focused).await;
+    assert!(
+        report
+            .changed
+            .actions_commands
+            .contains(&rerun_id.to_string()),
+        "the UI hears that the command's outcome is unknown"
+    );
+    let command = engine
+        .snapshot()
+        .unwrap()
+        .actions_commands
+        .into_iter()
+        .find(|c| c.action_id == rerun_id)
+        .unwrap();
+    assert!(matches!(command.state, ActionsCommandState::Unknown { .. }));
+    assert_eq!(queued_writes(&engine), 0);
+    assert!(github.actions_reruns().is_empty());
+}
+
+#[tokio::test]
+async fn two_run_details_asked_together_both_finish_and_report_even_with_no_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    for id in [601, 602] {
+        github.put_run(sample_run(
+            id,
+            1,
+            1,
+            RunStatus::Completed,
+            Some(RunConclusion::Failure),
+            "2026-12-12T10:00:00Z",
+            "2026-12-12T10:05:00Z",
+        ));
+    }
+    github.put_job(sample_job(
+        701,
+        601,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        Vec::new(),
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+
+    // The UI opens run 601, then (say, the M7 bridge) asks for run 602 before an advance.
+    engine.request_run_detail(repo(), 601, 1);
+    engine.request_run_detail(repo(), 602, 1);
+    let report = engine.advance(Attention::Focused).await;
+    for id in [601, 602] {
+        assert!(
+            report
+                .changed
+                .actions_runs
+                .contains(&WorkflowRun::store_key(&repo(), id)),
+            "run {id} reports its detail read, jobs or not"
+        );
+        let detail = engine.run_detail(&repo(), id, 1, None).unwrap();
+        assert_eq!(
+            detail.jobs_read,
+            super::model::ReadPhase::Complete,
+            "run {id} leaves Loading"
+        );
+    }
+
+    // A schema that cannot be read fails, and says so.
+    engine.request_dispatch_schema(repo(), 999, "main".into());
+    let report = engine.advance(Attention::Focused).await;
+    assert!(
+        report
+            .changed
+            .actions_workflows
+            .contains(&"kuxyy/pard:999".to_string())
+    );
+    assert!(matches!(
+        engine.dispatch_schema(&repo(), 999, "main").0,
+        super::model::ReadPhase::Failed { .. }
+    ));
+}
+
+#[tokio::test]
+async fn an_exhausted_rest_limit_holds_detail_reads_until_its_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_run(sample_run(
+        611,
+        1,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:05:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+
+    let reset_at = Timestamp(clock.now().0 + 60_000);
+    github.set_rate_limit(crate::github::RateReading {
+        resource: crate::github::RateResource::Rest,
+        limit: 5_000,
+        remaining: 0,
+        used: 5_000,
+        reset_at,
+    });
+    engine.request_run_detail(repo(), 611, 1);
+    let before = github.calls_len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.count_calls_since(before, |c| c == "list_run_jobs"),
+        0,
+        "no detail read while the limit is spent"
+    );
+    assert_eq!(
+        engine.run_detail(&repo(), 611, 1, None).unwrap().jobs_read,
+        super::model::ReadPhase::Loading,
+        "the demand waits"
+    );
+
+    clock.advance(61_000);
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        engine.run_detail(&repo(), 611, 1, None).unwrap().jobs_read,
+        super::model::ReadPhase::Complete
+    );
+}
+
+#[test]
+fn dispatch_yaml_reads_quoted_on_hash_values_quoted_commas_and_block_descriptions() {
+    let yaml = r#"
+name: Deploy
+'on':
+  workflow_dispatch:
+    inputs:
+      target:
+        description: |
+          Where to deploy: pick one.
+          required: this line is text, not a key
+        type: choice
+        options: ["eu, west", 'us', plain] # trailing comment
+        default: "eu, west"
+      tag:
+        description: Tag for PR #123
+        default: v1#rc
+      note:
+        description: >-
+          Folded: text
+          goes here
+        required: false
+"#;
+    let schema = parse_workflow_dispatch_yaml(repo(), 10, "main".into(), yaml);
+    assert!(schema.dispatchable, "'on': is the on key");
+    assert_eq!(schema.inputs.len(), 3);
+    let target = &schema.inputs[0];
+    assert_eq!(
+        target.description.as_deref(),
+        Some("Where to deploy: pick one.\nrequired: this line is text, not a key")
+    );
+    assert!(!target.required, "a colon inside the description is no key");
+    assert_eq!(
+        target.input_type,
+        super::model::WorkflowInputType::Choice {
+            options: vec!["eu, west".into(), "us".into(), "plain".into()]
+        }
+    );
+    assert_eq!(target.default.as_deref(), Some("eu, west"));
+    let tag = &schema.inputs[1];
+    assert_eq!(
+        tag.description.as_deref(),
+        Some("Tag for PR"),
+        "` #` starts a comment"
+    );
+    assert_eq!(
+        tag.default.as_deref(),
+        Some("v1#rc"),
+        "`#` inside a word is text"
+    );
+    assert_eq!(
+        schema.inputs[2].description.as_deref(),
+        Some("Folded: text goes here")
+    );
+
+    let flow = parse_workflow_dispatch_yaml(
+        repo(),
+        11,
+        "main".into(),
+        "on: [push, \"workflow_dispatch\"]\n",
+    );
+    assert!(flow.dispatchable);
+}
+
+#[tokio::test]
+async fn completing_attempt_2_retires_the_stuck_alert_of_attempt_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    let mut run = sample_run(
+        801,
+        1,
+        1,
+        RunStatus::InProgress,
+        None,
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:00:00Z",
+    );
+    github.put_run(run.clone());
+    engine.advance(Attention::Focused).await;
+    clock.advance(STUCK_RUN_THRESHOLD_MS + 1_000);
+    engine.advance(Attention::Focused).await;
+    // Jobs are read before a run is called stuck; the next read may call it.
+    clock.advance(15_000);
+    engine.advance(Attention::Focused).await;
+    let stuck_key = super::model::RunTransition::key_for(&repo(), 801, 1, RunTransitionKind::Stuck);
+    assert!(
+        engine
+            .actions_transitions()
+            .unwrap()
+            .iter()
+            .any(|t| t.key == stuck_key && t.active),
+        "attempt 1 is stuck"
+    );
+
+    // Attempt 2 starts and completes before pard sees it running.
+    run.attempt = 2;
+    run.status = RunStatus::Completed;
+    run.conclusion = Some(RunConclusion::Success);
+    run.updated_at = "2026-12-12T11:00:00Z".into();
+    run.completed_at = Some("2026-12-12T11:00:00Z".into());
+    github.put_run(run);
+    clock.advance(15_000);
+    let report = engine.advance(Attention::Focused).await;
+    assert!(
+        report.changed.actions_transitions.contains(&stuck_key),
+        "the attempt-1 key is reported cleared, got {:?}",
+        report.changed.actions_transitions
+    );
+    assert!(
+        !engine
+            .actions_transitions()
+            .unwrap()
+            .iter()
+            .any(|t| t.key == stuck_key && t.active)
+    );
+}
+
+#[tokio::test]
+async fn an_unchanged_active_run_seen_again_is_not_reported_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_run(sample_run(
+        811,
+        1,
+        1,
+        RunStatus::InProgress,
+        None,
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    let first = engine.advance(Attention::Focused).await;
+    assert!(
+        first
+            .changed
+            .actions_runs
+            .contains(&WorkflowRun::store_key(&repo(), 811))
+    );
+
+    clock.advance(15_000);
+    let again = engine.advance(Attention::Focused).await;
+    assert!(
+        !again
+            .changed
+            .actions_runs
+            .contains(&WorkflowRun::store_key(&repo(), 811)),
+        "nothing the UI shows changed"
+    );
+}
+
+#[tokio::test]
+async fn an_active_run_on_page_two_is_never_hidden_behind_a_page_one_304() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.set_actions_runs_page_size(2);
+    for id in 1..=3 {
+        github.put_run(sample_run(
+            1_000 + id,
+            1,
+            1,
+            RunStatus::InProgress,
+            None,
+            "2026-12-12T10:00:00Z",
+            "2026-12-12T10:00:00Z",
+        ));
+    }
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+    let cursor = crate::replica::load_cursor(
+        &engine.storage.cache,
+        super::sync::READER_RUNS_IN_PROGRESS,
+        repo().full_name(),
+    )
+    .unwrap();
+    assert_eq!(
+        cursor.etag, None,
+        "a two-page active list keeps no ETag, so page 2 is always read"
+    );
 }

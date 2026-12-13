@@ -176,11 +176,16 @@ pub(crate) fn read_alert_revision(
 
 /// Ingests typed producer inputs from M7 (PRs & checks), M9 (Actions runs) and M10 (draft
 /// releases) into `cache.db`, preserving occurrence identity across replays and restarts.
-pub(crate) fn ingest_inputs(cache: &Writer, inputs: Vec<InboxInput>) -> Result<Changed, DbError> {
+pub(crate) fn ingest_inputs(
+    storage: &Storage,
+    inputs: Vec<InboxInput>,
+) -> Result<Changed, DbError> {
     if inputs.is_empty() {
         return Ok(Changed::default());
     }
-    cache.call(move |c| {
+    let episodes = CheckEpisodes::load(&storage.state)?;
+    let (changed, episodes) = storage.cache.call(move |c| {
+        let mut episodes = episodes;
         let tx = c.transaction()?;
         let mut changed = Vec::new();
         for input in inputs {
@@ -191,7 +196,7 @@ pub(crate) fn ingest_inputs(cache: &Writer, inputs: Vec<InboxInput>) -> Result<C
                     }
                 }
                 InboxInput::PrCheck(check) => {
-                    if let Some(key) = ingest_pr_check(&tx, check)? {
+                    if let Some(key) = ingest_pr_check(&tx, &mut episodes, check)? {
                         changed.push(key);
                     }
                 }
@@ -213,8 +218,97 @@ pub(crate) fn ingest_inputs(cache: &Writer, inputs: Vec<InboxInput>) -> Result<C
             ..Changed::default()
         };
         result.dedup();
-        Ok(result)
-    })
+        Ok((result, episodes))
+    })?;
+    episodes.save(&storage.state)?;
+    Ok(changed)
+}
+
+/// PR check failure episodes per `(pr_id, head_oid)`, kept in `state.db` (`inbox_check_state`)
+/// so a cache rebuild never restarts them. Loaded before the `cache.db` transaction that raises
+/// or retires check alerts, changed in memory there, and saved after it: each transaction stays
+/// on one file. A crash between the two keeps the episode as it was, so the next sample raises
+/// the same occurrence again (a replay updates the same row).
+#[derive(Debug, Default)]
+pub(crate) struct CheckEpisodes {
+    rows: BTreeMap<(String, String), (Option<String>, i64)>,
+    dirty: BTreeSet<(String, String)>,
+}
+
+impl CheckEpisodes {
+    pub(crate) fn load(state: &Writer) -> Result<CheckEpisodes, DbError> {
+        state.call(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT pr_id, head_oid, active_occurrence, episode FROM inbox_check_state",
+            )?;
+            let rows = stmt
+                .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?))))?
+                .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+            Ok(CheckEpisodes {
+                rows,
+                dirty: BTreeSet::new(),
+            })
+        })
+    }
+
+    /// Writes the episodes that changed, in one `state.db` transaction.
+    pub(crate) fn save(self, state: &Writer) -> Result<(), DbError> {
+        if self.dirty.is_empty() {
+            return Ok(());
+        }
+        state.call(move |c| {
+            let tx = c.transaction()?;
+            for key in &self.dirty {
+                let Some((active, episode)) = self.rows.get(key) else {
+                    continue;
+                };
+                tx.execute(
+                    "INSERT INTO inbox_check_state (pr_id, head_oid, active_occurrence, episode)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (pr_id, head_oid) DO UPDATE SET
+                         active_occurrence = excluded.active_occurrence,
+                         episode = excluded.episode",
+                    params![key.0, key.1, active, episode],
+                )?;
+            }
+            tx.commit()
+        })
+    }
+
+    fn get(&self, pr_id: &str, head_oid: &str) -> (Option<String>, i64) {
+        self.rows
+            .get(&(pr_id.to_string(), head_oid.to_string()))
+            .cloned()
+            .unwrap_or((None, 0))
+    }
+
+    fn set(&mut self, pr_id: &str, head_oid: &str, active: Option<String>, episode: i64) {
+        let key = (pr_id.to_string(), head_oid.to_string());
+        if self.rows.get(&key) != Some(&(active.clone(), episode)) {
+            self.rows.insert(key.clone(), (active, episode));
+            self.dirty.insert(key);
+        }
+    }
+
+    /// Ends the open episode of every head of `pr_id` but `keep_head` (all of them when `None`):
+    /// its alert was retired, so the next failure there is a new occurrence (a PR closed and
+    /// reopened on the same failing head starts again).
+    pub(crate) fn close_heads(&mut self, pr_id: &str, keep_head: Option<&str>) {
+        let closing: Vec<(String, String)> = self
+            .rows
+            .iter()
+            .filter(|((pr, head), (active, _))| {
+                pr == pr_id && active.is_some() && keep_head.is_none_or(|keep| keep != head)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in closing {
+            if let Some((active, _)) = self.rows.get_mut(&key) {
+                *active = None;
+            }
+            self.dirty.insert(key);
+        }
+    }
 }
 
 struct AlertRowWrite {
@@ -442,30 +536,16 @@ pub(super) fn ingest_pr_alert(
 
 pub(super) fn ingest_pr_check(
     tx: &Connection,
+    episodes: &mut CheckEpisodes,
     check: PrCheckAlertInput,
 ) -> rusqlite::Result<Option<String>> {
-    let existing: Option<(Option<String>, i64)> = tx
-        .query_row(
-            "SELECT active_occurrence, episode
-             FROM inbox_check_state
-             WHERE pr_id = ?1 AND head_oid = ?2",
-            params![&check.pr_id, &check.head_oid],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-
-    let (active_occurrence, episode) = existing.unwrap_or((None, 0));
+    let (active_occurrence, episode) = episodes.get(&check.pr_id, &check.head_oid);
 
     match check.state {
         CheckSignalState::Passing => {
             // Recovery: clear active_occurrence so a subsequent failure starts a new occurrence.
             if active_occurrence.is_some() {
-                tx.execute(
-                    "UPDATE inbox_check_state
-                     SET active_occurrence = NULL
-                     WHERE pr_id = ?1 AND head_oid = ?2",
-                    params![&check.pr_id, &check.head_oid],
-                )?;
+                episodes.set(&check.pr_id, &check.head_oid, None, episode);
             }
             Ok(None)
         }
@@ -488,15 +568,12 @@ pub(super) fn ingest_pr_check(
                     (occ, next_ep)
                 }
             };
-
-            tx.execute(
-                "INSERT INTO inbox_check_state (pr_id, head_oid, active_occurrence, episode)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (pr_id, head_oid) DO UPDATE SET
-                     active_occurrence = excluded.active_occurrence,
-                     episode = excluded.episode",
-                params![&check.pr_id, &check.head_oid, &occurrence, next_episode],
-            )?;
+            episodes.set(
+                &check.pr_id,
+                &check.head_oid,
+                Some(occurrence.clone()),
+                next_episode,
+            );
 
             let reason = InboxReason::CheckFailed;
             let occ_key = format!("{}:{}", check.head_oid, occurrence);
@@ -948,11 +1025,27 @@ pub(crate) fn read_inbox(
     let local_reads = load_local_reads(&storage.state)?;
     let write_overlays = load_thread_write_overlays(&storage.state)?;
 
-    let (threads, alerts, issue_ids) = storage.cache_reader.call(|c| {
+    let wanted: Option<BTreeSet<String>> = only_keys.map(|keys| keys.iter().cloned().collect());
+    let (threads, alerts, subjects) = storage.cache_reader.call(move |c| {
         let threads = read_notifications_raw(c)?;
         let alerts = read_alerts_raw(c)?;
-        let issue_ids = read_issue_id_index(c)?;
-        Ok((threads, alerts, issue_ids))
+        // With `only_keys`, only the threads that can show (theirs) or hide (an alert of the
+        // same repository they combine with) a wanted row need their subject looked up.
+        let alert_repos: Option<BTreeSet<String>> = wanted.as_ref().map(|wanted| {
+            alerts
+                .iter()
+                .filter(|a| wanted.contains(&a.row_key))
+                .map(|a| a.repo.full_name())
+                .collect()
+        });
+        let needed = |thread: &RemoteNotification| match (&wanted, &alert_repos) {
+            (Some(wanted), Some(repos)) => {
+                wanted.contains(&thread.thread_id) || repos.contains(&thread.repo.full_name())
+            }
+            _ => true,
+        };
+        let subjects = resolve_subject_ids(c, threads.iter().filter(|t| needed(t)))?;
+        Ok((threads, alerts, subjects))
     })?;
 
     // Index local alerts by (subject_id, reason_key, event_time) so we only combine a GitHub
@@ -974,11 +1067,14 @@ pub(crate) fn read_inbox(
 
     for thread in threads {
         let reason = InboxReason::from_wire(&thread.reason);
-        let mut target = resolve_thread_target(&thread, &issue_ids);
+        // GitHub's REST threads carry no node ID: the subject is resolved from the cache by
+        // number (issue, PR) or release ID, tag or name.
+        let subject_id = subjects.get(&thread.thread_id).cloned();
+        let mut target = resolve_thread_target(&thread, subject_id.as_deref());
         let mut detail = None;
 
         // Combine only when known subject_id, reason, and occurrence timestamp match.
-        if let Some(subject_id) = &thread.subject_id {
+        if let Some(subject_id) = &subject_id {
             let lookup = (
                 subject_id.clone(),
                 reason.key_segment().to_string(),
@@ -1155,24 +1251,93 @@ fn read_alerts_raw(conn: &Connection) -> rusqlite::Result<Vec<StoredAlert>> {
     .collect()
 }
 
-fn read_issue_id_index(conn: &Connection) -> rusqlite::Result<BTreeMap<(String, u64), String>> {
-    let mut stmt = conn.prepare_cached("SELECT repo, number, node_id FROM issue")?;
-    let mut map = BTreeMap::new();
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let repo: String = row.get(0)?;
-        let number: i64 = row.get(1)?;
-        let node_id: String = row.get(2)?;
-        if let Ok(num) = u64::try_from(number) {
-            map.insert((repo, num), node_id);
+/// The node ID of each thread's subject, by thread ID: GitHub's when the thread has it, or
+/// the one the cache knows for its number (issue, pull request) or its release (database ID
+/// from the subject URL, then tag, then name). A subject the cache does not know is left out:
+/// links go only through known IDs.
+fn resolve_subject_ids<'a>(
+    conn: &Connection,
+    threads: impl Iterator<Item = &'a RemoteNotification>,
+) -> rusqlite::Result<HashMap<String, String>> {
+    let mut out = HashMap::new();
+    for thread in threads {
+        if let Some(id) = &thread.subject_id {
+            out.insert(thread.thread_id.clone(), id.clone());
+            continue;
+        }
+        let repo = thread.repo.full_name();
+        let number = thread
+            .subject_number
+            .or_else(|| parse_subject_number(thread.subject_url.as_deref()))
+            .and_then(|n| i64::try_from(n).ok());
+        let found: Option<String> = match thread.subject_type.as_str() {
+            "Issue" => match number {
+                Some(number) => conn
+                    .prepare_cached("SELECT node_id FROM issue WHERE repo = ?1 AND number = ?2")?
+                    .query_row(params![repo, number], |r| r.get(0))
+                    .optional()?,
+                None => None,
+            },
+            "PullRequest" => match number {
+                Some(number) => conn
+                    .prepare_cached(
+                        "SELECT node_id FROM pull_request WHERE repo = ?1 AND number = ?2",
+                    )?
+                    .query_row(params![repo, number], |r| r.get(0))
+                    .optional()?,
+                None => None,
+            },
+            "Release" => resolve_release_id(conn, &repo, thread)?,
+            _ => None,
+        };
+        if let Some(id) = found {
+            out.insert(thread.thread_id.clone(), id);
         }
     }
-    Ok(map)
+    Ok(out)
+}
+
+fn resolve_release_id(
+    conn: &Connection,
+    repo: &str,
+    thread: &RemoteNotification,
+) -> rusqlite::Result<Option<String>> {
+    if let Some(database_id) = parse_release_database_id(thread.subject_url.as_deref()) {
+        let found = conn
+            .prepare_cached("SELECT node_id FROM release WHERE repo = ?1 AND database_id = ?2")?
+            .query_row(params![repo, database_id], |r| r.get(0))
+            .optional()?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    // The thread's title is the release's name, or its tag when it has none.
+    for column in ["tag_name", "name"] {
+        let found: Vec<String> = conn
+            .prepare_cached(&format!(
+                "SELECT node_id FROM release WHERE repo = ?1 AND {column} = ?2 LIMIT 2"
+            ))?
+            .query_map(params![repo, thread.subject_title], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        // Only a single match identifies the release.
+        if let [only] = found.as_slice() {
+            return Ok(Some(only.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/// The release database ID of a subject URL such as
+/// `https://api.github.com/repos/owner/name/releases/123`.
+fn parse_release_database_id(subject_url: Option<&str>) -> Option<i64> {
+    let url = subject_url?;
+    let (_, id) = url.trim_end_matches('/').rsplit_once("/releases/")?;
+    id.parse::<i64>().ok()
 }
 
 fn resolve_thread_target(
     thread: &RemoteNotification,
-    issue_ids: &BTreeMap<(String, u64), String>,
+    subject_id: Option<&str>,
 ) -> Option<InboxTarget> {
     let number = thread
         .subject_number
@@ -1181,14 +1346,10 @@ fn resolve_thread_target(
     match thread.subject_type.as_str() {
         "Issue" => {
             let num = number?;
-            let issue_id = thread
-                .subject_id
-                .clone()
-                .or_else(|| issue_ids.get(&(thread.repo.full_name(), num)).cloned());
             Some(InboxTarget::Issue {
                 repo: thread.repo.clone(),
                 repo_id: thread.repo_id.clone(),
-                issue_id,
+                issue_id: subject_id.map(str::to_string),
                 number: num,
             })
         }
@@ -1197,12 +1358,12 @@ fn resolve_thread_target(
             Some(InboxTarget::PullRequest {
                 repo: thread.repo.clone(),
                 repo_id: thread.repo_id.clone(),
-                pr_id: thread.subject_id.clone(),
+                pr_id: subject_id.map(str::to_string),
                 number: num,
             })
         }
         "Release" => {
-            let release_id = thread.subject_id.clone()?;
+            let release_id = subject_id?.to_string();
             Some(InboxTarget::Release {
                 repo: thread.repo.clone(),
                 repo_id: thread.repo_id.clone(),

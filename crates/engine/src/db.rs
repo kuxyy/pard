@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 17;
+const CACHE_SCHEMA_VERSION: i64 = 18;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -207,17 +207,6 @@ CREATE TABLE inbox_alert (
 ) STRICT;
 
 CREATE INDEX inbox_alert_by_state_key ON inbox_alert (state_key);
-
--- Tracks active PR check failure episodes per (pr_id, head_oid) so repeated failing samples stay
--- one occurrence, rollup failures enrich in place, and recovery followed by failure starts a new
--- occurrence across restarts.
-CREATE TABLE inbox_check_state (
-    pr_id TEXT NOT NULL,
-    head_oid TEXT NOT NULL,
-    active_occurrence TEXT,
-    episode INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (pr_id, head_oid)
-) STRICT;
 
 -- Actions workflows per repository (milestone 9).
 CREATE TABLE actions_workflow (
@@ -512,6 +501,17 @@ const STATE_MIGRATIONS: &[&str] = &[
         state TEXT NOT NULL,
         reason TEXT,
         updated_at INTEGER NOT NULL
+    ) STRICT;",
+    // PR check failure episodes per (pr_id, head_oid) for the Inbox (milestone 8): repeated
+    // failing samples stay one occurrence and recovery then failure starts a new one. Moved here
+    // from cache.db so a cache rebuild never restarts the episode count, which would give a new
+    // failure the key (and the read state in `inbox_local_read`) of an old one.
+    "CREATE TABLE inbox_check_state (
+        pr_id TEXT NOT NULL,
+        head_oid TEXT NOT NULL,
+        active_occurrence TEXT,
+        episode INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (pr_id, head_oid)
     ) STRICT;",
 ];
 

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::clock::{FakeClock, Timestamp};
+use crate::clock::{Clock, FakeClock, Timestamp};
 use crate::github::{FakeGithub, GithubError};
 use crate::inbox::{
     CheckSignalState, FailedCheckDetail, InboxInput, InboxReason, InboxSource, InboxTarget,
@@ -1048,4 +1048,218 @@ async fn a_snooze_after_the_year_9999_is_refused() {
         Timestamp(crate::inbox::LATEST_SNOOZE_MS).to_iso(),
         "9999-12-31T23:59:59Z"
     );
+}
+
+#[tokio::test]
+async fn rest_threads_without_node_ids_resolve_pr_and_release_subjects_and_combine_with_alerts() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    // GitHub's REST threads have no node ID: only the number or the release URL.
+    github.put_notification(thread(
+        "77",
+        "review_requested",
+        "PullRequest",
+        "Add inbox screen",
+        true,
+        "2026-12-13T06:00:00Z",
+    ));
+    let mut release_thread = thread(
+        "78",
+        "subscribed",
+        "Release",
+        "v1.2.0",
+        true,
+        "2026-12-13T06:10:00Z",
+    );
+    release_thread.subject_url =
+        Some("https://api.github.com/repos/kuxyy/pard/releases/555".to_string());
+    github.put_notification(release_thread);
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+    // What the PR and release Readers would have brought.
+    engine
+        .storage
+        .cache
+        .call(|c| {
+            c.execute(
+                "INSERT INTO pull_request (node_id, repo, number, title, author_login, state,
+                                           updated_at)
+                 VALUES ('PR_77', 'kuxyy/pard', 77, 'Add inbox screen', 'alice', 'open',
+                         '2026-12-13T06:00:00Z')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO release (node_id, database_id, repo, tag_name, target_commitish,
+                                      name, body, draft, prerelease, author_login,
+                                      author_avatar_url, created_at, updated_at, html_url)
+                 VALUES ('RE_555', 555, 'kuxyy/pard', 'v1.2.0', 'main', 'v1.2.0', '', 0, 0,
+                         'octo', '', '2026-12-13T06:00:00Z', '2026-12-13T06:00:00Z', '')",
+                [],
+            )
+        })
+        .unwrap();
+    engine
+        .ingest_inbox_inputs(vec![InboxInput::Pr(PrAlertInput::ReviewRequested {
+            repo: repo(),
+            repo_id: Some("R_pard".to_string()),
+            pr_id: "PR_77".to_string(),
+            number: 77,
+            title: "Add inbox screen".to_string(),
+            event_id: "ev-77".to_string(),
+            requester_login: Some("alice".to_string()),
+            observed_at: "2026-12-13T06:00:00Z".to_string(),
+        })])
+        .unwrap();
+
+    let inbox = engine.snapshot().unwrap().inbox;
+    assert_eq!(
+        inbox
+            .iter()
+            .filter(|r| r.reason == InboxReason::ReviewRequested)
+            .count(),
+        1,
+        "the thread and the M7 alert are the same occurrence: one row"
+    );
+    let pr_row = inbox.iter().find(|r| r.key == "77").unwrap();
+    assert_eq!(pr_row.detail.as_deref(), Some("Review requested by alice"));
+    assert!(matches!(
+        pr_row.target,
+        Some(InboxTarget::PullRequest { pr_id: Some(ref id), .. }) if id == "PR_77"
+    ));
+    let release_row = inbox.iter().find(|r| r.key == "78").unwrap();
+    assert!(matches!(
+        release_row.target,
+        Some(InboxTarget::Release { ref release_id, .. }) if release_id == "RE_555"
+    ));
+
+    // Asking for one row gives the same answer as the whole projection.
+    let only =
+        crate::inbox::store::read_inbox(&engine.storage, clock.now(), Some(&["77".to_string()]))
+            .unwrap();
+    assert_eq!(only.len(), 1);
+    assert_eq!(only[0].detail.as_deref(), Some("Review requested by alice"));
+}
+
+#[tokio::test]
+async fn a_mark_read_confirmed_after_a_refusal_clears_the_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "301",
+        "mention",
+        "Issue",
+        "Retry after refusal",
+        true,
+        "2026-12-13T03:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    let mark = || Action::MarkInboxRead {
+        key: "301".to_string(),
+        observed_revision: "2026-12-13T03:00:00Z".to_string(),
+    };
+    github.fail_mark_notification_read(GithubError::NotFound("thread 301".to_string()));
+    engine.execute(mark()).unwrap();
+    engine.advance(Attention::Focused).await;
+    let row = |engine: &Engine| {
+        engine
+            .snapshot()
+            .unwrap()
+            .inbox
+            .into_iter()
+            .find(|r| r.key == "301")
+            .unwrap()
+    };
+    assert!(matches!(
+        row(&engine).write,
+        Some(InboxWrite::Rejected { .. })
+    ));
+
+    // The user tries again and GitHub takes it.
+    engine.execute(mark()).unwrap();
+    engine.advance(Attention::Focused).await;
+    let after = row(&engine);
+    assert_eq!(after.write, None, "the earlier refusal does not come back");
+    assert!(!after.unread);
+    let left: i64 = engine
+        .storage
+        .state
+        .call(|c| c.query_row("SELECT count(*) FROM write_queue", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn check_episodes_live_in_state_and_survive_a_cache_rebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    let clock = Arc::new(FakeClock::at(START));
+    let check = |state: CheckSignalState, at: &str| {
+        InboxInput::PrCheck(PrCheckAlertInput {
+            repo: repo(),
+            repo_id: Some("R_pard".to_string()),
+            pr_id: "PR_5".to_string(),
+            number: 5,
+            pr_title: "Flaky".to_string(),
+            head_oid: "h5".to_string(),
+            state,
+            observed_at: at.to_string(),
+            failed_check: None,
+        })
+    };
+    let first_key;
+    {
+        let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+        let first = engine
+            .ingest_inbox_inputs(vec![check(
+                CheckSignalState::Failing,
+                "2026-12-13T01:00:00Z",
+            )])
+            .unwrap();
+        first_key = first.inbox[0].clone();
+        // The user reads the first failure (a local read, kept in state.db).
+        engine
+            .execute(Action::MarkInboxRead {
+                key: first_key.clone(),
+                observed_revision: "2026-12-13T01:00:00Z".to_string(),
+            })
+            .unwrap();
+        engine
+            .ingest_inbox_inputs(vec![check(
+                CheckSignalState::Passing,
+                "2026-12-13T01:10:00Z",
+            )])
+            .unwrap();
+        let in_state: i64 = engine
+            .storage
+            .state
+            .call(|c| c.query_row("SELECT episode FROM inbox_check_state", [], |r| r.get(0)))
+            .unwrap();
+        assert_eq!(in_state, 1, "the episode is kept in state.db");
+    }
+    std::fs::remove_file(dir.path().join("cache.db")).unwrap();
+
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let again = engine
+        .ingest_inbox_inputs(vec![check(
+            CheckSignalState::Failing,
+            "2026-12-13T02:00:00Z",
+        )])
+        .unwrap();
+    assert_eq!(again.inbox.len(), 1);
+    assert_ne!(
+        again.inbox[0], first_key,
+        "a failure after the rebuild is a new occurrence, not the one already read"
+    );
+    let row = engine
+        .snapshot()
+        .unwrap()
+        .inbox
+        .into_iter()
+        .find(|r| r.key == again.inbox[0])
+        .unwrap();
+    assert!(row.unread, "the new failure is unread");
 }
