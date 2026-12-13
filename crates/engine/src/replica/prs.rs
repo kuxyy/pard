@@ -267,6 +267,19 @@ pub(crate) fn upsert_pull_requests(
 
 /// Applies a head-check refresh for a PR.
 ///
+/// Returns the current `head_oid` stored in `cache.db` for `pr_id`, if present.
+pub(crate) fn current_head_oid(cache: &Writer, pr_id: &str) -> Result<Option<String>, DbError> {
+    let pr_id = pr_id.to_string();
+    cache.call(move |c| {
+        c.query_row(
+            "SELECT head_oid FROM pull_request WHERE node_id = ?1",
+            [&pr_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+    })
+}
+
 /// If `allow_head_advance` is false (e.g. an on-demand check-contexts page for a specific head),
 /// a response whose `head_oid` does not match the PR's current `head_oid` in `cache.db` is
 /// discarded immediately so late responses for an old head never overwrite the current head.

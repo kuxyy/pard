@@ -439,6 +439,7 @@ pub(crate) async fn send(
                         pull_request: Box::new(metered.value),
                     };
                     sent.changed.extend(response.changed());
+                    forget_older_summary_refusals(storage, entry.id, &merge.pr_id)?;
                     write_queue::confirm(storage, entry.id, response)?;
                     Ok(Flow::Next)
                 }
@@ -456,10 +457,12 @@ pub(crate) async fn send(
                     budget.record(entry.now, metered.usage);
                     budget.record_write(entry.now);
                     sent.spent = sent.spent.plus(metered.usage);
+                    let pr_id = del.pr_id.clone();
                     let response = Response::PrBranchDeleted {
                         deleted_branch_pr_id: del.pr_id,
                     };
                     sent.changed.extend(response.changed());
+                    forget_older_summary_refusals(storage, entry.id, &pr_id)?;
                     write_queue::confirm(storage, entry.id, response)?;
                     Ok(Flow::Next)
                 }
@@ -620,4 +623,28 @@ fn handle_pr_error(
             Ok(Flow::Next)
         }
     }
+}
+
+/// Clears prior rejected summary-level mutations for `pr_id` once a newer mutation succeeds so a
+/// confirmed merge or branch deletion does not remain stuck showing an earlier refusal.
+fn forget_older_summary_refusals(
+    storage: &Storage,
+    id: crate::replica::write_queue::MutationId,
+    pr_id: &str,
+) -> Result<(), DbError> {
+    for entry in write_queue::rejected_before(&storage.state, id)? {
+        if let Some(m) = Mutation::parse(&entry.payload)
+            && matches!(
+                m,
+                Mutation::SetPrDraft(_)
+                    | Mutation::MergePr(_)
+                    | Mutation::DeletePrBranch(_)
+                    | Mutation::RetryFailedCheck(_)
+            )
+            && m.pr_id() == Some(pr_id)
+        {
+            write_queue::remove(&storage.state, entry.id)?;
+        }
+    }
+    Ok(())
 }
