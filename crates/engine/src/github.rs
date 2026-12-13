@@ -596,6 +596,17 @@ pub trait Github: Send + Sync {
         etag: Option<String>,
     ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>>;
 
+    /// Whether the Project's fields changed since `etag`: REST `GET
+    /// /{users|orgs}/{owner}/projectsV2/{number}/fields` with `If-None-Match`. Adding a field or
+    /// changing a single-select field's options moves its `ETag` while the Project's own stays
+    /// put; a workflow edit moves neither (api-proof.md › Idle probe proofs, Issue #31). 1 REST
+    /// request, nothing on `304`, plus finding the Project when its layout is not known.
+    fn probe_project_fields(
+        &self,
+        project_id: String,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>>;
+
     /// The Project's title and fields the adapter already knows, without a call. Lets a `304`
     /// still bring a layout found during the same read. `None` when it knows none.
     fn cached_project(&self, _project_id: &str) -> Option<RemoteProject> {

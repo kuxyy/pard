@@ -1865,12 +1865,13 @@ mod tests {
         );
         assert_eq!(
             advanced.spent,
-            // 7 pages, the Project probe its first read starts with, 1 notifications page, the
-            // first page of releases, tags and milestones (milestone 10), the Actions reads
-            // (workflows, runs, in-progress runs, queued runs), which the progress leaves out,
-            // and the PR probe and one PR list page (milestone 7). The links read sizes its last
-            // page by the 50 open issues the cache still expects: 1 point (Issue #31).
-            Usage::rest(12 + 4 + 1).plus(Usage::graphql(2 * github::LINKS_PAGE_POINTS + 1 + 1)),
+            // 7 pages, the Project and `/fields` probes its first read starts with, 1
+            // notifications page, the first page of releases, tags and milestones (milestone
+            // 10), the Actions reads (workflows, runs, in-progress runs, queued runs), which the
+            // progress leaves out, and the PR probe and one PR list page (milestone 7). The
+            // links read sizes its last page by the 50 open issues the cache still expects: 1
+            // point (Issue #31).
+            Usage::rest(13 + 4 + 1).plus(Usage::graphql(2 * github::LINKS_PAGE_POINTS + 1 + 1)),
             "progress costs no call"
         );
 
@@ -1967,8 +1968,12 @@ mod tests {
         engine.advance(Attention::Focused).await;
         assert_eq!(
             github.calls()[calls..],
-            ["probe_project", "list_project_items"],
-            "only the new Project is read (its first read starts with the probe, sync::project_items); the repository is not due yet"
+            [
+                "probe_project_fields",
+                "probe_project",
+                "list_project_items"
+            ],
+            "only the new Project is read (its first read takes the `/fields` ETag and starts with the probe, sync::project_items); the repository is not due yet"
         );
     }
 
@@ -2503,21 +2508,27 @@ mod tests {
         assert!(idle.changed.projects.is_empty());
 
         // Someone reorders the status options; the items do not move, so the read is a `304`.
+        // The `/fields` probe sees it on the links' interval, and the layout is found again.
         let mut reordered = teste_marco_0();
         reordered.fields[0].options.reverse();
         github.put_project(reordered);
         let before_reorder = github.calls_len();
         clock.advance(60_000);
+        let unseen = engine.advance(Attention::Focused).await;
+        assert!(
+            unseen.changed.projects.is_empty(),
+            "the adapter keeps the layout it found until the fields' probe is due"
+        );
+        clock.advance(sync::LINKS_FOCUSED_MS);
         let moved = engine.advance(Attention::Focused).await;
         assert_eq!(moved.changed.projects, ["P"]);
-        let pr_lists = github.calls()[before_reorder..]
-            .iter()
-            .filter(|c| **c == "list_pull_requests")
-            .count();
         assert_eq!(
-            moved.spent,
-            Usage::graphql(u32::try_from(pr_lists).unwrap()),
-            "known at no cost; only the PR list Reader spends"
+            github.spent_since(before_reorder, |c| matches!(
+                c,
+                "probe_project_fields" | "probe_project" | "list_project_items"
+            )),
+            Usage::rest(1).plus(Usage::graphql(1)),
+            "the fields' `200`, then the layout found again; the items stay a free `304`"
         );
         let names: Vec<String> = engine.snapshot().unwrap().projects[0]
             .status_options
@@ -2548,7 +2559,8 @@ mod tests {
             let mut renamed = teste_marco_0();
             renamed.title = "renamed".into();
             github.put_project(renamed);
-            clock.advance(60_000);
+            // A title moves no `/fields` ETag: the layout fallback finds it.
+            clock.advance(sync::LAYOUT_FALLBACK_FOCUSED_MS);
             assert_eq!(
                 engine.advance(Attention::Focused).await.changed.projects,
                 ["P"]

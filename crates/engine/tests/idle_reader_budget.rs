@@ -255,6 +255,7 @@ impl Github for Recording {
         list_issue_comments(query: CommentsQuery) -> Conditional<CommentsPage>;
         list_project_items(query: ProjectItemsQuery) -> Conditional<ProjectItemsPage>;
         probe_project(project_id: String, etag: Option<String>) -> Conditional<()>;
+        probe_project_fields(project_id: String, etag: Option<String>) -> Conditional<()>;
         list_available(after: Option<String>) -> AvailablePage;
         list_issue_links(query: LinksQuery) -> LinksPage;
         list_issue_links_batch(queries: Vec<LinksBatchItem>) -> LinksBatch;

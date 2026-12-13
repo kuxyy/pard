@@ -24,6 +24,7 @@ use crate::prs::{CollectionLoadState, PrDetailCollection, PrDetailDemand};
 use crate::replica::{self, Changed};
 
 use super::budget::{self, Budget, MINUTE_MS};
+use super::project_items::LayoutCheck;
 use super::{
     OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, project_items, prs,
     releases,
@@ -102,6 +103,12 @@ pub(crate) const ACTIONS_ACTIVE_FOCUSED_MS: i64 = 10_000;
 /// Links are read again in full, so they get a long interval (architecture.md › Sync).
 pub(crate) const LINKS_FOCUSED_MS: i64 = 10 * 60_000;
 pub(crate) const LINKS_BACKGROUND_MS: i64 = 60 * 60_000;
+
+/// The Project's layout is found again on this interval whatever its fields' probe says, since a
+/// workflow edit moves no `ETag` (api-proof.md › Idle probe proofs, Issue #31). The fields
+/// themselves are probed on the links' interval, free while unchanged.
+pub(crate) const LAYOUT_FALLBACK_FOCUSED_MS: i64 = 60 * 60_000;
+pub(crate) const LAYOUT_FALLBACK_BACKGROUND_MS: i64 = 6 * 60 * 60_000;
 
 /// PR list: 2 min focused, 10 min background.
 pub(crate) const PR_LIST_FOCUSED_MS: i64 = 2 * 60_000;
@@ -250,8 +257,11 @@ pub(crate) struct Scheduler {
     /// renamed Project keeps its schedule.
     titles: HashMap<String, String>,
     last_read: HashMap<Scope, Timestamp>,
-    /// When each Project's layout (fields, repositories, workflows) was last found.
+    /// When each Project's layout (fields, repositories, workflows) was last found whatever
+    /// its fields' probe said.
     layout_read: HashMap<String, Timestamp>,
+    /// When each Project's fields were last probed.
+    fields_probed: HashMap<String, Timestamp>,
     /// Scopes that hit a secondary limit, until when they wait.
     paused: HashMap<Scope, Timestamp>,
     budget: Budget,
@@ -286,6 +296,7 @@ impl Scheduler {
             titles: HashMap::new(),
             last_read: HashMap::new(),
             layout_read: HashMap::new(),
+            fields_probed: HashMap::new(),
             paused: HashMap::new(),
             budget: Budget::default(),
             initial: HashMap::new(),
@@ -492,28 +503,43 @@ impl Scheduler {
         let _ = budget::save(cache, now, spent, fresh);
     }
 
-    /// Whether `project_id`'s layout is due to be found again: on the links' long interval,
-    /// since workflows and fields change rarely. The first read of a run finds it anyway.
-    fn layout_due(&mut self, project_id: &str, attention: Attention, now: Timestamp) -> bool {
-        let interval = match attention {
-            Attention::Focused => LINKS_FOCUSED_MS,
-            Attention::Background => LINKS_BACKGROUND_MS,
+    /// What `project_id`'s read does about its layout: its fields are probed on the links'
+    /// interval, and the layout is found again on the slower fallback interval, for workflow
+    /// edits. The first read of a run finds the layout anyway.
+    fn layout_check(
+        &mut self,
+        project_id: &str,
+        attention: Attention,
+        now: Timestamp,
+    ) -> LayoutCheck {
+        let (probe_every, fallback_every) = match attention {
+            Attention::Focused => (LINKS_FOCUSED_MS, LAYOUT_FALLBACK_FOCUSED_MS),
+            Attention::Background => (LINKS_BACKGROUND_MS, LAYOUT_FALLBACK_BACKGROUND_MS),
         };
-        let due = self
-            .layout_read
-            .get(project_id)
-            .is_some_and(|last| now.0 >= last.0 + interval);
-        if due || !self.layout_read.contains_key(project_id) {
-            self.layout_read.insert(project_id.to_string(), now);
+        let id = project_id.to_string();
+        let Some(found) = self.layout_read.get(project_id).copied() else {
+            self.layout_read.insert(id.clone(), now);
+            self.fields_probed.insert(id, now);
+            return LayoutCheck::Keep;
+        };
+        if now.0 >= found.0 + fallback_every {
+            self.layout_read.insert(id.clone(), now);
+            self.fields_probed.insert(id, now);
+            return LayoutCheck::Refresh;
         }
-        due
+        let probed = self.fields_probed.get(project_id).copied().unwrap_or(found);
+        if now.0 >= probed.0 + probe_every {
+            self.fields_probed.insert(id, now);
+            return LayoutCheck::ProbeFields;
+        }
+        LayoutCheck::Keep
     }
 
     async fn read(
         &self,
         storage: &Storage,
         scope: &Scope,
-        refresh: bool,
+        layout: LayoutCheck,
         on_page: OnPage<'_>,
     ) -> Result<(Read, Option<u64>), SyncError> {
         let github = self.github.as_ref();
@@ -521,7 +547,7 @@ impl Scheduler {
         match scope {
             Scope::Issues(repo) => Ok((issues::read(github, cache, repo, on_page).await?, None)),
             Scope::ProjectItems(project) => Ok((
-                project_items::read(github, cache, &storage.state, project, refresh, on_page)
+                project_items::read(github, cache, &storage.state, project, layout, on_page)
                     .await?,
                 None,
             )),
@@ -600,12 +626,12 @@ impl Scheduler {
         attention: Attention,
     ) -> Result<(Read, Option<u64>), SyncError> {
         let now = self.clock.now();
-        let refresh = match scope {
-            Scope::ProjectItems(project) => self.layout_due(project, attention, now),
-            _ => false,
+        let layout = match scope {
+            Scope::ProjectItems(project) => self.layout_check(project, attention, now),
+            _ => LayoutCheck::Keep,
         };
         if self.is_done(scope) || !scope.in_initial_read() {
-            return self.read(storage, scope, refresh, &|_| {}).await;
+            return self.read(storage, scope, layout, &|_| {}).await;
         }
         let latest = std::sync::Mutex::new(SoFar::default());
         let on_page = |so_far: SoFar| {
@@ -615,7 +641,7 @@ impl Scheduler {
             self.report(Some((scope, so_far)));
         };
         self.report(Some((scope, SoFar::default())));
-        let result = self.read(storage, scope, refresh, &on_page).await;
+        let result = self.read(storage, scope, layout, &on_page).await;
         let so_far = latest
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1057,6 +1083,55 @@ mod tests {
         assert_eq!(w.github.calls().len(), 2, "focus made it due at once");
         assert_eq!(background.spent, Usage::NONE);
         assert_eq!(focused.next_wake, Timestamp(w.clock.now().0 + FOCUSED_MS));
+    }
+
+    /// Issue #31, Proof B: an idle Project's fields are probed every 10 minutes focused for a
+    /// free `304`, and its layout is found again with GraphQL only on the fallback interval, for
+    /// workflow edits: 1 point in a focused hour, none in a background one (was 6 and 1).
+    #[tokio::test]
+    async fn an_idle_project_finds_its_layout_again_once_a_focused_hour_and_not_in_the_background()
+    {
+        let mut w = world_with_projects(0, 0, 1, 20, 0);
+        w.github.put_project(crate::github::fake::scenario::project(
+            &project(0),
+            "Board",
+            vec![crate::github::fake::scenario::single_select(
+                "Status",
+                &["Todo", "Done"],
+            )],
+        ));
+        let project_calls = |c: &str| {
+            matches!(
+                c,
+                "probe_project_fields" | "probe_project" | "list_project_items"
+            )
+        };
+        let hour = async |w: &mut World, attention: Attention| {
+            let from = w.github.calls_len();
+            let end = w.clock.now().0 + HOUR_MS;
+            while w.clock.now().0 < end {
+                let advanced = w.scheduler.advance(&w.storage, attention).await;
+                assert!(advanced.failed.is_empty());
+                sleep_until(w, advanced.next_wake);
+            }
+            (
+                w.github.spent_since(from, project_calls),
+                w.github
+                    .count_calls_since(from, |c| c == "probe_project_fields"),
+            )
+        };
+        hour(&mut w, Attention::Focused).await;
+
+        let (focused, focused_probes) = hour(&mut w, Attention::Focused).await;
+        assert_eq!(focused, Usage::graphql(1), "the hourly fallback only");
+        assert_eq!(
+            focused_probes, 6,
+            "every 10 minutes, the fallback's included"
+        );
+
+        let (background, background_probes) = hour(&mut w, Attention::Background).await;
+        assert_eq!(background, Usage::NONE, "the fallback waits 6 hours");
+        assert_eq!(background_probes, 1, "once an hour");
     }
 
     #[tokio::test]
