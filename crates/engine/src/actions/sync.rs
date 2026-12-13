@@ -172,6 +172,16 @@ pub(crate) async fn read_runs(
         }
     }
 
+    // The cached copies of the known active runs, which a `304` on their status list vouches for.
+    let cached_active: Vec<WorkflowRun> = known_active_ids
+        .iter()
+        .filter_map(|id| {
+            storage::read_run(&storage.cache_reader, repo, *id)
+                .ok()
+                .flatten()
+        })
+        .collect();
+
     // 2. Track active runs across pages (`in_progress` and `queued`) with per-status ETags.
     //    This catches older runs that reappeared as attempt 2+ and are beyond page 1.
     for (status, reader_name) in [
@@ -201,7 +211,14 @@ pub(crate) async fn read_runs(
             match answer.value {
                 Conditional::NotModified => {
                     // Unchanged active set: previously known active runs of this status are
-                    // still active, so record a fresh active observation for them.
+                    // still active, so record a fresh active observation for them from the
+                    // cache instead of reading each one again.
+                    for run in cached_active.iter().filter(|r| r.status.as_str() == status) {
+                        if !collected.contains_key(&run.id) {
+                            observed_active_ids.insert(run.id);
+                            merge_run(&mut collected, run.clone());
+                        }
+                    }
                     break;
                 }
                 Conditional::Modified { value, etag } => {

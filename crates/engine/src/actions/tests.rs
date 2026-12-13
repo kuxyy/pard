@@ -963,3 +963,64 @@ async fn simulated_day_with_10_repos_including_actions_stays_under_30_percent() 
         "peak GraphQL hour {peak_gql_hour} exceeded 30% budget (1,500)"
     );
 }
+
+#[tokio::test]
+async fn an_unchanged_active_list_costs_no_read_per_running_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    for id in [401, 402, 403] {
+        github.put_run(sample_run(
+            id,
+            1,
+            1,
+            RunStatus::InProgress,
+            None,
+            "2026-12-12T10:00:00Z",
+            "2026-12-12T10:00:00Z",
+        ));
+    }
+    let clock = Arc::new(FakeClock::at(Timestamp(1_797_069_600_000)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+
+    let before = github.calls_len();
+    for _ in 0..6 {
+        clock.advance(10_000);
+        engine.advance(Attention::Focused).await;
+    }
+    assert_eq!(
+        github.count_calls_since(before, |c| c == "get_workflow_run"),
+        0,
+        "a 304 on the in-progress list already says those runs are still running"
+    );
+    let running = engine
+        .snapshot()
+        .unwrap()
+        .actions_runs
+        .into_iter()
+        .filter(|r| r.status == RunStatus::InProgress)
+        .count();
+    assert_eq!(running, 3);
+
+    // A run that finishes changes the list: it is followed to its end at once.
+    github.put_run(sample_run(
+        402,
+        1,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Success),
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:05:00Z",
+    ));
+    clock.advance(10_000);
+    engine.advance(Attention::Focused).await;
+    let done = engine
+        .snapshot()
+        .unwrap()
+        .actions_runs
+        .into_iter()
+        .find(|r| r.id == 402)
+        .unwrap();
+    assert_eq!(done.status, RunStatus::Completed);
+}
