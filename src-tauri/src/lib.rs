@@ -890,6 +890,9 @@ pub struct App {
     focused: AtomicBool,
     /// Wakes the loop early: a focus change, a sign-in, new sources.
     wake: Notify,
+    /// Projects whose Workflows page on github.com was opened: read when the window is focused
+    /// again (Issue #35).
+    workflows_opened: projects::WorkflowsOpened,
 }
 
 impl App {
@@ -1564,6 +1567,7 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             projects::create_project,
             projects::add_project_field,
             projects::open_workflows,
+            projects::refresh_project_workflows,
             projects::set_auto_add,
             projects::set_initial_status,
             projects::create_project_checked,
@@ -1643,6 +1647,17 @@ pub fn run() -> Result<(), tauri::Error> {
                 // Focusing makes stale sources due at once (ADR-0004 point 2).
                 if *focused {
                     state.wake.notify_one();
+                    // Back from a Project's Workflows page: its workflows are read now (Issue
+                    // #35). The refresh is registered before the loop is woken again, so the
+                    // next `advance` reads them.
+                    if let Some(ids) = state.workflows_opened.drain() {
+                        let app = window.app_handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            let state = app.state::<App>();
+                            state.engine.refresh_project_workflows(Some(ids)).await;
+                            state.wake.notify_one();
+                        });
+                    }
                 }
             }
         })
@@ -1669,6 +1684,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 token: Mutex::new(token),
                 focused: AtomicBool::new(true),
                 wake: Notify::new(),
+                workflows_opened: projects::WorkflowsOpened::default(),
             });
             tauri::async_runtime::spawn(run_loop(app.handle().clone()));
             Ok(())
@@ -1710,6 +1726,7 @@ mod tests {
             "issueCreated",
             "refusedCreate",
             "discardIssue",
+            "refreshProjectWorkflows",
         ] {
             assert!(text.contains(name), "{name} is in the bindings");
         }

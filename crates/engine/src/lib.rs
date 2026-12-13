@@ -78,6 +78,9 @@ impl Sources {
                     .map(|p| Scope::ProjectItems(p.clone())),
             )
             .chain(repos.clone().map(|r| Scope::Comments(r.clone())))
+            // One batched read for the workflows of every chosen Project (Issue #35): a
+            // workflow edit moves no `ETag`, and `nodes(ids:)` costs 1 point for them all.
+            .chain(self.workflow_projects())
             // One batched read for the links of every chosen repository (Issue #31): GitHub
             // charges an aliased query by the issues it asks for, not by repository.
             .chain((!self.repos.is_empty()).then(|| {
@@ -97,6 +100,20 @@ impl Sources {
             .chain(repos.map(|r| Scope::ActionsRuns(r.clone())))
             .chain(has_any.then_some(Scope::Notifications))
             .collect()
+    }
+
+    /// The scope of the chosen Projects' workflows, sorted; none without a Project GitHub gave
+    /// its id.
+    fn workflow_projects(&self) -> Option<Scope> {
+        let mut projects: Vec<String> = self
+            .projects
+            .iter()
+            .filter(|p| !send::projects::is_temporary(p))
+            .cloned()
+            .collect();
+        projects.sort();
+        projects.dedup();
+        (!projects.is_empty()).then_some(Scope::ProjectWorkflows(projects))
     }
 }
 
@@ -792,6 +809,18 @@ impl Engine {
     /// Sets the known agent logins used for PR author classification and head-check targeting.
     pub async fn set_known_agents(&self, agents: Vec<String>) {
         self.scheduler.lock().await.set_known_agents(agents);
+    }
+
+    /// Reads the chosen Projects' workflows at the next `advance` (Issue #35): all of them with
+    /// `None`, or when one of `project_ids` is chosen (back from its Workflows page on
+    /// github.com, or its refresh button in Sources). One batched read covers every chosen
+    /// Project for 1 GraphQL point; it still waits while the Budget holds GraphQL. Wake the
+    /// loop after this, so the read runs now.
+    pub async fn refresh_project_workflows(&self, project_ids: Option<Vec<String>>) {
+        self.scheduler
+            .lock()
+            .await
+            .refresh_project_workflows(project_ids);
     }
 
     /// Sets the currently visible PR IDs so head checks refresh on the short interval.
@@ -2559,8 +2588,8 @@ mod tests {
             let mut renamed = teste_marco_0();
             renamed.title = "renamed".into();
             github.put_project(renamed);
-            // A title moves no `/fields` ETag: the layout fallback finds it.
-            clock.advance(sync::LAYOUT_FALLBACK_FOCUSED_MS);
+            // A title moves the Project probe's ETag, whose `200` brings it (Issue #31).
+            clock.advance(sync::FOCUSED_MS);
             assert_eq!(
                 engine.advance(Attention::Focused).await.changed.projects,
                 ["P"]
@@ -2580,6 +2609,173 @@ mod tests {
         let info = &engine.snapshot().unwrap().projects[0];
         assert!(info.fields_loaded, "read again");
         assert_eq!(info.mapping, corrected, "state.db kept the user's mapping");
+    }
+
+    /// `project` with GitHub's "Item added to project" on or off.
+    fn with_item_added(mut project: model::RemoteProject, on: bool) -> model::RemoteProject {
+        project.workflows = vec![model::ProjectWorkflow {
+            id: format!("PWF_{}", project.id),
+            name: model::ITEM_ADDED_WORKFLOW.into(),
+            enabled: on,
+            created_at: "2026-12-08T00:00:00Z".into(),
+            updated_at: "2026-12-08T00:00:00Z".into(),
+        }];
+        project
+    }
+
+    /// Two chosen Projects, `P` and `Q`, both with "Item added to project" on, read once.
+    async fn two_projects_read(
+        dir: &std::path::Path,
+        github: &Arc<FakeGithub>,
+        clock: &Arc<FakeClock>,
+    ) -> Engine {
+        use crate::github::fake::scenario::{project, single_select};
+        workspace(github);
+        github.put_project(with_item_added(teste_marco_0(), true));
+        github.put_project(with_item_added(
+            project(
+                "Q",
+                "Second",
+                vec![single_select("Status", &["Todo", "Done"])],
+            ),
+            true,
+        ));
+        github.put_project_item(project_item("Q", 1, "Todo", 0));
+        let engine = open_at(dir, github, clock);
+        engine
+            .set_sources(Sources {
+                repos: vec![pard()],
+                projects: vec!["Q".into(), "P".into()],
+            })
+            .await
+            .unwrap();
+        let first = engine.advance(Attention::Focused).await;
+        assert_eq!(first.failed, []);
+        engine
+    }
+
+    /// Whether GitHub sets the initial status of `project_id`, as the snapshot says.
+    fn set_by_github(engine: &Engine, project_id: &str) -> bool {
+        engine
+            .snapshot()
+            .unwrap()
+            .projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .unwrap()
+            .status_set_by_github
+    }
+
+    /// Issue #35: "Item added to project" turned off on github.com moves no `ETag`
+    /// (api-proof.md, Issue #31 Proof B). The batched workflows read sees it within 10 focused
+    /// minutes for 1 GraphQL point across both Projects, tells the UI the Project changed, and
+    /// later `304` items reads never bring the old workflows back.
+    #[tokio::test]
+    async fn a_workflow_turned_off_is_seen_within_ten_focused_minutes_for_one_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        let clock = Arc::new(FakeClock::at(START));
+        let engine = two_projects_read(dir.path(), &github, &clock).await;
+        assert!(set_by_github(&engine, "P"));
+        assert!(set_by_github(&engine, "Q"));
+
+        clock.advance(1_000);
+        github.put_project(with_item_added(teste_marco_0(), false));
+        let toggled = clock.now();
+        let from = github.calls_len();
+        let mut seen = None;
+        while clock.now().0 <= toggled.0 + sync::PROJECT_WORKFLOWS_FOCUSED_MS {
+            let advanced = engine.advance(Attention::Focused).await;
+            assert_eq!(advanced.failed, []);
+            if !advanced.changed.projects.is_empty() {
+                assert_eq!(
+                    advanced.changed.projects,
+                    ["P"],
+                    "only the Project that changed"
+                );
+                seen = Some(clock.now());
+                break;
+            }
+            clock.advance((advanced.next_wake.0 - clock.now().0).max(1_000));
+        }
+        assert!(seen.is_some(), "seen within 10 focused minutes");
+        assert!(
+            !set_by_github(&engine, "P"),
+            "cache.db has the new workflows"
+        );
+        assert!(set_by_github(&engine, "Q"));
+        assert_eq!(
+            github.count_calls_since(from, |c| c == "read_project_workflows"),
+            1
+        );
+        assert_eq!(
+            github.spent_since(from, |c| matches!(
+                c,
+                "read_project_workflows"
+                    | "probe_project"
+                    | "probe_project_fields"
+                    | "list_project_items"
+            )),
+            Usage::graphql(1),
+            "one batched point for both Projects; the items and fields probes stay free 304s"
+        );
+
+        // The next items reads answer `304` and hand back the adapter's layout: it has the
+        // workflows just read, not the ones it found first.
+        for _ in 0..4 {
+            clock.advance(sync::FOCUSED_MS);
+            let advanced = engine.advance(Attention::Focused).await;
+            assert_eq!(advanced.failed, []);
+            assert!(
+                advanced.changed.projects.is_empty(),
+                "a 304 does not bring the old workflows back"
+            );
+        }
+        assert!(!set_by_github(&engine, "P"));
+    }
+
+    /// Issue #35: back from a Project's Workflows page, or from Sources, the app asks for the
+    /// workflows at once; the next `advance` reads them, whatever their interval.
+    #[tokio::test]
+    async fn a_refresh_reads_the_workflows_at_the_next_advance() {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        let clock = Arc::new(FakeClock::at(START));
+        let engine = two_projects_read(dir.path(), &github, &clock).await;
+
+        // Not chosen: nothing to read.
+        clock.advance(1_000);
+        github.put_project(with_item_added(teste_marco_0(), false));
+        engine
+            .refresh_project_workflows(Some(vec!["elsewhere".into()]))
+            .await;
+        let from = github.calls_len();
+        let ignored = engine.advance(Attention::Focused).await;
+        assert!(ignored.changed.projects.is_empty());
+        assert_eq!(
+            github.count_calls_since(from, |c| c == "read_project_workflows"),
+            0
+        );
+
+        clock.advance(1_000);
+        engine
+            .refresh_project_workflows(Some(vec!["P".into()]))
+            .await;
+        let from = github.calls_len();
+        let one = engine.advance(Attention::Focused).await;
+        assert_eq!(one.changed.projects, ["P"]);
+        assert!(!set_by_github(&engine, "P"));
+        assert_eq!(
+            github.spent_since(from, |c| c == "read_project_workflows"),
+            Usage::graphql(1)
+        );
+
+        clock.advance(1_000);
+        github.put_project(with_item_added(teste_marco_0(), true));
+        engine.refresh_project_workflows(None).await;
+        let all = engine.advance(Attention::Focused).await;
+        assert_eq!(all.changed.projects, ["P"]);
+        assert!(set_by_github(&engine, "P"));
     }
 
     #[tokio::test]

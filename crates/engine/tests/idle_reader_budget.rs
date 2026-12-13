@@ -35,11 +35,11 @@ use engine::github::{
     MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, NewComment, NewField, NewIssue,
     NewPrReview, NewProject, NewReleaseDraft, NotificationsQuery, NotificationsResponse,
     PostedComment, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, ProjectAdd,
-    ProjectItemsPage, ProjectItemsQuery, PullRequestsPage, PullRequestsQuery, RateReading,
-    ReleasePatch, ReleasesPage, ReleasesQuery, RepositoryLink, RerunWorkflowCall, RunJobsPage,
-    RunJobsQuery, SignedHeadResponse, SignedRangeResponse, SubmittedPrReview, TagsPage, TagsQuery,
-    Usage, Viewer, WorkflowDispatchCall, WorkflowRunsPage, WorkflowRunsQuery, WorkflowsPage,
-    WorkflowsQuery,
+    ProjectItemsPage, ProjectItemsQuery, ProjectWorkflowsRead, PullRequestsPage, PullRequestsQuery,
+    RateReading, ReleasePatch, ReleasesPage, ReleasesQuery, RepositoryLink, RerunWorkflowCall,
+    RunJobsPage, RunJobsQuery, SignedHeadResponse, SignedRangeResponse, SubmittedPrReview,
+    TagsPage, TagsQuery, Usage, Viewer, WorkflowDispatchCall, WorkflowRunsPage, WorkflowRunsQuery,
+    WorkflowsPage, WorkflowsQuery,
 };
 use engine::inbox::RemoteNotification;
 use engine::model::{
@@ -134,17 +134,18 @@ const ALLOWED: &[Allowed] = &[
                  most 100 issues and 2 points per query, issue #31 Proof C)",
     },
     Allowed {
-        calls: &["probe_project", "list_project_items"],
+        calls: &["read_project_workflows"],
         max_per_call: Usage {
             graphql_points: 1,
             rest_requests: 0,
         },
         scopes: 1,
-        focused_ms: 60 * MINUTE,
-        background_ms: 6 * HOUR,
-        reason: "field and option edits are probed via REST .../projectsV2/{n}/fields (free 304); \
-                 workflow edits move neither ETag (api-proof.md, Issue #31 Proof B), so a slow \
-                 GraphQL layout fallback runs every 60 min focused / 6 h background",
+        focused_ms: 10 * MINUTE,
+        background_ms: 60 * MINUTE,
+        reason: "a workflow edit moves neither the Project's REST ETag nor its /fields ETag \
+                 (api-proof.md, Issue #31 Proof B), so every chosen Project's workflows are \
+                 read in one batched GraphQL nodes(ids:) query, 1 point for all of them \
+                 (ADR-0004 tier 2, issue #35); items, title and fields stay free 304 probes",
     },
 ];
 
@@ -154,6 +155,7 @@ const EXPECTED: &[&str] = &[
     "list_issue_comments",
     "probe_project",
     "probe_project_fields",
+    "read_project_workflows",
     "list_issue_links_batch",
     "list_notifications",
     "list_releases",
@@ -170,7 +172,9 @@ const EXPECTED: &[&str] = &[
 const FREE_WHEN_IDLE: &[&str] = &[
     "list_issues",
     "list_issue_comments",
+    "probe_project",
     "probe_project_fields",
+    "list_project_items",
     "list_notifications",
     "list_releases",
     "list_tags",
@@ -189,6 +193,7 @@ fn reader_of(call: &str) -> &str {
         "list_issues" => "issues",
         "list_issue_comments" => "comments",
         "probe_project" | "probe_project_fields" | "list_project_items" => "project_items",
+        "read_project_workflows" => "project workflows",
         "list_issue_links" | "list_issue_links_batch" => "links",
         "list_notifications" => "notifications",
         "list_releases" => "releases",
@@ -248,6 +253,7 @@ impl Github for Recording {
         list_available(after: Option<String>) -> AvailablePage;
         list_issue_links(query: LinksQuery) -> LinksPage;
         list_issue_links_batch(queries: Vec<LinksBatchItem>) -> LinksBatch;
+        read_project_workflows(project_ids: Vec<String>) -> ProjectWorkflowsRead;
         set_item_field(change: ItemFieldChange) -> RemoteProjectItem;
         edit_issue(edit: IssueEdit) -> RemoteIssue;
         set_issue_state(issue_id: String, state: IssueState) -> RemoteIssue;
@@ -751,15 +757,21 @@ async fn idle_readers_spend_nothing_unless_allowlisted() {
                 reader_of(call)
             );
         }
-        // Project items: the items and the probe stay free 304s; only the layout costs.
-        let project_rest: u32 = log
+        // Project items: the items, title and fields probes stay free 304s, REST and GraphQL;
+        // only the batched workflows read spends (Issue #35).
+        let project_items = log
             .iter()
-            .filter(|(c, _)| matches!(*c, "probe_project" | "list_project_items"))
-            .map(|(_, usage)| usage.rest_requests)
-            .sum();
+            .filter(|(c, _)| {
+                matches!(
+                    *c,
+                    "probe_project" | "probe_project_fields" | "list_project_items"
+                )
+            })
+            .fold(Usage::NONE, |total, (_, usage)| total.plus(*usage));
         assert_eq!(
-            project_rest, 0,
-            "{attention:?}: Project items spent REST while nothing changed. {RULE}"
+            project_items,
+            Usage::NONE,
+            "{attention:?}: Project items spent while nothing changed. {RULE}"
         );
     }
 

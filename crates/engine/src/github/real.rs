@@ -1303,6 +1303,79 @@ pub(crate) const PROJECT_QUERY: &str = "query($id: ID!) {
   rateLimit { cost }
 }";
 
+/// The workflows of several Projects at once (Issue #35): `nodes(ids:)` is global by node id,
+/// so one query covers every chosen Project for 1 point (ADR-0004 tier 2).
+pub(crate) const PROJECT_WORKFLOWS_QUERY: &str = "query($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on ProjectV2 {
+      id
+      workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }
+    }
+  }
+  rateLimit { cost }
+}";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectWorkflowsData {
+    nodes: Vec<Option<ProjectWorkflowsNode>>,
+    rate_limit: Option<RateLimitCost>,
+}
+
+#[derive(Deserialize)]
+struct ProjectWorkflowsNode {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    workflows: Option<ProjectWorkflows>,
+}
+
+/// Reads the answer of [`PROJECT_WORKFLOWS_QUERY`]. A Project GitHub no longer shows answers
+/// `null` with a `NOT_FOUND` error at its path: it is left out, and the others still count.
+pub(crate) fn parse_project_workflows(
+    body: &str,
+) -> Result<Metered<super::ProjectWorkflowsRead>, GithubError> {
+    let answer: GraphqlAnswer<ProjectWorkflowsData> = serde_json::from_str(body)
+        .map_err(|e| GithubError::Unexpected(format!("GraphQL answer: {e}")))?;
+    let errors = answer.errors.unwrap_or_default();
+    if errors
+        .iter()
+        .any(|e| e.kind.as_deref() == Some("RATE_LIMITED"))
+    {
+        return Err(GithubError::RateLimited {
+            retry_after_secs: None,
+            reset_at: None,
+        });
+    }
+    let Some(data) = answer.data else {
+        return Err(GithubError::Unexpected(if errors.is_empty() {
+            "GraphQL answer without data".into()
+        } else {
+            errors
+                .into_iter()
+                .map(|e| e.message)
+                .collect::<Vec<_>>()
+                .join("; ")
+        }));
+    };
+    if let Some(error) = errors
+        .into_iter()
+        .find(|e| e.kind.as_deref() != Some("NOT_FOUND"))
+    {
+        return Err(GithubError::Unexpected(error.message));
+    }
+    let found = data
+        .nodes
+        .into_iter()
+        .flatten()
+        .filter_map(|node| Some((node.id?, workflows(node.workflows))))
+        .collect();
+    Ok(Metered {
+        value: found,
+        usage: Usage::graphql(data.rate_limit.map_or(1, |r| r.cost.max(1))),
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectData {
@@ -2767,6 +2840,31 @@ impl Github for RealGithub {
         self.remember_layout(project_id, None);
     }
 
+    fn read_project_workflows(
+        &self,
+        project_ids: Vec<String>,
+    ) -> BoxFuture<'_, Result<Metered<super::ProjectWorkflowsRead>, GithubError>> {
+        Box::pin(async move {
+            let answer = self
+                .graphql(
+                    PROJECT_WORKFLOWS_QUERY,
+                    serde_json::json!({ "ids": project_ids }),
+                )
+                .await?;
+            let read = read_graphql(&answer, "the Projects' workflows", parse_project_workflows)?;
+            // The layout kept in memory takes them too: a `304` items read hands it back
+            // (`cached_project`), and must not bring back the workflows it held before.
+            if let Ok(mut layouts) = self.layouts.lock() {
+                for (id, workflows) in &read.value {
+                    if let Some(layout) = layouts.get_mut(id) {
+                        layout.project.workflows.clone_from(workflows);
+                    }
+                }
+            }
+            Ok(read)
+        })
+    }
+
     fn rate_limits(&self) -> Vec<RateReading> {
         self.rates
             .lock()
@@ -3656,6 +3754,88 @@ mod tests {
         assert!(
             PROJECT_QUERY
                 .contains("workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }")
+        );
+    }
+
+    /// Issue #35: one `nodes(ids:)` query brings every chosen Project's workflows for 1 point;
+    /// a Project GitHub no longer shows is left out without failing the others.
+    #[test]
+    fn the_workflows_of_several_projects_come_in_one_point() {
+        let body = r#"{"data":{"nodes":[
+            {"id":"PVT_1","workflows":{"nodes":[
+              {"id":"PWF_6","name":"Item added to project","enabled":false,
+               "createdAt":"2026-12-08T18:13:24Z","updatedAt":"2026-12-13T09:00:00Z"}]}},
+            null,
+            {"id":"PVT_3","workflows":{"nodes":[]}}],
+          "rateLimit":{"cost":1}},
+          "errors":[{"type":"NOT_FOUND","path":["nodes",1],
+            "message":"Could not resolve to a node with the global id of 'PVT_2'."}]}"#;
+        let read = parse_project_workflows(body).unwrap();
+        assert_eq!(read.usage, Usage::graphql(1));
+        assert_eq!(
+            read.value,
+            [
+                (
+                    "PVT_1".to_string(),
+                    vec![ProjectWorkflow {
+                        id: "PWF_6".into(),
+                        name: "Item added to project".into(),
+                        enabled: false,
+                        created_at: "2026-12-08T18:13:24Z".into(),
+                        updated_at: "2026-12-13T09:00:00Z".into(),
+                    }]
+                ),
+                ("PVT_3".to_string(), Vec::new()),
+            ]
+        );
+        assert!(PROJECT_WORKFLOWS_QUERY.contains("nodes(ids: $ids)"));
+        assert!(
+            PROJECT_WORKFLOWS_QUERY
+                .contains("workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }")
+        );
+        let limited = r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"limit"}]}"#;
+        assert!(matches!(
+            parse_project_workflows(limited),
+            Err(GithubError::RateLimited { .. })
+        ));
+    }
+
+    /// Issue #35: the workflows just read replace those of the layout kept in memory, so a
+    /// later `304` items read (`cached_project`) never brings back the older ones.
+    #[tokio::test]
+    async fn read_workflows_replace_those_of_the_remembered_layout() {
+        let github = RealGithub::new("test".into());
+        let layout = parse_project_layout(LAYOUT, "PVT_1").unwrap().value;
+        github.remember_layout("PVT_1", Some(layout));
+        let body = r#"{"data":{"nodes":[{"id":"PVT_1","workflows":{"nodes":[
+              {"id":"PWF_6","name":"Item added to project","enabled":false,
+               "createdAt":"2026-12-08T18:13:24Z","updatedAt":"2026-12-13T09:00:00Z"}]}}],
+          "rateLimit":{"cost":1}}}"#;
+        *github.script.lock().unwrap() = Some(Script {
+            answers: [body.to_string()].into_iter().collect(),
+            asked: Vec::new(),
+        });
+
+        let read = github
+            .read_project_workflows(vec!["PVT_1".into()])
+            .await
+            .unwrap();
+
+        assert_eq!(read.usage, Usage::graphql(1));
+        let asked = github
+            .script
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .asked
+            .clone();
+        assert_eq!(asked, [serde_json::json!({ "ids": ["PVT_1"] })]);
+        let cached = github.cached_project("PVT_1").unwrap();
+        assert_eq!(cached.workflows, read.value[0].1);
+        assert_eq!(
+            cached.enabled_workflow(crate::model::ITEM_ADDED_WORKFLOW),
+            None
         );
     }
 

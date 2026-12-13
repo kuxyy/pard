@@ -26,8 +26,8 @@ pub use prs::{
 
 use crate::actions::model::{Workflow, WorkflowJob, WorkflowRun};
 use crate::model::{
-    Comment, IssueState, ProjectField, RemoteIssue, RemoteIssueLinks, RemoteProject,
-    RemoteProjectItem, RepoIssueOptions, RepoRef,
+    Comment, IssueState, ProjectField, ProjectWorkflow, RemoteIssue, RemoteIssueLinks,
+    RemoteProject, RemoteProjectItem, RepoIssueOptions, RepoRef,
 };
 
 /// A boxed future, so `Github` can be used as `dyn Github`.
@@ -561,6 +561,10 @@ pub struct CreatedProjectQuery {
     pub created_since: String,
 }
 
+/// Each Project's id with its built-in workflows, as [`Github::read_project_workflows`] reads
+/// them.
+pub type ProjectWorkflowsRead = Vec<(String, Vec<ProjectWorkflow>)>;
+
 /// The port. Methods grow with the Readers and the Sender that need them.
 pub trait Github: Send + Sync {
     /// Who the token belongs to. GraphQL `viewer { login }`, 1 point.
@@ -617,6 +621,17 @@ pub trait Github: Send + Sync {
     /// workflows, so its next items read finds them again: 1 GraphQL point then. Lets pard see a
     /// workflow turned on or off, or a field changed, on github.com.
     fn forget_project(&self, _project_id: &str) {}
+
+    /// The built-in workflows of each Project in `project_ids`, in one GraphQL `nodes(ids:)`
+    /// query: 1 point whatever the number of Projects (ADR-0004 tier 2). A workflow edit moves
+    /// no REST `ETag` (api-proof.md › Idle probe proofs, Issue #31 Proof B), so this is how pard
+    /// sees one. A Project GitHub no longer shows is left out of the answer. The adapter keeps
+    /// the workflows it answers in the layout it remembers, so a later `304` items read
+    /// ([`Github::cached_project`]) never brings back older ones.
+    fn read_project_workflows(
+        &self,
+        project_ids: Vec<String>,
+    ) -> BoxFuture<'_, Result<Metered<ProjectWorkflowsRead>, GithubError>>;
 
     /// What the user can sync, for the sources picker. GraphQL, 1 point per page (measured).
     /// `after` pages through the repositories; Projects come only on the first page.

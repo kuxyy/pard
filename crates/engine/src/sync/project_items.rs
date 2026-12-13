@@ -22,9 +22,10 @@
 //! of its changes moves the probe's `ETag`. When the Scheduler asks, the read first probes the
 //! Project's `/fields`, whose `ETag` moves with a field added or an option changed: its `304` is
 //! free, and on `200` the adapter forgets the layout so the read finds it again (1 GraphQL
-//! point), even when the items answer `304`. A workflow edit moves no `ETag` at all, so the
-//! Scheduler also asks, on a slower interval, for the layout to be found again whatever the probe
-//! says (api-proof.md › Idle probe proofs, Issue #31).
+//! point), even when the items answer `304`. A workflow edit moves no `ETag` at all: the Project
+//! workflows Reader (`sync::project_workflows`) reads every chosen Project's workflows in one
+//! batched query instead (api-proof.md › Idle probe proofs, Issue #31; Issue #35), so this read
+//! spends nothing while the Project is idle.
 
 use crate::db::Writer;
 use crate::github::{Conditional, Github, PROJECT_ITEMS_PER_PAGE, ProjectItemsQuery, Usage};
@@ -52,9 +53,6 @@ pub(crate) enum LayoutCheck {
     Keep,
     /// Probes the fields' `ETag`, and finds the layout again only when it moved.
     ProbeFields,
-    /// Probes the fields' `ETag` and finds the layout again whatever it says: a workflow edit
-    /// moves no `ETag`.
-    Refresh,
 }
 
 /// Saves the Project's title and fields, and detects its mapping if none is stored yet.
@@ -100,7 +98,7 @@ pub(crate) async fn read(
                 !seeding
             }
         };
-        if moved || layout == LayoutCheck::Refresh {
+        if moved {
             github.forget_project(project_id);
         }
     }
@@ -660,10 +658,11 @@ mod tests {
         }
     }
 
-    /// A workflow edit moves no ETag (Issue #31, Proof B): the fields' probe stays a `304`, and
-    /// only the slower refresh finds the layout again.
+    /// A workflow edit moves no ETag (Issue #31, Proof B): the fields' probe stays a free `304`
+    /// and the items read keeps the workflows it knew. The Project workflows Reader sees it
+    /// (`sync::project_workflows`, Issue #35).
     #[tokio::test]
-    async fn a_workflow_change_is_seen_only_by_the_layout_refresh() {
+    async fn a_workflow_change_moves_no_etag() {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let github = github_with_layout(20);
@@ -674,15 +673,6 @@ mod tests {
         assert!(probed.changed.projects.is_empty());
         assert_eq!(probed.usage, Usage::NONE);
         assert!(cached(&storage).workflows[0].enabled);
-
-        let refreshed = read_with(&github, &storage, LayoutCheck::Refresh).await;
-        assert_eq!(refreshed.changed.projects, ["P"]);
-        assert_eq!(
-            refreshed.usage,
-            Usage::graphql(1),
-            "the fields' 304, the layout found again, the items' 304"
-        );
-        assert!(!cached(&storage).workflows[0].enabled);
     }
 
     /// Renaming a Project on github.com moves the Project probe `ETag` (`GET .../projectsV2/{n}`),

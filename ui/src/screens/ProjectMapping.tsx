@@ -27,6 +27,8 @@ interface Props {
   onInitialStatus: (optionId: string | null) => void;
   /** Opens the Workflows page of the Project at this URL, where GitHub's auto-add lives. */
   onOpenWorkflows: (url: string) => void;
+  /** Reads the Project's workflows on GitHub again, for an edit made there (Issue #35). */
+  onRefreshWorkflows: () => void;
 }
 
 /**
@@ -38,7 +40,8 @@ interface Props {
  * the Project (decision 6), a quiet toggle. While a change pard made to the Project is refused,
  * the line ends with GitHub's reason. Once the Project's page is known, a note under the line
  * tells pard's auto-add from GitHub's, with a link to the Project's Workflows page: GitHub's
- * auto-add is never a step, only an option (owner, 2026-12-11).
+ * auto-add is never a step, only an option (owner, 2026-12-11). Beside it, "Refresh workflows"
+ * reads the Project's workflows on GitHub again (Issue #35): an edit there moves no `ETag`.
  */
 export function ProjectMapping({
   project,
@@ -51,6 +54,7 @@ export function ProjectMapping({
   initialStatus,
   onInitialStatus,
   onOpenWorkflows,
+  onRefreshWorkflows,
 }: Props) {
   const [open, setOpen] = useState<MappingRole | "initial" | null>(null);
   const roles = roleMappings(project, mapping);
@@ -154,6 +158,18 @@ export function ProjectMapping({
             onClick={() => onOpenWorkflows(url)} data-command="Open GitHub workflows"
           >
             GitHub&apos;s auto-add ↗
+          </button>
+          <span className="mapping-separator" aria-hidden="true">
+            {" · "}
+          </span>
+          <button
+            type="button"
+            className="mapping-button mapping-link"
+            title="Read this Project's workflows on GitHub again, for a change made there (such as Item added to project turned on or off)"
+            onClick={onRefreshWorkflows}
+            data-command="Refresh GitHub workflows"
+          >
+            Refresh workflows
           </button>
         </p>
       )}

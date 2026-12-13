@@ -265,6 +265,8 @@ test("after repositories were saved without a Project, the first setup comes unc
   await page.keyboard.press("Space"); // kuxyy/pard
   await expect(createBox(page)).not.toBeChecked();
   await expect(page.getByRole("textbox", { name: "Project title" })).toHaveCount(0);
+  // No Project chosen: no workflows to read.
+  expect(await calls(page, "refresh_project_workflows")).toHaveLength(0);
 });
 
 test("auto-add is turned off and on per Project from its mapping line", async ({ page }) => {
@@ -293,11 +295,12 @@ test("auto-add is turned off and on per Project from its mapping line", async ({
     "pard adds issues created outside it on its next sync (about 30 s, up to 5 min in the background), only " +
       "while it is open, and catches up when it opens. GitHub's auto-add is optional: it only helps issues " +
       "enter while pard is closed, which matters when agents read the Project. With pard closed, issues GitHub's " +
-      "auto-add brings in get GitHub's status. GitHub's auto-add ↗",
+      "auto-add brings in get GitHub's status. GitHub's auto-add ↗ · Refresh workflows",
   );
   await note.getByRole("button", { name: "GitHub's auto-add ↗" }).click();
+  // The Project's id goes along: its workflows are read when pard is focused again (Issue #35).
   expect((await calls(page, "open_workflows")).map((c) => c.args)).toEqual([
-    { url: "https://github.com/users/kuxyy/projects/1/workflows" },
+    { projectId: "PVT_plain", url: "https://github.com/users/kuxyy/projects/1/workflows" },
   ]);
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
   await toggle.click();
@@ -448,4 +451,61 @@ test("a Project whose page is not known yet has no link to GitHub", async ({ pag
   await page.keyboard.press("Control+Comma");
   await expect(page.getByRole("group", { name: "Fields of Planning" })).toBeVisible();
   await expect(page.getByRole("note", { name: "Auto-add of Planning" })).toHaveCount(0);
+});
+
+test("GitHub's workflows are read again when Sources opens and from Refresh workflows", async ({ page }) => {
+  // Issue #35: a workflow turned on or off on github.com moves no ETag, so pard asks for it.
+  const plan = projectView("PVT_plan", "Planning", {
+    status: [
+      ["Todo", "Todo"],
+      ["Done", "Done"],
+    ],
+    priorityName: null,
+    statusSetByGithub: true,
+    githubStatus: "PVT_plan_status_0",
+  });
+  await signedIn(
+    page,
+    { repos: [], projects: [{ id: "PVT_plan", title: "Planning" }] },
+    {
+      available_sources: { repos: [], projects: [{ id: "PVT_plan", title: "Planning", owner: "kuxyy", closed: false }] },
+      snapshot: { issues: [], project_items: [], projects: [plan] },
+    },
+  );
+  await page.goto("/");
+  await expect(page.getByText("Syncing 0 repositories and 1 Project.")).toBeVisible();
+  expect(await calls(page, "refresh_project_workflows")).toHaveLength(0);
+  await page.keyboard.press("Control+Comma");
+  const line = page.getByRole("group", { name: "Fields of Planning" });
+  await expect(line).toContainText("Initial status: Set by GitHub: Todo");
+  // Opening Sources reads every chosen Project's workflows.
+  await expect
+    .poll(async () => (await calls(page, "refresh_project_workflows")).map((c) => c.args))
+    .toEqual([{ projectId: null }]);
+
+  const note = page.getByRole("note", { name: "Auto-add of Planning" });
+  const refresh = note.getByRole("button", { name: "Refresh workflows" });
+  await refresh.click();
+  expect((await calls(page, "refresh_project_workflows")).map((c) => c.args)).toEqual([
+    { projectId: null },
+    { projectId: "PVT_plan" },
+  ]);
+  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
+  expect(await calls(page, "set_sources")).toHaveLength(0);
+  await snap(page, "test-results/sources-refresh-workflows.png");
+
+  // GitHub's "Item added to project" was turned off: the read brings the Project back, and the
+  // initial status is chosen in pard again.
+  await answer(page, "fetch", {
+    issues: [],
+    project_items: [],
+    projects: [{ ...plan, status_set_by_github: false, github_status: null }],
+  });
+  await emit(page, "changed", { entity: "Projects", ids: ["PVT_plan"] });
+  await expect(line.getByRole("button", { name: /Initial status/ })).toBeVisible();
+
+  // A refusal says why.
+  await answer(page, "refresh_project_workflows", failure("the engine is closed"));
+  await refresh.click();
+  await expect(page.getByRole("alert")).toHaveText("the engine is closed");
 });

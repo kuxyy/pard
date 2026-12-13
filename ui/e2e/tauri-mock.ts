@@ -33,10 +33,12 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   post_comment: null,
   edit_comment: true,
   delete_comment: true,
-  // A new Project and a field added to one: queued; the workflows page opened.
+  // A new Project and a field added to one: queued; the workflows page opened, and the
+  // Projects' workflows asked to be read again.
   create_project: null,
   add_project_field: null,
   open_workflows: null,
+  refresh_project_workflows: null,
   // pard's auto-add per Project, and the first-setup default of "Create a Project".
   set_auto_add: null,
   set_initial_status: null,

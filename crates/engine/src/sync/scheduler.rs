@@ -26,8 +26,8 @@ use crate::replica::{self, Changed};
 use super::budget::{self, Budget, MINUTE_MS};
 use super::project_items::LayoutCheck;
 use super::{
-    OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, project_items, prs,
-    releases,
+    OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, project_items,
+    project_workflows, prs, releases,
 };
 
 /// Whether the user is looking at the app (ADR-0004 point 2).
@@ -65,7 +65,8 @@ pub struct InitialRead {
 pub type InitialReadListener = Arc<dyn Fn(&[InitialRead]) + Send + Sync>;
 
 /// What one Reader reads: a repository's issues, comments, links, PRs, head checks, releases,
-/// tags, milestones or Actions, a Project's items, or the account's notifications.
+/// tags, milestones or Actions, a Project's items, the chosen Projects' workflows, or the
+/// account's notifications.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Scope {
     Issues(RepoRef),
@@ -85,6 +86,9 @@ pub(crate) enum Scope {
     /// The head checks of every chosen repository's open PRs, in batched reads: one scope for
     /// the account, whose repositories are those of the `PullRequests` scopes.
     PrChecks,
+    /// The built-in workflows of every chosen Project, in one batched `nodes(ids:)` read for 1
+    /// GraphQL point (Issue #35): one scope for the account, sorted, like the links.
+    ProjectWorkflows(Vec<String>),
 }
 
 /// Issues, comments and Project items: an agent's change shows up within 30 s while focused (PRD), so
@@ -104,11 +108,13 @@ pub(crate) const ACTIONS_ACTIVE_FOCUSED_MS: i64 = 10_000;
 pub(crate) const LINKS_FOCUSED_MS: i64 = 10 * 60_000;
 pub(crate) const LINKS_BACKGROUND_MS: i64 = 60 * 60_000;
 
-/// The Project's layout is found again on this interval whatever its probes say, since a
-/// workflow edit moves no `ETag` (api-proof.md › Idle probe proofs, Issue #31). Fields and title
-/// are probed on the short 25 s / 5 min interval, free while unchanged.
-pub(crate) const LAYOUT_FALLBACK_FOCUSED_MS: i64 = 60 * 60_000;
-pub(crate) const LAYOUT_FALLBACK_BACKGROUND_MS: i64 = 6 * 60 * 60_000;
+/// The chosen Projects' workflows are read on this interval, all in one batched query (1
+/// GraphQL point, ADR-0004 tier 2), since a workflow edit moves no `ETag` (api-proof.md › Idle
+/// probe proofs, Issue #31 Proof B; Issue #35). The app also asks for them at once
+/// ([`Scheduler::refresh_project_workflows`]). Fields and title are probed on the short
+/// 25 s / 5 min interval, free while unchanged.
+pub(crate) const PROJECT_WORKFLOWS_FOCUSED_MS: i64 = 10 * 60_000;
+pub(crate) const PROJECT_WORKFLOWS_BACKGROUND_MS: i64 = 60 * 60_000;
 
 /// PR list: 25 s focused (free REST `304` probe when unchanged, Issue #29), 10 min background.
 pub(crate) const PR_LIST_FOCUSED_MS: i64 = FOCUSED_MS;
@@ -142,6 +148,13 @@ impl Scope {
             Scope::ActionsRuns(repo) => format!("runs of {}", repo.full_name()),
             Scope::PullRequests(repo) => format!("pull requests of {}", repo.full_name()),
             Scope::PrChecks => "pull request checks".to_string(),
+            Scope::ProjectWorkflows(projects) => match projects.as_slice() {
+                [project] => {
+                    let name = title.filter(|t| !t.is_empty()).unwrap_or(project);
+                    format!("workflows of Project {name}")
+                }
+                _ => format!("workflows of {} Projects", projects.len()),
+            },
         }
     }
 
@@ -155,6 +168,8 @@ impl Scope {
                     .map(|repo| (links::READER, repo.full_name()))
                     .collect();
             }
+            // Never part of the initial read: no cursor.
+            Scope::ProjectWorkflows(_) => return Vec::new(),
             Scope::Issues(repo) => (issues::READER, repo.full_name()),
             Scope::ProjectItems(project) => (project_items::READER, project.clone()),
             Scope::Comments(repo) => (comments::READER, repo.full_name()),
@@ -174,7 +189,8 @@ impl Scope {
 
     /// Whether the main screen's initial read lists it. Releases, tags and milestones are
     /// long-interval background reads (milestone 10), Actions have their own screen
-    /// (milestone 9) and head checks only refresh PRs the list already read: none holds back "Reading your issues".
+    /// (milestone 9), head checks only refresh PRs the list already read and the Project items
+    /// read brings the workflows first: none holds back "Reading your issues".
     fn in_initial_read(&self) -> bool {
         !matches!(
             self,
@@ -184,6 +200,7 @@ impl Scope {
                 | Scope::ActionsWorkflows(_)
                 | Scope::ActionsRuns(_)
                 | Scope::PrChecks
+                | Scope::ProjectWorkflows(_)
         )
     }
 
@@ -199,7 +216,10 @@ impl Scope {
             | Scope::Milestones(_)
             | Scope::ActionsWorkflows(_)
             | Scope::ActionsRuns(_) => RateResource::Rest,
-            Scope::Links(_) | Scope::PullRequests(_) | Scope::PrChecks => RateResource::Graphql,
+            Scope::Links(_)
+            | Scope::PullRequests(_)
+            | Scope::PrChecks
+            | Scope::ProjectWorkflows(_) => RateResource::Graphql,
         }
     }
 
@@ -231,6 +251,8 @@ impl Scope {
             (Scope::PullRequests(_), Attention::Background) => PR_LIST_BACKGROUND_MS,
             (Scope::PrChecks, Attention::Focused) => PR_CHECKS_FOCUSED_MS,
             (Scope::PrChecks, Attention::Background) => PR_CHECKS_BACKGROUND_MS,
+            (Scope::ProjectWorkflows(_), Attention::Focused) => PROJECT_WORKFLOWS_FOCUSED_MS,
+            (Scope::ProjectWorkflows(_), Attention::Background) => PROJECT_WORKFLOWS_BACKGROUND_MS,
             (_, Attention::Focused) => FOCUSED_MS,
             (_, Attention::Background) => BACKGROUND_MS,
         }
@@ -257,9 +279,6 @@ pub(crate) struct Scheduler {
     /// renamed Project keeps its schedule.
     titles: HashMap<String, String>,
     last_read: HashMap<Scope, Timestamp>,
-    /// When each Project's layout (fields, repositories, workflows) was last found whatever
-    /// its fields' probe said.
-    layout_read: HashMap<String, Timestamp>,
     /// When each Project's fields were last probed.
     fields_probed: HashMap<String, Timestamp>,
     /// Scopes that hit a secondary limit, until when they wait.
@@ -289,13 +308,12 @@ pub(crate) struct Scheduler {
 
 impl Scheduler {
     pub(crate) fn new(github: Arc<dyn Github>, clock: Arc<dyn Clock>, scopes: Vec<Scope>) -> Self {
-        Scheduler {
+        let mut scheduler = Scheduler {
             github,
             clock,
             scopes,
             titles: HashMap::new(),
             last_read: HashMap::new(),
-            layout_read: HashMap::new(),
             fields_probed: HashMap::new(),
             paused: HashMap::new(),
             budget: Budget::default(),
@@ -309,7 +327,9 @@ impl Scheduler {
             pr_detail_states: HashMap::new(),
             detail_paused: None,
             stretch: 1,
-        }
+        };
+        scheduler.start_workflows_interval(None);
+        scheduler
     }
 
     pub(crate) fn set_viewer_login(&mut self, login: Option<String>) {
@@ -352,6 +372,28 @@ impl Scheduler {
         out
     }
 
+    /// Makes the chosen Projects' workflows due at once (Issue #35): all of them with `None`, or
+    /// when one of `project_ids` is chosen. The read covers every chosen Project either way,
+    /// for the same 1 GraphQL point, and starts its interval again. It still waits while the
+    /// Budget holds GraphQL or a secondary limit pauses it. No chosen Project: nothing to do.
+    pub(crate) fn refresh_project_workflows(&mut self, project_ids: Option<Vec<String>>) {
+        let Some(scope) = self
+            .scopes
+            .iter()
+            .find(|scope| match (scope, &project_ids) {
+                (Scope::ProjectWorkflows(_), None) => true,
+                (Scope::ProjectWorkflows(chosen), Some(asked)) => {
+                    asked.iter().any(|id| chosen.contains(id))
+                }
+                _ => false,
+            })
+            .cloned()
+        else {
+            return;
+        };
+        self.last_read.remove(&scope);
+    }
+
     /// Replaces the Project titles used to name scopes.
     pub(crate) fn set_titles(&mut self, titles: HashMap<String, String>) {
         self.titles = titles;
@@ -361,6 +403,10 @@ impl Scheduler {
     pub(crate) fn describe(&self, scope: &Scope) -> String {
         let title = match scope {
             Scope::ProjectItems(project) => self.titles.get(project).map(String::as_str),
+            Scope::ProjectWorkflows(projects) => match projects.as_slice() {
+                [project] => self.titles.get(project).map(String::as_str),
+                _ => None,
+            },
             Scope::Issues(_)
             | Scope::Comments(_)
             | Scope::Links(_)
@@ -437,12 +483,32 @@ impl Scheduler {
         listener(&all);
     }
 
-    /// Replaces what is read. A scope kept from before keeps its last read.
+    /// Replaces what is read. A scope kept from before keeps its last read, and the chosen
+    /// Projects' workflows keep their schedule when a Project is added or removed.
     pub(crate) fn set_scopes(&mut self, scopes: Vec<Scope>) {
+        let workflows_read = self
+            .last_read
+            .iter()
+            .filter(|(scope, _)| matches!(scope, Scope::ProjectWorkflows(_)))
+            .map(|(_, at)| *at)
+            .max();
         self.last_read.retain(|scope, _| scopes.contains(scope));
         self.initial.retain(|scope, _| scopes.contains(scope));
         self.paused.retain(|scope, _| scopes.contains(scope));
         self.scopes = scopes;
+        self.start_workflows_interval(workflows_read);
+    }
+
+    /// The first items read of each Project brings its workflows with its layout, so a new
+    /// workflows scope does not read them again at once: its interval starts at `since` (the
+    /// scope it replaces), or now. A refresh still makes it due at once.
+    fn start_workflows_interval(&mut self, since: Option<Timestamp>) {
+        let since = since.unwrap_or_else(|| self.clock.now());
+        for scope in &self.scopes {
+            if matches!(scope, Scope::ProjectWorkflows(_)) {
+                self.last_read.entry(scope.clone()).or_insert(since);
+            }
+        }
     }
 
     /// When `scope` is due: its last read plus its interval, stretched by the Budget, or later
@@ -504,32 +570,24 @@ impl Scheduler {
     }
 
     /// What `project_id`'s read does about its layout: its fields are probed on the short
-    /// Project interval (free `304`), and the layout is found again on the slower fallback
-    /// interval, for workflow edits. The first read of a run finds the layout anyway.
+    /// Project interval (free `304`). The first read of a run finds the layout anyway. Workflow
+    /// edits move no `ETag`: `Scope::ProjectWorkflows` reads them instead (Issue #35).
     fn layout_check(
         &mut self,
         project_id: &str,
         attention: Attention,
         now: Timestamp,
     ) -> LayoutCheck {
-        let (probe_every, fallback_every) = match attention {
-            Attention::Focused => (FOCUSED_MS, LAYOUT_FALLBACK_FOCUSED_MS),
-            Attention::Background => (BACKGROUND_MS, LAYOUT_FALLBACK_BACKGROUND_MS),
+        let probe_every = match attention {
+            Attention::Focused => FOCUSED_MS,
+            Attention::Background => BACKGROUND_MS,
         };
-        let id = project_id.to_string();
-        let Some(found) = self.layout_read.get(project_id).copied() else {
-            self.layout_read.insert(id.clone(), now);
-            self.fields_probed.insert(id, now);
+        let Some(probed) = self.fields_probed.get(project_id).copied() else {
+            self.fields_probed.insert(project_id.to_string(), now);
             return LayoutCheck::Keep;
         };
-        if now.0 >= found.0 + fallback_every {
-            self.layout_read.insert(id.clone(), now);
-            self.fields_probed.insert(id, now);
-            return LayoutCheck::Refresh;
-        }
-        let probed = self.fields_probed.get(project_id).copied().unwrap_or(found);
         if now.0 >= probed.0 + probe_every {
-            self.fields_probed.insert(id, now);
+            self.fields_probed.insert(project_id.to_string(), now);
             return LayoutCheck::ProbeFields;
         }
         LayoutCheck::Keep
@@ -601,6 +659,10 @@ impl Scheduler {
                     &self.visible_pr_ids,
                 )
                 .await?,
+                None,
+            )),
+            Scope::ProjectWorkflows(projects) => Ok((
+                project_workflows::read(github, cache, projects).await?,
                 None,
             )),
         }
@@ -1085,21 +1147,27 @@ mod tests {
         assert_eq!(focused.next_wake, Timestamp(w.clock.now().0 + FOCUSED_MS));
     }
 
-    /// Issue #31, Proof B: an idle Project's fields are probed every 10 minutes focused for a
-    /// free `304`, and its layout is found again with GraphQL only on the fallback interval, for
-    /// workflow edits: 1 point in a focused hour, none in a background one (was 6 and 1).
+    /// Issue #35: an idle Project's items and fields are probed every 25 seconds focused for a
+    /// free `304`, and spend nothing at all. Workflow edits move no `ETag` (Issue #31, Proof B):
+    /// the batched workflows read finds them, 1 point every 10 focused minutes and every
+    /// background hour, whatever the number of Projects (was 1 point an hour per Project, 6
+    /// hours in the background).
     #[tokio::test]
-    async fn an_idle_project_finds_its_layout_again_once_a_focused_hour_and_not_in_the_background()
-    {
-        let mut w = world_with_projects(0, 0, 1, 20, 0);
-        w.github.put_project(crate::github::fake::scenario::project(
-            &project(0),
-            "Board",
-            vec![crate::github::fake::scenario::single_select(
-                "Status",
-                &["Todo", "Done"],
-            )],
-        ));
+    async fn an_idle_project_spends_nothing_and_its_workflows_one_point_per_interval() {
+        let mut w = world_with_projects(0, 0, 2, 20, 0);
+        for p in 0..2 {
+            w.github.put_project(crate::github::fake::scenario::project(
+                &project(p),
+                "Board",
+                vec![crate::github::fake::scenario::single_select(
+                    "Status",
+                    &["Todo", "Done"],
+                )],
+            ));
+        }
+        let mut scopes = w.scheduler.scopes.clone();
+        scopes.push(Scope::ProjectWorkflows(vec![project(0), project(1)]));
+        w.scheduler.set_scopes(scopes);
         let project_calls = |c: &str| {
             matches!(
                 c,
@@ -1118,20 +1186,81 @@ mod tests {
                 w.github.spent_since(from, project_calls),
                 w.github
                     .count_calls_since(from, |c| c == "probe_project_fields"),
+                w.github
+                    .spent_since(from, |c| c == "read_project_workflows"),
             )
         };
         hour(&mut w, Attention::Focused).await;
 
-        let (focused, focused_probes) = hour(&mut w, Attention::Focused).await;
-        assert_eq!(focused, Usage::graphql(1), "the hourly fallback only");
+        let (focused, focused_probes, focused_workflows) = hour(&mut w, Attention::Focused).await;
+        assert_eq!(focused, Usage::NONE, "items, title and fields: free 304s");
         assert_eq!(
-            focused_probes, 144,
-            "every 25 seconds, the fallback's included (free 304s)"
+            focused_probes, 288,
+            "every 25 seconds for each of the 2 Projects (free 304s)"
+        );
+        assert_eq!(
+            focused_workflows,
+            Usage::graphql(6),
+            "every 10 minutes, one point for both Projects"
         );
 
-        let (background, background_probes) = hour(&mut w, Attention::Background).await;
-        assert_eq!(background, Usage::NONE, "the fallback waits 6 hours");
-        assert_eq!(background_probes, 12, "every 5 minutes in the background");
+        let (background, background_probes, background_workflows) =
+            hour(&mut w, Attention::Background).await;
+        assert_eq!(background, Usage::NONE);
+        assert_eq!(background_probes, 24, "every 5 minutes in the background");
+        assert_eq!(background_workflows, Usage::graphql(1), "once an hour");
+    }
+
+    /// Issue #35: a refresh makes the workflows due at once, and still waits while the Budget
+    /// holds GraphQL.
+    #[tokio::test]
+    async fn a_workflows_refresh_is_due_at_once_unless_graphql_is_held() {
+        let mut w = world_with_projects(0, 0, 1, 1, 0);
+        w.scheduler.set_scopes(vec![
+            Scope::ProjectItems(project(0)),
+            Scope::ProjectWorkflows(vec![project(0)]),
+        ]);
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
+        let workflows = |w: &World| {
+            w.github
+                .count_calls_since(0, |c| c == "read_project_workflows")
+        };
+        assert_eq!(
+            workflows(&w),
+            0,
+            "the items read brought the workflows with the layout"
+        );
+
+        w.clock.advance(1_000);
+        w.scheduler
+            .refresh_project_workflows(Some(vec!["other".into()]));
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
+        assert_eq!(workflows(&w), 0, "a Project not chosen asks for nothing");
+
+        w.scheduler
+            .refresh_project_workflows(Some(vec![project(0)]));
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
+        assert_eq!(workflows(&w), 1, "read at once");
+
+        // Another Project chosen: the new scope keeps the schedule, no read at once.
+        w.scheduler.set_scopes(vec![
+            Scope::ProjectItems(project(0)),
+            Scope::ProjectWorkflows(vec![project(0), project(1)]),
+        ]);
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
+        assert_eq!(workflows(&w), 1);
+
+        let reset = Timestamp(w.clock.now().0 + 30 * MINUTE_MS);
+        w.github
+            .set_rate_limit(reading(RateResource::Graphql, 0, reset));
+        w.scheduler.observe_rate_limits();
+        w.scheduler.refresh_project_workflows(None);
+        let held = w.scheduler.advance(&w.storage, Attention::Focused).await;
+        assert_eq!(workflows(&w), 1, "GraphQL is held until its reset");
+        assert!(held.next_wake <= reset);
+        sleep_until(&w, reset);
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
+        assert_eq!(workflows(&w), 2, "read once the limit is back");
     }
 
     /// With the free REST `ETag` probe (#29), a newly opened pull request appears within 30 s

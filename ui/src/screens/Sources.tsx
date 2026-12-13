@@ -101,6 +101,16 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
     commands.createProjectChecked().then(setCreateChecked, () => undefined);
   }, []);
 
+  // GitHub's workflows move no ETag (Issue #35): read them once when Sources opens, so "Initial
+  // status" says what GitHub does today. Best effort: the periodic read catches up anyway. Once
+  // per opening, even when an effect runs twice, since each read spends a GraphQL point.
+  const workflowsAsked = useRef(false);
+  useEffect(() => {
+    if (workflowsAsked.current || initial.projects.length === 0) return;
+    workflowsAsked.current = true;
+    commands.refreshProjectWorkflows(null).catch(() => undefined);
+  }, [initial]);
+
   const retry = () => {
     setLoad({ name: "loading" });
     fetchAvailable();
@@ -219,9 +229,14 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
     });
   };
 
-  const openWorkflows = (url: string) => {
+  const openWorkflows = (project: Project, url: string) => {
     setMappingProblem(null);
-    commands.openWorkflows(workflowsUrl(url)).catch((e: unknown) => setMappingProblem(problemText(e)));
+    commands.openWorkflows(project.id, workflowsUrl(url)).catch((e: unknown) => setMappingProblem(problemText(e)));
+  };
+
+  const refreshWorkflows = (project: Project) => {
+    setMappingProblem(null);
+    commands.refreshProjectWorkflows(project.id).catch((e: unknown) => setMappingProblem(problemText(e)));
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -404,6 +419,7 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
       initialPick !== undefined && initialPick.base === project ? initialPick.optionId : (project?.initial_status ?? null),
       pickInitialStatus,
       openWorkflows,
+      refreshWorkflows,
       `${item.key}:mapping`,
     );
   }
@@ -459,7 +475,8 @@ function mappingLineFor(
   chosenRepos: readonly string[],
   initialStatus: string | null,
   onInitialStatus: (project: Project, optionId: string | null) => void,
-  onOpenWorkflows: (url: string) => void,
+  onOpenWorkflows: (project: Project, url: string) => void,
+  onRefreshWorkflows: (project: Project) => void,
   key: string,
 ) {
   if (project === undefined || !project.fields_loaded) {
@@ -482,7 +499,8 @@ function mappingLineFor(
       chosenRepos={chosenRepos}
       initialStatus={initialStatus}
       onInitialStatus={(optionId) => onInitialStatus(project, optionId)}
-      onOpenWorkflows={onOpenWorkflows}
+      onOpenWorkflows={(url) => onOpenWorkflows(project, url)}
+      onRefreshWorkflows={() => onRefreshWorkflows(project)}
     />
   );
 }
