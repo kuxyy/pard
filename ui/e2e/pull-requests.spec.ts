@@ -264,3 +264,38 @@ test("M merges after a question, then the branch delete has the focus and the li
   await expect(prList(page).getByRole("option")).toHaveCount(1);
   await expect(focusedRow(page)).toHaveAttribute("data-key", "kuxyy/pard#8");
 });
+
+test("D makes a draft ready and back; back in the list the focus stays on that PR in its new group", async ({ page }) => {
+  const draft = (n: number, title: string) => prView(n, { title, author: ME, is_draft: true, group: "Draft" });
+  await signedIn(page, {
+    issues: [issueView(1)],
+    pull_requests: [draft(3, "Tune the budget"), draft(2, "Fix the sync loop")],
+  }, { set_pr_draft: true });
+  await goToPrs(page);
+  await expect(prList(page).getByRole("group")).toHaveText([/Draft\s*2/]);
+  // The first row, opened without moving: the focus is only where the list starts.
+  await expect(focusedRow(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
+  await page.keyboard.press("Enter");
+  await expect(prDetail(page, 3).locator(".detail-main")).toBeFocused();
+
+  await page.keyboard.press("d");
+  await expect.poll(async () => (await calls(page, "set_pr_draft")).map((c) => c.args)).toEqual([
+    { prId: "PR_3", isDraft: false },
+  ]);
+  const ready = prView(3, { title: "Tune the budget", author: ME, is_draft: false, group: "WaitingForReview" });
+  await answer(page, "fetch", { issues: [], project_items: [], projects: [], comments: [], pull_requests: [ready] });
+  await emit(page, "changed", { entity: "PullRequests", ids: ["PR_3"] });
+  await expect(prDetail(page, 3).getByRole("button", { name: /Convert to draft/ })).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(prList(page)).toBeFocused();
+  await expect(prList(page).getByRole("group")).toHaveText([/Draft\s*1/, /Waiting for review\s*1/]);
+  await expect(focusedRow(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
+
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("d");
+  await expect.poll(async () => (await calls(page, "set_pr_draft")).map((c) => c.args)[1]).toEqual({
+    prId: "PR_3",
+    isDraft: true,
+  });
+});

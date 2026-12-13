@@ -114,7 +114,11 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
     const key = e.key.toLowerCase();
     if (key === "j" || e.key === "ArrowDown") move(1);
     else if (key === "k" || e.key === "ArrowUp") move(-1);
-    else if (e.key === "Enter" && focusKey !== null) onOpen(focusKey);
+    else if (e.key === "Enter" && focusKey !== null) {
+      // Keep the focus on this PR by key: it may change group while it is open.
+      setFocused(focusKey);
+      onOpen(focusKey);
+    }
     else if (e.key === "/") search.current?.focus();
     else return;
     e.preventDefault();
