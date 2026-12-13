@@ -95,7 +95,7 @@ function detail(runId: string, logTail: unknown = null, logJobId: string | null 
   };
 }
 
-async function start(page: Page) {
+async function start(page: Page, runs: unknown[] = [CI_RUN, FAILED_RUN, DEPLOY_RUN]) {
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
@@ -104,7 +104,7 @@ async function start(page: Page) {
       ...EMPTY_SNAPSHOT,
       issues: [issueView(1, "First issue")],
       actions_workflows: [CI, DEPLOY],
-      actions_runs: [CI_RUN, FAILED_RUN, DEPLOY_RUN],
+      actions_runs: runs,
     },
     fetch: EMPTY_SNAPSHOT,
     actions_request_run_detail: 1,
@@ -219,4 +219,74 @@ test("a failed step's log tail tells a missing tail from an empty one", async ({
   await emit(page, "sync-status", { rest_requests: 2, graphql_points: 0, failures: [] });
   await expect(tail).toContainText("Failed step: Run tests");
   await expect(tail).toContainText("error: assertion failed");
+});
+
+test("the empty run detail stays inside its pane and a narrow window never scrolls sideways", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 800 });
+  await start(page);
+  const pane = await page.getByRole("region", { name: "Run detail" }).boundingBox();
+  const empty = await page.getByRole("region", { name: "No run open" }).boundingBox();
+  expect(pane).not.toBeNull();
+  expect(empty).not.toBeNull();
+  if (pane === null || empty === null) return;
+  expect(empty.x).toBeGreaterThanOrEqual(pane.x);
+  expect(empty.y).toBeGreaterThanOrEqual(pane.y);
+  expect(empty.x + empty.width).toBeLessThanOrEqual(pane.x + pane.width + 0.5);
+  expect(empty.y + empty.height).toBeLessThanOrEqual(pane.y + pane.height + 0.5);
+  const overflow = await page.locator(".actions-screen").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  // Rows keep their status badge inside the list.
+  const list = await page.getByRole("listbox", { name: "Runs" }).boundingBox();
+  const badge = await page.locator("#run-102 .actions-badge").boundingBox();
+  if (list === null || badge === null) throw new Error("missing box");
+  expect(badge.x + badge.width).toBeLessThanOrEqual(list.x + list.width + 0.5);
+});
+
+test("shortcut hints are key chips and a dispatch input is described by its note and error", async ({ page }) => {
+  await start(page);
+  const header = page.locator(".actions-header");
+  await expect(header.locator("kbd.key")).toHaveText(["J", "K", "Enter", "Esc", "G", "I"]);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("button", { name: "Run workflow D" })).toBeVisible();
+  await page.keyboard.press("d");
+  const form = page.getByRole("form", { name: "Run Deploy" });
+  await expect(form.getByRole("button", { name: "Run workflow Enter" })).toBeVisible();
+  await expect(form.getByRole("button", { name: "Cancel Esc" })).toBeVisible();
+  const target = form.getByLabel("target (required)");
+  await expect(target).toHaveAccessibleDescription("Where to deploy");
+  await form.getByRole("button", { name: /Run workflow/ }).click();
+  await expect(target).toHaveAccessibleDescription("Where to deploy Required input 'target' is missing.");
+});
+
+test("in a narrow window the runs heading stays visible and the active run scrolls into view", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 900 });
+  // Twenty runs: far taller than the runs pane in the stacked layout.
+  const many = Array.from({ length: 20 }, (_, i) => run(String(200 + i), CI.id, CI.name, {
+    created_at: `2026-12-12T10:${String(10 + i).padStart(2, "0")}:00Z`,
+    head_branch: i === 7 ? "feature/a-really-long-branch-name-from-an-agent-session" : "main",
+  }));
+  await start(page, many);
+  await page.keyboard.press("Enter");
+  const list = page.getByRole("listbox", { name: "Runs" });
+  await expect(list).toBeFocused();
+  const heading = page.getByRole("region", { name: "Runs pane" }).getByRole("heading", { name: "Runs" });
+  const inside = async (locator: ReturnType<Page["locator"]>) => {
+    const pane = await page.getByRole("region", { name: "Runs pane" }).boundingBox();
+    const box = await locator.boundingBox();
+    if (pane === null || box === null) return false;
+    return box.y >= pane.y - 0.5 && box.y + box.height <= pane.y + pane.height + 0.5;
+  };
+  for (let i = 0; i < 12; i++) await page.keyboard.press("j");
+  const active = page.locator(".actions-list .actions-row.selected").last();
+  await expect(active).toHaveId("run-207");
+  await expect.poll(() => inside(active)).toBe(true);
+  await expect.poll(() => inside(heading)).toBe(true);
+  // The focused list's ring is inside the pane, top and bottom.
+  await expect.poll(() => inside(list)).toBe(true);
+  // A long branch shrinks with an ellipsis: the duration after it stays inside the row.
+  const meta = await active.locator(".actions-run-meta").boundingBox();
+  const duration = await active.locator(".actions-run-meta > span").last().boundingBox();
+  if (meta === null || duration === null) throw new Error("missing box");
+  expect(duration.x + duration.width).toBeLessThanOrEqual(meta.x + meta.width + 0.5);
 });
