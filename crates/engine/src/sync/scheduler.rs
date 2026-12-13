@@ -70,7 +70,10 @@ pub(crate) enum Scope {
     Issues(RepoRef),
     ProjectItems(String),
     Comments(RepoRef),
-    Links(RepoRef),
+    /// The links of every chosen repository, in reads batched across them (Issue #31): one
+    /// scope for the account, sorted. Another set of repositories is another scope, so a
+    /// repository just chosen has its links read at once.
+    Links(Vec<RepoRef>),
     Notifications,
     Releases(RepoRef),
     Tags(RepoRef),
@@ -120,7 +123,10 @@ impl Scope {
                 format!("items of Project {name}")
             }
             Scope::Comments(repo) => format!("comments of {}", repo.full_name()),
-            Scope::Links(repo) => format!("links of {}", repo.full_name()),
+            Scope::Links(repos) => match repos.as_slice() {
+                [repo] => format!("links of {}", repo.full_name()),
+                _ => format!("links of {} repositories", repos.len()),
+            },
             Scope::Notifications => "notifications".to_string(),
             Scope::Releases(repo) => format!("releases of {}", repo.full_name()),
             Scope::Tags(repo) => format!("tags of {}", repo.full_name()),
@@ -132,13 +138,19 @@ impl Scope {
         }
     }
 
-    /// The Reader and key of its cursor, saved when a full read finishes.
-    fn cursor(&self) -> (&'static str, String) {
-        match self {
+    /// The Reader and key of each cursor saved when a full read finishes: one, or one per
+    /// repository for the links.
+    fn cursors(&self) -> Vec<(&'static str, String)> {
+        let one = match self {
+            Scope::Links(repos) => {
+                return repos
+                    .iter()
+                    .map(|repo| (links::READER, repo.full_name()))
+                    .collect();
+            }
             Scope::Issues(repo) => (issues::READER, repo.full_name()),
             Scope::ProjectItems(project) => (project_items::READER, project.clone()),
             Scope::Comments(repo) => (comments::READER, repo.full_name()),
-            Scope::Links(repo) => (links::READER, repo.full_name()),
             Scope::Notifications => (notifications::READER, notifications::SCOPE_KEY.to_string()),
             Scope::Releases(repo) => (releases::RELEASES_READER, repo.full_name()),
             Scope::Tags(repo) => (releases::TAGS_READER, repo.full_name()),
@@ -149,7 +161,8 @@ impl Scope {
             Scope::ActionsRuns(repo) => (crate::actions::sync::READER_RUNS, repo.full_name()),
             Scope::PullRequests(repo) => (prs::PR_READER, repo.full_name()),
             Scope::PrChecks => (prs::CHECKS_READER, prs::CHECKS_SCOPE_KEY.to_string()),
-        }
+        };
+        vec![one]
     }
 
     /// Whether the main screen's initial read lists it. Releases, tags and milestones are
@@ -361,8 +374,13 @@ impl Scheduler {
     fn load_initial(&mut self, cache: &Writer) {
         for scope in &self.scopes {
             if !self.initial.contains_key(scope) {
-                let (reader, key) = scope.cursor();
-                let phase = match replica::has_cursor(cache, reader, key) {
+                let all_read = scope
+                    .cursors()
+                    .into_iter()
+                    .try_fold(true, |all, (reader, key)| {
+                        Ok::<_, crate::db::DbError>(all && replica::has_cursor(cache, reader, key)?)
+                    });
+                let phase = match all_read {
                     Ok(true) => InitialPhase::Done,
                     // Head checks only refresh PRs the list already read: no initial read.
                     _ if matches!(scope, Scope::PrChecks) => InitialPhase::Done,
@@ -510,7 +528,7 @@ impl Scheduler {
             Scope::Comments(repo) => {
                 Ok((comments::read(github, cache, repo, on_page).await?, None))
             }
-            Scope::Links(repo) => Ok((links::read(github, cache, repo, on_page).await?, None)),
+            Scope::Links(repos) => Ok((links::read(github, cache, repos, on_page).await?, None)),
             Scope::Notifications => {
                 let res = notifications::read(github, cache, on_page).await?;
                 Ok((res.read, res.poll_interval_secs))
@@ -894,7 +912,7 @@ mod tests {
         let scopes = (0..repos)
             .map(|r| Scope::Issues(repo(r)))
             .chain((0..projects).map(|p| Scope::ProjectItems(project(p))))
-            .chain((0..links_for).map(|r| Scope::Links(repo(r))))
+            .chain((links_for > 0).then(|| Scope::Links((0..links_for).map(repo).collect())))
             .collect();
         let scheduler = Scheduler::new(github.clone(), clock.clone(), scopes);
         World {
@@ -1048,7 +1066,7 @@ mod tests {
             w.github
                 .calls()
                 .iter()
-                .filter(|c| **c == "list_issue_links")
+                .filter(|c| **c == "list_issue_links_batch")
                 .count()
         };
         w.scheduler.advance(&w.storage, Attention::Focused).await;
@@ -1062,6 +1080,25 @@ mod tests {
         w.clock.advance(LINKS_FOCUSED_MS - FOCUSED_MS);
         w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(links_calls(&w), 2);
+    }
+
+    /// Issue #31 Proof C: the links of 10 repositories of 20 open issues are read in two
+    /// queries of 100 issues, 2 points each. Unbatched, at 2 points per repository, the same
+    /// hour cost 120 points focused and 20 in the background.
+    #[tokio::test]
+    async fn the_links_of_ten_repositories_cost_24_points_a_focused_hour_and_4_in_the_background() {
+        for (attention, points) in [(Attention::Focused, 24), (Attention::Background, 4)] {
+            let mut w = world_with_projects(10, 20, 0, 0, 10);
+            while w.clock.now().0 < START.0 + HOUR_MS {
+                let advanced = w.scheduler.advance(&w.storage, attention).await;
+                sleep_until(&w, advanced.next_wake);
+            }
+            assert_eq!(
+                w.github.spent().graphql_points,
+                points,
+                "{attention:?}: only the links read spends GraphQL here"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1144,7 +1181,7 @@ mod tests {
             w.github
                 .calls()
                 .iter()
-                .filter(|c| **c == "list_issue_links")
+                .filter(|c| **c == "list_issue_links_batch")
                 .count()
         };
         // The first answer brings the reading; the links read is the last scope.

@@ -287,6 +287,42 @@ pub struct LinksPage {
     pub end_cursor: Option<String>,
 }
 
+/// Open issues per GraphQL point in a batched links read: GitHub charges an aliased query
+/// `ceil(sum(first) / 50)` points, at least 1, whatever the number of repositories (API proof,
+/// Issue #31 Proof C, measured on 2026-12-13).
+pub const LINKS_ISSUES_PER_POINT: u32 = 50;
+
+/// One repository's page in a batched links read: `issues(first, after, states: OPEN)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinksBatchItem {
+    pub repo: RepoRef,
+    /// Clamped to `1..=LINKS_PER_PAGE` by the adapters.
+    pub first: u32,
+    pub after: Option<String>,
+}
+
+impl LinksBatchItem {
+    /// `first` as GitHub accepts it.
+    pub fn page_size(&self) -> u32 {
+        self.first
+            .clamp(1, u32::try_from(LINKS_PER_PAGE).unwrap_or(u32::MAX))
+    }
+}
+
+/// What a batched links read costs: [`LINKS_ISSUES_PER_POINT`] issues per point over the whole
+/// batch, at least 1. An empty batch makes no call.
+pub fn links_batch_usage(queries: &[LinksBatchItem]) -> Usage {
+    if queries.is_empty() {
+        return Usage::NONE;
+    }
+    let total: u32 = queries.iter().map(LinksBatchItem::page_size).sum();
+    Usage::graphql(total.div_ceil(LINKS_ISSUES_PER_POINT).max(1))
+}
+
+/// Each repository's answer in a batched links read, in the order asked. A repository that is
+/// gone or hidden fails alone: GitHub answers the other aliases of the same query.
+pub type LinksBatch = Vec<(RepoRef, Result<LinksPage, GithubError>)>;
+
 /// A repository the signed-in user can read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AvailableRepo {
@@ -583,6 +619,15 @@ pub trait Github: Send + Sync {
         &self,
         query: LinksQuery,
     ) -> BoxFuture<'_, Result<Metered<LinksPage>, GithubError>>;
+
+    /// One page of open issues with their links for each of several repositories, in one
+    /// aliased GraphQL query sized by each `first` ([`links_batch_usage`]). An empty batch makes
+    /// no call. A repository that fails alone (gone, hidden) has its own error in the answer; a
+    /// failure of the whole query (rate limit, refused token) is the call's error.
+    fn list_issue_links_batch(
+        &self,
+        queries: Vec<LinksBatchItem>,
+    ) -> BoxFuture<'_, Result<Metered<LinksBatch>, GithubError>>;
 
     /// The latest `x-ratelimit-*` reading of each limit, from any answer so far (failed ones
     /// included). Empty until the first answer. Costs nothing: no call is made.
