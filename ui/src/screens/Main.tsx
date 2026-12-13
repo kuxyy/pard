@@ -1,6 +1,7 @@
 import { NO_FILTERS, type Filters } from "./issue-list.ts";
 import { MembershipMenu, type MembershipTarget } from "./MembershipMenu.tsx";
 import { isPaletteShortcut } from "./command-palette.ts";
+import { SyncNowButton } from "./SyncNowButton.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { commands, type InitialReadView, type PriorityIconsView, type SourcesView, type SyncStatus } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
@@ -434,6 +435,7 @@ export function Main({
       <header className="bar">
         <h1 className="title2">pard</h1>
         <span className="spacer" />
+        <SyncNowButton disabled={busy} />
         <button type="button" className="button secondary" disabled={busy} onClick={onOpenInbox}>
           Inbox{inboxUnread > 0 ? ` ${inboxUnread}` : ""} <kbd className="key">G</kbd>
           <kbd className="key">N</kbd>

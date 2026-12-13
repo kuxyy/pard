@@ -104,6 +104,12 @@ export const commands = {
 	/** The repository the last issue created in pard went to (`owner/name`), if any. */
 	lastIssueRepo: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("last_issue_repo", undefined, options),
 	/**
+	 * "Sync now" (Issue #33): makes the free `304`-probed reads due and wakes the `advance` loop,
+	 * so what an agent just opened shows in about a second. Rate-limit holds still apply, and a
+	 * refresh that finds nothing new spends nothing, so no `SyncStatus` follows it.
+	 */
+	refreshNow: (options?: InvokeOptions) => __TAURI_INVOKE<null>("refresh_now", undefined, options),
+	/**
 	 * The signed-in user's login: asked of GitHub once, then kept. The UI marks the viewer's own
 	 * comments with it.
 	 */

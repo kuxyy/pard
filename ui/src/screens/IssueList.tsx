@@ -1,4 +1,5 @@
 import { CommandPalette } from "./CommandPalette.tsx";
+import { syncNow } from "./SyncNowButton.tsx";
 import type { ActionTarget } from "./command-palette.ts";
 import {
   useCallback,
@@ -648,6 +649,7 @@ export function IssueList({
         onGoToIssues: () => { onClose(); onBoardChange(false); },
         onGoToBoard: () => { onClose(); onBoardChange(true); },
         onGoToSources: onOpenSources,
+        onSyncNow: () => void syncNow.run(),
         onBackToList: onClose,
         onNextIssue: () => step(1),
         onPreviousIssue: () => step(-1),

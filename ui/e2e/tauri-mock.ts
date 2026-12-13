@@ -65,6 +65,8 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   // Pull requests: the engine told what is on screen and who the agents are; no detail read yet;
   // empty drafts; writes queued.
   set_visible_prs: null,
+  // "Sync now": the engine's probes made due; nothing comes back.
+  refresh_now: null,
   set_known_agents: null,
   pr_detail: null,
   request_pr_detail: null,

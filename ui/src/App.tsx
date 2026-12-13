@@ -19,7 +19,8 @@ import { ProjectHint } from "./screens/ProjectHint.tsx";
 import { useStore } from "./store/use-store.ts";
 import { followKey, issueById, issueKey } from "./store/store.ts";
 import { PullRequests } from "./screens/PullRequests.tsx";
-import { GO_TIMEOUT_MS, goKey, isTyping, type Jump } from "./keys.ts";
+import { GO_TIMEOUT_MS, goKey, isRefreshShortcut, isTyping, type Jump } from "./keys.ts";
+import { SyncNowButton, syncNow } from "./screens/SyncNowButton.tsx";
 
 type Screen =
   | { name: "starting" }
@@ -232,6 +233,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     !appearanceOpen && (screen.name === "main" || screen.name === "sources" || screen.name === "actions"),
     jump,
   );
+  useRefreshKey(screen.name === "main" || screen.name === "sources" || screen.name === "actions");
 
   const signOut = async () => {
     await commands.signOut().catch(() => {});
@@ -270,6 +272,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
             onGoToIssues: isEmpty(screen.current) ? undefined : () => jump("issues"),
             onGoToBoard: isEmpty(screen.current) ? undefined : () => jump("board"),
             onGoToReleases: isEmpty(screen.current) ? undefined : () => jump("releases"),
+            onSyncNow: isEmpty(screen.current) ? undefined : () => void syncNow.run(),
             onSetPriorityIcons: changePriorityIcons,
             onChangeTheme: openAppearance,
             onOpenAppearance: openAppearance,
@@ -326,6 +329,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
             <header className="bar">
               <h1 className="title2">pard</h1>
               <span className="spacer" />
+              <SyncNowButton />
               <button type="button" className="button secondary" onClick={() => jump("issues")}>
                 Issues <kbd className="key">G</kbd>
                 <kbd className="key">I</kbd>
@@ -395,6 +399,22 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
         />
       );
   }
+}
+
+/**
+ * `Ctrl+R` / `Cmd+R` syncs now while `active` (signed in, Issue #33). The webview's reload is
+ * always prevented: it would drop the open screen and the drafts in memory.
+ */
+function useRefreshKey(active: boolean) {
+  useLayoutEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!isRefreshShortcut(e)) return;
+      e.preventDefault();
+      if (active && !e.repeat) void syncNow.run();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [active]);
 }
 
 /** Listens for `G` + letter while `active`; a `G` waits `GO_TIMEOUT_MS` for its letter. */

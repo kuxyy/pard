@@ -60,3 +60,18 @@ export function isTyping(target: EventTarget | null): boolean {
     target.isContentEditable
   );
 }
+
+/**
+ * `Ctrl+R` (`Cmd+R` on macOS) syncs now: the engine runs its free `304` probes at once instead
+ * of waiting for the next interval (Issue #33). The webview would otherwise reload the page, so
+ * the caller prevents that default. `Shift` or `Alt` leaves the chord alone.
+ */
+export function isRefreshShortcut(e: {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+}): boolean {
+  return (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "r";
+}

@@ -204,6 +204,16 @@ impl Scope {
         )
     }
 
+    /// Whether an unchanged read is a free conditional probe (`304`), so a manual refresh may
+    /// run it at once (Issue #33). Links, head checks and Project workflows spend GraphQL on
+    /// every read: they keep their interval.
+    fn probed(&self) -> bool {
+        !matches!(
+            self,
+            Scope::Links(_) | Scope::PrChecks | Scope::ProjectWorkflows(_)
+        )
+    }
+
     /// The limit its reads spend.
     fn resource(&self) -> RateResource {
         match self {
@@ -279,8 +289,10 @@ pub(crate) struct Scheduler {
     /// renamed Project keeps its schedule.
     titles: HashMap<String, String>,
     last_read: HashMap<Scope, Timestamp>,
-    /// When each Project's fields were last probed.
-    fields_probed: HashMap<String, Timestamp>,
+    /// When each Project's fields were last probed; `None` means a manual refresh marked the
+    /// fields probe due at once (Issue #33). Absent means the Project has not been read yet in
+    /// this run.
+    fields_probed: HashMap<String, Option<Timestamp>>,
     /// Scopes that hit a secondary limit, until when they wait.
     paused: HashMap<Scope, Timestamp>,
     budget: Budget,
@@ -511,6 +523,17 @@ impl Scheduler {
         }
     }
 
+    /// Makes every scope whose unchanged read is a free `304` probe due now, and the Project
+    /// fields' probe with it (Issue #33). GraphQL reads without a probe (links, head checks,
+    /// Project workflows) keep their interval, so a refresh that finds nothing new spends
+    /// nothing. Holds still apply: `due` waits for the Budget and secondary limits.
+    pub(crate) fn refresh_now(&mut self) {
+        self.last_read.retain(|scope, _| !scope.probed());
+        for probed in self.fields_probed.values_mut() {
+            *probed = None;
+        }
+    }
+
     /// When `scope` is due: its last read plus its interval, stretched by the Budget, or later
     /// while it is held. Never read: now.
     fn due(
@@ -583,11 +606,11 @@ impl Scheduler {
             Attention::Background => BACKGROUND_MS,
         };
         let Some(probed) = self.fields_probed.get(project_id).copied() else {
-            self.fields_probed.insert(project_id.to_string(), now);
+            self.fields_probed.insert(project_id.to_string(), Some(now));
             return LayoutCheck::Keep;
         };
-        if now.0 >= probed.0 + probe_every {
-            self.fields_probed.insert(project_id.to_string(), now);
+        if probed.is_none_or(|at| now.0 >= at.0 + probe_every) {
+            self.fields_probed.insert(project_id.to_string(), Some(now));
             return LayoutCheck::ProbeFields;
         }
         LayoutCheck::Keep
@@ -1424,6 +1447,44 @@ mod tests {
         let back = w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert!(back.changed.issues.iter().all(|id| id.starts_with("I_0_")));
         assert_eq!(back.changed.issues.len(), 5);
+    }
+
+    /// Issue #33: "Sync now" never passes a hold. A scope paused by a secondary limit waits its
+    /// `retry-after`, and an empty REST limit holds every REST scope until its reset.
+    #[tokio::test]
+    async fn sync_now_waits_for_secondary_limits_and_empty_limits() {
+        let mut w = world(2, 5);
+        w.github
+            .fail_reads_of(&repo(0), Some(rate_limited(Some(120))));
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
+        w.github.fail_reads_of(&repo(0), None);
+        let reads_of =
+            |w: &World, from: usize| w.github.count_calls_since(from, |c| c == "list_issues");
+
+        w.clock.advance(1_000);
+        let from = w.github.calls_len();
+        w.scheduler.refresh_now();
+        let refreshed = w.scheduler.advance(&w.storage, Attention::Focused).await;
+        assert!(refreshed.failed.is_empty());
+        assert_eq!(reads_of(&w, from), 1, "repo-1 only: repo-0 waits its 120 s");
+
+        let reset = Timestamp(START.0 + 30 * MINUTE_MS);
+        w.github
+            .set_rate_limit(reading(RateResource::Rest, 0, reset));
+        w.clock.advance(1_000);
+        // The reading comes with the next answer.
+        w.scheduler.refresh_now();
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
+        w.clock.advance(1_000);
+        let from = w.github.calls_len();
+        w.scheduler.refresh_now();
+        let held = w.scheduler.advance(&w.storage, Attention::Focused).await;
+        assert_eq!(
+            reads_of(&w, from),
+            0,
+            "REST has nothing left until the reset"
+        );
+        assert!(held.next_wake >= reset, "waits for the reset");
     }
 
     #[tokio::test]

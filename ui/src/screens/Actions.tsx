@@ -16,6 +16,7 @@ import { problemText } from "../ipc/use-event.ts";
 import type { ActionsRun, ActionsWorkflow, Store } from "../store/store.ts";
 import { isTyping } from "../keys.ts";
 import { EmptyState } from "./EmptyState.tsx";
+import { SyncNowButton } from "./SyncNowButton.tsx";
 import {
   checkTone,
   commandsForTarget,
@@ -185,6 +186,7 @@ export function Actions({ sources, store, lastSync, focus = null, onBack }: Prop
             <kbd className="key">J</kbd>
             <kbd className="key">K</kbd> move <kbd className="key">Enter</kbd> open <kbd className="key">Esc</kbd> back
           </span>
+          <SyncNowButton />
           <button type="button" className="button secondary" onClick={onBack}>
             Back to issues <kbd className="key">G</kbd>
             <kbd className="key">I</kbd>

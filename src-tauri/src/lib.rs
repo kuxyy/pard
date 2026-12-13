@@ -1121,6 +1121,16 @@ async fn system_fonts() -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// "Sync now" (Issue #33): makes the free `304`-probed reads due and wakes the `advance` loop,
+/// so what an agent just opened shows in about a second. Rate-limit holds still apply, and a
+/// refresh that finds nothing new spends nothing, so no `SyncStatus` follows it.
+#[tauri::command]
+async fn refresh_now(state: State<'_, App>) -> Result<(), String> {
+    state.engine.refresh_now().await;
+    state.wake.notify_one();
+    Ok(())
+}
+
 #[tauri::command]
 async fn set_sources(state: State<'_, App>, sources: SourcesView) -> Result<(), String> {
     let mut repos = Vec::new();
@@ -1558,6 +1568,7 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             refused_create,
             discard_issue,
             last_issue_repo,
+            refresh_now,
             comments::viewer,
             comments::comment_draft,
             comments::set_comment_draft,
@@ -1646,10 +1657,9 @@ pub fn run() -> Result<(), tauri::Error> {
                 state.focused.store(*focused, Ordering::Relaxed);
                 // Focusing makes stale sources due at once (ADR-0004 point 2).
                 if *focused {
-                    state.wake.notify_one();
-                    // Back from a Project's Workflows page: its workflows are read now (Issue
-                    // #35). The refresh is registered before the loop is woken again, so the
-                    // next `advance` reads them.
+                    // Back from a Project's Workflows page: register the workflows refresh before
+                    // waking the loop so one `advance` runs stale probes and workflows together
+                    // (Issue #35).
                     if let Some(ids) = state.workflows_opened.drain() {
                         let app = window.app_handle().clone();
                         tauri::async_runtime::spawn(async move {
@@ -1657,6 +1667,8 @@ pub fn run() -> Result<(), tauri::Error> {
                             state.engine.refresh_project_workflows(Some(ids)).await;
                             state.wake.notify_one();
                         });
+                    } else {
+                        state.wake.notify_one();
                     }
                 }
             }
@@ -1726,6 +1738,7 @@ mod tests {
             "issueCreated",
             "refusedCreate",
             "discardIssue",
+            "refreshNow",
             "refreshProjectWorkflows",
         ] {
             assert!(text.contains(name), "{name} is in the bindings");

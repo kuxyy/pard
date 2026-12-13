@@ -823,6 +823,12 @@ impl Engine {
             .refresh_project_workflows(project_ids);
     }
 
+    /// Makes the free `304`-probed reads due at once, for the user's "Sync now" (Issue #33).
+    /// Nothing is read here: the next `advance` reads them, still behind every rate-limit hold.
+    pub async fn refresh_now(&self) {
+        self.scheduler.lock().await.refresh_now();
+    }
+
     /// Sets the currently visible PR IDs so head checks refresh on the short interval.
     pub async fn set_visible_prs(&self, pr_ids: Vec<String>) {
         self.scheduler.lock().await.set_visible_prs(pr_ids);

@@ -245,7 +245,7 @@ test("the empty run detail stays inside its pane and a narrow window never scrol
 test("shortcut hints are key chips and a dispatch input is described by its note and error", async ({ page }) => {
   await start(page);
   const header = page.locator(".actions-header");
-  await expect(header.locator("kbd.key")).toHaveText(["J", "K", "Enter", "Esc", "G", "I"]);
+  await expect(header.locator("kbd.key")).toHaveText(["J", "K", "Enter", "Esc", "Ctrl", "R", "G", "I"]);
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("button", { name: "Run workflow D" })).toBeVisible();

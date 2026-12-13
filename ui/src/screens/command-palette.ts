@@ -72,6 +72,7 @@ export interface CommandPaletteActions {
   onGoToBoard?: () => void;
   onGoToReleases?: () => void;
   onGoToSources?: () => void;
+  onSyncNow?: () => void;
   onBackToList?: () => void;
   onNextIssue?: () => void;
   onPreviousIssue?: () => void;
@@ -520,6 +521,16 @@ export function buildCommands(
       icon: "sources",
       disabled: actions.onGoToSources === undefined,
       run: () => actions.onGoToSources?.(),
+    },
+    {
+      id: "nav-sync-now",
+      group: "navigation",
+      label: "Sync now",
+      shortcut: ["Ctrl", "R"],
+      keywords: ["sync", "refresh", "reload", "fetch", "update", "github", "ctrl+r"],
+      icon: "retry",
+      disabled: actions.onSyncNow === undefined,
+      run: () => actions.onSyncNow?.(),
     },
   );
 

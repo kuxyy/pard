@@ -356,3 +356,24 @@ describe("keyboard index navigation", () => {
     assert.equal(moveActiveIndex(boardOnly, -1, 1), -1);
   });
 });
+
+describe("Sync now", () => {
+  it("is a navigation command with Ctrl+R that runs the typed callback", () => {
+    let synced = 0;
+    const cmds = buildCommands(LIST_CONTEXT, { onSyncNow: () => (synced += 1) });
+    const sync = cmds.find((c) => c.id === "nav-sync-now");
+    assert.ok(sync);
+    assert.equal(sync.label, "Sync now");
+    assert.equal(sync.group, "navigation");
+    assert.deepEqual(sync.shortcut, ["Ctrl", "R"]);
+    assert.equal(sync.disabled, false);
+    sync.run();
+    assert.equal(synced, 1);
+    assert.equal(filterCommands(cmds, "refresh")[0]?.id, "nav-sync-now");
+  });
+
+  it("is unavailable without a callback", () => {
+    const sync = buildCommands(LIST_CONTEXT, {}).find((c) => c.id === "nav-sync-now");
+    assert.equal(sync?.disabled, true);
+  });
+});

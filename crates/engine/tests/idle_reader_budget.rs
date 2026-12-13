@@ -791,3 +791,128 @@ async fn idle_readers_spend_nothing_unless_allowlisted() {
         problems.join("\n  ")
     );
 }
+
+/// Issue #33: "Sync now" runs every free `304` probe at once. A second after the last read, a
+/// refresh that finds nothing new spends nothing and leaves the GraphQL reads without a probe
+/// (links, head checks, Project workflows) on their interval; a refresh after an agent
+/// opened an issue and a pull request brings both at once, without waiting 25 s.
+#[tokio::test]
+async fn sync_now_probes_for_free_and_brings_new_items_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(FakeClock::at(START));
+    let fake = Arc::new(FakeGithub::signed_in("kuxyy"));
+    fake.set_clock(clock.clone());
+    load(&fake);
+    let github = Arc::new(Recording {
+        inner: fake.clone(),
+        log: Mutex::new(Vec::new()),
+    });
+    let engine = Engine::open(
+        Config {
+            data_dir: dir.path().to_path_buf(),
+        },
+        Deps {
+            github: github.clone(),
+            clock: clock.clone(),
+        },
+    )
+    .unwrap();
+    engine.viewer().await.unwrap();
+    engine
+        .set_sources(Sources {
+            repos: (0..REPOS).map(repo).collect(),
+            projects: vec![PROJECT.into()],
+        })
+        .await
+        .unwrap();
+    engine.set_known_agents(vec!["codex-bot".into()]).await;
+    let failed = run_for(&engine, &clock, Attention::Focused, HOUR).await;
+    assert_eq!(failed, Vec::<String>::new(), "no read failed");
+    // Everything due now is read, so the next second has nothing due on its own.
+    engine.advance(Attention::Focused).await;
+    clock.advance(SECOND);
+
+    let start = github.len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.len(),
+        start,
+        "without a refresh nothing is due a second after the last read"
+    );
+
+    engine.refresh_now().await;
+    let refreshed = engine.advance(Attention::Focused).await;
+    assert!(refreshed.failed.is_empty(), "{:?}", refreshed.failed);
+    let log = github.since(start);
+    report("sync now, nothing changed", &by_call(&log));
+    let calls = by_call(&log);
+    for probe in [
+        "list_issues",
+        "list_issue_comments",
+        "probe_project",
+        "probe_project_fields",
+        "probe_pull_requests",
+        "list_workflow_runs",
+        "list_workflows",
+        "list_releases",
+        "list_tags",
+        "list_milestones",
+        "list_notifications",
+    ] {
+        assert!(calls.contains_key(probe), "`{probe}` was not probed");
+    }
+    for unprobed in [
+        "list_issue_links_batch",
+        "read_pr_head_checks",
+        "read_project_workflows",
+        "list_project_items",
+        "list_pull_requests",
+    ] {
+        assert!(
+            !calls.contains_key(unprobed),
+            "`{unprobed}` ran on sync now"
+        );
+    }
+    assert_eq!(
+        refreshed.spent,
+        Usage::NONE,
+        "unchanged reads are free 304s"
+    );
+    let spent = log
+        .iter()
+        .fold(Usage::NONE, |total, (_, usage)| total.plus(*usage));
+    assert_eq!(spent, Usage::NONE, "unchanged reads are free 304s");
+
+    // An agent opens an issue and a pull request in repo 3.
+    clock.advance(SECOND);
+    let opened = iso(clock.now().0);
+    fake.put_issue(RemoteIssue {
+        node_id: "I_3_new".into(),
+        repo: repo(3),
+        number: ISSUES_PER_REPO + 1,
+        title: "Opened by an agent".into(),
+        body: String::new(),
+        state: IssueState::Open,
+        labels: Vec::new(),
+        assignees: Vec::new(),
+        updated_at: opened.clone(),
+    });
+    let mut new_pr = pr(3, &opened);
+    new_pr.node_id = "PR_3_new".into();
+    new_pr.number = 101;
+    fake.put_pr(new_pr);
+
+    engine.refresh_now().await;
+    let seen = engine.advance(Attention::Focused).await;
+    assert!(seen.failed.is_empty(), "{:?}", seen.failed);
+    assert!(
+        seen.changed.issues.iter().any(|id| id == "I_3_new"),
+        "the new issue shows a second after it was opened: {:?}",
+        seen.changed.issues
+    );
+    assert!(
+        seen.changed.pull_requests.iter().any(|id| id == "PR_3_new"),
+        "the new pull request shows a second after it was opened: {:?}",
+        seen.changed.pull_requests
+    );
+}
