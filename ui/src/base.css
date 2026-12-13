@@ -49,6 +49,126 @@ p {
   margin: 0;
 }
 
+/*
+ * Scrollbars (docs/design.md › Component measurements). Styled only here (ESLint
+ * `pard/scrollbar-styles`). WebView2, WebKit and WebKitGTK all take `::-webkit-scrollbar`; the
+ * standard properties would switch these rules off in Chromium, and they cannot color the arrows
+ * apart from the thumb or change on hover, so they are only the fallback at the end.
+ */
+::-webkit-scrollbar {
+  width: 14px;
+  height: 14px;
+  background: transparent;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* 8 px drawn, 14 px to grab: the border is see-through. */
+::-webkit-scrollbar-thumb {
+  min-width: 32px;
+  min-height: 32px;
+  border: 3px solid transparent;
+  border-radius: 7px;
+  background-color: var(--border-strong);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--text-muted);
+}
+
+/* One arrow at each end. */
+::-webkit-scrollbar-button {
+  display: none;
+}
+
+/*
+ * Each arrow is an 8 x 4 px triangle of two half gradients. The hover colors are written out rule
+ * by rule: Chromium does not repaint a scrollbar part for a custom property changed on `:hover`.
+ */
+::-webkit-scrollbar-button:single-button {
+  display: block;
+  width: 14px;
+  height: 14px;
+  background-color: transparent;
+  background-repeat: no-repeat;
+}
+
+::-webkit-scrollbar-button:single-button:vertical:decrement,
+::-webkit-scrollbar-button:single-button:vertical:increment {
+  background-position:
+    calc(50% - 2px) 50%,
+    calc(50% + 2px) 50%;
+  background-size: 4px 4px;
+}
+
+::-webkit-scrollbar-button:single-button:horizontal:decrement,
+::-webkit-scrollbar-button:single-button:horizontal:increment {
+  background-position:
+    50% calc(50% - 2px),
+    50% calc(50% + 2px);
+  background-size: 4px 4px;
+}
+
+::-webkit-scrollbar-button:single-button:vertical:decrement {
+  background-image:
+    linear-gradient(to bottom right, transparent 50%, var(--text-secondary) 50%),
+    linear-gradient(to bottom left, transparent 50%, var(--text-secondary) 50%);
+}
+
+::-webkit-scrollbar-button:single-button:vertical:decrement:hover {
+  background-image:
+    linear-gradient(to bottom right, transparent 50%, var(--text-primary) 50%),
+    linear-gradient(to bottom left, transparent 50%, var(--text-primary) 50%);
+}
+
+::-webkit-scrollbar-button:single-button:vertical:increment {
+  background-image:
+    linear-gradient(to top right, transparent 50%, var(--text-secondary) 50%),
+    linear-gradient(to top left, transparent 50%, var(--text-secondary) 50%);
+}
+
+::-webkit-scrollbar-button:single-button:vertical:increment:hover {
+  background-image:
+    linear-gradient(to top right, transparent 50%, var(--text-primary) 50%),
+    linear-gradient(to top left, transparent 50%, var(--text-primary) 50%);
+}
+
+::-webkit-scrollbar-button:single-button:horizontal:decrement {
+  background-image:
+    linear-gradient(to bottom right, transparent 50%, var(--text-secondary) 50%),
+    linear-gradient(to top right, transparent 50%, var(--text-secondary) 50%);
+}
+
+::-webkit-scrollbar-button:single-button:horizontal:decrement:hover {
+  background-image:
+    linear-gradient(to bottom right, transparent 50%, var(--text-primary) 50%),
+    linear-gradient(to top right, transparent 50%, var(--text-primary) 50%);
+}
+
+::-webkit-scrollbar-button:single-button:horizontal:increment {
+  background-image:
+    linear-gradient(to bottom left, transparent 50%, var(--text-secondary) 50%),
+    linear-gradient(to top left, transparent 50%, var(--text-secondary) 50%);
+}
+
+::-webkit-scrollbar-button:single-button:horizontal:increment:hover {
+  background-image:
+    linear-gradient(to bottom left, transparent 50%, var(--text-primary) 50%),
+    linear-gradient(to top left, transparent 50%, var(--text-primary) 50%);
+}
+
+/* An engine without the pseudo-elements still gets the palette. `scrollbar-color` is inherited. */
+@supports (scrollbar-color: auto) and (not selector(::-webkit-scrollbar)) {
+  :root {
+    scrollbar-color: var(--border-strong) transparent;
+  }
+}
+
 /* Screens */
 .screen {
   box-sizing: border-box;

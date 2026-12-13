@@ -9,6 +9,7 @@ import { keyboardAccessible } from "./eslint/keyboard-accessible.js";
 import { noUiNetwork } from "./eslint/no-ui-network.js";
 import { placeholderKeys } from "./eslint/placeholder-keys.js";
 import { keyChip } from "./eslint/key-chip.js";
+import { scrollbarStyles } from "./eslint/scrollbar-styles.js";
 
 const pard = {
   rules: {
@@ -19,6 +20,7 @@ const pard = {
     "no-ui-network": noUiNetwork,
     "placeholder-keys": placeholderKeys,
     "key-chip": keyChip,
+    "scrollbar-styles": scrollbarStyles,
   },
 };
 
@@ -69,6 +71,12 @@ export default tseslint.config(
       "css/no-invalid-properties": ["error", { allowUnknownVariables: true }],
       "pard/no-literal-colors-css": "error",
     },
+  },
+  // Design rule: scrollbars are styled once, in base.css (docs/design.md › Scrollbars).
+  {
+    files: ["**/*.css"],
+    ignores: ["src/base.css"],
+    rules: { "pard/scrollbar-styles": "error" },
   },
   // Architecture rule 5 & offline tests: UI source and unit tests never call the network or Node I/O.
   {
