@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { failedCheck, pullRequest } from "../test/fixtures.ts";
 import {
+  checksSignature,
   checkTone,
   closingIssues,
   deleteBranchProblem,
@@ -10,7 +11,10 @@ import {
   refusedReview,
   retryTargets,
   reviewProblem,
+  sentOutcome,
+  sentWrite,
   sortChecks,
+  type WriteItem,
 } from "./pr-detail.ts";
 
 test("a failed Actions check names its step; an external status and a missing step read differently", () => {
@@ -80,4 +84,47 @@ test("the issues a PR closes are named by number and title, never by GitHub's id
     { id: "I_9", key: "kuxyy/site#9", label: "kuxyy/site#9", title: "Docs" },
     { id: "I_x", key: "I_x", label: "an issue outside your sources", title: null },
   ]);
+});
+test("merge says why not for a conflict, a pending write and a closed PR; unknown eligibility is left to GitHub", () => {
+  assert.equal(mergeProblem(pullRequest(1, { merge_eligibility: "conflicting" })), "The branch has conflicts.");
+  assert.equal(mergeProblem(pullRequest(1, { write: { state: "Pending" } })), "A change to it is being sent.");
+  assert.equal(mergeProblem(pullRequest(1, { state: "closed", group: null })), "The pull request is closed.");
+  // Unknown is not a refusal: the merge carries the head precondition and GitHub decides.
+  assert.equal(mergeProblem(pullRequest(1, { merge_eligibility: "unknown", group: "WaitingForReview" })), null);
+  // A refused write does not block another try.
+  assert.equal(mergeProblem(pullRequest(1, { write: { state: "Rejected", reason: "Policy" } })), null);
+});
+
+const item = (node_id: string, body: string, own = true, write: WriteItem["write"] = null): WriteItem => ({ node_id, body, own, write });
+
+test("a sent comment waits under its local id, then is taken or refused; an older one with its text is not its answer", () => {
+  const older = item("IC_1", "Looks right");
+  const sent = sentWrite("local-1", "Looks right", [older], null);
+  // The detail on screen when it was sent: nothing tells yet.
+  assert.deepEqual(sentOutcome(sent, [older], null), { outcome: "waiting", seen: false });
+  // Queued: shown under its local id.
+  const queued = sentOutcome(sent, [older, item("local-1", "Looks right", true, { state: "Pending" })], null);
+  assert.deepEqual(queued, { outcome: "waiting", seen: true });
+  const seen = { ...sent, seen: true };
+  // Taken: GitHub's comment replaced the local one.
+  assert.equal(sentOutcome(seen, [older, item("IC_2", "Looks right")], null).outcome, "confirmed");
+  // Refused: dropped from the list and the PR carries the refusal.
+  assert.equal(sentOutcome(seen, [older], "Comment is too long").outcome, "refused");
+  // Refused before it was ever seen queued.
+  assert.equal(sentOutcome(sent, [older], "Comment is too long").outcome, "refused");
+  // Refused while still listed.
+  assert.equal(sentOutcome(sent, [item("local-1", "x", true, { state: "Rejected" })], null).outcome, "refused");
+  // A refusal from before it was sent, and no new item: kept as refused so the text is not lost.
+  const afterOldRefusal = { ...sentWrite("local-2", "Again", [], "Old reason"), seen: true };
+  assert.equal(sentOutcome(afterOldRefusal, [], "Old reason").outcome, "refused");
+  assert.equal(sentOutcome(afterOldRefusal, [item("IC_9", "Again")], "Old reason").outcome, "confirmed");
+  // Someone else's comment with the same text is not the answer.
+  assert.equal(sentOutcome(sent, [older, item("IC_3", "Looks right", false)], null).outcome, "waiting");
+});
+
+test("the retry signature changes when a Reader sees new results on the same head", () => {
+  const before = checksSignature("h", [failedCheck("h")]);
+  assert.equal(checksSignature("h", [failedCheck("h")]), before);
+  assert.notEqual(checksSignature("h", [failedCheck("h", { updated_at: "2026-12-12T11:45:00Z" })]), before);
+  assert.notEqual(checksSignature("h2", [failedCheck("h")]), before);
 });

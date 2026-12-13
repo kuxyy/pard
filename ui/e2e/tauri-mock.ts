@@ -92,6 +92,8 @@ interface MockState {
   /** When each command last answered, in `performance.now()` time: to time what follows. */
   answeredAt: Record<string, number>;
   emit: (event: string, payload: unknown) => void;
+  /** Answers held back by `deferred(name)`, settled later with `settle`. */
+  deferred: Record<string, { resolve: (value: unknown) => void; reject: (error: unknown) => void }[]>;
 }
 
 declare global {
@@ -124,6 +126,7 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
       answers,
       calls: [],
       answeredAt: {},
+      deferred: {},
       emit: (event, payload) => {
         for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, id, payload });
       },
@@ -148,6 +151,23 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
             const { $byIssue, fallback } = answer as { $byIssue: Record<string, unknown>; fallback: unknown };
             answer = $byIssue[String(args?.issueId)] ?? fallback;
           }
+          if (answer && typeof answer === "object" && "$byArg" in answer) {
+            const { $byArg, answers: byValue, fallback } = answer as {
+              $byArg: string;
+              answers: Record<string, unknown>;
+              fallback: unknown;
+            };
+            let value: unknown = args;
+            for (const part of $byArg.split(".")) value = (value as Record<string, unknown> | undefined)?.[part];
+            answer = String(value) in byValue ? byValue[String(value)] : fallback;
+          }
+          // An answer held back until the test settles it, to see what a late answer does.
+          if (answer !== null && typeof answer === "object" && "$deferred" in answer) {
+            const name = String((answer as { $deferred: string }).$deferred);
+            return new Promise((resolve, reject) => {
+              (state.deferred[name] ??= []).push({ resolve, reject });
+            });
+          }
           // A command that never answers, to see a loading state.
           if (answer !== null && typeof answer === "object" && "$pending" in answer) return new Promise(() => {});
           if (answer !== null && typeof answer === "object" && "$error" in answer) {
@@ -159,6 +179,7 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
             const obj = answer as Record<string, unknown>;
             return {
               comments: [],
+              inbox: [],
               releases: [],
               tags: [],
               milestones: [],
@@ -184,6 +205,36 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
 
 /** An answer that never arrives: the command stays pending. */
 export const PENDING = { $pending: true };
+
+/**
+ * Answers by one argument of the call, named by its path (`request.target_oid`): the answer under
+ * its value, or `fallback`.
+ */
+export function byArg(path: string, answers: Record<string, unknown>, fallback: unknown = null) {
+  return { $byArg: path, answers, fallback };
+}
+
+/** An answer held back until `settle(page, name, ...)`: every call waits for it. */
+export function deferred(name: string) {
+  return { $deferred: name };
+}
+
+/** Answers every call waiting on `deferred(name)`; a `failure(...)` makes them reject. */
+export async function settle(page: Page, name: string, value: unknown): Promise<void> {
+  await page.evaluate(([name, value]) => {
+    const waiting = window.__pardMock.deferred[name as string] ?? [];
+    window.__pardMock.deferred[name as string] = [];
+    for (const w of waiting) {
+      if (value !== null && typeof value === "object" && "$error" in value) w.reject((value as { $error: string }).$error);
+      else w.resolve(value);
+    }
+  }, [name, value] as const);
+}
+
+/** How many calls wait on `deferred(name)`. */
+export async function waiting(page: Page, name: string): Promise<number> {
+  return page.evaluate((name) => window.__pardMock.deferred[name]?.length ?? 0, name);
+}
 
 /** Changes what `cmd` answers from now on. */
 export async function answer(page: Page, cmd: string, value: unknown): Promise<void> {
@@ -211,6 +262,7 @@ export const EMPTY_SNAPSHOT = {
   project_items: [],
   projects: [],
   comments: [],
+  inbox: [],
   releases: [],
   tags: [],
   milestones: [],

@@ -197,3 +197,67 @@ export function closingIssues(
 export function shortOid(oid: string): string {
   return oid.slice(0, 7);
 }
+
+/**
+ * A comment or review sent from the detail, followed by its `local_id` until GitHub takes or
+ * refuses it. Sending only queues it: the text stays recoverable until the outcome is known.
+ */
+export interface SentWrite {
+  localId: string;
+  body: string;
+  /** The detail showed it queued under its `local_id`. */
+  seen: boolean;
+  /** The viewer's items already in the detail when it was sent: an older one is never its answer. */
+  known: readonly string[];
+  /** The PR's refusal when it was sent, so an older refusal is not taken for this one's. */
+  refusalBefore: string | null;
+}
+
+/** A comment or review of the detail, as `sentOutcome` reads it. */
+export interface WriteItem {
+  node_id: string;
+  body: string;
+  /** Written by the viewer. */
+  own: boolean;
+  write: { state: string } | null;
+}
+
+export type SentOutcome = "waiting" | "confirmed" | "refused";
+
+/** Starts following a write sent with `localId`, against the detail on screen. */
+export function sentWrite(localId: string, body: string, items: readonly WriteItem[], refusal: string | null): SentWrite {
+  return { localId, body, seen: false, known: items.filter((i) => i.own).map((i) => i.node_id), refusalBefore: refusal };
+}
+
+/**
+ * Where a sent write stands in a newer detail. Queued, it shows under its `local_id`; GitHub's
+ * answer replaces it with GitHub's own item, and a refusal drops it and sets the PR's refusal.
+ * When the detail cannot tell (the same refusal as before, no new item), it counts as refused,
+ * so the text is kept rather than lost.
+ */
+export function sentOutcome(
+  sent: SentWrite,
+  items: readonly WriteItem[],
+  refusal: string | null,
+): { outcome: SentOutcome; seen: boolean } {
+  const local = items.find((i) => i.node_id === sent.localId);
+  if (local !== undefined) {
+    return { outcome: local.write?.state === "Rejected" ? "refused" : "waiting", seen: true };
+  }
+  if (refusal !== null && refusal !== sent.refusalBefore) return { outcome: "refused", seen: sent.seen };
+  const landed = items.some(
+    (i) => i.own && i.write === null && i.body.trim() === sent.body.trim() && !sent.known.includes(i.node_id),
+  );
+  if (landed) return { outcome: "confirmed", seen: sent.seen };
+  if (!sent.seen) return { outcome: "waiting", seen: false };
+  return { outcome: refusal !== null ? "refused" : "confirmed", seen: true };
+}
+
+/**
+ * What the failed-check retry was asked against: the head and its checks' results. A Reader that
+ * sees new results on the same head changes it, so the retry can be asked again.
+ */
+export function checksSignature(headOid: string, checks: readonly Check[]): string {
+  const parts = checks.map((c) => `${c.context_key}:${c.status}:${c.conclusion}:${c.updated_at}`).sort();
+  return `${headOid}|${parts.join(",")}`;
+}

@@ -6,6 +6,7 @@ import type { ActionsJobView_Serialize, WorkflowDispatchSchemaView_Serialize } f
 import {
   commandText,
   describeLogTail,
+  dispatchSchemaFor,
   formatElapsed,
   runControls,
   runsForFilter,
@@ -145,4 +146,16 @@ test("command acceptance is worded apart from run state and an unknown outcome i
   assert.match(commandText({ kind: "dispatch", state: "accepted", reason: null }), /accepted by GitHub/);
   assert.match(commandText({ kind: "cancel", state: "rejected", reason: "run already completed" }), /refused: run already completed/);
   assert.match(commandText({ kind: "dispatch", state: "unknown", reason: "lost response" }), /not sent again/);
+});
+
+test("a dispatch schema counts only for the exact repository, workflow and ref it was read for", () => {
+  const { repo, workflow_id: workflowId, git_ref: gitRef } = SCHEMA;
+  assert.equal(dispatchSchemaFor(SCHEMA, repo, workflowId, gitRef), SCHEMA);
+  assert.equal(dispatchSchemaFor(SCHEMA, repo, workflowId, ` ${gitRef} `), SCHEMA);
+  // The field changed: the previous ref's schema is stale at once, before any blur.
+  assert.equal(dispatchSchemaFor(SCHEMA, repo, workflowId, `${gitRef}-next`), null);
+  assert.equal(dispatchSchemaFor(SCHEMA, repo, workflowId, ""), null);
+  assert.equal(dispatchSchemaFor(SCHEMA, repo, "other-workflow", gitRef), null);
+  assert.equal(dispatchSchemaFor(SCHEMA, "kuxyy/other", workflowId, gitRef), null);
+  assert.equal(dispatchSchemaFor(null, repo, workflowId, gitRef), null);
 });

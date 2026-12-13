@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, emit, issueView, mockIpc } from "./tauri-mock.ts";
+import { answer, calls, emit, failure, issueView, mockIpc } from "./tauri-mock.ts";
 
 // The PR list and detail (milestone 7): filter and open by keyboard, the failed step from a
 // linked issue, a refused review that opens again with its text, and the focus after a merge.
@@ -65,7 +65,7 @@ function failedCheck(head: string) {
   };
 }
 
-function detailView(pr: ReturnType<typeof prView>, extra: Record<string, unknown> = {}) {
+function detailView(pr: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   return {
     summary: pr,
     body: "Adds the thing.",
@@ -357,4 +357,232 @@ test("D makes a draft ready and back; back in the list the focus stays on that P
     prId: "PR_3",
     isDraft: true,
   });
+});
+
+/** The PR list's `fetch` answer, with these PRs. */
+const prFetch = (...prs: Record<string, unknown>[]) => ({
+  issues: [],
+  project_items: [],
+  projects: [],
+  comments: [],
+  pull_requests: prs,
+});
+
+async function openPr(page: Page, n: number) {
+  await goToPrs(page);
+  await page.keyboard.press("Enter");
+  await expect(prDetail(page, n)).toBeVisible();
+}
+
+test("a comment GitHub refused comes back into the box to edit, and is never sent twice", async ({ page }) => {
+  const pr = prView(11);
+  await signedIn(page, { pull_requests: [pr] }, { fetch: prFetch(pr), pr_detail: detailView(pr) });
+  await openPr(page, 11);
+
+  await page.keyboard.press("r");
+  await page.getByRole("textbox", { name: "Comment" }).fill("Ship it after the rename");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.getByRole("textbox", { name: "Comment" })).toHaveCount(0);
+  const posted = (await calls(page, "post_pr_comment")).map((c) => c.args as Record<string, string>);
+  expect(posted).toHaveLength(1);
+  const localId = posted[0]?.localId ?? "";
+  expect(posted[0]).toMatchObject({ prId: "PR_11", body: "Ship it after the rename" });
+
+  // Queued: the detail shows it under its local id.
+  const queued = {
+    node_id: localId,
+    pr_id: "PR_11",
+    repo: "kuxyy/pard",
+    pr_number: 11,
+    author_login: "kuxyy",
+    author_avatar_url: "",
+    body: "Ship it after the rename",
+    created_at: "2026-12-12T11:50:00Z",
+    updated_at: "2026-12-12T11:50:00Z",
+    write: { state: "Pending" },
+  };
+  await answer(page, "pr_detail", detailView(pr, { comments: [queued] }));
+  await emit(page, "changed", { entity: "PullRequests", ids: ["PR_11"] });
+  await expect(prDetail(page, 11).locator(".comment")).toHaveCount(1);
+
+  // Refused: the comment leaves the list and its text is back in the box, saved as the draft.
+  const refused = { ...pr, write: { state: "Rejected", reason: "Comment is too long" } };
+  await answer(page, "pr_detail", detailView(refused, { comments: [] }));
+  await answer(page, "fetch", prFetch(refused));
+  await emit(page, "changed", { entity: "PullRequests", ids: ["PR_11"] });
+  const box = page.getByRole("textbox", { name: "Comment" });
+  await expect(box).toHaveValue("Ship it after the rename");
+  await expect(prDetail(page, 11).getByRole("alert").first()).toContainText("Comment is too long");
+  await expect(prDetail(page, 11).locator(".comment")).toHaveCount(0);
+  await expect
+    .poll(async () => (await calls(page, "set_pr_comment_draft")).map((c) => (c.args as { body: string }).body).at(-1))
+    .toBe("Ship it after the rename");
+  expect(await calls(page, "post_pr_comment")).toHaveLength(1);
+
+  // The text can be edited and sent again, once.
+  await box.fill("Ship it after the rename, shorter");
+  await prDetail(page, 11).getByRole("button", { name: "Comment", exact: true }).click();
+  const again = (await calls(page, "post_pr_comment")).map((c) => c.args as Record<string, string>);
+  expect(again).toHaveLength(2);
+  expect(again[1]).toMatchObject({ prId: "PR_11", body: "Ship it after the rename, shorter" });
+  expect(again[1]?.localId).not.toBe(localId);
+});
+
+test("a comment the engine did not take stays in the box with the reason", async ({ page }) => {
+  const pr = prView(12);
+  await signedIn(page, { pull_requests: [pr] }, { fetch: prFetch(pr), pr_detail: detailView(pr), post_pr_comment: failure("The pull request is locked") });
+  await openPr(page, 12);
+  await page.keyboard.press("r");
+  const box = page.getByRole("textbox", { name: "Comment" });
+  await box.fill("Thanks");
+  await page.keyboard.press("Control+Enter");
+  await expect(prDetail(page, 12).getByRole("alert")).toContainText("The pull request is locked");
+  await expect(box).toHaveValue("Thanks");
+});
+
+test("re-running a failed check asks for its run at the head shown; an external status cannot be re-run", async ({ page }) => {
+  const pr = prView(13, { check_rollup: "failure", group: "FailingChecks" });
+  const external = {
+    ...failedCheck(pr.head_oid),
+    context_key: "status:vercel",
+    kind: "status_context",
+    name: "Vercel",
+    provider: "Vercel",
+    actions_job: null,
+    step_info: { kind: "NotApplicableExternal" },
+    retry_capability: { kind: "Unsupported" },
+  };
+  await signedIn(page, { pull_requests: [pr] }, { fetch: prFetch(pr), pr_detail: detailView(pr, { checks: [external] }) });
+  await openPr(page, 13);
+  const checks = prDetail(page, 13).getByRole("region", { name: "Checks" });
+  await expect(checks).toContainText("Vercel");
+  // Only an external status failed: nothing here can re-run it.
+  await expect(checks.getByRole("button", { name: /Re-run/ })).toHaveCount(0);
+  await page.keyboard.press("t");
+  expect(await calls(page, "retry_failed_check")).toHaveLength(0);
+
+  const failed = failedCheck(pr.head_oid);
+  await answer(page, "pr_detail", detailView(pr, { checks: [failed, external] }));
+  await emit(page, "changed", { entity: "PullRequests", ids: ["PR_13"] });
+  const rerun = checks.getByRole("button", { name: /Re-run failed/ });
+  await expect(rerun).toBeEnabled();
+  await rerun.click();
+  expect((await calls(page, "retry_failed_check")).map((c) => c.args)).toEqual([
+    { prId: "PR_13", headOid: pr.head_oid, target: { kind: "ActionsRun", run_id: "20123456789" } },
+  ]);
+  await expect(checks.getByRole("button", { name: /Re-run requested/ })).toBeDisabled();
+
+  // The same head, but the Reader saw the run fail again: the retry is offered again.
+  await answer(page, "pr_detail", detailView(pr, { checks: [{ ...failed, updated_at: "2026-12-12T11:55:00Z" }, external] }));
+  await emit(page, "changed", { entity: "PullRequests", ids: ["PR_13"] });
+  await expect(checks.getByRole("button", { name: /Re-run failed/ })).toBeEnabled();
+});
+
+test("a merge GitHub refused shows the reason and leaves the PR open", async ({ page }) => {
+  const pr = prView(14, { review_decision: "approved", group: "ReadyToMerge" });
+  await signedIn(page, { pull_requests: [pr] }, { fetch: prFetch(pr), pr_detail: detailView(pr) });
+  await openPr(page, 14);
+  await page.keyboard.press("m");
+  await page.getByRole("alertdialog", { name: "Merge" }).getByRole("button", { name: "Merge" }).click();
+  expect((await calls(page, "merge_pr")).map((c) => c.args)).toEqual([
+    { prId: "PR_14", expectedHeadOid: pr.head_oid, method: "Squash" },
+  ]);
+
+  const refused = { ...pr, write: { state: "Rejected", reason: "Head branch was modified" } };
+  await answer(page, "fetch", prFetch(refused));
+  await answer(page, "pr_detail", detailView(refused));
+  await emit(page, "changed", { entity: "PullRequests", ids: ["PR_14"] });
+  await expect(prDetail(page, 14).getByRole("alert")).toContainText("GitHub refused: Head branch was modified");
+  await expect(prDetail(page, 14).locator(".state-badge")).toHaveText("Open");
+  await expect(prDetail(page, 14).getByRole("button", { name: /Squash and merge/ })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /Delete branch/ })).toHaveCount(0);
+});
+
+test("a branch delete GitHub refused shows the reason and the PR stays merged", async ({ page }) => {
+  const pr = prView(15, { review_decision: "approved", group: "ReadyToMerge" });
+  await signedIn(page, { pull_requests: [pr] }, { fetch: prFetch(pr), pr_detail: detailView(pr) });
+  await openPr(page, 15);
+  await page.keyboard.press("m");
+  await page.keyboard.press("Enter");
+  const merged = { ...pr, state: "merged", group: null, merged_at: "2026-12-12T12:00:00Z" };
+  await answer(page, "fetch", prFetch(merged));
+  await emit(page, "changed", { entity: "PullRequests", ids: ["PR_15"] });
+  const del = page.getByRole("button", { name: "Delete branch agent/pr-15" });
+  await expect(del).toBeFocused();
+  await page.keyboard.press("Enter");
+  expect((await calls(page, "delete_pr_branch")).map((c) => c.args)).toEqual([
+    { prId: "PR_15", headRepo: "kuxyy/pard", headRefId: "REF_15", headRefName: "agent/pr-15", expectedHeadOid: pr.head_oid },
+  ]);
+
+  const refused = { ...merged, write: { state: "Rejected", reason: "Reference is protected" } };
+  await answer(page, "fetch", prFetch(refused));
+  await emit(page, "changed", { entity: "PullRequests", ids: ["PR_15"] });
+  await expect(prDetail(page, 15).getByRole("alert")).toContainText("GitHub refused: Reference is protected");
+  await expect(prDetail(page, 15).locator(".state-badge")).toHaveText("Merged");
+  await expect(page.getByRole("button", { name: "Delete branch agent/pr-15" })).toBeVisible();
+  expect(await calls(page, "merge_pr")).toHaveLength(1);
+});
+
+test("a review whose draft could not be saved is not sent", async ({ page }) => {
+  const pr = prView(16);
+  await signedIn(page, { pull_requests: [pr] }, { fetch: prFetch(pr), pr_detail: detailView(pr), set_pr_review_draft: failure("disk is full") });
+  await openPr(page, 16);
+  await page.keyboard.press("v");
+  await page.getByRole("textbox", { name: "Review text" }).fill("Fine by me");
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByRole("group", { name: "Review" }).getByRole("alert")).toContainText(
+    "Could not save the review draft, so it was not sent: disk is full",
+  );
+  expect(await calls(page, "submit_pr_review")).toHaveLength(0);
+  await expect(page.getByRole("textbox", { name: "Review text" })).toHaveValue("Fine by me");
+});
+
+test("a review's draft is cleared only when GitHub takes that review, not an older one with its text", async ({ page }) => {
+  const pr = prView(17);
+  const older = {
+    node_id: "PRR_old",
+    pr_id: "PR_17",
+    author: ME,
+    state: "commented",
+    body: "Looks good",
+    commit_oid: pr.head_oid,
+    submitted_at: "2026-12-12T09:00:00Z",
+    write: null,
+  };
+  await signedIn(page, { pull_requests: [pr] }, { fetch: prFetch(pr), pr_detail: detailView(pr, { reviews: [older] }) });
+  await openPr(page, 17);
+  await page.keyboard.press("v");
+  await page.getByRole("textbox", { name: "Review text" }).fill("Looks good");
+  await page.getByRole("button", { name: "Approve" }).click();
+  const sent = (await calls(page, "submit_pr_review")).at(-1)?.args as Record<string, string>;
+  const cleared = async () => (await calls(page, "set_pr_review_draft")).filter((c) => (c.args as { body: string }).body === "");
+
+  // The detail read again with only the older review: the draft stays.
+  await answer(page, "pr_detail", detailView(pr, { reviews: [older] }));
+  await emit(page, "changed", { entity: "PullRequests", ids: ["PR_17"] });
+  await answer(page, "pr_detail", detailView(pr, {
+    reviews: [older, { ...older, node_id: sent.localId, state: "approved", write: { state: "Pending" } }],
+  }));
+  await emit(page, "changed", { entity: "PullRequests", ids: ["PR_17"] });
+  await expect(prDetail(page, 17).locator(".review-item")).toHaveCount(2);
+  expect(await cleared()).toHaveLength(0);
+
+  // GitHub took it: its own review replaced the local one, and only now the draft goes.
+  await answer(page, "pr_detail", detailView(pr, {
+    reviews: [older, { ...older, node_id: "PRR_new", state: "approved" }],
+  }));
+  await emit(page, "changed", { entity: "PullRequests", ids: ["PR_17"] });
+  await expect.poll(async () => (await cleared()).length).toBe(1);
+});
+
+test("a detail that could not be read says so and reads again on request", async ({ page }) => {
+  const pr = prView(18);
+  await signedIn(page, { pull_requests: [pr] }, { fetch: prFetch(pr), pr_detail: failure("database is locked") });
+  await openPr(page, 18);
+  const description = prDetail(page, 18).getByLabel("Description");
+  await expect(description.getByRole("alert")).toContainText("Could not read the pull request: database is locked");
+  await answer(page, "pr_detail", detailView(pr));
+  await description.getByRole("button", { name: "Try again" }).click();
+  await expect(description).toContainText("Adds the thing.");
+  await expect(description.getByRole("alert")).toHaveCount(0);
 });

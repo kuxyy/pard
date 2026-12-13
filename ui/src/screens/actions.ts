@@ -140,6 +140,27 @@ export function initialDispatchInputs(
   return out;
 }
 
+/** The exact selection a dispatch schema answers: repository, workflow and ref, trimmed. */
+export function dispatchSchemaKey(repo: string, workflowId: string, gitRef: string): string {
+  return `${repo}\u0000${workflowId}\u0000${gitRef.trim()}`;
+}
+
+/**
+ * The schema when it was read for exactly this repository, workflow and ref, else `null`: a schema
+ * of another ref (the one before the field changed) never validates or sends inputs.
+ */
+export function dispatchSchemaFor(
+  schema: WorkflowDispatchSchemaView_Serialize | null,
+  repo: string,
+  workflowId: string,
+  gitRef: string,
+): WorkflowDispatchSchemaView_Serialize | null {
+  if (schema === null || gitRef.trim() === "") return null;
+  return dispatchSchemaKey(schema.repo, schema.workflow_id, schema.git_ref) === dispatchSchemaKey(repo, workflowId, gitRef)
+    ? schema
+    : null;
+}
+
 /** Validates dispatch inputs against the resolved schema before sending to IPC. */
 export function validateDispatchInputs(
   schema: WorkflowDispatchSchemaView_Serialize | null,

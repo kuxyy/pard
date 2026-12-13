@@ -244,3 +244,38 @@ export function diffDraftFields(original: Release, form: DraftFormState) {
 export function nextTemporaryReleaseId(counter: number): string {
   return `${NEW_RELEASE_PREFIX}${counter}`;
 }
+
+/** The comparison a selection shows: one per repository, base, target and milestone. */
+export function comparisonKey(selection: {
+  repo: string;
+  baseOid: string | null;
+  targetOid: string;
+  milestoneId: string | null;
+}): string {
+  return [selection.repo, selection.baseOid ?? "", selection.targetOid, selection.milestoneId ?? ""].join("|");
+}
+
+/** Where a release would be published: its tag's commit when the tag exists, else its target. */
+export interface ReleaseTarget {
+  oid: string;
+  fromTag: boolean;
+}
+
+/** The release's target as the cache knows it now. */
+export function releaseTarget(release: Pick<Release, "tag_name" | "target_commitish">, tags: readonly Tag[]): ReleaseTarget {
+  const tag = tags.find((t) => t.name === release.tag_name);
+  return tag ? { oid: tag.commit_oid, fromTag: true } : { oid: release.target_commitish, fromTag: false };
+}
+
+/**
+ * What Publish sends as the expected tag commit: the one of the comparison the person reviewed,
+ * never the cache's newer one, so the engine refuses a tag that moved since. `moved` says the
+ * cache already knows it did: the updated comparison has to be reviewed before publishing.
+ */
+export function publishTarget(
+  reviewed: ReleaseTarget,
+  live: ReleaseTarget,
+): { expectedTargetOid: string | null; moved: { from: string; to: string } | null } {
+  const moved = reviewed.oid !== live.oid || reviewed.fromTag !== live.fromTag ? { from: reviewed.oid, to: live.oid } : null;
+  return { expectedTargetOid: reviewed.fromTag ? reviewed.oid : null, moved };
+}

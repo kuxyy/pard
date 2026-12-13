@@ -1,5 +1,5 @@
 import "./Releases.css";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   commands,
   events,
@@ -19,18 +19,22 @@ import { EmptyState } from "./EmptyState.tsx";
 import { shortDate } from "./issue-list.ts";
 import {
   buildReleaseRows,
+  comparisonKey,
   defaultBaseRelease,
   diffDraftFields,
   draftFromMilestone,
   draftFromRelease,
   draftFromTag,
   nextTemporaryReleaseId,
+  publishTarget,
   releaseBadge,
   releaseRowIndex,
+  releaseTarget,
   validateDraftForm,
   type DraftFormState,
   type ReleaseFocus,
   type ReleaseListRow,
+  type ReleaseTarget,
 } from "./releases.ts";
 
 interface Props {
@@ -69,11 +73,15 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
 
   // Explicit previous tag override for comparison (`undefined` = default base, `""` = none / first release).
   const [baseOverride, setBaseOverride] = useState<string | undefined>(undefined);
-  const [comparison, setComparison] = useState<ReleaseComparisonView_Serialize | null>(null);
+  // The comparison with the selection it was asked for: one asked for another selection is never shown.
+  const [comparison, setComparison] = useState<{ key: string; view: ReleaseComparisonView_Serialize } | null>(null);
 
   // Composer / editor state.
   const [form, setForm] = useState<DraftFormState | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  // An edit `state.db` did not keep: it is still in the form, but would not survive a restart.
+  const [persistError, setPersistError] = useState<string | null>(null);
+  const saveSeqRef = useRef(0);
   const [notesState, setNotesState] = useState<ReleaseNotesStateView_Serialize | null>(null);
   const [previewDismissed, setPreviewDismissed] = useState(false);
   const focusedRow = pendingFocus !== null && pendingFocus.repo === activeRepo
@@ -161,8 +169,28 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
     };
   }, [form, selectedRow, tags, releases, activeRepo, baseOverride]);
 
+  const selectionKey =
+    activeRepo && targetInfo && targetInfo.targetOid
+      ? comparisonKey({
+          repo: activeRepo,
+          baseOid: targetInfo.baseOid,
+          targetOid: targetInfo.targetOid,
+          milestoneId: targetInfo.milestoneId,
+        })
+      : null;
+  const selectionKeyRef = useRef(selectionKey);
+  useLayoutEffect(() => {
+    selectionKeyRef.current = selectionKey;
+  }, [selectionKey]);
+
   useEffect(() => {
     if (!activeRepo || !targetInfo || !targetInfo.targetOid) return;
+    const key = comparisonKey({
+      repo: activeRepo,
+      baseOid: targetInfo.baseOid,
+      targetOid: targetInfo.targetOid,
+      milestoneId: targetInfo.milestoneId,
+    });
     let active = true;
     void commands
       .requestReleaseComparison({
@@ -177,22 +205,31 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
         page_cursor: null,
       })
       .then((res) => {
-        if (active) setComparison(res);
+        if (active && key === selectionKeyRef.current) setComparison({ key, view: res });
       }, () => {});
     return () => {
       active = false;
     };
   }, [activeRepo, targetInfo]);
 
-  const visibleComparison = activeRepo && targetInfo && targetInfo.targetOid ? comparison : null;
+  // Only the comparison of the current selection shows: a change of base, target or milestone hides
+  // the previous one at once.
+  const visibleComparison = comparison !== null && comparison.key === selectionKey ? comparison.view : null;
 
   // Refresh comparison or notes when `advance` reports completion.
   useEvent(events.changed, (ev) => {
     if (ev.entity === "ReleaseComparisons" && activeRepo && targetInfo && targetInfo.targetOid) {
+      const key = comparisonKey({
+        repo: activeRepo,
+        baseOid: targetInfo.baseOid,
+        targetOid: targetInfo.targetOid,
+        milestoneId: targetInfo.milestoneId,
+      });
       void commands
         .getReleaseComparison(activeRepo, targetInfo.baseOid, targetInfo.targetOid, targetInfo.milestoneId)
         .then((fresh) => {
-          if (fresh !== null) setComparison(fresh);
+          // A late answer for a selection no longer shown is dropped.
+          if (fresh !== null && key === selectionKeyRef.current) setComparison({ key, view: fresh });
         }, () => {});
     }
     if (ev.entity === "ReleaseNotes") {
@@ -218,6 +255,7 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
     setNotesState(null);
     setPreviewDismissed(false);
     setFormError(null);
+    setPersistError(null);
     if (tag !== null) {
       setForm(draftFromTag(activeRepo, tag, releases));
     } else {
@@ -245,6 +283,7 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
     setNotesState(null);
     setPreviewDismissed(false);
     setFormError(null);
+    setPersistError(null);
     if (ms !== null) {
       setForm(draftFromMilestone(activeRepo, ms, releases));
     } else {
@@ -271,23 +310,26 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
       setNotesState(null);
       setPreviewDismissed(false);
       setFormError(null);
+      setPersistError(null);
       setForm(draftFromRelease(release, releases));
     },
     [releases],
   );
 
   const updateForm = (patch: Partial<DraftFormState>, selectionChanged = false) => {
-    setForm((current) => {
-      if (current === null) return null;
-      const next = { ...current, ...patch };
-      if (selectionChanged) {
-        // Supersede any in-flight generate-notes request so a late result cannot apply to a new selection.
-        activeNotesIdRef.current = null;
-        setNotesState(null);
-        void commands.cancelReleaseNotes(null).catch(() => {});
-      }
-      // Persist unsent edits to state.db across restart or refusal.
-      void commands
+    if (form === null) return;
+    const next = { ...form, ...patch };
+    setForm(next);
+    if (selectionChanged) {
+      // Supersede any in-flight generate-notes request so a late result cannot apply to a new selection.
+      activeNotesIdRef.current = null;
+      setNotesState(null);
+      void commands.cancelReleaseNotes(null).catch(() => {});
+    }
+    // Persist unsent edits to state.db across restart or refusal. The latest save decides: a
+    // refused one says so, as the edit would not survive a restart.
+    const seq = ++saveSeqRef.current;
+    void commands
         .saveLocalReleaseDraft({
           draft_id: next.releaseId ?? "composer",
           repo: next.repo,
@@ -299,9 +341,14 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
           base_tag: next.previousTag,
           milestone_id: next.milestoneId,
         })
-        .catch(() => {});
-      return next;
-    });
+        .then(
+          () => {
+            if (seq === saveSeqRef.current) setPersistError(null);
+          },
+          (e: unknown) => {
+            if (seq === saveSeqRef.current) setPersistError(problemText(e));
+          },
+        );
   };
 
   const handleGenerateNotes = useCallback(() => {
@@ -328,7 +375,8 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
           setNotesState(state);
         }
       }, (e: unknown) => {
-        setFormError(problemText(e));
+        // A late failure for a superseded selection says nothing about the form now open.
+        if (reqId === activeNotesIdRef.current) setFormError(problemText(e));
       });
   }, [form]);
 
@@ -394,15 +442,29 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
     }
   };
 
+  // The target each draft's comparison was reviewed at, by release id: bound when the draft is
+  // first shown, and moved only when the person reviews the updated comparison.
+  const [reviewedTargets, setReviewedTargets] = useState<Readonly<Record<string, ReleaseTarget>>>({});
+  const shownDraft = (() => {
+    const shown = form !== null ? (form.releaseId ? (store.releases.get(form.releaseId) ?? null) : null) : selectedRow?.kind === "release" ? selectedRow.release : null;
+    return shown !== null && shown.draft ? shown : null;
+  })();
+  if (shownDraft !== null && reviewedTargets[shownDraft.node_id] === undefined) {
+    setReviewedTargets({ ...reviewedTargets, [shownDraft.node_id]: releaseTarget(shownDraft, tags) });
+  }
+  const publishInfo = (release: Release) =>
+    publishTarget(reviewedTargets[release.node_id] ?? releaseTarget(release, tags), releaseTarget(release, tags));
+  const reviewUpdatedTarget = (release: Release) => {
+    setFormError(null);
+    setReviewedTargets({ ...reviewedTargets, [release.node_id]: releaseTarget(release, tags) });
+  };
+
   const handlePublish = async (release: Release) => {
     setFormError(null);
-    const matchedTag = tags.find((t) => t.name === release.tag_name) ?? null;
+    const { expectedTargetOid, moved } = publishInfo(release);
+    if (moved !== null) return;
     try {
-      await commands.publishRelease(
-        release.node_id,
-        release.updated_at,
-        matchedTag?.commit_oid ?? null,
-      );
+      await commands.publishRelease(release.node_id, release.updated_at, expectedTargetOid);
     } catch (e: unknown) {
       setFormError(problemText(e));
     }
@@ -829,6 +891,16 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
                   </div>
                 )}
 
+              {persistError !== null && (
+                <div className="release-alert danger" role="alert">
+                  Could not keep this edit in pard: {persistError}. It is still in the form, but would be lost on restart.
+                </div>
+              )}
+
+              {activeDraftRelease !== null && activeDraftRelease.draft && (
+                <TargetMoved release={activeDraftRelease} moved={publishInfo(activeDraftRelease).moved} onReview={reviewUpdatedTarget} />
+              )}
+
               {formError !== null && (
                 <div className="release-alert danger" role="alert">
                   {formError}
@@ -854,7 +926,8 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
                       className="button secondary"
                       disabled={
                         activeDraftRelease.write?.state === "Conflict" ||
-                        activeDraftRelease.write?.state === "Publishing"
+                        activeDraftRelease.write?.state === "Publishing" ||
+                        publishInfo(activeDraftRelease).moved !== null
                       }
                       onClick={() => void handlePublish(activeDraftRelease)}
                     >
@@ -896,7 +969,8 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
                             className="button primary"
                             disabled={
                               selectedRow.release.write?.state === "Conflict" ||
-                              selectedRow.release.write?.state === "Publishing"
+                              selectedRow.release.write?.state === "Publishing" ||
+                              publishInfo(selectedRow.release).moved !== null
                             }
                             onClick={() => void handlePublish(selectedRow.release)}
                           >
@@ -918,6 +992,9 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
                     >
                       {releaseBadge(selectedRow.release).detail}
                     </div>
+                  )}
+                  {selectedRow.release.draft && (
+                    <TargetMoved release={selectedRow.release} moved={publishInfo(selectedRow.release).moved} onReview={reviewUpdatedTarget} />
                   )}
                   {formError !== null && (
                     <div className="release-alert danger" role="alert">
@@ -1066,5 +1143,33 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
         </div>
       </div>
     </section>
+  );
+}
+
+/**
+ * The draft's tag moved since its comparison was reviewed: Publish waits until the person has
+ * looked at the updated comparison below and says so.
+ */
+function TargetMoved({
+  release,
+  moved,
+  onReview,
+}: {
+  release: Release;
+  moved: { from: string; to: string } | null;
+  onReview: (release: Release) => void;
+}) {
+  if (moved === null) return null;
+  return (
+    <div className="release-alert warning" role="alert" aria-label="Release target moved">
+      <span>
+        {release.tag_name || "The target"} moved from <span className="mono">{moved.from.slice(0, 7)}</span> to{" "}
+        <span className="mono">{moved.to.slice(0, 7)}</span> since its comparison was reviewed. Review the updated
+        comparison below before publishing.
+      </span>{" "}
+      <button type="button" className="button secondary" onClick={() => onReview(release)}>
+        I reviewed the updated comparison
+      </button>
+    </div>
   );
 }

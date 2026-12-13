@@ -20,6 +20,8 @@ import {
   checkTone,
   commandsForTarget,
   describeLogTail,
+  dispatchSchemaFor,
+  dispatchSchemaKey,
   formatElapsed,
   initialDispatchInputs,
   isFailureConclusion,
@@ -33,6 +35,9 @@ import {
   type RunFocus,
 } from "./actions.ts";
 import "./Actions.css";
+
+/** How long typing in the ref field pauses before its dispatch schema is asked for. */
+const REF_ASK_MS = 400;
 
 interface Props {
   sources: SourcesView;
@@ -534,7 +539,8 @@ function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
 }) {
   const [gitRef, setGitRef] = useState(suggestedRef);
   const [askedRef, setAskedRef] = useState(suggestedRef);
-  const [result, setResult] = useState<DispatchSchemaResultView_Serialize | null>(null);
+  // The answer with the exact (repository, workflow, ref) it was read for.
+  const [result, setResult] = useState<{ key: string; value: DispatchSchemaResultView_Serialize } | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
@@ -546,6 +552,15 @@ function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
     first.current?.focus();
   }, []);
 
+  // A typed ref is asked for once typing pauses, not only on blur; until its schema is in, the
+  // previous ref's schema neither shows nor sends.
+  useEffect(() => {
+    const ref = gitRef.trim();
+    if (ref === "" || ref === askedRef) return;
+    const timer = setTimeout(() => setAskedRef(ref), REF_ASK_MS);
+    return () => clearTimeout(timer);
+  }, [gitRef, askedRef]);
+
   // Ask the engine to resolve the schema for the chosen ref, then read it after each sync.
   useEffect(() => {
     commands.actionsRequestDispatchSchema(repo, workflow.id, askedRef).catch((e: unknown) => setProblem(problemText(e)));
@@ -553,14 +568,16 @@ function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
   const schemaKey = useRef("");
   useEffect(() => {
     let current = true;
+    const asked = dispatchSchemaKey(repo, workflow.id, askedRef);
     commands.actionsDispatchSchema(repo, workflow.id, askedRef).then(
       (r) => {
         if (!current) return;
-        setResult(r);
-        const key = `${askedRef}:${r.schema === null ? "" : "loaded"}`;
-        if (r.schema !== null && schemaKey.current !== key) {
-          schemaKey.current = key;
-          setValues(initialDispatchInputs(r.schema));
+        setResult({ key: asked, value: r });
+        const schema = dispatchSchemaFor(r.schema, repo, workflow.id, askedRef);
+        if (schema !== null && schemaKey.current !== asked) {
+          schemaKey.current = asked;
+          setValues(initialDispatchInputs(schema));
+          setErrors({});
         }
       },
       (e: unknown) => current && setProblem(problemText(e)),
@@ -570,9 +587,16 @@ function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
     };
   }, [repo, workflow.id, askedRef, lastSync]);
 
-  const schema = result?.schema ?? null;
+  const exact = dispatchSchemaKey(repo, workflow.id, gitRef);
+  const answer = result !== null && result.key === exact ? result.value : null;
+  const schema = dispatchSchemaFor(answer?.schema ?? null, repo, workflow.id, gitRef);
 
   const submit = async () => {
+    if (schema === null) {
+      // Not the schema of this ref yet: ask for it now, send nothing.
+      if (gitRef.trim() !== "") setAskedRef(gitRef.trim());
+      return;
+    }
     const found = validateDispatchInputs(schema, gitRef, values);
     setErrors(found);
     const firstInvalid = Object.keys(found)[0];
@@ -585,7 +609,7 @@ function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
     setProblem(null);
     try {
       const inputs: Record<string, string> = {};
-      for (const spec of schema?.inputs ?? []) {
+      for (const spec of schema.inputs) {
         const value = (values[spec.name] ?? "").trim();
         if (value) inputs[spec.name] = value;
       }
@@ -629,10 +653,14 @@ function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
         />
         {errors.__ref && <span id="dispatch-ref-error" className="actions-field-error">{errors.__ref}</span>}
       </div>
-      {result?.phase.state === "failed" && (
-        <span className="actions-field-error" role="alert">Inputs could not be read: {result.phase.message}</span>
+      {answer?.phase.state === "failed" && (
+        <span className="actions-field-error" role="alert">Inputs could not be read: {answer.phase.message}</span>
       )}
-      {schema === null && result?.phase.state !== "failed" && <span className="secondary" aria-busy="true">Reading inputs…</span>}
+      {schema === null && answer?.phase.state !== "failed" && (
+        <span className="secondary" aria-busy="true">
+          {gitRef.trim() === "" ? "Type a branch or tag to read its inputs." : `Reading inputs for ${gitRef.trim()}…`}
+        </span>
+      )}
       {errors.__schema && schema !== null && <span className="actions-field-error">{errors.__schema}</span>}
       {schema?.inputs.map((spec) => (
         <DispatchInput
