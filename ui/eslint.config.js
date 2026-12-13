@@ -9,6 +9,7 @@ import { keyboardAccessible } from "./eslint/keyboard-accessible.js";
 import { noUiNetwork } from "./eslint/no-ui-network.js";
 import { placeholderKeys } from "./eslint/placeholder-keys.js";
 import { keyChip } from "./eslint/key-chip.js";
+import { oneShell } from "./eslint/one-shell.js";
 
 const pard = {
   rules: {
@@ -19,6 +20,7 @@ const pard = {
     "no-ui-network": noUiNetwork,
     "placeholder-keys": placeholderKeys,
     "key-chip": keyChip,
+    "one-shell": oneShell,
   },
 };
 
@@ -111,6 +113,8 @@ export default tseslint.config(
       "pard/keyboard-accessible": "error",
       "pard/placeholder-keys": "error",
       "pard/key-chip": "error",
+      // One app shell: pages render inside <AppShell> (the rule names the full-window screens).
+      "pard/one-shell": "error",
     },
   },
   {
