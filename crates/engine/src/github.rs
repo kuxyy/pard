@@ -862,11 +862,12 @@ pub trait Github: Send + Sync {
         run_id: u64,
     ) -> BoxFuture<'_, Result<Metered<WorkflowRun>, GithubError>>;
 
-    /// `GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page=…`.
+    /// `GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page=…`
+    /// with `If-None-Match` (a `304` is free).
     fn list_run_jobs(
         &self,
         query: RunJobsQuery,
-    ) -> BoxFuture<'_, Result<Metered<RunJobsPage>, GithubError>>;
+    ) -> BoxFuture<'_, Result<Metered<Conditional<RunJobsPage>>, GithubError>>;
 
     /// `GET /repos/{owner}/{repo}/contents/{path}?ref={git_ref}` returning raw workflow YAML text.
     fn get_workflow_file(
@@ -1067,6 +1068,7 @@ pub struct RunJobsQuery {
     pub run_id: u64,
     pub attempt: u32,
     pub page: u32,
+    pub etag: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

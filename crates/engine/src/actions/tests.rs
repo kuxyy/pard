@@ -1241,6 +1241,156 @@ async fn step_progress_after_stuck_clears_it_without_the_detail() {
     );
 }
 
+/// Issue #31 Proof A: a stuck run's jobs page answers `304` while nothing moves, and GitHub
+/// does not charge a `304`.
+async fn stuck_run_with_jobs(
+    run_id: u64,
+    jobs: &[WorkflowJob],
+    dir: &std::path::Path,
+) -> (Arc<FakeGithub>, Arc<FakeClock>, Engine) {
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_run(running_run(run_id, RunStatus::InProgress, 0));
+    for job in jobs {
+        github.put_job(job.clone());
+    }
+    let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir).await;
+    engine.advance(Attention::Focused).await;
+    clock.advance(30 * MINUTE);
+    engine.advance(Attention::Focused).await;
+    assert_eq!(stuck_transitions(&engine), vec![(run_id, true)]);
+    (github, clock, engine)
+}
+
+fn is_jobs_read(call: &'static str) -> bool {
+    call == "list_run_jobs"
+}
+
+#[tokio::test]
+async fn an_unchanged_stuck_run_rereads_its_jobs_for_free_on_its_interval_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let (github, clock, engine) =
+        stuck_run_with_jobs(320, &[advancing_job(3201, 320, 0, 0)], dir.path()).await;
+
+    let before = github.calls_len();
+    for _ in 0..20 {
+        clock.advance(MINUTE);
+        engine.advance(Attention::Focused).await;
+    }
+    let checks = github.count_calls_since(before, is_jobs_read);
+    assert!(
+        (1..=4).contains(&checks),
+        "20 minutes stuck re-read the jobs {checks} times: once per interval, not every read"
+    );
+    assert_eq!(
+        github.spent_since(before, is_jobs_read),
+        crate::github::Usage::NONE,
+        "unchanged jobs answer 304, which is free"
+    );
+    assert_eq!(stuck_transitions(&engine), vec![(320, true)]);
+}
+
+#[tokio::test]
+async fn step_progress_on_a_stuck_run_changes_the_jobs_etag_and_clears_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (github, clock, engine) =
+        stuck_run_with_jobs(321, &[advancing_job(3211, 321, 0, 0)], dir.path()).await;
+    for _ in 0..6 {
+        clock.advance(MINUTE);
+        engine.advance(Attention::Focused).await;
+    }
+
+    // The step finishes at minute 36; nobody opens the run.
+    github.put_job(advancing_job(3211, 321, 1, 36));
+    let before = github.calls_len();
+    for _ in 0..6 {
+        clock.advance(MINUTE);
+        engine.advance(Attention::Focused).await;
+    }
+    assert_eq!(
+        github.spent_since(before, is_jobs_read),
+        crate::github::Usage::rest(1),
+        "the moved step changes the ETag: one 200"
+    );
+    assert_eq!(
+        stuck_transitions(&engine),
+        vec![(321, false)],
+        "step progress clears the stuck run"
+    );
+    let detail = engine.run_detail(&repo(), 321, 1, None).unwrap();
+    let steps = &detail.jobs[0].steps;
+    assert_eq!(
+        steps[0].status,
+        RunStatus::Completed,
+        "the new step state is kept"
+    );
+    assert_eq!(steps[1].status, RunStatus::InProgress);
+}
+
+#[tokio::test]
+async fn a_stuck_run_with_jobs_over_one_page_never_hides_page_two_behind_a_304() {
+    let dir = tempfile::tempdir().unwrap();
+    let jobs: Vec<WorkflowJob> = (1..=crate::github::ACTIONS_PER_PAGE as u64 + 1)
+        .map(|id| advancing_job(id, 322, 0, 0))
+        .collect();
+    let (github, clock, engine) = stuck_run_with_jobs(322, &jobs, dir.path()).await;
+
+    // Only the last job, alone on page 2, moves.
+    let last = crate::github::ACTIONS_PER_PAGE as u64 + 1;
+    github.put_job(advancing_job(last, 322, 1, 31));
+    let before = github.calls_len();
+    for _ in 0..6 {
+        clock.advance(MINUTE);
+        engine.advance(Attention::Focused).await;
+    }
+    assert_eq!(
+        github.spent_since(before, is_jobs_read),
+        crate::github::Usage::rest(2),
+        "no page-1 ETag is kept, so both pages are read"
+    );
+    assert_eq!(
+        stuck_transitions(&engine),
+        vec![(322, false)],
+        "progress on page 2 clears the stuck run"
+    );
+}
+
+#[tokio::test]
+async fn an_opened_run_detail_reads_unchanged_jobs_again_for_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    github.put_run(running_run(323, RunStatus::InProgress, 0));
+    github.put_job(advancing_job(3231, 323, 1, 5));
+    let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+
+    engine.request_run_detail(repo(), 323, 1);
+    let before = github.calls_len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.spent_since(before, is_jobs_read),
+        crate::github::Usage::rest(1)
+    );
+
+    clock.advance(MINUTE);
+    engine.request_run_detail(repo(), 323, 1);
+    let before = github.calls_len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.count_calls_since(before, is_jobs_read), 1);
+    assert_eq!(
+        github.spent_since(before, is_jobs_read),
+        crate::github::Usage::NONE,
+        "the same jobs answer 304"
+    );
+    let detail = engine.run_detail(&repo(), 323, 1, None).unwrap();
+    assert_eq!(detail.jobs_read, super::model::ReadPhase::Complete);
+    assert_eq!(detail.jobs.len(), 1, "the cached jobs stay");
+    assert_eq!(detail.jobs[0].steps.len(), 2);
+}
+
 #[tokio::test]
 async fn job_reads_for_stuck_candidates_are_capped_per_read() {
     let dir = tempfile::tempdir().unwrap();
