@@ -895,25 +895,33 @@ async fn simulated_day_with_10_repos_including_actions_stays_under_30_percent() 
         .await
         .unwrap();
 
-    // Simulate 2 focused hours + 2 background hours, with occasional active runs.
-    let mut peak_rest_hour = 0u32;
-    let mut peak_gql_hour = 0u32;
-    let mut hour_rest = 0u32;
-    let mut hour_gql = 0u32;
-    let mut current_hour = 0i64;
+    // Simulate a full 24-hour day (8 focused hours + 16 background hours) across 10 repositories,
+    // tracking a rolling 60-minute window and asserting successful advances and real activity.
+    use crate::github::Usage;
+    use std::collections::VecDeque;
 
-    for step in 0..480 {
-        let elapsed_ms = clock.now().0 - start.0;
-        let hour = elapsed_ms / 3_600_000;
-        if hour != current_hour {
-            peak_rest_hour = peak_rest_hour.max(hour_rest);
-            peak_gql_hour = peak_gql_hour.max(hour_gql);
-            hour_rest = 0;
-            hour_gql = 0;
-            current_hour = hour;
-        }
-        // Trigger a short active run on repo-1 in hour 1.
-        if step == 40 {
+    let day_end = start.0 + 24 * 60 * 60_000;
+    let focused_end = start.0 + 8 * 60 * 60_000;
+    let focused_run_start = start.0 + 60 * 60_000;
+    let focused_run_done = focused_run_start + 2 * 60_000;
+    let bg_run_start = start.0 + 10 * 60 * 60_000;
+    let bg_run_done = bg_run_start + 10 * 60_000;
+
+    let mut window: VecDeque<(i64, Usage)> = VecDeque::new();
+    let mut peak = Usage::NONE;
+    let mut total_spent = Usage::NONE;
+    let mut focused_ticks = 0u32;
+    let mut background_ticks = 0u32;
+    let mut focused_run_seeded = false;
+    let mut focused_run_completed = false;
+    let mut bg_run_seeded = false;
+    let mut bg_run_completed = false;
+    let mut observed_active_run = false;
+
+    while clock.now().0 < day_end {
+        let now = clock.now();
+        if !focused_run_seeded && now.0 >= focused_run_start {
+            focused_run_seeded = true;
             let mut active = sample_run(
                 9001,
                 100,
@@ -925,7 +933,9 @@ async fn simulated_day_with_10_repos_including_actions_stays_under_30_percent() 
             );
             active.repo = repos[0].clone();
             github.put_run(active);
-        } else if step == 46 {
+        }
+        if !focused_run_completed && now.0 >= focused_run_done {
+            focused_run_completed = true;
             let mut done = sample_run(
                 9001,
                 100,
@@ -933,33 +943,115 @@ async fn simulated_day_with_10_repos_including_actions_stays_under_30_percent() 
                 RunStatus::Completed,
                 Some(RunConclusion::Success),
                 "2026-12-12T09:10:00Z",
-                "2026-12-12T09:11:00Z",
+                "2026-12-12T09:12:00Z",
             );
             done.repo = repos[0].clone();
             github.put_run(done);
         }
+        if !bg_run_seeded && now.0 >= bg_run_start {
+            bg_run_seeded = true;
+            let mut active = sample_run(
+                9002,
+                101,
+                1,
+                RunStatus::InProgress,
+                None,
+                "2026-12-12T18:00:00Z",
+                "2026-12-12T18:00:00Z",
+            );
+            active.repo = repos[1].clone();
+            github.put_run(active);
+        }
+        if !bg_run_completed && now.0 >= bg_run_done {
+            bg_run_completed = true;
+            let mut done = sample_run(
+                9002,
+                101,
+                1,
+                RunStatus::Completed,
+                Some(RunConclusion::Success),
+                "2026-12-12T18:00:00Z",
+                "2026-12-12T18:10:00Z",
+            );
+            done.repo = repos[1].clone();
+            github.put_run(done);
+        }
 
-        let attention = if hour < 2 {
+        let attention = if now.0 < focused_end {
+            focused_ticks += 1;
             Attention::Focused
         } else {
+            background_ticks += 1;
             Attention::Background
         };
-        let adv = engine.advance(attention).await;
-        hour_rest += adv.spent.rest_requests;
-        hour_gql += adv.spent.graphql_points;
-        let step_ms = (adv.next_wake.0 - clock.now().0).clamp(1_000, 60_000);
-        clock.advance(step_ms);
-    }
-    peak_rest_hour = peak_rest_hour.max(hour_rest);
-    peak_gql_hour = peak_gql_hour.max(hour_gql);
 
-    // 30% of 5,000 = 1,500 requests/hour.
+        let adv = engine.advance(attention).await;
+        assert!(
+            adv.failed.is_empty(),
+            "unexpected failure during simulated day: {:?}",
+            adv.failed
+        );
+
+        if focused_run_seeded && !focused_run_completed && !observed_active_run {
+            observed_active_run = engine
+                .snapshot()
+                .unwrap()
+                .actions_runs
+                .iter()
+                .any(|r| r.id == 9001 && r.status == RunStatus::InProgress);
+        }
+
+        total_spent = total_spent.plus(adv.spent);
+        window.push_back((now.0, adv.spent));
+        while window
+            .front()
+            .is_some_and(|(t, _)| now.0 - *t >= 60 * 60_000)
+        {
+            window.pop_front();
+        }
+        let hour = window.iter().fold(Usage::NONE, |acc, (_, u)| acc.plus(*u));
+        peak.rest_requests = peak.rest_requests.max(hour.rest_requests);
+        peak.graphql_points = peak.graphql_points.max(hour.graphql_points);
+
+        let next = adv.next_wake.0.max(now.0 + 1_000).min(day_end);
+        clock.advance(next - now.0);
+    }
+
+    assert!(focused_ticks > 0, "must exercise Focused attention");
+    assert!(background_ticks > 0, "must exercise Background attention");
     assert!(
-        peak_rest_hour < 1_500,
-        "peak REST hour {peak_rest_hour} exceeded 30% budget (1,500)"
+        total_spent.rest_requests > 0,
+        "simulated day must perform real Actions reads"
     );
     assert!(
-        peak_gql_hour < 1_500,
-        "peak GraphQL hour {peak_gql_hour} exceeded 30% budget (1,500)"
+        observed_active_run,
+        "focused simulated day must observe the active run in progress"
+    );
+
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(snap.actions_workflows.len(), 10);
+    assert!(
+        snap.actions_runs
+            .iter()
+            .any(|r| r.id == 9001 && r.status == RunStatus::Completed),
+        "focused active run must be followed to completion"
+    );
+    assert!(
+        snap.actions_runs
+            .iter()
+            .any(|r| r.id == 9002 && r.status == RunStatus::Completed),
+        "background active run must be followed to completion"
+    );
+
+    // 30% of 5,000 = 1,500 requests/hour across any rolling 60-minute window.
+    assert!(
+        peak.rest_requests <= 1_500,
+        "rolling peak REST hour {} exceeded 30% budget (1,500)",
+        peak.rest_requests
+    );
+    assert!(
+        peak.graphql_points <= 1_500,
+        "rolling peak GraphQL hour {} exceeded 30% budget (1,500)",
+        peak.graphql_points
     );
 }
