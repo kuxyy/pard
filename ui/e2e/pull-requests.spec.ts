@@ -93,6 +93,9 @@ function signedIn(page: Page, snapshot: Record<string, unknown>, extra: Record<s
   });
 }
 
+/** The modifier chip: Ctrl, or the command key on macOS. */
+const MOD = /^(Ctrl|⌘)$/;
+
 const prList = (page: Page) => page.getByRole("listbox", { name: "Pull requests" });
 const focusedRow = (page: Page) => prList(page).locator('[role="option"][aria-selected="true"]');
 const prDetail = (page: Page, n: number) => page.getByRole("region", { name: `Pull request kuxyy/pard#${n}` });
@@ -170,6 +173,62 @@ test("a failed step shows from the linked issue, for the PR's current head", asy
   // Opening the PR from the issue goes to its detail.
   await linked.getByRole("button", { name: "Open kuxyy/pard#7 PR 7" }).click();
   await expect(prDetail(page, 7)).toBeVisible();
+
+  // The PR names the issue it closes by number and title, never by GitHub's node id.
+  const closes = prDetail(page, 7).locator(".pr-closes");
+  await expect(closes).toHaveText(/Closes\s*#1\s*Fix the sync loop/);
+  await expect(closes).not.toContainText("I_1");
+  await expect(closes.getByRole("button", { name: "Open kuxyy/pard#1 Fix the sync loop" })).toBeVisible();
+});
+
+test("the comment and review boxes show their keys in chips beside the text, not in the placeholder", async ({ page }) => {
+  const pr = prView(6);
+  await signedIn(page, { pull_requests: [pr] }, { pr_detail: detailView(pr) });
+  await goToPrs(page);
+  await page.keyboard.press("Enter");
+  await expect(prDetail(page, 6)).toBeVisible();
+
+  await page.keyboard.press("r");
+  const comment = page.getByRole("textbox", { name: "Comment" });
+  await expect(comment).toBeFocused();
+  await expect(comment).not.toHaveAttribute("placeholder", /Enter/);
+  const commentKeys = prDetail(page, 6).locator(".comment-compose-foot .comment-keys");
+  await expect(commentKeys).toBeVisible();
+  await expect(commentKeys.locator("kbd.key")).toHaveText([MOD, "Enter", "Esc"]);
+  // The keys stay once there is text, and the button sends what the keys send.
+  const send = prDetail(page, 6).getByRole("button", { name: "Comment", exact: true });
+  await expect(send).toBeDisabled();
+  await comment.fill("Looks right");
+  await expect(commentKeys).toBeVisible();
+  await send.click();
+  const posted = (await calls(page, "post_pr_comment")).at(-1)?.args as Record<string, string>;
+  expect(posted).toMatchObject({ prId: "PR_6", body: "Looks right" });
+
+  await prDetail(page, 6).locator(".detail-main").focus();
+  await page.keyboard.press("v");
+  const review = page.getByRole("textbox", { name: "Review text" });
+  await expect(review).toBeFocused();
+  await expect(review).not.toHaveAttribute("placeholder", /Enter/);
+  const reviewKeys = page.getByRole("group", { name: "Review" }).locator(".comment-keys");
+  await expect(reviewKeys).toContainText("approve");
+  await expect(reviewKeys).toContainText("request changes");
+  await expect(reviewKeys.locator("kbd.key")).toHaveText([MOD, "Enter", MOD, "Shift", "Enter", "Esc"]);
+});
+
+test("at the narrowest window the author filter shows all four choices beside the menus", async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await signedIn(page, { pull_requests: [prView(1)] });
+  await goToPrs(page);
+  const others = await page.getByRole("radio", { name: "Others" }).boundingBox();
+  const repo = await page.getByRole("combobox", { name: "Repository" }).boundingBox();
+  const group = await page.getByRole("radiogroup", { name: "Author" }).boundingBox();
+  expect(others).not.toBeNull();
+  expect(repo).not.toBeNull();
+  expect(group).not.toBeNull();
+  if (others === null || repo === null || group === null) return;
+  // Inside its own frame, and clear of the repository menu.
+  expect(others.x + others.width).toBeLessThanOrEqual(group.x + group.width);
+  expect(group.x + group.width).toBeLessThanOrEqual(repo.x);
 });
 
 test("a review GitHub refused opens again with its text", async ({ page }) => {

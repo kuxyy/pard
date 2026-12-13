@@ -41,7 +41,7 @@ function LinkedPr({ pr, onOpen }: { pr: PullRequest; onOpen: (key: string) => vo
       </div>
       <button
         type="button"
-        className="button tertiary"
+        className="button tertiary linked-pr-toggle"
         aria-expanded={open}
         aria-label={`${open ? "Hide" : "Show"} checks of ${key}`}
         onClick={() => setOpen(!open)}

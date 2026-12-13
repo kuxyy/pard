@@ -26,6 +26,7 @@ import {
   shortOid,
   sortChecks,
   type Check,
+  type ClosingIssue,
 } from "./pr-detail.ts";
 
 type Detail = PullRequestDetailView_Serialize;
@@ -38,6 +39,8 @@ interface Props {
   pr: PullRequest;
   /** The signed-in login: own PRs cannot be approved, and refused reviews are the viewer's. */
   viewer: string | null;
+  /** The issues the PR closes, named from the store (`closingIssues`). */
+  closes: readonly ClosingIssue[];
   onBack: () => void;
   /** Opens an issue the PR closes, by its `node_id`. */
   onOpenIssue: (nodeId: string) => void;
@@ -52,7 +55,7 @@ interface Props {
  * `advance` and says `changed` for the PR, which reads the detail again. The summary comes from
  * the store, so the group, checks rollup and state never wait for the detail.
  */
-export function PrDetail({ pr, viewer, onBack, onOpenIssue, keysOff, focusChecks = false }: Props) {
+export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, focusChecks = false }: Props) {
   const detail = usePrDetail(pr.node_id);
   const main = useRef<HTMLDivElement>(null);
   const checksSection = useRef<HTMLElement>(null);
@@ -199,6 +202,7 @@ export function PrDetail({ pr, viewer, onBack, onOpenIssue, keysOff, focusChecks
               >
                 {mergeMethodText(pr)} <kbd className="key">M</kbd>
               </button>
+              {mergeWhy !== null && <span className="secondary pr-note">{mergeWhy}</span>}
             </>
           )}
           {pr.state === "merged" && deleteWhy === null && (
@@ -233,14 +237,27 @@ export function PrDetail({ pr, viewer, onBack, onOpenIssue, keysOff, focusChecks
             {problem}
           </p>
         )}
-        {pr.closing_issue_ids.length > 0 && (
+        {closes.length > 0 && (
           <p className="pr-closes">
-            Closes{" "}
-            {pr.closing_issue_ids.map((id) => (
-              <button key={id} type="button" className="side-link inline" onClick={() => onOpenIssue(id)}>
-                {id}
-              </button>
-            ))}
+            <span className="secondary">Closes</span>
+            {closes.map((issue) =>
+              issue.title === null ? (
+                <span key={issue.id} className="secondary">
+                  {issue.label}
+                </span>
+              ) : (
+                <button
+                  key={issue.id}
+                  type="button"
+                  className="side-link inline"
+                  aria-label={`Open ${issue.key} ${issue.title}`}
+                  onClick={() => onOpenIssue(issue.id)}
+                >
+                  <span className="mono secondary">{issue.label}</span>
+                  <span className="side-link-title">{issue.title}</span>
+                </button>
+              ),
+            )}
           </p>
         )}
         <div className="markdown pr-body" aria-label="Description">
@@ -280,7 +297,7 @@ export function PrDetail({ pr, viewer, onBack, onOpenIssue, keysOff, focusChecks
             Reviews <span className="secondary">{reviewSummary(pr)}</span>
           </h2>
           {pr.requested_reviewers.length > 0 && (
-            <p className="secondary">Requested: {pr.requested_reviewers.map((r) => r.login).join(", ")}</p>
+            <p className="secondary pr-note">Requested: {pr.requested_reviewers.map((r) => r.login).join(", ")}</p>
           )}
           <ul className="review-list">
             {(detail?.reviews ?? []).map((r) => (
@@ -300,8 +317,8 @@ export function PrDetail({ pr, viewer, onBack, onOpenIssue, keysOff, focusChecks
             ))}
           </ul>
           {refused !== undefined && box !== "review" && (
-            <button type="button" className="button secondary" onClick={() => setBox("review")}>
-              Edit the refused review
+            <button type="button" className="button secondary" onClick={() => setBox("review")} aria-keyshortcuts="V">
+              Edit the refused review <kbd className="key">V</kbd>
             </button>
           )}
           {box === "review" && (
@@ -346,7 +363,7 @@ export function PrDetail({ pr, viewer, onBack, onOpenIssue, keysOff, focusChecks
                   <span className="secondary">{longDate(c.created_at)}</span>
                   {c.write !== null && <span className="write-note inline"> {c.write.state}</span>}
                 </p>
-                <p className="comment-text">{c.body}</p>
+                <p className="comment-text pr-comment-text">{c.body}</p>
               </li>
             ))}
           </ol>
@@ -389,7 +406,7 @@ export function CheckRow({ check }: { check: Check }) {
       <span className="secondary check-provider">{check.provider}</span>
       {steps.length > 0 && (
         <span className="check-steps">
-          Failed at{" "}
+          <span className="secondary">Failed at</span>
           {steps.map((s) => (
             <span key={s} className="mono check-step">
               {s}
@@ -408,13 +425,13 @@ function LoadNote({ detail, collection }: { detail: Detail | null; collection: s
   if (state === undefined || state.state === "Complete" || state.state === "Idle") return null;
   if (state.state === "Failed") {
     return (
-      <p className="problem" role="alert">
+      <p className="problem pr-note" role="alert">
         Could not read the {collection}: {state.error}
       </p>
     );
   }
   return (
-    <p className="secondary" role="status">{state.state === "Loading" ? `Reading the ${collection}…` : `Part of the ${collection} read.`}</p>
+    <p className="secondary pr-note" role="status">{state.state === "Loading" ? `Reading the ${collection}…` : `Part of the ${collection} read.`}</p>
   );
 }
 
@@ -510,26 +527,37 @@ function CommentBox({ prId, onDone }: { prId: string; onDone: () => void }) {
     );
   };
   return (
-    <div className="comment-box">
-      <textarea
-        ref={input}
-        className="comment-input"
-        aria-label="Comment"
-        placeholder={`Comment, ${MODIFIER}+Enter to send`}
-        value={text}
-        onChange={(e) => change(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            send();
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            void flush(text);
-            onDone();
-          }
-        }}
-      />
+    <div className="comment-box pr-compose-box">
+      <div className="comment-compose">
+        <textarea
+          ref={input}
+          className="comment-input"
+          aria-label="Comment"
+          placeholder="Leave a comment..."
+          value={text}
+          onChange={(e) => change(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault();
+              send();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              void flush(text);
+              onDone();
+            }
+          }}
+        />
+        <div className="comment-compose-foot">
+          <span className="comment-keys secondary">
+            <kbd className="key">{MODIFIER}</kbd>
+            <kbd className="key">Enter</kbd> comment <kbd className="key">Esc</kbd> leave
+          </span>
+          <button type="button" className="button secondary" disabled={text.trim() === ""} onClick={send}>
+            Comment
+          </button>
+        </div>
+      </div>
       {problem !== null && (
         <p className="problem" role="alert">
           {problem}
@@ -579,34 +607,42 @@ function ReviewBox({
     );
   };
   return (
-    <div className="comment-box review-box" aria-label="Review">
-      {refused !== null && <p className="secondary">Your review was refused. Edit it and send it again.</p>}
-      <textarea
-        ref={input}
-        className="comment-input"
-        aria-label="Review text"
-        placeholder={`Review of ${shortOid(pr.head_oid)}, ${MODIFIER}+Enter to approve`}
-        value={text}
-        onChange={(e) => change(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            send(e.shiftKey ? "RequestChanges" : "Approve");
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            void flush(text);
-            onDone();
-          }
-        }}
-      />
-      <div className="review-actions">
-        <button type="button" className="button primary" onClick={() => send("Approve")}>
-          Approve
-        </button>
-        <button type="button" className="button secondary" onClick={() => send("RequestChanges")}>
-          Request changes
-        </button>
+    <div className="comment-box pr-compose-box review-box" role="group" aria-label="Review">
+      {refused !== null && <p className="secondary pr-note">Your review was refused. Edit it and send it again.</p>}
+      <div className="comment-compose">
+        <textarea
+          ref={input}
+          className="comment-input"
+          aria-label="Review text"
+          placeholder={`Review of ${shortOid(pr.head_oid)}`}
+          value={text}
+          onChange={(e) => change(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault();
+              send(e.shiftKey ? "RequestChanges" : "Approve");
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              void flush(text);
+              onDone();
+            }
+          }}
+        />
+        <div className="comment-compose-foot review-actions">
+          <span className="comment-keys secondary">
+            <kbd className="key">{MODIFIER}</kbd>
+            <kbd className="key">Enter</kbd> approve <kbd className="key">{MODIFIER}</kbd>
+            <kbd className="key">Shift</kbd>
+            <kbd className="key">Enter</kbd> request changes <kbd className="key">Esc</kbd> leave
+          </span>
+          <button type="button" className="button secondary" onClick={() => send("RequestChanges")}>
+            Request changes
+          </button>
+          <button type="button" className="button primary" onClick={() => send("Approve")}>
+            Approve
+          </button>
+        </div>
       </div>
       {problem !== null && (
         <p className="problem" role="alert">

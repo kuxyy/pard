@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { failedCheck, pullRequest } from "../test/fixtures.ts";
 import {
   checkTone,
+  closingIssues,
   deleteBranchProblem,
   failedStepText,
   mergeProblem,
@@ -66,4 +67,17 @@ test("the viewer's refused review is found to edit again", () => {
   });
   assert.equal(refusedReview([review("a", "kuxyy", true), review("b", "other", true)], "kuxyy")?.node_id, "a");
   assert.equal(refusedReview([review("a", "kuxyy", false)], "kuxyy"), undefined);
+});
+
+test("the issues a PR closes are named by number and title, never by GitHub's id", () => {
+  const issues = new Map([
+    ["I_1", { repo: "kuxyy/pard", number: 1, title: "Fix the sync loop" }],
+    ["I_9", { repo: "kuxyy/site", number: 9, title: "Docs" }],
+  ]);
+  const pr = { repo: "kuxyy/pard", closing_issue_ids: ["I_1", "I_9", "I_x"] };
+  assert.deepEqual(closingIssues(pr, (id) => issues.get(id)), [
+    { id: "I_1", key: "kuxyy/pard#1", label: "#1", title: "Fix the sync loop" },
+    { id: "I_9", key: "kuxyy/site#9", label: "kuxyy/site#9", title: "Docs" },
+    { id: "I_x", key: "I_x", label: "an issue outside your sources", title: null },
+  ]);
 });

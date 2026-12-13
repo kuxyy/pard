@@ -166,6 +166,33 @@ export function reviewStateText(state: string): string {
   }
 }
 
+/** An issue a PR closes, as the detail names it: `#12` and its title, or why it has none. */
+export interface ClosingIssue {
+  id: string;
+  /** `owner/name#12`, for the button's label. */
+  key: string;
+  /** `#12`, or `owner/name#12` from another repository; the words when it is not read. */
+  label: string;
+  /** `null` when the issue is not in the chosen sources: there is nothing to open. */
+  title: string | null;
+}
+
+/**
+ * The issues a PR closes, named from the store by `node_id`. GitHub's ids mean nothing to a
+ * person, so one outside the chosen sources reads as such instead of showing its id.
+ */
+export function closingIssues(
+  pr: Pick<PullRequest, "repo" | "closing_issue_ids">,
+  issueById: (id: string) => { repo: string; number: number; title: string } | undefined,
+): ClosingIssue[] {
+  return pr.closing_issue_ids.map((id) => {
+    const issue = issueById(id);
+    if (issue === undefined) return { id, key: id, label: "an issue outside your sources", title: null };
+    const key = `${issue.repo}#${issue.number}`;
+    return { id, key, label: issue.repo === pr.repo ? `#${issue.number}` : key, title: issue.title };
+  });
+}
+
 /** The first 7 characters of a commit, as GitHub shows them. */
 export function shortOid(oid: string): string {
   return oid.slice(0, 7);
