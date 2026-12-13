@@ -1,6 +1,6 @@
 # Milestone 10: Releases
 
-- **Status:** To do
+- **Status:** Implemented, live check pending
 - **Depends on:** Milestone 6
 
 ## Goal

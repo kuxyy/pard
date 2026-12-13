@@ -14,10 +14,10 @@ Milestones in delivery order, one file per milestone. Each milestone ends with a
 | [4. Palette and bulk actions](04-palette-and-bulk.md) | Done (2026-12-12) |
 | [5. Board, cross-project view and personalization](05-board-and-cross-project-view.md) | Implemented, daily-use check pending |
 | [6. API proof, part 2](06-api-proof-part-2.md) | Done (2026-12-12) |
-| [7. PRs and checks](07-prs-and-checks.md) | To do |
-| [8. Inbox](08-inbox.md) | To do |
-| [9. Actions](09-actions.md) | To do |
-| [10. Releases](10-releases.md) | To do |
+| [7. PRs and checks](07-prs-and-checks.md) | Implemented, live check pending |
+| [8. Inbox](08-inbox.md) | Implemented, week of use pending |
+| [9. Actions](09-actions.md) | Implemented, live check pending |
+| [10. Releases](10-releases.md) | Implemented, live check pending |
 | [11. Documents](11-documents.md) | To do |
 
 ## Implementation contracts for milestones 7–10

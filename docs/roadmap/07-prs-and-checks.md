@@ -1,6 +1,6 @@
 # Milestone 7: PRs and checks
 
-- **Status:** To do
+- **Status:** Implemented, live check pending
 - **Depends on:** Milestone 6
 
 ## Goal

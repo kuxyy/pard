@@ -1,6 +1,6 @@
 # Milestone 8: Inbox
 
-- **Status:** To do
+- **Status:** Implemented, week of use pending
 - **Depends on:** Milestone 7
 
 ## Goal
