@@ -9,9 +9,10 @@ use super::{
     BatchItemMutation, BatchItemResults, BoxFuture, COMMENTS_PER_PAGE, CommentEdit, CommentsPage,
     CommentsQuery, Conditional, CreatedIssueQuery, Github, GithubError, ISSUES_PER_PAGE,
     IssueAssigneeChange, IssueCommentsQuery, IssueEdit, IssueLabelChange, IssuesPage, IssuesQuery,
-    ItemFieldChange, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS,
-    Metered, NewComment, NewIssue, PROJECT_ITEMS_PER_PAGE, PostedComment, ProjectAdd,
-    ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
+    ItemFieldChange, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksBatch, LinksBatchItem, LinksPage,
+    LinksQuery, MUTATION_POINTS, Metered, NewComment, NewIssue, PROJECT_ITEMS_PER_PAGE,
+    PostedComment, ProjectAdd, ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource,
+    Usage, Viewer,
 };
 use super::{
     CreatedProject, CreatedProjectQuery, DeleteRefRequest, FieldOptions, MergePrRequest, NewField,
@@ -66,6 +67,9 @@ struct State {
     /// Projects whose layout the adapter forgot (`forget_project`): their next items read finds
     /// it again, for 1 GraphQL point, as the real adapter does.
     forgotten: std::collections::BTreeSet<String>,
+    /// Project id → the title, fields, repositories and workflows the adapter found, as the real
+    /// adapter keeps them in memory: a change on GitHub shows only once it finds them again.
+    known_layouts: BTreeMap<String, RemoteProject>,
     /// Pages of `list_available` hold this many repositories (GitHub: 100).
     available_page: Option<usize>,
     /// Pages of `list_repo_options` hold this many labels/assignees each (GitHub: 100).
@@ -100,6 +104,9 @@ struct State {
     actions: actions::ActionsState,
     /// Pull requests, reviews, checks, and Actions job steps (`fake::prs`).
     prs: prs::PrStateStore,
+    /// How the next `read_pr_head_checks` calls answer, in order: `None` as usual, `Some` fails
+    /// with that error. Then they answer as usual.
+    head_checks_script: VecDeque<Option<GithubError>>,
     /// Monotonic revisions for O(1) 304 ETag caching across unchanged polls.
     project_rev: u64,
     write_rev: u64,
@@ -576,6 +583,17 @@ impl FakeGithub {
             .count()
     }
 
+    /// What the calls recorded from index `since` matching `predicate` spent.
+    pub fn spent_since(&self, since: usize, predicate: impl Fn(&'static str) -> bool) -> Usage {
+        self.lock()
+            .calls
+            .get(since..)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|(name, _)| predicate(name))
+            .fold(Usage::NONE, |total, (_, usage)| total.plus(*usage))
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         // A panic inside a fake call poisons the lock; the state is still usable for the test.
         self.state
@@ -840,9 +858,54 @@ impl Github for FakeGithub {
             let usage = Usage::graphql(LINKS_PAGE_POINTS);
             self.charge("list_issue_links", usage);
             let page = self
-                .links_page(&query)
+                .links_page(&query.repo, query.after.as_deref(), LINKS_PER_PAGE)
                 .ok_or_else(|| GithubError::NotFound(query.repo.full_name()))?;
             Ok(Metered { value: page, usage })
+        })
+    }
+
+    fn list_issue_links_batch(
+        &self,
+        queries: Vec<LinksBatchItem>,
+    ) -> BoxFuture<'_, Result<Metered<LinksBatch>, GithubError>> {
+        Box::pin(async move {
+            const NAME: &str = "list_issue_links_batch";
+            if queries.is_empty() {
+                return Ok(Metered {
+                    value: Vec::new(),
+                    usage: Usage::NONE,
+                });
+            }
+            // A rate limit or a refused token fails the whole query on GitHub, free; a gone or
+            // hidden repository fails only its own alias.
+            let whole = {
+                let state = self.lock();
+                queries
+                    .iter()
+                    .filter_map(|q| state.failing.get(&q.repo))
+                    .find(|error| fails_the_whole_query(error))
+                    .cloned()
+            };
+            if let Some(error) = whole {
+                self.charge(NAME, Usage::NONE);
+                return Err(error);
+            }
+            let usage = super::links_batch_usage(&queries);
+            self.charge(NAME, usage);
+            let value = queries
+                .into_iter()
+                .map(|q| {
+                    let failing = self.lock().failing.get(&q.repo).cloned();
+                    let page = match failing {
+                        Some(error) => Err(error),
+                        None => self
+                            .links_page(&q.repo, q.after.as_deref(), q.page_size() as usize)
+                            .ok_or_else(|| GithubError::NotFound(q.repo.full_name())),
+                    };
+                    (q.repo, page)
+                })
+                .collect();
+            Ok(Metered { value, usage })
         })
     }
 
@@ -901,12 +964,7 @@ impl Github for FakeGithub {
         query: ProjectItemsQuery,
     ) -> BoxFuture<'_, Result<Metered<Conditional<ProjectItemsPage>>, GithubError>> {
         Box::pin(async move {
-            // Finding the Project again costs its GraphQL query, as on GitHub.
-            let layout = if self.lock().forgotten.remove(&query.project_id) {
-                Usage::graphql(1)
-            } else {
-                Usage::NONE
-            };
+            let layout = self.find_layout(&query.project_id);
             let Some(page) = self.project_items_page(&query) else {
                 self.charge("list_project_items", Usage::rest(1));
                 return Err(GithubError::NotFound(query.project_id.clone()));
@@ -944,11 +1002,7 @@ impl Github for FakeGithub {
         etag: Option<String>,
     ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
         Box::pin(async move {
-            let layout = if self.lock().forgotten.remove(&project_id) {
-                Usage::graphql(1)
-            } else {
-                Usage::NONE
-            };
+            let layout = self.find_layout(&project_id);
             let Some(now) = self.project_etag(&project_id) else {
                 self.charge("probe_project", Usage::rest(1));
                 return Err(GithubError::NotFound(project_id));
@@ -972,8 +1026,38 @@ impl Github for FakeGithub {
         })
     }
 
+    fn probe_project_fields(
+        &self,
+        project_id: String,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
+        Box::pin(async move {
+            let layout = self.find_layout(&project_id);
+            let Some(now) = self.project_fields_etag(&project_id) else {
+                self.charge("probe_project_fields", Usage::rest(1));
+                return Err(GithubError::NotFound(project_id));
+            };
+            if etag.as_deref() == Some(now.as_str()) {
+                self.charge("probe_project_fields", layout);
+                return Ok(Metered {
+                    value: Conditional::NotModified,
+                    usage: layout,
+                });
+            }
+            let usage = Usage::rest(1).plus(layout);
+            self.charge("probe_project_fields", usage);
+            Ok(Metered {
+                value: Conditional::Modified {
+                    value: (),
+                    etag: Some(now),
+                },
+                usage,
+            })
+        })
+    }
+
     fn cached_project(&self, project_id: &str) -> Option<RemoteProject> {
-        self.lock().project_meta.get(project_id).cloned()
+        self.lock().known_layouts.get(project_id).cloned()
     }
 
     fn forget_project(&self, project_id: &str) {
@@ -1636,7 +1720,7 @@ impl Github for FakeGithub {
     fn list_run_jobs(
         &self,
         query: super::RunJobsQuery,
-    ) -> BoxFuture<'_, Result<Metered<super::RunJobsPage>, GithubError>> {
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::RunJobsPage>>, GithubError>> {
         Box::pin(async move {
             let mut state = self.lock();
             let result = state.actions.list_jobs(query)?;
@@ -1730,6 +1814,38 @@ impl Github for FakeGithub {
         })
     }
 
+    fn probe_pull_requests(
+        &self,
+        repo: RepoRef,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            self.scripted_failure("probe_pull_requests", &repo)?;
+            // GitHub answers 404 for a repository the token cannot see; it still counts.
+            if !self.lock().repos.contains_key(&repo) {
+                self.charge("probe_pull_requests", Usage::rest(1));
+                return Err(GithubError::NotFound(repo.full_name()));
+            }
+            let now = self.lock().prs.probe_etag(&repo);
+            if etag.as_deref() == Some(now.as_str()) {
+                self.charge("probe_pull_requests", Usage::NONE);
+                return Ok(Metered {
+                    value: Conditional::NotModified,
+                    usage: Usage::NONE,
+                });
+            }
+            self.charge("probe_pull_requests", Usage::rest(1));
+            Ok(Metered {
+                value: Conditional::Modified {
+                    value: (),
+                    etag: Some(now),
+                },
+                usage: Usage::rest(1),
+            })
+        })
+    }
+
     fn list_pull_requests(
         &self,
         query: PullRequestsQuery,
@@ -1754,6 +1870,13 @@ impl Github for FakeGithub {
     ) -> BoxFuture<'_, Result<Metered<Vec<PrHeadChecks>>, GithubError>> {
         Box::pin(async move {
             self.require_signed_in()?;
+            {
+                let mut state = self.lock();
+                if let Some(Some(error)) = state.head_checks_script.pop_front() {
+                    state.calls.push(("read_pr_head_checks", Usage::NONE));
+                    return Err(error);
+                }
+            }
             let res = self.lock().prs.read_pr_head_checks(&pr_ids)?;
             self.charge("read_pr_head_checks", res.usage);
             Ok(res)
@@ -1963,6 +2086,12 @@ impl FakeGithub {
 
     pub fn fail_next_actions_read(&self, error: GithubError) {
         self.lock().actions.next_read_errors.push_back(error);
+    }
+
+    /// Scripts the next `read_pr_head_checks` calls, in order: `None` answers as usual,
+    /// `Some(error)` fails with it, counted as a call that cost nothing.
+    pub fn script_head_checks(&self, outcomes: Vec<Option<GithubError>>) {
+        self.lock().head_checks_script.extend(outcomes);
     }
 
     pub fn actions_dispatches(&self) -> Vec<super::WorkflowDispatchCall> {
@@ -2267,6 +2396,19 @@ impl State {
     }
 }
 
+/// Whether a scripted read failure fails a whole aliased GraphQL query, as GitHub does for a
+/// rate limit, a refused token or a lost connection, rather than one repository's alias.
+fn fails_the_whole_query(error: &GithubError) -> bool {
+    matches!(
+        error,
+        GithubError::RateLimited { .. }
+            | GithubError::Unauthorized
+            | GithubError::Network(_)
+            | GithubError::NoAnswer(_)
+            | GithubError::GatewayTimeout(_)
+    )
+}
+
 /// A weak ETag over what a page of issues or comments listed, stable across runs.
 fn hash_issue(h: &mut impl std::hash::Hasher, i: &RemoteIssue) {
     use std::hash::Hash;
@@ -2410,6 +2552,40 @@ impl FakeGithub {
     /// the Project's `updated_at`, which every item, every field value and every edit of an
     /// item's issue moves (api-proof.md › Project probe): the fake hashes them all. `None` for
     /// an unknown Project.
+    /// Finds the Project's layout as the real adapter does: from memory, or again after
+    /// `forget_project` for 1 GraphQL point. The fake does not charge the first find, which the
+    /// tests' budgets count apart.
+    fn find_layout(&self, project_id: &str) -> Usage {
+        let mut state = self.lock();
+        let forgotten = state.forgotten.remove(project_id);
+        if (forgotten || !state.known_layouts.contains_key(project_id))
+            && let Some(project) = state.project_meta.get(project_id).cloned()
+        {
+            state.known_layouts.insert(project_id.to_string(), project);
+        }
+        if forgotten {
+            Usage::graphql(1)
+        } else {
+            Usage::NONE
+        }
+    }
+
+    /// The `ETag` of the Project's `/fields`: it follows the fields and their options only, not
+    /// the title, the items or the workflows (api-proof.md › Idle probe proofs, Issue #31).
+    /// `None` when GitHub has no such Project.
+    fn project_fields_etag(&self, project_id: &str) -> Option<String> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let state = self.lock();
+        let fields = match state.project_meta.get(project_id) {
+            Some(project) => format!("{:?}", project.fields),
+            None if state.projects.contains_key(project_id) => String::new(),
+            None => return None,
+        };
+        let mut hasher = DefaultHasher::new();
+        fields.hash(&mut hasher);
+        Some(format!("W/\"f{:016x}\"", hasher.finish()))
+    }
+
     fn project_etag(&self, project_id: &str) -> Option<String> {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut state = self.lock();
@@ -2445,25 +2621,22 @@ impl FakeGithub {
         Some(etag)
     }
 
-    fn links_page(&self, query: &LinksQuery) -> Option<LinksPage> {
+    /// `size` open issues of `repo` with their links, from the cursor `after` (an index).
+    fn links_page(&self, repo: &RepoRef, after: Option<&str>, size: usize) -> Option<LinksPage> {
         let state = self.lock();
-        let repo = state.repos.get(&query.repo)?;
+        let repo = state.repos.get(repo)?;
         let open: Vec<&RemoteIssue> = repo
             .issues
             .values()
             .filter(|i| i.state == IssueState::Open)
             .collect();
-        let start: usize = query
-            .after
-            .as_deref()
-            .and_then(|a| a.parse().ok())
-            .unwrap_or(0);
-        let end = start.saturating_add(LINKS_PER_PAGE);
+        let start: usize = after.and_then(|a| a.parse().ok()).unwrap_or(0);
+        let end = start.saturating_add(size);
         Some(LinksPage {
             issues: open
                 .iter()
                 .skip(start)
-                .take(LINKS_PER_PAGE)
+                .take(size)
                 .map(|i| {
                     repo.links
                         .get(&i.node_id)
@@ -2520,7 +2693,7 @@ impl FakeGithub {
             items,
             issues,
             end_cursor: (matching.len() > end).then(|| end.to_string()),
-            project: state.project_meta.get(&query.project_id).cloned(),
+            project: state.known_layouts.get(&query.project_id).cloned(),
         })
     }
 }

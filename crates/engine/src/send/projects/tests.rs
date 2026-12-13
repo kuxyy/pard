@@ -69,8 +69,14 @@ fn calls_since(w: &World, from: usize) -> Vec<&'static str> {
     w.github.calls()[from..]
         .iter()
         .copied()
-        // Reads: the lists and the Project probe.
-        .filter(|c| !c.starts_with("list_") && *c != "probe_project")
+        // Reads: the lists and the Project, Project fields and pull request probes.
+        .filter(|c| {
+            !c.starts_with("list_")
+                && !matches!(
+                    *c,
+                    "probe_project" | "probe_project_fields" | "probe_pull_requests"
+                )
+        })
         .collect()
 }
 

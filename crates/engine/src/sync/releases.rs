@@ -2,7 +2,8 @@
 //! and Generate-Notes).
 //!
 //! - Releases, tags and milestones are read independently on a long interval with separate
-//!   `If-None-Match` validators (`read_cursor`). A `304` preserves rows at 0 cost.
+//!   `If-None-Match` validators (`read_cursor`), one per page. When every page answers `304`, rows
+//!   are preserved at 0 cost.
 //! - Watermarks advance and missing rows are pruned only after all pages succeed.
 //! - On-demand comparisons and generate-notes run inside `advance`, expose loading/partial/complete/
 //!   failed states, keep cached content on failure, and discard late responses for superseded
@@ -14,13 +15,15 @@ use std::sync::Mutex;
 use crate::clock::Clock;
 use crate::db::{Storage, Writer};
 use crate::github::{
-    CompareCommitsQuery, Conditional, GenerateNotesInput, Github, MilestoneCandidatesQuery,
-    MilestonesQuery, ReleasesQuery, TagsQuery, Usage,
+    CompareCommitsQuery, Conditional, GenerateNotesInput, Github, GithubError, MILESTONES_PER_PAGE,
+    Metered, MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, RELEASES_PER_PAGE,
+    ReleasesPage, ReleasesQuery, TAGS_PER_PAGE, TagsPage, TagsQuery, Usage,
 };
 use crate::model::RepoRef;
 use crate::releases::{
     ComparisonCoverage, ComparisonKey, ComparisonRequest, DemandStatus, GeneratedNotes,
-    NotesRequest, ReleaseCommit, ReleaseComparison, ReleaseNotesState, dedup_issues, dedup_prs,
+    NotesRequest, ReleaseCommit, ReleaseComparison, ReleaseNotesState, RemoteRelease,
+    RepoMilestone, Tag, dedup_issues, dedup_prs,
 };
 use crate::replica::{self, Changed, Cursor, Newer};
 
@@ -30,10 +33,12 @@ pub(crate) const RELEASES_READER: &str = "releases";
 pub(crate) const TAGS_READER: &str = "tags";
 pub(crate) const MILESTONES_READER: &str = "milestones";
 
-/// A page that failed: after page 1, what the earlier pages spent still counts (`Partial`); the
+/// A page that failed: once earlier pages spent something, that still counts (`Partial`); the
 /// rows are only applied once every page arrived, so nothing changed yet.
-fn failed_on(page: u32, error: crate::github::GithubError, so_far: &Read) -> SyncError {
-    if page > 1 {
+fn failed(error: GithubError, so_far: &Read) -> SyncError {
+    if so_far.usage == Usage::NONE {
+        error.into()
+    } else {
         SyncError::Partial(Box::new(PartialRead {
             error: error.into(),
             read: Read {
@@ -42,8 +47,6 @@ fn failed_on(page: u32, error: crate::github::GithubError, so_far: &Read) -> Syn
             },
             poll_interval_secs: None,
         }))
-    } else {
-        error.into()
     }
 }
 
@@ -56,7 +59,160 @@ fn dedup_commits(commits: Vec<ReleaseCommit>) -> Vec<ReleaseCommit> {
         .collect()
 }
 
-/// Reads one repository's releases (including drafts) with `If-None-Match` ETag support.
+/// Stores one `ETag` per page in `Cursor.etag`: a single page keeps its raw `ETag`, several pages
+/// become a JSON array. An HTTP `ETag` starts with `"` or `W/"`, never `[`, so the two never mix.
+pub(crate) fn encode_page_etags(etags: &[String]) -> Option<String> {
+    match etags {
+        [] => None,
+        [one] => Some(one.clone()),
+        many => serde_json::to_string(many).ok(),
+    }
+}
+
+/// Reads back what [`encode_page_etags`] stored. Anything unreadable means no `ETag`s, so the
+/// next read is a full scan.
+pub(crate) fn decode_page_etags(saved: Option<&str>) -> Vec<String> {
+    match saved {
+        None | Some("") => Vec::new(),
+        Some(json) if json.starts_with('[') => serde_json::from_str(json).unwrap_or_default(),
+        Some(one) => vec![one.to_string()],
+    }
+}
+
+/// One page of a REST list read by a Reader here.
+trait ListPage {
+    type Item;
+    /// The page's items, whether another page follows, and GitHub's last page if it said.
+    fn into_parts(self) -> (Vec<Self::Item>, bool, Option<u32>);
+}
+
+impl ListPage for ReleasesPage {
+    type Item = RemoteRelease;
+    fn into_parts(self) -> (Vec<RemoteRelease>, bool, Option<u32>) {
+        (self.releases, self.has_next, self.last_page)
+    }
+}
+
+impl ListPage for TagsPage {
+    type Item = Tag;
+    fn into_parts(self) -> (Vec<Tag>, bool, Option<u32>) {
+        (self.tags, self.has_next, self.last_page)
+    }
+}
+
+impl ListPage for MilestonesPage {
+    type Item = RepoMilestone;
+    fn into_parts(self) -> (Vec<RepoMilestone>, bool, Option<u32>) {
+        (self.milestones, self.has_next, self.last_page)
+    }
+}
+
+/// A complete list and the `ETag`s to save for it.
+struct Scan<T> {
+    items: Vec<T>,
+    etag: Option<String>,
+}
+
+/// Reads every page of a list with one saved `ETag` per page (Issue #31, Proof D).
+///
+/// With saved `ETag`s for pages `1..=N`, it probes those pages: when all answer `304` the list did
+/// not change and this returns `None` at 0 cost. A list that grew onto page `N + 1` had to fill
+/// page `N` first, so page `N` cannot answer `304` then. It never probes a page past the last, which
+/// `/releases` answers with a paid `422`.
+///
+/// When page `k` changed, it re-reads pages `1..k` (their items are needed, since the cache
+/// replaces the whole list), keeps page `k`, and reads on until the last page. The `ETag`s are kept
+/// only when every page sent one and the last page has room left: on an exact multiple of
+/// `per_page`, a new item would land on a page nobody probes.
+async fn read_pages<P, F, Fut>(
+    fetch: F,
+    saved: Option<&str>,
+    per_page: usize,
+    result: &mut Read,
+    on_page: OnPage<'_>,
+) -> Result<Option<Scan<P::Item>>, SyncError>
+where
+    P: ListPage,
+    F: Fn(u32, Option<String>) -> Fut,
+    Fut: Future<Output = Result<Metered<Conditional<P>>, GithubError>>,
+{
+    let mut changed: Option<(u32, P, Option<String>)> = None;
+    let saved = decode_page_etags(saved);
+    for (page, etag) in (1u32..).zip(saved.iter()) {
+        let answer = fetch(page, Some(etag.clone()))
+            .await
+            .map_err(|error| failed(error, result))?;
+        result.usage = result.usage.plus(answer.usage);
+        if let Conditional::Modified { value, etag } = answer.value {
+            changed = Some((page, value, etag));
+            break;
+        }
+    }
+    if !saved.is_empty() && changed.is_none() {
+        return Ok(None);
+    }
+
+    let mut items = Vec::new();
+    let mut etags = Vec::new();
+    let mut so_far = SoFar::default();
+    let mut page: u32 = 1;
+    let last_len = loop {
+        let (value, etag) = match changed.take() {
+            Some((at, value, etag)) if at == page => (value, etag),
+            pending => {
+                changed = pending;
+                let answer = fetch(page, None)
+                    .await
+                    .map_err(|error| failed(error, result))?;
+                result.usage = result.usage.plus(answer.usage);
+                match answer.value {
+                    Conditional::Modified { value, etag } => (value, etag),
+                    Conditional::NotModified => {
+                        let error = GithubError::Unexpected(format!(
+                            "page {page} answered 304 without If-None-Match"
+                        ));
+                        return Err(failed(error, result));
+                    }
+                }
+            }
+        };
+        let (page_items, has_next, last_page) = value.into_parts();
+        so_far.page(page_items.len(), last_page, has_next);
+        let page_len = page_items.len();
+        etags.push(etag);
+        items.extend(page_items);
+        on_page(so_far);
+        // A re-read page before `k` that is now the last drops the stale page `k` (the list shrank).
+        if !has_next {
+            break page_len;
+        }
+        page += 1;
+    };
+
+    let etag = match etags.into_iter().collect::<Option<Vec<String>>>() {
+        Some(etags) if last_len < per_page => encode_page_etags(&etags),
+        _ => None,
+    };
+    Ok(Some(Scan { items, etag }))
+}
+
+/// Saves the cursor of a list Reader: only its per-page `ETag`s.
+fn save_etags(
+    cache: &Writer,
+    reader: &'static str,
+    repo: &RepoRef,
+    etag: Option<String>,
+) -> Result<(), SyncError> {
+    let next_cursor = Cursor {
+        since: None,
+        etag,
+        etag_page: None,
+    };
+    replica::save_cursor(cache, reader, repo.full_name(), next_cursor)?;
+    Ok(())
+}
+
+/// Reads one repository's releases (including drafts) with per-page `If-None-Match` `ETag`s.
 pub(crate) async fn read_releases(
     github: &dyn Github,
     cache: &Writer,
@@ -65,57 +221,33 @@ pub(crate) async fn read_releases(
 ) -> Result<Read, SyncError> {
     let cursor = replica::load_cursor(cache, RELEASES_READER, repo.full_name())?;
     let mut result = Read::default();
-    let mut page: u32 = 1;
-    let mut first_etag: Option<String> = None;
-    let mut all = Vec::new();
-    let mut so_far = SoFar::default();
-
-    loop {
-        let answer = github
-            .list_releases(ReleasesQuery {
-                repo: repo.clone(),
-                page,
-                etag: if page == 1 { cursor.etag.clone() } else { None },
-            })
-            .await
-            .map_err(|error| failed_on(page, error, &result))?;
-        result.usage = result.usage.plus(answer.usage);
-        let (releases_page, etag) = match answer.value {
-            Conditional::NotModified => return Ok(result),
-            Conditional::Modified { value, etag } => (value, etag),
-        };
-        if page == 1 {
-            first_etag = etag;
-        }
-        let has_next = releases_page.has_next;
-        so_far.page(
-            releases_page.releases.len(),
-            releases_page.last_page,
-            has_next,
-        );
-        all.extend(releases_page.releases);
-        on_page(so_far);
-        if !has_next {
-            break;
-        }
-        page += 1;
-    }
-
-    // Complete scan succeeded: upsert all releases, prune deleted ones, then advance cursor.
-    let changed = replica::releases::upsert_releases(cache, repo, all, Newer::Strictly, true)?;
-    result.changed.extend(changed);
-    // Keep ETag only when all results fit on page 1 (so a new item on page 2 can't hide behind a
-    // page-1 304).
-    let next_cursor = Cursor {
-        since: None,
-        etag: if page == 1 { first_etag } else { None },
-        etag_page: None,
+    let fetch = |page, etag| {
+        github.list_releases(ReleasesQuery {
+            repo: repo.clone(),
+            page,
+            etag,
+        })
     };
-    replica::save_cursor(cache, RELEASES_READER, repo.full_name(), next_cursor)?;
+    let Some(scan) = read_pages(
+        fetch,
+        cursor.etag.as_deref(),
+        RELEASES_PER_PAGE,
+        &mut result,
+        on_page,
+    )
+    .await?
+    else {
+        return Ok(result);
+    };
+    // Complete scan succeeded: upsert all releases, prune deleted ones, then advance cursor.
+    let changed =
+        replica::releases::upsert_releases(cache, repo, scan.items, Newer::Strictly, true)?;
+    result.changed.extend(changed);
+    save_etags(cache, RELEASES_READER, repo, scan.etag)?;
     Ok(result)
 }
 
-/// Reads one repository's git tags (resolved to commit OIDs) with its own validator.
+/// Reads one repository's git tags (resolved to commit OIDs) with its own per-page validators.
 pub(crate) async fn read_tags(
     github: &dyn Github,
     cache: &Writer,
@@ -124,50 +256,31 @@ pub(crate) async fn read_tags(
 ) -> Result<Read, SyncError> {
     let cursor = replica::load_cursor(cache, TAGS_READER, repo.full_name())?;
     let mut result = Read::default();
-    let mut page: u32 = 1;
-    let mut first_etag: Option<String> = None;
-    let mut all = Vec::new();
-    let mut so_far = SoFar::default();
-
-    loop {
-        let answer = github
-            .list_tags(TagsQuery {
-                repo: repo.clone(),
-                page,
-                etag: if page == 1 { cursor.etag.clone() } else { None },
-            })
-            .await
-            .map_err(|error| failed_on(page, error, &result))?;
-        result.usage = result.usage.plus(answer.usage);
-        let (tags_page, etag) = match answer.value {
-            Conditional::NotModified => return Ok(result),
-            Conditional::Modified { value, etag } => (value, etag),
-        };
-        if page == 1 {
-            first_etag = etag;
-        }
-        let has_next = tags_page.has_next;
-        so_far.page(tags_page.tags.len(), tags_page.last_page, has_next);
-        all.extend(tags_page.tags);
-        on_page(so_far);
-        if !has_next {
-            break;
-        }
-        page += 1;
-    }
-
-    let changed = replica::releases::apply_tags(cache, repo, all, true)?;
-    result.changed.extend(changed);
-    let next_cursor = Cursor {
-        since: None,
-        etag: if page == 1 { first_etag } else { None },
-        etag_page: None,
+    let fetch = |page, etag| {
+        github.list_tags(TagsQuery {
+            repo: repo.clone(),
+            page,
+            etag,
+        })
     };
-    replica::save_cursor(cache, TAGS_READER, repo.full_name(), next_cursor)?;
+    let Some(scan) = read_pages(
+        fetch,
+        cursor.etag.as_deref(),
+        TAGS_PER_PAGE,
+        &mut result,
+        on_page,
+    )
+    .await?
+    else {
+        return Ok(result);
+    };
+    let changed = replica::releases::apply_tags(cache, repo, scan.items, true)?;
+    result.changed.extend(changed);
+    save_etags(cache, TAGS_READER, repo, scan.etag)?;
     Ok(result)
 }
 
-/// Reads one repository's milestones with its own validator.
+/// Reads one repository's milestones with its own per-page validators.
 pub(crate) async fn read_milestones(
     github: &dyn Github,
     cache: &Writer,
@@ -176,46 +289,27 @@ pub(crate) async fn read_milestones(
 ) -> Result<Read, SyncError> {
     let cursor = replica::load_cursor(cache, MILESTONES_READER, repo.full_name())?;
     let mut result = Read::default();
-    let mut page: u32 = 1;
-    let mut first_etag: Option<String> = None;
-    let mut all = Vec::new();
-    let mut so_far = SoFar::default();
-
-    loop {
-        let answer = github
-            .list_milestones(MilestonesQuery {
-                repo: repo.clone(),
-                page,
-                etag: if page == 1 { cursor.etag.clone() } else { None },
-            })
-            .await
-            .map_err(|error| failed_on(page, error, &result))?;
-        result.usage = result.usage.plus(answer.usage);
-        let (ms_page, etag) = match answer.value {
-            Conditional::NotModified => return Ok(result),
-            Conditional::Modified { value, etag } => (value, etag),
-        };
-        if page == 1 {
-            first_etag = etag;
-        }
-        let has_next = ms_page.has_next;
-        so_far.page(ms_page.milestones.len(), ms_page.last_page, has_next);
-        all.extend(ms_page.milestones);
-        on_page(so_far);
-        if !has_next {
-            break;
-        }
-        page += 1;
-    }
-
-    let changed = replica::releases::apply_milestones(cache, repo, all, true)?;
-    result.changed.extend(changed);
-    let next_cursor = Cursor {
-        since: None,
-        etag: if page == 1 { first_etag } else { None },
-        etag_page: None,
+    let fetch = |page, etag| {
+        github.list_milestones(MilestonesQuery {
+            repo: repo.clone(),
+            page,
+            etag,
+        })
     };
-    replica::save_cursor(cache, MILESTONES_READER, repo.full_name(), next_cursor)?;
+    let Some(scan) = read_pages(
+        fetch,
+        cursor.etag.as_deref(),
+        MILESTONES_PER_PAGE,
+        &mut result,
+        on_page,
+    )
+    .await?
+    else {
+        return Ok(result);
+    };
+    let changed = replica::releases::apply_milestones(cache, repo, scan.items, true)?;
+    result.changed.extend(changed);
+    save_etags(cache, MILESTONES_READER, repo, scan.etag)?;
     Ok(result)
 }
 

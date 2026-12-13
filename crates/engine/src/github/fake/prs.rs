@@ -71,6 +71,24 @@ impl PrStateStore {
         self.next_id
     }
 
+    /// The `ETag` of `GET /repos/{o}/{r}/pulls?sort=updated&per_page=1`. On GitHub it follows
+    /// the newest pull request, so every change that moves a pull request's `updated_at` moves
+    /// it, and a check finishing does not (api-proof.md › Part 2). The fake hashes every pull
+    /// request of `repo` as it is stored, leaving out its check rollup; checks themselves live
+    /// apart (`put_pr_checks`), so they never move it either.
+    pub(super) fn probe_etag(&self, repo: &RepoRef) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        for pr in self.prs.values().filter(|pr| &pr.repo == repo) {
+            let without_checks = RemotePullRequest {
+                check_rollup: Default::default(),
+                ..pr.clone()
+            };
+            format!("{without_checks:?}").hash(&mut hasher);
+        }
+        format!("W/\"pr{:016x}\"", hasher.finish())
+    }
+
     pub(super) fn list_pull_requests(
         &mut self,
         query: &PullRequestsQuery,

@@ -287,6 +287,42 @@ pub struct LinksPage {
     pub end_cursor: Option<String>,
 }
 
+/// Open issues per GraphQL point in a batched links read: GitHub charges an aliased query
+/// `ceil(sum(first) / 50)` points, at least 1, whatever the number of repositories (API proof,
+/// Issue #31 Proof C, measured on 2026-12-13).
+pub const LINKS_ISSUES_PER_POINT: u32 = 50;
+
+/// One repository's page in a batched links read: `issues(first, after, states: OPEN)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinksBatchItem {
+    pub repo: RepoRef,
+    /// Clamped to `1..=LINKS_PER_PAGE` by the adapters.
+    pub first: u32,
+    pub after: Option<String>,
+}
+
+impl LinksBatchItem {
+    /// `first` as GitHub accepts it.
+    pub fn page_size(&self) -> u32 {
+        self.first
+            .clamp(1, u32::try_from(LINKS_PER_PAGE).unwrap_or(u32::MAX))
+    }
+}
+
+/// What a batched links read costs: [`LINKS_ISSUES_PER_POINT`] issues per point over the whole
+/// batch, at least 1. An empty batch makes no call.
+pub fn links_batch_usage(queries: &[LinksBatchItem]) -> Usage {
+    if queries.is_empty() {
+        return Usage::NONE;
+    }
+    let total: u32 = queries.iter().map(LinksBatchItem::page_size).sum();
+    Usage::graphql(total.div_ceil(LINKS_ISSUES_PER_POINT).max(1))
+}
+
+/// Each repository's answer in a batched links read, in the order asked. A repository that is
+/// gone or hidden fails alone: GitHub answers the other aliases of the same query.
+pub type LinksBatch = Vec<(RepoRef, Result<LinksPage, GithubError>)>;
+
 /// A repository the signed-in user can read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AvailableRepo {
@@ -560,6 +596,17 @@ pub trait Github: Send + Sync {
         etag: Option<String>,
     ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>>;
 
+    /// Whether the Project's fields changed since `etag`: REST `GET
+    /// /{users|orgs}/{owner}/projectsV2/{number}/fields` with `If-None-Match`. Adding a field or
+    /// changing a single-select field's options moves its `ETag` while the Project's own stays
+    /// put; a workflow edit moves neither (api-proof.md › Idle probe proofs, Issue #31). 1 REST
+    /// request, nothing on `304`, plus finding the Project when its layout is not known.
+    fn probe_project_fields(
+        &self,
+        project_id: String,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>>;
+
     /// The Project's title and fields the adapter already knows, without a call. Lets a `304`
     /// still bring a layout found during the same read. `None` when it knows none.
     fn cached_project(&self, _project_id: &str) -> Option<RemoteProject> {
@@ -583,6 +630,15 @@ pub trait Github: Send + Sync {
         &self,
         query: LinksQuery,
     ) -> BoxFuture<'_, Result<Metered<LinksPage>, GithubError>>;
+
+    /// One page of open issues with their links for each of several repositories, in one
+    /// aliased GraphQL query sized by each `first` ([`links_batch_usage`]). An empty batch makes
+    /// no call. A repository that fails alone (gone, hidden) has its own error in the answer; a
+    /// failure of the whole query (rate limit, refused token) is the call's error.
+    fn list_issue_links_batch(
+        &self,
+        queries: Vec<LinksBatchItem>,
+    ) -> BoxFuture<'_, Result<Metered<LinksBatch>, GithubError>>;
 
     /// The latest `x-ratelimit-*` reading of each limit, from any answer so far (failed ones
     /// included). Empty until the first answer. Costs nothing: no call is made.
@@ -862,11 +918,12 @@ pub trait Github: Send + Sync {
         run_id: u64,
     ) -> BoxFuture<'_, Result<Metered<WorkflowRun>, GithubError>>;
 
-    /// `GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page=…`.
+    /// `GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page=…`
+    /// with `If-None-Match` (a `304` is free).
     fn list_run_jobs(
         &self,
         query: RunJobsQuery,
-    ) -> BoxFuture<'_, Result<Metered<RunJobsPage>, GithubError>>;
+    ) -> BoxFuture<'_, Result<Metered<Conditional<RunJobsPage>>, GithubError>>;
 
     /// `GET /repos/{owner}/{repo}/contents/{path}?ref={git_ref}` returning raw workflow YAML text.
     fn get_workflow_file(
@@ -918,6 +975,17 @@ pub trait Github: Send + Sync {
         end: u64,
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<SignedRangeResponse, GithubError>>;
+
+    /// Whether any pull request of `repo` changed since `etag`: REST `GET
+    /// /repos/{owner}/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=1` with
+    /// `If-None-Match`. Its `ETag` follows the most recently updated pull request, so every
+    /// change that moves a pull request's `updated_at` moves it; check runs do not
+    /// (api-proof.md › Part 2). 1 REST request, nothing on `304`.
+    fn probe_pull_requests(
+        &self,
+        repo: RepoRef,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>>;
 
     /// One page of pull requests ordered by descending `UPDATED_AT`, with light rollup state.
     fn list_pull_requests(
@@ -1056,6 +1124,7 @@ pub struct RunJobsQuery {
     pub run_id: u64,
     pub attempt: u32,
     pub page: u32,
+    pub etag: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

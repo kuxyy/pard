@@ -111,34 +111,13 @@ impl RealGithub {
     pub(super) async fn actions_list_run_jobs(
         &self,
         query: RunJobsQuery,
-    ) -> Result<Metered<RunJobsPage>, GithubError> {
+    ) -> Result<Metered<Conditional<RunJobsPage>>, GithubError> {
         let path = format!(
             "repos/{}/{}/actions/runs/{}/attempts/{}/jobs?per_page={ACTIONS_PER_PAGE}&page={}",
             query.repo.owner, query.repo.name, query.run_id, query.attempt, query.page
         );
-        let answer = self.rest_get(&path, None).await?;
-        if !answer.status.is_success() {
-            return Err(rest_error(
-                &answer,
-                &format!(
-                    "{} run {} attempt {}",
-                    query.repo.full_name(),
-                    query.run_id,
-                    query.attempt
-                ),
-            ));
-        }
-        let page = parse_jobs_page(
-            &answer.body,
-            &query.repo,
-            query.run_id,
-            query.attempt,
-            has_next_link(&answer.headers),
-        )?;
-        Ok(Metered {
-            value: page,
-            usage: Usage::rest(1),
-        })
+        let answer = self.rest_get(&path, query.etag.as_deref()).await?;
+        parse_run_jobs_answer(&answer, &query)
     }
 
     pub(super) async fn actions_get_workflow_file(
@@ -776,6 +755,45 @@ struct RestStep {
     completed_at: Option<String>,
 }
 
+/// A run's jobs page answer: `304` is free and changes nothing (Issue #31 Proof A measured
+/// `core.used +0`); `200` costs one REST request and carries the page's ETag.
+fn parse_run_jobs_answer(
+    answer: &super::Answer,
+    query: &RunJobsQuery,
+) -> Result<Metered<Conditional<RunJobsPage>>, GithubError> {
+    if answer.status == StatusCode::NOT_MODIFIED {
+        return Ok(Metered {
+            value: Conditional::NotModified,
+            usage: Usage::NONE,
+        });
+    }
+    if !answer.status.is_success() {
+        return Err(rest_error(
+            answer,
+            &format!(
+                "{} run {} attempt {}",
+                query.repo.full_name(),
+                query.run_id,
+                query.attempt
+            ),
+        ));
+    }
+    let page = parse_jobs_page(
+        &answer.body,
+        &query.repo,
+        query.run_id,
+        query.attempt,
+        has_next_link(&answer.headers),
+    )?;
+    Ok(Metered {
+        value: Conditional::Modified {
+            value: page,
+            etag: etag(&answer.headers),
+        },
+        usage: Usage::rest(1),
+    })
+}
+
 pub(crate) fn parse_jobs_page(
     body: &str,
     repo: &RepoRef,
@@ -900,6 +918,51 @@ mod tests {
             url.query_pairs().next().map(|(_, v)| v.into_owned()),
             Some("feat/foo+bar#1".into())
         );
+    }
+
+    fn jobs_query() -> RunJobsQuery {
+        RunJobsQuery {
+            repo: RepoRef::new("kuxyy", "pard"),
+            run_id: 7,
+            attempt: 2,
+            page: 1,
+            etag: Some("\"jobs-1\"".into()),
+        }
+    }
+
+    #[test]
+    fn an_unchanged_run_jobs_page_is_a_free_304() {
+        let answer = super::super::Answer {
+            status: StatusCode::NOT_MODIFIED,
+            headers: header::HeaderMap::new(),
+            body: String::new(),
+        };
+        let parsed = parse_run_jobs_answer(&answer, &jobs_query()).unwrap();
+        assert_eq!(parsed.usage, Usage::NONE);
+        assert_eq!(parsed.value, Conditional::NotModified);
+    }
+
+    #[test]
+    fn a_changed_run_jobs_page_costs_one_rest_request_and_carries_its_etag() {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::ETAG, header::HeaderValue::from_static("\"jobs-2\""));
+        let answer = super::super::Answer {
+            status: StatusCode::OK,
+            headers,
+            body: r#"{"total_count":1,"jobs":[{"id":11,"name":"build","status":"in_progress",
+                "steps":[{"number":1,"name":"checkout","status":"completed","conclusion":"success"}]}]}"#
+                .into(),
+        };
+        let parsed = parse_run_jobs_answer(&answer, &jobs_query()).unwrap();
+        assert_eq!(parsed.usage, Usage::rest(1));
+        let Conditional::Modified { value, etag } = parsed.value else {
+            panic!("expected a 200 page");
+        };
+        assert_eq!(etag.as_deref(), Some("\"jobs-2\""));
+        assert!(!value.has_next);
+        assert_eq!(value.jobs.len(), 1);
+        assert_eq!((value.jobs[0].run_id, value.jobs[0].run_attempt), (7, 2));
+        assert_eq!(value.jobs[0].steps[0].name, "checkout");
     }
 
     #[test]

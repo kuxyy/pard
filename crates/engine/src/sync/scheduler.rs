@@ -24,6 +24,7 @@ use crate::prs::{CollectionLoadState, PrDetailCollection, PrDetailDemand};
 use crate::replica::{self, Changed};
 
 use super::budget::{self, Budget, MINUTE_MS};
+use super::project_items::LayoutCheck;
 use super::{
     OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, project_items, prs,
     releases,
@@ -70,7 +71,10 @@ pub(crate) enum Scope {
     Issues(RepoRef),
     ProjectItems(String),
     Comments(RepoRef),
-    Links(RepoRef),
+    /// The links of every chosen repository, in reads batched across them (Issue #31): one
+    /// scope for the account, sorted. Another set of repositories is another scope, so a
+    /// repository just chosen has its links read at once.
+    Links(Vec<RepoRef>),
     Notifications,
     Releases(RepoRef),
     Tags(RepoRef),
@@ -78,7 +82,9 @@ pub(crate) enum Scope {
     ActionsWorkflows(RepoRef),
     ActionsRuns(RepoRef),
     PullRequests(RepoRef),
-    PrChecks(RepoRef),
+    /// The head checks of every chosen repository's open PRs, in batched reads: one scope for
+    /// the account, whose repositories are those of the `PullRequests` scopes.
+    PrChecks,
 }
 
 /// Issues, comments and Project items: an agent's change shows up within 30 s while focused (PRD), so
@@ -97,6 +103,12 @@ pub(crate) const ACTIONS_ACTIVE_FOCUSED_MS: i64 = 10_000;
 /// Links are read again in full, so they get a long interval (architecture.md › Sync).
 pub(crate) const LINKS_FOCUSED_MS: i64 = 10 * 60_000;
 pub(crate) const LINKS_BACKGROUND_MS: i64 = 60 * 60_000;
+
+/// The Project's layout is found again on this interval whatever its fields' probe says, since a
+/// workflow edit moves no `ETag` (api-proof.md › Idle probe proofs, Issue #31). The fields
+/// themselves are probed on the links' interval, free while unchanged.
+pub(crate) const LAYOUT_FALLBACK_FOCUSED_MS: i64 = 60 * 60_000;
+pub(crate) const LAYOUT_FALLBACK_BACKGROUND_MS: i64 = 6 * 60 * 60_000;
 
 /// PR list: 2 min focused, 10 min background.
 pub(crate) const PR_LIST_FOCUSED_MS: i64 = 2 * 60_000;
@@ -118,7 +130,10 @@ impl Scope {
                 format!("items of Project {name}")
             }
             Scope::Comments(repo) => format!("comments of {}", repo.full_name()),
-            Scope::Links(repo) => format!("links of {}", repo.full_name()),
+            Scope::Links(repos) => match repos.as_slice() {
+                [repo] => format!("links of {}", repo.full_name()),
+                _ => format!("links of {} repositories", repos.len()),
+            },
             Scope::Notifications => "notifications".to_string(),
             Scope::Releases(repo) => format!("releases of {}", repo.full_name()),
             Scope::Tags(repo) => format!("tags of {}", repo.full_name()),
@@ -126,17 +141,23 @@ impl Scope {
             Scope::ActionsWorkflows(repo) => format!("workflows of {}", repo.full_name()),
             Scope::ActionsRuns(repo) => format!("runs of {}", repo.full_name()),
             Scope::PullRequests(repo) => format!("pull requests of {}", repo.full_name()),
-            Scope::PrChecks(repo) => format!("checks of {}", repo.full_name()),
+            Scope::PrChecks => "pull request checks".to_string(),
         }
     }
 
-    /// The Reader and key of its cursor, saved when a full read finishes.
-    fn cursor(&self) -> (&'static str, String) {
-        match self {
+    /// The Reader and key of each cursor saved when a full read finishes: one, or one per
+    /// repository for the links.
+    fn cursors(&self) -> Vec<(&'static str, String)> {
+        let one = match self {
+            Scope::Links(repos) => {
+                return repos
+                    .iter()
+                    .map(|repo| (links::READER, repo.full_name()))
+                    .collect();
+            }
             Scope::Issues(repo) => (issues::READER, repo.full_name()),
             Scope::ProjectItems(project) => (project_items::READER, project.clone()),
             Scope::Comments(repo) => (comments::READER, repo.full_name()),
-            Scope::Links(repo) => (links::READER, repo.full_name()),
             Scope::Notifications => (notifications::READER, notifications::SCOPE_KEY.to_string()),
             Scope::Releases(repo) => (releases::RELEASES_READER, repo.full_name()),
             Scope::Tags(repo) => (releases::TAGS_READER, repo.full_name()),
@@ -146,8 +167,9 @@ impl Scope {
             }
             Scope::ActionsRuns(repo) => (crate::actions::sync::READER_RUNS, repo.full_name()),
             Scope::PullRequests(repo) => (prs::PR_READER, repo.full_name()),
-            Scope::PrChecks(repo) => (prs::CHECKS_READER, repo.full_name()),
-        }
+            Scope::PrChecks => (prs::CHECKS_READER, prs::CHECKS_SCOPE_KEY.to_string()),
+        };
+        vec![one]
     }
 
     /// Whether the main screen's initial read lists it. Releases, tags and milestones are
@@ -161,7 +183,7 @@ impl Scope {
                 | Scope::Milestones(_)
                 | Scope::ActionsWorkflows(_)
                 | Scope::ActionsRuns(_)
-                | Scope::PrChecks(_)
+                | Scope::PrChecks
         )
     }
 
@@ -177,7 +199,7 @@ impl Scope {
             | Scope::Milestones(_)
             | Scope::ActionsWorkflows(_)
             | Scope::ActionsRuns(_) => RateResource::Rest,
-            Scope::Links(_) | Scope::PullRequests(_) | Scope::PrChecks(_) => RateResource::Graphql,
+            Scope::Links(_) | Scope::PullRequests(_) | Scope::PrChecks => RateResource::Graphql,
         }
     }
 
@@ -207,8 +229,8 @@ impl Scope {
             }
             (Scope::PullRequests(_), Attention::Focused) => PR_LIST_FOCUSED_MS,
             (Scope::PullRequests(_), Attention::Background) => PR_LIST_BACKGROUND_MS,
-            (Scope::PrChecks(_), Attention::Focused) => PR_CHECKS_FOCUSED_MS,
-            (Scope::PrChecks(_), Attention::Background) => PR_CHECKS_BACKGROUND_MS,
+            (Scope::PrChecks, Attention::Focused) => PR_CHECKS_FOCUSED_MS,
+            (Scope::PrChecks, Attention::Background) => PR_CHECKS_BACKGROUND_MS,
             (_, Attention::Focused) => FOCUSED_MS,
             (_, Attention::Background) => BACKGROUND_MS,
         }
@@ -235,8 +257,11 @@ pub(crate) struct Scheduler {
     /// renamed Project keeps its schedule.
     titles: HashMap<String, String>,
     last_read: HashMap<Scope, Timestamp>,
-    /// When each Project's layout (fields, repositories, workflows) was last found.
+    /// When each Project's layout (fields, repositories, workflows) was last found whatever
+    /// its fields' probe said.
     layout_read: HashMap<String, Timestamp>,
+    /// When each Project's fields were last probed.
+    fields_probed: HashMap<String, Timestamp>,
     /// Scopes that hit a secondary limit, until when they wait.
     paused: HashMap<Scope, Timestamp>,
     budget: Budget,
@@ -271,6 +296,7 @@ impl Scheduler {
             titles: HashMap::new(),
             last_read: HashMap::new(),
             layout_read: HashMap::new(),
+            fields_probed: HashMap::new(),
             paused: HashMap::new(),
             budget: Budget::default(),
             initial: HashMap::new(),
@@ -345,7 +371,7 @@ impl Scheduler {
             | Scope::ActionsWorkflows(_)
             | Scope::ActionsRuns(_)
             | Scope::PullRequests(_)
-            | Scope::PrChecks(_) => None,
+            | Scope::PrChecks => None,
         };
         scope.describe(title)
     }
@@ -359,11 +385,16 @@ impl Scheduler {
     fn load_initial(&mut self, cache: &Writer) {
         for scope in &self.scopes {
             if !self.initial.contains_key(scope) {
-                let (reader, key) = scope.cursor();
-                let phase = match replica::has_cursor(cache, reader, key) {
+                let all_read = scope
+                    .cursors()
+                    .into_iter()
+                    .try_fold(true, |all, (reader, key)| {
+                        Ok::<_, crate::db::DbError>(all && replica::has_cursor(cache, reader, key)?)
+                    });
+                let phase = match all_read {
                     Ok(true) => InitialPhase::Done,
                     // Head checks only refresh PRs the list already read: no initial read.
-                    _ if matches!(scope, Scope::PrChecks(_)) => InitialPhase::Done,
+                    _ if matches!(scope, Scope::PrChecks) => InitialPhase::Done,
                     _ => InitialPhase::Waiting,
                 };
                 self.initial
@@ -446,7 +477,15 @@ impl Scheduler {
     /// Budget holding its limit.
     fn held_until(&self, scope: &Scope, now: Timestamp) -> Option<Timestamp> {
         let paused = self.paused.get(scope).copied().filter(|until| *until > now);
-        paused.max(self.budget.held_until(scope.resource(), now))
+        // The pull request list starts with a REST probe before its GraphQL pages: it waits
+        // for both limits.
+        let probe = match scope {
+            Scope::PullRequests(_) => self.budget.held_until(RateResource::Rest, now),
+            _ => None,
+        };
+        paused
+            .max(self.budget.held_until(scope.resource(), now))
+            .max(probe)
     }
 
     /// Takes the adapter's latest rate-limit readings. Returns those that said something new.
@@ -464,28 +503,43 @@ impl Scheduler {
         let _ = budget::save(cache, now, spent, fresh);
     }
 
-    /// Whether `project_id`'s layout is due to be found again: on the links' long interval,
-    /// since workflows and fields change rarely. The first read of a run finds it anyway.
-    fn layout_due(&mut self, project_id: &str, attention: Attention, now: Timestamp) -> bool {
-        let interval = match attention {
-            Attention::Focused => LINKS_FOCUSED_MS,
-            Attention::Background => LINKS_BACKGROUND_MS,
+    /// What `project_id`'s read does about its layout: its fields are probed on the links'
+    /// interval, and the layout is found again on the slower fallback interval, for workflow
+    /// edits. The first read of a run finds the layout anyway.
+    fn layout_check(
+        &mut self,
+        project_id: &str,
+        attention: Attention,
+        now: Timestamp,
+    ) -> LayoutCheck {
+        let (probe_every, fallback_every) = match attention {
+            Attention::Focused => (LINKS_FOCUSED_MS, LAYOUT_FALLBACK_FOCUSED_MS),
+            Attention::Background => (LINKS_BACKGROUND_MS, LAYOUT_FALLBACK_BACKGROUND_MS),
         };
-        let due = self
-            .layout_read
-            .get(project_id)
-            .is_some_and(|last| now.0 >= last.0 + interval);
-        if due || !self.layout_read.contains_key(project_id) {
-            self.layout_read.insert(project_id.to_string(), now);
+        let id = project_id.to_string();
+        let Some(found) = self.layout_read.get(project_id).copied() else {
+            self.layout_read.insert(id.clone(), now);
+            self.fields_probed.insert(id, now);
+            return LayoutCheck::Keep;
+        };
+        if now.0 >= found.0 + fallback_every {
+            self.layout_read.insert(id.clone(), now);
+            self.fields_probed.insert(id, now);
+            return LayoutCheck::Refresh;
         }
-        due
+        let probed = self.fields_probed.get(project_id).copied().unwrap_or(found);
+        if now.0 >= probed.0 + probe_every {
+            self.fields_probed.insert(id, now);
+            return LayoutCheck::ProbeFields;
+        }
+        LayoutCheck::Keep
     }
 
     async fn read(
         &self,
         storage: &Storage,
         scope: &Scope,
-        refresh: bool,
+        layout: LayoutCheck,
         on_page: OnPage<'_>,
     ) -> Result<(Read, Option<u64>), SyncError> {
         let github = self.github.as_ref();
@@ -493,14 +547,14 @@ impl Scheduler {
         match scope {
             Scope::Issues(repo) => Ok((issues::read(github, cache, repo, on_page).await?, None)),
             Scope::ProjectItems(project) => Ok((
-                project_items::read(github, cache, &storage.state, project, refresh, on_page)
+                project_items::read(github, cache, &storage.state, project, layout, on_page)
                     .await?,
                 None,
             )),
             Scope::Comments(repo) => {
                 Ok((comments::read(github, cache, repo, on_page).await?, None))
             }
-            Scope::Links(repo) => Ok((links::read(github, cache, repo, on_page).await?, None)),
+            Scope::Links(repos) => Ok((links::read(github, cache, repos, on_page).await?, None)),
             Scope::Notifications => {
                 let res = notifications::read(github, cache, on_page).await?;
                 Ok((res.read, res.poll_interval_secs))
@@ -537,11 +591,11 @@ impl Scheduler {
                 prs::read_pull_requests(github, cache, repo, on_page).await?,
                 None,
             )),
-            Scope::PrChecks(repo) => Ok((
+            Scope::PrChecks => Ok((
                 prs::read_head_checks(
                     github,
                     storage,
-                    repo,
+                    &self.pr_repos(),
                     self.viewer_login.as_deref(),
                     &self.known_agents,
                     &self.visible_pr_ids,
@@ -552,6 +606,18 @@ impl Scheduler {
         }
     }
 
+    /// The chosen repositories whose PRs are read: those of the `PullRequests` scopes, so a
+    /// repository removed from the sources stops having its head checks read.
+    fn pr_repos(&self) -> Vec<RepoRef> {
+        self.scopes
+            .iter()
+            .filter_map(|scope| match scope {
+                Scope::PullRequests(repo) => Some(repo.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Reads `scope`, telling the listener how its initial read goes if it was never done.
     async fn read_reporting(
         &mut self,
@@ -560,12 +626,12 @@ impl Scheduler {
         attention: Attention,
     ) -> Result<(Read, Option<u64>), SyncError> {
         let now = self.clock.now();
-        let refresh = match scope {
-            Scope::ProjectItems(project) => self.layout_due(project, attention, now),
-            _ => false,
+        let layout = match scope {
+            Scope::ProjectItems(project) => self.layout_check(project, attention, now),
+            _ => LayoutCheck::Keep,
         };
         if self.is_done(scope) || !scope.in_initial_read() {
-            return self.read(storage, scope, refresh, &|_| {}).await;
+            return self.read(storage, scope, layout, &|_| {}).await;
         }
         let latest = std::sync::Mutex::new(SoFar::default());
         let on_page = |so_far: SoFar| {
@@ -575,7 +641,7 @@ impl Scheduler {
             self.report(Some((scope, so_far)));
         };
         self.report(Some((scope, SoFar::default())));
-        let result = self.read(storage, scope, refresh, &on_page).await;
+        let result = self.read(storage, scope, layout, &on_page).await;
         let so_far = latest
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -720,7 +786,7 @@ impl Scheduler {
                     detail_held = Some(until);
                     self.pr_detail_demands.push_front(demand);
                     advanced.failed.push((
-                        Scope::PrChecks(pr.repo),
+                        Scope::PrChecks,
                         SyncError::Github(GithubError::RateLimited {
                             retry_after_secs,
                             reset_at,
@@ -872,7 +938,7 @@ mod tests {
         let scopes = (0..repos)
             .map(|r| Scope::Issues(repo(r)))
             .chain((0..projects).map(|p| Scope::ProjectItems(project(p))))
-            .chain((0..links_for).map(|r| Scope::Links(repo(r))))
+            .chain((links_for > 0).then(|| Scope::Links((0..links_for).map(repo).collect())))
             .collect();
         let scheduler = Scheduler::new(github.clone(), clock.clone(), scopes);
         World {
@@ -1019,6 +1085,55 @@ mod tests {
         assert_eq!(focused.next_wake, Timestamp(w.clock.now().0 + FOCUSED_MS));
     }
 
+    /// Issue #31, Proof B: an idle Project's fields are probed every 10 minutes focused for a
+    /// free `304`, and its layout is found again with GraphQL only on the fallback interval, for
+    /// workflow edits: 1 point in a focused hour, none in a background one (was 6 and 1).
+    #[tokio::test]
+    async fn an_idle_project_finds_its_layout_again_once_a_focused_hour_and_not_in_the_background()
+    {
+        let mut w = world_with_projects(0, 0, 1, 20, 0);
+        w.github.put_project(crate::github::fake::scenario::project(
+            &project(0),
+            "Board",
+            vec![crate::github::fake::scenario::single_select(
+                "Status",
+                &["Todo", "Done"],
+            )],
+        ));
+        let project_calls = |c: &str| {
+            matches!(
+                c,
+                "probe_project_fields" | "probe_project" | "list_project_items"
+            )
+        };
+        let hour = async |w: &mut World, attention: Attention| {
+            let from = w.github.calls_len();
+            let end = w.clock.now().0 + HOUR_MS;
+            while w.clock.now().0 < end {
+                let advanced = w.scheduler.advance(&w.storage, attention).await;
+                assert!(advanced.failed.is_empty());
+                sleep_until(w, advanced.next_wake);
+            }
+            (
+                w.github.spent_since(from, project_calls),
+                w.github
+                    .count_calls_since(from, |c| c == "probe_project_fields"),
+            )
+        };
+        hour(&mut w, Attention::Focused).await;
+
+        let (focused, focused_probes) = hour(&mut w, Attention::Focused).await;
+        assert_eq!(focused, Usage::graphql(1), "the hourly fallback only");
+        assert_eq!(
+            focused_probes, 6,
+            "every 10 minutes, the fallback's included"
+        );
+
+        let (background, background_probes) = hour(&mut w, Attention::Background).await;
+        assert_eq!(background, Usage::NONE, "the fallback waits 6 hours");
+        assert_eq!(background_probes, 1, "once an hour");
+    }
+
     #[tokio::test]
     async fn links_wait_their_long_interval_while_issues_keep_up() {
         let mut w = world_with_projects(1, 5, 0, 0, 1);
@@ -1026,7 +1141,7 @@ mod tests {
             w.github
                 .calls()
                 .iter()
-                .filter(|c| **c == "list_issue_links")
+                .filter(|c| **c == "list_issue_links_batch")
                 .count()
         };
         w.scheduler.advance(&w.storage, Attention::Focused).await;
@@ -1040,6 +1155,25 @@ mod tests {
         w.clock.advance(LINKS_FOCUSED_MS - FOCUSED_MS);
         w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(links_calls(&w), 2);
+    }
+
+    /// Issue #31 Proof C: the links of 10 repositories of 20 open issues are read in two
+    /// queries of 100 issues, 2 points each. Unbatched, at 2 points per repository, the same
+    /// hour cost 120 points focused and 20 in the background.
+    #[tokio::test]
+    async fn the_links_of_ten_repositories_cost_24_points_a_focused_hour_and_4_in_the_background() {
+        for (attention, points) in [(Attention::Focused, 24), (Attention::Background, 4)] {
+            let mut w = world_with_projects(10, 20, 0, 0, 10);
+            while w.clock.now().0 < START.0 + HOUR_MS {
+                let advanced = w.scheduler.advance(&w.storage, attention).await;
+                sleep_until(&w, advanced.next_wake);
+            }
+            assert_eq!(
+                w.github.spent().graphql_points,
+                points,
+                "{attention:?}: only the links read spends GraphQL here"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1122,7 +1256,7 @@ mod tests {
             w.github
                 .calls()
                 .iter()
-                .filter(|c| **c == "list_issue_links")
+                .filter(|c| **c == "list_issue_links_batch")
                 .count()
         };
         // The first answer brings the reading; the links read is the last scope.
@@ -1138,6 +1272,32 @@ mod tests {
         w.clock.advance(reset.0 - w.clock.now().0);
         w.scheduler.advance(&w.storage, Attention::Focused).await;
         assert_eq!(links_calls(&w), 1, "read at the reset");
+    }
+
+    /// The pull request list spends REST on its probe before GraphQL on its pages: an empty
+    /// REST limit holds it too, though GraphQL has room.
+    #[tokio::test]
+    async fn an_empty_rest_limit_holds_the_pull_request_list_until_the_reset() {
+        let mut w = world(1, 5);
+        let mut scopes = w.scheduler.scopes.clone();
+        scopes.push(Scope::PullRequests(repo(0)));
+        w.scheduler.set_scopes(scopes);
+        let reset = Timestamp(START.0 + 30 * MINUTE_MS);
+        w.github
+            .set_rate_limit(reading(RateResource::Rest, 0, reset));
+        let probes = |w: &World| {
+            w.github.count_calls_since(0, |c| {
+                c == "probe_pull_requests" || c == "list_pull_requests"
+            })
+        };
+        // The issues read brings the reading; the pull request list is the last scope.
+        let advanced = w.scheduler.advance(&w.storage, Attention::Focused).await;
+        assert_eq!(probes(&w), 0, "REST has nothing left");
+        assert!(advanced.failed.is_empty());
+
+        w.clock.advance(reset.0 - w.clock.now().0);
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
+        assert_eq!(probes(&w), 2, "the probe and the list, at the reset");
     }
 
     #[tokio::test]

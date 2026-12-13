@@ -35,8 +35,9 @@ use super::{
     BatchItemMutation, BatchItemResults, BoxFuture, COMMENTS_PER_PAGE, CommentsPage, CommentsQuery,
     Conditional, CreatedIssueQuery, Github, GithubError, ISSUES_PER_PAGE, IssueAssigneeChange,
     IssueEdit, IssueLabelChange, IssuesPage, IssuesQuery, ItemFieldChange, LINKS_PER_PAGE,
-    LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewIssue, PROJECT_ITEMS_PER_PAGE, ProjectAdd,
-    ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
+    LinksBatch, LinksBatchItem, LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewIssue,
+    PROJECT_ITEMS_PER_PAGE, ProjectAdd, ProjectItemsPage, ProjectItemsQuery, RateReading,
+    RateResource, Usage, Viewer, links_batch_usage,
 };
 use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use super::{
@@ -189,6 +190,36 @@ impl RealGithub {
         })?;
         self.remember_layout(project_id, Some(layout.value.clone()));
         Ok(layout)
+    }
+
+    /// A conditional `GET` of one of the Project's REST paths, found from its layout (from
+    /// memory, or 1 GraphQL point): `304` is free, `200` costs 1 REST request.
+    async fn probe_project_path(
+        &self,
+        project_id: &str,
+        path: impl FnOnce(&ProjectLayout) -> String,
+        etag: Option<String>,
+    ) -> Result<Metered<Conditional<()>>, GithubError> {
+        let layout = self.layout(project_id).await?;
+        let answer = self.rest_get(&path(&layout.value), etag.as_deref()).await?;
+        if answer.status == StatusCode::NOT_MODIFIED {
+            return Ok(Metered {
+                value: Conditional::NotModified,
+                usage: layout.usage,
+            });
+        }
+        if !answer.status.is_success() {
+            // The Project may have moved or lost its access: find it again next time.
+            self.remember_layout(project_id, None);
+            return Err(error_for(answer.status, &answer.headers, project_id));
+        }
+        Ok(Metered {
+            value: Conditional::Modified {
+                value: (),
+                etag: header_text(&answer.headers, "etag").map(str::to_string),
+            },
+            usage: layout.usage.plus(Usage::rest(1)),
+        })
     }
 
     fn token(&self) -> String {
@@ -940,26 +971,157 @@ pub(crate) fn parse_links(body: &str, repo: &RepoRef) -> Result<Metered<LinksPag
     let Some(repository) = data.repository else {
         return Err(GithubError::NotFound(repo.full_name()));
     };
-    let issues = repository.issues;
-    let ids = |nodes: IdNodes| nodes.nodes.into_iter().map(|n| n.id).collect();
     Ok(Metered {
-        value: LinksPage {
-            issues: issues
-                .nodes
-                .into_iter()
-                .map(|n| RemoteIssueLinks {
-                    node_id: n.id,
-                    sub_issues: ids(n.sub_issues),
-                    blocked_by: ids(n.blocked_by),
-                })
-                .collect(),
-            end_cursor: issues
-                .page_info
-                .end_cursor
-                .filter(|_| issues.page_info.has_next_page),
-        },
+        value: links_page(repository),
         usage: Usage::graphql(data.rate_limit.cost),
     })
+}
+
+/// One aliased query for a batched links read: `r0`, `r1`, … one per repository, in order,
+/// each sized by its own `first`. Owners, names and cursors go in variables, never in the query
+/// text. GitHub charges `ceil(sum(first) / 50)` points (API proof, Issue #31 Proof C).
+pub(crate) fn links_batch_query(queries: &[LinksBatchItem]) -> (String, serde_json::Value) {
+    let mut params = Vec::with_capacity(queries.len());
+    let mut fields = String::new();
+    let mut variables = serde_json::Map::new();
+    for (i, q) in queries.iter().enumerate() {
+        params.push(format!(
+            "$o{i}: String!, $n{i}: String!, $f{i}: Int!, $a{i}: String"
+        ));
+        fields.push_str(&format!(
+            "  r{i}: repository(owner: $o{i}, name: $n{i}) {{
+    issues(states: OPEN, first: $f{i}, after: $a{i}) {{
+      pageInfo {{ hasNextPage endCursor }}
+      nodes {{ id subIssues(first: 50) {{ nodes {{ id }} }} blockedBy(first: 50) {{ nodes {{ id }} }} }}
+    }}
+  }}
+"
+        ));
+        variables.insert(format!("o{i}"), q.repo.owner.clone().into());
+        variables.insert(format!("n{i}"), q.repo.name.clone().into());
+        variables.insert(format!("f{i}"), q.page_size().into());
+        variables.insert(format!("a{i}"), q.after.clone().into());
+    }
+    let query = format!(
+        "query({}) {{\n{fields}  rateLimit {{ cost }}\n}}",
+        params.join(", ")
+    );
+    (query, serde_json::Value::Object(variables))
+}
+
+#[derive(Deserialize)]
+struct LinksBatchAnswer {
+    data: Option<serde_json::Map<String, serde_json::Value>>,
+    errors: Option<Vec<LinksBatchError>>,
+}
+
+#[derive(Deserialize)]
+struct LinksBatchError {
+    message: String,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    path: Vec<serde_json::Value>,
+}
+
+impl LinksBatchError {
+    /// The alias the error is about (`r2`), if its path starts with one.
+    fn alias(&self) -> Option<&str> {
+        self.path.first().and_then(serde_json::Value::as_str)
+    }
+}
+
+/// Reads a batched links answer back into each repository's page, in the order asked. An
+/// error under one alias (a repository gone or hidden: `rN: null` with a `NOT_FOUND` error at
+/// path `["rN"]`) fails that repository alone; a rate limit, or an error outside every alias,
+/// fails the whole read. Charges `rateLimit.cost`, or [`links_batch_usage`] if GitHub left it
+/// out.
+pub(crate) fn parse_links_batch(
+    body: &str,
+    queries: &[LinksBatchItem],
+) -> Result<Metered<LinksBatch>, GithubError> {
+    let answer: LinksBatchAnswer = serde_json::from_str(body)
+        .map_err(|e| GithubError::Unexpected(format!("GraphQL answer: {e}")))?;
+    let errors = answer.errors.unwrap_or_default();
+    if errors
+        .iter()
+        .any(|e| e.kind.as_deref() == Some("RATE_LIMITED"))
+    {
+        return Err(GithubError::RateLimited {
+            retry_after_secs: None,
+            reset_at: None,
+        });
+    }
+    let aliases: Vec<String> = (0..queries.len()).map(|i| format!("r{i}")).collect();
+    let outside: Vec<&str> = errors
+        .iter()
+        .filter(|e| !e.alias().is_some_and(|a| aliases.iter().any(|x| x == a)))
+        .map(|e| e.message.as_str())
+        .collect();
+    if !outside.is_empty() {
+        return Err(GithubError::Unexpected(outside.join("; ")));
+    }
+    let Some(mut data) = answer.data else {
+        return Err(GithubError::Unexpected(
+            "GraphQL answer without data".into(),
+        ));
+    };
+    let usage = data
+        .remove("rateLimit")
+        .and_then(|r| serde_json::from_value::<RateLimitCost>(r).ok())
+        .map_or_else(|| links_batch_usage(queries), |r| Usage::graphql(r.cost));
+    let value = queries
+        .iter()
+        .zip(&aliases)
+        .map(|(q, alias)| {
+            let mine: Vec<&LinksBatchError> = errors
+                .iter()
+                .filter(|e| e.alias() == Some(alias.as_str()))
+                .collect();
+            let page = if mine.iter().any(|e| e.kind.as_deref() == Some("NOT_FOUND")) {
+                Err(GithubError::NotFound(q.repo.full_name()))
+            } else if !mine.is_empty() {
+                Err(GithubError::Unexpected(
+                    mine.iter()
+                        .map(|e| e.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ))
+            } else {
+                match data.remove(alias.as_str()) {
+                    None | Some(serde_json::Value::Null) => {
+                        Err(GithubError::NotFound(q.repo.full_name()))
+                    }
+                    Some(repository) => serde_json::from_value::<LinksRepository>(repository)
+                        .map(links_page)
+                        .map_err(|e| GithubError::Unexpected(format!("GraphQL answer: {e}"))),
+                }
+            };
+            (q.repo.clone(), page)
+        })
+        .collect();
+    Ok(Metered { value, usage })
+}
+
+/// A repository's open issues from a links answer, with the next cursor when there is one.
+fn links_page(repository: LinksRepository) -> LinksPage {
+    let issues = repository.issues;
+    let ids = |nodes: IdNodes| nodes.nodes.into_iter().map(|n| n.id).collect();
+    LinksPage {
+        issues: issues
+            .nodes
+            .into_iter()
+            .map(|n| RemoteIssueLinks {
+                node_id: n.id,
+                sub_issues: ids(n.sub_issues),
+                blocked_by: ids(n.blocked_by),
+            })
+            .collect(),
+        end_cursor: issues
+            .page_info
+            .end_cursor
+            .filter(|_| issues.page_info.has_next_page),
+    }
 }
 
 /// What the user can sync: repositories they own, collaborate on or reach through an
@@ -1372,6 +1534,11 @@ pub(crate) fn project_items_path(layout: &ProjectLayout, query: &ProjectItemsQue
         path.push_str(after);
     }
     path
+}
+
+/// The path of the Project's fields, whose `ETag` follows the fields and their options only.
+pub(crate) fn project_fields_path(layout: &ProjectLayout) -> String {
+    format!("{}/fields", layout.path)
 }
 
 /// The page number of the `Link` header's `rel="last"`, if any.
@@ -2116,25 +2283,19 @@ impl Github for RealGithub {
         etag: Option<String>,
     ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
         Box::pin(async move {
-            let layout = self.layout(&project_id).await?;
-            let answer = self.rest_get(&layout.value.path, etag.as_deref()).await?;
-            if answer.status == StatusCode::NOT_MODIFIED {
-                return Ok(Metered {
-                    value: Conditional::NotModified,
-                    usage: layout.usage,
-                });
-            }
-            if !answer.status.is_success() {
-                self.remember_layout(&project_id, None);
-                return Err(error_for(answer.status, &answer.headers, &project_id));
-            }
-            Ok(Metered {
-                value: Conditional::Modified {
-                    value: (),
-                    etag: header_text(&answer.headers, "etag").map(str::to_string),
-                },
-                usage: layout.usage.plus(Usage::rest(1)),
-            })
+            self.probe_project_path(&project_id, |layout| layout.path.clone(), etag)
+                .await
+        })
+    }
+
+    fn probe_project_fields(
+        &self,
+        project_id: String,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
+        Box::pin(async move {
+            self.probe_project_path(&project_id, project_fields_path, etag)
+                .await
         })
     }
 
@@ -2152,6 +2313,25 @@ impl Github for RealGithub {
             let answer = self.graphql(LINKS_QUERY, variables).await?;
             read_graphql(&answer, &query.repo.full_name(), |body| {
                 parse_links(body, &query.repo)
+            })
+        })
+    }
+
+    fn list_issue_links_batch(
+        &self,
+        queries: Vec<LinksBatchItem>,
+    ) -> BoxFuture<'_, Result<Metered<LinksBatch>, GithubError>> {
+        Box::pin(async move {
+            if queries.is_empty() {
+                return Ok(Metered {
+                    value: Vec::new(),
+                    usage: Usage::NONE,
+                });
+            }
+            let (query, variables) = links_batch_query(&queries);
+            let answer = self.graphql(&query, variables).await?;
+            read_graphql(&answer, "the links of the chosen repositories", |body| {
+                parse_links_batch(body, &queries)
             })
         })
     }
@@ -2794,7 +2974,7 @@ impl Github for RealGithub {
     fn list_run_jobs(
         &self,
         query: super::RunJobsQuery,
-    ) -> BoxFuture<'_, Result<Metered<super::RunJobsPage>, GithubError>> {
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::RunJobsPage>>, GithubError>> {
         Box::pin(async move { self.actions_list_run_jobs(query).await })
     }
 
@@ -2855,6 +3035,14 @@ impl Github for RealGithub {
             self.actions_get_signed_url_range(signed_url, start, end, max_bytes)
                 .await
         })
+    }
+
+    fn probe_pull_requests(
+        &self,
+        repo: RepoRef,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
+        Box::pin(self.probe_pull_requests_impl(repo, etag))
     }
 
     fn list_pull_requests(
@@ -3245,6 +3433,140 @@ mod tests {
         );
     }
 
+    fn batch_item(owner: &str, name: &str, first: u32, after: Option<&str>) -> LinksBatchItem {
+        LinksBatchItem {
+            repo: RepoRef::new(owner, name),
+            first,
+            after: after.map(str::to_string),
+        }
+    }
+
+    /// Owners, names and cursors travel as variables: a name with GraphQL syntax in it cannot
+    /// change the query.
+    #[test]
+    fn a_links_batch_aliases_each_repository_with_its_own_variables() {
+        let queries = [
+            batch_item("kuxyy", "pard", 20, None),
+            batch_item("rust-lang", "rust\") { x }", 500, Some("C9")),
+        ];
+        let (query, variables) = links_batch_query(&queries);
+        assert!(query.starts_with(
+            "query($o0: String!, $n0: String!, $f0: Int!, $a0: String, \
+             $o1: String!, $n1: String!, $f1: Int!, $a1: String) {"
+        ));
+        assert!(query.contains("r0: repository(owner: $o0, name: $n0)"));
+        assert!(query.contains("r1: repository(owner: $o1, name: $n1)"));
+        assert!(query.contains("issues(states: OPEN, first: $f1, after: $a1)"));
+        assert!(query.contains("subIssues(first: 50)"));
+        assert!(query.contains("blockedBy(first: 50)"));
+        assert!(query.contains("rateLimit { cost }"));
+        assert!(!query.contains("rust-lang") && !query.contains("{ x }"));
+        assert_eq!(
+            variables,
+            serde_json::json!({
+                "o0": "kuxyy", "n0": "pard", "f0": 20, "a0": null,
+                "o1": "rust-lang", "n1": "rust\") { x }", "f1": 100, "a1": "C9",
+            }),
+            "first is capped at GitHub's 100"
+        );
+    }
+
+    #[test]
+    fn a_links_batch_answer_comes_back_per_repository_in_order() {
+        let queries = [
+            batch_item("kuxyy", "pard", 2, None),
+            batch_item("kuxyy", "site", 1, Some("C0")),
+        ];
+        let body = r#"{"data":{
+          "r0":{"issues":{"pageInfo":{"hasNextPage":true,"endCursor":"C2"},"nodes":[
+            {"id":"I_1","subIssues":{"nodes":[{"id":"I_2"}]},"blockedBy":{"nodes":[]}},
+            {"id":"I_2","subIssues":{"nodes":[]},"blockedBy":{"nodes":[{"id":"I_1"}]}}]}},
+          "r1":{"issues":{"pageInfo":{"hasNextPage":false,"endCursor":"C1"},"nodes":[
+            {"id":"I_9","subIssues":{"nodes":[]},"blockedBy":{"nodes":[]}}]}},
+          "rateLimit":{"cost":1}}}"#;
+        let answer = parse_links_batch(body, &queries).unwrap();
+        assert_eq!(answer.usage, Usage::graphql(1));
+        let [(pard, first), (site, second)] = answer.value.as_slice() else {
+            panic!("two repositories");
+        };
+        assert_eq!((pard, site), (&queries[0].repo, &queries[1].repo));
+        let first = first.as_ref().unwrap();
+        assert_eq!(first.end_cursor.as_deref(), Some("C2"));
+        assert_eq!(
+            first.issues[1],
+            RemoteIssueLinks {
+                node_id: "I_2".into(),
+                sub_issues: vec![],
+                blocked_by: vec!["I_1".into()],
+            }
+        );
+        let second = second.as_ref().unwrap();
+        assert_eq!(second.end_cursor, None, "no next page");
+        assert_eq!(second.issues.len(), 1);
+    }
+
+    /// GitHub answers the other aliases when one repository is gone: `rN: null` with a
+    /// `NOT_FOUND` error at its path.
+    #[test]
+    fn a_gone_repository_in_a_links_batch_fails_alone() {
+        let queries = [
+            batch_item("kuxyy", "gone", 5, None),
+            batch_item("kuxyy", "pard", 5, None),
+        ];
+        let body = r#"{"data":{"r0":null,
+          "r1":{"issues":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}},
+          "rateLimit":{"cost":1}},
+          "errors":[{"type":"NOT_FOUND","path":["r0"],"locations":[{"line":2,"column":3}],
+            "message":"Could not resolve to a Repository with the name 'kuxyy/gone'."}]}"#;
+        let answer = parse_links_batch(body, &queries).unwrap();
+        assert_eq!(
+            answer.value[0].1,
+            Err(GithubError::NotFound("kuxyy/gone".into()))
+        );
+        assert!(answer.value[1].1.is_ok());
+    }
+
+    #[test]
+    fn a_links_batch_without_its_cost_is_charged_by_the_issues_it_asked_for() {
+        let queries = [
+            batch_item("kuxyy", "pard", 60, None),
+            batch_item("kuxyy", "site", 40, None),
+        ];
+        let body = r#"{"data":{
+          "r0":{"issues":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}},
+          "r1":{"issues":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}"#;
+        assert_eq!(
+            parse_links_batch(body, &queries).unwrap().usage,
+            Usage::graphql(2)
+        );
+        assert_eq!(links_batch_usage(&queries[..1]), Usage::graphql(2));
+        assert_eq!(links_batch_usage(&[]), Usage::NONE);
+    }
+
+    #[test]
+    fn a_rate_limit_or_an_error_outside_the_aliases_fails_the_whole_links_batch() {
+        let queries = [batch_item("kuxyy", "pard", 5, None)];
+        let limited = r#"{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#;
+        assert!(matches!(
+            parse_links_batch(limited, &queries),
+            Err(GithubError::RateLimited { .. })
+        ));
+        let broken = r#"{"errors":[{"message":"Parse error on \"}\""}]}"#;
+        assert!(matches!(
+            parse_links_batch(broken, &queries),
+            Err(GithubError::Unexpected(_))
+        ));
+    }
+
+    /// An empty batch asks GitHub nothing.
+    #[tokio::test]
+    async fn an_empty_links_batch_makes_no_call() {
+        let github = RealGithub::new("token".into());
+        let answer = github.list_issue_links_batch(Vec::new()).await.unwrap();
+        assert_eq!(answer.value, Vec::new());
+        assert_eq!(answer.usage, Usage::NONE);
+    }
+
     /// Trimmed from GitHub's answer for the test Project on 2026-12-10, with the field names,
     /// options and iterations the query asks for.
     const LAYOUT: &str = r#"{"data":{"node":{"number":1,"title":"teste marco 0",
@@ -3402,6 +3724,26 @@ mod tests {
         );
         assert!(PROJECT_QUERY.contains("options { id name }"));
         assert!(PROJECT_QUERY.contains("completedIterations"));
+    }
+
+    #[test]
+    fn the_project_fields_path_sits_under_the_project() {
+        let layout = ProjectLayout {
+            path: "orgs/acme/projectsV2/7".into(),
+            field_ids: vec![1],
+            project: RemoteProject {
+                id: "PVT_7".into(),
+                title: String::new(),
+                fields: vec![],
+                repositories: vec![],
+                workflows: vec![],
+                url: String::new(),
+            },
+        };
+        assert_eq!(
+            project_fields_path(&layout),
+            "orgs/acme/projectsV2/7/fields"
+        );
     }
 
     #[test]

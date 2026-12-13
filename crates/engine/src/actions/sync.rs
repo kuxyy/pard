@@ -33,6 +33,8 @@ pub(crate) const READER_WORKFLOWS: &str = "actions_workflows";
 pub(crate) const READER_RUNS: &str = "actions_runs";
 pub(crate) const READER_RUNS_IN_PROGRESS: &str = "actions_runs_in_progress";
 const READER_RUNS_QUEUED: &str = "actions_runs_queued";
+/// One run attempt's jobs, scoped `owner/name:run_id:attempt`: its page-1 ETag.
+pub(crate) const READER_RUN_JOBS: &str = "actions_run_jobs";
 
 /// Maximum pages fetched in one runs list sweep.
 const MAX_RUNS_PAGES: u32 = 3;
@@ -100,13 +102,15 @@ pub(crate) async fn read_workflows(
     }
 
     let changed_wf = storage::upsert_workflows(&storage.cache, all_workflows)?;
+    // Keep the ETag only when every workflow fit on page 1 (so a change on page 2 can't hide
+    // behind a page-1 304).
     replica::save_cursor(
         &storage.cache,
         READER_WORKFLOWS,
         scope_key,
         Cursor {
             since: None,
-            etag: first_etag,
+            etag: if page_num == 1 { first_etag } else { None },
             etag_page: None,
         },
     )?;
@@ -386,38 +390,29 @@ async fn read_jobs_of_stuck_candidates(
             }
             continue;
         }
-        let mut jobs: Vec<WorkflowJob> = Vec::new();
-        let mut failed = false;
-        for page in 1..=MAX_STUCK_JOB_PAGES {
-            match github
-                .list_run_jobs(RunJobsQuery {
-                    repo: repo.clone(),
-                    run_id: watch.run_id,
-                    attempt: watch.attempt,
-                    page,
-                })
-                .await
-            {
-                Ok(metered) => {
-                    out.usage = out.usage.plus(metered.usage);
-                    jobs.extend(metered.value.jobs);
-                    if !metered.value.has_next {
-                        break;
-                    }
-                }
-                Err(_) => {
-                    failed = true;
-                    break;
-                }
-            }
-        }
-        if failed {
+        let (spent, read) = read_run_jobs(
+            github,
+            storage,
+            repo,
+            watch.run_id,
+            watch.attempt,
+            Some(MAX_STUCK_JOB_PAGES),
+        )
+        .await;
+        out.usage = out.usage.plus(spent);
+        let Ok(read) = read else {
             // A failed read proves nothing: the run waits for a later read.
             if !watch.stuck_active {
                 out.deferred.insert(watch.run_id);
             }
             continue;
-        }
+        };
+        // A `304` vouches for the cached jobs: nothing moved, but the check still counts, so a
+        // stuck run waits its next re-read instead of probing on every read.
+        let (jobs, etag) = match read {
+            JobsRead::Unchanged => (Vec::new(), None),
+            JobsRead::Read { jobs, etag } => (jobs, Some(etag)),
+        };
         let (any_changed, transitions) = storage::upsert_jobs(
             &storage.cache,
             repo.clone(),
@@ -426,6 +421,9 @@ async fn read_jobs_of_stuck_candidates(
             jobs,
             now,
         )?;
+        if let Some(etag) = etag {
+            save_run_jobs_etag(storage, repo, watch.run_id, watch.attempt, etag)?;
+        }
         if any_changed {
             out.changed_runs
                 .push(WorkflowRun::store_key(repo, watch.run_id));
@@ -433,6 +431,104 @@ async fn read_jobs_of_stuck_candidates(
         out.changed_transitions.extend(transitions);
     }
     Ok(out)
+}
+
+/// What reading one run attempt's jobs found.
+#[derive(Debug)]
+enum JobsRead {
+    /// Page 1 answered `304`: the cached jobs are current.
+    Unchanged,
+    /// The pages read, and the ETag to keep: page 1's when every job fit on it, else `None`, so
+    /// progress on page 2 never hides behind a page-1 `304`.
+    Read {
+        jobs: Vec<WorkflowJob>,
+        etag: Option<String>,
+    },
+}
+
+fn run_jobs_scope(repo: &RepoRef, run_id: u64, attempt: u32) -> String {
+    format!("{}:{run_id}:{attempt}", repo.full_name())
+}
+
+/// Reads a run attempt's jobs, sending page 1 with the saved ETag (a `304` is free), then every
+/// page up to `max_pages`. Returns what it spent even when a page fails.
+async fn read_run_jobs(
+    github: &dyn Github,
+    storage: &Storage,
+    repo: &RepoRef,
+    run_id: u64,
+    attempt: u32,
+    max_pages: Option<u32>,
+) -> (Usage, Result<JobsRead, SyncError>) {
+    let mut usage = Usage::NONE;
+    let cursor = match replica::load_cursor(
+        &storage.cache,
+        READER_RUN_JOBS,
+        run_jobs_scope(repo, run_id, attempt),
+    ) {
+        Ok(cursor) => cursor,
+        Err(err) => return (usage, Err(err.into())),
+    };
+    let mut jobs = Vec::new();
+    let mut etag_to_keep = None;
+    let mut page = 1u32;
+    loop {
+        let answer = github
+            .list_run_jobs(RunJobsQuery {
+                repo: repo.clone(),
+                run_id,
+                attempt,
+                page,
+                etag: if page == 1 { cursor.etag.clone() } else { None },
+            })
+            .await;
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(err) => return (usage, Err(err.into())),
+        };
+        usage = usage.plus(answer.usage);
+        match answer.value {
+            // Only page 1 carries an ETag, so only page 1 can answer `304`.
+            Conditional::NotModified => return (usage, Ok(JobsRead::Unchanged)),
+            Conditional::Modified { value, etag } => {
+                if page == 1 && !value.has_next {
+                    etag_to_keep = etag;
+                }
+                jobs.extend(value.jobs);
+                if !value.has_next || max_pages.is_some_and(|max| page >= max) {
+                    break;
+                }
+                page += 1;
+            }
+        }
+    }
+    (
+        usage,
+        Ok(JobsRead::Read {
+            jobs,
+            etag: etag_to_keep,
+        }),
+    )
+}
+
+/// Saves the ETag of a run attempt's jobs once those jobs are in the cache.
+fn save_run_jobs_etag(
+    storage: &Storage,
+    repo: &RepoRef,
+    run_id: u64,
+    attempt: u32,
+    etag: Option<String>,
+) -> Result<(), crate::db::DbError> {
+    replica::save_cursor(
+        &storage.cache,
+        READER_RUN_JOBS,
+        run_jobs_scope(repo, run_id, attempt),
+        Cursor {
+            since: None,
+            etag,
+            etag_page: None,
+        },
+    )
 }
 
 /// Merges two copies of the same run in memory using attempt-first comparison, then `updated_at`.
@@ -663,34 +759,16 @@ impl ActionsDemandHub {
             .into_values()
             .collect();
         for demand in run_demands {
-            let mut page_num = 1u32;
-            let mut jobs: Vec<WorkflowJob> = Vec::new();
-            let mut failed: Option<String> = None;
-
-            loop {
-                match github
-                    .list_run_jobs(RunJobsQuery {
-                        repo: demand.repo.clone(),
-                        run_id: demand.run_id,
-                        attempt: demand.attempt,
-                        page: page_num,
-                    })
-                    .await
-                {
-                    Ok(metered) => {
-                        usage = usage.plus(metered.usage);
-                        jobs.extend(metered.value.jobs);
-                        if !metered.value.has_next {
-                            break;
-                        }
-                        page_num += 1;
-                    }
-                    Err(err) => {
-                        failed = Some(err.to_string());
-                        break;
-                    }
-                }
-            }
+            let (spent, read) = read_run_jobs(
+                github,
+                storage,
+                &demand.repo,
+                demand.run_id,
+                demand.attempt,
+                None,
+            )
+            .await;
+            usage = usage.plus(spent);
 
             let key = (demand.repo.clone(), demand.run_id, demand.attempt);
             // Discard if superseded by a newer demand for the same run attempt.
@@ -703,19 +781,38 @@ impl ActionsDemandHub {
             if superseded {
                 continue;
             }
-            if failed.is_none() && !jobs.is_empty() {
-                match storage::upsert_jobs(
-                    &storage.cache,
-                    demand.repo.clone(),
-                    demand.run_id,
-                    demand.attempt,
-                    jobs,
-                    now,
-                ) {
-                    Ok((_, transitions)) => changed.actions_transitions.extend(transitions),
-                    Err(err) => failed = Some(err.to_string()),
+            let failed = match read {
+                Err(err) => Some(err.to_string()),
+                // A `304`: the cached jobs are current and stay untouched.
+                Ok(JobsRead::Unchanged) => None,
+                Ok(JobsRead::Read { jobs, etag }) => {
+                    let stored = if jobs.is_empty() {
+                        Ok(())
+                    } else {
+                        storage::upsert_jobs(
+                            &storage.cache,
+                            demand.repo.clone(),
+                            demand.run_id,
+                            demand.attempt,
+                            jobs,
+                            now,
+                        )
+                        .map(|(_, transitions)| changed.actions_transitions.extend(transitions))
+                    };
+                    stored
+                        .and_then(|()| {
+                            save_run_jobs_etag(
+                                storage,
+                                &demand.repo,
+                                demand.run_id,
+                                demand.attempt,
+                                etag,
+                            )
+                        })
+                        .err()
+                        .map(|err| err.to_string())
                 }
-            }
+            };
             if let Ok(mut inner) = self.inner.lock() {
                 let phase = match failed {
                     Some(message) => ReadPhase::Failed { message },
@@ -861,7 +958,74 @@ impl ActionsDemandHub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::GithubError;
+    use crate::actions::model::{Workflow, WorkflowState};
+    use crate::github::{ACTIONS_PER_PAGE, FakeGithub, GithubError};
+
+    fn put_workflows(github: &FakeGithub, repo: &RepoRef, count: u64) {
+        for id in 1..=count {
+            github.put_workflow(Workflow {
+                id,
+                node_id: format!("W_{id}"),
+                repo: repo.clone(),
+                name: format!("Workflow {id}"),
+                path: format!(".github/workflows/w{id}.yml"),
+                state: WorkflowState::Active,
+                dispatchable: false,
+                html_url: String::new(),
+                updated_at: "2026-12-12T10:00:00Z".into(),
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn workflows_on_one_page_keep_the_etag_and_answer_304_for_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = FakeGithub::signed_in("octo");
+        let repo = RepoRef::new("kuxyy", "pard");
+        put_workflows(&github, &repo, 3);
+
+        let first = read_workflows(&github, &storage, &repo, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(first.usage, Usage::rest(1));
+        let cursor =
+            replica::load_cursor(&storage.cache, READER_WORKFLOWS, repo.full_name()).unwrap();
+        assert!(cursor.etag.is_some());
+
+        let idle = read_workflows(&github, &storage, &repo, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(idle.usage, Usage::NONE, "a page-1 304");
+    }
+
+    /// Issue #31: a page-1 ETag covers page 1 only. Kept for a list over one page, a change on
+    /// page 2 would hide behind a page-1 `304`.
+    #[tokio::test]
+    async fn workflows_over_one_page_drop_the_etag_and_read_every_page_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = FakeGithub::signed_in("octo");
+        let repo = RepoRef::new("kuxyy", "pard");
+        put_workflows(&github, &repo, ACTIONS_PER_PAGE as u64 + 1);
+
+        let first = read_workflows(&github, &storage, &repo, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(first.usage, Usage::rest(2));
+        let cursor =
+            replica::load_cursor(&storage.cache, READER_WORKFLOWS, repo.full_name()).unwrap();
+        assert_eq!(cursor.etag, None, "page 1's ETag does not cover page 2");
+
+        let again = read_workflows(&github, &storage, &repo, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(
+            again.usage,
+            Usage::rest(2),
+            "no ETag is sent, so both pages are read"
+        );
+    }
 
     #[test]
     fn a_runs_read_failing_after_it_spent_keeps_the_spend() {

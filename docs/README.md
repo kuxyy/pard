@@ -7,6 +7,7 @@ The source of truth for product, architecture and decisions. At the root, [AGENT
 | [prd.md](prd.md) | Problem, goal, user, principles, screens, keyboard, out of scope, definition of done |
 | [roadmap/](roadmap/README.md) | Milestone index and open questions; one file per milestone |
 | [architecture.md](architecture.md) | Parts, system design rules and what enforces each one, folders, data model, sync |
+| [polling.md](polling.md) | Current polling intervals, conditional `304` strategy, and idle rate-limit cost per Reader |
 | [api-proof.md](api-proof.md) | What was proven against the real GitHub API and what is still to prove |
 | [glossary.md](glossary.md) | One name per thing, as used in code, docs and IPC |
 | [design.md](design.md) | Visual identity, themes, typography, icons, component measurements and the Figma map |

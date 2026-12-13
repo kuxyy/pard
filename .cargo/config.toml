@@ -1,0 +1,4 @@
+# Use rustc's bundled LLD linker on Windows MSVC for faster linking and lower peak RAM,
+# with no external tools to install.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
