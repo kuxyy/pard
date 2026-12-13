@@ -675,3 +675,155 @@ async fn simulated_day_10_repos_with_prs_and_checks_stays_under_30_percent() {
     );
     println!("M7 10-repo simulated day peak hour: {peak:?} (target <= 1500 each)");
 }
+
+#[allow(clippy::unwrap_used, reason = "test helper")]
+fn group_and_write(engine: &Engine, pr_id: &str) -> (Option<PrGroup>, bool) {
+    let snap = engine.snapshot().unwrap();
+    let pr = snap
+        .pull_requests
+        .iter()
+        .find(|p| p.node_id == pr_id)
+        .unwrap();
+    (pr_group(pr), pr.write.is_some())
+}
+
+/// Sends the queued writes with the clock still, so no read is due: every call made is the
+/// write itself.
+async fn send_only(engine: &Engine, github: &FakeGithub, write: &'static str) {
+    let before = github.calls_len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.count_calls_since(before, |c| c == write),
+        1,
+        "{write} is sent once"
+    );
+    assert_eq!(
+        github.count_calls_since(before, |c| c != write),
+        0,
+        "a confirmed {write} is never followed by a read: {:?}",
+        github.calls().get(before..)
+    );
+}
+
+#[tokio::test]
+async fn draft_and_ready_regroup_at_once_and_settle_without_reading_the_pr_again() {
+    let (engine, github, _clock, _dir) = setup().await;
+    let mut pr = make_pr(70, "codex-bot", "2026-12-12T10:00:00Z");
+    pr.review_decision = ReviewDecision::Approved;
+    github.put_pr(pr);
+    engine.advance(Attention::Focused).await;
+    let before = github.calls_len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.calls_len(),
+        before,
+        "nothing is due with the clock still"
+    );
+    assert_eq!(
+        group_and_write(&engine, "PR_70"),
+        (Some(PrGroup::ReadyToMerge), false)
+    );
+
+    // To draft: the row moves to Draft before GitHub answers, and stays there once it does.
+    engine
+        .execute(Action::SetPrDraft {
+            pr_id: "PR_70".into(),
+            is_draft: true,
+        })
+        .unwrap();
+    assert_eq!(
+        group_and_write(&engine, "PR_70"),
+        (Some(PrGroup::Draft), true)
+    );
+    send_only(&engine, &github, "set_pr_draft").await;
+    assert_eq!(
+        group_and_write(&engine, "PR_70"),
+        (Some(PrGroup::Draft), false)
+    );
+    assert!(github.pr("PR_70").unwrap().is_draft);
+
+    // Back to ready: it returns to the group it left.
+    engine
+        .execute(Action::SetPrDraft {
+            pr_id: "PR_70".into(),
+            is_draft: false,
+        })
+        .unwrap();
+    assert_eq!(
+        group_and_write(&engine, "PR_70"),
+        (Some(PrGroup::ReadyToMerge), true)
+    );
+    send_only(&engine, &github, "set_pr_draft").await;
+    assert_eq!(
+        group_and_write(&engine, "PR_70"),
+        (Some(PrGroup::ReadyToMerge), false)
+    );
+    assert!(!github.pr("PR_70").unwrap().is_draft);
+
+    // A refused change puts the row back where it was and says so.
+    github.fail_next_writes(vec![engine::github::GithubError::NotFound("PR_70".into())]);
+    engine
+        .execute(Action::SetPrDraft {
+            pr_id: "PR_70".into(),
+            is_draft: true,
+        })
+        .unwrap();
+    assert_eq!(group_and_write(&engine, "PR_70").0, Some(PrGroup::Draft));
+    engine.advance(Attention::Focused).await;
+    let snap = engine.snapshot().unwrap();
+    let refused = snap
+        .pull_requests
+        .iter()
+        .find(|p| p.node_id == "PR_70")
+        .unwrap();
+    assert_eq!(pr_group(refused), Some(PrGroup::ReadyToMerge));
+    assert!(matches!(
+        refused.write,
+        Some(engine::model::ItemWrite::Rejected { .. })
+    ));
+    assert!(!github.pr("PR_70").unwrap().is_draft);
+}
+
+#[tokio::test]
+async fn confirmed_pr_comment_review_and_merge_are_never_read_again() {
+    let (engine, github, _clock, _dir) = setup().await;
+    let pr = make_pr(71, "codex-bot", "2026-12-12T10:00:00Z");
+    github.put_pr(pr.clone());
+    engine.advance(Attention::Focused).await;
+    engine.advance(Attention::Focused).await;
+
+    engine
+        .execute(Action::PostPrComment {
+            pr_id: "PR_71".into(),
+            local_id: "pending:pr-comment-71".into(),
+            body: "One question".into(),
+        })
+        .unwrap();
+    send_only(&engine, &github, "add_pr_comment").await;
+
+    engine
+        .execute(Action::SubmitPrReview {
+            pr_id: "PR_71".into(),
+            local_id: "pending:rev-71".into(),
+            head_oid: pr.head_oid.clone(),
+            event: ReviewEvent::Approve,
+            body: String::new(),
+        })
+        .unwrap();
+    send_only(&engine, &github, "submit_pr_review").await;
+
+    engine
+        .execute(Action::MergePr {
+            pr_id: "PR_71".into(),
+            expected_head_oid: pr.head_oid.clone(),
+            method: None,
+        })
+        .unwrap();
+    send_only(&engine, &github, "merge_pr").await;
+
+    let merged = engine.pr_detail("PR_71").await.unwrap().unwrap();
+    assert_eq!(merged.summary.state, PrState::Merged);
+    assert_eq!(merged.summary.review_decision, ReviewDecision::Approved);
+    assert_eq!(merged.comments.len(), 1);
+    assert!(merged.comments[0].write.is_none());
+}
