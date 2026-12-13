@@ -13,7 +13,6 @@ use crate::releases::{
     RemoteRelease, RepoMilestone, Tag, tag_key,
 };
 use crate::send::Mutation;
-use crate::send::releases as send_releases;
 
 fn parse_repo(full: &str) -> rusqlite::Result<RepoRef> {
     let (owner, name) = full.split_once('/').ok_or_else(|| {
@@ -672,7 +671,7 @@ pub(crate) fn apply_release_overlay(
                     continue;
                 };
                 if entry.state == EntryState::Rejected {
-                    rel.write = Some(rejected_or_conflict(entry, edit, rel));
+                    rel.write = Some(rejected_or_conflict(entry));
                 } else {
                     if let Some(tag_name) = &edit.tag_name {
                         rel.tag_name.clone_from(tag_name);
@@ -754,17 +753,10 @@ fn write_state_for(entry: &Entry, publishing: bool) -> ReleaseWrite {
     }
 }
 
-fn rejected_or_conflict(
-    entry: &Entry,
-    edit: &send_releases::EditDraft,
-    remote: &Release,
-) -> ReleaseWrite {
+fn rejected_or_conflict(entry: &Entry) -> ReleaseWrite {
     if let Some(raw) = &entry.error
         && let Ok(conflict) = serde_json::from_str::<ReleaseConflict>(raw)
     {
-        return ReleaseWrite::Conflict(Box::new(conflict));
-    }
-    if let Some(conflict) = send_releases::detect_conflict(edit, remote) {
         return ReleaseWrite::Conflict(Box::new(conflict));
     }
     ReleaseWrite::Rejected {

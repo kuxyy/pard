@@ -816,6 +816,7 @@ async fn send_edit(
             )?;
             write_queue::apply_response(&storage.cache, response.clone())?;
             write_queue::remove(&storage.state, entry.id)?;
+            forget_older_release_refusals(storage, entry.id, &edit.release_id)?;
             // Clean up local unsent draft once confirmed.
             let _ = delete_local_draft(&storage.state, &edit.repo, &edit.release_id);
             sent.changed.extend(response.changed());
@@ -892,6 +893,7 @@ async fn send_publish(
             )?;
             write_queue::apply_response(&storage.cache, response.clone())?;
             write_queue::remove(&storage.state, entry.id)?;
+            forget_older_release_refusals(storage, entry.id, &pub_m.release_id)?;
             let _ = delete_local_draft(&storage.state, &pub_m.repo, &pub_m.release_id);
             sent.changed.extend(response.changed());
             return Ok(Flow::Next);
@@ -960,6 +962,7 @@ async fn send_publish(
             )?;
             write_queue::apply_response(&storage.cache, response.clone())?;
             write_queue::remove(&storage.state, entry.id)?;
+            forget_older_release_refusals(storage, entry.id, &pub_m.release_id)?;
             let _ = delete_local_draft(&storage.state, &pub_m.repo, &pub_m.release_id);
             sent.changed.extend(response.changed());
             Ok(Flow::Next)
@@ -1024,6 +1027,7 @@ async fn look_up_publish(
                     )?;
                     write_queue::apply_response(&storage.cache, response.clone())?;
                     write_queue::remove(&storage.state, entry.id)?;
+                    forget_older_release_refusals(storage, entry.id, &pub_m.release_id)?;
                     let _ = delete_local_draft(&storage.state, &pub_m.repo, &pub_m.release_id);
                     sent.changed.extend(response.changed());
                     Ok(Flow::Next)
@@ -1080,6 +1084,22 @@ async fn look_up_publish(
             Ok(Flow::Stop)
         }
     }
+}
+
+/// Clears prior rejected mutations for `release_id` once a newer edit or publication confirms.
+fn forget_older_release_refusals(
+    storage: &Storage,
+    before: MutationId,
+    release_id: &str,
+) -> Result<(), DbError> {
+    for entry in write_queue::rejected_before(&storage.state, before)? {
+        if let Some(m) = Mutation::parse(&entry.payload)
+            && m.release_id() == Some(release_id)
+        {
+            write_queue::remove(&storage.state, entry.id)?;
+        }
+    }
+    Ok(())
 }
 
 fn confirm_create(

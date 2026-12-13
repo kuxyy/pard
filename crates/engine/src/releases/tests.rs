@@ -1414,6 +1414,83 @@ async fn a_refused_edit_hands_its_base_to_the_edit_queued_on_top_of_it() {
         .map(|p| p.name)
         .collect();
     assert_eq!(patched, [Some("Second try".to_string())]);
+
+    // Once the later edit confirms, the earlier refusal leaves the queue and does not linger as a
+    // false conflict or block publishing.
+    let shown = engine
+        .snapshot()
+        .unwrap()
+        .releases
+        .into_iter()
+        .find(|r| r.node_id == "RE_20")
+        .unwrap();
+    assert_eq!(shown.name, "Second try");
+    assert_eq!(shown.write, None);
+    engine
+        .execute(Action::PublishRelease {
+            release_id: "RE_20".into(),
+            reviewed_revision: shown.updated_at,
+            expected_target_oid: None,
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_non_conflict_refusal_stays_rejected_when_the_remote_draft_later_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    github.put_release(make_release(
+        21,
+        "v2.1.0",
+        true,
+        false,
+        None,
+        "2026-12-10T10:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    github.fail_next_writes(vec![GithubError::Unexpected(
+        "422 validation failed".into(),
+    )]);
+    engine
+        .execute(Action::EditReleaseDraft {
+            release_id: "RE_21".into(),
+            tag_name: None,
+            target_commitish: None,
+            name: Some("Bad local title".into()),
+            body: None,
+            prerelease: None,
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+
+    // Someone else updates the same draft remotely and pard reads the change.
+    let mut remote_changed = make_release(21, "v2.1.0", true, false, None, "2026-12-10T12:00:00Z");
+    remote_changed.name = "Remote title".into();
+    github.put_release(remote_changed);
+    clock.advance(11 * 60_000);
+    engine.advance(Attention::Focused).await;
+
+    let shown = engine
+        .snapshot()
+        .unwrap()
+        .releases
+        .into_iter()
+        .find(|r| r.node_id == "RE_21")
+        .unwrap();
+    assert_eq!(shown.name, "Remote title");
+    match shown.write {
+        Some(ReleaseWrite::Rejected { reason }) => {
+            assert!(
+                reason.contains("422 validation failed"),
+                "expected refusal reason, got: {reason}"
+            );
+        }
+        other => panic!("expected Rejected (not Conflict), got {other:?}"),
+    }
 }
 
 #[tokio::test]
