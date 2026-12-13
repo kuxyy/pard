@@ -120,7 +120,10 @@ pub(crate) async fn read(
     Ok(result)
 }
 
-/// Reads the items, starting with the Project probe when no page `ETag` is kept.
+/// Reads the items, starting with the Project probe (`GET .../projectsV2/{n}`, free `304`) so
+/// every item change, field-value change and Project `title` rename is detected on the short
+/// interval at zero idle cost. On a `<100`-item Project, the items page `ETag` is still kept so a
+/// title-only rename answers `304` on the items list.
 async fn read_items(
     github: &dyn Github,
     cache: &Writer,
@@ -141,20 +144,17 @@ async fn read_items(
     let mut kept_etag;
     let mut so_far = SoFar::default();
     let mut learned = false;
-    let mut probed = None;
-    if etag.is_none() {
-        let probe = replica::load_cursor(cache, PROBE, project_id.to_string())?;
-        let answer = github
-            .probe_project(project_id.to_string(), probe.etag)
-            .await?;
-        result.usage = result.usage.plus(answer.usage);
-        match answer.value {
-            Conditional::NotModified => {
-                return not_modified(github, cache, state, project_id, result);
-            }
-            Conditional::Modified { etag, .. } => probed = etag,
+    let probe = replica::load_cursor(cache, PROBE, project_id.to_string())?;
+    let answer = github
+        .probe_project(project_id.to_string(), probe.etag)
+        .await?;
+    result.usage = result.usage.plus(answer.usage);
+    let probed = match answer.value {
+        Conditional::NotModified => {
+            return not_modified(github, cache, state, project_id, result);
         }
-    }
+        Conditional::Modified { etag, .. } => etag,
+    };
     loop {
         let answer = github
             .list_project_items(ProjectItemsQuery {
@@ -166,9 +166,18 @@ async fn read_items(
             .await?;
         result.usage = result.usage.plus(answer.usage);
         let (page, page_etag) = match answer.value {
-            // Only the first page is ever sent with an ETag. The adapter may still know the
-            // Project's fields from finding it, at no cost.
+            // Only the first page is ever sent with an ETag. The adapter may still know an updated
+            // Project title (from `probe_project`) or refreshed fields, at no extra cost.
             Conditional::NotModified => {
+                replica::save_cursor(
+                    cache,
+                    PROBE,
+                    project_id.to_string(),
+                    Cursor {
+                        etag: probed,
+                        ..Cursor::default()
+                    },
+                )?;
                 return not_modified(github, cache, state, project_id, result);
             }
             Conditional::Modified { value, etag } => (value, etag),
@@ -380,7 +389,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(moved.changed.project_items, ["PVTI_P_4"]);
-        assert_eq!(moved.usage, Usage::rest(1));
+        assert_eq!(
+            moved.usage,
+            Usage::rest(2),
+            "the Project probe, then the changed items page"
+        );
     }
 
     /// The case `scripts/proof/project-items-paging.sh` found on GitHub: after a full page, a new
@@ -534,15 +547,14 @@ mod tests {
         assert_eq!(grown.changed.project_items.len(), 100);
         assert_eq!(
             grown.usage,
-            Usage::rest(2),
-            "with the page's ETag, no probe"
+            Usage::rest(3),
+            "the Project probe, then the two pages of items"
         );
         assert_eq!(
             read_p(&github, &storage).await.usage,
-            Usage::rest(3),
-            "no probe was taken before the read that grew, so it reads again"
+            Usage::NONE,
+            "the probe ETag was already taken, so it settles on a free 304 right away"
         );
-        assert_eq!(read_p(&github, &storage).await.usage, Usage::NONE);
     }
 
     /// A Project with fields and a workflow, as GitHub holds it, and `items` items.
@@ -601,7 +613,7 @@ mod tests {
         );
         assert_eq!(
             github.calls()[before..],
-            ["probe_project_fields", "list_project_items"]
+            ["probe_project_fields", "probe_project"]
         );
     }
 
@@ -610,7 +622,7 @@ mod tests {
     /// are read with their page's ETag or start with the Project probe.
     #[tokio::test]
     async fn a_field_change_is_seen_through_the_fields_probe_while_the_items_are_unchanged() {
-        for (items, items_call) in [(20, "list_project_items"), (250, "probe_project")] {
+        for items in [20, 250] {
             let dir = tempfile::tempdir().unwrap();
             let storage = Storage::open(dir.path()).unwrap();
             let github = github_with_layout(items);
@@ -627,7 +639,7 @@ mod tests {
             let probed = read_with(&github, &storage, LayoutCheck::ProbeFields).await;
             assert_eq!(
                 github.calls()[before..],
-                ["probe_project_fields", items_call]
+                ["probe_project_fields", "probe_project"]
             );
             assert_eq!(probed.changed.projects, ["P"]);
             assert!(probed.changed.project_items.is_empty());
@@ -671,6 +683,45 @@ mod tests {
             "the fields' 304, the layout found again, the items' 304"
         );
         assert!(!cached(&storage).workflows[0].enabled);
+    }
+
+    /// Renaming a Project on github.com moves the Project probe `ETag` (`GET .../projectsV2/{n}`),
+    /// whose `200` body carries the new title (api-proof.md, Issue #31 Proof B): updated in 25 s
+    /// for 1 REST request and 0 GraphQL points, while the items page still answers a free `304`.
+    #[tokio::test]
+    async fn a_project_title_rename_is_seen_through_the_project_probe_without_graphql() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = github_with_layout(20);
+        read_with(&github, &storage, LayoutCheck::Keep).await;
+        assert_eq!(cached(&storage).title, "Board");
+
+        let mut renamed = layout(&["Todo", "Done"], true);
+        renamed.title = "Roadmap 2027".into();
+        github.put_project(renamed);
+
+        let before = github.calls_len();
+        let seen = read_with(&github, &storage, LayoutCheck::ProbeFields).await;
+        assert_eq!(
+            github.calls()[before..],
+            [
+                "probe_project_fields",
+                "probe_project",
+                "list_project_items"
+            ]
+        );
+        assert_eq!(seen.changed.projects, ["P"]);
+        assert!(seen.changed.project_items.is_empty());
+        assert_eq!(
+            seen.usage,
+            Usage::rest(1),
+            "only the Project probe 200 spends REST; fields and items answer 304, 0 GraphQL"
+        );
+        assert_eq!(cached(&storage).title, "Roadmap 2027");
+
+        let settled = read_with(&github, &storage, LayoutCheck::ProbeFields).await;
+        assert!(settled.changed.is_empty());
+        assert_eq!(settled.usage, Usage::NONE, "the new probe ETag was saved");
     }
 
     #[tokio::test]

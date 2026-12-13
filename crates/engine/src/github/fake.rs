@@ -1014,6 +1014,16 @@ impl Github for FakeGithub {
                     usage: layout,
                 });
             }
+            // A 200 on GET .../projectsV2/{n} carries the current Project title in its JSON body,
+            // refreshing the cached title at no GraphQL cost (api-proof.md, Issue #31).
+            {
+                let mut state = self.lock();
+                if let Some(title) = state.project_meta.get(&project_id).map(|p| p.title.clone())
+                    && let Some(cached) = state.known_layouts.get_mut(&project_id)
+                {
+                    cached.title = title;
+                }
+            }
             let usage = Usage::rest(1).plus(layout);
             self.charge("probe_project", usage);
             Ok(Metered {

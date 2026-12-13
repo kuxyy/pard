@@ -15,9 +15,9 @@ mod scheduler;
 
 #[cfg(test)]
 pub(crate) use scheduler::FOCUSED_MS;
-pub use scheduler::{Attention, InitialPhase, InitialRead, InitialReadListener};
 #[cfg(test)]
-pub(crate) use scheduler::{LAYOUT_FALLBACK_FOCUSED_MS, LINKS_FOCUSED_MS};
+pub(crate) use scheduler::LAYOUT_FALLBACK_FOCUSED_MS;
+pub use scheduler::{Attention, InitialPhase, InitialRead, InitialReadListener};
 pub(crate) use scheduler::{Scheduler, Scope};
 
 use crate::db::DbError;

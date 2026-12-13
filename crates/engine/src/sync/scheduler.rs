@@ -104,14 +104,14 @@ pub(crate) const ACTIONS_ACTIVE_FOCUSED_MS: i64 = 10_000;
 pub(crate) const LINKS_FOCUSED_MS: i64 = 10 * 60_000;
 pub(crate) const LINKS_BACKGROUND_MS: i64 = 60 * 60_000;
 
-/// The Project's layout is found again on this interval whatever its fields' probe says, since a
-/// workflow edit moves no `ETag` (api-proof.md › Idle probe proofs, Issue #31). The fields
-/// themselves are probed on the links' interval, free while unchanged.
+/// The Project's layout is found again on this interval whatever its probes say, since a
+/// workflow edit moves no `ETag` (api-proof.md › Idle probe proofs, Issue #31). Fields and title
+/// are probed on the short 25 s / 5 min interval, free while unchanged.
 pub(crate) const LAYOUT_FALLBACK_FOCUSED_MS: i64 = 60 * 60_000;
 pub(crate) const LAYOUT_FALLBACK_BACKGROUND_MS: i64 = 6 * 60 * 60_000;
 
-/// PR list: 2 min focused, 10 min background.
-pub(crate) const PR_LIST_FOCUSED_MS: i64 = 2 * 60_000;
+/// PR list: 25 s focused (free REST `304` probe when unchanged, Issue #29), 10 min background.
+pub(crate) const PR_LIST_FOCUSED_MS: i64 = FOCUSED_MS;
 pub(crate) const PR_LIST_BACKGROUND_MS: i64 = 10 * 60_000;
 
 /// Head checks for viewer, agent, and visible open PRs: 50 s focused (within the 60 s PRD budget),
@@ -503,9 +503,9 @@ impl Scheduler {
         let _ = budget::save(cache, now, spent, fresh);
     }
 
-    /// What `project_id`'s read does about its layout: its fields are probed on the links'
-    /// interval, and the layout is found again on the slower fallback interval, for workflow
-    /// edits. The first read of a run finds the layout anyway.
+    /// What `project_id`'s read does about its layout: its fields are probed on the short
+    /// Project interval (free `304`), and the layout is found again on the slower fallback
+    /// interval, for workflow edits. The first read of a run finds the layout anyway.
     fn layout_check(
         &mut self,
         project_id: &str,
@@ -513,8 +513,8 @@ impl Scheduler {
         now: Timestamp,
     ) -> LayoutCheck {
         let (probe_every, fallback_every) = match attention {
-            Attention::Focused => (LINKS_FOCUSED_MS, LAYOUT_FALLBACK_FOCUSED_MS),
-            Attention::Background => (LINKS_BACKGROUND_MS, LAYOUT_FALLBACK_BACKGROUND_MS),
+            Attention::Focused => (FOCUSED_MS, LAYOUT_FALLBACK_FOCUSED_MS),
+            Attention::Background => (BACKGROUND_MS, LAYOUT_FALLBACK_BACKGROUND_MS),
         };
         let id = project_id.to_string();
         let Some(found) = self.layout_read.get(project_id).copied() else {
@@ -1125,13 +1125,72 @@ mod tests {
         let (focused, focused_probes) = hour(&mut w, Attention::Focused).await;
         assert_eq!(focused, Usage::graphql(1), "the hourly fallback only");
         assert_eq!(
-            focused_probes, 6,
-            "every 10 minutes, the fallback's included"
+            focused_probes, 144,
+            "every 25 seconds, the fallback's included (free 304s)"
         );
 
         let (background, background_probes) = hour(&mut w, Attention::Background).await;
         assert_eq!(background, Usage::NONE, "the fallback waits 6 hours");
-        assert_eq!(background_probes, 1, "once an hour");
+        assert_eq!(background_probes, 12, "every 5 minutes in the background");
+    }
+
+    /// With the free REST `ETag` probe (#29), a newly opened pull request appears within 30 s
+    /// while focused, matching the Issues latency target at zero idle cost.
+    #[tokio::test]
+    async fn a_new_pull_request_shows_up_within_30_seconds_while_focused() {
+        let mut w = world(1, 0);
+        w.scheduler.set_scopes(vec![Scope::PullRequests(repo(0))]);
+        w.scheduler.advance(&w.storage, Attention::Focused).await;
+
+        let opened_at = w.clock.now().0 + 3_000;
+        w.clock.advance(3_000);
+        w.github.put_pr(crate::prs::RemotePullRequest {
+            node_id: "PR_new".into(),
+            repo: repo(0),
+            repo_id: "R_0".into(),
+            number: 42,
+            title: "Agent opened PR".into(),
+            body: String::new(),
+            author: crate::prs::PrAuthor {
+                login: "codex-bot".into(),
+                avatar_url: String::new(),
+                is_bot: true,
+            },
+            labels: Vec::new(),
+            state: crate::prs::PrState::Open,
+            is_draft: false,
+            head_oid: "sha_42".into(),
+            head_ref_name: "agent/42".into(),
+            head_ref_id: None,
+            head_repo: Some(repo(0)),
+            head_repo_id: Some("R_0".into()),
+            base_ref_name: "main".into(),
+            is_head_default_branch: false,
+            head_branch_deleted: false,
+            default_merge_method: crate::prs::MergeMethod::Squash,
+            review_decision: crate::prs::ReviewDecision::None,
+            requested_reviewers: Vec::new(),
+            check_rollup: crate::prs::CheckRollupState::Pending,
+            merge_eligibility: crate::prs::MergeEligibility::Mergeable,
+            closing_issue_ids: Vec::new(),
+            url: String::new(),
+            created_at: Timestamp(opened_at).to_iso(),
+            updated_at: Timestamp(opened_at).to_iso(),
+            merged_at: None,
+            closed_at: None,
+        });
+
+        let mut seen_at = None;
+        for _ in 0..5 {
+            let adv = w.scheduler.advance(&w.storage, Attention::Focused).await;
+            if adv.changed.pull_requests.iter().any(|id| id == "PR_new") {
+                seen_at = Some(w.clock.now().0);
+                break;
+            }
+            sleep_until(&w, adv.next_wake);
+        }
+        let delay = seen_at.expect("new PR was seen") - opened_at;
+        assert!(delay <= 30_000, "new PR took {delay} ms (> 30 s)");
     }
 
     #[tokio::test]
