@@ -66,6 +66,9 @@ struct State {
     /// Projects whose layout the adapter forgot (`forget_project`): their next items read finds
     /// it again, for 1 GraphQL point, as the real adapter does.
     forgotten: std::collections::BTreeSet<String>,
+    /// Project id → the title, fields, repositories and workflows the adapter found, as the real
+    /// adapter keeps them in memory: a change on GitHub shows only once it finds them again.
+    known_layouts: BTreeMap<String, RemoteProject>,
     /// Pages of `list_available` hold this many repositories (GitHub: 100).
     available_page: Option<usize>,
     /// Pages of `list_repo_options` hold this many labels/assignees each (GitHub: 100).
@@ -579,6 +582,17 @@ impl FakeGithub {
             .count()
     }
 
+    /// What the calls recorded from index `since` and matching `predicate` spent.
+    pub fn spent_since(&self, since: usize, predicate: impl Fn(&'static str) -> bool) -> Usage {
+        self.lock()
+            .calls
+            .get(since..)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|(name, _)| predicate(name))
+            .fold(Usage::NONE, |total, (_, usage)| total.plus(*usage))
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         // A panic inside a fake call poisons the lock; the state is still usable for the test.
         self.state
@@ -904,12 +918,7 @@ impl Github for FakeGithub {
         query: ProjectItemsQuery,
     ) -> BoxFuture<'_, Result<Metered<Conditional<ProjectItemsPage>>, GithubError>> {
         Box::pin(async move {
-            // Finding the Project again costs its GraphQL query, as on GitHub.
-            let layout = if self.lock().forgotten.remove(&query.project_id) {
-                Usage::graphql(1)
-            } else {
-                Usage::NONE
-            };
+            let layout = self.find_layout(&query.project_id);
             let Some(page) = self.project_items_page(&query) else {
                 self.charge("list_project_items", Usage::rest(1));
                 return Err(GithubError::NotFound(query.project_id.clone()));
@@ -947,11 +956,7 @@ impl Github for FakeGithub {
         etag: Option<String>,
     ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
         Box::pin(async move {
-            let layout = if self.lock().forgotten.remove(&project_id) {
-                Usage::graphql(1)
-            } else {
-                Usage::NONE
-            };
+            let layout = self.find_layout(&project_id);
             let Some(now) = self.project_etag(&project_id) else {
                 self.charge("probe_project", Usage::rest(1));
                 return Err(GithubError::NotFound(project_id));
@@ -975,8 +980,38 @@ impl Github for FakeGithub {
         })
     }
 
+    fn probe_project_fields(
+        &self,
+        project_id: String,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
+        Box::pin(async move {
+            let layout = self.find_layout(&project_id);
+            let Some(now) = self.project_fields_etag(&project_id) else {
+                self.charge("probe_project_fields", Usage::rest(1));
+                return Err(GithubError::NotFound(project_id));
+            };
+            if etag.as_deref() == Some(now.as_str()) {
+                self.charge("probe_project_fields", layout);
+                return Ok(Metered {
+                    value: Conditional::NotModified,
+                    usage: layout,
+                });
+            }
+            let usage = Usage::rest(1).plus(layout);
+            self.charge("probe_project_fields", usage);
+            Ok(Metered {
+                value: Conditional::Modified {
+                    value: (),
+                    etag: Some(now),
+                },
+                usage,
+            })
+        })
+    }
+
     fn cached_project(&self, project_id: &str) -> Option<RemoteProject> {
-        self.lock().project_meta.get(project_id).cloned()
+        self.lock().known_layouts.get(project_id).cloned()
     }
 
     fn forget_project(&self, project_id: &str) {
@@ -2458,6 +2493,40 @@ impl FakeGithub {
     /// the Project's `updated_at`, which every item, every field value and every edit of an
     /// item's issue moves (api-proof.md › Project probe): the fake hashes them all. `None` for
     /// an unknown Project.
+    /// Finds the Project's layout as the real adapter does: from memory, or again after
+    /// `forget_project` for 1 GraphQL point. The fake does not charge the first find, which the
+    /// tests' budgets count apart.
+    fn find_layout(&self, project_id: &str) -> Usage {
+        let mut state = self.lock();
+        let forgotten = state.forgotten.remove(project_id);
+        if (forgotten || !state.known_layouts.contains_key(project_id))
+            && let Some(project) = state.project_meta.get(project_id).cloned()
+        {
+            state.known_layouts.insert(project_id.to_string(), project);
+        }
+        if forgotten {
+            Usage::graphql(1)
+        } else {
+            Usage::NONE
+        }
+    }
+
+    /// The `ETag` of the Project's `/fields`: it follows the fields and their options only, not
+    /// the title, the items or the workflows (api-proof.md › Idle probe proofs, Issue #31).
+    /// `None` when GitHub has no such Project.
+    fn project_fields_etag(&self, project_id: &str) -> Option<String> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let state = self.lock();
+        let fields = match state.project_meta.get(project_id) {
+            Some(project) => format!("{:?}", project.fields),
+            None if state.projects.contains_key(project_id) => String::new(),
+            None => return None,
+        };
+        let mut hasher = DefaultHasher::new();
+        fields.hash(&mut hasher);
+        Some(format!("W/\"f{:016x}\"", hasher.finish()))
+    }
+
     fn project_etag(&self, project_id: &str) -> Option<String> {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut state = self.lock();
@@ -2568,7 +2637,7 @@ impl FakeGithub {
             items,
             issues,
             end_cursor: (matching.len() > end).then(|| end.to_string()),
-            project: state.project_meta.get(&query.project_id).cloned(),
+            project: state.known_layouts.get(&query.project_id).cloned(),
         })
     }
 }

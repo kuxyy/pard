@@ -191,6 +191,36 @@ impl RealGithub {
         Ok(layout)
     }
 
+    /// A conditional `GET` of one of the Project's REST paths, found from its layout (from
+    /// memory, or 1 GraphQL point): `304` is free, `200` costs 1 REST request.
+    async fn probe_project_path(
+        &self,
+        project_id: &str,
+        path: impl FnOnce(&ProjectLayout) -> String,
+        etag: Option<String>,
+    ) -> Result<Metered<Conditional<()>>, GithubError> {
+        let layout = self.layout(project_id).await?;
+        let answer = self.rest_get(&path(&layout.value), etag.as_deref()).await?;
+        if answer.status == StatusCode::NOT_MODIFIED {
+            return Ok(Metered {
+                value: Conditional::NotModified,
+                usage: layout.usage,
+            });
+        }
+        if !answer.status.is_success() {
+            // The Project may have moved or lost its access: find it again next time.
+            self.remember_layout(project_id, None);
+            return Err(error_for(answer.status, &answer.headers, project_id));
+        }
+        Ok(Metered {
+            value: Conditional::Modified {
+                value: (),
+                etag: header_text(&answer.headers, "etag").map(str::to_string),
+            },
+            usage: layout.usage.plus(Usage::rest(1)),
+        })
+    }
+
     fn token(&self) -> String {
         self.token.read().map(|t| t.clone()).unwrap_or_default()
     }
@@ -1374,6 +1404,11 @@ pub(crate) fn project_items_path(layout: &ProjectLayout, query: &ProjectItemsQue
     path
 }
 
+/// The path of the Project's fields, whose `ETag` follows the fields and their options only.
+pub(crate) fn project_fields_path(layout: &ProjectLayout) -> String {
+    format!("{}/fields", layout.path)
+}
+
 /// The page number of the `Link` header's `rel="last"`, if any.
 pub(crate) fn last_page(link: Option<&str>) -> Option<u32> {
     let last = link?
@@ -2116,25 +2151,19 @@ impl Github for RealGithub {
         etag: Option<String>,
     ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
         Box::pin(async move {
-            let layout = self.layout(&project_id).await?;
-            let answer = self.rest_get(&layout.value.path, etag.as_deref()).await?;
-            if answer.status == StatusCode::NOT_MODIFIED {
-                return Ok(Metered {
-                    value: Conditional::NotModified,
-                    usage: layout.usage,
-                });
-            }
-            if !answer.status.is_success() {
-                self.remember_layout(&project_id, None);
-                return Err(error_for(answer.status, &answer.headers, &project_id));
-            }
-            Ok(Metered {
-                value: Conditional::Modified {
-                    value: (),
-                    etag: header_text(&answer.headers, "etag").map(str::to_string),
-                },
-                usage: layout.usage.plus(Usage::rest(1)),
-            })
+            self.probe_project_path(&project_id, |layout| layout.path.clone(), etag)
+                .await
+        })
+    }
+
+    fn probe_project_fields(
+        &self,
+        project_id: String,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
+        Box::pin(async move {
+            self.probe_project_path(&project_id, project_fields_path, etag)
+                .await
         })
     }
 
@@ -3410,6 +3439,26 @@ mod tests {
         );
         assert!(PROJECT_QUERY.contains("options { id name }"));
         assert!(PROJECT_QUERY.contains("completedIterations"));
+    }
+
+    #[test]
+    fn the_project_fields_path_sits_under_the_project() {
+        let layout = ProjectLayout {
+            path: "orgs/acme/projectsV2/7".into(),
+            field_ids: vec![1],
+            project: RemoteProject {
+                id: "PVT_7".into(),
+                title: String::new(),
+                fields: vec![],
+                repositories: vec![],
+                workflows: vec![],
+                url: String::new(),
+            },
+        };
+        assert_eq!(
+            project_fields_path(&layout),
+            "orgs/acme/projectsV2/7/fields"
+        );
     }
 
     #[test]

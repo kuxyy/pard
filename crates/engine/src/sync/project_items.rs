@@ -17,9 +17,17 @@
 //! The same read brings, at no extra cost, the Project's title and fields (saved to `cache.db`;
 //! the first time, the field mapping is detected into `state.db`, ADR-0011 decision 3) and the
 //! issue of each item, which may live in a repository the user did not choose.
+//!
+//! The adapter keeps the Project's layout (fields, repositories, workflows) in memory, and none
+//! of its changes moves the probe's `ETag`. When the Scheduler asks, the read first probes the
+//! Project's `/fields`, whose `ETag` moves with a field added or an option changed: its `304` is
+//! free, and on `200` the adapter forgets the layout so the read finds it again (1 GraphQL
+//! point), even when the items answer `304`. A workflow edit moves no `ETag` at all, so the
+//! Scheduler also asks, on a slower interval, for the layout to be found again whatever the probe
+//! says (api-proof.md › Idle probe proofs, Issue #31).
 
 use crate::db::Writer;
-use crate::github::{Conditional, Github, PROJECT_ITEMS_PER_PAGE, ProjectItemsQuery};
+use crate::github::{Conditional, Github, PROJECT_ITEMS_PER_PAGE, ProjectItemsQuery, Usage};
 use crate::mapping;
 use crate::model::RemoteProject;
 use crate::replica::{self, Changed, Cursor};
@@ -32,6 +40,23 @@ pub(crate) const READER: &str = "project_items";
 /// cursor at the end of a full read, and empty unless that read started with a probe.
 const PROBE: &str = "project_probe";
 
+/// Where the `/fields` probe's `ETag` is kept: a cursor of its own per Project, saved only once
+/// the read that took it ended, so a layout that failed to be found again is probed again.
+const FIELDS_PROBE: &str = "project_fields_probe";
+
+/// What a read does about the Project's layout (fields, repositories, workflows) before its
+/// items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LayoutCheck {
+    /// Keeps the layout the adapter knows. The first read of a run finds it anyway.
+    Keep,
+    /// Probes the fields' `ETag`, and finds the layout again only when it moved.
+    ProbeFields,
+    /// Probes the fields' `ETag` and finds the layout again whatever it says: a workflow edit
+    /// moves no `ETag`.
+    Refresh,
+}
+
 /// Saves the Project's title and fields, and detects its mapping if none is stored yet.
 fn learn_project(
     cache: &Writer,
@@ -43,19 +68,66 @@ fn learn_project(
 }
 
 /// Reads one Project's items that changed since the day of the last change seen. `on_page`
-/// hears after each page. With `refresh`, the adapter first forgets the Project's layout, so
-/// the read brings its fields, repositories and workflows as they are now (1 GraphQL point).
+/// hears after each page. `layout` says whether the fields are probed first and whether the
+/// adapter forgets the Project's layout, so the read brings its fields, repositories and
+/// workflows as they are now (1 GraphQL point).
+///
+/// With no `/fields` `ETag` stored yet, the fields are probed whatever `layout` says: that first
+/// `200` only takes the `ETag`, since the read finds the layout anyway, so the next probe can
+/// answer a free `304`.
 pub(crate) async fn read(
     github: &dyn Github,
     cache: &Writer,
     state: &Writer,
     project_id: &str,
-    refresh: bool,
+    layout: LayoutCheck,
     on_page: OnPage<'_>,
 ) -> Result<Read, SyncError> {
-    if refresh {
-        github.forget_project(project_id);
+    let fields = replica::load_cursor(cache, FIELDS_PROBE, project_id.to_string())?;
+    let seeding = fields.etag.is_none();
+    let mut usage = Usage::NONE;
+    let mut fields_etag = None;
+    if layout != LayoutCheck::Keep || seeding {
+        // Taken before the layout is found again, so a change made meanwhile is seen next time.
+        let answer = github
+            .probe_project_fields(project_id.to_string(), fields.etag)
+            .await?;
+        usage = answer.usage;
+        let moved = match answer.value {
+            Conditional::NotModified => false,
+            Conditional::Modified { etag, .. } => {
+                fields_etag = etag;
+                !seeding
+            }
+        };
+        if moved || layout == LayoutCheck::Refresh {
+            github.forget_project(project_id);
+        }
     }
+    let mut result = read_items(github, cache, state, project_id, on_page).await?;
+    result.usage = usage.plus(result.usage);
+    if let Some(etag) = fields_etag {
+        replica::save_cursor(
+            cache,
+            FIELDS_PROBE,
+            project_id.to_string(),
+            Cursor {
+                etag: Some(etag),
+                ..Cursor::default()
+            },
+        )?;
+    }
+    Ok(result)
+}
+
+/// Reads the items, starting with the Project probe when no page `ETag` is kept.
+async fn read_items(
+    github: &dyn Github,
+    cache: &Writer,
+    state: &Writer,
+    project_id: &str,
+    on_page: OnPage<'_>,
+) -> Result<Read, SyncError> {
     let cursor = replica::load_cursor(cache, READER, project_id.to_string())?;
     let day = cursor
         .since
@@ -168,7 +240,7 @@ fn not_modified(
 mod tests {
     use super::*;
     use crate::db::Storage;
-    use crate::github::fake::scenario::project_item;
+    use crate::github::fake::scenario::{self, project_item};
     use crate::github::{FakeGithub, Usage};
 
     fn github_with(items: u64, minute: u32) -> FakeGithub {
@@ -185,12 +257,23 @@ mod tests {
         let storage = Storage::open(dir.path()).unwrap();
         let github = github_with(250, 0);
 
-        let read = read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
-            .await
-            .unwrap();
+        let read = read(
+            &github,
+            &storage.cache,
+            &storage.state,
+            "P",
+            LayoutCheck::Keep,
+            &|_| {},
+        )
+        .await
+        .unwrap();
 
         assert_eq!(read.changed.project_items.len(), 250);
-        assert_eq!(read.usage, Usage::rest(4), "the probe, then 3 pages");
+        assert_eq!(
+            read.usage,
+            Usage::rest(5),
+            "the `/fields` ETag, the probe, then 3 pages"
+        );
     }
 
     #[tokio::test]
@@ -204,14 +287,28 @@ mod tests {
             item.updated_at = "2026-12-08T12:00:00Z".into();
             github.put_project_item(item);
         }
-        read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
-            .await
-            .unwrap();
+        read(
+            &github,
+            &storage.cache,
+            &storage.state,
+            "P",
+            LayoutCheck::Keep,
+            &|_| {},
+        )
+        .await
+        .unwrap();
         github.put_project_item(project_item("P", 7, "In progress", 30));
 
-        let after_move = read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
-            .await
-            .unwrap();
+        let after_move = read(
+            &github,
+            &storage.cache,
+            &storage.state,
+            "P",
+            LayoutCheck::Keep,
+            &|_| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(after_move.changed.project_items, ["PVTI_P_7"]);
         assert_eq!(
             after_move.usage,
@@ -220,9 +317,16 @@ mod tests {
         );
 
         github.put_project_item(project_item("P", 9, "In progress", 31));
-        let next = read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
-            .await
-            .unwrap();
+        let next = read(
+            &github,
+            &storage.cache,
+            &storage.state,
+            "P",
+            LayoutCheck::Keep,
+            &|_| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(
             next.changed.project_items,
             ["PVTI_P_9"],
@@ -240,20 +344,41 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let github = github_with(20, 0);
-        read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
-            .await
-            .unwrap();
+        read(
+            &github,
+            &storage.cache,
+            &storage.state,
+            "P",
+            LayoutCheck::Keep,
+            &|_| {},
+        )
+        .await
+        .unwrap();
 
-        let idle = read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
-            .await
-            .unwrap();
+        let idle = read(
+            &github,
+            &storage.cache,
+            &storage.state,
+            "P",
+            LayoutCheck::Keep,
+            &|_| {},
+        )
+        .await
+        .unwrap();
         assert!(idle.changed.is_empty());
         assert_eq!(idle.usage, Usage::NONE, "a 304 is free");
 
         github.put_project_item(project_item("P", 4, "Done", 5));
-        let moved = read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
-            .await
-            .unwrap();
+        let moved = read(
+            &github,
+            &storage.cache,
+            &storage.state,
+            "P",
+            LayoutCheck::Keep,
+            &|_| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(moved.changed.project_items, ["PVTI_P_4"]);
         assert_eq!(moved.usage, Usage::rest(1));
     }
@@ -265,14 +390,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let github = github_with(100, 0);
-        read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
-            .await
-            .unwrap();
+        read(
+            &github,
+            &storage.cache,
+            &storage.state,
+            "P",
+            LayoutCheck::Keep,
+            &|_| {},
+        )
+        .await
+        .unwrap();
 
         github.put_project_item(project_item("P", 101, "Todo", 1));
-        let after_add = read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
-            .await
-            .unwrap();
+        let after_add = read(
+            &github,
+            &storage.cache,
+            &storage.state,
+            "P",
+            LayoutCheck::Keep,
+            &|_| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(after_add.changed.project_items, ["PVTI_P_101"]);
     }
 
@@ -283,9 +422,16 @@ mod tests {
     }
 
     async fn read_p(github: &FakeGithub, storage: &Storage) -> Read {
-        read(github, &storage.cache, &storage.state, "P", false, &|_| {})
-            .await
-            .unwrap()
+        read(
+            github,
+            &storage.cache,
+            &storage.state,
+            "P",
+            LayoutCheck::Keep,
+            &|_| {},
+        )
+        .await
+        .unwrap()
     }
 
     /// C3 of the auto-add review: a Project whose items span pages costs one free `304` per
@@ -356,7 +502,7 @@ mod tests {
             &storage.cache,
             &storage.state,
             "P",
-            false,
+            LayoutCheck::Keep,
             &|so_far| {
                 if so_far.pages == 1 && !moved.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     // Page 1 is read already: the change lands behind the read.
@@ -399,15 +545,150 @@ mod tests {
         assert_eq!(read_p(&github, &storage).await.usage, Usage::NONE);
     }
 
+    /// A Project with fields and a workflow, as GitHub holds it, and `items` items.
+    fn github_with_layout(items: u64) -> FakeGithub {
+        let github = github_with(items, 30);
+        github.put_project(layout(&["Todo", "Done"], true));
+        github
+    }
+
+    fn layout(status: &[&str], workflow_on: bool) -> RemoteProject {
+        let mut project = scenario::project(
+            "P",
+            "Board",
+            vec![scenario::single_select("Status", status)],
+        );
+        project.workflows = vec![crate::model::ProjectWorkflow {
+            id: "PWF_1".into(),
+            name: crate::model::ITEM_ADDED_WORKFLOW.into(),
+            enabled: workflow_on,
+            created_at: "2026-12-01T00:00:00Z".into(),
+            updated_at: "2026-12-01T00:00:00Z".into(),
+        }];
+        project
+    }
+
+    async fn read_with(github: &FakeGithub, storage: &Storage, check: LayoutCheck) -> Read {
+        read(github, &storage.cache, &storage.state, "P", check, &|_| {})
+            .await
+            .unwrap()
+    }
+
+    fn cached(storage: &Storage) -> RemoteProject {
+        storage
+            .cache_reader
+            .call(|c| replica::read_project(c, "P"))
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The first read takes the `/fields` ETag, so the next probe is already a free `304` and
+    /// finds nothing again (Issue #31, Proof B).
+    #[tokio::test]
+    async fn an_idle_fields_probe_is_free_and_keeps_the_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = github_with_layout(20);
+        read_with(&github, &storage, LayoutCheck::Keep).await;
+
+        let before = github.calls_len();
+        let idle = read_with(&github, &storage, LayoutCheck::ProbeFields).await;
+        assert!(idle.changed.is_empty());
+        assert_eq!(
+            idle.usage,
+            Usage::NONE,
+            "the fields' 304 and the items' 304"
+        );
+        assert_eq!(
+            github.calls()[before..],
+            ["probe_project_fields", "list_project_items"]
+        );
+    }
+
+    /// A field option added on github.com moves the `/fields` ETag only: the probe's `200`
+    /// finds the layout again and saves it, while the items answer a free `304`, whether they
+    /// are read with their page's ETag or start with the Project probe.
+    #[tokio::test]
+    async fn a_field_change_is_seen_through_the_fields_probe_while_the_items_are_unchanged() {
+        for (items, items_call) in [(20, "list_project_items"), (250, "probe_project")] {
+            let dir = tempfile::tempdir().unwrap();
+            let storage = Storage::open(dir.path()).unwrap();
+            let github = github_with_layout(items);
+            read_with(&github, &storage, LayoutCheck::Keep).await;
+
+            github.put_project(layout(&["Todo", "Blocked", "Done"], true));
+            let kept = read_with(&github, &storage, LayoutCheck::Keep).await;
+            assert!(
+                kept.changed.projects.is_empty(),
+                "the adapter's layout is kept"
+            );
+
+            let before = github.calls_len();
+            let probed = read_with(&github, &storage, LayoutCheck::ProbeFields).await;
+            assert_eq!(
+                github.calls()[before..],
+                ["probe_project_fields", items_call]
+            );
+            assert_eq!(probed.changed.projects, ["P"]);
+            assert!(probed.changed.project_items.is_empty());
+            assert_eq!(
+                probed.usage,
+                Usage::rest(1).plus(Usage::graphql(1)),
+                "the fields' 200, then the layout found again; the items' 304 is free"
+            );
+            let options: Vec<String> = cached(&storage).fields[0]
+                .options
+                .iter()
+                .map(|o| o.name.clone())
+                .collect();
+            assert_eq!(options, ["Todo", "Blocked", "Done"], "{items} items");
+
+            let settled = read_with(&github, &storage, LayoutCheck::ProbeFields).await;
+            assert_eq!(settled.usage, Usage::NONE, "the new ETag was kept");
+        }
+    }
+
+    /// A workflow edit moves no ETag (Issue #31, Proof B): the fields' probe stays a `304`, and
+    /// only the slower refresh finds the layout again.
+    #[tokio::test]
+    async fn a_workflow_change_is_seen_only_by_the_layout_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let github = github_with_layout(20);
+        read_with(&github, &storage, LayoutCheck::Keep).await;
+
+        github.put_project(layout(&["Todo", "Done"], false));
+        let probed = read_with(&github, &storage, LayoutCheck::ProbeFields).await;
+        assert!(probed.changed.projects.is_empty());
+        assert_eq!(probed.usage, Usage::NONE);
+        assert!(cached(&storage).workflows[0].enabled);
+
+        let refreshed = read_with(&github, &storage, LayoutCheck::Refresh).await;
+        assert_eq!(refreshed.changed.projects, ["P"]);
+        assert_eq!(
+            refreshed.usage,
+            Usage::graphql(1),
+            "the fields' 304, the layout found again, the items' 304"
+        );
+        assert!(!cached(&storage).workflows[0].enabled);
+    }
+
     #[tokio::test]
     async fn an_unknown_project_fails_without_touching_the_cursor() {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
         let github = FakeGithub::signed_in("octo");
         assert!(
-            read(&github, &storage.cache, &storage.state, "P", false, &|_| {})
-                .await
-                .is_err()
+            read(
+                &github,
+                &storage.cache,
+                &storage.state,
+                "P",
+                LayoutCheck::Keep,
+                &|_| {}
+            )
+            .await
+            .is_err()
         );
         let cursor = replica::load_cursor(&storage.cache, READER, "P".into()).unwrap();
         assert_eq!(cursor, Cursor::default());

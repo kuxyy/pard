@@ -57,6 +57,13 @@ impl FakeGithub {
 }
 
 impl State {
+    /// After pard's own write to a Project's layout, the real adapter forgets the layout, so its
+    /// next read finds the new one. The fake drops what it knows without charging that find,
+    /// which the tests' budgets count apart.
+    fn layout_changed(&mut self, project_id: &str) {
+        self.known_layouts.remove(project_id);
+    }
+
     pub(super) fn create_project(
         &mut self,
         new: NewProject,
@@ -127,6 +134,7 @@ impl State {
     ) -> Result<Metered<ProjectField>, GithubError> {
         self.begin_write("set_field_options")?;
         self.project_writes.option_requests.push(change.clone());
+        self.layout_changed(&change.project_id);
         let mut ids = Vec::new();
         for input in &change.options {
             ids.push(match &input.id {
@@ -197,6 +205,7 @@ impl State {
         new: NewField,
     ) -> Result<Metered<ProjectField>, GithubError> {
         self.begin_write("create_field")?;
+        self.layout_changed(&new.project_id);
         let project = self
             .project_meta
             .get(&new.project_id)
@@ -255,6 +264,7 @@ impl State {
         link: RepositoryLink,
     ) -> Result<Metered<RepoRef>, GithubError> {
         self.begin_write("link_repository")?;
+        self.layout_changed(&link.project_id);
         if !self.repos.contains_key(&link.repo) {
             return Err(GithubError::NotFound(link.repo.full_name()));
         }
