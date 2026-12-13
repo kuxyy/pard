@@ -2174,21 +2174,63 @@ mod tests {
         );
     }
 
+    /// Every IPC entity, in declaration order. `listed_at` fails to compile when a variant is
+    /// added without being listed here.
+    const ALL_ENTITIES: [Entity; 16] = [
+        Entity::Issues,
+        Entity::ProjectItems,
+        Entity::Links,
+        Entity::Projects,
+        Entity::Comments,
+        Entity::Inbox,
+        Entity::Releases,
+        Entity::Tags,
+        Entity::Milestones,
+        Entity::ReleaseComparisons,
+        Entity::ReleaseNotes,
+        Entity::ActionsWorkflows,
+        Entity::ActionsRuns,
+        Entity::ActionsCommands,
+        Entity::ActionsTransitions,
+        Entity::PullRequests,
+    ];
+
+    fn listed_at(entity: Entity) -> usize {
+        match entity {
+            Entity::Issues => 0,
+            Entity::ProjectItems => 1,
+            Entity::Links => 2,
+            Entity::Projects => 3,
+            Entity::Comments => 4,
+            Entity::Inbox => 5,
+            Entity::Releases => 6,
+            Entity::Tags => 7,
+            Entity::Milestones => 8,
+            Entity::ReleaseComparisons => 9,
+            Entity::ReleaseNotes => 10,
+            Entity::ActionsWorkflows => 11,
+            Entity::ActionsRuns => 12,
+            Entity::ActionsCommands => 13,
+            Entity::ActionsTransitions => 14,
+            Entity::PullRequests => 15,
+        }
+    }
+
     #[test]
     fn every_changed_entity_maps_to_the_engine_and_back() {
-        for entity in [
-            Entity::Issues,
-            Entity::ProjectItems,
-            Entity::Links,
-            Entity::Projects,
-            Entity::Comments,
-            Entity::ActionsWorkflows,
-            Entity::ActionsRuns,
-            Entity::ActionsCommands,
-            Entity::ActionsTransitions,
-            Entity::PullRequests,
-        ] {
+        for (index, entity) in ALL_ENTITIES.into_iter().enumerate() {
+            assert_eq!(
+                listed_at(entity),
+                index,
+                "{entity:?} is listed out of place"
+            );
             assert_eq!(Entity::from_engine(entity.to_engine()), entity);
+            // Same name on both sides: a swapped pair of arms would still round-trip.
+            assert_eq!(format!("{entity:?}"), format!("{:?}", entity.to_engine()));
+            // What the UI sends back in `fetch` is the same name.
+            let json = serde_json::to_string(&entity).unwrap();
+            assert_eq!(json, format!("\"{entity:?}\""));
+            assert_eq!(serde_json::from_str::<Entity>(&json).unwrap(), entity);
         }
     }
 
