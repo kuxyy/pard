@@ -2,7 +2,7 @@
 
 Session summary: current milestone, what is in progress, next step. The official status lives in the GitHub issues; milestones live in the [roadmap](docs/roadmap/README.md). Whoever closes the session updates this file.
 
-Updated on 2026-12-12.
+Updated on 2026-12-13.
 
 ## Current milestone
 
@@ -56,6 +56,13 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 ## Milestones 7–10
 
 The integration branch `kuxyy/contracts-m7-m10` brings together PRs, checks, Inbox, Actions and Releases, including the post-integration audit fixes. Offline verification passed `cargo fmt`, `cargo clippy -- -D warnings`, 448 engine unit + 31 integration tests, 24 app tests, 336 UI unit tests and 162 browser tests. The unified simulated day peaked at 173 REST requests and 1,148 GraphQL points per hour across ten repositories.
+
+## App shell (branch `kuxyy/app-shell`)
+
+- The top bar is replaced by a left sidebar: pages (Inbox, Issues, Pull requests, Releases, Actions, Documents as "Soon") at the top, utilities at the bottom, sync stats behind an `i` popover and the first read as an overlay popover. `G L` opens the list.
+- Shortcuts live in `ui/src/shortcuts/registry.ts` and show in tooltips, never inside buttons; screen hints sit in a footer bar. Themed scrollbars and elevation shadow tokens from the Figma kit.
+- New lint rules: `pard/one-shell`, `pard/scrollbar-styles`, `pard/shortcut-in-tooltip`, `pard/no-native-title`, `pard/shortcuts-module`.
+- Owner check in the real window: sidebar, popovers, shadow strength and the scrollbar thumb in the Ayu themes.
 
 ## Next step
 
