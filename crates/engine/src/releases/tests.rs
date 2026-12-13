@@ -1844,3 +1844,243 @@ async fn a_comparison_that_could_not_be_saved_says_so() {
         other => panic!("expected Failed, got {other:?}"),
     }
 }
+
+/// The three list Readers that keep one `ETag` per page (Issue #31, Proof D).
+#[derive(Debug, Clone, Copy)]
+enum Listed {
+    Releases,
+    Tags,
+    Milestones,
+}
+
+const LISTED: [Listed; 3] = [Listed::Releases, Listed::Tags, Listed::Milestones];
+
+impl Listed {
+    /// Seeds item `n`. Items `1..=n` keep a fixed order, so item `n` lands on page `ceil(n / 100)`:
+    /// releases sort newest first, so each later item is made older.
+    fn put(self, github: &FakeGithub, n: u64, label: &str) {
+        match self {
+            Listed::Releases => {
+                let secs = 80_000 - n;
+                let at = format!(
+                    "2026-12-10T{:02}:{:02}:{:02}Z",
+                    secs / 3600,
+                    secs / 60 % 60,
+                    secs % 60
+                );
+                let mut release =
+                    make_release(n, &format!("v{n:04}"), false, false, Some(&at), &at);
+                release.name = label.to_string();
+                github.put_release(release);
+            }
+            Listed::Tags => github.put_tag(Tag {
+                repo: repo(),
+                name: format!("t{n:04}"),
+                commit_oid: label.to_string(),
+            }),
+            Listed::Milestones => github.put_milestone(RepoMilestone {
+                node_id: format!("MI_{n}"),
+                repo: repo(),
+                number: n,
+                title: label.to_string(),
+                description: String::new(),
+                state: "open".into(),
+                due_on: None,
+                open_issues: 0,
+                closed_issues: 0,
+                updated_at: "2026-12-10T10:00:00Z".into(),
+            }),
+        }
+    }
+
+    /// Edits item `n` so it reads `label` (a release edit also moves `updated_at` forward).
+    fn edit(self, github: &FakeGithub, n: u64, label: &str) {
+        match self {
+            Listed::Releases => {
+                let mut release = github
+                    .remote_releases(&repo())
+                    .into_iter()
+                    .find(|r| r.database_id == n)
+                    .unwrap();
+                release.name = label.to_string();
+                release.updated_at = "2026-12-11T10:00:00Z".into();
+                github.put_release(release);
+            }
+            Listed::Tags | Listed::Milestones => self.put(github, n, label),
+        }
+    }
+
+    async fn read(
+        self,
+        github: &FakeGithub,
+        storage: &crate::db::Storage,
+    ) -> Result<crate::sync::Read, crate::sync::SyncError> {
+        use crate::sync::releases::{read_milestones, read_releases, read_tags};
+        let on_page = |_| {};
+        match self {
+            Listed::Releases => read_releases(github, &storage.cache, &repo(), &on_page).await,
+            Listed::Tags => read_tags(github, &storage.cache, &repo(), &on_page).await,
+            Listed::Milestones => read_milestones(github, &storage.cache, &repo(), &on_page).await,
+        }
+    }
+
+    /// The labels of every cached item, in cache order.
+    fn cached_labels(self, storage: &crate::db::Storage) -> Vec<String> {
+        use crate::replica::releases as cached;
+        let repos = vec![repo().full_name()];
+        match self {
+            Listed::Releases => storage
+                .cache_reader
+                .call(move |c| cached::read_releases(c, &repos, None))
+                .unwrap()
+                .into_iter()
+                .map(|r| r.name)
+                .collect(),
+            Listed::Tags => storage
+                .cache_reader
+                .call(move |c| cached::read_tags(c, &repos, None))
+                .unwrap()
+                .into_iter()
+                .map(|t| t.commit_oid)
+                .collect(),
+            Listed::Milestones => storage
+                .cache_reader
+                .call(move |c| cached::read_milestones(c, &repos, None))
+                .unwrap()
+                .into_iter()
+                .map(|m| m.title)
+                .collect(),
+        }
+    }
+
+    fn saved_etag(self, storage: &crate::db::Storage) -> Option<String> {
+        use crate::sync::releases::{MILESTONES_READER, RELEASES_READER, TAGS_READER};
+        let reader = match self {
+            Listed::Releases => RELEASES_READER,
+            Listed::Tags => TAGS_READER,
+            Listed::Milestones => MILESTONES_READER,
+        };
+        crate::replica::load_cursor(&storage.cache, reader, repo().full_name())
+            .unwrap()
+            .etag
+    }
+}
+
+fn seeded(listed: Listed, count: u64) -> (crate::db::Storage, Arc<FakeGithub>) {
+    let storage = crate::db::Storage::open_in_memory().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    for n in 1..=count {
+        listed.put(&github, n, &format!("item {n}"));
+    }
+    (storage, github)
+}
+
+#[tokio::test]
+async fn a_list_of_one_hundred_fifty_keeps_one_etag_per_page_and_reads_free_when_idle() {
+    use crate::github::Usage;
+    use crate::sync::releases::decode_page_etags;
+
+    for listed in LISTED {
+        let (storage, github) = seeded(listed, 150);
+        let first = listed.read(&github, &storage).await.unwrap();
+        assert_eq!(first.usage, Usage::rest(2), "{listed:?}");
+        let saved = listed.saved_etag(&storage);
+        assert_eq!(
+            decode_page_etags(saved.as_deref()).len(),
+            2,
+            "{listed:?}: one ETag per page, got {saved:?}"
+        );
+
+        let idle = listed.read(&github, &storage).await.unwrap();
+        assert_eq!(idle.usage, Usage::NONE, "{listed:?}: idle read is free");
+        assert_eq!(listed.cached_labels(&storage).len(), 150, "{listed:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_change_on_page_two_re_reads_page_one_and_keeps_every_item() {
+    use crate::github::Usage;
+
+    for listed in LISTED {
+        let (storage, github) = seeded(listed, 150);
+        listed.read(&github, &storage).await.unwrap();
+
+        // Item 120 sits on page 2; page 1 answers 304, page 2 answers 200.
+        listed.edit(&github, 120, "edited 120");
+        let edited = listed.read(&github, &storage).await.unwrap();
+        assert_eq!(
+            edited.usage,
+            Usage::rest(2),
+            "{listed:?}: page 2, then page 1 again"
+        );
+        let labels = listed.cached_labels(&storage);
+        assert_eq!(labels.len(), 150, "{listed:?}: page 1 items are kept");
+        assert!(
+            labels.iter().any(|l| l == "edited 120"),
+            "{listed:?}: {labels:?}"
+        );
+        assert!(labels.iter().any(|l| l == "item 1"), "{listed:?}");
+        let idle = listed.read(&github, &storage).await.unwrap();
+        assert_eq!(idle.usage, Usage::NONE, "{listed:?}: free again");
+
+        listed.put(&github, 151, "item 151");
+        let added = listed.read(&github, &storage).await.unwrap();
+        assert_eq!(added.usage, Usage::rest(2), "{listed:?}");
+        assert_eq!(listed.cached_labels(&storage).len(), 151, "{listed:?}");
+        let idle = listed.read(&github, &storage).await.unwrap();
+        assert_eq!(idle.usage, Usage::NONE, "{listed:?}: free again");
+    }
+}
+
+#[tokio::test]
+async fn an_exact_multiple_of_a_page_keeps_no_etag_so_the_next_item_shows() {
+    for listed in LISTED {
+        for count in [100, 200] {
+            let (storage, github) = seeded(listed, count);
+            listed.read(&github, &storage).await.unwrap();
+            assert_eq!(
+                listed.saved_etag(&storage),
+                None,
+                "{listed:?} with {count}: a full last page keeps no ETag"
+            );
+
+            listed.put(&github, count + 1, "the next one");
+            listed.read(&github, &storage).await.unwrap();
+            let labels = listed.cached_labels(&storage);
+            assert_eq!(labels.len(), (count + 1) as usize, "{listed:?}");
+            assert!(labels.iter().any(|l| l == "the next one"), "{listed:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_single_page_keeps_its_plain_etag_and_answers_304() {
+    use crate::github::Usage;
+
+    for listed in LISTED {
+        let (storage, github) = seeded(listed, 50);
+        listed.read(&github, &storage).await.unwrap();
+        let saved = listed.saved_etag(&storage).unwrap();
+        assert!(
+            saved.starts_with("W/\""),
+            "{listed:?}: a single page is stored as is, got {saved}"
+        );
+        let idle = listed.read(&github, &storage).await.unwrap();
+        assert_eq!(idle.usage, Usage::NONE, "{listed:?}");
+    }
+}
+
+#[test]
+fn page_etags_round_trip_and_a_plain_etag_reads_as_one_page() {
+    use crate::sync::releases::{decode_page_etags, encode_page_etags};
+
+    let one = vec!["W/\"a\"".to_string()];
+    let two = vec!["W/\"a\"".to_string(), "\"b\"".to_string()];
+    assert_eq!(encode_page_etags(&[]), None);
+    assert_eq!(encode_page_etags(&one).as_deref(), Some("W/\"a\""));
+    assert_eq!(decode_page_etags(encode_page_etags(&two).as_deref()), two);
+    assert_eq!(decode_page_etags(Some("W/\"legacy\"")), ["W/\"legacy\""]);
+    assert!(decode_page_etags(None).is_empty());
+    assert!(decode_page_etags(Some("[not json")).is_empty());
+}
