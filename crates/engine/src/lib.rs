@@ -80,7 +80,9 @@ impl Sources {
             .chain(repos.clone().map(|r| Scope::Comments(r.clone())))
             .chain(repos.clone().map(|r| Scope::Links(r.clone())))
             .chain(repos.clone().map(|r| Scope::PullRequests(r.clone())))
-            .chain(repos.clone().map(|r| Scope::PrChecks(r.clone())))
+            // One batched read for the head checks of every chosen repository (`nodes(ids:)` is
+            // global by node id), like the account's notifications.
+            .chain((!self.repos.is_empty()).then_some(Scope::PrChecks))
             .chain(repos.clone().map(|r| Scope::Releases(r.clone())))
             .chain(repos.clone().map(|r| Scope::Tags(r.clone())))
             .chain(repos.clone().map(|r| Scope::Milestones(r.clone())))

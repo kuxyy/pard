@@ -78,7 +78,9 @@ pub(crate) enum Scope {
     ActionsWorkflows(RepoRef),
     ActionsRuns(RepoRef),
     PullRequests(RepoRef),
-    PrChecks(RepoRef),
+    /// The head checks of every chosen repository's open PRs, in batched reads: one scope for
+    /// the account, whose repositories are those of the `PullRequests` scopes.
+    PrChecks,
 }
 
 /// Issues, comments and Project items: an agent's change shows up within 30 s while focused (PRD), so
@@ -126,7 +128,7 @@ impl Scope {
             Scope::ActionsWorkflows(repo) => format!("workflows of {}", repo.full_name()),
             Scope::ActionsRuns(repo) => format!("runs of {}", repo.full_name()),
             Scope::PullRequests(repo) => format!("pull requests of {}", repo.full_name()),
-            Scope::PrChecks(repo) => format!("checks of {}", repo.full_name()),
+            Scope::PrChecks => "pull request checks".to_string(),
         }
     }
 
@@ -146,7 +148,7 @@ impl Scope {
             }
             Scope::ActionsRuns(repo) => (crate::actions::sync::READER_RUNS, repo.full_name()),
             Scope::PullRequests(repo) => (prs::PR_READER, repo.full_name()),
-            Scope::PrChecks(repo) => (prs::CHECKS_READER, repo.full_name()),
+            Scope::PrChecks => (prs::CHECKS_READER, prs::CHECKS_SCOPE_KEY.to_string()),
         }
     }
 
@@ -161,7 +163,7 @@ impl Scope {
                 | Scope::Milestones(_)
                 | Scope::ActionsWorkflows(_)
                 | Scope::ActionsRuns(_)
-                | Scope::PrChecks(_)
+                | Scope::PrChecks
         )
     }
 
@@ -177,7 +179,7 @@ impl Scope {
             | Scope::Milestones(_)
             | Scope::ActionsWorkflows(_)
             | Scope::ActionsRuns(_) => RateResource::Rest,
-            Scope::Links(_) | Scope::PullRequests(_) | Scope::PrChecks(_) => RateResource::Graphql,
+            Scope::Links(_) | Scope::PullRequests(_) | Scope::PrChecks => RateResource::Graphql,
         }
     }
 
@@ -207,8 +209,8 @@ impl Scope {
             }
             (Scope::PullRequests(_), Attention::Focused) => PR_LIST_FOCUSED_MS,
             (Scope::PullRequests(_), Attention::Background) => PR_LIST_BACKGROUND_MS,
-            (Scope::PrChecks(_), Attention::Focused) => PR_CHECKS_FOCUSED_MS,
-            (Scope::PrChecks(_), Attention::Background) => PR_CHECKS_BACKGROUND_MS,
+            (Scope::PrChecks, Attention::Focused) => PR_CHECKS_FOCUSED_MS,
+            (Scope::PrChecks, Attention::Background) => PR_CHECKS_BACKGROUND_MS,
             (_, Attention::Focused) => FOCUSED_MS,
             (_, Attention::Background) => BACKGROUND_MS,
         }
@@ -345,7 +347,7 @@ impl Scheduler {
             | Scope::ActionsWorkflows(_)
             | Scope::ActionsRuns(_)
             | Scope::PullRequests(_)
-            | Scope::PrChecks(_) => None,
+            | Scope::PrChecks => None,
         };
         scope.describe(title)
     }
@@ -363,7 +365,7 @@ impl Scheduler {
                 let phase = match replica::has_cursor(cache, reader, key) {
                     Ok(true) => InitialPhase::Done,
                     // Head checks only refresh PRs the list already read: no initial read.
-                    _ if matches!(scope, Scope::PrChecks(_)) => InitialPhase::Done,
+                    _ if matches!(scope, Scope::PrChecks) => InitialPhase::Done,
                     _ => InitialPhase::Waiting,
                 };
                 self.initial
@@ -537,11 +539,11 @@ impl Scheduler {
                 prs::read_pull_requests(github, cache, repo, on_page).await?,
                 None,
             )),
-            Scope::PrChecks(repo) => Ok((
+            Scope::PrChecks => Ok((
                 prs::read_head_checks(
                     github,
                     storage,
-                    repo,
+                    &self.pr_repos(),
                     self.viewer_login.as_deref(),
                     &self.known_agents,
                     &self.visible_pr_ids,
@@ -550,6 +552,18 @@ impl Scheduler {
                 None,
             )),
         }
+    }
+
+    /// The chosen repositories whose PRs are read: those of the `PullRequests` scopes, so a
+    /// repository removed from the sources stops having its head checks read.
+    fn pr_repos(&self) -> Vec<RepoRef> {
+        self.scopes
+            .iter()
+            .filter_map(|scope| match scope {
+                Scope::PullRequests(repo) => Some(repo.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Reads `scope`, telling the listener how its initial read goes if it was never done.
@@ -720,7 +734,7 @@ impl Scheduler {
                     detail_held = Some(until);
                     self.pr_detail_demands.push_front(demand);
                     advanced.failed.push((
-                        Scope::PrChecks(pr.repo),
+                        Scope::PrChecks,
                         SyncError::Github(GithubError::RateLimited {
                             retry_after_secs,
                             reset_at,

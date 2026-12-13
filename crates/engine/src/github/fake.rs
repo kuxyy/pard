@@ -100,6 +100,9 @@ struct State {
     actions: actions::ActionsState,
     /// Pull requests, reviews, checks, and Actions job steps (`fake::prs`).
     prs: prs::PrStateStore,
+    /// How the next `read_pr_head_checks` calls answer, in order: `None` as usual, `Some` fails
+    /// with that error. Then they answer as usual.
+    head_checks_script: VecDeque<Option<GithubError>>,
     /// Monotonic revisions for O(1) 304 ETag caching across unchanged polls.
     project_rev: u64,
     write_rev: u64,
@@ -1754,6 +1757,13 @@ impl Github for FakeGithub {
     ) -> BoxFuture<'_, Result<Metered<Vec<PrHeadChecks>>, GithubError>> {
         Box::pin(async move {
             self.require_signed_in()?;
+            {
+                let mut state = self.lock();
+                if let Some(Some(error)) = state.head_checks_script.pop_front() {
+                    state.calls.push(("read_pr_head_checks", Usage::NONE));
+                    return Err(error);
+                }
+            }
             let res = self.lock().prs.read_pr_head_checks(&pr_ids)?;
             self.charge("read_pr_head_checks", res.usage);
             Ok(res)
@@ -1963,6 +1973,12 @@ impl FakeGithub {
 
     pub fn fail_next_actions_read(&self, error: GithubError) {
         self.lock().actions.next_read_errors.push_back(error);
+    }
+
+    /// Scripts the next `read_pr_head_checks` calls, in order: `None` answers as usual,
+    /// `Some(error)` fails with it, counted as a call that cost nothing.
+    pub fn script_head_checks(&self, outcomes: Vec<Option<GithubError>>) {
+        self.lock().head_checks_script.extend(outcomes);
     }
 
     pub fn actions_dispatches(&self) -> Vec<super::WorkflowDispatchCall> {

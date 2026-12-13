@@ -1,6 +1,6 @@
 //! Pull request list, independent head-check, and on-demand PR detail Readers (milestone 7).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::actions::model::{RunConclusion, RunStatus, WorkflowJob};
 use crate::db::{Storage, Writer};
@@ -18,6 +18,10 @@ use crate::sync::{OnPage, PartialRead, Read, SoFar, SyncError};
 
 pub(crate) const PR_READER: &str = "pull_requests";
 pub(crate) const CHECKS_READER: &str = "pr_checks";
+/// The head-check Reader has one scope for the account: its reads cover every chosen repository.
+pub(crate) const CHECKS_SCOPE_KEY: &str = "account";
+/// The most PR ids GitHub's `nodes(ids:)` takes in one query.
+const HEAD_CHECKS_PER_CALL: usize = 50;
 
 /// Pull request list Reader: pages by descending `UPDATED_AT` through the previous watermark
 /// (including ties), deduplicates by ID, retries 502/504 at the same cursor with a smaller page
@@ -110,17 +114,23 @@ pub(crate) async fn read_pull_requests(
 }
 
 /// Independent head-check Reader: refreshes current heads and check rollups/contexts for viewer,
-/// known-agent, and visible open PRs even when `PR.updated_at` has not moved.
+/// known-agent, and visible open PRs even when `PR.updated_at` has not moved. `nodes(ids:)` is
+/// global by node id, so the open PRs of every chosen repository share batches of 50 ids: one
+/// GraphQL call per 50 PRs, whatever the number of repositories.
 pub(crate) async fn read_head_checks(
     github: &dyn Github,
     storage: &Storage,
-    repo: &RepoRef,
+    repos: &[RepoRef],
     viewer_login: Option<&str>,
     known_agents: &[String],
     visible_pr_ids: &HashSet<String>,
 ) -> Result<Read, SyncError> {
     let cache = &storage.cache;
-    let open_prs = replica::prs::read_open_prs_for_repo(cache, repo)?;
+    let mut open_prs = Vec::new();
+    for repo in repos {
+        open_prs.extend(replica::prs::read_open_prs_for_repo(cache, repo)?);
+    }
+    // Sorted and without duplicates, so the batches are the same from one read to the next.
     let target_ids: Vec<String> = open_prs
         .into_iter()
         .filter(|pr| {
@@ -136,6 +146,8 @@ pub(crate) async fn read_head_checks(
                 )
         })
         .map(|pr| pr.node_id)
+        .collect::<BTreeSet<String>>()
+        .into_iter()
         .collect();
 
     if target_ids.is_empty() {
@@ -145,7 +157,7 @@ pub(crate) async fn read_head_checks(
     let mut usage = Usage::NONE;
     let mut changed = Changed::default();
 
-    for chunk in target_ids.chunks(50) {
+    for chunk in target_ids.chunks(HEAD_CHECKS_PER_CALL) {
         let metered = match github.read_pr_head_checks(chunk.to_vec()).await {
             Ok(metered) => metered,
             Err(e) if usage == Usage::NONE => return Err(SyncError::Github(e)),
