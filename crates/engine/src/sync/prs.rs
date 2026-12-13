@@ -2,18 +2,19 @@
 
 use std::collections::HashSet;
 
-use crate::db::Writer;
+use crate::actions::model::{RunConclusion, RunStatus, WorkflowJob};
+use crate::db::{Storage, Writer};
 use crate::github::{
     Github, GithubError, PR_DEFAULT_PER_PAGE, PR_FALLBACK_PER_PAGE, PrDetailQuery,
     PullRequestsQuery, Usage,
 };
 use crate::model::RepoRef;
 use crate::prs::{
-    AuthorClass, CheckContext, CheckStepInfo, CollectionLoadState, PrDetailCollection,
+    AuthorClass, CheckContext, CheckStepInfo, CollectionLoadState, FailedStep, PrDetailCollection,
     PrDetailDemand, RemotePullRequest, classify_pr_author,
 };
 use crate::replica::{self, Changed, Cursor, Newer};
-use crate::sync::{OnPage, Read, SoFar, SyncError};
+use crate::sync::{OnPage, PartialRead, Read, SoFar, SyncError};
 
 pub(crate) const PR_READER: &str = "pull_requests";
 pub(crate) const CHECKS_READER: &str = "pr_checks";
@@ -52,7 +53,14 @@ pub(crate) async fn read_pull_requests(
                 per_page = PR_FALLBACK_PER_PAGE;
                 continue;
             }
-            Err(e) => return Err(SyncError::Github(e)),
+            Err(e) if usage == Usage::NONE => return Err(SyncError::Github(e)),
+            Err(e) => {
+                // Later pages failed: keep what the earlier ones read and spent, without moving
+                // the watermark (absence from a partial read never deletes anything).
+                let changed =
+                    replica::prs::upsert_pull_requests(cache, collected, Newer::Strictly, true)?;
+                return Err(partial(SyncError::Github(e), changed, usage));
+            }
         };
         usage = usage.plus(metered.usage);
         let page = metered.value;
@@ -105,12 +113,13 @@ pub(crate) async fn read_pull_requests(
 /// known-agent, and visible open PRs even when `PR.updated_at` has not moved.
 pub(crate) async fn read_head_checks(
     github: &dyn Github,
-    cache: &Writer,
+    storage: &Storage,
     repo: &RepoRef,
     viewer_login: Option<&str>,
     known_agents: &[String],
     visible_pr_ids: &HashSet<String>,
 ) -> Result<Read, SyncError> {
+    let cache = &storage.cache;
     let open_prs = replica::prs::read_open_prs_for_repo(cache, repo)?;
     let target_ids: Vec<String> = open_prs
         .into_iter()
@@ -137,11 +146,14 @@ pub(crate) async fn read_head_checks(
     let mut changed = Changed::default();
 
     for chunk in target_ids.chunks(50) {
-        let metered = github.read_pr_head_checks(chunk.to_vec()).await?;
+        let metered = match github.read_pr_head_checks(chunk.to_vec()).await {
+            Ok(metered) => metered,
+            Err(e) if usage == Usage::NONE => return Err(SyncError::Github(e)),
+            Err(e) => return Err(partial(SyncError::Github(e), changed, usage)),
+        };
         usage = usage.plus(metered.usage);
         for head in metered.value {
-            let checks_for_steps = head.checks.clone();
-            let ch = replica::prs::apply_pr_checks(
+            let applied = replica::prs::apply_pr_checks(
                 cache,
                 head.pr_id,
                 head.repo.clone(),
@@ -150,12 +162,14 @@ pub(crate) async fn read_head_checks(
                 head.checks,
                 true,
             )?;
-            changed.extend(ch);
+            changed.extend(applied.changed);
 
-            let (step_usage, step_changed) =
-                lookup_failed_actions_steps(github, cache, &checks_for_steps).await?;
-            usage = usage.plus(step_usage);
-            changed.extend(step_changed);
+            let steps = lookup_failed_actions_steps(github, storage, &applied.needs_steps).await;
+            usage = usage.plus(steps.usage);
+            changed.extend(steps.changed);
+            if let Some(error) = steps.error {
+                return Err(partial(error, changed, usage));
+            }
         }
     }
 
@@ -163,11 +177,22 @@ pub(crate) async fn read_head_checks(
     Ok(Read { changed, usage })
 }
 
+/// A read that failed after some of its work was applied: what it spent and changed still
+/// counts (the Scheduler takes it from `SyncError::Partial`).
+fn partial(error: SyncError, mut changed: Changed, usage: Usage) -> SyncError {
+    changed.dedup();
+    SyncError::Partial(Box::new(PartialRead {
+        error,
+        read: Read { changed, usage },
+        poll_interval_secs: None,
+    }))
+}
+
 /// Executes one on-demand PR detail collection page. Keeps cached content on failure and discards
 /// late check pages for a superseded head revision.
 pub(crate) async fn read_pr_detail_demand(
     github: &dyn Github,
-    cache: &Writer,
+    storage: &Storage,
     repo: &RepoRef,
     pr_number: u64,
     demand: &PrDetailDemand,
@@ -179,16 +204,18 @@ pub(crate) async fn read_pr_detail_demand(
         collection: demand.collection,
         after: demand.cursor.clone(),
     };
+    let cache = &storage.cache;
     let metered = github.read_pr_detail_collection(query).await?;
     let mut usage = metered.usage;
     let page = metered.value;
     let mut changed = Changed::default();
 
     if demand.collection == PrDetailCollection::Checks {
+        // Discard a page for a head other than the one asked about, or than the current one:
+        // either way it is a late page for a superseded revision.
         let current_head = replica::prs::current_head_oid(cache, &demand.pr_id)?;
-        if current_head
-            .as_deref()
-            .is_some_and(|head| !head.is_empty() && head != page.head_oid)
+        let superseded = |head: &str| !head.is_empty() && head != page.head_oid;
+        if superseded(&demand.expected_head_oid) || current_head.as_deref().is_some_and(superseded)
         {
             return Ok((Read { changed, usage }, CollectionLoadState::Idle));
         }
@@ -248,16 +275,18 @@ pub(crate) async fn read_pr_detail_demand(
             )?);
         }
         PrDetailCollection::Files => {
+            // The whole list in one page: files gone from it are gone from the PR.
+            let complete = demand.cursor.is_none() && page.end_cursor.is_none();
             changed.extend(replica::prs::apply_pr_files(
                 cache,
                 demand.pr_id.clone(),
                 page.files,
+                complete,
             )?);
         }
         PrDetailCollection::Checks => {
             // Discard late pages for a superseded head revision.
-            let checks_for_steps = page.checks.clone();
-            let ch = replica::prs::apply_pr_checks(
+            let applied = replica::prs::apply_pr_checks(
                 cache,
                 demand.pr_id.clone(),
                 repo.clone(),
@@ -266,12 +295,14 @@ pub(crate) async fn read_pr_detail_demand(
                 page.checks,
                 false,
             )?;
-            changed.extend(ch);
+            changed.extend(applied.changed);
 
-            let (step_usage, step_changed) =
-                lookup_failed_actions_steps(github, cache, &checks_for_steps).await?;
-            usage = usage.plus(step_usage);
-            changed.extend(step_changed);
+            let steps = lookup_failed_actions_steps(github, storage, &applied.needs_steps).await;
+            usage = usage.plus(steps.usage);
+            changed.extend(steps.changed);
+            if let Some(error) = steps.error {
+                return Err(partial(error, changed, usage));
+            }
         }
     }
 
@@ -285,55 +316,222 @@ pub(crate) async fn read_pr_detail_demand(
     Ok((Read { changed, usage }, load_state))
 }
 
+/// What the step lookups of one read did. `error` is a transient failure (a rate limit, the
+/// network): the checks it left keep `Pending` and are looked up at a later read.
+#[derive(Default)]
+struct StepLookups {
+    usage: Usage,
+    changed: Changed,
+    error: Option<SyncError>,
+}
+
+/// Fills the failed steps of failed Actions checks whose step info is still `Pending` once
+/// stored (`apply_pr_checks` keeps a lookup already done). A job the Actions Readers already
+/// read to completion answers from `cache.db` without a call; else one REST call per job.
 async fn lookup_failed_actions_steps(
     github: &dyn Github,
-    cache: &Writer,
+    storage: &Storage,
     checks: &[CheckContext],
-) -> Result<(Usage, Changed), SyncError> {
-    let mut usage = Usage::NONE;
-    let mut changed = Changed::default();
-
+) -> StepLookups {
+    let mut out = StepLookups::default();
     for check in checks {
-        if !check.is_failed() {
-            continue;
+        if let Err(error) = lookup_one(github, storage, check, &mut out).await {
+            out.error = Some(error);
+            break;
         }
-        let Some(job) = check.actions_job.clone() else {
-            continue;
-        };
-        if !matches!(check.step_info, CheckStepInfo::Pending) {
-            continue;
-        }
-        match github.read_actions_job_steps(job).await {
+    }
+    out
+}
+
+async fn lookup_one(
+    github: &dyn Github,
+    storage: &Storage,
+    check: &CheckContext,
+    out: &mut StepLookups,
+) -> Result<(), SyncError> {
+    if !check.is_failed() || !matches!(check.step_info, CheckStepInfo::Pending) {
+        return Ok(());
+    }
+    let Some(job) = check.actions_job.clone() else {
+        return Ok(());
+    };
+    let cached = storage
+        .cache_reader
+        .call(|c| crate::actions::storage::find_job(c, &job.repo, job.run_id, job.job_id))?;
+    let step_info = match cached.filter(|j| j.status == RunStatus::Completed) {
+        Some(done) => steps_from_job(&done),
+        None => match github.read_actions_job_steps(job).await {
             Ok(metered) => {
-                usage = usage.plus(metered.usage);
-                let step_info = if metered.value.is_empty() {
+                out.usage = out.usage.plus(metered.usage);
+                if metered.value.is_empty() {
                     CheckStepInfo::MissingSteps
                 } else {
                     CheckStepInfo::Available {
                         failed_steps: metered.value,
                     }
-                };
-                changed.extend(replica::prs::apply_check_step_info(
-                    cache,
-                    check.repo.clone(),
-                    check.head_oid.clone(),
-                    check.context_key.clone(),
-                    step_info,
-                )?);
+                }
             }
-            Err(e) => {
-                changed.extend(replica::prs::apply_check_step_info(
-                    cache,
-                    check.repo.clone(),
-                    check.head_oid.clone(),
-                    check.context_key.clone(),
-                    CheckStepInfo::Failed {
-                        error: e.to_string(),
-                    },
-                )?);
-            }
+            // Worth trying again later: the check stays `Pending`.
+            Err(
+                e @ (GithubError::RateLimited { .. }
+                | GithubError::Network(_)
+                | GithubError::GatewayTimeout(_)
+                | GithubError::NoAnswer(_)
+                | GithubError::Unauthorized),
+            ) => return Err(SyncError::Github(e)),
+            Err(e) => CheckStepInfo::Failed {
+                error: e.to_string(),
+            },
+        },
+    };
+    out.changed.extend(replica::prs::apply_check_step_info(
+        &storage.cache,
+        check.repo.clone(),
+        check.head_oid.clone(),
+        check.context_key.clone(),
+        step_info,
+    )?);
+    Ok(())
+}
+
+/// The failed steps of a completed job the Actions Readers stored, as a REST lookup gives them.
+fn steps_from_job(job: &WorkflowJob) -> CheckStepInfo {
+    let failed_steps: Vec<FailedStep> = job
+        .steps
+        .iter()
+        .filter_map(|step| {
+            let conclusion = step.conclusion?;
+            matches!(
+                conclusion,
+                RunConclusion::Failure | RunConclusion::TimedOut | RunConclusion::Cancelled
+            )
+            .then(|| FailedStep {
+                name: step.name.clone(),
+                number: step.number,
+                conclusion: conclusion.as_str().to_string(),
+            })
+        })
+        .collect();
+    if failed_steps.is_empty() {
+        CheckStepInfo::MissingSteps
+    } else {
+        CheckStepInfo::Available { failed_steps }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::model::JobStep;
+    use crate::clock::Timestamp;
+    use crate::github::FakeGithub;
+    use crate::prs::{ActionsJobRef, CheckKind, CheckRetryCapability, check_run_context_key};
+
+    fn repo() -> RepoRef {
+        RepoRef::new("kuxyy", "pard")
+    }
+
+    fn check() -> CheckContext {
+        CheckContext {
+            repo: repo(),
+            head_oid: "sha_1".into(),
+            context_key: check_run_context_key("31"),
+            kind: CheckKind::CheckRun,
+            name: "CI / test".into(),
+            status: "completed".into(),
+            conclusion: "failure".into(),
+            details_url: None,
+            provider: "GitHub Actions".into(),
+            check_run_id: Some(31),
+            check_suite_id: None,
+            actions_job: Some(ActionsJobRef {
+                repo: repo(),
+                run_id: 30,
+                job_id: 31,
+                check_suite_id: None,
+            }),
+            step_info: CheckStepInfo::Pending,
+            retry_capability: CheckRetryCapability::ActionsRun { run_id: 30 },
+            updated_at: "2026-12-12T10:00:00Z".into(),
         }
     }
 
-    Ok((usage, changed))
+    fn step(number: u32, name: &str, conclusion: RunConclusion) -> JobStep {
+        JobStep {
+            number,
+            name: name.into(),
+            status: RunStatus::Completed,
+            conclusion: Some(conclusion),
+            started_at: None,
+            completed_at: None,
+        }
+    }
+
+    /// The Actions Readers already hold the completed job: its failed steps come from
+    /// `cache.db`, with no call.
+    #[tokio::test]
+    async fn a_completed_job_in_the_cache_answers_without_a_call() {
+        let storage = Storage::open_in_memory().unwrap();
+        let github = FakeGithub::signed_in("kuxyy");
+        let job = WorkflowJob {
+            id: 31,
+            run_id: 30,
+            run_attempt: 1,
+            repo: repo(),
+            name: "test".into(),
+            status: RunStatus::Completed,
+            conclusion: Some(RunConclusion::Failure),
+            started_at: None,
+            completed_at: None,
+            html_url: String::new(),
+            steps: vec![
+                step(1, "Checkout", RunConclusion::Success),
+                step(2, "Run cargo test", RunConclusion::Failure),
+            ],
+        };
+        crate::actions::storage::upsert_jobs(
+            &storage.cache,
+            repo(),
+            30,
+            1,
+            vec![job],
+            Timestamp(0),
+        )
+        .unwrap();
+        let c = check();
+        let key = c.context_key.clone();
+        storage
+            .cache
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO check_context (repo, head_oid, context_key, kind, name, status,
+                        conclusion, provider, step_info, retry_capability, updated_at)
+                     VALUES ('kuxyy/pard', 'sha_1', ?1, 'check_run', 'CI / test', 'completed',
+                        'failure', 'GitHub Actions', '\"Pending\"', '\"Unsupported\"', '')",
+                    [key],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let out = lookup_failed_actions_steps(&github, &storage, &[c]).await;
+        assert!(out.error.is_none());
+        assert_eq!(out.usage, Usage::NONE);
+        assert_eq!(
+            github.count_calls_since(0, |c| c == "read_actions_job_steps"),
+            0
+        );
+        let stored =
+            replica::prs::read_checks_for_head(&storage.cache_reader, &repo(), "sha_1").unwrap();
+        assert_eq!(
+            stored[0].step_info,
+            CheckStepInfo::Available {
+                failed_steps: vec![FailedStep {
+                    name: "Run cargo test".into(),
+                    number: 2,
+                    conclusion: "failure".into(),
+                }],
+            }
+        );
+    }
 }

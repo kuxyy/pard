@@ -280,6 +280,15 @@ pub(crate) fn current_head_oid(cache: &Writer, pr_id: &str) -> Result<Option<Str
     })
 }
 
+/// What [`apply_pr_checks`] did: what changed, and the failed Actions checks whose step info is
+/// still `Pending` once stored (a step lookup already done for the same result is kept), so only
+/// those are looked up.
+#[derive(Debug, Default)]
+pub(crate) struct AppliedChecks {
+    pub(crate) changed: Changed,
+    pub(crate) needs_steps: Vec<CheckContext>,
+}
+
 /// If `allow_head_advance` is false (e.g. an on-demand check-contexts page for a specific head),
 /// a response whose `head_oid` does not match the PR's current `head_oid` in `cache.db` is
 /// discarded immediately so late responses for an old head never overwrite the current head.
@@ -291,7 +300,7 @@ pub(crate) fn apply_pr_checks(
     check_rollup: Option<CheckRollupState>,
     checks: Vec<CheckContext>,
     allow_head_advance: bool,
-) -> Result<Changed, DbError> {
+) -> Result<AppliedChecks, DbError> {
     cache.call(move |c| {
         let tx = c.transaction()?;
         let row: Option<(String, String, i64, String, String, String)> = tx
@@ -314,14 +323,15 @@ pub(crate) fn apply_pr_checks(
         let Some((current_head, current_rollup, pr_number, pr_updated_at, pr_repo_id, pr_title)) =
             row
         else {
-            return Ok(Changed::default());
+            return Ok(AppliedChecks::default());
         };
         if !allow_head_advance && !current_head.is_empty() && current_head != head_oid {
             // Discard late response for a superseded head.
-            return Ok(Changed::default());
+            return Ok(AppliedChecks::default());
         }
 
         let mut changed = false;
+        let mut needs_steps = Vec::new();
         let next_rollup = check_rollup.unwrap_or_else(|| CheckRollupState::parse(&current_rollup));
         if (allow_head_advance && current_head != head_oid)
             || next_rollup.as_str() != current_rollup
@@ -406,6 +416,15 @@ pub(crate) fn apply_pr_checks(
             if is_changed {
                 changed = true;
             }
+            if check.is_failed()
+                && check.actions_job.is_some()
+                && matches!(step_info, CheckStepInfo::Pending)
+            {
+                needs_steps.push(CheckContext {
+                    step_info: step_info.clone(),
+                    ..check.clone()
+                });
+            }
 
             if check.is_failed() {
                 let fact = PrFact::CheckFailed {
@@ -433,9 +452,12 @@ pub(crate) fn apply_pr_checks(
         }
 
         tx.commit()?;
-        let mut out = Changed::default();
+        let mut out = AppliedChecks {
+            needs_steps,
+            ..AppliedChecks::default()
+        };
         if changed {
-            out.pull_requests.push(pr_id);
+            out.changed.pull_requests.push(pr_id);
         }
         Ok(out)
     })
@@ -496,11 +518,11 @@ pub(crate) fn apply_pr_reviews(
             .optional()?;
         let mut changed = false;
         for review in reviews {
-            let existed: Option<String> = tx
+            let existed: Option<(String, String)> = tx
                 .query_row(
-                    "SELECT state FROM pr_review WHERE node_id = ?1",
+                    "SELECT state, body FROM pr_review WHERE node_id = ?1",
                     [&review.node_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
             tx.execute(
@@ -525,7 +547,10 @@ pub(crate) fn apply_pr_reviews(
                     &review.submitted_at,
                 ],
             )?;
-            if existed.as_deref() != Some(review.state.as_str()) {
+            if existed
+                .as_ref()
+                .is_none_or(|(state, body)| state != review.state.as_str() || body != &review.body)
+            {
                 changed = true;
             }
             if let Some((ref repo_full, pr_number, ref repo_id, ref title)) = pr_meta {
@@ -649,26 +674,46 @@ pub(crate) fn apply_pr_timeline(
     })
 }
 
-/// Persists changed files for a PR.
+/// Persists changed files for a PR. Only a row inserted or changed counts as a change. With
+/// `prune` (the whole list arrived in one page), files no longer in it are removed.
 pub(crate) fn apply_pr_files(
     cache: &Writer,
     pr_id: String,
     files: Vec<PrFile>,
+    prune: bool,
 ) -> Result<Changed, DbError> {
-    if files.is_empty() {
+    if files.is_empty() && !prune {
         return Ok(Changed::default());
     }
     cache.call(move |c| {
         let tx = c.transaction()?;
         let mut changed = false;
-        for file in files {
+        if prune {
+            let keep: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+            let stored: Vec<String> = {
+                let mut stmt = tx.prepare_cached("SELECT path FROM pr_file WHERE pr_id = ?1")?;
+                let rows = stmt.query_map([&pr_id], |r| r.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            for path in stored.iter().filter(|p| !keep.contains(p.as_str())) {
+                tx.execute(
+                    "DELETE FROM pr_file WHERE pr_id = ?1 AND path = ?2",
+                    params![&pr_id, path],
+                )?;
+                changed = true;
+            }
+        }
+        for file in &files {
             let n = tx.execute(
                 "INSERT INTO pr_file (pr_id, path, additions, deletions, status)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (pr_id, path) DO UPDATE SET
                      additions = excluded.additions,
                      deletions = excluded.deletions,
-                     status = excluded.status",
+                     status = excluded.status
+                 WHERE additions != excluded.additions
+                    OR deletions != excluded.deletions
+                    OR status != excluded.status",
                 params![
                     &pr_id,
                     &file.path,
@@ -768,7 +813,6 @@ pub(crate) fn read_pull_requests_by_ids(
     }
     let ids = ids.to_vec();
     reader.call(move |c| {
-        let links = load_all_links(c)?;
         let mut stmt = c.prepare_cached(
             "SELECT node_id, repo, repo_id, number, title,
                     author_login, author_avatar_url, author_is_bot,
@@ -782,9 +826,7 @@ pub(crate) fn read_pull_requests_by_ids(
         let mut out = Vec::new();
         for id in ids {
             if let Some(mut pr) = stmt.query_row([&id], row_to_summary).optional()? {
-                if let Some(issues) = links.get(&pr.node_id) {
-                    pr.closing_issue_ids = issues.clone();
-                }
+                pr.closing_issue_ids = load_links_of(c, &pr.node_id)?;
                 out.push(pr);
             }
         }
@@ -971,7 +1013,6 @@ pub(crate) fn read_linked_prs_for_issue(
         if pr_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let links = load_all_links(c)?;
         let mut pr_stmt = c.prepare_cached(
             "SELECT node_id, repo, repo_id, number, title,
                     author_login, author_avatar_url, author_is_bot,
@@ -985,9 +1026,7 @@ pub(crate) fn read_linked_prs_for_issue(
         let mut out = Vec::new();
         for id in pr_ids {
             if let Some(mut pr) = pr_stmt.query_row([&id], row_to_summary).optional()? {
-                if let Some(issues) = links.get(&pr.node_id) {
-                    pr.closing_issue_ids = issues.clone();
-                }
+                pr.closing_issue_ids = load_links_of(c, &pr.node_id)?;
                 out.push(pr);
             }
         }
@@ -1098,6 +1137,14 @@ fn load_all_links(c: &Connection) -> rusqlite::Result<BTreeMap<String, Vec<Strin
     Ok(map)
 }
 
+/// The issues one PR closes, without reading every link in the cache.
+fn load_links_of(c: &Connection, pr_id: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt =
+        c.prepare_cached("SELECT issue_id FROM linked_pr WHERE pr_id = ?1 ORDER BY issue_id")?;
+    let rows = stmt.query_map([pr_id], |r| r.get::<_, String>(0))?;
+    rows.collect()
+}
+
 fn row_to_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<PullRequestSummary> {
     let labels_str: String = r.get(8)?;
     let reviewers_str: String = r.get(21)?;
@@ -1164,6 +1211,10 @@ pub(crate) fn apply_summary_overlays(
             let Ok(mutation) = serde_json::from_str::<crate::send::Mutation>(&entry.payload) else {
                 continue;
             };
+            // Comments and reviews show their state on the detail, not on the PR's row.
+            if !crate::send::prs::is_summary_write(&mutation) {
+                continue;
+            }
             match entry.state {
                 crate::replica::write_queue::EntryState::Pending
                 | crate::replica::write_queue::EntryState::Sending
@@ -1173,7 +1224,9 @@ pub(crate) fn apply_summary_overlays(
                     if let crate::send::Mutation::SetPrDraft(ref m) = mutation {
                         pr.is_draft = m.is_draft;
                     }
-                    pr.write = Some(if entry.attempts > 0 {
+                    // An unknown outcome is not sent again: say why it waits.
+                    let unknown = entry.state == crate::replica::write_queue::EntryState::Unknown;
+                    pr.write = Some(if entry.attempts > 0 || unknown {
                         ItemWrite::Retrying {
                             error: entry.error.clone().unwrap_or_default(),
                         }
@@ -1238,55 +1291,154 @@ pub(crate) fn apply_detail_overlays(
                         });
                     }
                     crate::replica::write_queue::EntryState::Rejected => {
-                        detail.summary.write = Some(ItemWrite::Rejected {
-                            reason: entry
-                                .error
-                                .clone()
-                                .unwrap_or_else(|| "GitHub refused the comment.".into()),
+                        detail.comments.push(PrComment {
+                            node_id: post.local_id,
+                            database_id: 0,
+                            pr_id: post.pr_id,
+                            repo: post.repo,
+                            pr_number: post.pr_number,
+                            author_login: post.author_login,
+                            author_avatar_url: String::new(),
+                            body: post.body,
+                            created_at: post.created_at.clone(),
+                            updated_at: post.created_at,
+                            write: Some(CommentWrite::Rejected {
+                                reason: entry
+                                    .error
+                                    .clone()
+                                    .unwrap_or_else(|| "GitHub refused the comment.".into()),
+                            }),
                         });
                     }
                     crate::replica::write_queue::EntryState::Confirmed => {}
                 }
             }
             crate::send::Mutation::SubmitPrReview(rev) if rev.pr_id == detail.summary.node_id => {
-                match entry.state {
+                let write = match entry.state {
                     crate::replica::write_queue::EntryState::Pending
                     | crate::replica::write_queue::EntryState::Sending
-                    | crate::replica::write_queue::EntryState::Unknown => {
-                        detail.reviews.push(PrReview {
-                            node_id: rev.local_id,
-                            pr_id: rev.pr_id,
-                            author: PrAuthor {
-                                login: rev.author_login,
-                                avatar_url: String::new(),
-                                is_bot: false,
-                            },
-                            state: rev.event.review_state(),
-                            body: rev.body,
-                            commit_oid: rev.head_oid,
-                            submitted_at: rev.submitted_at,
-                            write: Some(if entry.attempts > 0 {
-                                ItemWrite::Retrying {
-                                    error: entry.error.clone().unwrap_or_default(),
-                                }
-                            } else {
-                                ItemWrite::Pending
-                            }),
-                        });
+                        if entry.attempts == 0 =>
+                    {
+                        ItemWrite::Pending
                     }
-                    crate::replica::write_queue::EntryState::Rejected => {
-                        detail.summary.write = Some(ItemWrite::Rejected {
-                            reason: entry
-                                .error
-                                .clone()
-                                .unwrap_or_else(|| "GitHub refused the review.".into()),
-                        });
-                    }
-                    crate::replica::write_queue::EntryState::Confirmed => {}
-                }
+                    // Retrying, or an unknown outcome that is not sent again: say why it waits.
+                    crate::replica::write_queue::EntryState::Pending
+                    | crate::replica::write_queue::EntryState::Sending
+                    | crate::replica::write_queue::EntryState::Unknown => ItemWrite::Retrying {
+                        error: entry.error.clone().unwrap_or_default(),
+                    },
+                    crate::replica::write_queue::EntryState::Rejected => ItemWrite::Rejected {
+                        reason: entry
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "GitHub refused the review.".into()),
+                    },
+                    crate::replica::write_queue::EntryState::Confirmed => continue,
+                };
+                detail.reviews.push(PrReview {
+                    node_id: rev.local_id,
+                    pr_id: rev.pr_id,
+                    author: PrAuthor {
+                        login: rev.author_login,
+                        avatar_url: String::new(),
+                        is_bot: false,
+                    },
+                    state: rev.event.review_state(),
+                    body: rev.body,
+                    commit_oid: rev.head_oid,
+                    submitted_at: rev.submitted_at,
+                    write: Some(write),
+                });
             }
             _ => {}
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Storage;
+
+    fn review(body: &str) -> PrReview {
+        PrReview {
+            node_id: "PRR_1".into(),
+            pr_id: "PR_1".into(),
+            author: PrAuthor {
+                login: "octo".into(),
+                avatar_url: String::new(),
+                is_bot: false,
+            },
+            state: ReviewState::Commented,
+            body: body.into(),
+            commit_oid: "sha_1".into(),
+            submitted_at: "2026-12-12T10:00:00Z".into(),
+            write: None,
+        }
+    }
+
+    fn file(path: &str, additions: u32) -> PrFile {
+        PrFile {
+            pr_id: "PR_1".into(),
+            path: path.into(),
+            additions,
+            deletions: 0,
+            status: "modified".into(),
+        }
+    }
+
+    fn changed(c: &Changed) -> bool {
+        c.pull_requests == ["PR_1"]
+    }
+
+    fn stored_paths(storage: &Storage) -> Vec<String> {
+        storage
+            .cache_reader
+            .call(|c| {
+                let mut stmt = c.prepare("SELECT path FROM pr_file ORDER BY path")?;
+                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                rows.collect()
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn an_edited_review_body_is_a_change() {
+        let storage = Storage::open_in_memory().unwrap();
+        let cache = &storage.cache;
+        assert!(changed(
+            &apply_pr_reviews(cache, "PR_1".into(), vec![review("a")]).unwrap()
+        ));
+        assert!(!changed(
+            &apply_pr_reviews(cache, "PR_1".into(), vec![review("a")]).unwrap()
+        ));
+        assert!(changed(
+            &apply_pr_reviews(cache, "PR_1".into(), vec![review("edited")]).unwrap()
+        ));
+    }
+
+    #[test]
+    fn unchanged_files_are_no_change_and_a_full_list_drops_gone_files() {
+        let storage = Storage::open_in_memory().unwrap();
+        let cache = &storage.cache;
+        let both = vec![file("a.rs", 1), file("b.rs", 2)];
+        assert!(changed(
+            &apply_pr_files(cache, "PR_1".into(), both.clone(), true).unwrap()
+        ));
+        assert!(
+            !changed(&apply_pr_files(cache, "PR_1".into(), both, true).unwrap()),
+            "the same files again change nothing"
+        );
+        // A partial page never removes anything.
+        assert!(!changed(
+            &apply_pr_files(cache, "PR_1".into(), vec![file("a.rs", 1)], false).unwrap()
+        ));
+        assert_eq!(stored_paths(&storage), ["a.rs", "b.rs"]);
+        // The whole list without b.rs: it is gone from the PR.
+        assert!(changed(
+            &apply_pr_files(cache, "PR_1".into(), vec![file("a.rs", 3)], true).unwrap()
+        ));
+        assert_eq!(stored_paths(&storage), ["a.rs"]);
+    }
 }

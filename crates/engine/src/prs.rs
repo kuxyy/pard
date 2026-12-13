@@ -258,9 +258,10 @@ impl MergeEligibility {
 
     pub fn parse(value: &str) -> Self {
         match value {
-            "mergeable" | "CLEAN" | "HAS_HOOKS" | "UNSTABLE" => MergeEligibility::Mergeable,
+            "mergeable" | "CLEAN" | "HAS_HOOKS" => MergeEligibility::Mergeable,
             "conflicting" | "CONFLICTING" | "DIRTY" => MergeEligibility::Conflicting,
-            "blocked" | "BLOCKED" | "BEHIND" | "DRAFT" => MergeEligibility::Blocked,
+            // `UNSTABLE`: non-required checks fail or wait. GitHub would merge, but it is not ready.
+            "blocked" | "BLOCKED" | "BEHIND" | "DRAFT" | "UNSTABLE" => MergeEligibility::Blocked,
             _ => MergeEligibility::Unknown,
         }
     }
@@ -451,7 +452,12 @@ pub fn matches_pr_filter(
     known_agents: &[String],
 ) -> bool {
     if let Some(want_class) = filter.author_class
-        && classify_author(&pr.author.login, viewer_login, known_agents) != want_class
+        && classify_pr_author(
+            &pr.author.login,
+            pr.author.is_bot,
+            viewer_login,
+            known_agents,
+        ) != want_class
     {
         return false;
     }
@@ -818,6 +824,43 @@ mod tests {
             closed_at: None,
             write: None,
         }
+    }
+
+    #[test]
+    fn unstable_and_unknown_merge_states_are_never_mergeable() {
+        assert_eq!(
+            MergeEligibility::parse("UNSTABLE"),
+            MergeEligibility::Blocked
+        );
+        assert_eq!(
+            MergeEligibility::parse("UNKNOWN"),
+            MergeEligibility::Unknown
+        );
+        assert_eq!(
+            MergeEligibility::parse("CLEAN"),
+            MergeEligibility::Mergeable
+        );
+        assert_eq!(
+            MergeEligibility::parse("HAS_HOOKS"),
+            MergeEligibility::Mergeable
+        );
+    }
+
+    #[test]
+    fn the_agent_filter_matches_a_bot_author_that_is_not_a_known_agent() {
+        let mut pr = sample_pr();
+        pr.author.login = "renovate[bot]".into();
+        pr.author.is_bot = true;
+        let filter = PrFilter {
+            author_class: Some(AuthorClass::Agent),
+            ..PrFilter::default()
+        };
+        assert!(matches_pr_filter(&pr, &filter, Some("kuxyy"), &[]));
+        let others = PrFilter {
+            author_class: Some(AuthorClass::Other),
+            ..PrFilter::default()
+        };
+        assert!(!matches_pr_filter(&pr, &others, Some("kuxyy"), &[]));
     }
 
     #[test]

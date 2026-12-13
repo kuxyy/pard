@@ -537,6 +537,14 @@ fn unwrap_gql<T: for<'de> Deserialize<'de>>(body: &str) -> Result<T, GithubError
         if first.kind.as_deref() == Some("NOT_FOUND") {
             return Err(GithubError::NotFound(first.message));
         }
+        // The hourly points ran out: GitHub answers `200` with this error. `read_graphql` takes
+        // the reset from the headers.
+        if first.kind.as_deref() == Some("RATE_LIMITED") {
+            return Err(GithubError::RateLimited {
+                retry_after_secs: None,
+                reset_at: None,
+            });
+        }
         return Err(GithubError::Unexpected(first.message));
     }
     env.data
@@ -701,6 +709,21 @@ struct GqlRateLimit {
     cost: u32,
 }
 
+/// Ready to merge needs GitHub to confirm it: `MERGEABLE` with a clean (or hooks-only) merge
+/// state. Unknown mergeability never counts as mergeable, whatever the merge state says.
+fn merge_eligibility(mergeable: Option<&str>, merge_state: Option<&str>) -> MergeEligibility {
+    match (mergeable, merge_state) {
+        (Some("CONFLICTING"), _) => MergeEligibility::Conflicting,
+        (Some("MERGEABLE"), None) => MergeEligibility::Mergeable,
+        (Some("MERGEABLE"), Some(status)) => MergeEligibility::parse(status),
+        (_, Some(status)) => match MergeEligibility::parse(status) {
+            MergeEligibility::Mergeable => MergeEligibility::Unknown,
+            other => other,
+        },
+        _ => MergeEligibility::Unknown,
+    }
+}
+
 fn convert_pr_node(
     node: GqlPrNode,
     repo: &RepoRef,
@@ -728,15 +751,10 @@ fn convert_pr_node(
         .map(CheckRollupState::parse)
         .unwrap_or(CheckRollupState::None);
 
-    let merge_eligibility = match (
+    let merge_eligibility = merge_eligibility(
         node.mergeable.as_deref(),
         node.merge_state_status.as_deref(),
-    ) {
-        (Some("CONFLICTING"), _) => MergeEligibility::Conflicting,
-        (_, Some(status)) => MergeEligibility::parse(status),
-        (Some("MERGEABLE"), None) => MergeEligibility::Mergeable,
-        _ => MergeEligibility::Unknown,
-    };
+    );
 
     let author = match node.author {
         Some(a) => PrAuthor {
@@ -1557,6 +1575,66 @@ fn parse_add_pr_comment(body: &str, pr_id: &str) -> Result<Metered<PrComment>, G
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_confirmed_clean_merge_state_is_mergeable() {
+        use MergeEligibility::{Blocked, Conflicting, Mergeable, Unknown};
+        let cases = [
+            ((Some("MERGEABLE"), Some("CLEAN")), Mergeable),
+            ((Some("MERGEABLE"), Some("HAS_HOOKS")), Mergeable),
+            ((Some("MERGEABLE"), None), Mergeable),
+            // Failing or pending non-required checks: GitHub allows it, pard does not call it ready.
+            ((Some("MERGEABLE"), Some("UNSTABLE")), Blocked),
+            ((Some("UNKNOWN"), Some("CLEAN")), Unknown),
+            ((Some("UNKNOWN"), Some("UNSTABLE")), Blocked),
+            ((Some("UNKNOWN"), Some("UNKNOWN")), Unknown),
+            ((None, Some("CLEAN")), Unknown),
+            ((Some("UNKNOWN"), None), Unknown),
+            ((Some("CONFLICTING"), Some("CLEAN")), Conflicting),
+            ((Some("MERGEABLE"), Some("BLOCKED")), Blocked),
+        ];
+        for ((mergeable, state), want) in cases {
+            assert_eq!(
+                merge_eligibility(mergeable, state),
+                want,
+                "{mergeable:?} / {state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_graphql_rate_limited_error_is_a_rate_limit_with_the_reset_from_the_headers() {
+        let body = r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#;
+        assert_eq!(
+            unwrap_gql::<serde_json::Value>(body).unwrap_err(),
+            GithubError::RateLimited {
+                retry_after_secs: None,
+                reset_at: None,
+            }
+        );
+        let mut headers = header::HeaderMap::new();
+        headers.insert(
+            "x-ratelimit-remaining",
+            header::HeaderValue::from_static("0"),
+        );
+        headers.insert(
+            "x-ratelimit-reset",
+            header::HeaderValue::from_static("1796778000"),
+        );
+        let answer = Answer {
+            status: StatusCode::OK,
+            headers,
+            body: body.into(),
+        };
+        let repo = RepoRef::new("kuxyy", "pard");
+        assert_eq!(
+            read_graphql(&answer, "kuxyy/pard", |b| parse_pr_list_page(b, &repo)).unwrap_err(),
+            GithubError::RateLimited {
+                retry_after_secs: None,
+                reset_at: Some(crate::clock::Timestamp(1_796_778_000_000)),
+            }
+        );
+    }
 
     #[test]
     fn parses_actions_job_failed_steps_and_ignores_passing_steps() {
