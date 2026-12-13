@@ -11,6 +11,8 @@ import { placeholderKeys } from "./eslint/placeholder-keys.js";
 import { keyChip } from "./eslint/key-chip.js";
 import { scrollbarStyles } from "./eslint/scrollbar-styles.js";
 import { oneShell } from "./eslint/one-shell.js";
+import { shortcutInTooltip } from "./eslint/shortcut-in-tooltip.js";
+import { noNativeTitle } from "./eslint/no-native-title.js";
 
 const pard = {
   rules: {
@@ -23,6 +25,8 @@ const pard = {
     "key-chip": keyChip,
     "scrollbar-styles": scrollbarStyles,
     "one-shell": oneShell,
+    "shortcut-in-tooltip": shortcutInTooltip,
+    "no-native-title": noNativeTitle,
   },
 };
 
@@ -121,6 +125,9 @@ export default tseslint.config(
       "pard/keyboard-accessible": "error",
       "pard/placeholder-keys": "error",
       "pard/key-chip": "error",
+      // Buttons show their shortcut in a <Tooltip>, which also replaces the native `title`.
+      "pard/shortcut-in-tooltip": "error",
+      "pard/no-native-title": "error",
       // One app shell: pages render inside <AppShell> (the rule names the full-window screens).
       "pard/one-shell": "error",
     },
