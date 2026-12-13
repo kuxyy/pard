@@ -140,26 +140,11 @@ const ALLOWED: &[Allowed] = &[
             rest_requests: 0,
         },
         scopes: 1,
-        focused_ms: 10 * MINUTE,
-        background_ms: 60 * MINUTE,
-        reason: "the Project's layout (fields, repositories, workflows) is found again with \
-                 GraphQL on the links' interval: whether field or workflow changes move the \
-                 Project's REST ETag is not proven (api-proof.md, Project probe). The items \
-                 themselves stay a free 304",
-    },
-    Allowed {
-        calls: &["list_run_jobs"],
-        max_per_call: Usage {
-            graphql_points: 0,
-            rest_requests: 1,
-        },
-        scopes: 1,
-        focused_ms: 5 * MINUTE,
-        background_ms: 5 * MINUTE,
-        reason: "a run in progress with no transition for 30 minutes has its jobs read to see \
-                 step progress, which the run itself does not show; then again every 5 minutes \
-                 while stuck. The jobs list is read without an ETag (not proven on that \
-                 endpoint)",
+        focused_ms: 60 * MINUTE,
+        background_ms: 6 * HOUR,
+        reason: "field and option edits are probed via REST .../projectsV2/{n}/fields (free 304); \
+                 workflow edits move neither ETag (api-proof.md, Issue #31 Proof B), so a slow \
+                 GraphQL layout fallback runs every 60 min focused / 6 h background",
     },
 ];
 
@@ -168,6 +153,7 @@ const EXPECTED: &[&str] = &[
     "list_issues",
     "list_issue_comments",
     "probe_project",
+    "probe_project_fields",
     "list_issue_links_batch",
     "list_notifications",
     "list_releases",
@@ -175,6 +161,7 @@ const EXPECTED: &[&str] = &[
     "list_milestones",
     "list_workflows",
     "list_workflow_runs",
+    "list_run_jobs",
     "probe_pull_requests",
     "read_pr_head_checks",
 ];
@@ -183,6 +170,7 @@ const EXPECTED: &[&str] = &[
 const FREE_WHEN_IDLE: &[&str] = &[
     "list_issues",
     "list_issue_comments",
+    "probe_project_fields",
     "list_notifications",
     "list_releases",
     "list_tags",
@@ -190,6 +178,7 @@ const FREE_WHEN_IDLE: &[&str] = &[
     "list_workflows",
     "list_workflow_runs",
     "get_workflow_run",
+    "list_run_jobs",
     "probe_pull_requests",
     "list_pull_requests",
 ];
@@ -199,7 +188,7 @@ fn reader_of(call: &str) -> &str {
     match call {
         "list_issues" => "issues",
         "list_issue_comments" => "comments",
-        "probe_project" | "list_project_items" => "project_items",
+        "probe_project" | "probe_project_fields" | "list_project_items" => "project_items",
         "list_issue_links" | "list_issue_links_batch" => "links",
         "list_notifications" => "notifications",
         "list_releases" => "releases",
