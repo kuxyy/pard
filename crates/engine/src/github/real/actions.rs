@@ -147,13 +147,7 @@ impl RealGithub {
         path: String,
         git_ref: String,
     ) -> Result<Metered<String>, GithubError> {
-        let url = format!(
-            "{API}/repos/{}/{}/contents/{}?ref={}",
-            repo.owner,
-            repo.name,
-            path.trim_start_matches('/'),
-            git_ref
-        );
+        let url = workflow_file_url(&repo, &path, &git_ref)?;
         let request = self
             .http
             .get(url)
@@ -291,8 +285,9 @@ impl RealGithub {
                 .ok_or_else(|| {
                     GithubError::Unexpected("job log redirect missing Location header".into())
                 })?;
+            let location = validate_signed_log_url(&location)?;
             return Ok(Metered {
-                value: location,
+                value: location.into(),
                 usage: Usage::rest(1),
             });
         }
@@ -306,10 +301,11 @@ impl RealGithub {
         &self,
         signed_url: String,
     ) -> Result<SignedHeadResponse, GithubError> {
-        // Never attach GitHub credentials to the signed blob origin.
-        let response = self
-            .http
-            .head(signed_url)
+        // Never attach GitHub credentials to the signed blob origin, and never follow a
+        // redirect away from it.
+        let url = validate_signed_log_url(&signed_url)?;
+        let response = signed_log_client()?
+            .head(url)
             .header(header::USER_AGENT, USER_AGENT)
             .send()
             .await
@@ -342,10 +338,11 @@ impl RealGithub {
         end: u64,
         max_bytes: u64,
     ) -> Result<SignedRangeResponse, GithubError> {
-        // Never attach GitHub credentials to the signed blob origin.
-        let mut response = self
-            .http
-            .get(signed_url)
+        // Never attach GitHub credentials to the signed blob origin, and never follow a
+        // redirect away from it.
+        let url = validate_signed_log_url(&signed_url)?;
+        let mut response = signed_log_client()?
+            .get(url)
             .header(header::USER_AGENT, USER_AGENT)
             .header(header::RANGE, format!("bytes={start}-{end}"))
             .send()
@@ -373,6 +370,10 @@ impl RealGithub {
             .get(header::CONTENT_RANGE)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
+        if !content_range_is(content_range.as_deref(), start, end) {
+            // A 206 for other bytes than asked: stop without reading the body.
+            return Ok(SignedRangeResponse::IgnoredRange);
+        }
         let cap = usize::try_from(max_bytes).unwrap_or(usize::MAX);
         let mut bytes = Vec::with_capacity(cap.min(64 * 1024));
         while let Some(chunk) = response
@@ -430,13 +431,104 @@ impl RealGithub {
             body: text,
         };
         self.observe(&answer);
-        if matches!(
-            status,
-            StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT
-        ) {
+        if write_went_unanswered(status) {
             return Err(GithubError::NoAnswer(format!("HTTP {}", status.as_u16())));
         }
         Ok(answer)
+    }
+}
+
+/// Whether an Actions write's HTTP status says GitHub may or may not have acted on it: a
+/// gateway that gave up (502, 504) or a service that was unavailable (503). The command is then
+/// `NoAnswer`, never sent again blindly.
+fn write_went_unanswered(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
+    )
+}
+
+/// The contents URL of a workflow file at a ref, with each path segment and the ref
+/// percent-encoded (a ref like `feat/foo+bar#1` stays one query value).
+fn workflow_file_url(
+    repo: &RepoRef,
+    path: &str,
+    git_ref: &str,
+) -> Result<reqwest::Url, GithubError> {
+    let mut url = reqwest::Url::parse(API)
+        .map_err(|e| GithubError::Unexpected(format!("invalid API URL: {e}")))?;
+    url.path_segments_mut()
+        .map_err(|()| GithubError::Unexpected("API URL cannot take a path".into()))?
+        .pop_if_empty()
+        .extend(["repos", repo.owner.as_str(), repo.name.as_str(), "contents"])
+        .extend(path.split('/').filter(|segment| !segment.is_empty()));
+    url.query_pairs_mut().append_pair("ref", git_ref);
+    Ok(url)
+}
+
+/// Hosts GitHub serves job logs from: its own and the Azure blob storage behind Actions.
+const SIGNED_LOG_HOST_SUFFIXES: [&str; 2] = [".githubusercontent.com", ".blob.core.windows.net"];
+const SIGNED_LOG_HOSTS: [&str; 2] = ["github.com", "api.github.com"];
+
+/// Checks a job log redirect before anything is sent to it: `https`, no user info, the default
+/// port and a host GitHub serves logs from. Anything else is refused, so a redirect can never
+/// send pard to an arbitrary origin.
+pub(crate) fn validate_signed_log_url(location: &str) -> Result<reqwest::Url, GithubError> {
+    let refuse = |why: &str| GithubError::Unexpected(format!("refusing job log URL: {why}"));
+    let url = reqwest::Url::parse(location).map_err(|_| refuse("not a URL"))?;
+    if url.scheme() != "https" {
+        return Err(refuse("not https"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(refuse("carries user info"));
+    }
+    if url.port().is_some_and(|port| port != 443) {
+        return Err(refuse("unexpected port"));
+    }
+    // An IP address never matches the host names below.
+    let Some(host) = url.host_str() else {
+        return Err(refuse("no host name"));
+    };
+    let host = host.to_ascii_lowercase();
+    let allowed = SIGNED_LOG_HOSTS.contains(&host.as_str())
+        || SIGNED_LOG_HOST_SUFFIXES
+            .iter()
+            .any(|suffix| host.len() > suffix.len() && host.ends_with(suffix));
+    if !allowed {
+        return Err(refuse("host is not GitHub's log storage"));
+    }
+    Ok(url)
+}
+
+/// A client for the signed log URL: no redirects followed and no GitHub credentials, which
+/// stay on the API origin.
+fn signed_log_client() -> Result<reqwest::Client, GithubError> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| GithubError::Network(e.to_string()))
+}
+
+/// Whether a 206's `Content-Range` is exactly `bytes {start}-{end}/{total}` for the bytes asked,
+/// with a known total past `end`.
+fn content_range_is(header: Option<&str>, start: u64, end: u64) -> bool {
+    let Some(rest) = header.and_then(|h| h.trim().strip_prefix("bytes ")) else {
+        return false;
+    };
+    let Some((range, total)) = rest.split_once('/') else {
+        return false;
+    };
+    let Some((first, last)) = range.split_once('-') else {
+        return false;
+    };
+    let number = |text: &str| {
+        (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u64>().ok())
+            .flatten()
+    };
+    match (number(first), number(last), number(total)) {
+        (Some(first), Some(last), Some(total)) => first == start && last == end && total > end,
+        _ => false,
     }
 }
 
@@ -726,4 +818,96 @@ pub(crate) fn parse_jobs_page(
         })
         .collect();
     Ok(RunJobsPage { jobs, has_next })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_redirect_must_be_https_to_github_log_storage() {
+        for good in [
+            "https://pipelines.actions.githubusercontent.com/abc/logs/1?sig=x",
+            "https://productionresultssa1.blob.core.windows.net/actions-results/x.txt?sv=1",
+            "https://github.com/kuxyy/pard/logs",
+            "https://api.github.com/x",
+        ] {
+            assert!(validate_signed_log_url(good).is_ok(), "{good} is GitHub's");
+        }
+        for bad in [
+            "http://pipelines.actions.githubusercontent.com/x",
+            "https://evil.com/x",
+            "https://githubusercontent.com.evil.com/x",
+            "https://evilgithubusercontent.com/x",
+            "https://user:pw@pipelines.actions.githubusercontent.com/x",
+            "https://pipelines.actions.githubusercontent.com:8443/x",
+            "https://10.0.0.1/x",
+            "ftp://github.com/x",
+            "not a url",
+        ] {
+            assert!(
+                validate_signed_log_url(bad).is_err(),
+                "{bad} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn a_partial_answer_must_name_exactly_the_bytes_asked() {
+        assert!(content_range_is(
+            Some("bytes 43717-45764/45765"),
+            43717,
+            45764
+        ));
+        assert!(!content_range_is(Some("bytes 0-45764/45765"), 43717, 45764));
+        assert!(!content_range_is(
+            Some("bytes 43717-45763/45765"),
+            43717,
+            45764
+        ));
+        assert!(!content_range_is(Some("bytes 43717-45764/*"), 43717, 45764));
+        assert!(!content_range_is(
+            Some("bytes 43717-45764/45764"),
+            43717,
+            45764
+        ));
+        assert!(!content_range_is(
+            Some("items 43717-45764/45765"),
+            43717,
+            45764
+        ));
+        assert!(!content_range_is(
+            Some("bytes +43717-45764/45765"),
+            43717,
+            45764
+        ));
+        assert!(!content_range_is(None, 43717, 45764));
+    }
+
+    #[test]
+    fn a_workflow_file_ref_and_path_are_percent_encoded() {
+        let url = workflow_file_url(
+            &RepoRef::new("kuxyy", "pard"),
+            "/.github/workflows/re lease.yml",
+            "feat/foo+bar#1",
+        )
+        .unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://api.github.com/repos/kuxyy/pard/contents/.github/workflows/re%20lease.yml?ref=feat%2Ffoo%2Bbar%231"
+        );
+        assert_eq!(
+            url.query_pairs().next().map(|(_, v)| v.into_owned()),
+            Some("feat/foo+bar#1".into())
+        );
+    }
+
+    #[test]
+    fn a_503_on_an_actions_write_is_no_answer() {
+        assert!(write_went_unanswered(StatusCode::SERVICE_UNAVAILABLE));
+        assert!(write_went_unanswered(StatusCode::BAD_GATEWAY));
+        assert!(write_went_unanswered(StatusCode::GATEWAY_TIMEOUT));
+        assert!(!write_went_unanswered(StatusCode::INTERNAL_SERVER_ERROR));
+        assert!(!write_went_unanswered(StatusCode::NO_CONTENT));
+    }
 }

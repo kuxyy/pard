@@ -31,7 +31,7 @@ use crate::sync::{OnPage, Read, SoFar, SyncError};
 
 pub(crate) const READER_WORKFLOWS: &str = "actions_workflows";
 pub(crate) const READER_RUNS: &str = "actions_runs";
-const READER_RUNS_IN_PROGRESS: &str = "actions_runs_in_progress";
+pub(crate) const READER_RUNS_IN_PROGRESS: &str = "actions_runs_in_progress";
 const READER_RUNS_QUEUED: &str = "actions_runs_queued";
 
 /// Maximum pages fetched in one runs list sweep.
@@ -157,7 +157,8 @@ pub(crate) async fn read_runs(
                 page: page_num,
                 etag,
             })
-            .await?;
+            .await
+            .map_err(|err| after_spending(err, usage))?;
         usage = usage.plus(answer.usage);
         match answer.value {
             Conditional::NotModified => {
@@ -218,7 +219,8 @@ pub(crate) async fn read_runs(
                     page: p,
                     etag,
                 })
-                .await?;
+                .await
+                .map_err(|err| after_spending(err, usage))?;
             usage = usage.plus(answer.usage);
             match answer.value {
                 Conditional::NotModified => {
@@ -236,7 +238,9 @@ pub(crate) async fn read_runs(
                 Conditional::Modified { value, etag } => {
                     status_modified = true;
                     if p == 1 {
-                        status_etag = etag;
+                        // The ETag vouches for page 1 only: kept when every active run of
+                        // this status is on it, so a run on page 2 never hides behind a 304.
+                        status_etag = if value.has_next { None } else { etag };
                     }
                     for run in value.runs {
                         if run.status.is_active() {
@@ -277,7 +281,7 @@ pub(crate) async fn read_runs(
                 Err(crate::github::GithubError::NotFound(_)) => {
                     // Run disappeared remotely; keep cached row readable.
                 }
-                Err(err) => return Err(SyncError::Github(err)),
+                Err(err) => return Err(after_spending(err, usage)),
             }
         }
     }
@@ -313,6 +317,23 @@ pub(crate) async fn read_runs(
         ..Changed::default()
     };
     Ok(Read { changed, usage })
+}
+
+/// A request of the runs read failed: when earlier requests of this read already spent, the
+/// error carries that spend (`SyncError::Partial`) so the Budget still counts it. Nothing was
+/// applied and no cursor moved.
+fn after_spending(err: crate::github::GithubError, usage: Usage) -> SyncError {
+    if usage == Usage::NONE {
+        return SyncError::Github(err);
+    }
+    SyncError::Partial(Box::new(crate::sync::PartialRead {
+        error: SyncError::Github(err),
+        read: Read {
+            changed: Changed::default(),
+            usage,
+        },
+        poll_interval_secs: None,
+    }))
 }
 
 /// What reading the jobs of stuck candidates found.
@@ -434,18 +455,25 @@ pub(crate) struct ActionsDemandHub {
     inner: Mutex<DemandInner>,
 }
 
+type RunKey = (RepoRef, u64, u32);
+type JobKey = (RepoRef, u64);
+type SchemaKey = (RepoRef, u64, String);
+
 #[derive(Debug, Default)]
 struct DemandInner {
     next_revision: u64,
-    pending_run_detail: Option<RunDetailDemand>,
-    pending_log_tail: Option<LogTailDemand>,
-    pending_dispatch_schema: Option<DispatchSchemaDemand>,
+    /// Every target asked for and not read yet, by target: asking for a second run, or the M7
+    /// bridge asking for a job while the UI opens another run, never drops the first demand.
+    /// A second ask for the same target replaces the first (its newer revision wins).
+    pending_run_detail: BTreeMap<RunKey, RunDetailDemand>,
+    pending_log_tail: BTreeMap<JobKey, LogTailDemand>,
+    pending_dispatch_schema: BTreeMap<SchemaKey, DispatchSchemaDemand>,
     /// Current read phase per `(repo, run_id, attempt)` for jobs.
-    jobs_phase: BTreeMap<(RepoRef, u64, u32), ReadPhase>,
+    jobs_phase: BTreeMap<RunKey, ReadPhase>,
     /// Transient in-memory log tail state per `(repo, job_id)`.
-    log_tails: BTreeMap<(RepoRef, u64), LogTailState>,
+    log_tails: BTreeMap<JobKey, LogTailState>,
     /// Resolved dispatch schemas per `(repo, workflow_id, git_ref)`.
-    dispatch_schemas: BTreeMap<(RepoRef, u64, String), (ReadPhase, Option<WorkflowDispatchSchema>)>,
+    dispatch_schemas: BTreeMap<SchemaKey, (ReadPhase, Option<WorkflowDispatchSchema>)>,
 }
 
 impl ActionsDemandHub {
@@ -455,15 +483,17 @@ impl ActionsDemandHub {
         };
         inner.next_revision += 1;
         let rev = inner.next_revision;
-        inner
-            .jobs_phase
-            .insert((repo.clone(), run_id, attempt), ReadPhase::Loading);
-        inner.pending_run_detail = Some(RunDetailDemand {
-            revision: rev,
-            repo,
-            run_id,
-            attempt,
-        });
+        let key = (repo.clone(), run_id, attempt);
+        inner.jobs_phase.insert(key.clone(), ReadPhase::Loading);
+        inner.pending_run_detail.insert(
+            key,
+            RunDetailDemand {
+                revision: rev,
+                repo,
+                run_id,
+                attempt,
+            },
+        );
         rev
     }
 
@@ -480,17 +510,19 @@ impl ActionsDemandHub {
         };
         inner.next_revision += 1;
         let rev = inner.next_revision;
-        inner
-            .log_tails
-            .insert((repo.clone(), job_id), LogTailState::Loading);
-        inner.pending_log_tail = Some(LogTailDemand {
-            revision: rev,
-            repo,
-            run_id,
-            attempt,
-            job_id,
-            byte_limit,
-        });
+        let key = (repo.clone(), job_id);
+        inner.log_tails.insert(key.clone(), LogTailState::Loading);
+        inner.pending_log_tail.insert(
+            key,
+            LogTailDemand {
+                revision: rev,
+                repo,
+                run_id,
+                attempt,
+                job_id,
+                byte_limit,
+            },
+        );
         rev
     }
 
@@ -512,13 +544,16 @@ impl ActionsDemandHub {
             .and_then(|(_, s)| s.clone());
         inner
             .dispatch_schemas
-            .insert(key, (ReadPhase::Loading, existing_schema));
-        inner.pending_dispatch_schema = Some(DispatchSchemaDemand {
-            revision: rev,
-            repo,
-            workflow_id,
-            git_ref,
-        });
+            .insert(key.clone(), (ReadPhase::Loading, existing_schema));
+        inner.pending_dispatch_schema.insert(
+            key,
+            DispatchSchemaDemand {
+                revision: rev,
+                repo,
+                workflow_id,
+                git_ref,
+            },
+        );
         rev
     }
 
@@ -526,9 +561,9 @@ impl ActionsDemandHub {
         let Ok(inner) = self.inner.lock() else {
             return false;
         };
-        inner.pending_run_detail.is_some()
-            || inner.pending_log_tail.is_some()
-            || inner.pending_dispatch_schema.is_some()
+        !inner.pending_run_detail.is_empty()
+            || !inner.pending_log_tail.is_empty()
+            || !inner.pending_dispatch_schema.is_empty()
     }
 
     pub(crate) fn read_run_detail(
@@ -597,24 +632,37 @@ impl ActionsDemandHub {
         self.read_dispatch_schema(repo, workflow_id, git_ref).1
     }
 
-    /// Executes any pending on-demand Actions reads inside `Engine::advance`.
+    /// Executes every pending on-demand Actions read inside `Engine::advance`.
     /// Discards late results if the demand revision was superseded while in flight.
+    ///
+    /// While `held_until` says the Budget holds REST reads, nothing goes to the network: the
+    /// demands stay pending (and their targets `Loading`) for a later `advance`.
+    ///
+    /// Every demand that finishes reports its target as changed (`actions_runs` for run detail
+    /// and log tails, `actions_workflows` for dispatch schemas), whether it found jobs, none,
+    /// or failed, so the UI leaves `Loading`.
     pub(crate) async fn fulfill_pending(
         &self,
         github: &dyn Github,
         storage: &Storage,
         now: Timestamp,
+        held_until: Option<Timestamp>,
     ) -> (Usage, Changed) {
         let mut usage = Usage::NONE;
         let mut changed = Changed::default();
+        if held_until.is_some_and(|until| until > now) {
+            return (usage, changed);
+        }
 
-        // 1. Run detail jobs demand
-        let run_demand = self
+        // 1. Run detail jobs demands
+        let run_demands: Vec<RunDetailDemand> = self
             .inner
             .lock()
-            .ok()
-            .and_then(|mut inner| inner.pending_run_detail.take());
-        if let Some(demand) = run_demand {
+            .map(|mut inner| std::mem::take(&mut inner.pending_run_detail))
+            .unwrap_or_default()
+            .into_values()
+            .collect();
+        for demand in run_demands {
             let mut page_num = 1u32;
             let mut jobs: Vec<WorkflowJob> = Vec::new();
             let mut failed: Option<String> = None;
@@ -644,51 +692,51 @@ impl ActionsDemandHub {
                 }
             }
 
-            // Discard if superseded by a newer run detail demand.
+            let key = (demand.repo.clone(), demand.run_id, demand.attempt);
+            // Discard if superseded by a newer demand for the same run attempt.
             let superseded = self.inner.lock().ok().is_some_and(|inner| {
                 inner
                     .pending_run_detail
-                    .as_ref()
+                    .get(&key)
                     .is_some_and(|newer| newer.revision > demand.revision)
             });
-
-            if !superseded {
-                if !jobs.is_empty()
-                    && let Ok((any_changed, transitions)) = storage::upsert_jobs(
-                        &storage.cache,
-                        demand.repo.clone(),
-                        demand.run_id,
-                        demand.attempt,
-                        jobs,
-                        now,
-                    )
-                {
-                    if any_changed {
-                        changed
-                            .actions_runs
-                            .push(WorkflowRun::store_key(&demand.repo, demand.run_id));
-                    }
-                    changed.actions_transitions.extend(transitions);
-                }
-                if let Ok(mut inner) = self.inner.lock() {
-                    let phase = match failed {
-                        Some(message) => ReadPhase::Failed { message },
-                        None => ReadPhase::Complete,
-                    };
-                    inner
-                        .jobs_phase
-                        .insert((demand.repo, demand.run_id, demand.attempt), phase);
+            if superseded {
+                continue;
+            }
+            if failed.is_none() && !jobs.is_empty() {
+                match storage::upsert_jobs(
+                    &storage.cache,
+                    demand.repo.clone(),
+                    demand.run_id,
+                    demand.attempt,
+                    jobs,
+                    now,
+                ) {
+                    Ok((_, transitions)) => changed.actions_transitions.extend(transitions),
+                    Err(err) => failed = Some(err.to_string()),
                 }
             }
+            if let Ok(mut inner) = self.inner.lock() {
+                let phase = match failed {
+                    Some(message) => ReadPhase::Failed { message },
+                    None => ReadPhase::Complete,
+                };
+                inner.jobs_phase.insert(key, phase);
+            }
+            changed
+                .actions_runs
+                .push(WorkflowRun::store_key(&demand.repo, demand.run_id));
         }
 
-        // 2. Bounded log tail demand
-        let log_demand = self
+        // 2. Bounded log tail demands
+        let log_demands: Vec<LogTailDemand> = self
             .inner
             .lock()
-            .ok()
-            .and_then(|mut inner| inner.pending_log_tail.take());
-        if let Some(demand) = log_demand {
+            .map(|mut inner| std::mem::take(&mut inner.pending_log_tail))
+            .unwrap_or_default()
+            .into_values()
+            .collect();
+        for demand in log_demands {
             let job = storage::read_job(
                 &storage.cache_reader,
                 &demand.repo,
@@ -708,29 +756,30 @@ impl ActionsDemandHub {
             .await;
             usage = usage.plus(tail_usage);
 
+            let key = (demand.repo.clone(), demand.job_id);
             let superseded = self.inner.lock().ok().is_some_and(|inner| {
                 inner
                     .pending_log_tail
-                    .as_ref()
+                    .get(&key)
                     .is_some_and(|newer| newer.revision > demand.revision)
             });
             if !superseded && let Ok(mut inner) = self.inner.lock() {
-                inner
-                    .log_tails
-                    .insert((demand.repo.clone(), demand.job_id), tail_state);
+                inner.log_tails.insert(key, tail_state);
                 changed
                     .actions_runs
                     .push(WorkflowRun::store_key(&demand.repo, demand.run_id));
             }
         }
 
-        // 3. Dispatch schema demand
-        let schema_demand = self
+        // 3. Dispatch schema demands
+        let schema_demands: Vec<DispatchSchemaDemand> = self
             .inner
             .lock()
-            .ok()
-            .and_then(|mut inner| inner.pending_dispatch_schema.take());
-        if let Some(demand) = schema_demand {
+            .map(|mut inner| std::mem::take(&mut inner.pending_dispatch_schema))
+            .unwrap_or_default()
+            .into_values()
+            .collect();
+        for demand in schema_demands {
             let workflow =
                 storage::read_workflow(&storage.cache_reader, &demand.repo, demand.workflow_id)
                     .ok()
@@ -750,20 +799,12 @@ impl ActionsDemandHub {
                                 demand.git_ref.clone(),
                                 &metered.value,
                             );
-                            if storage::set_workflow_dispatchable(
+                            let _ = storage::set_workflow_dispatchable(
                                 &storage.cache,
                                 demand.repo.clone(),
                                 demand.workflow_id,
                                 schema.dispatchable,
-                            )
-                            .unwrap_or(false)
-                            {
-                                changed.actions_workflows.push(format!(
-                                    "{}:{}",
-                                    demand.repo.full_name(),
-                                    demand.workflow_id
-                                ));
-                            }
+                            );
                             Ok(schema)
                         }
                         Err(err) => Err(err.to_string()),
@@ -776,14 +817,17 @@ impl ActionsDemandHub {
                 )),
             };
 
+            let key = (demand.repo.clone(), demand.workflow_id, demand.git_ref);
             let superseded = self.inner.lock().ok().is_some_and(|inner| {
                 inner
                     .pending_dispatch_schema
-                    .as_ref()
+                    .get(&key)
                     .is_some_and(|newer| newer.revision > demand.revision)
             });
-            if !superseded && let Ok(mut inner) = self.inner.lock() {
-                let key = (demand.repo, demand.workflow_id, demand.git_ref);
+            if superseded {
+                continue;
+            }
+            if let Ok(mut inner) = self.inner.lock() {
                 match result {
                     Ok(schema) => {
                         inner
@@ -801,8 +845,40 @@ impl ActionsDemandHub {
                     }
                 }
             }
+            // The schema's phase changed (and maybe the workflow's dispatchable flag): the UI
+            // reads it again and leaves `Loading`.
+            changed.actions_workflows.push(format!(
+                "{}:{}",
+                demand.repo.full_name(),
+                demand.workflow_id
+            ));
         }
 
         (usage, changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::GithubError;
+
+    #[test]
+    fn a_runs_read_failing_after_it_spent_keeps_the_spend() {
+        let failed = after_spending(GithubError::Network("reset".into()), Usage::rest(2));
+        match failed {
+            SyncError::Partial(partial) => {
+                assert_eq!(partial.read.usage, Usage::rest(2));
+                assert!(matches!(
+                    partial.error,
+                    SyncError::Github(GithubError::Network(_))
+                ));
+            }
+            other => panic!("expected Partial, got {other:?}"),
+        }
+        assert!(matches!(
+            after_spending(GithubError::Network("reset".into()), Usage::NONE),
+            SyncError::Github(_)
+        ));
     }
 }

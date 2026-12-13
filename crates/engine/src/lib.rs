@@ -244,7 +244,8 @@ impl Engine {
         })?;
         let storage = db::Storage::open(&cfg.data_dir)?;
         replica::write_queue::recover(&storage)?;
-        send::resume(&storage)?;
+        // What changed is in the first snapshot; nothing listens yet.
+        send::resume(&storage, None)?;
         send::projects::forget_orphans(&storage)?;
         // An add whose item a read brought before a crash is settled before anything shows it.
         send::settle_read_adds(&storage)?;
@@ -499,7 +500,8 @@ impl Engine {
                     viewer,
                     self.clock.now(),
                 )?;
-                let _ = self.set_pr_comment_draft(&pr_id, String::new());
+                // The draft stays until GitHub confirms the comment (`send::prs`): a refused
+                // comment must not lose the text typed.
                 Ok(changed)
             }
             Action::SubmitPrReview {
@@ -620,7 +622,7 @@ impl Engine {
     /// Ingests typed producer inputs from M7 (PRs & checks), M9 (Actions runs) and M10 (draft
     /// releases) into the Inbox projection without waiting for the `/notifications` poll.
     pub fn ingest_inbox_inputs(&self, inputs: Vec<inbox::InboxInput>) -> Result<Changed, DbError> {
-        inbox::store::ingest_inputs(&self.storage.cache, inputs)
+        inbox::store::ingest_inputs(&self.storage, inputs)
     }
 
     /// A new issue GitHub refused, as it was made, for the new-issue form; `None` unless GitHub
@@ -954,14 +956,20 @@ impl Engine {
         let mut changed = sent.changed;
         changed.extend(advanced.changed);
         if self.actions_demands.has_pending() {
+            let now = self.clock.now();
             let (demand_usage, demand_changed) = self
                 .actions_demands
-                .fulfill_pending(self.github.as_ref(), &self.storage, self.clock.now())
+                .fulfill_pending(
+                    self.github.as_ref(),
+                    &self.storage,
+                    now,
+                    rest_held_until(self.github.as_ref(), now),
+                )
                 .await;
-            if demand_usage != Usage::NONE {
-                scheduler.record(&self.storage.cache, demand_usage);
-                advanced.spent = advanced.spent.plus(demand_usage);
-            }
+            // Recorded even when nothing was spent (a 304, an error): the rate-limit readings
+            // these reads brought reach the Budget either way.
+            scheduler.record(&self.storage.cache, demand_usage);
+            advanced.spent = advanced.spent.plus(demand_usage);
             changed.extend(demand_changed);
         }
         // M10 → M8: release drafts seen by a read or confirmed by a write raise their Inbox alert;
@@ -979,7 +987,7 @@ impl Engine {
             viewer: local::viewer_login(&self.storage.state).ok().flatten(),
             agents: scheduler.known_agents().to_vec(),
         };
-        match inbox::producers::apply(&self.storage.cache, &changed, audience) {
+        match inbox::producers::apply(&self.storage, &changed, audience) {
             Ok(inbox_changed) => changed.extend(inbox_changed),
             Err(error) => sent.failed.push(sync::SyncError::Db(error)),
         }
@@ -1664,6 +1672,18 @@ fn save_sources(
         }
         tx.commit()
     })
+}
+
+/// Until when the REST rate limit holds on-demand reads: the last reading says nothing is left
+/// before its reset. The scheduled Readers wait on the same reading in the Budget.
+fn rest_held_until(github: &dyn Github, now: Timestamp) -> Option<Timestamp> {
+    github
+        .rate_limits()
+        .into_iter()
+        .filter(|r| r.resource == github::RateResource::Rest)
+        .filter(|r| r.remaining == 0 && r.reset_at > now)
+        .map(|r| r.reset_at)
+        .max()
 }
 
 #[cfg(test)]
@@ -2775,5 +2795,176 @@ mod tests {
             .call(|c| c.query_row("SELECT count(*) FROM write_queue", [], |r| r.get(0)))
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    fn remote_pr(number: u64, author: &str) -> crate::prs::RemotePullRequest {
+        use crate::prs::{
+            CheckRollupState, MergeEligibility, MergeMethod, PrAuthor, PrState, ReviewDecision,
+        };
+        crate::prs::RemotePullRequest {
+            node_id: format!("PR_{number}"),
+            repo: pard(),
+            repo_id: "R_pard".into(),
+            number,
+            title: format!("PR #{number}"),
+            body: String::new(),
+            author: PrAuthor {
+                login: author.into(),
+                avatar_url: String::new(),
+                is_bot: false,
+            },
+            labels: Vec::new(),
+            state: PrState::Open,
+            is_draft: false,
+            head_oid: format!("sha_{number}"),
+            head_ref_name: format!("feat/{number}"),
+            head_ref_id: Some(format!("REF_{number}")),
+            head_repo: Some(pard()),
+            head_repo_id: Some("R_pard".into()),
+            base_ref_name: "main".into(),
+            is_head_default_branch: false,
+            head_branch_deleted: false,
+            default_merge_method: MergeMethod::Squash,
+            review_decision: ReviewDecision::None,
+            requested_reviewers: Vec::new(),
+            check_rollup: CheckRollupState::Success,
+            merge_eligibility: MergeEligibility::Mergeable,
+            closing_issue_ids: Vec::new(),
+            url: format!("https://github.com/kuxyy/pard/pull/{number}"),
+            created_at: "2026-12-09T00:00:00Z".into(),
+            updated_at: "2026-12-09T00:00:00Z".into(),
+            merged_at: None,
+            closed_at: None,
+        }
+    }
+
+    /// An engine that has read `prs` from `kuxyy/pard`, signed in as `kuxyy`.
+    async fn engine_with_prs(
+        dir: &std::path::Path,
+        github: &Arc<FakeGithub>,
+        prs: Vec<crate::prs::RemotePullRequest>,
+    ) -> Engine {
+        github.put_repo(pard());
+        for pr in prs {
+            github.put_pr(pr);
+        }
+        let engine = Engine::open(
+            Config {
+                data_dir: dir.to_path_buf(),
+            },
+            deps(github),
+        )
+        .unwrap();
+        engine.viewer().await.unwrap();
+        engine
+            .set_sources(Sources {
+                repos: vec![pard()],
+                projects: vec![],
+            })
+            .await
+            .unwrap();
+        engine.advance(Attention::Focused).await;
+        engine
+    }
+
+    #[tokio::test]
+    async fn a_refused_pr_comment_keeps_its_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+        let engine = engine_with_prs(dir.path(), &github, vec![remote_pr(9, "alice")]).await;
+        engine
+            .set_pr_comment_draft("PR_9", "Please rebase".into())
+            .unwrap();
+
+        github.fail_next_writes(vec![GithubError::Unexpected("refused".into())]);
+        engine
+            .execute(Action::PostPrComment {
+                pr_id: "PR_9".into(),
+                local_id: "pending:pr-comment-9".into(),
+                body: "Please rebase".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            engine.pr_comment_draft("PR_9").unwrap(),
+            "Please rebase",
+            "queued is not confirmed: the draft stays"
+        );
+        engine.advance(Attention::Focused).await;
+        assert_eq!(
+            engine.pr_comment_draft("PR_9").unwrap(),
+            "Please rebase",
+            "a refused comment keeps the text typed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_review_or_a_merge_left_sending_by_a_crash_is_never_sent_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+        {
+            let engine = engine_with_prs(
+                dir.path(),
+                &github,
+                vec![remote_pr(11, "alice"), remote_pr(12, "kuxyy")],
+            )
+            .await;
+            engine
+                .execute(Action::SubmitPrReview {
+                    pr_id: "PR_11".into(),
+                    local_id: "pending:review-11".into(),
+                    head_oid: "sha_11".into(),
+                    event: crate::prs::ReviewEvent::Approve,
+                    body: "Looks good".into(),
+                })
+                .unwrap();
+            engine
+                .execute(Action::MergePr {
+                    pr_id: "PR_12".into(),
+                    expected_head_oid: "sha_12".into(),
+                    method: None,
+                })
+                .unwrap();
+            // The app stops while both are `sending`: GitHub may have them.
+            engine
+                .storage
+                .state
+                .call(|c| {
+                    c.execute(
+                        "UPDATE write_queue SET state = 'sending' WHERE state = 'pending'",
+                        [],
+                    )
+                })
+                .unwrap();
+        }
+
+        let engine = Engine::open(
+            Config {
+                data_dir: dir.path().to_path_buf(),
+            },
+            deps(&github),
+        )
+        .unwrap();
+        let before = github.calls_len();
+        let report = engine.advance(Attention::Focused).await;
+        for _ in 0..2 {
+            engine.advance(Attention::Focused).await;
+        }
+        assert_eq!(
+            github.count_calls_since(before, |c| c == "submit_pr_review" || c == "merge_pr"),
+            0,
+            "never sent again"
+        );
+        for pr in ["PR_11", "PR_12"] {
+            assert!(
+                report.changed.pull_requests.contains(&pr.to_string()),
+                "{pr} shows its unknown outcome"
+            );
+        }
+        let entries = write_queue::entries(&engine.storage.state).unwrap();
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            assert_eq!(entry.state, write_queue::EntryState::Rejected);
+            assert_eq!(entry.error.as_deref(), Some(send::LOST_PR_WRITE_REASON));
+        }
     }
 }

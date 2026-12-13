@@ -4,7 +4,9 @@
 //! (api-proof.md › Part 2), which settles the observed read in `cache.db` only when no newer
 //! unread update arrived in flight (`updated_at <= observed_revision`).
 
-use super::{Flow, Outcome, Sending, Sent, after_write, classify_idempotent, retry, spend};
+use super::{
+    Flow, Mutation, Outcome, Sending, Sent, after_write, classify_idempotent, retry, spend,
+};
 use crate::db::{DbError, Storage};
 use crate::github::Github;
 use crate::replica::Changed;
@@ -37,11 +39,26 @@ pub(crate) async fn send_mark_read(
     match answer {
         Ok(metered) => {
             spend(budget, entry.now, sent, metered.usage);
+            // An earlier refusal to mark this thread read no longer holds: it leaves the
+            // queue, so the row does not show it again.
+            let refused: Vec<_> = write_queue::rejected_before(&storage.state, entry.id)?
+                .into_iter()
+                .filter(|old| {
+                    matches!(
+                        Mutation::parse(&old.payload),
+                        Some(Mutation::MarkThreadRead { thread_id: ref t, .. }) if *t == thread_id
+                    )
+                })
+                .map(|old| old.id)
+                .collect();
             let response = Response::ThreadMarkedRead {
                 marked_thread_id: thread_id,
                 observed_revision,
             };
             write_queue::confirm(storage, entry.id, response)?;
+            if !refused.is_empty() {
+                write_queue::enqueue_all_and_remove(&storage.state, Vec::new(), refused)?;
+            }
             sent.changed.inbox.push(key);
             Ok(Flow::Next)
         }

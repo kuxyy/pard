@@ -50,7 +50,9 @@ pub fn parse_workflow_dispatch_yaml(
         }
         let indent = leading_spaces(raw);
         if indent == 0
-            && let Some(rest) = key_value(trimmed, "on").or_else(|| key_value(trimmed, "\"on\""))
+            && let Some(rest) = key_value(trimmed, "on")
+                .or_else(|| key_value(trimmed, "\"on\""))
+                .or_else(|| key_value(trimmed, "'on'"))
         {
             let rest = rest.trim();
             if rest == "workflow_dispatch" {
@@ -58,10 +60,9 @@ pub fn parse_workflow_dispatch_yaml(
                 break;
             }
             if rest.starts_with('[') && rest.ends_with(']') {
-                let inner = &rest[1..rest.len() - 1];
-                dispatchable = inner
-                    .split(',')
-                    .any(|item| unquote(item.trim()) == "workflow_dispatch");
+                dispatchable = flow_items(&rest[1..rest.len() - 1])
+                    .iter()
+                    .any(|item| item == "workflow_dispatch");
                 break;
             }
             // Block under `on:`
@@ -201,6 +202,18 @@ fn parse_one_input(
         }
         if let Some((key, val)) = split_key(trimmed) {
             let val = val.trim();
+            if is_block_scalar(val) {
+                // `description: |` and the like: the lines below are text, never keys, even
+                // when they hold a colon.
+                let (text, next_i) = block_scalar(lines, i + 1, indent, val);
+                match key {
+                    "description" => description = Some(text),
+                    "default" => default = Some(text),
+                    _ => {}
+                }
+                i = next_i;
+                continue;
+            }
             match key {
                 "description" => {
                     if !val.is_empty() {
@@ -222,12 +235,7 @@ fn parse_one_input(
                 }
                 "options" => {
                     if val.starts_with('[') && val.ends_with(']') {
-                        let inner = &val[1..val.len() - 1];
-                        options = inner
-                            .split(',')
-                            .map(|item| unquote(item.trim()))
-                            .filter(|s| !s.is_empty())
-                            .collect();
+                        options = flow_items(&val[1..val.len() - 1]);
                     } else {
                         let (parsed_opts, next_i) = parse_options_list(lines, i + 1, indent);
                         options = parsed_opts;
@@ -375,18 +383,94 @@ fn leading_spaces(line: &str) -> usize {
     line.bytes().take_while(|&b| b == b' ').count()
 }
 
+/// The line without its comment. As in YAML, `#` starts a comment only at the start of the
+/// line or after a space or a tab, and never inside a quoted scalar: `default: foo#bar` keeps
+/// its value, `description: PR #123` does not (quote it to keep the `#`).
 fn strip_comment(line: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
+    let mut quote: Option<char> = None;
+    let mut prev: Option<char> = None;
     for (idx, ch) in line.char_indices() {
-        match ch {
-            '\'' if !in_double => in_single = !in_single,
-            '"' if !in_single => in_double = !in_double,
-            '#' if !in_single && !in_double => return &line[..idx],
-            _ => {}
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            // A quote opens a scalar only where one can start (`it's` is plain text).
+            (None, '\'' | '"')
+                if prev.is_none_or(|p| matches!(p, ' ' | '\t' | '[' | ',' | ':' | '-')) =>
+            {
+                quote = Some(ch);
+            }
+            (None, '#') if prev.is_none_or(|p| p == ' ' || p == '\t') => return &line[..idx],
+            (None, _) => {}
         }
+        prev = Some(ch);
     }
     line
+}
+
+/// The items of a flow sequence's inside (`a, "b, c", 'd'`), unquoted; a comma inside quotes
+/// stays in its item.
+fn flow_items(inner: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for ch in inner.chars() {
+        match (quote, ch) {
+            (Some(q), c) if c == q => {
+                quote = None;
+                current.push(ch);
+            }
+            (Some(_), _) => current.push(ch),
+            (None, '\'' | '"') if current.trim().is_empty() => {
+                quote = Some(ch);
+                current.push(ch);
+            }
+            (None, ',') => items.push(std::mem::take(&mut current)),
+            (None, _) => current.push(ch),
+        }
+    }
+    items.push(current);
+    items
+        .iter()
+        .map(|item| unquote(item))
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+/// Whether a value starts a block scalar (`|`, `>`, with chomping or indentation indicators).
+fn is_block_scalar(val: &str) -> bool {
+    let mut chars = val.chars();
+    matches!(chars.next(), Some('|' | '>'))
+        && chars.all(|c| matches!(c, '-' | '+') || c.is_ascii_digit())
+}
+
+/// The text of a block scalar whose key sits at `key_indent`, and the index of the first line
+/// after it. Its lines are kept as written (no comment is stripped from them); `|` keeps the
+/// line breaks and `>` folds them into spaces.
+fn block_scalar(
+    lines: &[&str],
+    start: usize,
+    key_indent: usize,
+    indicator: &str,
+) -> (String, usize) {
+    let mut text: Vec<&str> = Vec::new();
+    let mut i = start;
+    while i < lines.len() {
+        let line = lines[i];
+        if !line.trim().is_empty() && leading_spaces(line) <= key_indent {
+            break;
+        }
+        text.push(line.trim());
+        i += 1;
+    }
+    while text.last().is_some_and(|line| line.is_empty()) {
+        text.pop();
+    }
+    let joined = if indicator.starts_with('>') {
+        text.join(" ")
+    } else {
+        text.join("\n")
+    };
+    (joined, i)
 }
 
 fn split_key(trimmed: &str) -> Option<(&str, &str)> {

@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::clock::Timestamp;
-use crate::db::{DbError, Writer};
+use crate::db::{DbError, Storage};
 use crate::model::RepoRef;
 use crate::prs::{
     ActionsJobRef, AuthorClass, CheckRollupState, CheckStepInfo, PrFact, classify_pr_author,
@@ -39,7 +39,7 @@ use super::model::{
     CheckSignalState, FailedCheckDetail, InboxReason, PrAlertInput, PrCheckAlertInput,
     RunAlertInput, RunAlertKind, local_row_key,
 };
-use super::store::{ingest_pr_alert, ingest_pr_check, ingest_run_alert};
+use super::store::{CheckEpisodes, ingest_pr_alert, ingest_pr_check, ingest_run_alert};
 
 /// Who the viewer is and which logins are agents, for author classification.
 #[derive(Debug, Clone, Default)]
@@ -70,20 +70,25 @@ impl Audience {
 
 /// Feeds new PR facts, the changed PRs' rollups and the changed run transitions into the Inbox.
 /// Returns the Inbox rows it raised, refreshed or retired.
+///
+/// Check failure episodes live in `state.db` (`CheckEpisodes`): read before the `cache.db`
+/// transaction and saved after it, so each transaction stays on one file.
 pub(crate) fn apply(
-    cache: &Writer,
+    storage: &Storage,
     changed: &Changed,
     audience: Audience,
 ) -> Result<Changed, DbError> {
     let changed_prs: BTreeSet<String> = changed.pull_requests.iter().cloned().collect();
     let transitions: BTreeSet<String> = changed.actions_transitions.iter().cloned().collect();
     let runs: BTreeSet<String> = changed.actions_runs.iter().cloned().collect();
-    cache.call(move |c| {
+    let episodes = CheckEpisodes::load(&storage.state)?;
+    let (out, episodes) = storage.cache.call(move |c| {
+        let mut episodes = episodes;
         let tx = c.transaction()?;
         let mut rows = Vec::new();
-        consume_pr_facts(&tx, &audience, &mut rows)?;
+        consume_pr_facts(&tx, &audience, &mut episodes, &mut rows)?;
         for pr_id in &changed_prs {
-            sample_pr_rollup(&tx, &audience, pr_id, &mut rows)?;
+            sample_pr_rollup(&tx, &audience, &mut episodes, pr_id, &mut rows)?;
         }
         for key in &transitions {
             apply_run_transition(&tx, key, &mut rows)?;
@@ -97,8 +102,10 @@ pub(crate) fn apply(
             ..Changed::default()
         };
         out.dedup();
-        Ok(out)
-    })
+        Ok((out, episodes))
+    })?;
+    episodes.save(&storage.state)?;
+    Ok(out)
 }
 
 /// The PR fields the Inbox needs, read from `cache.db`'s `pull_request`.
@@ -152,6 +159,7 @@ fn non_empty(value: &str) -> Option<String> {
 fn consume_pr_facts(
     tx: &Connection,
     audience: &Audience,
+    episodes: &mut CheckEpisodes,
     rows: &mut Vec<String>,
 ) -> rusqlite::Result<()> {
     // Who reviews and whose PR it is are unknown until the viewer is: decide nothing yet.
@@ -170,7 +178,7 @@ fn consume_pr_facts(
     for (key, payload) in facts {
         // A payload this build cannot read is skipped once, like any other decided fact.
         let decided = match serde_json::from_str::<PrFact>(&payload) {
-            Ok(fact) => ingest_fact(tx, audience, fact, rows)? == Decision::Decided,
+            Ok(fact) => ingest_fact(tx, audience, episodes, fact, rows)? == Decision::Decided,
             Err(_) => true,
         };
         if !decided {
@@ -194,6 +202,7 @@ enum Decision {
 fn ingest_fact(
     tx: &Connection,
     audience: &Audience,
+    episodes: &mut CheckEpisodes,
     fact: PrFact,
     rows: &mut Vec<String>,
 ) -> rusqlite::Result<Decision> {
@@ -314,6 +323,7 @@ fn ingest_fact(
             let failed_step = failed_step_of(tx, &pr.repo, &head_oid, &context_key)?;
             ingest_pr_check(
                 tx,
+                episodes,
                 PrCheckAlertInput {
                     repo: pr.repo,
                     repo_id: non_empty(&pr.repo_id),
@@ -401,10 +411,12 @@ fn first_failed_check(
 /// retired, and the episodes of those heads closed.
 fn retire_check_alerts(
     tx: &Connection,
+    episodes: &mut CheckEpisodes,
     pr_id: &str,
     keep_head: Option<&str>,
     rows: &mut Vec<String>,
 ) -> rusqlite::Result<()> {
+    episodes.close_heads(pr_id, keep_head);
     let reason = InboxReason::CheckFailed;
     let keys: Vec<String> = {
         let mut stmt = tx.prepare_cached(
@@ -430,6 +442,7 @@ fn retire_check_alerts(
 fn sample_pr_rollup(
     tx: &Connection,
     audience: &Audience,
+    episodes: &mut CheckEpisodes,
     pr_id: &str,
     rows: &mut Vec<String>,
 ) -> rusqlite::Result<()> {
@@ -438,10 +451,10 @@ fn sample_pr_rollup(
     };
     if pr.state != "open" {
         // Merged or closed: its checks no longer need anyone.
-        return retire_check_alerts(tx, pr_id, None, rows);
+        return retire_check_alerts(tx, episodes, pr_id, None, rows);
     }
     // A new head detaches the old head's failure.
-    retire_check_alerts(tx, pr_id, Some(&pr.head_oid), rows)?;
+    retire_check_alerts(tx, episodes, pr_id, Some(&pr.head_oid), rows)?;
     if !audience.watches_checks_of(&pr) || pr.head_oid.is_empty() {
         return Ok(());
     }
@@ -465,6 +478,7 @@ fn sample_pr_rollup(
     };
     rows.extend(ingest_pr_check(
         tx,
+        episodes,
         PrCheckAlertInput {
             repo: pr.repo,
             repo_id: non_empty(&pr.repo_id),
@@ -479,7 +493,7 @@ fn sample_pr_rollup(
     )?);
     if recovered {
         // The failure is fixed: its alert no longer needs the viewer.
-        retire_check_alerts(tx, pr_id, None, rows)?;
+        retire_check_alerts(tx, episodes, pr_id, None, rows)?;
     }
     Ok(())
 }

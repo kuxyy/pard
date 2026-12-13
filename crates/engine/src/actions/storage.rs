@@ -15,6 +15,7 @@ use super::model::{
 use crate::clock::Timestamp;
 use crate::db::{DbError, Reader, Writer};
 use crate::model::RepoRef;
+use crate::replica::write_queue::{self, MutationId};
 
 /// Upserts workflows for a repository in `cache.db`, returning the changed store keys (`repo:id`).
 pub(crate) fn upsert_workflows(
@@ -118,6 +119,8 @@ pub(crate) fn upsert_runs(
 
             let mut should_write = false;
             let mut transitioned = false;
+            // Only `last_active_observed_at` moves: an unchanged active run seen again.
+            let mut observed_only = false;
 
             match existing {
                 None => {
@@ -169,13 +172,33 @@ pub(crate) fn upsert_runs(
                             incoming.last_active_observed_at = prev.last_active_observed_at;
                         }
 
-                        if status_changed || metadata_changed || incoming.status.is_active() {
+                        if status_changed || metadata_changed {
                             should_write = true;
+                        } else if incoming.status.is_active() {
+                            observed_only = true;
                         }
                     }
                 }
             }
 
+            if observed_only {
+                // Nothing the UI shows changed: keep the fresh observation for the stuck check
+                // without reporting the run, so a steady active run costs no IPC fetch.
+                tx.execute(
+                    "UPDATE actions_run SET last_active_observed_at = ?1
+                     WHERE repo = ?2 AND id = ?3",
+                    params![incoming.last_active_observed_at, repo_str, id_i64],
+                )?;
+                evaluate_run_transitions_tx(
+                    &tx,
+                    &incoming,
+                    observed_at,
+                    transitioned,
+                    stuck_deferred.contains(&incoming.id),
+                    &mut changed_transitions,
+                )?;
+                continue;
+            }
             if !should_write {
                 continue;
             }
@@ -271,19 +294,26 @@ fn evaluate_run_transitions_tx(
         RunTransition::key_for(&run.repo, run.id, run.attempt, RunTransitionKind::Stuck);
 
     if run.status.is_completed() {
-        // Clear any stuck transition for this run (including earlier attempts).
-        let cleared = tx.execute(
+        // Clear any stuck transition for this run (including earlier attempts), and report
+        // each one cleared by its own key: an attempt-1 stuck alert retires when attempt 2
+        // completes.
+        let mut stmt = tx.prepare(
             "UPDATE actions_run_transition
              SET active = 0
-             WHERE repo = ?1 AND run_id = ?2 AND kind = 'stuck' AND active != 0",
-            params![
-                run.repo.full_name(),
-                i64::try_from(run.id).unwrap_or(i64::MAX),
-            ],
+             WHERE repo = ?1 AND run_id = ?2 AND kind = 'stuck' AND active != 0
+             RETURNING key",
         )?;
-        if cleared > 0 {
-            changed_transitions.push(stuck_key.clone());
-        }
+        let cleared = stmt
+            .query_map(
+                params![
+                    run.repo.full_name(),
+                    i64::try_from(run.id).unwrap_or(i64::MAX),
+                ],
+                |r| r.get::<_, String>(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        changed_transitions.extend(cleared);
 
         if run.conclusion.is_some_and(RunConclusion::is_failure) {
             let failed_key =
@@ -769,65 +799,115 @@ pub(crate) fn read_run_transitions(
     })
 }
 
-/// Persists or updates an Actions command's acceptance status in `state.db`.
-pub(crate) fn save_command_status(
+fn command_state_sql(state: &ActionsCommandState) -> (&'static str, Option<String>) {
+    match state {
+        ActionsCommandState::Pending => ("pending", None),
+        ActionsCommandState::Accepted => ("accepted", None),
+        ActionsCommandState::Rejected { reason } => ("rejected", Some(reason.clone())),
+        ActionsCommandState::Unknown { reason } => ("unknown", Some(reason.clone())),
+    }
+}
+
+fn insert_command_status_tx(
+    conn: &Connection,
+    status: &ActionsCommandStatus,
+) -> Result<(), rusqlite::Error> {
+    let (state_str, reason) = command_state_sql(&status.state);
+    conn.execute(
+        "INSERT INTO actions_command_status
+             (action_id, repo, workflow_id, run_id, attempt, kind, state, reason, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT (action_id) DO UPDATE SET
+             state = excluded.state,
+             reason = excluded.reason,
+             updated_at = excluded.updated_at",
+        params![
+            status.action_id,
+            status.repo.full_name(),
+            status
+                .workflow_id
+                .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
+            status.run_id.map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
+            status.attempt.map(i64::from),
+            status.kind.as_str(),
+            state_str,
+            reason,
+            status.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn update_command_state_tx(
+    conn: &Connection,
+    action_id: i64,
+    new_state: &ActionsCommandState,
+    updated_at: Option<Timestamp>,
+) -> Result<(), rusqlite::Error> {
+    let (state_str, reason) = command_state_sql(new_state);
+    conn.execute(
+        "UPDATE actions_command_status
+         SET state = ?1, reason = ?2, updated_at = COALESCE(?3, updated_at)
+         WHERE action_id = ?4",
+        params![state_str, reason, updated_at.map(|t| t.0), action_id],
+    )?;
+    Ok(())
+}
+
+/// Queues an Actions command and records its `pending` status in one `state.db` transaction, so
+/// a crash never leaves a queued command without a status or a status without its command.
+/// `status.action_id` is replaced by the new queue entry's id.
+pub(crate) fn enqueue_command(
     state: &Writer,
-    status: ActionsCommandStatus,
-) -> Result<(), DbError> {
-    state.call(move |conn| {
-        let (state_str, reason) = match &status.state {
-            ActionsCommandState::Pending => ("pending", None),
-            ActionsCommandState::Accepted => ("accepted", None),
-            ActionsCommandState::Rejected { reason } => ("rejected", Some(reason.as_str())),
-            ActionsCommandState::Unknown { reason } => ("unknown", Some(reason.as_str())),
-        };
-        conn.execute(
-            "INSERT INTO actions_command_status
-                 (action_id, repo, workflow_id, run_id, attempt, kind, state, reason, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT (action_id) DO UPDATE SET
-                 state = excluded.state,
-                 reason = excluded.reason,
-                 updated_at = excluded.updated_at",
-            params![
-                status.action_id,
-                status.repo.full_name(),
-                status
-                    .workflow_id
-                    .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
-                status.run_id.map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
-                status.attempt.map(i64::from),
-                status.kind.as_str(),
-                state_str,
-                reason,
-                status.updated_at,
-            ],
-        )?;
-        Ok(())
+    payload: String,
+    mut status: ActionsCommandStatus,
+) -> Result<MutationId, DbError> {
+    write_queue::enqueue_and(state, payload, move |tx| {
+        status.action_id = tx.last_insert_rowid();
+        insert_command_status_tx(tx, &status)
     })
 }
 
-/// Updates only the state/reason/timestamp of an existing Actions command status in `state.db`.
-pub(crate) fn update_command_state(
+/// What happens to a command's `write_queue` entry when its outcome is settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueueSettle {
+    /// The entry leaves the queue (accepted, or its outcome is unknown and never replayed).
+    Remove,
+    /// The entry stays as `rejected` with the reason, for the UI.
+    Reject,
+}
+
+/// Settles an Actions command: its `write_queue` entry and its `actions_command_status` change
+/// in one `state.db` transaction, so the two never disagree after a crash. `updated_at` of
+/// `None` keeps the status's time (a crash found on open, before the clock is at hand).
+pub(crate) fn settle_command(
     state: &Writer,
-    action_id: i64,
+    id: MutationId,
+    queue: QueueSettle,
     new_state: ActionsCommandState,
-    updated_at: Timestamp,
+    updated_at: Option<Timestamp>,
 ) -> Result<(), DbError> {
     state.call(move |conn| {
-        let (state_str, reason) = match &new_state {
-            ActionsCommandState::Pending => ("pending", None),
-            ActionsCommandState::Accepted => ("accepted", None),
-            ActionsCommandState::Rejected { reason } => ("rejected", Some(reason.as_str())),
-            ActionsCommandState::Unknown { reason } => ("unknown", Some(reason.as_str())),
-        };
-        conn.execute(
-            "UPDATE actions_command_status
-             SET state = ?1, reason = ?2, updated_at = ?3
-             WHERE action_id = ?4",
-            params![state_str, reason, updated_at.0, action_id],
-        )?;
-        Ok(())
+        let tx = conn.transaction()?;
+        match queue {
+            // The queue's own `remove`, inside this transaction.
+            QueueSettle::Remove => {
+                tx.execute("DELETE FROM write_queue WHERE id = ?1", [id.0])?;
+            }
+            QueueSettle::Reject => {
+                let reason = match &new_state {
+                    ActionsCommandState::Rejected { reason }
+                    | ActionsCommandState::Unknown { reason } => reason.clone(),
+                    ActionsCommandState::Pending | ActionsCommandState::Accepted => String::new(),
+                };
+                tx.execute(
+                    "UPDATE write_queue SET state = 'rejected', error = ?2 WHERE id = ?1",
+                    params![id.0, reason],
+                )?;
+            }
+        }
+        update_command_state_tx(&tx, id.0, &new_state, updated_at)?;
+        tx.commit()
     })
 }
 

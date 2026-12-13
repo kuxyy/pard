@@ -569,3 +569,40 @@ async fn replayed_facts_after_restarts_keep_one_alert_and_its_read_state() {
     titles.sort();
     assert_eq!(titles, ["PR #50", "PR #51"]);
 }
+
+#[tokio::test]
+async fn a_pr_closed_and_reopened_on_the_same_failing_head_raises_a_new_occurrence() {
+    let (engine, github, clock, _dir) = setup().await;
+    let pr = make_pr(30, "kuxyy", CheckRollupState::Failure);
+    github.put_pr(pr.clone());
+    engine.advance(Attention::Focused).await;
+    let first = alerts(&engine, &InboxReason::CheckFailed);
+    assert_eq!(first.len(), 1);
+
+    // Closed: its checks no longer need anyone.
+    let mut closed = pr.clone();
+    closed.state = PrState::Closed;
+    closed.closed_at = Some("2026-12-12T12:05:00Z".into());
+    closed.updated_at = "2026-12-12T12:05:00Z".into();
+    github.put_pr(closed);
+    clock.advance(NEXT_READ_MS);
+    engine.advance(Attention::Focused).await;
+    assert!(alerts(&engine, &InboxReason::CheckFailed).is_empty());
+
+    // Reopened on the same head, still failing: a new episode, not the old one.
+    let mut reopened = pr;
+    reopened.updated_at = "2026-12-12T12:10:00Z".into();
+    github.put_pr(reopened);
+    clock.advance(NEXT_READ_MS);
+    engine.advance(Attention::Focused).await;
+    let again = alerts(&engine, &InboxReason::CheckFailed);
+    assert_eq!(
+        again.len(),
+        1,
+        "the failure needs the viewer again: {again:?}"
+    );
+    assert_ne!(
+        again[0].key, first[0].key,
+        "a new occurrence after the close"
+    );
+}
