@@ -9,9 +9,10 @@ use super::{
     BatchItemMutation, BatchItemResults, BoxFuture, COMMENTS_PER_PAGE, CommentEdit, CommentsPage,
     CommentsQuery, Conditional, CreatedIssueQuery, Github, GithubError, ISSUES_PER_PAGE,
     IssueAssigneeChange, IssueCommentsQuery, IssueEdit, IssueLabelChange, IssuesPage, IssuesQuery,
-    ItemFieldChange, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksPage, LinksQuery, MUTATION_POINTS,
-    Metered, NewComment, NewIssue, PROJECT_ITEMS_PER_PAGE, PostedComment, ProjectAdd,
-    ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource, Usage, Viewer,
+    ItemFieldChange, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksBatch, LinksBatchItem, LinksPage,
+    LinksQuery, MUTATION_POINTS, Metered, NewComment, NewIssue, PROJECT_ITEMS_PER_PAGE,
+    PostedComment, ProjectAdd, ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource,
+    Usage, Viewer,
 };
 use super::{
     CreatedProject, CreatedProjectQuery, DeleteRefRequest, FieldOptions, MergePrRequest, NewField,
@@ -854,9 +855,54 @@ impl Github for FakeGithub {
             let usage = Usage::graphql(LINKS_PAGE_POINTS);
             self.charge("list_issue_links", usage);
             let page = self
-                .links_page(&query)
+                .links_page(&query.repo, query.after.as_deref(), LINKS_PER_PAGE)
                 .ok_or_else(|| GithubError::NotFound(query.repo.full_name()))?;
             Ok(Metered { value: page, usage })
+        })
+    }
+
+    fn list_issue_links_batch(
+        &self,
+        queries: Vec<LinksBatchItem>,
+    ) -> BoxFuture<'_, Result<Metered<LinksBatch>, GithubError>> {
+        Box::pin(async move {
+            const NAME: &str = "list_issue_links_batch";
+            if queries.is_empty() {
+                return Ok(Metered {
+                    value: Vec::new(),
+                    usage: Usage::NONE,
+                });
+            }
+            // A rate limit or a refused token fails the whole query on GitHub, free; a gone or
+            // hidden repository fails only its own alias.
+            let whole = {
+                let state = self.lock();
+                queries
+                    .iter()
+                    .filter_map(|q| state.failing.get(&q.repo))
+                    .find(|error| fails_the_whole_query(error))
+                    .cloned()
+            };
+            if let Some(error) = whole {
+                self.charge(NAME, Usage::NONE);
+                return Err(error);
+            }
+            let usage = super::links_batch_usage(&queries);
+            self.charge(NAME, usage);
+            let value = queries
+                .into_iter()
+                .map(|q| {
+                    let failing = self.lock().failing.get(&q.repo).cloned();
+                    let page = match failing {
+                        Some(error) => Err(error),
+                        None => self
+                            .links_page(&q.repo, q.after.as_deref(), q.page_size() as usize)
+                            .ok_or_else(|| GithubError::NotFound(q.repo.full_name())),
+                    };
+                    (q.repo, page)
+                })
+                .collect();
+            Ok(Metered { value, usage })
         })
     }
 
@@ -2326,6 +2372,19 @@ impl State {
     }
 }
 
+/// Whether a scripted read failure fails a whole aliased GraphQL query, as GitHub does for a
+/// rate limit, a refused token or a lost connection, rather than one repository's alias.
+fn fails_the_whole_query(error: &GithubError) -> bool {
+    matches!(
+        error,
+        GithubError::RateLimited { .. }
+            | GithubError::Unauthorized
+            | GithubError::Network(_)
+            | GithubError::NoAnswer(_)
+            | GithubError::GatewayTimeout(_)
+    )
+}
+
 /// A weak ETag over what a page of issues or comments listed, stable across runs.
 fn hash_issue(h: &mut impl std::hash::Hasher, i: &RemoteIssue) {
     use std::hash::Hash;
@@ -2504,25 +2563,22 @@ impl FakeGithub {
         Some(etag)
     }
 
-    fn links_page(&self, query: &LinksQuery) -> Option<LinksPage> {
+    /// `size` open issues of `repo` with their links, from the cursor `after` (an index).
+    fn links_page(&self, repo: &RepoRef, after: Option<&str>, size: usize) -> Option<LinksPage> {
         let state = self.lock();
-        let repo = state.repos.get(&query.repo)?;
+        let repo = state.repos.get(repo)?;
         let open: Vec<&RemoteIssue> = repo
             .issues
             .values()
             .filter(|i| i.state == IssueState::Open)
             .collect();
-        let start: usize = query
-            .after
-            .as_deref()
-            .and_then(|a| a.parse().ok())
-            .unwrap_or(0);
-        let end = start.saturating_add(LINKS_PER_PAGE);
+        let start: usize = after.and_then(|a| a.parse().ok()).unwrap_or(0);
+        let end = start.saturating_add(size);
         Some(LinksPage {
             issues: open
                 .iter()
                 .skip(start)
-                .take(LINKS_PER_PAGE)
+                .take(size)
                 .map(|i| {
                     repo.links
                         .get(&i.node_id)

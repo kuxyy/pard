@@ -1009,14 +1009,15 @@ pub(crate) fn has_cursor(
     })
 }
 
-/// Whether `cache.db` holds at least one open issue of the repository `repo` (its full name).
-pub(crate) fn has_open_issue(cache: &Writer, repo: String) -> Result<bool, DbError> {
+/// How many open issues of the repository `repo` (its full name) `cache.db` holds.
+pub(crate) fn open_issue_count(cache: &Writer, repo: String) -> Result<usize, DbError> {
     cache.call(move |c| {
         c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM issue WHERE repo = ?1 AND state = ?2)",
+            "SELECT COUNT(*) FROM issue WHERE repo = ?1 AND state = ?2",
             params![repo, IssueState::Open.as_str()],
-            |r| r.get(0),
+            |r| r.get::<_, i64>(0),
         )
+        .map(|count| usize::try_from(count).unwrap_or(0))
     })
 }
 

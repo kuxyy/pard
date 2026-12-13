@@ -78,7 +78,14 @@ impl Sources {
                     .map(|p| Scope::ProjectItems(p.clone())),
             )
             .chain(repos.clone().map(|r| Scope::Comments(r.clone())))
-            .chain(repos.clone().map(|r| Scope::Links(r.clone())))
+            // One batched read for the links of every chosen repository (Issue #31): GitHub
+            // charges an aliased query by the issues it asks for, not by repository.
+            .chain((!self.repos.is_empty()).then(|| {
+                let mut all = self.repos.clone();
+                all.sort();
+                all.dedup();
+                Scope::Links(all)
+            }))
             .chain(repos.clone().map(|r| Scope::PullRequests(r.clone())))
             // One batched read for the head checks of every chosen repository (`nodes(ids:)` is
             // global by node id), like the account's notifications.
@@ -1861,8 +1868,9 @@ mod tests {
             // 7 pages, the Project probe its first read starts with, 1 notifications page, the
             // first page of releases, tags and milestones (milestone 10), the Actions reads
             // (workflows, runs, in-progress runs, queued runs), which the progress leaves out,
-            // and the PR probe and one PR list page (milestone 7).
-            Usage::rest(12 + 4 + 1).plus(Usage::graphql(3 * github::LINKS_PAGE_POINTS + 1)),
+            // and the PR probe and one PR list page (milestone 7). The links read sizes its last
+            // page by the 50 open issues the cache still expects: 1 point (Issue #31).
+            Usage::rest(12 + 4 + 1).plus(Usage::graphql(2 * github::LINKS_PAGE_POINTS + 1 + 1)),
             "progress costs no call"
         );
 

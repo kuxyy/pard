@@ -31,14 +31,15 @@ use engine::github::{
     Conditional, CreatedIssueQuery, CreatedProject, CreatedProjectQuery, DeleteRefRequest,
     FakeGithub, FieldOptions, GenerateNotesInput, GeneratedNotesResponse, Github, GithubError,
     IssueAssigneeChange, IssueCommentsQuery, IssueEdit, IssueLabelChange, IssuesPage, IssuesQuery,
-    ItemFieldChange, LinksPage, LinksQuery, MergePrRequest, Metered, MilestoneCandidatesQuery,
-    MilestonesPage, MilestonesQuery, NewComment, NewField, NewIssue, NewPrReview, NewProject,
-    NewReleaseDraft, NotificationsQuery, NotificationsResponse, PostedComment,
-    PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, ProjectAdd, ProjectItemsPage,
-    ProjectItemsQuery, PullRequestsPage, PullRequestsQuery, RateReading, ReleasePatch,
-    ReleasesPage, ReleasesQuery, RepositoryLink, RerunWorkflowCall, RunJobsPage, RunJobsQuery,
-    SignedHeadResponse, SignedRangeResponse, SubmittedPrReview, TagsPage, TagsQuery, Usage, Viewer,
-    WorkflowDispatchCall, WorkflowRunsPage, WorkflowRunsQuery, WorkflowsPage, WorkflowsQuery,
+    ItemFieldChange, LinksBatch, LinksBatchItem, LinksPage, LinksQuery, MergePrRequest, Metered,
+    MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, NewComment, NewField, NewIssue,
+    NewPrReview, NewProject, NewReleaseDraft, NotificationsQuery, NotificationsResponse,
+    PostedComment, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, ProjectAdd,
+    ProjectItemsPage, ProjectItemsQuery, PullRequestsPage, PullRequestsQuery, RateReading,
+    ReleasePatch, ReleasesPage, ReleasesQuery, RepositoryLink, RerunWorkflowCall, RunJobsPage,
+    RunJobsQuery, SignedHeadResponse, SignedRangeResponse, SubmittedPrReview, TagsPage, TagsQuery,
+    Usage, Viewer, WorkflowDispatchCall, WorkflowRunsPage, WorkflowRunsQuery, WorkflowsPage,
+    WorkflowsQuery,
 };
 use engine::inbox::RemoteNotification;
 use engine::model::{
@@ -117,17 +118,20 @@ const ALLOWED: &[Allowed] = &[
                  repositories via nodes(ids:) (up to 50 PRs per point, issue #28)",
     },
     Allowed {
-        calls: &["list_issue_links"],
+        calls: &["list_issue_links_batch"],
         max_per_call: Usage {
             graphql_points: 2,
             rest_requests: 0,
         },
-        scopes: REPOS,
+        // Two aliased queries of 100 issues each read the 10 repositories' 20 open issues.
+        scopes: 2,
         focused_ms: 10 * MINUTE,
         background_ms: 60 * MINUTE,
         reason: "linking a sub-issue or dependency moves no date and the issue does not come \
                  back in the `since` list (api-proof.md, part 1): no REST probe is proven, so \
-                 every open issue's links are read again (2 points per 100 issues)",
+                 every open issue's links are read again, batched across repositories and \
+                 sized by the cached open issues (ceil(sum(first) / 50) points per query, at \
+                 most 100 issues and 2 points per query, issue #31 Proof C)",
     },
     Allowed {
         calls: &["probe_project", "list_project_items"],
@@ -164,7 +168,7 @@ const EXPECTED: &[&str] = &[
     "list_issues",
     "list_issue_comments",
     "probe_project",
-    "list_issue_links",
+    "list_issue_links_batch",
     "list_notifications",
     "list_releases",
     "list_tags",
@@ -196,7 +200,7 @@ fn reader_of(call: &str) -> &str {
         "list_issues" => "issues",
         "list_issue_comments" => "comments",
         "probe_project" | "list_project_items" => "project_items",
-        "list_issue_links" => "links",
+        "list_issue_links" | "list_issue_links_batch" => "links",
         "list_notifications" => "notifications",
         "list_releases" => "releases",
         "list_tags" => "tags",
@@ -253,6 +257,7 @@ impl Github for Recording {
         probe_project(project_id: String, etag: Option<String>) -> Conditional<()>;
         list_available(after: Option<String>) -> AvailablePage;
         list_issue_links(query: LinksQuery) -> LinksPage;
+        list_issue_links_batch(queries: Vec<LinksBatchItem>) -> LinksBatch;
         set_item_field(change: ItemFieldChange) -> RemoteProjectItem;
         edit_issue(edit: IssueEdit) -> RemoteIssue;
         set_issue_state(issue_id: String, state: IssueState) -> RemoteIssue;
