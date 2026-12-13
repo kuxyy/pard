@@ -31,6 +31,7 @@ import {
 } from "./new-project.ts";
 import { ProjectMapping } from "./ProjectMapping.tsx";
 import { EmptyState } from "./EmptyState.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 type Load =
   | { name: "loading" }
@@ -393,13 +394,21 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
         )}
         <span className="spacer" />
         {onBack && (
-          <button type="button" className="button secondary" onClick={onBack}>
-            Back <kbd className="key">Esc</kbd>
-          </button>
+          <Tooltip label="Back" keys={["Esc"]}>
+            {(trigger) => (
+              <button type="button" className="button secondary" onClick={onBack} {...trigger}>
+                Back
+              </button>
+            )}
+          </Tooltip>
         )}
-        <button type="button" className="button primary" onClick={() => void save()} data-command="Save sources">
-          Save <kbd className="key">↵</kbd>
-        </button>
+        <Tooltip label="Save" keys={["↵"]}>
+          {(trigger) => (
+            <button type="button" className="button primary" onClick={() => void save()} data-command="Save sources" {...trigger}>
+              Save
+            </button>
+          )}
+        </Tooltip>
       </footer>
     </>
   );

@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc } from "./tauri-mock.ts";
+import { expectHint } from "./tooltip.ts";
 
 const REPO = "kuxyy/pard";
 
@@ -242,17 +243,17 @@ test("the empty run detail stays inside its pane and a narrow window never scrol
   expect(badge.x + badge.width).toBeLessThanOrEqual(list.x + list.width + 0.5);
 });
 
-test("shortcut hints are key chips and a dispatch input is described by its note and error", async ({ page }) => {
+test("shortcut hints are key chips, in the buttons' tooltips, and a dispatch input is described by its note and error", async ({ page }) => {
   await start(page);
   const header = page.locator(".actions-header");
   await expect(header.locator("kbd.key")).toHaveText(["J", "K", "Enter", "Esc"]);
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
-  await expect(page.getByRole("button", { name: "Run workflow D" })).toBeVisible();
+  await expectHint(page, page.getByRole("button", { name: "Run workflow" }), "Run workflowD");
   await page.keyboard.press("d");
   const form = page.getByRole("form", { name: "Run Deploy" });
-  await expect(form.getByRole("button", { name: "Run workflow Enter" })).toBeVisible();
-  await expect(form.getByRole("button", { name: "Cancel Esc" })).toBeVisible();
+  await expectHint(page, form.getByRole("button", { name: "Run workflow" }), "Run workflowEnter");
+  await expectHint(page, form.getByRole("button", { name: "Cancel" }), "CancelEsc");
   const target = form.getByLabel("target (required)");
   await expect(target).toHaveAccessibleDescription("Where to deploy");
   await form.getByRole("button", { name: /Run workflow/ }).click();

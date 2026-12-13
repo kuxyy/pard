@@ -14,6 +14,7 @@ import { writeNote, type FieldRole } from "./field-edit.ts";
 import { hasEdits } from "./issue-edit.ts";
 import { IssueEditor } from "./IssueEditor.tsx";
 import { LinkedPullRequests } from "./LinkedPullRequests.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 import type { PullRequest } from "../store/store.ts";
 
 interface Props {
@@ -51,9 +52,13 @@ const PLUGINS = [remarkGfm];
 const HTML_PLUGINS = [rehypeRaw, rehypeSanitize];
 const COMPONENTS: Components = {
   a: ({ href, children }) => (
-    <a href={href} title={href} onClick={(e: MouseEvent) => e.preventDefault()}>
-      {children}
-    </a>
+    <Tooltip label={href}>
+      {(trigger) => (
+        <a href={href} onClick={(e: MouseEvent) => e.preventDefault()} {...trigger}>
+          {children}
+        </a>
+      )}
+    </Tooltip>
   ),
 };
 const MARKDOWN: MarkdownSetup = { remarkPlugins: PLUGINS, rehypePlugins: HTML_PLUGINS, components: COMPONENTS };
@@ -138,15 +143,19 @@ export function IssueDetail({
             <h1 className="detail-title">{issue.title}</h1>
             <p className="detail-meta">
               <span className={issue.state === "Open" ? "state-badge open" : "state-badge closed"}>{issue.state}</span>
-              <button
-                type="button"
-                className="button tertiary state-toggle"
-                aria-keyshortcuts="Shift+C"
-                onClick={onToggleState}
-              >
-                {issue.state === "Open" ? "Close issue" : "Reopen issue"} <kbd className="key">Shift</kbd>
-                <kbd className="key">C</kbd>
-              </button>
+              <Tooltip label={issue.state === "Open" ? "Close issue" : "Reopen issue"} keys={["Shift", "C"]}>
+                {(trigger) => (
+                  <button
+                    type="button"
+                    className="button tertiary state-toggle"
+                    aria-keyshortcuts="Shift+C"
+                    onClick={onToggleState}
+                    {...trigger}
+                  >
+                    {issue.state === "Open" ? "Close issue" : "Reopen issue"}
+                  </button>
+                )}
+              </Tooltip>
               {issueNote !== null && (
                 <span className={`write-note inline ${issueNote.kind}`} role={issueNote.kind === "refused" ? "alert" : "status"}>
                   <span className={`write-mark ${issueNote.kind}`} aria-hidden="true" />
@@ -295,12 +304,18 @@ function Field({ name, edit, onChange, children }: {
     <div className="side-field">
       <span className="side-name">
         {onChange ? (
-          <button type="button" className="side-edit" data-edit={edit}
-            aria-label={`Change ${name.toLowerCase()}`} aria-haspopup="dialog"
-            aria-keyshortcuts={edit === "Labels" ? "L" : "A"}
-            onClick={(e) => onChange(e.currentTarget)}>
-            {name} <kbd className="key">{edit === "Labels" ? "L" : "A"}</kbd>
-          </button>
+          <Tooltip label={`Change ${name.toLowerCase()}`} keys={[edit === "Labels" ? "L" : "A"]}>
+            {(trigger) => (
+              <button type="button" className="side-edit" data-edit={edit}
+                aria-label={`Change ${name.toLowerCase()}`} aria-haspopup="dialog"
+                aria-keyshortcuts={edit === "Labels" ? "L" : "A"}
+                onClick={(e) => onChange(e.currentTarget)}
+                {...trigger}
+              >
+                {name}
+              </button>
+            )}
+          </Tooltip>
         ) : name}
       </span>
       <span className="side-value">
@@ -330,7 +345,11 @@ function Links({ name, links, onOpen }: { name: string; links: Related[]; onOpen
                 onClick={() => l.key !== null && onOpen(l.key)}
               >
                 <span className="mono secondary">{l.key.slice(l.key.indexOf("/") + 1)}</span>
-                <span className={l.state === "Closed" ? "side-link-title closed" : "side-link-title"}>{l.title}</span>
+                <Tooltip label={l.title ?? undefined} truncated>
+                  {(trigger) => (
+                    <span className={l.state === "Closed" ? "side-link-title closed" : "side-link-title"} {...trigger}>{l.title}</span>
+                  )}
+                </Tooltip>
               </button>
             </li>
           ),

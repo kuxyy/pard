@@ -12,6 +12,7 @@ import {
   tokenRgb,
   snap,
 } from "./tauri-mock.ts";
+import { expectHint } from "./tooltip.ts";
 
 // S and P set the status and priority of an issue in its first chosen Project (docs/prd.md ›
 // Keyboard), shown at once and sent by the engine in the background (ADR-0005).
@@ -193,7 +194,7 @@ test("a change GitHub refused goes back, and the row and the detail say why", as
   await emit(page, "changed", { entity: "ProjectItems", ids: ["PVTI_PVT_roadmap_1"] });
   await expect(selected(page)).toHaveAttribute("aria-description", `Todo. GitHub refused the change: ${reason}`);
   const mark = selected(page).locator(".write-mark.refused");
-  await expect(mark).toHaveAttribute("title", `GitHub refused the change: ${reason}`);
+  await expectHint(page, mark, `GitHub refused the change: ${reason}`);
   expect(await mark.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(await tokenRgb(page, "--danger"));
 
   await page.keyboard.press("Enter");

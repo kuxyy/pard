@@ -154,8 +154,8 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   const side = d.getByRole("complementary", { name: "Fields" });
   await expect(side).toContainText("StatusIn progress");
   await expect(side).toContainText("PriorityP0");
-  await expect(side).toContainText("Labels Lbugengineno color");
-  await expect(side).toContainText("Assignees AoctocatKkuxyy");
+  await expect(side).toContainText("Labelsbugengineno color");
+  await expect(side).toContainText("AssigneesoctocatKkuxyy");
   // Each label has a dot in its GitHub color; one without a color takes a muted token.
   const dots = side.locator(".label .label-dot");
   await expect(dots.nth(0)).toHaveCSS("background-color", "rgb(215, 58, 74)");
@@ -362,8 +362,8 @@ test("the detail of an issue without a Project or description says so", async ({
   await expect(d.getByLabel("Description")).toHaveText("No description.");
   await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("StatusNo status");
   await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("PriorityNo priority");
-  await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("Labels LNone");
-  await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("Assignees AUnassigned");
+  await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("LabelsNone");
+  await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("AssigneesUnassigned");
 });
 
 /**
@@ -438,8 +438,8 @@ test("an issue from a repository not chosen shows its mapped fields and each Pro
   await expect(properties).toContainText("StatusRevisão");
   await expect(properties).toContainText("PriorityAlta");
   await expect(properties).toContainText("CycleCiclo 2");
-  await expect(properties).toContainText("Assignees AOoctocat");
-  await expect(properties).toContainText("Labels Linfra");
+  await expect(properties).toContainText("AssigneesOoctocat");
+  await expect(properties).toContainText("Labelsinfra");
   // The icons follow the Project's option meaning and level, not the Portuguese names.
   await expect(properties.locator(".status-icon")).toHaveClass(/in-progress/);
   await expect(properties.locator(".priority-icon")).toHaveClass(/high/);

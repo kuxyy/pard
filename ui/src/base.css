@@ -309,11 +309,6 @@ p {
   line-height: 1.3;
 }
 
-.button.primary .key {
-  background: transparent;
-  color: var(--accent-text);
-}
-
 /* Text field (docs/design.md: 6 px corners, 13 px padding, normal text). */
 .field {
   box-sizing: border-box;
@@ -823,10 +818,6 @@ input.checkbox:focus-visible {
   gap: 5px;
   color: var(--text-primary);
   font-size: 12px;
-}
-
-.button.selection-action .key + .key {
-  margin-left: -2px;
 }
 
 .issue-scroller {

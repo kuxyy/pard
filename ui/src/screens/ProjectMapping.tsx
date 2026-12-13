@@ -9,6 +9,7 @@ import {
   type MappingRole,
   type RoleMapping,
 } from "./sources-list.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 interface Props {
   project: Project;
@@ -82,16 +83,20 @@ export function ProjectMapping({
             />
             {r.canAdd && r.role !== "status" && " "}
             {r.canAdd && r.role !== "status" && (
-              <button
-                type="button"
-                className="mapping-button mapping-add"
-                aria-label={`Add the ${r.label} field`}
-                data-command={`Add the ${r.label} field`}
-                title={`Add the ${r.label} field to this Project on GitHub, with pard's ${ADD_WHAT[r.role]}`}
-                onClick={() => onAdd(r.role as AddableRole)}
-              >
-                Add it
-              </button>
+              <Tooltip label={`Add the ${r.label} field to this Project on GitHub, with pard's ${ADD_WHAT[r.role]}`}>
+                {(trigger) => (
+                  <button
+                    type="button"
+                    className="mapping-button mapping-add"
+                    aria-label={`Add the ${r.label} field`}
+                    data-command={`Add the ${r.label} field`}
+                    onClick={() => onAdd(r.role as AddableRole)}
+                    {...trigger}
+                  >
+                    Add it
+                  </button>
+                )}
+              </Tooltip>
             )}
           </span>
         ))}
@@ -99,22 +104,30 @@ export function ProjectMapping({
           <span className="mapping-separator" aria-hidden="true">
             {" · "}
           </span>
-          <button
-            type="button"
-            className="mapping-button"
-            aria-pressed={autoAdd} data-command="Toggle auto-add"
-            title={autoAddTitle(project, autoAdd, chosenRepos)}
-            onClick={() => onAutoAdd(!autoAdd)}
-          >
-            Auto-add: {autoAdd ? "on" : "off"}
-          </button>
+          <Tooltip label={autoAddTitle(project, autoAdd, chosenRepos)}>
+            {(trigger) => (
+              <button
+                type="button"
+                className="mapping-button"
+                aria-pressed={autoAdd} data-command="Toggle auto-add"
+                onClick={() => onAutoAdd(!autoAdd)}
+                {...trigger}
+              >
+                Auto-add: {autoAdd ? "on" : "off"}
+              </button>
+            )}
+          </Tooltip>
         </span>
         {project.status_options.length > 0 && project.status_set_by_github && (
           <span className="mapping-part">
             <span className="mapping-separator" aria-hidden="true">
               {" · "}
             </span>
-            <span title={SET_BY_GITHUB_TITLE}>Initial status: {setByGithub(project)}</span>
+            <Tooltip label={SET_BY_GITHUB_TITLE}>
+              {(trigger) => (
+                <span {...trigger}>Initial status: {setByGithub(project)}</span>
+              )}
+            </Tooltip>
           </span>
         )}
         {project.status_options.length > 0 && !project.status_set_by_github && (
@@ -151,26 +164,34 @@ export function ProjectMapping({
           GitHub&apos;s auto-add brings in get GitHub&apos;s status.
           {project.status_set_by_github &&
             " GitHub's “Item added to project” sets the initial status; turn it off there to choose it in pard."}{" "}
-          <button
-            type="button"
-            className="mapping-button mapping-link"
-            title="Open this Project's Workflows page on github.com, where GitHub's auto-add is turned on"
-            onClick={() => onOpenWorkflows(url)} data-command="Open GitHub workflows"
-          >
-            GitHub&apos;s auto-add ↗
-          </button>
+          <Tooltip label="Open this Project's Workflows page on github.com, where GitHub's auto-add is turned on">
+            {(trigger) => (
+              <button
+                type="button"
+                className="mapping-button mapping-link"
+                onClick={() => onOpenWorkflows(url)} data-command="Open GitHub workflows"
+                {...trigger}
+              >
+                GitHub&apos;s auto-add ↗
+              </button>
+            )}
+          </Tooltip>
           <span className="mapping-separator" aria-hidden="true">
             {" · "}
           </span>
-          <button
-            type="button"
-            className="mapping-button mapping-link"
-            title="Read this Project's workflows on GitHub again, for a change made there (such as Item added to project turned on or off)"
-            onClick={onRefreshWorkflows}
-            data-command="Refresh GitHub workflows"
-          >
-            Refresh workflows
-          </button>
+          <Tooltip label="Read this Project's workflows on GitHub again, for a change made there (such as Item added to project turned on or off)">
+            {(trigger) => (
+              <button
+                type="button"
+                className="mapping-button mapping-link"
+                onClick={onRefreshWorkflows}
+                data-command="Refresh GitHub workflows"
+                {...trigger}
+              >
+                Refresh workflows
+              </button>
+            )}
+          </Tooltip>
         </p>
       )}
     </>
@@ -297,23 +318,27 @@ function RoleButton({ mapping, noneLabel, heading, title, open, onOpen, onClose,
 
   return (
     <span className="mapping-role">
-      <button
-        ref={button}
-        type="button"
-        className={missing ? "mapping-button missing" : "mapping-button"}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        data-command={`Change ${label.toLowerCase()}`}
-        title={
+      <Tooltip label={
           title ??
           (missing
             ? `No field plays ${label.toLowerCase()} in this Project. Click to pick one; saving works without it.`
             : `Change the field that plays ${label.toLowerCase()}`)
-        }
-        onClick={() => (open ? onClose() : show())}
-      >
-        {label}: {fieldName ?? noneLabel ?? "not found"}
-      </button>
+        }>
+        {(trigger) => (
+          <button
+            ref={button}
+            type="button"
+            className={missing ? "mapping-button missing" : "mapping-button"}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            data-command={`Change ${label.toLowerCase()}`}
+            onClick={() => (open ? onClose() : show())}
+            {...trigger}
+          >
+            {label}: {fieldName ?? noneLabel ?? "not found"}
+          </button>
+        )}
+      </Tooltip>
       {open && (
         <div ref={menu} className="menu mapping-menu" role="menu" aria-label={label} onKeyDown={onMenuKey}>
           <div className="menu-heading">{heading ?? `${label} field`}</div>

@@ -34,6 +34,7 @@ import {
   commandText,
   type RunFocus,
 } from "./actions.ts";
+import { Tooltip } from "./Tooltip.tsx";
 import "./Actions.css";
 
 /** How long typing in the ref field pauses before its dispatch schema is asked for. */
@@ -232,15 +233,23 @@ export function Actions({ sources, store, lastSync, focus = null, onBack }: Prop
                   }}
                 >
                   <span>{w?.name ?? "All workflows"}</span>
-                  {w?.dispatchable && <span className="actions-badge" title="Press D to run">Manual</span>}
+                  {w?.dispatchable && <Tooltip label="Press D to run">
+                    {(trigger) => (
+                      <span className="actions-badge" {...trigger}>Manual</span>
+                    )}
+                  </Tooltip>}
                 </li>
               );
             })}
           </ul>
           {workflows[workflowIndex - 1]?.dispatchable && (
-            <button type="button" className="button secondary" onClick={() => setDispatching(workflows[workflowIndex - 1] ?? null)}>
-              Run workflow <kbd className="key">D</kbd>
-            </button>
+            <Tooltip label="Run workflow" keys={["D"]}>
+              {(trigger) => (
+                <button type="button" className="button secondary" onClick={() => setDispatching(workflows[workflowIndex - 1] ?? null)} {...trigger}>
+                  Run workflow
+                </button>
+              )}
+            </Tooltip>
           )}
         </section>
 
@@ -342,7 +351,11 @@ function RunRow({ run, now, active, open, onOpen }: {
         <span className="actions-run-title">{run.name || run.workflow_name}</span>
         <span className="actions-run-meta">
           {run.name && run.name !== run.workflow_name && <span>{run.workflow_name}</span>}
-          <span className="mono actions-branch" title={run.head_branch}>{run.head_branch}</span>
+          <Tooltip label={run.head_branch} truncated>
+            {(trigger) => (
+              <span className="mono actions-branch" {...trigger}>{run.head_branch}</span>
+            )}
+          </Tooltip>
           <span>{run.actor_login}</span>
           {run.attempt > 1 && <span>attempt {run.attempt}</span>}
           <span className="mono">{formatElapsed(run, now)}</span>
@@ -433,8 +446,16 @@ function RunDetail({
       <h2 className="actions-pane-title">{run.name || run.workflow_name}</h2>
       <div className="actions-run-meta">
         <StatusBadge status={run.status} conclusion={run.conclusion} />
-        <span className="mono" title={run.head_sha}>{run.head_sha.slice(0, 7)}</span>
-        <span className="mono actions-branch" title={run.head_branch}>{run.head_branch}</span>
+        <Tooltip label={run.head_sha}>
+          {(trigger) => (
+            <span className="mono" {...trigger}>{run.head_sha.slice(0, 7)}</span>
+          )}
+        </Tooltip>
+        <Tooltip label={run.head_branch} truncated>
+          {(trigger) => (
+            <span className="mono actions-branch" {...trigger}>{run.head_branch}</span>
+          )}
+        </Tooltip>
         <span>{run.actor_login}</span>
         <span className="mono">{formatElapsed(run, now)}</span>
         {run.attempt > 1 && (
@@ -675,12 +696,20 @@ function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
       ))}
       {problem && <span className="actions-field-error" role="alert">{problem}</span>}
       <div className="actions-controls">
-        <button type="submit" className="button primary" disabled={sending || schema === null}>
-          Run workflow <kbd className="key">Enter</kbd>
-        </button>
-        <button type="button" className="button secondary" onClick={onClose}>
-          Cancel <kbd className="key">Esc</kbd>
-        </button>
+        <Tooltip label="Run workflow" keys={["Enter"]}>
+          {(trigger) => (
+            <button type="submit" className="button primary" disabled={sending || schema === null} {...trigger}>
+              Run workflow
+            </button>
+          )}
+        </Tooltip>
+        <Tooltip label="Cancel" keys={["Esc"]}>
+          {(trigger) => (
+            <button type="button" className="button secondary" onClick={onClose} {...trigger}>
+              Cancel
+            </button>
+          )}
+        </Tooltip>
       </div>
     </form>
   );

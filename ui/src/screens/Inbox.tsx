@@ -20,6 +20,7 @@ import {
   type SnoozeChoice,
 } from "./inbox.ts";
 import { shortDate } from "./issue-list.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 interface Props {
   store: StoreHandle;
@@ -213,10 +214,13 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
         <h1 className="title2">Inbox</h1>
         <span className="secondary">{unread === 1 ? "1 unread" : `${unread} unread`}</span>
         <span className="spacer" />
-        <button type="button" className="button secondary" onClick={() => setHidden((h) => !h)}>
-          {hidden ? "Show Inbox" : "Show hidden"} <kbd className="key">Shift</kbd>
-          <kbd className="key">H</kbd>
-        </button>
+        <Tooltip label={hidden ? "Show Inbox" : "Show hidden"} keys={["Shift", "H"]}>
+          {(trigger) => (
+            <button type="button" className="button secondary" onClick={() => setHidden((h) => !h)} {...trigger}>
+              {hidden ? "Show Inbox" : "Show hidden"}
+            </button>
+          )}
+        </Tooltip>
       </header>
       <div className="workspace">
         <div
@@ -265,9 +269,13 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
         {undo !== null ? (
           <p>
             {undo.kind === "snooze" ? "Snoozed" : "Muted"} “{undo.title}”.{" "}
-            <button type="button" className="button tertiary" onClick={takeBack}>
-              Undo <kbd className="key">Z</kbd>
-            </button>
+            <Tooltip label="Undo" keys={["Z"]}>
+              {(trigger) => (
+                <button type="button" className="button tertiary" onClick={takeBack} {...trigger}>
+                  Undo
+                </button>
+              )}
+            </Tooltip>
           </p>
         ) : (
           <p className="secondary">
@@ -322,9 +330,13 @@ function InboxRow({
     >
       <span className="inbox-dot" aria-hidden="true" />
       <span className="inbox-text">
-        <span className="inbox-title" title={item.title}>
-          {item.title}
-        </span>
+        <Tooltip label={item.title} truncated>
+          {(trigger) => (
+            <span className="inbox-title" {...trigger}>
+              {item.title}
+            </span>
+          )}
+        </Tooltip>
         <span className={`inbox-detail secondary${item.write?.state === "Rejected" ? " problem" : ""}`}>
           {secondLine}
         </span>

@@ -5,7 +5,12 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 
 export const TOOLTIP_DELAY_MS = 500;
 
-export function useTooltip() {
+/** True when the element's text does not fit and is cut off. */
+function isCutOff(element: HTMLElement): boolean {
+  return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight;
+}
+
+export function useTooltip({ truncated = false }: { truncated?: boolean } = {}) {
   const id = useId();
   // The control the tooltip hangs from, while it shows.
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -15,6 +20,9 @@ export function useTooltip() {
     setAnchor(null);
   }, []);
   useEffect(() => () => clearTimeout(timer.current), []);
+  const show = (element: HTMLElement) => {
+    if (!truncated || isCutOff(element)) setAnchor(element);
+  };
 
   // Esc only takes the tooltip away: what the screen does with Esc stays.
   useLayoutEffect(() => {
@@ -31,14 +39,15 @@ export function useTooltip() {
     onMouseEnter: (e: MouseEvent<HTMLElement>) => {
       const element = e.currentTarget;
       clearTimeout(timer.current);
-      timer.current = setTimeout(() => setAnchor(element), TOOLTIP_DELAY_MS);
+      timer.current = setTimeout(() => show(element), TOOLTIP_DELAY_MS);
     },
     onMouseLeave: hide,
     onFocus: (e: FocusEvent<HTMLElement>) => {
-      if (e.currentTarget.matches(":focus-visible")) setAnchor(e.currentTarget);
+      if (e.currentTarget.matches(":focus-visible")) show(e.currentTarget);
     },
     onBlur: hide,
-    onClick: hide,
+    // In the capture phase, so the element's own `onClick` is free.
+    onClickCapture: hide,
   };
   return { id, anchor, trigger, hide };
 }

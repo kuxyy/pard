@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { answer, calls, EMPTY_SNAPSHOT, failure, inboxView, issueView, mockIpc } from "./tauri-mock.ts";
+import { expectHint } from "./tooltip.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -357,8 +358,10 @@ test("Enter on a check alert opens the PR on its checks; on a run alert, the run
 
 test("the snooze menu names its active choice, and a cut title is readable on hover", async ({ page }) => {
   const long = "Investigate why the background sync loop keeps re-reading the Project items after a confirmed write";
+  // Narrow enough to cut the title off.
+  await page.setViewportSize({ width: 800, height: 700 });
   await openInbox(page, [inboxView("301", long, "2026-12-09T12:00:00Z")]);
-  await expect(page.locator(".inbox-row .inbox-title").first()).toHaveAttribute("title", long);
+  await expectHint(page, page.locator(".inbox-row .inbox-title").first(), long);
 
   await page.keyboard.press("h");
   const menu = page.getByRole("menu", { name: "Snooze until" });

@@ -36,6 +36,7 @@ import {
   type ReleaseListRow,
   type ReleaseTarget,
 } from "./releases.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 interface Props {
   repos: readonly string[];
@@ -535,6 +536,7 @@ export function Releases({ repos, store, focus = null }: Props) {
   // Esc dismisses an open notes preview before it closes the composer; its key chip follows.
   const previewOpen = notesState !== null && !previewDismissed;
   const now = new Date();
+  const remoteEdit = activeDraftRelease?.write?.state === "Conflict" ? activeDraftRelease.write : null;
 
   if (repos.length === 0) {
     return (
@@ -573,12 +575,20 @@ export function Releases({ repos, store, focus = null }: Props) {
           )}
         </div>
         <div className="releases-header-actions">
-          <button type="button" className="button secondary" onClick={openNewFromTag}>
-            Draft from tag <kbd className="key">T</kbd>
-          </button>
-          <button type="button" className="button secondary" onClick={openNewFromMilestone}>
-            Draft from milestone <kbd className="key">M</kbd>
-          </button>
+          <Tooltip label="Draft from tag" keys={["T"]}>
+            {(trigger) => (
+              <button type="button" className="button secondary" onClick={openNewFromTag} {...trigger}>
+                Draft from tag
+              </button>
+            )}
+          </Tooltip>
+          <Tooltip label="Draft from milestone" keys={["M"]}>
+            {(trigger) => (
+              <button type="button" className="button secondary" onClick={openNewFromMilestone} {...trigger}>
+                Draft from milestone
+              </button>
+            )}
+          </Tooltip>
         </div>
       </header>
 
@@ -602,7 +612,11 @@ export function Releases({ repos, store, focus = null }: Props) {
                     }}
                   >
                     <div className="release-row-head">
-                      <span className="release-row-title mono">{row.tag.name}</span>
+                      <Tooltip label={row.tag.name} truncated>
+                        {(trigger) => (
+                          <span className="release-row-title mono" {...trigger}>{row.tag.name}</span>
+                        )}
+                      </Tooltip>
                       <span className="release-badge">Tag only</span>
                     </div>
                     <div className="release-row-meta mono">
@@ -626,16 +640,24 @@ export function Releases({ repos, store, focus = null }: Props) {
                   }}
                 >
                   <div className="release-row-head">
-                    <span className="release-row-title" title={row.release.name || undefined}>
-                      {row.release.name || row.release.tag_name || "Untitled draft"}
-                    </span>
+                    <Tooltip label={row.release.name || undefined} truncated>
+                      {(trigger) => (
+                        <span className="release-row-title" {...trigger}>
+                          {row.release.name || row.release.tag_name || "Untitled draft"}
+                        </span>
+                      )}
+                    </Tooltip>
                     <span className={`release-badge ${badge.tone}`}>{badge.label}</span>
                   </div>
                   <div className="release-row-meta">
                     <span className="mono">{row.release.tag_name || "No tag"}</span>
-                    <span title={row.release.published_at ?? row.release.created_at}>
-                      {shortDate(row.release.published_at ?? row.release.created_at, now)}
-                    </span>
+                    <Tooltip label={row.release.published_at ?? row.release.created_at}>
+                      {(trigger) => (
+                        <span {...trigger}>
+                          {shortDate(row.release.published_at ?? row.release.created_at, now)}
+                        </span>
+                      )}
+                    </Tooltip>
                   </div>
                 </button>
               );
@@ -823,9 +845,13 @@ export function Releases({ repos, store, focus = null }: Props) {
                           Apply notes
                         </button>
                       )}
-                      <button type="button" className="button tertiary" onClick={handleDismissNotes}>
-                        Dismiss <kbd className="key">Esc</kbd>
-                      </button>
+                      <Tooltip label="Dismiss" keys={["Esc"]}>
+                        {(trigger) => (
+                          <button type="button" className="button tertiary" onClick={handleDismissNotes} {...trigger}>
+                            Dismiss
+                          </button>
+                        )}
+                      </Tooltip>
                     </div>
                   </div>
                   {notesState.status.state === "Loading" && (
@@ -847,21 +873,25 @@ export function Releases({ repos, store, focus = null }: Props) {
                 </div>
               )}
 
-              {activeDraftRelease?.write?.state === "Conflict" && (
+              {remoteEdit !== null && (
                 <div className="release-conflict-box" role="alert" aria-label="Release edit conflict">
                   <strong>Conflicting remote edit detected</strong>
                   <div className="release-conflict-grid">
                     <div>
-                      <div className="release-row-meta" title={activeDraftRelease.write.remote_updated_at}>
-                        Remote version ({shortDate(activeDraftRelease.write.remote_updated_at, now)})
-                      </div>
-                      <div>{activeDraftRelease.write.remote_name}</div>
-                      <pre className="release-text">{activeDraftRelease.write.remote_body}</pre>
+                      <Tooltip label={remoteEdit.remote_updated_at}>
+                        {(trigger) => (
+                          <div className="release-row-meta" {...trigger}>
+                            Remote version ({shortDate(remoteEdit.remote_updated_at, now)})
+                          </div>
+                        )}
+                      </Tooltip>
+                      <div>{remoteEdit.remote_name}</div>
+                      <pre className="release-text">{remoteEdit.remote_body}</pre>
                     </div>
                     <div>
                       <div className="release-row-meta">Your local version</div>
-                      <div>{activeDraftRelease.write.local_name}</div>
-                      <pre className="release-text">{activeDraftRelease.write.local_body}</pre>
+                      <div>{remoteEdit.local_name}</div>
+                      <pre className="release-text">{remoteEdit.local_body}</pre>
                     </div>
                   </div>
                 </div>
@@ -900,14 +930,22 @@ export function Releases({ repos, store, focus = null }: Props) {
 
               <div className="release-actions-row">
                 <div className="release-header-actions">
-                  <button type="button" className="button secondary" onClick={handleGenerateNotes}>
-                    Generate notes <kbd className="key">N</kbd>
-                  </button>
+                  <Tooltip label="Generate notes" keys={["N"]}>
+                    {(trigger) => (
+                      <button type="button" className="button secondary" onClick={handleGenerateNotes} {...trigger}>
+                        Generate notes
+                      </button>
+                    )}
+                  </Tooltip>
                 </div>
                 <div className="release-header-actions">
-                  <button type="button" className="button tertiary" onClick={() => setForm(null)}>
-                    Close{!previewOpen && <kbd className="key">Esc</kbd>}
-                  </button>
+                  <Tooltip label={previewOpen ? undefined : "Close"} keys={["Esc"]}>
+                    {(trigger) => (
+                      <button type="button" className="button tertiary" onClick={() => setForm(null)} {...trigger}>
+                        Close
+                      </button>
+                    )}
+                  </Tooltip>
                   <button type="button" className="button primary" onClick={() => void handleSaveDraft()}>
                     {form.releaseId === null ? "Create draft" : "Save draft"}
                   </button>
@@ -948,13 +986,18 @@ export function Releases({ repos, store, focus = null }: Props) {
                       </span>
                       {selectedRow.release.draft && (
                         <>
-                          <button
-                            type="button"
-                            className="button secondary"
-                            onClick={() => openEditRelease(selectedRow.release)}
-                          >
-                            Edit draft <kbd className="key">E</kbd>
-                          </button>
+                          <Tooltip label="Edit draft" keys={["E"]}>
+                            {(trigger) => (
+                              <button
+                                type="button"
+                                className="button secondary"
+                                onClick={() => openEditRelease(selectedRow.release)}
+                                {...trigger}
+                              >
+                                Edit draft
+                              </button>
+                            )}
+                          </Tooltip>
                           <button
                             type="button"
                             className="button primary"

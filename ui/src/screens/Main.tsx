@@ -42,6 +42,7 @@ import {
   type NewIssueStart,
 } from "./new-issue.ts";
 import { useCommentWrites } from "./use-comment-writes.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 /**
  * What the sync reported since the app started: the last `syncStatus`, the ids `changed` named
@@ -471,10 +472,13 @@ export function Main({
               <EmptyState title="Loading issues" text="Reading the local copy of your sources." />
             ) : (
               <EmptyState title="No issues" text="The chosen repositories and Projects have no issues yet.">
-                <button type="button" className="button secondary" onClick={onOpenSources}>
-                  Choose sources <kbd className="key">Ctrl</kbd>
-                  <kbd className="key">,</kbd>
-                </button>
+                <Tooltip label="Choose sources" keys={["Ctrl", ","]}>
+                  {(trigger) => (
+                    <button type="button" className="button secondary" onClick={onOpenSources} {...trigger}>
+                      Choose sources
+                    </button>
+                  )}
+                </Tooltip>
               </EmptyState>
             )
           }

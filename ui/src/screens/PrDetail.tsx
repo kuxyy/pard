@@ -33,6 +33,7 @@ import {
   type SentWrite,
   type WriteItem,
 } from "./pr-detail.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 type Detail = PullRequestDetailView_Serialize;
 
@@ -228,19 +229,27 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
         <div className="pr-actions" role="toolbar" aria-label="Pull request actions">
           {pr.state === "open" && (
             <>
-              <button type="button" className="button secondary" onClick={toggleDraft} aria-keyshortcuts="D">
-                {pr.is_draft ? "Ready for review" : "Convert to draft"} <kbd className="key">D</kbd>
-              </button>
-              <button
-                type="button"
-                className="button primary"
-                disabled={mergeWhy !== null}
-                title={mergeWhy ?? undefined}
-                onClick={() => setConfirming(true)}
-                aria-keyshortcuts="M"
-              >
-                {mergeMethodText(pr)} <kbd className="key">M</kbd>
-              </button>
+              <Tooltip label={pr.is_draft ? "Ready for review" : "Convert to draft"} keys={["D"]}>
+                {(trigger) => (
+                  <button type="button" className="button secondary" onClick={toggleDraft} aria-keyshortcuts="D" {...trigger}>
+                    {pr.is_draft ? "Ready for review" : "Convert to draft"}
+                  </button>
+                )}
+              </Tooltip>
+              <Tooltip label={mergeMethodText(pr)} keys={["M"]}>
+                {(trigger) => (
+                  <button
+                    type="button"
+                    className="button primary"
+                    disabled={mergeWhy !== null}
+                    onClick={() => setConfirming(true)}
+                    aria-keyshortcuts="M"
+                    {...trigger}
+                  >
+                    {mergeMethodText(pr)}
+                  </button>
+                )}
+              </Tooltip>
               {mergeWhy !== null && <span className="secondary pr-note">{mergeWhy}</span>}
             </>
           )}
@@ -319,15 +328,20 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
           <h2 className="detail-section-heading">
             Checks <span className="secondary">{rollup.text}</span>
             {targets.length > 0 && (
-              <button
-                type="button"
-                className="button tertiary"
-                disabled={retryAsked}
-                onClick={retry}
-                aria-keyshortcuts="T"
-              >
-                {retryAsked ? "Re-run requested" : "Re-run failed"} <kbd className="key">T</kbd>
-              </button>
+              <Tooltip label={retryAsked ? "Re-run requested" : "Re-run failed"} keys={["T"]}>
+                {(trigger) => (
+                  <button
+                    type="button"
+                    className="button tertiary"
+                    disabled={retryAsked}
+                    onClick={retry}
+                    aria-keyshortcuts="T"
+                    {...trigger}
+                  >
+                    {retryAsked ? "Re-run requested" : "Re-run failed"}
+                  </button>
+                )}
+              </Tooltip>
             )}
           </h2>
           <LoadNote detail={detail} collection="checks" />
@@ -363,9 +377,13 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
             ))}
           </ul>
           {refused && box !== "review" && (
-            <button type="button" className="button secondary" onClick={() => setBox("review")} aria-keyshortcuts="V">
-              Edit the refused review <kbd className="key">V</kbd>
-            </button>
+            <Tooltip label="Edit the refused review" keys={["V"]}>
+              {(trigger) => (
+                <button type="button" className="button secondary" onClick={() => setBox("review")} aria-keyshortcuts="V" {...trigger}>
+                  Edit the refused review
+                </button>
+              )}
+            </Tooltip>
           )}
           {box === "review" && (
             <ReviewBox
@@ -441,9 +459,13 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
               }}
             />
           ) : (
-            <button type="button" className="button secondary" onClick={() => setBox("comment")} aria-keyshortcuts="R">
-              Comment <kbd className="key">R</kbd>
-            </button>
+            <Tooltip label="Comment" keys={["R"]}>
+              {(trigger) => (
+                <button type="button" className="button secondary" onClick={() => setBox("comment")} aria-keyshortcuts="R" {...trigger}>
+                  Comment
+                </button>
+              )}
+            </Tooltip>
           )}
         </section>
       </div>

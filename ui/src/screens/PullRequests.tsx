@@ -17,6 +17,7 @@ import {
   type AuthorClass,
   type PrFilters,
 } from "./pr-list.ts";
+import { Tooltip } from "./Tooltip.tsx";
 import "./PullRequests.css";
 
 interface Props {
@@ -233,13 +234,21 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
                       }}
                     >
                       <span className="mono secondary pr-number">#{pr.number}</span>
-                      <span className="pr-title">{pr.title}</span>
+                      <Tooltip label={pr.title} truncated>
+                        {(trigger) => (
+                          <span className="pr-title" {...trigger}>{pr.title}</span>
+                        )}
+                      </Tooltip>
                       <span className="secondary pr-repo">{pr.repo}</span>
                       <span className="secondary pr-author">{pr.author.login}</span>
-                      <span className={`pr-checks ${checks.tone}`} title={checks.text}>
-                        <CheckIcon tone={checks.tone} />
-                        <span className="sr-only">{checks.text}</span>
-                      </span>
+                      <Tooltip label={checks.text}>
+                        {(trigger) => (
+                          <span className={`pr-checks ${checks.tone}`} {...trigger}>
+                            <CheckIcon tone={checks.tone} />
+                            <span className="sr-only">{checks.text}</span>
+                          </span>
+                        )}
+                      </Tooltip>
                       <span className="secondary pr-reviews">{reviewSummary(pr)}</span>
                     </div>
                   );

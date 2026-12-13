@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, PENDING, projectView, tokenRgb, snap } from "./tauri-mock.ts";
+import { expectHint } from "./tooltip.ts";
 import { expectSyncInfo } from "./sync-info.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
@@ -414,7 +415,7 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
     "Status: Status · Priority: not found Add it · Cycle: not found Add it · Estimate: not found Add it · Auto-add: on · Initial status: Project default",
   );
   const missing = plain.getByRole("button", { name: "Priority: not found" });
-  await expect(missing).toHaveAttribute("title", /No field plays priority in this Project\..*saving works without it/);
+  await expectHint(page, missing, /No field plays priority in this Project\..*saving works without it/);
   // A Project checked now has no fields read yet: a quiet note, no line.
   await option(page, "Roadmap").click();
   await expect(option(page, "Roadmap")).toHaveAttribute("aria-selected", "true");

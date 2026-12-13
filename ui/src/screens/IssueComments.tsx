@@ -15,6 +15,7 @@ import {
 } from "./comment-write.ts";
 import { longDate } from "./issue-detail.ts";
 import type { CommentWrites } from "./use-comment-writes.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 /** How Markdown renders here: the description's pipeline (`IssueDetail.tsx`). */
 export type MarkdownSetup = Pick<Options, "remarkPlugins" | "rehypePlugins" | "components">;
@@ -127,11 +128,19 @@ const CommentItem = memo(function CommentItem({
       <div className="comment-head">
         <Avatar assignee={{ login: c.author_login, avatar_url: c.author_avatar_url }} size={18} />
         <span className="comment-author">{c.author_login}</span>
-        <time className="secondary" dateTime={c.created_at} title={c.created_at}>
-          {longDate(c.created_at)}
-        </time>
+        <Tooltip label={c.created_at}>
+          {(trigger) => (
+            <time className="secondary" dateTime={c.created_at} {...trigger}>
+              {longDate(c.created_at)}
+            </time>
+          )}
+        </Tooltip>
         {note !== null && (
-          <span className={`write-mark ${note.kind}`} role="img" aria-label={note.text} title={note.text} />
+          <Tooltip label={note.text}>
+            {(trigger) => (
+              <span className={`write-mark ${note.kind}`} role="img" aria-label={note.text} {...trigger} />
+            )}
+          </Tooltip>
         )}
         {own && mode === "view" && (
           <span className="comment-actions">

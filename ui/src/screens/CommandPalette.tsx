@@ -13,6 +13,7 @@ import {
   type PaletteContext,
   type PaletteIconName,
 } from "./command-palette.ts";
+import { Tooltip } from "./Tooltip.tsx";
 import "./CommandPalette.css";
 
 export interface CommandPaletteProps {
@@ -255,12 +256,16 @@ function OpenCommandPalette({
             }}
           />
           {contextLabel && (
-            <span
-              className={context.selectedCount > 0 ? "palette-context-pill bulk" : "palette-context-pill"}
-              title={contextLabel}
-            >
-              {contextLabel}
-            </span>
+            <Tooltip label={contextLabel} truncated>
+              {(trigger) => (
+                <span
+                  className={context.selectedCount > 0 ? "palette-context-pill bulk" : "palette-context-pill"}
+                  {...trigger}
+                >
+                  {contextLabel}
+                </span>
+              )}
+            </Tooltip>
           )}
         </div>
 

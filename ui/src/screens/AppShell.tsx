@@ -85,7 +85,7 @@ export function AppShell({
     extra?: ReactNode,
     disabled = busy,
   ) => (
-    <Tooltip lines={lines}>
+    <Tooltip lines={lines} side="right">
       {(trigger) => (
         <button
           type="button"
@@ -93,10 +93,7 @@ export function AppShell({
           aria-current={current === id ? "page" : undefined}
           disabled={disabled}
           {...trigger}
-          onClick={() => {
-            trigger.onClick();
-            onJump(to);
-          }}
+          onClick={() => onJump(to)}
         >
           {icon}
           <span className="sidebar-label">{label}</span>
@@ -124,7 +121,7 @@ export function AppShell({
           {page("prs", "prs", "Pull requests", <PullRequestsIcon />, [{ label: "Pull requests", keys: ["G", "P"] }])}
           {page("releases", "releases", "Releases", <ReleasesIcon />, [{ label: "Releases", keys: ["G", "R"] }])}
           {page("actions", "actions", "Actions", <ActionsIcon />, [{ label: "Actions", keys: ["G", "A"] }])}
-          <Tooltip lines={[{ label: "Documents arrive in milestone 11" }]}>
+          <Tooltip label="Documents arrive in milestone 11" side="right">
             {(trigger) => (
               <button type="button" className="sidebar-item soon" aria-disabled="true" {...trigger}>
                 <DocumentsIcon />
@@ -138,7 +135,7 @@ export function AppShell({
         <div className="sidebar-bottom">
           <NoticeCard notice={notice} failures={feed.last?.failures ?? NO_FAILURES} problem={store.problem} />
           <nav aria-label="App" className="sidebar-nav">
-            <Tooltip lines={[{ label: "Sync now", keys: [MODIFIER, "R"] }]}>
+            <Tooltip label="Sync now" keys={[MODIFIER, "R"]} side="right">
               {(trigger) => (
                 <button
                   type="button"
@@ -146,27 +143,21 @@ export function AppShell({
                   disabled={busy}
                   aria-busy={syncing}
                   {...trigger}
-                  onClick={() => {
-                    trigger.onClick();
-                    void syncNow.run();
-                  }}
+                  onClick={() => void syncNow.run()}
                 >
                   <SyncIcon />
                   <span className="sidebar-label">{syncing ? "Syncing…" : "Sync now"}</span>
                 </button>
               )}
             </Tooltip>
-            <Tooltip lines={[{ label: "Commands", keys: [MODIFIER, "K"] }]}>
+            <Tooltip label="Commands" keys={[MODIFIER, "K"]} side="right">
               {(trigger) => (
                 <button
                   type="button"
                   className="sidebar-item"
                   disabled={busy}
                   {...trigger}
-                  onClick={() => {
-                    trigger.onClick();
-                    onCommands();
-                  }}
+                  onClick={onCommands}
                 >
                   <CommandsIcon />
                   <span className="sidebar-label">Commands</span>

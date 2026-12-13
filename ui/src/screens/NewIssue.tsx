@@ -15,6 +15,7 @@ import {
   type NewIssuePick,
   type NewIssueStart,
 } from "./new-issue.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 interface Props {
   /** Where the issue can go, in order (`repoChoices`). */
@@ -181,12 +182,20 @@ export function ConfirmDiscard({ onDiscard, onCancel }: { onDiscard: () => void;
       >
         <span>Discard this new issue? GitHub refused it, and its text is lost.</span>
         <span className="spacer" />
-        <button type="button" className="button tertiary" onClick={onCancel}>
-          Cancel <kbd className="key">Esc</kbd>
-        </button>
-        <button ref={discard} type="button" className="button secondary" onClick={onDiscard}>
-          Discard <kbd className="key">Enter</kbd>
-        </button>
+        <Tooltip label="Cancel" keys={["Esc"]}>
+          {(trigger) => (
+            <button type="button" className="button tertiary" onClick={onCancel} {...trigger}>
+              Cancel
+            </button>
+          )}
+        </Tooltip>
+        <Tooltip label="Discard" keys={["Enter"]}>
+          {(trigger) => (
+            <button ref={discard} type="button" className="button secondary" onClick={onDiscard} {...trigger}>
+              Discard
+            </button>
+          )}
+        </Tooltip>
       </div>
     </div>
   );

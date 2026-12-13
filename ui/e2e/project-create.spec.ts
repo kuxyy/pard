@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, projectView, snap } from "./tauri-mock.ts";
+import { expectHint } from "./tooltip.ts";
 import { expectSyncInfo } from "./sync-info.ts";
 
 // pard's default Project, created from the sources picker, and a field added to an imported
@@ -286,10 +287,7 @@ test("auto-add is turned off and on per Project from its mapping line", async ({
   const toggle = line.getByRole("button", { name: "Auto-add: on" });
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
   // kuxyy/pard, its only linked repository, is not chosen: auto-add has nothing to read.
-  await expect(toggle).toHaveAttribute(
-    "title",
-    /pard adds nothing yet: none of this Project's linked repositories \(kuxyy\/pard\) is chosen/,
-  );
+  await expectHint(page, toggle, /pard adds nothing yet: none of this Project's linked repositories \(kuxyy\/pard\) is chosen/);
   // Under the line, pard's auto-add told from GitHub's, with the link to its Workflows page.
   const note = page.getByRole("note", { name: "Auto-add of Planning" });
   await expect(note).toHaveText(
@@ -353,7 +351,7 @@ test("the initial status for new issues is chosen per Project from its mapping l
   await page.keyboard.press("Control+Comma");
   const line = page.getByRole("group", { name: "Fields of Planning" });
   const button = line.getByRole("button", { name: "Initial status: Project default" });
-  await expect(button).toHaveAttribute("title", /new issues .* Project's default/);
+  await expectHint(page, button, /new issues .* Project's default/);
 
   // A menu of the Project's status options, after "Project default".
   await button.click();
