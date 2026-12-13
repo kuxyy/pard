@@ -579,6 +579,17 @@ impl FakeGithub {
             .count()
     }
 
+    /// What the calls recorded from index `since` matching `predicate` spent.
+    pub fn spent_since(&self, since: usize, predicate: impl Fn(&'static str) -> bool) -> Usage {
+        self.lock()
+            .calls
+            .get(since..)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|(name, _)| predicate(name))
+            .fold(Usage::NONE, |total, (_, usage)| total.plus(*usage))
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         // A panic inside a fake call poisons the lock; the state is still usable for the test.
         self.state
@@ -1639,7 +1650,7 @@ impl Github for FakeGithub {
     fn list_run_jobs(
         &self,
         query: super::RunJobsQuery,
-    ) -> BoxFuture<'_, Result<Metered<super::RunJobsPage>, GithubError>> {
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::RunJobsPage>>, GithubError>> {
         Box::pin(async move {
             let mut state = self.lock();
             let result = state.actions.list_jobs(query)?;

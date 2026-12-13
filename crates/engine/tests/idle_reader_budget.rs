@@ -289,7 +289,7 @@ impl Github for Recording {
         list_workflows(query: WorkflowsQuery) -> Conditional<WorkflowsPage>;
         list_workflow_runs(query: WorkflowRunsQuery) -> Conditional<WorkflowRunsPage>;
         get_workflow_run(repo: RepoRef, run_id: u64) -> WorkflowRun;
-        list_run_jobs(query: RunJobsQuery) -> RunJobsPage;
+        list_run_jobs(query: RunJobsQuery) -> Conditional<RunJobsPage>;
         get_workflow_file(repo: RepoRef, path: String, git_ref: String) -> String;
         dispatch_workflow(dispatch: WorkflowDispatchCall) -> ();
         rerun_workflow_run(rerun: RerunWorkflowCall) -> ();

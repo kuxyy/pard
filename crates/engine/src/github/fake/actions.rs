@@ -64,6 +64,38 @@ pub(crate) struct ActionsState {
     pub(crate) runs_page_size: Option<usize>,
 }
 
+/// The ETag of one jobs page: a hash of everything on it, so a step that moves changes it, like
+/// GitHub's content ETag (Issue #31 Proof A).
+fn jobs_page_etag(query: &RunJobsQuery, jobs: &[WorkflowJob], has_next: bool) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    has_next.hash(&mut h);
+    for job in jobs {
+        job.id.hash(&mut h);
+        job.name.hash(&mut h);
+        job.status.as_str().hash(&mut h);
+        job.conclusion.map(|c| c.as_str()).hash(&mut h);
+        job.started_at.hash(&mut h);
+        job.completed_at.hash(&mut h);
+        for step in &job.steps {
+            step.number.hash(&mut h);
+            step.name.hash(&mut h);
+            step.status.as_str().hash(&mut h);
+            step.conclusion.map(|c| c.as_str()).hash(&mut h);
+            step.started_at.hash(&mut h);
+            step.completed_at.hash(&mut h);
+        }
+    }
+    format!(
+        "\"jobs-{}-{}-{}-{}-{:016x}\"",
+        query.repo.full_name(),
+        query.run_id,
+        query.attempt,
+        query.page,
+        h.finish()
+    )
+}
+
 impl ActionsState {
     pub(crate) fn put_workflow(&mut self, workflow: Workflow) {
         let rev = self.workflows_rev.entry(workflow.repo.clone()).or_insert(0);
@@ -227,7 +259,7 @@ impl ActionsState {
     pub(crate) fn list_jobs(
         &mut self,
         query: RunJobsQuery,
-    ) -> Result<Metered<RunJobsPage>, GithubError> {
+    ) -> Result<Metered<Conditional<RunJobsPage>>, GithubError> {
         if let Some(err) = self.next_read_errors.pop_front() {
             return Err(err);
         }
@@ -244,10 +276,21 @@ impl ActionsState {
         } else {
             Vec::new()
         };
+        let has_next = end < all.len();
+        let etag = jobs_page_etag(&query, &slice, has_next);
+        if query.etag.as_deref() == Some(etag.as_str()) {
+            return Ok(Metered {
+                value: Conditional::NotModified,
+                usage: Usage::NONE,
+            });
+        }
         Ok(Metered {
-            value: RunJobsPage {
-                jobs: slice,
-                has_next: end < all.len(),
+            value: Conditional::Modified {
+                value: RunJobsPage {
+                    jobs: slice,
+                    has_next,
+                },
+                etag: Some(etag),
             },
             usage: Usage::rest(1),
         })

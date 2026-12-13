@@ -2794,7 +2794,7 @@ impl Github for RealGithub {
     fn list_run_jobs(
         &self,
         query: super::RunJobsQuery,
-    ) -> BoxFuture<'_, Result<Metered<super::RunJobsPage>, GithubError>> {
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::RunJobsPage>>, GithubError>> {
         Box::pin(async move { self.actions_list_run_jobs(query).await })
     }
 
