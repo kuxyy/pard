@@ -281,8 +281,8 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
 
   const count = chosen.size;
 
-  return (
-    <main className="screen sources" onKeyDown={onKeyDown}>
+  const body = (
+    <>
       <header className="bar">
         <h1 className="title2">Sources</h1>
         <p className="secondary">Choose what to sync. Nothing is chosen until you check it.</p>
@@ -401,7 +401,18 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
           Save <kbd className="key">↵</kbd>
         </button>
       </footer>
+    </>
+  );
+
+  // The first setup has the whole window; later, Sources is a page inside the app shell.
+  return onBack === null ? (
+    <main className="screen sources" onKeyDown={onKeyDown}>
+      {body}
     </main>
+  ) : (
+    <div className="page sources" onKeyDown={onKeyDown}>
+      {body}
+    </div>
   );
 
   function mappingLine(item: SourceItem) {

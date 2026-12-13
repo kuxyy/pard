@@ -486,7 +486,7 @@ export function buildCommands(
       group: "navigation",
       label: "Go to issues",
       shortcut: ["G", "I"],
-      keywords: ["issues", "list", "home", "go"],
+      keywords: ["issues", "list", "home", "go", "g l"],
       icon: "issues",
       disabled: actions.onGoToIssues === undefined,
       run: () => actions.onGoToIssues?.(),

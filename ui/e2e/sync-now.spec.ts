@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { answer, calls, deferred, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, ROADMAP, settle, waiting } from "./tauri-mock.ts";
 
-// "Sync now" (Issue #33): Ctrl+R, the top bar button and the command palette each ask the engine
+// "Sync now" (Issue #33): Ctrl+R, the sidebar button and the command palette each ask the engine
 // to run its free probes at once, and the webview never reloads the page.
 
 async function start(page: Page) {

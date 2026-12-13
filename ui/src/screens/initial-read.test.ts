@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { InitialReadView } from "../ipc/bindings.ts";
-import { initialReadPercent, initialReadRunning, initialReadText } from "./initial-read.ts";
+import { initialReadPercent, initialReadRunning, initialReadText, overallReadPercent } from "./initial-read.ts";
 
 function read(phase: InitialReadView["phase"], pages: number, pages_total: number | null, items: number): InitialReadView {
   return { what: "issues of kuxyy/pard", phase, pages, pages_total, items };
@@ -29,4 +29,19 @@ test("the bar fills only when the number of pages is known", () => {
   assert.equal(initialReadPercent(read("Reading", 2, null, 200)), null);
   assert.equal(initialReadPercent(read("Waiting", 0, null, 0)), 0);
   assert.equal(initialReadPercent(read("Done", 3, 3, 250)), 100);
+});
+
+test("the overall percent is the mean of the scopes whose share is known", () => {
+  const read = (phase: "Waiting" | "Reading" | "Done", pages: number, pages_total: number | null) => ({
+    what: "x",
+    phase,
+    pages,
+    pages_total,
+    items: 0,
+  });
+  assert.equal(overallReadPercent([read("Done", 3, 3), read("Reading", 1, 4), read("Waiting", 0, null)]), 42);
+  // A scope with no known share is left out, not counted as zero.
+  assert.equal(overallReadPercent([read("Done", 3, 3), read("Reading", 2, null)]), 100);
+  assert.equal(overallReadPercent([read("Reading", 2, null)]), null);
+  assert.equal(overallReadPercent([]), null);
 });

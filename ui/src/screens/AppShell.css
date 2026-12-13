@@ -1,0 +1,267 @@
+/*
+ * The app shell (docs/design.md › App shell): a 220 px sidebar on `bg/panel` and the page on
+ * `bg/app`, each scrolling on its own.
+ */
+.app-shell {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--bg-panel);
+  border-right: 0.5px solid var(--border-default);
+}
+
+.app-content {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* A page inside the shell: it fills the content area and keeps its lists scrolling inside. */
+.page {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  height: 100%;
+  padding: 24px 32px;
+}
+
+.brand {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 12px;
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.brand-mark {
+  flex: none;
+  color: var(--accent);
+}
+
+.sidebar-nav {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 5px;
+}
+
+/* Sidebar item (Figma 28:329): 27 px, 4 px corners, 16 px icon, 10 px gap, 13 px text. */
+.sidebar-item {
+  box-sizing: border-box;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 27px;
+  padding: 5.5px 7px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-item:hover {
+  background: var(--bg-hover);
+}
+
+.sidebar-item[aria-current] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+.sidebar-item:focus-visible,
+.icon-button:focus-visible,
+.notice-close:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.sidebar-item:disabled,
+.sidebar-item.soon > :not(.sidebar-soon) {
+  opacity: 0.6;
+}
+
+.sidebar-item:disabled,
+.sidebar-item.soon {
+  cursor: default;
+}
+
+.sidebar-item:disabled:hover,
+.sidebar-item.soon:hover {
+  background: transparent;
+}
+
+.nav-icon {
+  flex: none;
+}
+
+.sidebar-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-count {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.sidebar-soon {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+/* The notices, the utilities and the sync icons stay at the bottom. */
+.sidebar-bottom {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 16px;
+}
+
+.sidebar-footer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+}
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.icon-button:hover,
+.icon-button[aria-expanded="true"] {
+  background: var(--bg-hover);
+}
+
+.icon-button.failed {
+  color: var(--danger);
+}
+
+/* The first read's ring: the arc starts at twelve o'clock. */
+.read-ring circle {
+  stroke-width: 2;
+}
+
+.read-ring-track {
+  stroke: var(--border-strong);
+}
+
+.read-ring-arc {
+  stroke: var(--accent);
+  transform: rotate(-90deg);
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .read-ring.unknown {
+    animation: read-ring-spin 1.2s linear infinite;
+  }
+}
+
+@keyframes read-ring-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.popover .initial-read {
+  width: 262px;
+  margin: 0;
+  font-size: 12px;
+}
+
+/* The popover is narrow: a scope's name wraps instead of being cut. */
+.popover .initial-read-what {
+  white-space: normal;
+}
+
+.popover .failures {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* Footer card (Figma 84:3815): 6 px corners, 10 px padding, a 16 px close at the top right. */
+.notice-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 8px;
+  padding: 10px 28px 10px 10px;
+  border: 0.5px solid var(--border-default);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.notice-card .project-hint {
+  font-size: 12px;
+}
+
+.notice-card .project-hint .spacer {
+  display: none;
+}
+
+.notice-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.notice-close:hover {
+  background: var(--bg-hover);
+}
+
+/* Narrow windows: the sidebar stays, the page gives up side room. */
+@media (max-width: 960px) {
+  .page {
+    padding: 16px;
+  }
+}
