@@ -24,9 +24,6 @@ pub(super) struct RepoReleases {
     pub(super) milestone_candidates: BTreeMap<u64, Vec<MilestoneCandidate>>,
     /// Keyed by `(base_oid, target_oid)` -> comparison result.
     pub(super) comparisons: BTreeMap<(Option<String>, String), CompareCommitsResult>,
-    pub(super) releases_rev: u64,
-    pub(super) tags_rev: u64,
-    pub(super) milestones_rev: u64,
     pub(super) next_release_db_id: u64,
     /// Scripted notes responses (if set, overrides default generated notes).
     pub(super) notes_override: Option<Result<GeneratedNotesResponse, GithubError>>,
@@ -51,7 +48,6 @@ impl FakeGithub {
     pub fn put_release(&self, release: RemoteRelease) {
         let mut state = self.lock();
         let rr = state.releases.entry(release.repo.clone()).or_default();
-        rr.releases_rev += 1;
         rr.next_release_db_id = rr.next_release_db_id.max(release.database_id);
         rr.releases.insert(release.database_id, release);
     }
@@ -60,7 +56,6 @@ impl FakeGithub {
     pub fn delete_release(&self, repo: &RepoRef, database_id: u64) {
         let mut state = self.lock();
         if let Some(rr) = state.releases.get_mut(repo) {
-            rr.releases_rev += 1;
             rr.releases.remove(&database_id);
         }
     }
@@ -69,7 +64,6 @@ impl FakeGithub {
     pub fn put_tag(&self, tag: Tag) {
         let mut state = self.lock();
         let rr = state.releases.entry(tag.repo.clone()).or_default();
-        rr.tags_rev += 1;
         rr.tags.insert(tag.name.clone(), tag);
     }
 
@@ -77,7 +71,6 @@ impl FakeGithub {
     pub fn put_milestone(&self, milestone: RepoMilestone) {
         let mut state = self.lock();
         let rr = state.releases.entry(milestone.repo.clone()).or_default();
-        rr.milestones_rev += 1;
         rr.milestones.insert(milestone.number, milestone);
     }
 
@@ -183,28 +176,47 @@ impl FakeGithub {
     }
 }
 
+/// A page's `ETag`, like GitHub's: a hash of that page's body only. A page whose items did not
+/// change keeps its `ETag` even when an item lands on another page (Issue #31, Proof D).
+fn page_etag<T: std::fmt::Debug>(kind: &str, repo: &RepoRef, page: u32, items: &[T]) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    format!("{items:?}").hash(&mut hasher);
+    format!(
+        "W/\"{kind}:{}:{page}:{:016x}\"",
+        repo.full_name(),
+        hasher.finish()
+    )
+}
+
+/// Cuts `all` into `per_page` pages and answers `page`: `None` when its `ETag` matches.
+fn answer_page<T: std::fmt::Debug>(
+    kind: &str,
+    query_etag: Option<&str>,
+    repo: &RepoRef,
+    page: u32,
+    all: Vec<T>,
+    per_page: usize,
+) -> Option<(Vec<T>, bool, Option<u32>, String)> {
+    let page_idx = usize::try_from(page.saturating_sub(1)).unwrap_or(0);
+    let start = page_idx.saturating_mul(per_page);
+    let total_pages = all.len().div_ceil(per_page).max(1);
+    let slice: Vec<T> = all.into_iter().skip(start).take(per_page).collect();
+    let etag = page_etag(kind, repo, page, &slice);
+    if query_etag == Some(etag.as_str()) {
+        return None;
+    }
+    let has_next = page_idx + 1 < total_pages;
+    let last_page = has_next.then(|| u32::try_from(total_pages).ok()).flatten();
+    Some((slice, has_next, last_page, etag))
+}
+
 pub(super) fn list_releases(
     fake: &FakeGithub,
     query: ReleasesQuery,
 ) -> Result<Metered<Conditional<ReleasesPage>>, GithubError> {
     fake.scripted_failure("list_releases", &query.repo)?;
     let mut state = fake.lock();
-    let rev = state
-        .releases
-        .get(&query.repo)
-        .map_or(0, |rr| rr.releases_rev);
-    let etag = format!(
-        "W/\"releases:{}:{}:{rev}\"",
-        query.repo.full_name(),
-        query.page
-    );
-    if query.etag.as_deref() == Some(etag.as_str()) {
-        state.calls.push(("list_releases(304)", Usage::NONE));
-        return Ok(Metered {
-            value: Conditional::NotModified,
-            usage: Usage::NONE,
-        });
-    }
     let mut all: Vec<RemoteRelease> = state
         .releases
         .get(&query.repo)
@@ -216,15 +228,20 @@ pub(super) fn list_releases(
             .cmp(&a.created_at)
             .then_with(|| b.database_id.cmp(&a.database_id))
     });
-    let page_idx = usize::try_from(query.page.saturating_sub(1)).unwrap_or(0);
-    let start = page_idx.saturating_mul(RELEASES_PER_PAGE);
-    let total_pages = all.len().div_ceil(RELEASES_PER_PAGE).max(1);
-    let slice: Vec<RemoteRelease> = all
-        .into_iter()
-        .skip(start)
-        .take(RELEASES_PER_PAGE)
-        .collect();
-    let has_next = page_idx + 1 < total_pages;
+    let Some((slice, has_next, last_page, etag)) = answer_page(
+        "releases",
+        query.etag.as_deref(),
+        &query.repo,
+        query.page,
+        all,
+        RELEASES_PER_PAGE,
+    ) else {
+        state.calls.push(("list_releases(304)", Usage::NONE));
+        return Ok(Metered {
+            value: Conditional::NotModified,
+            usage: Usage::NONE,
+        });
+    };
     for r in &slice {
         state.read_ids.push(r.node_id.clone());
     }
@@ -235,7 +252,7 @@ pub(super) fn list_releases(
             value: ReleasesPage {
                 releases: slice,
                 has_next,
-                last_page: has_next.then(|| u32::try_from(total_pages).ok()).flatten(),
+                last_page,
             },
             etag: Some(etag),
         },
@@ -249,25 +266,25 @@ pub(super) fn list_tags(
 ) -> Result<Metered<Conditional<TagsPage>>, GithubError> {
     fake.scripted_failure("list_tags", &query.repo)?;
     let mut state = fake.lock();
-    let rev = state.releases.get(&query.repo).map_or(0, |rr| rr.tags_rev);
-    let etag = format!("W/\"tags:{}:{}:{rev}\"", query.repo.full_name(), query.page);
-    if query.etag.as_deref() == Some(etag.as_str()) {
-        state.calls.push(("list_tags(304)", Usage::NONE));
-        return Ok(Metered {
-            value: Conditional::NotModified,
-            usage: Usage::NONE,
-        });
-    }
     let all: Vec<Tag> = state
         .releases
         .get(&query.repo)
         .map(|rr| rr.tags.values().cloned().collect())
         .unwrap_or_default();
-    let page_idx = usize::try_from(query.page.saturating_sub(1)).unwrap_or(0);
-    let start = page_idx.saturating_mul(TAGS_PER_PAGE);
-    let total_pages = all.len().div_ceil(TAGS_PER_PAGE).max(1);
-    let slice: Vec<Tag> = all.into_iter().skip(start).take(TAGS_PER_PAGE).collect();
-    let has_next = page_idx + 1 < total_pages;
+    let Some((slice, has_next, last_page, etag)) = answer_page(
+        "tags",
+        query.etag.as_deref(),
+        &query.repo,
+        query.page,
+        all,
+        TAGS_PER_PAGE,
+    ) else {
+        state.calls.push(("list_tags(304)", Usage::NONE));
+        return Ok(Metered {
+            value: Conditional::NotModified,
+            usage: Usage::NONE,
+        });
+    };
     let usage = Usage::rest(1);
     state.calls.push(("list_tags", usage));
     Ok(Metered {
@@ -275,7 +292,7 @@ pub(super) fn list_tags(
             value: TagsPage {
                 tags: slice,
                 has_next,
-                last_page: has_next.then(|| u32::try_from(total_pages).ok()).flatten(),
+                last_page,
             },
             etag: Some(etag),
         },
@@ -289,36 +306,25 @@ pub(super) fn list_milestones(
 ) -> Result<Metered<Conditional<MilestonesPage>>, GithubError> {
     fake.scripted_failure("list_milestones", &query.repo)?;
     let mut state = fake.lock();
-    let rev = state
-        .releases
-        .get(&query.repo)
-        .map_or(0, |rr| rr.milestones_rev);
-    let etag = format!(
-        "W/\"milestones:{}:{}:{rev}\"",
-        query.repo.full_name(),
-        query.page
-    );
-    if query.etag.as_deref() == Some(etag.as_str()) {
-        state.calls.push(("list_milestones(304)", Usage::NONE));
-        return Ok(Metered {
-            value: Conditional::NotModified,
-            usage: Usage::NONE,
-        });
-    }
     let all: Vec<RepoMilestone> = state
         .releases
         .get(&query.repo)
         .map(|rr| rr.milestones.values().cloned().collect())
         .unwrap_or_default();
-    let page_idx = usize::try_from(query.page.saturating_sub(1)).unwrap_or(0);
-    let start = page_idx.saturating_mul(MILESTONES_PER_PAGE);
-    let total_pages = all.len().div_ceil(MILESTONES_PER_PAGE).max(1);
-    let slice: Vec<RepoMilestone> = all
-        .into_iter()
-        .skip(start)
-        .take(MILESTONES_PER_PAGE)
-        .collect();
-    let has_next = page_idx + 1 < total_pages;
+    let Some((slice, has_next, last_page, etag)) = answer_page(
+        "milestones",
+        query.etag.as_deref(),
+        &query.repo,
+        query.page,
+        all,
+        MILESTONES_PER_PAGE,
+    ) else {
+        state.calls.push(("list_milestones(304)", Usage::NONE));
+        return Ok(Metered {
+            value: Conditional::NotModified,
+            usage: Usage::NONE,
+        });
+    };
     let usage = Usage::rest(1);
     state.calls.push(("list_milestones", usage));
     Ok(Metered {
@@ -326,7 +332,7 @@ pub(super) fn list_milestones(
             value: MilestonesPage {
                 milestones: slice,
                 has_next,
-                last_page: has_next.then(|| u32::try_from(total_pages).ok()).flatten(),
+                last_page,
             },
             etag: Some(etag),
         },
@@ -474,7 +480,6 @@ pub(super) fn create_release_draft(
             draft.tag_name
         ),
     };
-    rr.releases_rev += 1;
     rr.releases.insert(db_id, release.clone());
     let usage = Usage::rest(1);
     state.writes_done += 1;
@@ -533,7 +538,6 @@ pub(super) fn update_release(
     }
     existing.updated_at = now;
     let updated = existing.clone();
-    rr.releases_rev += 1;
     let usage = Usage::rest(1);
     state.writes_done += 1;
     state.calls.push(("update_release", usage));
