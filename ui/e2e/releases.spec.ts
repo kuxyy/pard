@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
-import { answer, calls, emit, failure, mockIpc } from "./tauri-mock.ts";
+import { answer, byArg, calls, deferred, emit, failure, mockIpc, settle, waiting } from "./tauri-mock.ts";
 
 const SOURCES = { repos: ["kuxyy/pard"], projects: [] };
 
@@ -192,13 +192,12 @@ test("both starting paths by keyboard, preview/dismiss notes without losing edit
   await expect(page.getByText("Tag already exists")).toBeVisible();
   await expect(page.getByLabel("Release notes (Markdown)")).toHaveValue("My handcrafted release notes");
 
-  // Confirmed Published state.
-  const publishedRel = {
+  // GitHub took the draft: it follows its real id in the open composer, still a draft.
+  const savedDraft = {
     ...pendingDraft,
     node_id: "RE_2",
     database_id: "2",
-    draft: false,
-    published_at: "2026-12-10T12:00:00Z",
+    updated_at: "2026-12-10T11:00:00Z",
     write: null,
   };
   await emit(page, "release-created-event", {
@@ -206,9 +205,30 @@ test("both starting paths by keyboard, preview/dismiss notes without losing edit
     node_id: "RE_2",
     database_id: "2",
   });
-  await answer(page, "fetch", { ...SNAPSHOT, releases: [publishedRel] });
+  await answer(page, "fetch", { ...SNAPSHOT, releases: [savedDraft] });
   await emit(page, "changed", { entity: "Releases", ids: ["draft-release-1", "RE_2"] });
-  await expect(page.locator(".release-badge.published").first()).toHaveText("Published");
+  await expect(page.getByRole("heading", { name: "Edit release draft" })).toBeVisible();
+  const composerBadge = page.locator('[aria-label="Release draft composer"] .release-badge').first();
+  await expect(composerBadge).toHaveText("Draft");
+
+  // Publish the saved draft: the reviewed revision and the tag commit its comparison showed.
+  await page.getByRole("button", { name: "Publish release" }).click();
+  await expect.poll(async () => (await calls(page, "publish_release")).map((c) => c.args)).toEqual([
+    { releaseId: "RE_2", reviewedRevision: "2026-12-10T11:00:00Z", expectedTargetOid: "bbb2222" },
+  ]);
+  // Queued, not confirmed: nothing reads Published until GitHub's answer is in the cache.
+  await expect(composerBadge).toHaveText("Draft");
+
+  const publishedRel = {
+    ...savedDraft,
+    draft: false,
+    published_at: "2026-12-10T12:00:00Z",
+    updated_at: "2026-12-10T12:00:00Z",
+  };
+  await answer(page, "fetch", { ...SNAPSHOT, releases: [publishedRel] });
+  await emit(page, "changed", { entity: "Releases", ids: ["RE_2"] });
+  await expect(composerBadge).toHaveText("Published");
+  await expect(page.getByRole("button", { name: "Publish release" })).toHaveCount(0);
 });
 
 /** An element's box, failing the test when it is not laid out. */
@@ -511,4 +531,116 @@ test("a refused publish says why, and the keyboard keeps moving the list after t
   await expect(list.getByRole("option", { selected: true })).not.toHaveText(before ?? "");
   // The refusal belonged to the draft: another row does not show it.
   await expect(page.getByRole("alert").filter({ hasText: "The draft changed on GitHub" })).toBeHidden();
+});
+
+/** A finished comparison of `target_oid`, with one merged PR titled `prTitle`. */
+function comparisonOf(targetOid: string, prTitle: string) {
+  return {
+    cache_key: `k-${targetOid}`,
+    repo: "kuxyy/pard",
+    base_tag: null,
+    base_release_id: null,
+    base_oid: null,
+    target_ref: targetOid,
+    target_oid: targetOid,
+    milestone_id: null,
+    commits: [],
+    merged_prs: [{ node_id: `PR_${targetOid}`, number: 1, title: prTitle, author_login: "kuxyy", merged_at: "", html_url: "" }],
+    closed_issues: [],
+    milestone_candidates: [],
+    coverage: { kind: "Complete" },
+    status: { state: "Complete" },
+    next_cursor: null,
+    updated_at: "",
+  };
+}
+
+test("a tag that moved after its comparison was reviewed blocks Publish until the update is reviewed", async ({ page }) => {
+  await openDraft(page);
+  const publish = page.getByRole("button", { name: "Publish release" });
+  await expect(publish).toBeEnabled();
+
+  // The cache learns that v1.1.0 now points at another commit.
+  const moved = SNAPSHOT.tags.map((t) => (t.name === "v1.1.0" ? { ...t, commit_oid: "ccc3333" } : t));
+  await answer(page, "fetch", { ...SNAPSHOT, releases: [DRAFT, SNAPSHOT.releases[0]], tags: moved });
+  await emit(page, "changed", { entity: "Tags", ids: ["kuxyy/pard:v1.1.0"] });
+  const notice = page.getByRole("alert", { name: "Release target moved" });
+  await expect(notice).toContainText("v1.1.0 moved from bbb2222 to ccc3333");
+  await expect(publish).toBeDisabled();
+  await publish.click({ force: true });
+  expect(await calls(page, "publish_release")).toHaveLength(0);
+
+  // The updated comparison is the one shown; once reviewed, Publish sends its commit.
+  await expect(page.getByLabel("Comparison preview")).toContainText("(ccc3333)");
+  await notice.getByRole("button", { name: "I reviewed the updated comparison" }).click();
+  await expect(notice).toBeHidden();
+  await publish.click();
+  await expect.poll(async () => (await calls(page, "publish_release")).map((c) => c.args)).toEqual([
+    { releaseId: "RE_D", reviewedRevision: "2026-12-11T00:00:00Z", expectedTargetOid: "ccc3333" },
+  ]);
+});
+
+test("an edit pard could not keep on disk says so, and the next kept edit clears it", async ({ page }) => {
+  await openDraft(page);
+  await answer(page, "save_local_release_draft", failure("disk is full"));
+  await page.keyboard.press("e");
+  const notes = page.getByLabel("Release notes (Markdown)");
+  await notes.fill("Edited body");
+  const problem = page.getByRole("alert").filter({ hasText: "Could not keep this edit in pard: disk is full" });
+  await expect(problem).toBeVisible();
+  await expect(notes).toHaveValue("Edited body");
+
+  await answer(page, "save_local_release_draft", null);
+  await notes.fill("Edited body again");
+  await expect(problem).toBeHidden();
+});
+
+test("a comparison asked for another selection is never shown, even when it answers late", async ({ page }) => {
+  await mockIpc(page, {
+    auth_state: true,
+    sources: SOURCES,
+    snapshot: SNAPSHOT,
+    request_release_comparison: byArg("request.target_oid", {
+      aaa1111: deferred("compare-aaa"),
+      bbb2222: comparisonOf("bbb2222", "Add releases screen"),
+    }),
+    get_release_comparison: deferred("refresh"),
+  });
+  await page.goto("/");
+  await expect(page.getByRole("region", { name: "Issue list" })).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("r");
+  const list = page.getByRole("listbox", { name: "Releases and tags" });
+  await expect(list.getByRole("option", { selected: true })).toContainText("Release v1.0.0");
+  const preview = page.getByLabel("Comparison preview");
+
+  // v1.1.0's comparison shows; back on v1.0.0, whose comparison is not in yet, it goes at once.
+  await page.keyboard.press("j");
+  await expect(preview).toContainText("Add releases screen");
+  await page.keyboard.press("k");
+  await expect(list.getByRole("option", { selected: true })).toContainText("Release v1.0.0");
+  await expect(preview).not.toContainText("Add releases screen");
+
+  // A refresh asked while v1.0.0 was shown answers after the selection moved on: dropped.
+  await emit(page, "changed", { entity: "ReleaseComparisons", ids: [] });
+  await expect.poll(() => waiting(page, "refresh")).toBe(1);
+  await page.keyboard.press("j");
+  await expect(preview).toContainText("Add releases screen");
+  await settle(page, "refresh", comparisonOf("aaa1111", "Stale comparison"));
+  await settle(page, "compare-aaa", comparisonOf("aaa1111", "Stale comparison"));
+  await expect(preview).toContainText("Add releases screen");
+  await expect(preview).not.toContainText("Stale comparison");
+});
+
+test("a notes request that fails after the selection changed leaves the new form alone", async ({ page }) => {
+  await openDraft(page);
+  await answer(page, "request_release_notes", deferred("notes"));
+  await page.keyboard.press("e");
+  await page.keyboard.press("n");
+  await expect.poll(() => waiting(page, "notes")).toBe(1);
+  // Another previous tag: a new selection, so the request in flight no longer belongs to the form.
+  await page.getByLabel("Previous tag (for comparison & notes)").selectOption("");
+  await settle(page, "notes", failure("GitHub could not generate notes"));
+  await page.getByLabel("Release title").fill("Still mine");
+  await expect(page.getByRole("alert").filter({ hasText: "GitHub could not generate notes" })).toHaveCount(0);
 });

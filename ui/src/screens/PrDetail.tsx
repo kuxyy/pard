@@ -14,6 +14,7 @@ import { modifierLabel } from "./comment-write.ts";
 import { longDate } from "./issue-detail.ts";
 import { checkSummary, reviewSummary } from "./pr-list.ts";
 import {
+  checksSignature,
   checkTone,
   deleteBranchProblem,
   failedStepText,
@@ -23,10 +24,14 @@ import {
   retryTargets,
   reviewProblem,
   reviewStateText,
+  sentOutcome,
+  sentWrite,
   shortOid,
   sortChecks,
   type Check,
   type ClosingIssue,
+  type SentWrite,
+  type WriteItem,
 } from "./pr-detail.ts";
 
 type Detail = PullRequestDetailView_Serialize;
@@ -56,26 +61,57 @@ interface Props {
  * the store, so the group, checks rollup and state never wait for the detail.
  */
 export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, focusChecks = false }: Props) {
-  const detail = usePrDetail(pr.node_id);
+  const { detail, error: loadError, reload } = usePrDetail(pr.node_id);
   const main = useRef<HTMLDivElement>(null);
   const checksSection = useRef<HTMLElement>(null);
   const [box, setBox] = useState<"comment" | "review" | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  // The head and check results the retry was asked against: a Reader that sees new results on
+  // the same head allows it again.
   const [retried, setRetried] = useState<string | null>(null);
   const deleteButton = useRef<HTMLButtonElement>(null);
   const merging = useRef(false);
-  // Review texts sent from here: once GitHub holds one, its draft is no longer needed.
-  const sent = useRef(new Set<string>());
-  useEffect(() => {
-    if (detail === null || viewer === null || sent.current.size === 0) return;
-    const own = (login: string) => login.toLowerCase() === viewer.toLowerCase();
-    const held = detail.reviews.some((r) => own(r.author.login) && r.write === null && sent.current.has(r.body));
-    if (held) {
-      sent.current.clear();
-      commands.setPrReviewDraft(pr.node_id, "").catch(() => {});
+
+  // The comment and review sent from here, followed by `local_id` until GitHub answers. A sent
+  // comment's text is kept until GitHub takes it and comes back into the box if it is refused; a
+  // review's draft stays in `state.db` until GitHub takes that very review.
+  const [sentComment, setSentComment] = useState<SentWrite | null>(null);
+  const [sentReview, setSentReview] = useState<SentWrite | null>(null);
+  const [restored, setRestored] = useState<{ body: string; at: number } | null>(null);
+  const [reviewRefused, setReviewRefused] = useState(false);
+  const [reviewTaken, setReviewTaken] = useState<string | null>(null);
+  const refusal = detail?.summary.write?.state === "Rejected" ? detail.summary.write.reason : null;
+  const [followed, setFollowed] = useState<Detail | null>(null);
+  if (detail !== null && followed !== detail) {
+    setFollowed(detail);
+    if (sentComment !== null) {
+      const { outcome, seen } = sentOutcome(sentComment, commentItems(detail, viewer), refusal);
+      if (outcome === "waiting") {
+        if (seen !== sentComment.seen) setSentComment({ ...sentComment, seen });
+      } else {
+        setSentComment(null);
+        if (outcome === "refused") {
+          setRestored({ body: sentComment.body, at: (restored?.at ?? 0) + 1 });
+          setBox("comment");
+        }
+      }
     }
-  }, [detail, viewer, pr.node_id]);
+    if (sentReview !== null) {
+      const { outcome, seen } = sentOutcome(sentReview, reviewItems(detail, viewer), refusal);
+      if (outcome === "waiting") {
+        if (seen !== sentReview.seen) setSentReview({ ...sentReview, seen });
+      } else {
+        setSentReview(null);
+        if (outcome === "refused") setReviewRefused(true);
+        else setReviewTaken(sentReview.localId);
+      }
+    }
+  }
+  // GitHub took the review sent from here: its draft is no longer needed.
+  useEffect(() => {
+    if (reviewTaken !== null) commands.setPrReviewDraft(pr.node_id, "").catch(() => {});
+  }, [reviewTaken, pr.node_id]);
 
   // Mounted per PR (`key`), so each opens with the keys on its page and nothing left over.
   // An Inbox check alert lands on the checks; only on mount, later the focus follows the keys.
@@ -99,6 +135,8 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
 
   const checks = sortChecks(detail?.checks.filter((c) => c.head_oid === pr.head_oid) ?? []);
   const targets = retryTargets(checks);
+  const signature = checksSignature(pr.head_oid, checks);
+  const retryAsked = retried === signature;
 
   const toggleDraft = () => {
     setProblem(null);
@@ -106,8 +144,9 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
   };
   const retry = () => {
     if (targets.length === 0) return;
+    if (retryAsked) return;
     setProblem(null);
-    setRetried(pr.head_oid);
+    setRetried(signature);
     void Promise.allSettled(targets.map((t) => commands.retryFailedCheck(pr.node_id, pr.head_oid, t))).then((results) => {
       const failed = results.find((r) => r.status === "rejected");
       if (failed && failed.status === "rejected") {
@@ -156,7 +195,7 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
   const rollup = checkSummary(pr);
   const mergeWhy = mergeProblem(pr);
   const deleteWhy = deleteBranchProblem(pr);
-  const refused = refusedReview(detail?.reviews ?? [], viewer);
+  const refused = refusedReview(detail?.reviews ?? [], viewer) !== undefined || reviewRefused;
   const pendingWrite = pr.write;
 
   return (
@@ -261,7 +300,14 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
           </p>
         )}
         <div className="markdown pr-body" aria-label="Description">
-          {detail === null || detail.body.trim() === "" ? (
+          {detail === null && loadError !== null ? (
+            <p className="problem" role="alert">
+              Could not read the pull request: {loadError}{" "}
+              <button type="button" className="button tertiary" onClick={reload}>
+                Try again
+              </button>
+            </p>
+          ) : detail === null || detail.body.trim() === "" ? (
             // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
             <p className="secondary">{detail === null ? "Reading the description…" : "No description."}</p>
           ) : (
@@ -276,11 +322,11 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
               <button
                 type="button"
                 className="button tertiary"
-                disabled={retried === pr.head_oid}
+                disabled={retryAsked}
                 onClick={retry}
                 aria-keyshortcuts="T"
               >
-                {retried === pr.head_oid ? "Re-run requested" : "Re-run failed"} <kbd className="key">T</kbd>
+                {retryAsked ? "Re-run requested" : "Re-run failed"} <kbd className="key">T</kbd>
               </button>
             )}
           </h2>
@@ -316,7 +362,7 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
               </li>
             ))}
           </ul>
-          {refused !== undefined && box !== "review" && (
+          {refused && box !== "review" && (
             <button type="button" className="button secondary" onClick={() => setBox("review")} aria-keyshortcuts="V">
               Edit the refused review <kbd className="key">V</kbd>
             </button>
@@ -325,8 +371,12 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
             <ReviewBox
               pr={pr}
               viewer={viewer}
-              refused={refused?.node_id ?? null}
-              onSent={(body) => sent.current.add(body)}
+              refused={refused}
+              onSent={(localId, body) => {
+                setReviewRefused(false);
+                setReviewTaken(null);
+                setSentReview(sentWrite(localId, body, reviewItems(detail, viewer), refusal));
+              }}
               onDone={() => {
                 setBox(null);
                 main.current?.focus();
@@ -378,7 +428,13 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
           )}
           {box === "comment" ? (
             <CommentBox
+              key={restored?.at ?? 0}
               prId={pr.node_id}
+              restored={restored?.body ?? null}
+              onSent={(localId, body) => {
+                setRestored(null);
+                setSentComment(sentWrite(localId, body, commentItems(detail, viewer), refusal));
+              }}
               onDone={() => {
                 setBox(null);
                 main.current?.focus();
@@ -417,6 +473,18 @@ export function CheckRow({ check }: { check: Check }) {
       {note !== null && <span className="secondary check-note">{note}</span>}
     </li>
   );
+}
+
+const isViewer = (login: string, viewer: string | null) => viewer !== null && login.toLowerCase() === viewer.toLowerCase();
+
+/** The detail's comments, as a sent comment is followed. */
+function commentItems(detail: Detail | null, viewer: string | null): WriteItem[] {
+  return (detail?.comments ?? []).map((c) => ({ node_id: c.node_id, body: c.body, own: isViewer(c.author_login, viewer), write: c.write }));
+}
+
+/** The detail's reviews, as a sent review is followed. */
+function reviewItems(detail: Detail | null, viewer: string | null): WriteItem[] {
+  return (detail?.reviews ?? []).map((r) => ({ node_id: r.node_id, body: r.body, own: isViewer(r.author.login, viewer), write: r.write }));
 }
 
 /** Loading, partial and failed reads of one detail collection, apart from what is shown. */
@@ -463,54 +531,109 @@ function ConfirmMerge({ text, onConfirm, onCancel }: { text: string; onConfirm: 
 }
 
 /** Reads the detail from the cache, asks the engine for its collections, and reads it again on `changed`. */
-function usePrDetail(prId: string): Detail | null {
-  const [state, setState] = useState<{ prId: string; detail: Detail | null }>({ prId, detail: null });
+function usePrDetail(prId: string): { detail: Detail | null; error: string | null; reload: () => void } {
+  const [state, setState] = useState<{ prId: string; detail: Detail | null; error: string | null }>({
+    prId,
+    detail: null,
+    error: null,
+  });
   const current = useRef(prId);
   const load = useCallback(() => {
     const asked = prId;
     commands.prDetail(asked).then(
       (d) => {
         // A late answer for a PR no longer open is dropped.
-        if (current.current === asked) setState({ prId: asked, detail: d });
+        if (current.current === asked) setState((s) => ({ prId: asked, detail: d, error: d === null && s.prId === asked ? s.error : null }));
       },
-      () => {},
+      (e: unknown) => {
+        if (current.current === asked) setState((s) => ({ prId: asked, detail: s.prId === asked ? s.detail : null, error: problemText(e) }));
+      },
     );
+  }, [prId]);
+  const request = useCallback(() => {
+    const asked = prId;
+    for (const c of COLLECTIONS) {
+      commands.requestPrDetail(asked, c, null).catch((e: unknown) => {
+        if (current.current === asked) setState((s) => ({ prId: asked, detail: s.prId === asked ? s.detail : null, error: problemText(e) }));
+      });
+    }
   }, [prId]);
   useEffect(() => {
     current.current = prId;
     load();
-    for (const c of COLLECTIONS) commands.requestPrDetail(prId, c, null).catch(() => {});
-  }, [prId, load]);
+    request();
+  }, [prId, load, request]);
   useEvent(events.changed, (c) => {
     if (c.entity === "PullRequests" && c.ids.includes(prId)) load();
   });
-  return state.prId === prId ? state.detail : null;
+  const reload = useCallback(() => {
+    setState((s) => (s.prId === prId ? { ...s, error: null } : s));
+    load();
+    request();
+  }, [prId, load, request]);
+  const mine = state.prId === prId;
+  return { detail: mine ? state.detail : null, error: mine ? state.error : null, reload };
 }
 
-function useDraft(prId: string, read: (id: string) => Promise<string>, save: (id: string, body: string) => Promise<null>) {
-  const [text, setText] = useState("");
+/**
+ * The text of a box and its draft in `state.db`. `restored` is a refused write's text, put back
+ * in the box and saved as the draft, before what the draft held since.
+ */
+function useDraft(
+  prId: string,
+  read: (id: string) => Promise<string>,
+  save: (id: string, body: string) => Promise<null>,
+  restored: string | null = null,
+) {
+  const [text, setText] = useState(restored ?? "");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     let active = true;
-    read(prId).then((d) => active && setText((t) => (t === "" ? d : t)), () => {});
+    read(prId).then(
+      (d) => {
+        if (!active) return;
+        if (restored === null) {
+          setText((t) => (t === "" ? d : t));
+          return;
+        }
+        const merged = d.trim() === "" || d === restored ? restored : `${restored}\n\n${d}`;
+        setText((t) => (t === restored ? merged : t));
+        void save(prId, merged).catch(() => {});
+      },
+      () => {
+        if (active && restored !== null) void save(prId, restored).catch(() => {});
+      },
+    );
     return () => {
       active = false;
     };
-  }, [prId, read]);
+  }, [prId, read, save, restored]);
   const change = (next: string) => {
     setText(next);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => void save(prId, next).catch(() => {}), DRAFT_SAVE_MS);
   };
+  /** Saves the draft now; rejects when `state.db` did not take it. */
   const flush = (body: string) => {
     clearTimeout(timer.current);
-    return save(prId, body).catch(() => null);
+    return save(prId, body);
   };
   return { text, setText, change, flush };
 }
 
-function CommentBox({ prId, onDone }: { prId: string; onDone: () => void }) {
-  const { text, setText, change, flush } = useDraft(prId, commands.prCommentDraft, commands.setPrCommentDraft);
+function CommentBox({
+  prId,
+  restored,
+  onSent,
+  onDone,
+}: {
+  prId: string;
+  /** A refused comment's text, back in the box to edit and send again. */
+  restored: string | null;
+  onSent: (localId: string, body: string) => void;
+  onDone: () => void;
+}) {
+  const { text, setText, change, flush } = useDraft(prId, commands.prCommentDraft, commands.setPrCommentDraft, restored);
   const [problem, setProblem] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => input.current?.focus(), []);
@@ -518,8 +641,11 @@ function CommentBox({ prId, onDone }: { prId: string; onDone: () => void }) {
     const body = text;
     if (body.trim() === "") return;
     setProblem(null);
-    commands.postPrComment(prId, `local-${Date.now()}`, body).then(
+    const localId = `local-${Date.now()}`;
+    commands.postPrComment(prId, localId, body).then(
       () => {
+        // Queued, not taken: the detail keeps its text until GitHub answers.
+        onSent(localId, body);
         setText("");
         onDone();
       },
@@ -528,6 +654,7 @@ function CommentBox({ prId, onDone }: { prId: string; onDone: () => void }) {
   };
   return (
     <div className="comment-box pr-compose-box">
+      {restored !== null && <p className="secondary pr-note">GitHub refused your comment. Edit it and send it again.</p>}
       <div className="comment-compose">
         <textarea
           ref={input}
@@ -543,7 +670,7 @@ function CommentBox({ prId, onDone }: { prId: string; onDone: () => void }) {
             } else if (e.key === "Escape") {
               e.preventDefault();
               e.stopPropagation();
-              void flush(text);
+              void flush(text).catch(() => {});
               onDone();
             }
           }}
@@ -580,8 +707,8 @@ function ReviewBox({
 }: {
   pr: PullRequest;
   viewer: string | null;
-  refused: string | null;
-  onSent: (body: string) => void;
+  refused: boolean;
+  onSent: (localId: string, body: string) => void;
   onDone: () => void;
 }) {
   const { text, change, flush } = useDraft(pr.node_id, commands.prReviewDraft, commands.setPrReviewDraft);
@@ -596,19 +723,23 @@ function ReviewBox({
     }
     setProblem(null);
     const body = text;
-    void flush(body).then(() =>
-      commands.submitPrReview(pr.node_id, `local-review-${Date.now()}`, pr.head_oid, event, body).then(
-        () => {
-          onSent(body);
-          onDone();
-        },
-        (e: unknown) => setProblem(problemText(e)),
-      ),
+    const localId = `local-review-${Date.now()}`;
+    // The draft is the review's way back if GitHub refuses it: without it saved, nothing is sent.
+    flush(body).then(
+      () =>
+        commands.submitPrReview(pr.node_id, localId, pr.head_oid, event, body).then(
+          () => {
+            onSent(localId, body);
+            onDone();
+          },
+          (e: unknown) => setProblem(problemText(e)),
+        ),
+      (e: unknown) => setProblem(`Could not save the review draft, so it was not sent: ${problemText(e)}`),
     );
   };
   return (
     <div className="comment-box pr-compose-box review-box" role="group" aria-label="Review">
-      {refused !== null && <p className="secondary pr-note">Your review was refused. Edit it and send it again.</p>}
+      {refused && <p className="secondary pr-note">Your review was refused. Edit it and send it again.</p>}
       <div className="comment-compose">
         <textarea
           ref={input}
@@ -624,7 +755,7 @@ function ReviewBox({
             } else if (e.key === "Escape") {
               e.preventDefault();
               e.stopPropagation();
-              void flush(text);
+              void flush(text).catch(() => {});
               onDone();
             }
           }}

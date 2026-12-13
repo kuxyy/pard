@@ -89,3 +89,19 @@ test("a fetch patches pull requests and drops the ones it left out; issues find 
   assert.deepEqual(pullRequestsOfIssue(both, "I_7").map((p) => p.number), [3, 9], "open first");
   assert.deepEqual(pullRequestsOfIssue(both, "I_8").map((p) => p.number), [3]);
 });
+
+test("unknown merge eligibility is never shown as ready to merge", () => {
+  const unknown = pullRequest(1, { review_decision: "approved", merge_eligibility: "unknown", group: "Approved" });
+  const ready = pullRequest(2, { review_decision: "approved", merge_eligibility: "mergeable", group: "ReadyToMerge" });
+  const groups = groupPullRequests([unknown, ready], NO_PR_FILTERS, "kuxyy", []);
+  assert.deepEqual(
+    groups.map((g) => [g.group, g.prs.map((p) => p.number)]),
+    [
+      ["Approved", [1]],
+      ["ReadyToMerge", [2]],
+    ],
+  );
+  // The list never regroups on its own: an unknown PR the engine left ungrouped stays out of Ready.
+  const waiting = pullRequest(3, { merge_eligibility: "unknown", check_rollup: "success" });
+  assert.equal(groupPullRequests([waiting], NO_PR_FILTERS, "kuxyy", [])[0]?.group, "WaitingForReview");
+});

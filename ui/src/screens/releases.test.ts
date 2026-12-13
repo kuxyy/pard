@@ -3,11 +3,14 @@ import test from "node:test";
 import type { Release, RepoMilestone, Tag } from "../store/store.ts";
 import {
   buildReleaseRows,
+  comparisonKey,
   defaultBaseRelease,
   diffDraftFields,
   draftFromMilestone,
   draftFromTag,
+  publishTarget,
   releaseBadge,
+  releaseTarget,
   validateDraftForm,
 } from "./releases.ts";
 
@@ -169,4 +172,30 @@ test("releaseBadge names conflict, reconciling and retrying apart from pending",
   assert.deepEqual([unconfirmed.tone, unconfirmed.label, unconfirmed.detail], ["unconfirmed", "Reconciling", "No answer"]);
   assert.deepEqual([retrying.tone, retrying.label, retrying.detail], ["retrying", "Retrying", "offline"]);
   assert.equal(new Set([conflict.label, unconfirmed.label, retrying.label, pending.label]).size, 4);
+});
+
+test("a comparison is keyed by repository, base, target and milestone", () => {
+  const base = { repo: "kuxyy/pard", baseOid: "aaa", targetOid: "bbb", milestoneId: null };
+  assert.equal(comparisonKey(base), comparisonKey({ ...base }));
+  assert.notEqual(comparisonKey(base), comparisonKey({ ...base, baseOid: null }));
+  assert.notEqual(comparisonKey(base), comparisonKey({ ...base, targetOid: "ccc" }));
+  assert.notEqual(comparisonKey(base), comparisonKey({ ...base, milestoneId: "MI_1" }));
+  assert.notEqual(comparisonKey(base), comparisonKey({ ...base, repo: "kuxyy/other" }));
+});
+
+test("publish expects the reviewed tag commit, and a moved tag is named instead of sent", () => {
+  const tag: Tag = { key: "kuxyy/pard:v1.1.0", repo: "kuxyy/pard", name: "v1.1.0", commit_oid: "bbb" };
+  const tags = [tag];
+  const draft = makeRelease({ tag_name: "v1.1.0", target_commitish: "main", draft: true });
+  const reviewed = releaseTarget(draft, tags);
+  assert.deepEqual(reviewed, { oid: "bbb", fromTag: true });
+  assert.deepEqual(publishTarget(reviewed, reviewed), { expectedTargetOid: "bbb", moved: null });
+
+  const live = releaseTarget(draft, [{ ...tag, commit_oid: "ccc" }]);
+  assert.deepEqual(publishTarget(reviewed, live), { expectedTargetOid: "bbb", moved: { from: "bbb", to: "ccc" } });
+
+  // No tag yet: GitHub creates it at the target, so no commit is expected; a tag that appears is a move.
+  const untagged = releaseTarget(draft, []);
+  assert.deepEqual(publishTarget(untagged, untagged), { expectedTargetOid: null, moved: null });
+  assert.deepEqual(publishTarget(untagged, reviewed).moved, { from: "main", to: "bbb" });
 });
