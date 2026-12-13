@@ -16,18 +16,17 @@ import {
   SourcesIcon,
   SyncIcon,
 } from "../icons/NavIcons.tsx";
-import type { Jump } from "../keys.ts";
+import type { Jump } from "../shortcuts/go.ts";
+import { HintBar } from "../shortcuts/Keys.tsx";
+import { chips, pressed } from "../shortcuts/registry.ts";
 import type { StoreHandle } from "../store/use-store.ts";
 import { hasNewFailure, type NavPage } from "./app-shell.ts";
-import { modifierLabel } from "./comment-write.ts";
 import { initialReadRunning } from "./initial-read.ts";
 import type { SyncFeed } from "./Main.tsx";
 import { ReadProgressButton, SyncInfoButton } from "./SidebarFooter.tsx";
 import { plural, syncInfoLines } from "./sync-info.ts";
 import { syncNow } from "./SyncNowButton.tsx";
 import { Tooltip, type TooltipLine } from "./Tooltip.tsx";
-
-const MODIFIER = modifierLabel(typeof navigator === "undefined" ? "" : navigator.platform);
 
 /** The footer card's notice; a new `key` shows it again after it was closed. */
 export interface Notice {
@@ -66,7 +65,7 @@ export function AppShell({
   // letters are kept for the PRD's keys.
   useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "," && (e.ctrlKey || e.metaKey)) {
+      if (pressed(e, "app.sources")) {
         e.preventDefault();
         onJump("sources");
       }
@@ -111,16 +110,16 @@ export function AppShell({
           <span>pard</span>
         </div>
         <nav aria-label="Pages" className="sidebar-nav">
-          {page("inbox", "inbox", "Inbox", <InboxIcon />, [{ label: "Inbox", keys: ["G", "N"] }],
+          {page("inbox", "inbox", "Inbox", <InboxIcon />, [{ label: "Inbox", keys: chips("go.inbox") }],
             unread > 0 && <span className="sidebar-count">{unread}</span>)}
           {page("issues", "issues", "Issues", <IssuesIcon />, [
-            { label: "Issues", keys: ["G", "I"] },
-            { label: "List", keys: ["G", "L"] },
-            { label: "Board", keys: ["G", "B"] },
+            { label: "Issues", keys: chips("go.issues") },
+            { label: "List", keys: chips("go.list") },
+            { label: "Board", keys: chips("go.board") },
           ])}
-          {page("prs", "prs", "Pull requests", <PullRequestsIcon />, [{ label: "Pull requests", keys: ["G", "P"] }])}
-          {page("releases", "releases", "Releases", <ReleasesIcon />, [{ label: "Releases", keys: ["G", "R"] }])}
-          {page("actions", "actions", "Actions", <ActionsIcon />, [{ label: "Actions", keys: ["G", "A"] }])}
+          {page("prs", "prs", "Pull requests", <PullRequestsIcon />, [{ label: "Pull requests", keys: chips("go.prs") }])}
+          {page("releases", "releases", "Releases", <ReleasesIcon />, [{ label: "Releases", keys: chips("go.releases") }])}
+          {page("actions", "actions", "Actions", <ActionsIcon />, [{ label: "Actions", keys: chips("go.actions") }])}
           <Tooltip label="Documents arrive in milestone 11" side="right">
             {(trigger) => (
               <button type="button" className="sidebar-item soon" aria-disabled="true" {...trigger}>
@@ -135,7 +134,7 @@ export function AppShell({
         <div className="sidebar-bottom">
           <NoticeCard notice={notice} failures={feed.last?.failures ?? NO_FAILURES} problem={store.problem} />
           <nav aria-label="App" className="sidebar-nav">
-            <Tooltip label="Sync now" keys={[MODIFIER, "R"]} side="right">
+            <Tooltip label="Sync now" keys={chips("app.sync")} side="right">
               {(trigger) => (
                 <button
                   type="button"
@@ -150,7 +149,7 @@ export function AppShell({
                 </button>
               )}
             </Tooltip>
-            <Tooltip label="Commands" keys={[MODIFIER, "K"]} side="right">
+            <Tooltip label="Commands" keys={chips("app.commands")} side="right">
               {(trigger) => (
                 <button
                   type="button"
@@ -164,7 +163,7 @@ export function AppShell({
                 </button>
               )}
             </Tooltip>
-            {page("sources", "sources", "Sources", <SourcesIcon />, [{ label: "Sources", keys: [MODIFIER, ","] }], undefined, false)}
+            {page("sources", "sources", "Sources", <SourcesIcon />, [{ label: "Sources", keys: chips("app.sources") }], undefined, false)}
             <button
               type="button"
               className="sidebar-item"
@@ -198,7 +197,10 @@ export function AppShell({
           </div>
         </div>
       </aside>
-      <main className="app-content">{children}</main>
+      <div className="app-main">
+        <main className="app-content">{children}</main>
+        <HintBar />
+      </div>
     </div>
   );
 }

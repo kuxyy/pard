@@ -21,6 +21,9 @@ import {
 } from "./inbox.ts";
 import { shortDate } from "./issue-list.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { useHints } from "../shortcuts/Keys.tsx";
+import { hint } from "../shortcuts/hint-store.ts";
+import { chips, keyText, pressed } from "../shortcuts/registry.ts";
 
 interface Props {
   store: StoreHandle;
@@ -176,37 +179,42 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (keysOff || e.altKey || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() !== "z")) return;
+    if (keysOff) return;
     const move = (to: number) => {
       const row = rows[Math.max(0, Math.min(rows.length - 1, to))];
       if (row !== undefined) setFocused(row.key);
     };
-    const key = e.key;
     let handled = true;
-    if (key === "j" || key === "ArrowDown") move(index + 1);
-    else if (key === "k" || key === "ArrowUp") move(index - 1);
-    else if (key === "Home") move(0);
-    else if (key === "End") move(rows.length - 1);
-    else if (key === "H") setHidden((h) => !h);
-    else if (key === "z" || key === "Z") takeBack();
-    else if (key === "Escape") {
+    if (pressed(e, "row.down")) move(index + 1);
+    else if (pressed(e, "row.up")) move(index - 1);
+    else if (pressed(e, "row.first")) move(0);
+    else if (pressed(e, "row.last")) move(rows.length - 1);
+    else if (pressed(e, "inbox.hidden")) setHidden((h) => !h);
+    else if (pressed(e, "inbox.undo")) takeBack();
+    else if (pressed(e, "row.back")) {
       // The first Esc only closes a note (it closes on any key).
       if (note === null) onBack();
     }
     else if (item === undefined) handled = false;
-    else if (key === "Enter") open(item);
-    else if (key === "u") markRead(item);
-    else if (key === "h") {
+    else if (pressed(e, "row.open")) open(item);
+    else if (pressed(e, "inbox.read")) markRead(item);
+    else if (pressed(e, "inbox.snooze")) {
       if (item.visibility.kind === "Snoozed") reveal(item, "snooze", leavingFocus(item));
-      else if (item.visibility.kind === "Muted") say("Muted. Press M to unmute.", item.key);
+      else if (item.visibility.kind === "Muted") say(`Muted. Press ${keyText("inbox.mute")} to unmute.`, item.key);
       else setSnoozing({ item, anchor: anchorOfRow(item.key), choices: snoozeChoices() });
-    } else if (key === "m") {
+    } else if (pressed(e, "inbox.mute")) {
       if (item.visibility.kind === "Muted") reveal(item, "mute", leavingFocus(item));
       else mute(item);
     } else handled = false;
     if (handled) e.preventDefault();
   };
 
+  useHints("page", [
+    hint("read", "inbox.read"),
+    hint("snooze", "inbox.snooze"),
+    hint("mute", "inbox.mute"),
+    hint("open", "row.open"),
+  ]);
   const now = new Date();
   return (
     <div className="page main inbox-screen">
@@ -214,7 +222,7 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
         <h1 className="title2">Inbox</h1>
         <span className="secondary">{unread === 1 ? "1 unread" : `${unread} unread`}</span>
         <span className="spacer" />
-        <Tooltip label={hidden ? "Show Inbox" : "Show hidden"} keys={["Shift", "H"]}>
+        <Tooltip label={hidden ? "Show Inbox" : "Show hidden"} keys={chips("inbox.hidden")}>
           {(trigger) => (
             <button type="button" className="button secondary" onClick={() => setHidden((h) => !h)} {...trigger}>
               {hidden ? "Show Inbox" : "Show hidden"}
@@ -266,21 +274,16 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
       )}
       {note !== null && <FieldNote text={note.text} anchor={note.anchor} onClose={dismissNote} />}
       <section className="status" aria-label="Inbox status">
-        {undo !== null ? (
+        {undo !== null && (
           <p>
             {undo.kind === "snooze" ? "Snoozed" : "Muted"} “{undo.title}”.{" "}
-            <Tooltip label="Undo" keys={["Z"]}>
+            <Tooltip label="Undo" keys={chips("inbox.undo")}>
               {(trigger) => (
                 <button type="button" className="button tertiary" onClick={takeBack} {...trigger}>
                   Undo
                 </button>
               )}
             </Tooltip>
-          </p>
-        ) : (
-          <p className="secondary">
-            <kbd className="key">U</kbd> read · <kbd className="key">H</kbd> snooze · <kbd className="key">M</kbd> mute ·{" "}
-            <kbd className="key">Enter</kbd> open
           </p>
         )}
       </section>
@@ -368,12 +371,12 @@ function SnoozeMenu({
   useLayoutEffect(() => menu.current?.focus(), []);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     let handled = true;
-    if (e.key === "j" || e.key === "ArrowDown") setActive((a) => Math.min(choices.length - 1, a + 1));
-    else if (e.key === "k" || e.key === "ArrowUp") setActive((a) => Math.max(0, a - 1));
-    else if (e.key === "Enter") {
+    if (pressed(e, "row.down")) setActive((a) => Math.min(choices.length - 1, a + 1));
+    else if (pressed(e, "row.up")) setActive((a) => Math.max(0, a - 1));
+    else if (pressed(e, "row.open")) {
       const choice = choices[active];
       if (choice !== undefined) onPick(choice);
-    } else if (e.key === "Escape") onClose();
+    } else if (pressed(e, "row.back")) onClose();
     else handled = false;
     if (handled) {
       e.preventDefault();

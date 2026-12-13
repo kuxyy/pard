@@ -7,7 +7,7 @@ import {
   type ReleaseNotesStateView_Serialize,
 } from "../ipc/bindings.ts";
 import { problemText, useEvent } from "../ipc/use-event.ts";
-import { isTyping } from "../keys.ts";
+import { isTyping } from "../shortcuts/go.ts";
 import {
   milestonesOfRepo,
   releasesOfRepo,
@@ -37,6 +37,7 @@ import {
   type ReleaseTarget,
 } from "./releases.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { chips, pressed } from "../shortcuts/registry.ts";
 
 interface Props {
   repos: readonly string[];
@@ -473,8 +474,7 @@ export function Releases({ repos, store, focus = null }: Props) {
   // Keyboard shortcuts on the Releases screen (never fire while typing in a field).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === "Escape") {
+      if (pressed(e, "dialog.cancel")) {
         if (notesState !== null && !previewDismissed) {
           e.preventDefault();
           handleDismissNotes();
@@ -489,31 +489,30 @@ export function Releases({ repos, store, focus = null }: Props) {
         return;
       }
       if (isTyping(e.target)) return;
-      const key = e.key.toLowerCase();
-      if (key === "j" || e.key === "ArrowDown") {
+      if (pressed(e, "row.down")) {
         if (rows.length > 0) {
           e.preventDefault();
           setFocusedIndex((i) => Math.min(rows.length - 1, i + 1));
           setBaseOverride(undefined);
           setFormError(null);
         }
-      } else if (key === "k" || e.key === "ArrowUp") {
+      } else if (pressed(e, "row.up")) {
         if (rows.length > 0) {
           e.preventDefault();
           setFocusedIndex((i) => Math.max(0, i - 1));
           setBaseOverride(undefined);
           setFormError(null);
         }
-      } else if (key === "c" || key === "t") {
+      } else if (pressed(e, "releases.fromTag")) {
         e.preventDefault();
         openNewFromTag();
-      } else if (key === "m") {
+      } else if (pressed(e, "releases.fromMilestone")) {
         e.preventDefault();
         openNewFromMilestone();
-      } else if (key === "e" && selectedRow?.kind === "release" && selectedRow.release.draft) {
+      } else if (pressed(e, "releases.edit") && selectedRow?.kind === "release" && selectedRow.release.draft) {
         e.preventDefault();
         openEditRelease(selectedRow.release);
-      } else if (key === "n" && form !== null) {
+      } else if (pressed(e, "releases.notes") && form !== null) {
         e.preventDefault();
         handleGenerateNotes();
       }
@@ -575,14 +574,14 @@ export function Releases({ repos, store, focus = null }: Props) {
           )}
         </div>
         <div className="releases-header-actions">
-          <Tooltip label="Draft from tag" keys={["T"]}>
+          <Tooltip label="Draft from tag" keys={chips("releases.fromTag")}>
             {(trigger) => (
               <button type="button" className="button secondary" onClick={openNewFromTag} {...trigger}>
                 Draft from tag
               </button>
             )}
           </Tooltip>
-          <Tooltip label="Draft from milestone" keys={["M"]}>
+          <Tooltip label="Draft from milestone" keys={chips("releases.fromMilestone")}>
             {(trigger) => (
               <button type="button" className="button secondary" onClick={openNewFromMilestone} {...trigger}>
                 Draft from milestone
@@ -845,7 +844,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                           Apply notes
                         </button>
                       )}
-                      <Tooltip label="Dismiss" keys={["Esc"]}>
+                      <Tooltip label="Dismiss" keys={chips("dialog.cancel")}>
                         {(trigger) => (
                           <button type="button" className="button tertiary" onClick={handleDismissNotes} {...trigger}>
                             Dismiss
@@ -930,7 +929,7 @@ export function Releases({ repos, store, focus = null }: Props) {
 
               <div className="release-actions-row">
                 <div className="release-header-actions">
-                  <Tooltip label="Generate notes" keys={["N"]}>
+                  <Tooltip label="Generate notes" keys={chips("releases.notes")}>
                     {(trigger) => (
                       <button type="button" className="button secondary" onClick={handleGenerateNotes} {...trigger}>
                         Generate notes
@@ -939,7 +938,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                   </Tooltip>
                 </div>
                 <div className="release-header-actions">
-                  <Tooltip label={previewOpen ? undefined : "Close"} keys={["Esc"]}>
+                  <Tooltip label={previewOpen ? undefined : "Close"} keys={chips("dialog.cancel")}>
                     {(trigger) => (
                       <button type="button" className="button tertiary" onClick={() => setForm(null)} {...trigger}>
                         Close
@@ -986,7 +985,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                       </span>
                       {selectedRow.release.draft && (
                         <>
-                          <Tooltip label="Edit draft" keys={["E"]}>
+                          <Tooltip label="Edit draft" keys={chips("releases.edit")}>
                             {(trigger) => (
                               <button
                                 type="button"

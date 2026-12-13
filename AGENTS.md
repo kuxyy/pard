@@ -44,6 +44,7 @@ A rule goes into prose here only if nothing can enforce it. If something can, it
 | Signed-in pages render inside one `<AppShell>`: no other `<main>` or `screen` layout | ESLint `pard/one-shell` (it names the full-window screens) |
 | A button never prints its shortcut: it goes in the button's `<Tooltip>` | ESLint `pard/shortcut-in-tooltip` |
 | Hover hints use `<Tooltip>`, never the native `title` attribute | ESLint `pard/no-native-title` (`<iframe>` is exempt: its `title` names it) |
+| Keyboard shortcuts are declared, read and drawn only in `ui/src/shortcuts/`; screens name them by id | ESLint `pard/shortcuts-module` |
 | No `unwrap`, `expect` or direct clock reads outside tests | clippy `unwrap_used`, `expect_used`, `disallowed-methods` |
 | A confirmed write is never re-fetched | engine test with `FakeGithub` |
 | A simulated day stays under 30% of each rate limit | engine test with `FakeGithub` |
@@ -52,7 +53,7 @@ A rule goes into prose here only if nothing can enforce it. If something can, it
 
 Never disable or work around a rule. An exception goes in place, with the reason written next to it. If a rule looks wrong, say so.
 
-*Enforced today: lint and format, dependencies point inward, IPC only through generated types, colors and fonts only through semantic tokens, empty states through `<EmptyState>`, scrollbars styled only in `ui/src/base.css`, one app shell, shortcuts in tooltips, no native `title`, no `unwrap`, `expect` or direct clock reads, a confirmed write is never re-fetched (`a_confirmed_write_lands_in_the_cache_and_is_never_read_again` in `crates/engine/src/send/tests.rs`), a simulated day with every Reader stays under 30% (`a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percent` in `crates/engine/tests/simulated_day.rs`), idle Readers spend nothing outside their allowlist (`idle_readers_spend_nothing_unless_allowlisted` in `crates/engine/tests/idle_reader_budget.rs`), and no tokens or private `.env` files in commits or tracked files (`.githooks/` + CI `secrets` job via `scripts/check-secrets.sh`).*
+*Enforced today: lint and format, dependencies point inward, IPC only through generated types, colors and fonts only through semantic tokens, empty states through `<EmptyState>`, scrollbars styled only in `ui/src/base.css`, one app shell, shortcuts in tooltips, shortcuts only in `ui/src/shortcuts/`, no native `title`, no `unwrap`, `expect` or direct clock reads, a confirmed write is never re-fetched (`a_confirmed_write_lands_in_the_cache_and_is_never_read_again` in `crates/engine/src/send/tests.rs`), a simulated day with every Reader stays under 30% (`a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percent` in `crates/engine/tests/simulated_day.rs`), idle Readers spend nothing outside their allowlist (`idle_readers_spend_nothing_unless_allowlisted` in `crates/engine/tests/idle_reader_budget.rs`), and no tokens or private `.env` files in commits or tracked files (`.githooks/` + CI `secrets` job via `scripts/check-secrets.sh`).*
 
 ## Docs
 

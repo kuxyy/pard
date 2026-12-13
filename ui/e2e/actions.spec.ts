@@ -243,10 +243,11 @@ test("the empty run detail stays inside its pane and a narrow window never scrol
   expect(badge.x + badge.width).toBeLessThanOrEqual(list.x + list.width + 0.5);
 });
 
-test("shortcut hints are key chips, in the buttons' tooltips, and a dispatch input is described by its note and error", async ({ page }) => {
+test("shortcut hints are key chips, in the footer and the buttons' tooltips, and a dispatch input is described by its note and error", async ({ page }) => {
   await start(page);
   const header = page.locator(".actions-header");
-  await expect(header.locator("kbd.key")).toHaveText(["J", "K", "Enter", "Esc"]);
+  await expect(page.locator(".hint-bar kbd.key")).toHaveText(["J", "K", "Enter", "Esc"]);
+  await expect(header.locator("kbd")).toHaveCount(0);
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await expectHint(page, page.getByRole("button", { name: "Run workflow" }), "Run workflowD");

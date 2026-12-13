@@ -181,7 +181,9 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   // Text people read is never in text/muted (below AA): the key hint and the notes.
   const secondary = await tokenRgb(page, "--text-secondary");
   await expect(side.getByText("Not in the chosen sources")).toHaveCSS("color", secondary);
-  await expect(d.locator(".detail-hint")).toHaveCSS("color", secondary);
+  const hints = page.locator(".hint-bar");
+  await expect(hints).toHaveCSS("color", secondary);
+  await expect(hints.locator(".hint")).toHaveText(["E edit", "JK next, previous", "R comment", "Esc back"]);
   await expect(side.getByLabel("Blocked by")).toContainText("pard#3Sync status bar");
   await expect(side).toContainText("UpdatedDec 8, 2026");
   // The fields sit in titled sections on the page, not in a panel of their own.

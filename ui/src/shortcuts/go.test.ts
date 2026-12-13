@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { goKey, isRefreshShortcut } from "./keys.ts";
+import { goKey } from "./go.ts";
 
 const press = (key: string, extra: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean }> = {}) => ({
   key,
@@ -36,21 +36,4 @@ test("G never fires while typing or with a modifier, and a modifier cancels a pe
   assert.deepEqual(goKey(false, press("g", { ctrlKey: true }), false), { pending: false, jump: null, consumed: false });
   assert.deepEqual(goKey(true, press("i", { metaKey: true }), false), { pending: false, jump: null, consumed: false });
   assert.deepEqual(goKey(true, press("s", { altKey: true }), false), { pending: false, jump: null, consumed: false });
-});
-
-test("Ctrl+R and Cmd+R sync now; Shift or Alt, or another letter, leave the chord alone", () => {
-  const chord = (key: string, extra: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({
-    key,
-    ctrlKey: false,
-    metaKey: false,
-    altKey: false,
-    shiftKey: false,
-    ...extra,
-  });
-  assert.equal(isRefreshShortcut(chord("r", { ctrlKey: true })), true);
-  assert.equal(isRefreshShortcut(chord("R", { metaKey: true })), true);
-  assert.equal(isRefreshShortcut(chord("r", {})), false, "R alone replies to a pull request");
-  assert.equal(isRefreshShortcut(chord("R", { ctrlKey: true, shiftKey: true })), false);
-  assert.equal(isRefreshShortcut(chord("r", { ctrlKey: true, altKey: true })), false);
-  assert.equal(isRefreshShortcut(chord("k", { ctrlKey: true })), false);
 });

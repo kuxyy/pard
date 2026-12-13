@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { commands } from "../ipc/bindings.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
-import { isTyping } from "../keys.ts";
+import { isTyping } from "../shortcuts/go.ts";
 import { issueById, prByKey, prKey, type Store } from "../store/store.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { PrDetail } from "./PrDetail.tsx";
@@ -19,6 +19,9 @@ import {
 } from "./pr-list.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import "./PullRequests.css";
+import { useHints } from "../shortcuts/Keys.tsx";
+import { hint } from "../shortcuts/hint-store.ts";
+import { pressed } from "../shortcuts/registry.ts";
 
 interface Props {
   store: Store;
@@ -113,17 +116,18 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
     const next = order[Math.max(0, Math.min(order.length - 1, at + step))];
     if (next !== undefined) setFocused(next);
   };
+  // Under an open pull request, the detail has the keys.
+  useHints("page", open === null ? [hint("search", "prs.search")] : []);
   const onKey = (e: KeyboardEvent) => {
-    if (keysOff || open !== null || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
-    const key = e.key.toLowerCase();
-    if (key === "j" || e.key === "ArrowDown") move(1);
-    else if (key === "k" || e.key === "ArrowUp") move(-1);
-    else if (e.key === "Enter" && focusKey !== null) {
+    if (keysOff || open !== null || isTyping(e.target)) return;
+    if (pressed(e, "row.down")) move(1);
+    else if (pressed(e, "row.up")) move(-1);
+    else if (pressed(e, "row.open") && focusKey !== null) {
       // Keep the focus on this PR by key: it may change group while it is open.
       setFocused(focusKey);
       onOpen(focusKey);
     }
-    else if (e.key === "/") search.current?.focus();
+    else if (pressed(e, "prs.search")) search.current?.focus();
     else return;
     e.preventDefault();
   };
@@ -142,14 +146,14 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
               value={filters.text}
               onChange={(e) => setFilters({ ...filters, text: e.target.value })}
               onKeyDown={(e) => {
-                if (e.key === "Escape" || e.key === "Enter" || e.key === "ArrowDown") {
+                if (pressed(e, "field.leave", "field.submit", "field.down")) {
                   e.preventDefault();
-                  if (e.key === "Escape" && filters.text !== "") setFilters({ ...filters, text: "" });
-                  if (e.key !== "Escape" || filters.text === "") rows.current?.focus();
+                  const escape = pressed(e, "field.leave");
+                  if (escape && filters.text !== "") setFilters({ ...filters, text: "" });
+                  if (!escape || filters.text === "") rows.current?.focus();
                 }
               }}
             />
-            <kbd className="key search-key">/</kbd>
           </label>
           <div className="segmented" role="radiogroup" aria-label="Author">
             {AUTHORS.map((a) => (

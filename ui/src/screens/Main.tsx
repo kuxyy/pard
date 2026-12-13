@@ -1,6 +1,5 @@
 import { NO_FILTERS, type Filters } from "./issue-list.ts";
 import { MembershipMenu, type MembershipTarget } from "./MembershipMenu.tsx";
-import { isPaletteShortcut } from "./command-palette.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { commands, type InitialReadView, type PriorityIconsView, type SourcesView, type SyncStatus } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
@@ -43,6 +42,7 @@ import {
 } from "./new-issue.ts";
 import { useCommentWrites } from "./use-comment-writes.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { chips, pressed } from "../shortcuts/registry.ts";
 
 /**
  * What the sync reported since the app started: the last `syncStatus`, the ids `changed` named
@@ -414,7 +414,7 @@ export function Main({
   }, [dialogOpen, onBusyChange]);
   useLayoutEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if (!isPaletteShortcut(event) || event.defaultPrevented || busy || palette) return;
+      if (!pressed(event, "app.commands") || event.defaultPrevented || busy || palette) return;
       event.preventDefault();
       onPaletteChange(true);
     };
@@ -472,7 +472,7 @@ export function Main({
               <EmptyState title="Loading issues" text="Reading the local copy of your sources." />
             ) : (
               <EmptyState title="No issues" text="The chosen repositories and Projects have no issues yet.">
-                <Tooltip label="Choose sources" keys={["Ctrl", ","]}>
+                <Tooltip label="Choose sources" keys={chips("app.sources")}>
                   {(trigger) => (
                     <button type="button" className="button secondary" onClick={onOpenSources} {...trigger}>
                       Choose sources

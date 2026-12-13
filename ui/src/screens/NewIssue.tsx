@@ -16,6 +16,7 @@ import {
   type NewIssueStart,
 } from "./new-issue.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { chips, pressed } from "../shortcuts/registry.ts";
 
 interface Props {
   /** Where the issue can go, in order (`repoChoices`). */
@@ -174,7 +175,7 @@ export function ConfirmDiscard({ onDiscard, onCancel }: { onDiscard: () => void;
         aria-modal="true"
         aria-label="Discard this new issue?"
         onKeyDown={(e) => {
-          if (e.key !== "Escape") return;
+          if (!pressed(e, "dialog.cancel")) return;
           e.preventDefault();
           e.stopPropagation();
           onCancel();
@@ -182,14 +183,14 @@ export function ConfirmDiscard({ onDiscard, onCancel }: { onDiscard: () => void;
       >
         <span>Discard this new issue? GitHub refused it, and its text is lost.</span>
         <span className="spacer" />
-        <Tooltip label="Cancel" keys={["Esc"]}>
+        <Tooltip label="Cancel" keys={chips("dialog.cancel")}>
           {(trigger) => (
             <button type="button" className="button tertiary" onClick={onCancel} {...trigger}>
               Cancel
             </button>
           )}
         </Tooltip>
-        <Tooltip label="Discard" keys={["Enter"]}>
+        <Tooltip label="Discard" keys={chips("dialog.confirm")}>
           {(trigger) => (
             <button ref={discard} type="button" className="button secondary" onClick={onDiscard} {...trigger}>
               Discard

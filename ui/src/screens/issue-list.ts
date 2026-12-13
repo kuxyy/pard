@@ -1,5 +1,6 @@
 import type { ItemWriteView, PriorityLevelView, StatusMeaningView } from "../ipc/bindings.ts";
 import { allIssues, issueKey, itemsOfIssue, projectById, type Issue, type Project, type ProjectItem, type Store } from "../store/store.ts";
+import { pressed, type KeyPress, type ShortcutId } from "../shortcuts/registry.ts";
 
 // The issue list (docs/prd.md › Screens): grouped by Project status, filtered by label, priority,
 // cycle and text, moved through with J/K. Pure: the screen only renders what these functions
@@ -455,68 +456,47 @@ export type ListAction =
  * form control (a filter menu), or neither. Single letters never fire while typing in a field.
  */
 export function listAction(
-  e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey?: boolean },
+  e: KeyPress,
   field: "search" | "control" | null,
   searchText: string,
   hasSelection = false,
   board = false,
 ): ListAction | null {
-  if (e.ctrlKey || e.metaKey || e.altKey) return null;
   if (field === "search") {
-    if (e.key === "Escape") return searchText === "" ? "leave" : "clear-search";
-    if (e.key === "ArrowDown" || e.key === "Enter") return "leave";
-    return null;
+    if (pressed(e, "field.leave")) return searchText === "" ? "leave" : "clear-search";
+    return pressed(e, "field.down", "field.submit") ? "leave" : null;
   }
-  if (field === "control") return e.key === "Escape" ? "leave" : null;
-  if (board) {
-    if (e.key === "ArrowLeft") return e.shiftKey === true ? "move-left" : "left";
-    if (e.key === "ArrowRight") return e.shiftKey === true ? "move-right" : "right";
-    if (e.key === "[") return "move-left";
-    if (e.key === "]") return "move-right";
-  }
-  switch (e.key) {
-    case "j":
-    case "J":
-    case "ArrowDown":
-      return e.shiftKey === true ? "select-down" : "down";
-    case "k":
-    case "K":
-    case "ArrowUp":
-      return e.shiftKey === true ? "select-up" : "up";
-    case "x":
-    case "X":
-      return "toggle-select";
-    case "Escape":
-      return hasSelection ? "clear-selection" : null;
-    case "Enter":
-      return "open";
-    case "/":
-      return "search";
-    case "s":
-    case "S":
-      return "status";
-    case "p":
-    case "P":
-      return "priority";
-    case "l":
-    case "L":
-      return "labels";
-    case "a":
-    case "A":
-      return "assignees";
-    case "e":
-    case "E":
-      return "edit";
-    case "c":
-    case "C":
-      // By the Shift key, not the letter's case: Caps Lock must not close an issue.
-      return e.shiftKey === true ? "toggle-state" : "create";
-    case "Delete":
-      return "discard";
-    default:
-      return null;
-  }
+  if (field === "control") return pressed(e, "field.leave") ? "leave" : null;
+  const keys = board ? [...BOARD_KEYS, ...LIST_KEYS] : LIST_KEYS;
+  const action = keys.find(([id]) => pressed(e, id))?.[1] ?? null;
+  return action === "clear-selection" && !hasSelection ? null : action;
 }
+
+const BOARD_KEYS: readonly (readonly [ShortcutId, ListAction])[] = [
+  ["list.moveLeft", "move-left"],
+  ["list.moveRight", "move-right"],
+  ["list.left", "left"],
+  ["list.right", "right"],
+];
+
+const LIST_KEYS: readonly (readonly [ShortcutId, ListAction])[] = [
+  ["list.selectDown", "select-down"],
+  ["list.down", "down"],
+  ["list.selectUp", "select-up"],
+  ["list.up", "up"],
+  ["list.toggleSelect", "toggle-select"],
+  ["list.clearSelection", "clear-selection"],
+  ["list.open", "open"],
+  ["list.search", "search"],
+  ["list.status", "status"],
+  ["list.priority", "priority"],
+  ["list.labels", "labels"],
+  ["list.assignees", "assignees"],
+  ["list.edit", "edit"],
+  ["list.toggleState", "toggle-state"],
+  ["list.create", "create"],
+  ["list.discard", "discard"],
+];
 
 /** The row's date, `Dec 9`, with the year when it is not `now`'s. */
 export function shortDate(iso: string, now: Date, timeZone?: string): string {

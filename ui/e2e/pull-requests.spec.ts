@@ -181,7 +181,7 @@ test("a failed step shows from the linked issue, for the PR's current head", asy
   await expect(closes.getByRole("button", { name: "Open kuxyy/pard#1 Fix the sync loop" })).toBeVisible();
 });
 
-test("the comment and review boxes show their keys in chips beside the text, not in the placeholder", async ({ page }) => {
+test("the comment and review boxes show their keys in the footer while focused, not in the placeholder", async ({ page }) => {
   const pr = prView(6);
   await signedIn(page, { pull_requests: [pr] }, { pr_detail: detailView(pr) });
   await goToPrs(page);
@@ -192,14 +192,13 @@ test("the comment and review boxes show their keys in chips beside the text, not
   const comment = page.getByRole("textbox", { name: "Comment" });
   await expect(comment).toBeFocused();
   await expect(comment).not.toHaveAttribute("placeholder", /Enter/);
-  const commentKeys = prDetail(page, 6).locator(".comment-compose-foot .comment-keys");
-  await expect(commentKeys).toBeVisible();
-  await expect(commentKeys.locator("kbd.key")).toHaveText([MOD, "Enter", "Esc"]);
+  const hints = page.locator(".hint-bar");
+  await expect(hints.locator("kbd.key")).toHaveText([MOD, "Enter", "Esc"]);
   // The keys stay once there is text, and the button sends what the keys send.
   const send = prDetail(page, 6).getByRole("button", { name: "Comment", exact: true });
   await expect(send).toBeDisabled();
   await comment.fill("Looks right");
-  await expect(commentKeys).toBeVisible();
+  await expect(hints.locator("kbd.key")).toHaveText([MOD, "Enter", "Esc"]);
   await send.click();
   const posted = (await calls(page, "post_pr_comment")).at(-1)?.args as Record<string, string>;
   expect(posted).toMatchObject({ prId: "PR_6", body: "Looks right" });
@@ -209,10 +208,13 @@ test("the comment and review boxes show their keys in chips beside the text, not
   const review = page.getByRole("textbox", { name: "Review text" });
   await expect(review).toBeFocused();
   await expect(review).not.toHaveAttribute("placeholder", /Enter/);
-  const reviewKeys = page.getByRole("group", { name: "Review" }).locator(".comment-keys");
-  await expect(reviewKeys).toContainText("approve");
-  await expect(reviewKeys).toContainText("request changes");
-  await expect(reviewKeys.locator("kbd.key")).toHaveText([MOD, "Enter", MOD, "Shift", "Enter", "Esc"]);
+  await expect(hints).toContainText("approve");
+  await expect(hints).toContainText("request changes");
+  await expect(hints.locator("kbd.key")).toHaveText([MOD, "Enter", MOD, "Shift", "Enter", "Esc"]);
+  // Out of the box, the footer goes back to the pull request's keys.
+  await page.keyboard.press("Escape");
+  await prDetail(page, 6).locator(".detail-main").focus();
+  await expect(hints.locator(".hint")).toHaveText(["R comment", "V review", "M merge", "Esc back"]);
 });
 
 test("at the narrowest window the author filter shows all four choices beside the menus", async ({ page }) => {

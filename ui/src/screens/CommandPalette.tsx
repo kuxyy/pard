@@ -6,7 +6,6 @@ import {
   flattenGroups,
   formatShortcut,
   groupCommands,
-  isPaletteShortcut,
   moveActiveIndex,
   type CommandPaletteActions,
   type PaletteCommand,
@@ -15,6 +14,10 @@ import {
 } from "./command-palette.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import "./CommandPalette.css";
+import { KeyChips } from "../shortcuts/KeyChips.tsx";
+import { KeyHints } from "../shortcuts/Keys.tsx";
+import { hint } from "../shortcuts/hint-store.ts";
+import { keyText, pressed } from "../shortcuts/registry.ts";
 
 export interface CommandPaletteProps {
   /** Whether the palette is currently open. When `false`, nothing is rendered. */
@@ -174,40 +177,21 @@ function OpenCommandPalette({
     // Stop propagation so underlying screen shortcuts (J/K/C/S/P/G) never fire while open.
     e.stopPropagation();
 
-    if (isPaletteShortcut(e)) {
+    if (pressed(e, "app.commands", "dialog.cancel")) {
       e.preventDefault();
       closeAndRestore();
-      return;
-    }
-
-    switch (e.key) {
-      case "Escape":
-        e.preventDefault();
-        closeAndRestore();
-        break;
-      case "Tab":
-        // Focus trap: keep focus inside the palette dialog while modal.
-        e.preventDefault();
-        inputRef.current?.focus();
-        break;
-      case "ArrowDown": {
-        e.preventDefault();
-        const next = moveActiveIndex(flat, activeIndex, 1);
-        const cmd = next >= 0 ? flat[next] : undefined;
-        if (cmd) setActiveId(cmd.id);
-        break;
-      }
-      case "ArrowUp": {
-        e.preventDefault();
-        const prev = moveActiveIndex(flat, activeIndex, -1);
-        const cmd = prev >= 0 ? flat[prev] : undefined;
-        if (cmd) setActiveId(cmd.id);
-        break;
-      }
-      case "Enter":
-        e.preventDefault();
-        if (activeCommand) executeCommand(activeCommand);
-        break;
+    } else if (pressed(e, "dialog.next", "dialog.previous")) {
+      // Focus trap: keep focus inside the palette dialog while modal.
+      e.preventDefault();
+      inputRef.current?.focus();
+    } else if (pressed(e, "menu.down", "menu.up")) {
+      e.preventDefault();
+      const at = moveActiveIndex(flat, activeIndex, pressed(e, "menu.down") ? 1 : -1);
+      const cmd = at >= 0 ? flat[at] : undefined;
+      if (cmd) setActiveId(cmd.id);
+    } else if (pressed(e, "menu.choose")) {
+      e.preventDefault();
+      if (activeCommand) executeCommand(activeCommand);
     }
   };
 
@@ -274,7 +258,7 @@ function OpenCommandPalette({
             <div className="palette-empty">
               {/* eslint-disable-next-line pard/empty-state -- compact inline no-results message inside the 640 px palette dialog */}
               <p className="palette-empty-title">No commands match “{query.trim()}”</p>
-              <p className="palette-empty-hint">Try another keyword or press Esc to close.</p>
+              <p className="palette-empty-hint">Try another keyword or press {keyText("dialog.cancel")} to close.</p>
             </div>
           ) : (
             groups.map((group) => {
@@ -317,11 +301,7 @@ function OpenCommandPalette({
                           {cmd.badge && <span className="palette-badge">{cmd.badge}</span>}
                           {cmd.shortcut && cmd.shortcut.length > 0 && (
                             <span className="palette-keys" aria-hidden="true">
-                              {cmd.shortcut.map((k, i) => (
-                                <kbd key={`${k}-${i}`} className="palette-key">
-                                  {k}
-                                </kbd>
-                              ))}
+                              <KeyChips keys={cmd.shortcut} className="palette-key" />
                             </span>
                           )}
                         </span>
@@ -336,16 +316,11 @@ function OpenCommandPalette({
 
         <footer className="palette-footer" aria-hidden="true">
           <div className="palette-footer-hints">
-            <span className="palette-footer-hint">
-              <kbd className="palette-key">↑</kbd>
-              <kbd className="palette-key">↓</kbd> move
-            </span>
-            <span className="palette-footer-hint">
-              <kbd className="palette-key">Enter</kbd> run
-            </span>
-            <span className="palette-footer-hint">
-              <kbd className="palette-key">Esc</kbd> close
-            </span>
+            <KeyHints
+              hints={[hint("move", "menu.up", "menu.down"), hint("run", "menu.choose"), hint("close", "menu.close")]}
+              className="palette-footer-hint"
+              chipClassName="palette-key"
+            />
           </div>
           <span className="palette-footer-count">
             {enabledCount} {enabledCount === 1 ? "command" : "commands"}

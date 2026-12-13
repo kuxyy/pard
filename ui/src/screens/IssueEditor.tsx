@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { editorAction } from "./issue-edit.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { chips } from "../shortcuts/registry.ts";
 
 interface Props {
   /** The texts the editor starts with. */
@@ -120,14 +121,14 @@ export function IssueEditor({
         <div className="editor-ask" role="alertdialog" aria-label={discardText}>
           <span>{discardText}</span>
           <span className="spacer" />
-          <Tooltip label="Keep editing" keys={["Esc"]}>
+          <Tooltip label="Keep editing" keys={chips("editor.cancel")}>
             {(trigger) => (
               <button type="button" className="button tertiary" onClick={keepEditing} {...trigger}>
                 Keep editing
               </button>
             )}
           </Tooltip>
-          <Tooltip label="Discard" keys={["Enter"]}>
+          <Tooltip label="Discard" keys={chips("dialog.confirm")}>
             {(trigger) => (
               <button ref={discard} type="button" className="button secondary" onClick={onCancel} {...trigger}>
                 Discard
@@ -139,14 +140,14 @@ export function IssueEditor({
         <div className="editor-actions">
           {footer}
           <span className="spacer" />
-          <Tooltip label="Cancel" keys={["Esc"]}>
+          <Tooltip label="Cancel" keys={chips("editor.cancel")}>
             {(trigger) => (
               <button type="button" className="button tertiary" onClick={() => (changed(title, body) ? setAsking(true) : onCancel())} {...trigger}>
                 Cancel
               </button>
             )}
           </Tooltip>
-          <Tooltip label={saveText} keys={["Ctrl", "Enter"]}>
+          <Tooltip label={saveText} keys={chips("editor.save")}>
             {(trigger) => (
               <button type="button" className="button primary" onClick={save} {...trigger}>
                 {saveText}

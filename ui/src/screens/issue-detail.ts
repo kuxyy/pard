@@ -20,6 +20,7 @@ import {
   type Row,
   type StatusTone,
 } from "./issue-list.ts";
+import { pressed, type KeyPress, type ShortcutId } from "../shortcuts/registry.ts";
 
 // The issue detail (docs/prd.md › Screens 3). Pure: the screen only renders what these functions
 // return.
@@ -148,51 +149,26 @@ export type DetailAction =
   | "discard";
 
 /** The detail's keys. Single letters never fire while typing in a field. */
-export function detailAction(
-  e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey?: boolean },
-  typing: boolean,
-): DetailAction | null {
-  if (e.ctrlKey || e.metaKey || e.altKey || typing) return null;
-  switch (e.key) {
-    case "Escape":
-      return "back";
-    case "j":
-    case "J":
-      return "next";
-    case "k":
-    case "K":
-      return "previous";
-    case "s":
-    case "S":
-      return "status";
-    case "p":
-    case "P":
-      return "priority";
-    case "l":
-    case "L":
-      return "labels";
-    case "a":
-    case "A":
-      return "assignees";
-    case "e":
-    case "E":
-      return "edit";
-    case "c":
-    case "C":
-      // By the Shift key, not the letter's case: Caps Lock must not close an issue.
-      return e.shiftKey === true ? "toggle-state" : "create";
-    // R for reply: C is the PRD's create.
-    case "r":
-    case "R":
-      return "comment";
-    case "Enter":
-      return "reopen";
-    case "Delete":
-      return "discard";
-    default:
-      return null;
-  }
+export function detailAction(e: KeyPress, typing: boolean): DetailAction | null {
+  if (typing) return null;
+  return DETAIL_KEYS.find(([id]) => pressed(e, id))?.[1] ?? null;
 }
+
+const DETAIL_KEYS: readonly (readonly [ShortcutId, DetailAction])[] = [
+  ["detail.back", "back"],
+  ["detail.next", "next"],
+  ["detail.previous", "previous"],
+  ["detail.status", "status"],
+  ["detail.priority", "priority"],
+  ["detail.labels", "labels"],
+  ["detail.assignees", "assignees"],
+  ["detail.edit", "edit"],
+  ["detail.toggleState", "toggle-state"],
+  ["detail.create", "create"],
+  ["detail.comment", "comment"],
+  ["detail.reopen", "reopen"],
+  ["detail.discard", "discard"],
+];
 
 /**
  * A label's dot color: GitHub's six hex digits as a CSS color, or `null` when GitHub sent none

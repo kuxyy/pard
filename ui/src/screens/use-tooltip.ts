@@ -2,6 +2,7 @@
 // and away on blur, mouse leave, a click or Esc.
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type MouseEvent } from "react";
+import { pressed } from "../shortcuts/registry.ts";
 
 export const TOOLTIP_DELAY_MS = 500;
 
@@ -28,7 +29,7 @@ export function useTooltip({ truncated = false }: { truncated?: boolean } = {}) 
   useLayoutEffect(() => {
     if (anchor === null) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") hide();
+      if (pressed(e, "dialog.cancel")) hide();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);

@@ -16,6 +16,9 @@ import { IssueEditor } from "./IssueEditor.tsx";
 import { LinkedPullRequests } from "./LinkedPullRequests.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import type { PullRequest } from "../store/store.ts";
+import { useHints } from "../shortcuts/Keys.tsx";
+import { hint } from "../shortcuts/hint-store.ts";
+import { ariaKeys, chips } from "../shortcuts/registry.ts";
 
 interface Props {
   detail: Detail;
@@ -87,6 +90,13 @@ export function IssueDetail({
   const note = writeNote(detail.write);
   const issueNote = writeNote(issue.write);
   const scroller = useRef<HTMLDivElement>(null);
+  // The editor has no hint line: its buttons name their keys.
+  useHints("over", editing ? [] : [
+    hint("edit", "detail.edit"),
+    hint("next, previous", "detail.next", "detail.previous"),
+    hint("comment", "detail.comment"),
+    hint("back", "detail.back"),
+  ]);
 
   // A new issue starts at its top, with the keys on the page; opened to edit (`E` on the list),
   // the editor has them.
@@ -117,13 +127,6 @@ export function IssueDetail({
           <span aria-hidden="true">›</span>
           <span className="mono">{key}</span>
           <span className="spacer" />
-          {!editing && (
-            <span className="detail-hint">
-              <kbd className="key">E</kbd> edit <kbd className="key">J</kbd>
-              <kbd className="key">K</kbd> next, previous <kbd className="key">R</kbd> comment{" "}
-              <kbd className="key">Esc</kbd> back
-            </span>
-          )}
         </nav>
         {editing ? (
           <IssueEditor
@@ -143,12 +146,12 @@ export function IssueDetail({
             <h1 className="detail-title">{issue.title}</h1>
             <p className="detail-meta">
               <span className={issue.state === "Open" ? "state-badge open" : "state-badge closed"}>{issue.state}</span>
-              <Tooltip label={issue.state === "Open" ? "Close issue" : "Reopen issue"} keys={["Shift", "C"]}>
+              <Tooltip label={issue.state === "Open" ? "Close issue" : "Reopen issue"} keys={chips("detail.toggleState")}>
                 {(trigger) => (
                   <button
                     type="button"
                     className="button tertiary state-toggle"
-                    aria-keyshortcuts="Shift+C"
+                    aria-keyshortcuts={ariaKeys("detail.toggleState")}
                     onClick={onToggleState}
                     {...trigger}
                   >
@@ -286,7 +289,7 @@ function EditButton({
       data-edit={role}
       aria-label={`${role}: ${value}. Change`}
       aria-haspopup="dialog"
-      aria-keyshortcuts={role === "Status" ? "S" : "P"}
+      aria-keyshortcuts={ariaKeys(role === "Status" ? "detail.status" : "detail.priority")}
       onClick={(e) => onEdit(role, e.currentTarget)}
     >
       {children}
@@ -304,11 +307,11 @@ function Field({ name, edit, onChange, children }: {
     <div className="side-field">
       <span className="side-name">
         {onChange ? (
-          <Tooltip label={`Change ${name.toLowerCase()}`} keys={[edit === "Labels" ? "L" : "A"]}>
+          <Tooltip label={`Change ${name.toLowerCase()}`} keys={chips(edit === "Labels" ? "detail.labels" : "detail.assignees")}>
             {(trigger) => (
               <button type="button" className="side-edit" data-edit={edit}
                 aria-label={`Change ${name.toLowerCase()}`} aria-haspopup="dialog"
-                aria-keyshortcuts={edit === "Labels" ? "L" : "A"}
+                aria-keyshortcuts={ariaKeys(edit === "Labels" ? "detail.labels" : "detail.assignees")}
                 onClick={(e) => onChange(e.currentTarget)}
                 {...trigger}
               >

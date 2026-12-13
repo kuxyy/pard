@@ -11,6 +11,7 @@ import { placeholderKeys } from "./eslint/placeholder-keys.js";
 import { keyChip } from "./eslint/key-chip.js";
 import { scrollbarStyles } from "./eslint/scrollbar-styles.js";
 import { oneShell } from "./eslint/one-shell.js";
+import { shortcutsModule } from "./eslint/shortcuts-module.js";
 import { shortcutInTooltip } from "./eslint/shortcut-in-tooltip.js";
 import { noNativeTitle } from "./eslint/no-native-title.js";
 
@@ -25,6 +26,7 @@ const pard = {
     "key-chip": keyChip,
     "scrollbar-styles": scrollbarStyles,
     "one-shell": oneShell,
+    "shortcuts-module": shortcutsModule,
     "shortcut-in-tooltip": shortcutInTooltip,
     "no-native-title": noNativeTitle,
   },
@@ -88,6 +90,12 @@ export default tseslint.config(
   {
     files: ["src/**/*.{ts,tsx}"],
     rules: { "pard/no-ui-network": "error" },
+  },
+  // Keyboard shortcuts are declared, read and drawn in src/shortcuts/ only (docs/design.md › Shortcuts).
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/**/*.test.ts"],
+    rules: { "pard/shortcuts-module": "error" },
   },
   // The tokens live here; the window background in tauri.conf.json mirrors bg/app of the default theme.
   {

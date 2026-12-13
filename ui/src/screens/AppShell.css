@@ -18,7 +18,16 @@
   border-right: 0.5px solid var(--border-default);
 }
 
+/* The page and, under it, the hint bar. */
+.app-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
 .app-content {
+  flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: auto;

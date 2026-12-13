@@ -134,14 +134,13 @@ test("/ focuses the text filter, letters type there, and Esc clears it, then lea
   await page.goto("/");
   const filter = page.getByRole("searchbox", { name: "Filter by title" });
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
-  // The key shows in a chip while the field is empty and idle, not typed into the placeholder.
+  // The key is in the footer's hint bar, not typed into the placeholder nor drawn in the field.
   await expect(filter).toHaveAttribute("placeholder", "Filter by title");
-  const key = page.locator(".filters .search-key");
-  await expect(key).toBeVisible();
+  await expect(page.locator(".hint-bar .hint")).toHaveText(["/ search"]);
+  await expect(page.locator(".filters kbd")).toHaveCount(0);
 
   await page.keyboard.press("/");
   await expect(filter).toBeFocused();
-  await expect(key).toBeHidden();
   await page.keyboard.type("SYNC jk");
   await expect(filter).toHaveValue("SYNC jk");
   await expect(selected(page)).toHaveCount(0); // nothing matches "sync jk"

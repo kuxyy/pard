@@ -14,6 +14,7 @@ import {
   type ListIssue,
   type StatusTone,
 } from "./issue-list.ts";
+import { keyText } from "../shortcuts/registry.ts";
 
 // The status board (docs/prd.md › Screens, roadmap 05): columns by Project status, moved by
 // keyboard or drag/drop through the optimistic write queue. Pure: the screen only renders what
@@ -256,7 +257,7 @@ export function planBoardMove(
   projectOrder: readonly string[],
 ): BoardMovePlan {
   if (!column.droppable || column.targetStatus === undefined) {
-    return { kind: "invalid", reason: `Cannot move issues into ${column.name}. Use Shift+C to close.` };
+    return { kind: "invalid", reason: `Cannot move issues into ${column.name}. Use ${keyText("list.toggleState")} to close.` };
   }
   if (keys.length === 0) return { kind: "noop" };
 

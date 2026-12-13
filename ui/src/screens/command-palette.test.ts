@@ -7,7 +7,6 @@ import {
   flattenGroups,
   formatShortcut,
   groupCommands,
-  isPaletteShortcut,
   moveActiveIndex,
   type ActionTarget,
   type CommandPaletteActions,
@@ -24,20 +23,6 @@ const LIST_CONTEXT: PaletteContext = {
   priorityIcons: "Lines",
   themeName: "Ayu Dark",
 };
-
-describe("isPaletteShortcut", () => {
-  it("matches Ctrl+K and Cmd+K regardless of case", () => {
-    assert.equal(isPaletteShortcut({ key: "k", ctrlKey: true, metaKey: false, altKey: false }), true);
-    assert.equal(isPaletteShortcut({ key: "K", ctrlKey: false, metaKey: true, altKey: false }), true);
-  });
-
-  it("ignores plain k and chords with Alt or Shift", () => {
-    assert.equal(isPaletteShortcut({ key: "k", ctrlKey: false, metaKey: false, altKey: false }), false);
-    assert.equal(isPaletteShortcut({ key: "k", ctrlKey: true, metaKey: false, altKey: true }), false);
-    assert.equal(isPaletteShortcut({ key: "K", ctrlKey: true, metaKey: false, altKey: false, shiftKey: true }), false);
-    assert.equal(isPaletteShortcut({ key: "j", ctrlKey: true, metaKey: false, altKey: false }), false);
-  });
-});
 
 describe("buildCommands", () => {
   it("invokes typed callbacks directly for single-issue actions", () => {

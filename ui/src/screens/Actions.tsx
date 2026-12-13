@@ -14,7 +14,7 @@ import {
 } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import type { ActionsRun, ActionsWorkflow, Store } from "../store/store.ts";
-import { isTyping } from "../keys.ts";
+import { isTyping } from "../shortcuts/go.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import {
   checkTone,
@@ -36,6 +36,9 @@ import {
 } from "./actions.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import "./Actions.css";
+import { useHints } from "../shortcuts/Keys.tsx";
+import { hint } from "../shortcuts/hint-store.ts";
+import { chips, keyText, pressed } from "../shortcuts/registry.ts";
 
 /** How long typing in the ref field pauses before its dispatch schema is asked for. */
 const REF_ASK_MS = 400;
@@ -113,22 +116,22 @@ export function Actions({ sources, store, lastSync, focus = null, onBack }: Prop
   const onWorkflowKey = (event: KeyboardEvent<HTMLUListElement>) => {
     if (isTyping(event.target)) return;
     const count = workflows.length + 1;
-    if (event.key === "ArrowDown" || event.key === "j") {
+    if (pressed(event, "row.down")) {
       event.preventDefault();
       setWorkflowIndex((i) => moveIndex(i, 1, count));
-    } else if (event.key === "ArrowUp" || event.key === "k") {
+    } else if (pressed(event, "row.up")) {
       event.preventDefault();
       setWorkflowIndex((i) => moveIndex(i, -1, count));
-    } else if (event.key === "Enter" || event.key === "ArrowRight") {
+    } else if (pressed(event, "actions.open")) {
       event.preventDefault();
       chooseWorkflow(workflowIndex);
-    } else if (event.key === "d") {
+    } else if (pressed(event, "actions.dispatch")) {
       const workflow = workflows[workflowIndex - 1];
       if (workflow?.dispatchable) {
         event.preventDefault();
         setDispatching(workflow);
       }
-    } else if (event.key === "Escape") {
+    } else if (pressed(event, "row.back")) {
       event.preventDefault();
       onBack();
     }
@@ -136,24 +139,26 @@ export function Actions({ sources, store, lastSync, focus = null, onBack }: Prop
 
   const onRunKey = (event: KeyboardEvent<HTMLUListElement>) => {
     if (isTyping(event.target)) return;
-    if (event.key === "ArrowDown" || event.key === "j") {
+    if (pressed(event, "row.down")) {
       event.preventDefault();
       setRunIndex((i) => moveIndex(i, 1, runs.length));
-    } else if (event.key === "ArrowUp" || event.key === "k") {
+    } else if (pressed(event, "row.up")) {
       event.preventDefault();
       setRunIndex((i) => moveIndex(i, -1, runs.length));
-    } else if (event.key === "Enter" || event.key === "ArrowRight") {
+    } else if (pressed(event, "actions.open")) {
       const run = runs[runIndex];
       if (run) {
         event.preventDefault();
         setOpenRunKey(`${run.repo}:${run.id}`);
         focusPane("detail");
       }
-    } else if (event.key === "Escape" || event.key === "ArrowLeft") {
+    } else if (pressed(event, "actions.paneBack")) {
       event.preventDefault();
       focusPane("workflows");
     }
   };
+
+  useHints("page", [hint("move", "row.down", "row.up"), hint("open", "row.open"), hint("back", "row.back")]);
 
   const repoCommands = commandsForTarget(store.actionsCommands, repo, null, null).filter((c) => c.kind === "dispatch");
 
@@ -182,10 +187,6 @@ export function Actions({ sources, store, lastSync, focus = null, onBack }: Prop
           </label>
         </div>
         <div className="actions-header-right">
-          <span className="actions-hint">
-            <kbd className="key">J</kbd>
-            <kbd className="key">K</kbd> move <kbd className="key">Enter</kbd> open <kbd className="key">Esc</kbd> back
-          </span>
         </div>
       </header>
 
@@ -233,7 +234,7 @@ export function Actions({ sources, store, lastSync, focus = null, onBack }: Prop
                   }}
                 >
                   <span>{w?.name ?? "All workflows"}</span>
-                  {w?.dispatchable && <Tooltip label="Press D to run">
+                  {w?.dispatchable && <Tooltip label={`Press ${keyText("actions.dispatch")} to run`}>
                     {(trigger) => (
                       <span className="actions-badge" {...trigger}>Manual</span>
                     )}
@@ -243,7 +244,7 @@ export function Actions({ sources, store, lastSync, focus = null, onBack }: Prop
             })}
           </ul>
           {workflows[workflowIndex - 1]?.dispatchable && (
-            <Tooltip label="Run workflow" keys={["D"]}>
+            <Tooltip label="Run workflow" keys={chips("actions.dispatch")}>
               {(trigger) => (
                 <button type="button" className="button secondary" onClick={() => setDispatching(workflows[workflowIndex - 1] ?? null)} {...trigger}>
                   Run workflow
@@ -291,7 +292,7 @@ export function Actions({ sources, store, lastSync, focus = null, onBack }: Prop
           tabIndex={-1}
           onKeyDown={(e) => {
             if (isTyping(e.target)) return;
-            if (e.key === "Escape") {
+            if (pressed(e, "row.back")) {
               e.preventDefault();
               focusPane("runs");
             }
@@ -307,7 +308,7 @@ export function Actions({ sources, store, lastSync, focus = null, onBack }: Prop
               initialAttempt={focusSeen?.runKey === openRunKey ? focusSeen.attempt : undefined}
             />
           ) : (
-            <EmptyState title="No run open" text="Choose a run and press Enter to see its jobs." />
+            <EmptyState title="No run open" text={`Choose a run and press ${keyText("row.open")} to see its jobs.`} />
           )}
         </section>
       </div>
@@ -649,7 +650,7 @@ function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
         void submit();
       }}
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        if (pressed(e, "dialog.cancel")) {
           e.preventDefault();
           onClose();
         }
@@ -696,14 +697,14 @@ function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
       ))}
       {problem && <span className="actions-field-error" role="alert">{problem}</span>}
       <div className="actions-controls">
-        <Tooltip label="Run workflow" keys={["Enter"]}>
+        <Tooltip label="Run workflow" keys={chips("dialog.confirm")}>
           {(trigger) => (
             <button type="submit" className="button primary" disabled={sending || schema === null} {...trigger}>
               Run workflow
             </button>
           )}
         </Tooltip>
-        <Tooltip label="Cancel" keys={["Esc"]}>
+        <Tooltip label="Cancel" keys={chips("dialog.cancel")}>
           {(trigger) => (
             <button type="button" className="button secondary" onClick={onClose} {...trigger}>
               Cancel

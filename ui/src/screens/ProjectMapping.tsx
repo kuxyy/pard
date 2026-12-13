@@ -10,6 +10,7 @@ import {
   type RoleMapping,
 } from "./sources-list.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { pressed } from "../shortcuts/registry.ts";
 
 interface Props {
   project: Project;
@@ -292,27 +293,17 @@ function RoleButton({ mapping, noneLabel, heading, title, open, onOpen, onClose,
   const onMenuKey = (e: KeyboardEvent) => {
     // The menu keeps its keys from the Sources list underneath.
     e.stopPropagation();
-    switch (e.key) {
-      case "ArrowDown":
-        e.preventDefault();
-        setAt((n) => (n + 1) % options.length);
-        break;
-      case "ArrowUp":
-        e.preventDefault();
-        setAt((n) => (n - 1 + options.length) % options.length);
-        break;
-      case "Enter":
-      case " ": {
-        e.preventDefault();
-        const option = options[at];
-        if (option) pick(option.id);
-        break;
-      }
-      case "Escape":
-      case "Tab":
-        e.preventDefault();
-        close();
-        break;
+    if (pressed(e, "menu.down", "menu.up")) {
+      e.preventDefault();
+      const step = pressed(e, "menu.down") ? 1 : -1;
+      setAt((n) => (n + step + options.length) % options.length);
+    } else if (pressed(e, "menu.choose", "menu.toggle")) {
+      e.preventDefault();
+      const option = options[at];
+      if (option) pick(option.id);
+    } else if (pressed(e, "menu.close")) {
+      e.preventDefault();
+      close();
     }
   };
 

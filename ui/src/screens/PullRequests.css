@@ -237,17 +237,8 @@
   margin-top: 16px;
 }
 
-/* At 720 px the keys take their own line above the buttons instead of squeezing them. */
 .pr-compose-box .comment-compose-foot {
   flex-wrap: wrap;
-}
-
-.pr-compose-box .comment-keys {
-  display: inline-flex;
-  flex: 1 1 280px;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 3px;
 }
 
 .pr-compose-box .button,

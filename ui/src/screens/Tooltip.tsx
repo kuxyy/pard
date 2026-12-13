@@ -2,6 +2,7 @@ import "./Tooltip.css";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTooltip } from "./use-tooltip.ts";
+import { KeyChips } from "../shortcuts/KeyChips.tsx";
 
 /** Where the surface goes: beside a sidebar item, or above (below when there is no room). */
 export type Side = "right" | "top";
@@ -84,11 +85,7 @@ export function Tooltip({
           {lines.map((line) => (
             <span key={line.label} className="tooltip-line">
               <span>{line.label}</span>
-              {line.keys?.map((key, i) => (
-                <kbd key={`${key}-${i}`} className="key">
-                  {key}
-                </kbd>
-              ))}
+              {line.keys !== undefined && <KeyChips keys={line.keys} />}
             </span>
           ))}
         </Floating>

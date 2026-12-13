@@ -1,7 +1,6 @@
 import { Appearance } from "./screens/Appearance.tsx";
 import { applyAppearance, DEFAULT_APPEARANCE, type AppearanceView } from "./themes/appearance.ts";
 import { CommandPalette } from "./screens/CommandPalette.tsx";
-import { isPaletteShortcut } from "./screens/command-palette.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { commands, events, type AppInfo, type PriorityIconsView, type SourcesView } from "./ipc/bindings.ts";
 import { problemText, useEvent } from "./ipc/use-event.ts";
@@ -22,7 +21,8 @@ import { ProjectHint } from "./screens/ProjectHint.tsx";
 import { useStore } from "./store/use-store.ts";
 import { followKey, issueById, issueKey } from "./store/store.ts";
 import { PullRequests } from "./screens/PullRequests.tsx";
-import { GO_TIMEOUT_MS, goKey, isRefreshShortcut, isTyping, type Jump } from "./keys.ts";
+import { GO_TIMEOUT_MS, goKey, isTyping, type Jump } from "./shortcuts/go.ts";
+import { pressed } from "./shortcuts/registry.ts";
 import { syncNow } from "./screens/SyncNowButton.tsx";
 
 type Screen =
@@ -187,7 +187,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     [store.store],
   );
 
-  // G followed by a letter jumps between screens (src/keys.ts).
+  // G followed by a letter jumps between screens (src/shortcuts/go.ts).
   const [board, setBoard] = useState(false);
   // The Inbox in place of the issue list (`G N`).
   const [inbox, setInbox] = useState(false);
@@ -203,7 +203,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   useLayoutEffect(() => {
     if (screen.name !== "sources" || appearanceOpen) return;
     const shortcut = (event: KeyboardEvent) => {
-      if (!isPaletteShortcut(event) || event.defaultPrevented) return;
+      if (!pressed(event, "app.commands") || event.defaultPrevented) return;
       event.preventDefault();
       setSourcePalette(true);
     };
@@ -449,7 +449,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
 function useRefreshKey(active: boolean) {
   useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!isRefreshShortcut(e)) return;
+      if (!pressed(e, "app.sync")) return;
       e.preventDefault();
       if (active && !e.repeat) void syncNow.run();
     };

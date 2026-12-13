@@ -702,23 +702,9 @@ input.checkbox:focus-visible {
   max-width: 320px;
 }
 
-/* A search field with its key in a chip on the right, shown while the field is empty and idle. */
 .search {
   position: relative;
   display: block;
-}
-
-.search-key {
-  position: absolute;
-  top: 50%;
-  right: 10px;
-  transform: translateY(-50%);
-  pointer-events: none;
-}
-
-.search .field:focus + .search-key,
-.search .field:not(:placeholder-shown) + .search-key {
-  display: none;
 }
 
 .filters .filter-menu {
@@ -1179,17 +1165,6 @@ input.checkbox:focus-visible {
   outline-offset: 1px;
 }
 
-.detail-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--text-secondary);
-}
-
-.detail-hint .key + .key {
-  margin-left: 0;
-}
-
 /* issue-title style (docs/design.md › Typography): 22 px, 1.3, weight 600. */
 .detail-title {
   margin: 0;
@@ -1397,12 +1372,6 @@ input.checkbox:focus-visible {
   justify-content: flex-end;
   gap: 8px;
   padding: 8px 12px 12px;
-}
-
-.comment-keys {
-  margin-right: auto;
-  font-size: 12px;
-  line-height: 18px;
 }
 
 .comment-box .comment-note {

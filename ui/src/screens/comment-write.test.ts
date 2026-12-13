@@ -11,7 +11,6 @@ import {
   commentNote,
   isLocal,
   mergeRefused,
-  modifierLabel,
   newLocalId,
   newRefusals,
   runCommentWrite,
@@ -118,8 +117,6 @@ test("Ctrl+Enter or Cmd+Enter posts, Esc leaves, anything else types", () => {
   assert.equal(boxAction({ ...keys, key: "Enter" }), null, "Enter is a new line");
   assert.equal(boxAction({ ...keys, key: "Escape" }), "leave");
   assert.equal(boxAction({ ...keys, key: "r" }), null);
-  assert.equal(modifierLabel("MacIntel"), "⌘");
-  assert.equal(modifierLabel("Win32"), "Ctrl");
 });
 
 test("runCommentWrite releases the Pending overlay before refreshing on a no-op (false) or rejection", async () => {

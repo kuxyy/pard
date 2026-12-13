@@ -38,7 +38,7 @@ import {
 } from "./issue-list.ts";
 import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import { detailAction, stepOpen } from "./issue-detail.ts";
-import { isTyping } from "../keys.ts";
+import { isTyping } from "../shortcuts/go.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { DisplayMenu } from "./DisplayMenu.tsx";
 import { Avatar } from "./Avatar.tsx";
@@ -66,6 +66,9 @@ import {
 import { boardCardId, IssueBoard } from "./IssueBoard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import "./IssueBoard.css";
+import { useHints } from "../shortcuts/Keys.tsx";
+import { hint } from "../shortcuts/hint-store.ts";
+import { ariaKeys, chips, pressed } from "../shortcuts/registry.ts";
 
 interface Props {
   filters: Filters;
@@ -359,6 +362,9 @@ export function IssueList({
     setScrollTop(0);
   }, [setFilters]);
 
+  // Under an open issue, the detail has the keys.
+  useHints("page", open === null ? [hint("search", "list.search")] : []);
+
   // Window listeners go in layout effects across the UI: a passive effect runs after paint, so a
   // key pressed as soon as the rows show would reach the listener of the render before.
   useLayoutEffect(() => {
@@ -414,7 +420,7 @@ export function IssueList({
         return;
       }
       // A focused button or link keeps its own Enter and Space.
-      if ((target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement) && e.key === "Enter") return;
+      if ((target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement) && pressed(e, "list.open")) return;
       const field =
         target === search.current
           ? "search"
@@ -674,13 +680,10 @@ export function IssueList({
             type="search"
             placeholder="Filter by title"
             aria-label="Filter by title"
-            aria-keyshortcuts="/"
+            aria-keyshortcuts={ariaKeys("list.search")}
             value={filters.text}
             onChange={(e) => filter({ text: e.target.value })}
           />
-          <kbd className="key search-key" aria-hidden="true">
-            /
-          </kbd>
         </span>
         <select
           className="field filter-menu"
@@ -796,12 +799,12 @@ export function IssueList({
         <div className="selection-bar" role="toolbar" aria-label="Bulk actions">
           <span className="selection-count mono">{selectedKeys.length} selected</span>
           <div className="selection-actions">
-            <Tooltip label="Status" keys={["S"]}>
+            <Tooltip label="Status" keys={chips("list.status")}>
               {(trigger) => (
                 <button
                   type="button"
                   className="button tertiary selection-action"
-                  aria-keyshortcuts="S"
+                  aria-keyshortcuts={ariaKeys("list.status")}
                   onClick={(e) => onEditField(selectedKeys, "Status", e.currentTarget, effectiveProjectOrder)}
                   {...trigger}
                 >
@@ -809,12 +812,12 @@ export function IssueList({
                 </button>
               )}
             </Tooltip>
-            <Tooltip label="Priority" keys={["P"]}>
+            <Tooltip label="Priority" keys={chips("list.priority")}>
               {(trigger) => (
                 <button
                   type="button"
                   className="button tertiary selection-action"
-                  aria-keyshortcuts="P"
+                  aria-keyshortcuts={ariaKeys("list.priority")}
                   onClick={(e) => onEditField(selectedKeys, "Priority", e.currentTarget, effectiveProjectOrder)}
                   {...trigger}
                 >
@@ -822,12 +825,12 @@ export function IssueList({
                 </button>
               )}
             </Tooltip>
-            <Tooltip label="Labels" keys={["L"]}>
+            <Tooltip label="Labels" keys={chips("list.labels")}>
               {(trigger) => (
                 <button
                   type="button"
                   className="button tertiary selection-action"
-                  aria-keyshortcuts="L"
+                  aria-keyshortcuts={ariaKeys("list.labels")}
                   onClick={(e) => onEditLabels(selectedKeys, e.currentTarget)}
                   {...trigger}
                 >
@@ -835,12 +838,12 @@ export function IssueList({
                 </button>
               )}
             </Tooltip>
-            <Tooltip label="Assignees" keys={["A"]}>
+            <Tooltip label="Assignees" keys={chips("list.assignees")}>
               {(trigger) => (
                 <button
                   type="button"
                   className="button tertiary selection-action"
-                  aria-keyshortcuts="A"
+                  aria-keyshortcuts={ariaKeys("list.assignees")}
                   onClick={(e) => onEditAssignees(selectedKeys, e.currentTarget)}
                   {...trigger}
                 >
@@ -848,12 +851,12 @@ export function IssueList({
                 </button>
               )}
             </Tooltip>
-            <Tooltip label={anySelectedOpen ? "Close" : "Reopen"} keys={["Shift", "C"]}>
+            <Tooltip label={anySelectedOpen ? "Close" : "Reopen"} keys={chips("list.toggleState")}>
               {(trigger) => (
                 <button
                   type="button"
                   className="button tertiary selection-action"
-                  aria-keyshortcuts="Shift+C"
+                  aria-keyshortcuts={ariaKeys("list.toggleState")}
                   onClick={(e) => onToggleState(selectedKeys, e.currentTarget)}
                   {...trigger}
                 >
@@ -863,12 +866,12 @@ export function IssueList({
             </Tooltip>
           </div>
           <span className="spacer" />
-          <Tooltip label="Clear" keys={["Esc"]}>
+          <Tooltip label="Clear" keys={chips("list.clearSelection")}>
             {(trigger) => (
               <button
                 type="button"
                 className="button tertiary selection-action"
-                aria-keyshortcuts="Escape"
+                aria-keyshortcuts={ariaKeys("list.clearSelection")}
                 onClick={() => {
                   setSelection(clearSelection());
                   focusView();

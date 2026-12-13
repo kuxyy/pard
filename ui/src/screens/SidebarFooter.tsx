@@ -5,6 +5,7 @@ import { InitialRead } from "./InitialRead.tsx";
 import { initialReadRunning, overallReadPercent } from "./initial-read.ts";
 import { Floating } from "./Tooltip.tsx";
 import { useTooltip } from "./use-tooltip.ts";
+import { pressed } from "../shortcuts/registry.ts";
 
 /** The `i` at the bottom of the sidebar: what is synced and how the sync is doing. */
 export function SyncInfoButton({ lines, problem, failures }: {
@@ -63,7 +64,7 @@ function ReadProgress({ reads }: { reads: InitialReadView[] }) {
     if (pinned === null) return;
     // This Esc closes the popover only, not what is open on the page under it.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (!pressed(e, "dialog.cancel")) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       close();
