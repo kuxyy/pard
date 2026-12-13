@@ -575,7 +575,7 @@ input.checkbox:focus-visible {
   font-size: 12px;
 }
 
-/* The line about a Project just created in pard, at the top of the sync status. */
+/* The line about a Project just created in pard, in the sidebar's card. */
 .project-hint {
   flex-basis: 100%;
   display: flex;
@@ -615,7 +615,7 @@ input.checkbox:focus-visible {
   color: var(--danger);
 }
 
-/* Main placeholder */
+/* The status line of a page (the Inbox's keys and undo). */
 .status {
   display: flex;
   flex-direction: column;
@@ -1104,7 +1104,7 @@ input.checkbox:focus-visible {
   transform: rotate(45deg);
 }
 
-/* The sync status sits under the list: one quiet line that wraps, problems on their own line. */
+/* It sits under the list: one quiet line that wraps, problems on their own line. */
 .main .status {
   flex: none;
   flex-direction: row;
@@ -1115,9 +1115,7 @@ input.checkbox:focus-visible {
   line-height: 1.4;
 }
 
-.main .status > .problem,
-.main .status > .failures,
-.main .status > .initial-read {
+.main .status > .problem {
   flex-basis: 100%;
 }
 

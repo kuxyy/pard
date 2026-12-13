@@ -1,0 +1,52 @@
+/*
+ * Tooltip (docs/design.md › App shell; Figma 22:2058): 27 px tall, `bg/elevated` with a 0.5 px
+ * `border/strong` outline, 4 px corners, the label then its key chips. The popover is the same
+ * surface holding several lines.
+ */
+.tooltip,
+.popover {
+  position: fixed;
+  z-index: 40;
+  box-sizing: border-box;
+  border: 0.5px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.tooltip {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-height: 27px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.tooltip-line {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* 8 px between the label and its chips; the chips themselves are 3 px apart. */
+.tooltip-line > span + .key {
+  margin-left: 5px;
+}
+
+.popover {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 8px));
+  max-height: calc(100vh - 56px);
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}

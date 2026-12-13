@@ -40,12 +40,11 @@ import {
 interface Props {
   repos: readonly string[];
   store: Store;
-  onBackToIssues: () => void;
   /** A release to select, as an Inbox row opened it; a new object selects it again. */
   focus?: ReleaseFocus | null;
 }
 
-export function Releases({ repos, store, onBackToIssues, focus = null }: Props) {
+export function Releases({ repos, store, focus = null }: Props) {
   const [selectedRepo, setSelectedRepo] = useState<string>(focus?.repo ?? repos[0] ?? "");
   const activeRepo = repos.includes(selectedRepo) ? selectedRepo : (repos[0] ?? "");
 
@@ -543,11 +542,7 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
         <EmptyState
           title="No repositories chosen"
           text="Choose a repository in Sources to view its releases, tags and drafts."
-        >
-          <button type="button" className="button secondary" onClick={onBackToIssues}>
-            Back to issues
-          </button>
-        </EmptyState>
+        />
       </section>
     );
   }
@@ -583,10 +578,6 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
           </button>
           <button type="button" className="button secondary" onClick={openNewFromMilestone}>
             Draft from milestone <kbd className="key">M</kbd>
-          </button>
-          <button type="button" className="button tertiary" onClick={onBackToIssues}>
-            Issues <kbd className="key">G</kbd>
-            <kbd className="key">I</kbd>
           </button>
         </div>
       </header>

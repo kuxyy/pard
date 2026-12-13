@@ -5,11 +5,12 @@
 export type Jump = "issues" | "board" | "sources" | "inbox" | "releases" | "actions" | "prs";
 
 /**
- * `G I` opens the list, `G B` the board, `G P` the pull requests, `G R` releases, `G A` Actions,
+ * `G I` or `G L` opens the list, `G B` the board, `G P` the pull requests, `G R` releases, `G A` Actions,
  * `G S` the sources picker and `G N` the Inbox.
  */
 export const GO_LETTERS: Readonly<Record<string, Jump>> = {
   i: "issues",
+  l: "issues",
   b: "board",
   p: "prs",
   r: "releases",

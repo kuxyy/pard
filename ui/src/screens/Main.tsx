@@ -1,8 +1,7 @@
 import { NO_FILTERS, type Filters } from "./issue-list.ts";
 import { MembershipMenu, type MembershipTarget } from "./MembershipMenu.tsx";
 import { isPaletteShortcut } from "./command-palette.ts";
-import { SyncNowButton } from "./SyncNowButton.tsx";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { commands, type InitialReadView, type PriorityIconsView, type SourcesView, type SyncStatus } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import type { StoreHandle } from "../store/use-store.ts";
@@ -23,7 +22,9 @@ import {
 import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
-import { initialReadPercent, initialReadRunning, initialReadText } from "./initial-read.ts";
+import { initialReadRunning } from "./initial-read.ts";
+import { InitialRead } from "./InitialRead.tsx";
+import { plural } from "./sync-info.ts";
 import { issueById, issueByKey, issueKey, pullRequestsOfIssue } from "../store/store.ts";
 import { bulkStatePlan, cannotWrite, textChange, withBulkState, withText } from "./issue-edit.ts";
 import { ConfirmDiscard, NewIssue } from "./NewIssue.tsx";
@@ -41,7 +42,6 @@ import {
   type NewIssueStart,
 } from "./new-issue.ts";
 import { useCommentWrites } from "./use-comment-writes.ts";
-import { unreadCount } from "./inbox.ts";
 
 /**
  * What the sync reported since the app started: the last `syncStatus`, the ids `changed` named
@@ -60,7 +60,11 @@ interface Props {
   board: boolean;
   onBoardChange: (board: boolean) => void;
   releasesOpen?: boolean;
-  onReleasesChange?: (open: boolean) => void;
+  /** The command palette, opened by `Ctrl+K` here or by the sidebar. */
+  palette: boolean;
+  onPaletteChange: (open: boolean) => void;
+  /** A dialog or a menu of this screen holds the keys, or no longer does. */
+  onBusyChange: (busy: boolean) => void;
   /** The release an Inbox row opened, selected when Releases shows. */
   releaseFocus?: ReleaseFocus | null;
   sources: SourcesView;
@@ -81,19 +85,16 @@ interface Props {
    * GitHub answers; `undefined` when the issue is gone.
    */
   follow: (key: string) => string | undefined;
-  /** A line at the top of the sync status: the Project just created in pard. */
-  notice?: ReactNode;
-  /** Shows the Inbox in place of the list (`G N`). */
-  onOpenInbox: () => void;
   /** Opens a pull request linked to the open issue, by key `owner/name#12`. */
   onOpenPr?: (key: string) => void;
 }
 
-/** The start screen: the issue list, with what is synced and how the sync is doing below it. */
+/** The start screen: the issue list, or the releases, inside the app shell. */
 export function Main({
   appearanceOpen, onAppearance, themeName,
   board, onBoardChange,
-  releasesOpen = false, onReleasesChange, releaseFocus = null,
+  releasesOpen = false, releaseFocus = null,
+  palette, onPaletteChange, onBusyChange,
   sources,
   feed,
   store,
@@ -105,24 +106,9 @@ export function Main({
   priorityIcons,
   onPriorityIcons,
   follow,
-  notice,
-  onOpenInbox,
   onOpenPr,
 }: Props) {
-  // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
-  // letters are kept for the PRD's keys.
-  useLayoutEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "," && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        onOpenSources();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onOpenSources]);
-
-  const { last, changedIds, initial } = feed;
+  const { last, initial } = feed;
   const reading = initialReadRunning(initial);
   // With no issue yet, the first read is shown in the middle of the list, not under it.
   const readingInList = reading && store.store.issues.size === 0;
@@ -417,53 +403,29 @@ export function Main({
     if (from !== null && replaced !== undefined) discard(issueKey(replaced), from.next);
   };
 
-  const inboxUnread = useMemo(() => unreadCount(current), [current]);
-  const [palette, setPalette] = useState(false);
-  const busy = appearanceOpen || creating !== null || discarding !== null || editingText || membership !== null || editing?.plan.kind === "menu";
+  const dialogOpen = creating !== null || discarding !== null || editingText || membership !== null || editing?.plan.kind === "menu";
+  const busy = appearanceOpen || dialogOpen;
+  // The sidebar waits for a dialog or a menu of this screen. Appearance is not one: its modal
+  // covers the sidebar by itself.
+  useEffect(() => {
+    onBusyChange(dialogOpen);
+    return () => onBusyChange(false);
+  }, [dialogOpen, onBusyChange]);
   useLayoutEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (!isPaletteShortcut(event) || event.defaultPrevented || busy || palette) return;
       event.preventDefault();
-      setPalette(true);
+      onPaletteChange(true);
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [busy, palette]);
+  }, [busy, palette, onPaletteChange]);
 
   return (
-    <main className="screen main">
-      <header className="bar">
-        <h1 className="title2">pard</h1>
-        <span className="spacer" />
-        <SyncNowButton disabled={busy} />
-        <button type="button" className="button secondary" disabled={busy} onClick={onOpenInbox}>
-          Inbox{inboxUnread > 0 ? ` ${inboxUnread}` : ""} <kbd className="key">G</kbd>
-          <kbd className="key">N</kbd>
-        </button>
-        <button type="button" className="button secondary" disabled={busy} onClick={() => setPalette(true)}>
-          Commands <kbd className="key">Ctrl</kbd><kbd className="key">K</kbd>
-        </button>
-        <button type="button" className="button secondary" disabled={busy} onClick={() => onReleasesChange?.(!releasesOpen)}>
-          Releases <kbd className="key">G</kbd><kbd className="key">R</kbd>
-        </button>
-        <button type="button" className="button secondary" disabled={busy} onClick={onAppearance}>Appearance</button>
-        <button type="button" className="button secondary" onClick={onOpenSources}>
-          Sources <kbd className="key">Ctrl</kbd>
-          <kbd className="key">,</kbd>
-        </button>
-        <button type="button" className="button tertiary" onClick={onSignOut}>
-          Sign out
-        </button>
-      </header>
-
+    <div className="page">
       <div className="workspace">
         {releasesOpen ? (
-          <Releases
-            repos={sources.repos}
-            store={store.store}
-            onBackToIssues={() => onReleasesChange?.(false)}
-            focus={releaseFocus}
-          />
+          <Releases repos={sources.repos} store={store.store} focus={releaseFocus} />
         ) : (
         <IssueList
           onAppearance={onAppearance}
@@ -485,7 +447,7 @@ export function Main({
           onCreate={startCreate}
           onToggleState={toggleState}
           palette={palette}
-          onClosePalette={() => setPalette(false)}
+          onClosePalette={() => onPaletteChange(false)}
           onOpenSources={onOpenSources}
           onSignOut={onSignOut}
           onReopen={reopen}
@@ -563,46 +525,7 @@ export function Main({
       {editing?.plan.kind === "note" && (
         <FieldNote text={editing.plan.text} anchor={editing.anchor} onClose={dismissNote} />
       )}
-
-      <section className="status" aria-label="Sync status">
-        {notice}
-        <p>
-          Syncing {plural(sources.repos.length, "repository", "repositories")} and{" "}
-          {plural(sources.projects.length, "Project", "Projects")}.
-        </p>
-        <p>
-          {/* eslint-disable-next-line pard/empty-state -- a part of the sync status line, under the list */}
-          {store.loaded ? `${plural(store.store.issues.size, "issue", "issues")} loaded.` : "Loading issues…"}
-        </p>
-        {store.problem !== null && (
-          <p className="problem" role="alert">
-            {store.problem}
-          </p>
-        )}
-        {reading ? (
-          !readingInList && <InitialRead reads={initial} />
-        ) : (
-          <>
-            <p>
-              {last
-                ? `Last read: ${plural(last.rest_requests, "REST request", "REST requests")}, ${plural(last.graphql_points, "GraphQL point", "GraphQL points")}.`
-                : // eslint-disable-next-line pard/empty-state -- a part of the sync status line, under the list
-                  "Waiting for the first read."}
-            </p>
-            <p>{plural(changedIds, "id changed", "ids changed")} since start.</p>
-          </>
-        )}
-        {last && last.failures.length > 0 && (
-          <ul className="failures" aria-label="Failed reads">
-            {last.failures.map((f) => (
-              <li key={f} className="problem">
-                {f}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-    </main>
+    </div>
   );
 }
 
@@ -620,38 +543,4 @@ function anchorOf(element: Element | null): Anchor {
   }
   const middle = window.innerHeight / 3;
   return { left: window.innerWidth / 2 - 105, top: middle, bottom: middle };
-}
-
-/** The first full read of each source, one row per scope, while it runs. */
-function InitialRead({ reads }: { reads: InitialReadView[] }) {
-  return (
-    <ul className="initial-read" aria-label="Initial read">
-      {reads.map((r) => {
-        const percent = initialReadPercent(r);
-        return (
-          <li key={r.what} className="initial-read-row">
-            <span className="initial-read-what">{r.what}</span>
-            <span className="secondary mono">{initialReadText(r)}</span>
-            <span
-              className="meter"
-              role="progressbar"
-              aria-label={r.what}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={percent ?? undefined}
-            >
-              <span
-                className={percent === null ? "meter-fill unknown" : "meter-fill"}
-                style={{ width: `${percent ?? 100}%` }}
-              />
-            </span>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-function plural(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`;
 }

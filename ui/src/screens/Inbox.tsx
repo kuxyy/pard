@@ -4,7 +4,6 @@ import { problemText } from "../ipc/use-event.ts";
 import type { InboxItem } from "../store/store.ts";
 import type { StoreHandle } from "../store/use-store.ts";
 import { EmptyState } from "./EmptyState.tsx";
-import { SyncNowButton } from "./SyncNowButton.tsx";
 import { FieldNote, type Anchor } from "./FieldMenu.tsx";
 import {
   focusAfter,
@@ -209,19 +208,14 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
 
   const now = new Date();
   return (
-    <main className="screen main inbox-screen">
+    <div className="page main inbox-screen">
       <header className="bar">
         <h1 className="title2">Inbox</h1>
         <span className="secondary">{unread === 1 ? "1 unread" : `${unread} unread`}</span>
         <span className="spacer" />
-        <SyncNowButton />
         <button type="button" className="button secondary" onClick={() => setHidden((h) => !h)}>
           {hidden ? "Show Inbox" : "Show hidden"} <kbd className="key">Shift</kbd>
           <kbd className="key">H</kbd>
-        </button>
-        <button type="button" className="button secondary" onClick={onBack}>
-          Issues <kbd className="key">G</kbd>
-          <kbd className="key">I</kbd>
         </button>
       </header>
       <div className="workspace">
@@ -282,7 +276,7 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
           </p>
         )}
       </section>
-    </main>
+    </div>
   );
 }
 

@@ -30,3 +30,13 @@ export function initialReadPercent(read: InitialReadView): number | null {
   if (total === null || total === 0) return null;
   return Math.min(100, Math.round((read.pages / total) * 100));
 }
+
+/**
+ * How far the whole first read got, 0 to 100: the mean of the scopes whose share is known, or
+ * `null` when none is.
+ */
+export function overallReadPercent(reads: InitialReadView[]): number | null {
+  const known = reads.map(initialReadPercent).filter((percent) => percent !== null);
+  if (known.length === 0) return null;
+  return Math.round(known.reduce((sum, percent) => sum + percent, 0) / known.length);
+}

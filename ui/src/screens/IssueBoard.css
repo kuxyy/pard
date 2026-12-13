@@ -89,7 +89,7 @@
 
 .board-col {
   box-sizing: border-box;
-  flex: 1 0 clamp(250px, calc(25% - 9px), 300px);
+  flex: 1 0 clamp(216px, calc(25% - 9px), 300px);
   max-width: 380px;
   display: flex;
   flex-direction: column;
