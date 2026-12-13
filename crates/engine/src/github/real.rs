@@ -193,14 +193,17 @@ impl RealGithub {
     }
 
     /// A conditional `GET` of one of the Project's REST paths, found from its layout (from
-    /// memory, or 1 GraphQL point): `304` is free, `200` costs 1 REST request.
+    /// memory, or 1 GraphQL point): `304` is free, `200` costs 1 REST request. When `update_title`
+    /// is true (`GET .../projectsV2/{n}`), a `200` also refreshes the cached layout's `title` from
+    /// the JSON body at no GraphQL cost (api-proof.md, Issue #31).
     async fn probe_project_path(
         &self,
         project_id: &str,
         path: impl FnOnce(&ProjectLayout) -> String,
         etag: Option<String>,
+        update_title: bool,
     ) -> Result<Metered<Conditional<()>>, GithubError> {
-        let layout = self.layout(project_id).await?;
+        let mut layout = self.layout(project_id).await?;
         let answer = self.rest_get(&path(&layout.value), etag.as_deref()).await?;
         if answer.status == StatusCode::NOT_MODIFIED {
             return Ok(Metered {
@@ -212,6 +215,13 @@ impl RealGithub {
             // The Project may have moved or lost its access: find it again next time.
             self.remember_layout(project_id, None);
             return Err(error_for(answer.status, &answer.headers, project_id));
+        }
+        if update_title
+            && let Some(title) = parse_project_probe_title(&answer.body)
+            && title != layout.value.project.title
+        {
+            layout.value.project.title = title;
+            self.remember_layout(project_id, Some(layout.value));
         }
         Ok(Metered {
             value: Conditional::Modified {
@@ -1541,6 +1551,20 @@ pub(crate) fn project_fields_path(layout: &ProjectLayout) -> String {
     format!("{}/fields", layout.path)
 }
 
+#[derive(Deserialize)]
+struct RestProjectProbe {
+    title: Option<String>,
+}
+
+/// Extracts the Project's `title` from a `200 OK` REST `GET .../{users|orgs}/{owner}/projectsV2/{n}`
+/// body, so a title rename updates the cached Project at zero GraphQL cost.
+pub(crate) fn parse_project_probe_title(body: &str) -> Option<String> {
+    serde_json::from_str::<RestProjectProbe>(body)
+        .ok()?
+        .title
+        .filter(|t| !t.is_empty())
+}
+
 /// The page number of the `Link` header's `rel="last"`, if any.
 pub(crate) fn last_page(link: Option<&str>) -> Option<u32> {
     let last = link?
@@ -2283,7 +2307,7 @@ impl Github for RealGithub {
         etag: Option<String>,
     ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
         Box::pin(async move {
-            self.probe_project_path(&project_id, |layout| layout.path.clone(), etag)
+            self.probe_project_path(&project_id, |layout| layout.path.clone(), etag, true)
                 .await
         })
     }
@@ -2294,7 +2318,7 @@ impl Github for RealGithub {
         etag: Option<String>,
     ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
         Box::pin(async move {
-            self.probe_project_path(&project_id, project_fields_path, etag)
+            self.probe_project_path(&project_id, project_fields_path, etag, false)
                 .await
         })
     }
@@ -4221,5 +4245,17 @@ mod tests {
             found(listed("Crash", "", "2026-12-11T10:00:04Z", true)),
             None
         );
+    }
+
+    #[test]
+    fn project_probe_title_is_extracted_from_rest_body() {
+        assert_eq!(
+            parse_project_probe_title(r#"{"title":"Roadmap 2027","updated_at":"2026-12-13Z"}"#)
+                .as_deref(),
+            Some("Roadmap 2027")
+        );
+        assert_eq!(parse_project_probe_title(r#"{"title":""}"#), None);
+        assert_eq!(parse_project_probe_title(r#"{}"#), None);
+        assert_eq!(parse_project_probe_title("not json"), None);
     }
 }

@@ -387,7 +387,38 @@ async fn proof_b_project_layout_etag(client: &Client) -> Result<(), Error> {
             fields_etag = header_str(&f_after_opt.headers, "etag");
         }
 
-        // 3. Delete a workflow on the throwaway Project
+        // 3. Rename the Project title
+        let _ = client
+            .graphql(
+                "mutation($pid: ID!) {
+                   updateProjectV2(input: {
+                     projectId: $pid,
+                     title: \"pard idle probe proof renamed (delete me)\"
+                   }) {
+                     projectV2 { id title }
+                   }
+                 }",
+                json!({ "pid": project_id }),
+            )
+            .await?;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let p_after_title = client.rest_get(&proj_path, proj_etag.as_deref()).await?;
+        let f_after_title = client.rest_get(&fields_path, fields_etag.as_deref()).await?;
+        println!(
+            "  After updateProjectV2 (rename title): project={} (moved={}), fields={} (moved={})",
+            p_after_title.status,
+            p_after_title.status == 200,
+            f_after_title.status,
+            f_after_title.status == 200,
+        );
+        if p_after_title.status == 200 {
+            proj_etag = header_str(&p_after_title.headers, "etag");
+        }
+        if f_after_title.status == 200 {
+            fields_etag = header_str(&f_after_title.headers, "etag");
+        }
+
+        // 4. Delete a workflow on the throwaway Project
         if let Some(wf_id) = proj["workflows"]["nodes"]
             .as_array()
             .and_then(|a| a.first())
@@ -587,8 +618,14 @@ async fn proof_d_large_list_empty_page_etag(client: &Client) -> Result<(), Error
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
+    let title_only = std::env::args().any(|a| a == "--title-only");
     let token = sign_in_device_flow().await?;
     let client = Client::new(token)?;
+    if title_only {
+        proof_b_project_layout_etag(&client).await?;
+        println!("\nTitle/Project ETag proof finished.");
+        return Ok(());
+    }
     proof_a_run_jobs_etag(&client).await?;
     proof_b_project_layout_etag(&client).await?;
     proof_c_links_cost_and_events(&client).await?;

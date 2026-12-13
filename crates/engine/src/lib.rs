@@ -2508,18 +2508,18 @@ mod tests {
         assert!(idle.changed.projects.is_empty());
 
         // Someone reorders the status options; the items do not move, so the read is a `304`.
-        // The `/fields` probe sees it on the links' interval, and the layout is found again.
+        // The `/fields` probe sees it on the focused interval (25 s), and the layout is found again.
         let mut reordered = teste_marco_0();
         reordered.fields[0].options.reverse();
         github.put_project(reordered);
         let before_reorder = github.calls_len();
-        clock.advance(60_000);
+        clock.advance(10_000);
         let unseen = engine.advance(Attention::Focused).await;
         assert!(
             unseen.changed.projects.is_empty(),
             "the adapter keeps the layout it found until the fields' probe is due"
         );
-        clock.advance(sync::LINKS_FOCUSED_MS);
+        clock.advance(sync::FOCUSED_MS);
         let moved = engine.advance(Attention::Focused).await;
         assert_eq!(moved.changed.projects, ["P"]);
         assert_eq!(

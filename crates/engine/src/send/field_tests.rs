@@ -40,7 +40,7 @@ fn calls_since(w: &World, from: usize) -> Vec<&'static str> {
     w.github.calls()[from..]
         .iter()
         .copied()
-        .filter(|c| !c.starts_with("list_"))
+        .filter(|c| !c.starts_with("list_") && !c.starts_with("probe_"))
         .collect()
 }
 

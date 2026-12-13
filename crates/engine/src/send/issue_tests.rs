@@ -79,7 +79,7 @@ fn calls_since(w: &World, from: usize) -> Vec<&'static str> {
     w.github.calls()[from..]
         .iter()
         .copied()
-        .filter(|c| !c.starts_with("list_"))
+        .filter(|c| !c.starts_with("list_") && !c.starts_with("probe_"))
         .collect()
 }
 
@@ -605,7 +605,7 @@ async fn a_create_with_no_answer_is_still_looked_up_after_a_restart() {
     let after: Vec<_> = github.calls()[calls..]
         .iter()
         .copied()
-        .filter(|c| !c.starts_with("list_") && *c != "probe_pull_requests")
+        .filter(|c| !c.starts_with("list_") && !c.starts_with("probe_"))
         .collect();
     assert_eq!(after, ["find_created_issue"]);
     assert_eq!(github.issues_titled(&repo(), "Crash on start").len(), 1);
