@@ -19,6 +19,14 @@ expect_used = "deny"
 # Architecture rule 9: methods listed in clippy.toml.
 disallowed_methods = "deny"
 
+# Keep dev/test builds lean on RAM, linker time, and disk (stack traces keep file + line).
+[profile.dev]
+debug = "line-tables-only"
+
+# Third-party crates do not need debuginfo in dev/test builds.
+[profile.dev.package."*"]
+debug = false
+
 # Keep test execution fast (especially the 24h simulated-day test) with minimal compile-time impact.
 [profile.test]
 opt-level = 1
