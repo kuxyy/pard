@@ -46,4 +46,4 @@ The app is designed to stay below **30% of each primary hourly limit** on a norm
 
 - **2026-12-09:** Extended the Budget to cover GitHub's secondary limits: 40 writes/min, 250 writes/h, max 4 concurrent reads, per-minute read caps, and `retry-after` handling (formerly ADR-0011).
 - **2026-12-10:** Budget also reads `x-ratelimit-*` headers across the whole account (counting agents), stretching intervals below 30% remaining and pausing when exhausted.
-- **2026-12-13:** Point 1 became an ordered hierarchy for periodic reads (free `304` probe, then cross-repository GraphQL batching, then a proven and allowlisted per-repository read), and point 6 added the idle-reader test that enforces it. The audit behind it is the Reader idle-cost table in [architecture.md](../architecture.md#sync) (issue #30).
+- **2026-12-13:** Point 1 became an ordered hierarchy for periodic reads (free `304` probe, then cross-repository GraphQL batching, then a proven and allowlisted per-repository read), and point 6 added the idle-reader test that enforces it. The audit behind it is the Reader schedule and idle-cost table in [polling.md](../polling.md) (issue #30).
