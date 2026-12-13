@@ -354,3 +354,20 @@ test("Enter on a check alert opens the PR on its checks; on a run alert, the run
     .poll(async () => (await calls(page, "actions_request_run_detail")).map((c) => c.args))
     .toContainEqual({ repo: "kuxyy/pard", runId: "300", attempt: 2 });
 });
+
+test("the snooze menu names its active choice, and a cut title is readable on hover", async ({ page }) => {
+  const long = "Investigate why the background sync loop keeps re-reading the Project items after a confirmed write";
+  await openInbox(page, [inboxView("301", long, "2026-12-09T12:00:00Z")]);
+  await expect(page.locator(".inbox-row .inbox-title").first()).toHaveAttribute("title", long);
+
+  await page.keyboard.press("h");
+  const menu = page.getByRole("menu", { name: "Snooze until" });
+  await expect(menu).toBeFocused();
+  const activeChoice = async () => {
+    const id = await menu.getAttribute("aria-activedescendant");
+    return id === null ? null : page.locator(`[id="${id}"]`).textContent();
+  };
+  await expect.poll(activeChoice).toBe("In 1 hour");
+  await page.keyboard.press("j");
+  await expect.poll(activeChoice).toBe("Tomorrow, 9:00");
+});
