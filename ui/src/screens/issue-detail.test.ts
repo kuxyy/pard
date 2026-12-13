@@ -12,7 +12,7 @@ const chosen = (...ids: string[]) => ids.map((id) => ({ id, title: "" }));
 const keys = { key: "", ctrlKey: false, metaKey: false, altKey: false };
 
 test("the detail takes Status and Priority from the first chosen Project and lists the other fields", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1, { labels: [{ name: "bug", color: "d73a4a" }] })],
     project_items: [
       item(1, "PVT_b", { Status: "Done", Estimate: "3" }),
@@ -51,7 +51,7 @@ test("the detail reads the first Project's mapped fields and names each Project 
     cycleName: "Ciclo",
     cycles: ["Ciclo 1"],
   });
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1)],
     project_items: [
       item(1, "PVT_pt", { Status: "Revisão", Prioridade: "Alta", Ciclo: "Ciclo 1", Estimativa: "3" }),
@@ -90,7 +90,7 @@ test("the detail reads the first Project's mapped fields and names each Project 
 });
 
 test("an issue from a repository not chosen, in a chosen Project, has its full detail", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [
       issue(5, {
         node_id: "I_other_5",
@@ -136,7 +136,7 @@ test("an assignee without an avatar shows the first letter of the login", () => 
 });
 
 test("the detail names linked issues the store holds and marks the others", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [
       issue(1, { sub_issues: ["I_2", "I_9"], blocked_by: ["I_3"] }),
       issue(2, { title: "Child" }),
@@ -158,11 +158,11 @@ test("the detail names linked issues the store holds and marks the others", () =
 });
 
 test("an issue the store no longer holds has no detail", () => {
-  assert.equal(issueDetail(loadStore({ issues: [issue(1)], project_items: [], projects: [], comments: [] }), "kuxyy/pard#2", []), null);
+  assert.equal(issueDetail(loadStore({ issues: [issue(1)], project_items: [], projects: [], comments: [], pull_requests: [] }), "kuxyy/pard#2", []), null);
 });
 
 test("J/K in the detail walk the list order, stop at the ends and do nothing outside the list", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1), issue(2), issue(3)],
     project_items: [item(1, "PVT_a", { Status: "Todo" }), item(2, "PVT_a", { Status: "Done" })],
     projects: [],
@@ -211,7 +211,7 @@ test("the detail's date has the year", () => {
 });
 
 test("the detail lists its issue's comments oldest first, and none of another issue's", () => {
-  const store = loadStore({
+  const store = loadStore({ pull_requests: [],
     issues: [issue(1), issue(2)],
     project_items: [],
     projects: [],
@@ -222,7 +222,7 @@ test("the detail lists its issue's comments oldest first, and none of another is
     ["IC_1", "IC_2"],
   );
   assert.deepEqual(issueDetail(store, "kuxyy/pard#2", [])?.comments.map((c) => c.node_id), ["IC_3"]);
-  assert.deepEqual(issueDetail(loadStore({ issues: [issue(1)], project_items: [], projects: [], comments: [] }), "kuxyy/pard#1", [])?.comments, []);
+  assert.deepEqual(issueDetail(loadStore({ issues: [issue(1)], project_items: [], projects: [], comments: [], pull_requests: [] }), "kuxyy/pard#1", [])?.comments, []);
 });
 
 test("E edits, C creates and Shift+C closes or reopens, whatever Caps Lock says", () => {

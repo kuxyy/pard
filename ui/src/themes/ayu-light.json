@@ -25,10 +25,10 @@
     "priority/high": "#FA8532",
     "priority/medium": "#6B737D",
     "priority/low": "#828E9F",
-    "check/success": "#6CBF43",
-    "check/failure": "#FF7383",
-    "check/running": "#478ACC",
+    "check/success": "#408F01",
+    "check/failure": "#D64E62",
+    "check/running": "#3E81C3",
     "check/skipped": "#828E9F",
-    "check/queued": "#EBA400"
+    "check/queued": "#A87402"
   }
 }

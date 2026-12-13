@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { mockIpc } from "./tauri-mock.ts";
+import { deferred, mockIpc, settle } from "./tauri-mock.ts";
 import ayuDark from "../src/themes/ayu-dark.json" with { type: "json" };
 import tauri from "../../src-tauri/tauri.conf.json" with { type: "json" };
 
@@ -36,4 +36,19 @@ test("the shell starts in Ayu Dark with Geist and the header from the engine", a
     return [...new Set(families.map((f) => f.replaceAll('"', "")))].sort();
   });
   expect(loaded).toEqual(["Geist Mono Variable", "Geist Variable"]);
+});
+
+test("the starting screen uses EmptyState while auth_state is pending", async ({ page }) => {
+  await mockIpc(page, {
+    app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
+    auth_state: deferred("auth_state"),
+  });
+  await page.goto("/");
+  const busy = page.locator("main.screen[aria-busy='true']");
+  await expect(busy).toBeVisible();
+  await expect(busy.locator(".empty-state")).toBeVisible();
+  await expect(busy.getByRole("heading", { level: 2, name: "Starting pard" })).toBeVisible();
+
+  await settle(page, "auth_state", false);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("pard");
 });

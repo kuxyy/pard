@@ -70,6 +70,7 @@ export interface CommandPaletteActions {
   // Navigation
   onGoToIssues?: () => void;
   onGoToBoard?: () => void;
+  onGoToReleases?: () => void;
   onGoToSources?: () => void;
   onBackToList?: () => void;
   onNextIssue?: () => void;
@@ -499,6 +500,16 @@ export function buildCommands(
       disabled: actions.onGoToBoard === undefined,
       badge: actions.onGoToBoard === undefined ? "Soon" : undefined,
       run: () => actions.onGoToBoard?.(),
+    },
+    {
+      id: "nav-releases",
+      group: "navigation",
+      label: "Go to releases",
+      shortcut: ["G", "R"],
+      keywords: ["releases", "tags", "changelog", "draft", "publish", "version", "go"],
+      icon: "sources",
+      disabled: actions.onGoToReleases === undefined,
+      run: () => actions.onGoToReleases?.(),
     },
     {
       id: "nav-sources",

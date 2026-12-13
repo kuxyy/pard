@@ -6,6 +6,8 @@ import { commands, type InitialReadView, type PriorityIconsView, type SourcesVie
 import { problemText } from "../ipc/use-event.ts";
 import type { StoreHandle } from "../store/use-store.ts";
 import { IssueList } from "./IssueList.tsx";
+import { Releases } from "./Releases.tsx";
+import type { ReleaseFocus } from "./releases.ts";
 import { FieldMenu, FieldNote, type Anchor } from "./FieldMenu.tsx";
 import {
   bulkEditPlan,
@@ -21,7 +23,7 @@ import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
 import { initialReadPercent, initialReadRunning, initialReadText } from "./initial-read.ts";
-import { issueById, issueByKey, issueKey } from "../store/store.ts";
+import { issueById, issueByKey, issueKey, pullRequestsOfIssue } from "../store/store.ts";
 import { bulkStatePlan, cannotWrite, textChange, withBulkState, withText } from "./issue-edit.ts";
 import { ConfirmDiscard, NewIssue } from "./NewIssue.tsx";
 import {
@@ -38,6 +40,7 @@ import {
   type NewIssueStart,
 } from "./new-issue.ts";
 import { useCommentWrites } from "./use-comment-writes.ts";
+import { unreadCount } from "./inbox.ts";
 
 /**
  * What the sync reported since the app started: the last `syncStatus`, the ids `changed` named
@@ -55,6 +58,10 @@ interface Props {
   themeName: string;
   board: boolean;
   onBoardChange: (board: boolean) => void;
+  releasesOpen?: boolean;
+  onReleasesChange?: (open: boolean) => void;
+  /** The release an Inbox row opened, selected when Releases shows. */
+  releaseFocus?: ReleaseFocus | null;
   sources: SourcesView;
   feed: SyncFeed;
   store: StoreHandle;
@@ -75,12 +82,17 @@ interface Props {
   follow: (key: string) => string | undefined;
   /** A line at the top of the sync status: the Project just created in pard. */
   notice?: ReactNode;
+  /** Shows the Inbox in place of the list (`G N`). */
+  onOpenInbox: () => void;
+  /** Opens a pull request linked to the open issue, by key `owner/name#12`. */
+  onOpenPr?: (key: string) => void;
 }
 
 /** The start screen: the issue list, with what is synced and how the sync is doing below it. */
 export function Main({
   appearanceOpen, onAppearance, themeName,
   board, onBoardChange,
+  releasesOpen = false, onReleasesChange, releaseFocus = null,
   sources,
   feed,
   store,
@@ -93,6 +105,8 @@ export function Main({
   onPriorityIcons,
   follow,
   notice,
+  onOpenInbox,
+  onOpenPr,
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
@@ -402,6 +416,7 @@ export function Main({
     if (from !== null && replaced !== undefined) discard(issueKey(replaced), from.next);
   };
 
+  const inboxUnread = useMemo(() => unreadCount(current), [current]);
   const [palette, setPalette] = useState(false);
   const busy = appearanceOpen || creating !== null || discarding !== null || editingText || membership !== null || editing?.plan.kind === "menu";
   useLayoutEffect(() => {
@@ -419,8 +434,15 @@ export function Main({
       <header className="bar">
         <h1 className="title2">pard</h1>
         <span className="spacer" />
+        <button type="button" className="button secondary" disabled={busy} onClick={onOpenInbox}>
+          Inbox{inboxUnread > 0 ? ` ${inboxUnread}` : ""} <kbd className="key">G</kbd>
+          <kbd className="key">N</kbd>
+        </button>
         <button type="button" className="button secondary" disabled={busy} onClick={() => setPalette(true)}>
           Commands <kbd className="key">Ctrl</kbd><kbd className="key">K</kbd>
+        </button>
+        <button type="button" className="button secondary" disabled={busy} onClick={() => onReleasesChange?.(!releasesOpen)}>
+          Releases <kbd className="key">G</kbd><kbd className="key">R</kbd>
         </button>
         <button type="button" className="button secondary" disabled={busy} onClick={onAppearance}>Appearance</button>
         <button type="button" className="button secondary" onClick={onOpenSources}>
@@ -433,6 +455,14 @@ export function Main({
       </header>
 
       <div className="workspace">
+        {releasesOpen ? (
+          <Releases
+            repos={sources.repos}
+            store={store.store}
+            onBackToIssues={() => onReleasesChange?.(false)}
+            focus={releaseFocus}
+          />
+        ) : (
         <IssueList
           onAppearance={onAppearance}
           themeName={themeName}
@@ -485,7 +515,8 @@ export function Main({
             )
           }
         />
-        {detail !== null && openIssue !== null && (
+        )}
+        {!releasesOpen && detail !== null && openIssue !== null && (
           <IssueDetail
             detail={detail}
             onOpen={onOpenIssue}
@@ -498,6 +529,8 @@ export function Main({
             onSaveText={saveText}
             onCancelEdit={() => setTextEditing(null)}
             onToggleState={() => toggleState([openIssue], null)}
+            pullRequests={pullRequestsOfIssue(store.store, detail.issue.node_id)}
+            onOpenPr={onOpenPr}
           />
         )}
         {creating !== null && (

@@ -94,13 +94,15 @@ Verified against the sources on 2026-12-09. Values marked * are derived (see bel
 | `priority/high` | Priority icon | `#FF8F40` | `#FFA659` | `#FA8532` | `#FE8019` | `#AF3A03` |
 | `priority/medium` | Priority icon | `#92949A`* | `#A3A6AA`* | `#6B737D`* | `#A89984` | `#665C54` |
 | `priority/low` | Priority icon | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
-| `check/success` | Checks and runs | `#70BF56` | `#87D96C` | `#6CBF43` | `#B8BB26` | `#79740E` |
-| `check/failure` | Checks and runs | `#FF5566`* | `#F27983` | `#FF7383` | `#FD6352`* | `#9D0006` |
-| `check/running` | Checks and runs | `#73B8FF` | `#80BFFF` | `#478ACC` | `#83A598` | `#076678` |
+| `check/success` | Checks and runs | `#70BF56` | `#87D96C` | `#408F01`* | `#B8BB26` | `#757005`* |
+| `check/failure` | Checks and runs | `#FF5566`* | `#F27983` | `#D64E62`* | `#FE6453`* | `#9D0006` |
+| `check/running` | Checks and runs | `#73B8FF` | `#80BFFF` | `#3E81C3`* | `#83A598` | `#076678` |
 | `check/skipped` | Checks and runs | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
-| `check/queued` | Checks and runs | `#FFB454` | `#FFCD66` | `#EBA400` | `#FABD2F` | `#B57614` |
+| `check/queued` | Checks and runs | `#FFB454` | `#FFCD66` | `#A87402`* | `#FABD2F` | `#996101`* |
 
-`check/skipped` and `check/queued` were added on 2026-12-09 for the skipped and queued check icons. `danger/text` was added on 2026-12-09: `accent/text` on `danger` failed AA in both Gruvbox themes.
+`check/skipped` and `check/queued` were added on 2026-12-09 for the skipped and queued check icons.
+
+**Check icons.** A check icon carries meaning, so `check/success`, `check/failure`, `check/running` and `check/queued` reach 3:1 (WCAG 1.4.11) on `bg/app`, `bg/hover`, `bg/selected` and `bg/elevated`, where the PR rows, linked checks and run badges put them. Where the source color fell short (2026-12-12), only its OKLCH lightness moved, keeping hue and chroma, to the first value that passes: Ayu Light `check/success` `#6CBF43` → `#408F01`, `check/failure` `#FF7383` → `#D64E62`, `check/running` `#478ACC` → `#3E81C3`, `check/queued` `#EBA400` → `#A87402`; Gruvbox Dark `check/failure` `#FD6352` → `#FE6453`; Gruvbox Light `check/success` `#79740E` → `#757005`, `check/queued` `#B57614` → `#996101`. The status and priority tokens that shared those colors keep them. `check/skipped` is the muted "nothing ran" sign and stays below 3:1, like `text/muted`. A test checks these pairs for the built-in themes only; imported themes are not held to them. `danger/text` was added on 2026-12-09: `accent/text` on `danger` failed AA in both Gruvbox themes.
 
 **Focus ring.** The focus ring stays `accent` in every theme, by the owner's decision on 2026-12-09, after seeing it applied. In Ayu Light (2.22:1) and Gruvbox Light (2.19:1) it is below the 3:1 WCAG asks of non-text indicators; the contrast test exempts this pair in place, with this reason.
 
@@ -305,7 +307,7 @@ Taken from the reference kit on 2026-12-05. Colors always come from the tokens a
 - **Menu option** (`14:100`): 32 px tall; 8 px vertical and 6 px left padding; 6 px corners; 16 px check on the right when selected.
 - **Menu with search** (`40:1597`): 210 px wide; 36 px search; 32 px options.
 - **Command palette** (`19:739`): 640 px wide; 62 px search; 42 px rows with 11 × 14 px padding, 6 px corners and a 16 px icon with a 16 px gap; 30 px subsections; 0.5 px divider.
-- **Key** (`19:534`): 3 px corners, `micro` text in the mono font, square at 16, 17 or 20 px.
+- **Key** (`19:534`): 3 px corners, `micro` text in the mono font, square at 16, 17 or 20 px. In the UI a key is a `<kbd>` with a chip class (`key`, or a screen's own `*-key` such as `palette-key`); ESLint `pard/key-chip` flags a `<kbd>` without one and the `key` class on any other element (2026-12-12).
 - **Tooltip** (`22:2058`): 27 px tall, 0.5 px outline, 4 px corners, 8 px side padding; 17 px keys with 3 px between them.
 - **Sidebar item** (`28:329`): 27 px tall, 4 px corners, 5.5 px vertical and 7 px left padding, 16 px icon with a 10 px gap; submenu indented 24 px; 220 px sidebar.
 - **List row** (`62:2104`): 44 px tall, 11 px vertical and 12 px left padding. 16 px priority, issue number in the mono font, title, date and the assignees, 9 px apart: up to 3 round 14 px avatars after the date, overlapping by 3 px with a 1 px ring in `bg/app`, all names in the tooltip, and the login's initial on `bg/selected` when the picture is missing or fails to load (2026-12-10). Group header (`60:1809`): 36 px. Softer than the kit (owner, 2026-12-10): no divider between rows; the group header and the hovered or focused row have 6 px corners, the row's background 2 px in from top and bottom; no accent bar on the focused row.
@@ -316,7 +318,7 @@ Taken from the reference kit on 2026-12-05. Colors always come from the tokens a
 - **New Project line** (main screen, 2026-12-11): the first line of the sync status, full width: "Creating the Project “<title>” on GitHub…", then "Project “<title>” created. How new issues get into it is set in Sources." with a 24 px tertiary button `Open Sources` (opens the sources picker and hides the line) and `Dismiss`; it never links to GitHub, since GitHub's auto-add is never a step (owner, 2026-12-11). A refusal reads in `danger`.
 - **Empty state:** a drawing of stacked issue rows in the theme's tokens, a 20 px title, a `normal` line in `text/secondary` and, when there is one, the action or the progress below, centered in the list area. The first read is shown there while no issue is loaded. Every empty, loading or waiting screen uses `<EmptyState>`, centered in the area its content will fill (a positioned box such as `.options-area`); ESLint `pard/empty-state` flags such text written straight into a block element (2026-12-10).
 - **Filter bar** (2026-12-10): the label, priority and cycle menus look like the Display button beside them (`bg/elevated`, `border/strong`, 4 px corners, weight 500, 32 px), with a 4 px chevron in `text/secondary` instead of the system arrow.
-- **Search fields** (2026-12-10): the `/` key sits in a `key` chip 10 px from the right edge while the field is empty and not focused; the placeholder holds only words.
+- **Search fields** (2026-12-10): the `/` key sits in a `key` chip 10 px from the right edge while the field is empty and not focused; the placeholder holds only words. No placeholder names a shortcut: the keys go beside the field as key chips. ESLint `pard/placeholder-keys` flags key combinations (`Ctrl+`, `+Enter`, `⌘`) and "Press X" in a placeholder, interpolated modifiers included (2026-12-12).
 - **List number column** (2026-12-10): as wide as the longest short key (`repo#123`) among all issues, in `ch` of the mono font, so titles start on one line and filtering never moves them. Group headers are hidden from screen readers; each option says its group and its place (`aria-description`, `aria-posinset`, `aria-setsize`).
 - **Sync status** (2026-12-10): one `mini` line in `text/secondary` under the list, its parts 16 px apart and wrapping; problems and the initial read take their own lines.
 - **Issue detail column** (2026-12-10): the breadcrumbs, title, state and description share the description's 760 px measure, so the key hint ends where the text does. The key is shown once, in the breadcrumbs. A field name sits on its value's 18 px line, and a link row's hover padding hangs outside its heading's edge.

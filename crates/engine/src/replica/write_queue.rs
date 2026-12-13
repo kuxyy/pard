@@ -35,6 +35,7 @@ use super::Newer;
 use crate::clock::Timestamp;
 use crate::db::{DbError, Storage, Writer};
 use crate::model::{Comment, ProjectField, RemoteIssue, RemoteProject, RemoteProjectItem, RepoRef};
+use crate::prs::{PrComment, PrReview, RemotePullRequest, ReviewDecision};
 use crate::replica::Changed;
 
 /// The id of a write queue entry.
@@ -78,6 +79,42 @@ pub(crate) enum Response {
         link_project: String,
         linked_repo: RepoRef,
     },
+    /// `PATCH /notifications/threads/{id}` answered `205 Reset Content` (empty body).
+    ThreadMarkedRead {
+        marked_thread_id: String,
+        observed_revision: String,
+    },
+    /// A release draft created in pard and confirmed by GitHub (M10).
+    ReleaseDraftCreated {
+        temporary_id: String,
+        created_release: crate::releases::RemoteRelease,
+    },
+    /// A release edited or published and confirmed by GitHub (M10).
+    ReleaseUpdated {
+        updated_release: crate::releases::RemoteRelease,
+    },
+    /// A PR returned by draft/ready/merge mutations.
+    PullRequestUpdated {
+        pull_request: Box<RemotePullRequest>,
+    },
+    /// A PR conversation comment confirmed by GitHub or reconciliation lookup.
+    PrCommentPosted {
+        pr_local_comment_id: String,
+        pr_comment: PrComment,
+    },
+    /// A PR review confirmed by GitHub.
+    PrReviewSubmitted {
+        pr_review: PrReview,
+        updated_decision: Option<ReviewDecision>,
+    },
+    /// A PR head branch deleted on GitHub.
+    PrBranchDeleted {
+        deleted_branch_pr_id: String,
+    },
+    /// An empty acknowledgement for a failed-job retry or check-suite re-request.
+    PrCheckRetried {
+        retried_check_pr_id: String,
+    },
 }
 
 impl Response {
@@ -91,6 +128,22 @@ impl Response {
             Response::ProjectCreated { created_project } => &created_project.id,
             Response::FieldWritten { written_field, .. } => &written_field.id,
             Response::RepositoryLinked { link_project, .. } => link_project,
+            Response::ThreadMarkedRead {
+                marked_thread_id, ..
+            } => marked_thread_id,
+            Response::ReleaseDraftCreated {
+                created_release, ..
+            } => &created_release.node_id,
+            Response::ReleaseUpdated { updated_release } => &updated_release.node_id,
+            Response::PullRequestUpdated { pull_request } => &pull_request.node_id,
+            Response::PrCommentPosted { pr_comment, .. } => &pr_comment.node_id,
+            Response::PrReviewSubmitted { pr_review, .. } => &pr_review.node_id,
+            Response::PrBranchDeleted {
+                deleted_branch_pr_id,
+            } => deleted_branch_pr_id,
+            Response::PrCheckRetried {
+                retried_check_pr_id,
+            } => retried_check_pr_id,
         }
     }
 
@@ -100,10 +153,22 @@ impl Response {
             Response::ProjectItem(i) => &i.updated_at,
             Response::CommentPosted { comment, .. } => &comment.updated_at,
             Response::CommentEdited { edited_comment } => &edited_comment.updated_at,
+            Response::ReleaseDraftCreated {
+                created_release, ..
+            } => &created_release.updated_at,
+            Response::ReleaseUpdated { updated_release } => &updated_release.updated_at,
             Response::CommentDeleted { .. }
             | Response::ProjectCreated { .. }
             | Response::FieldWritten { .. }
-            | Response::RepositoryLinked { .. } => "",
+            | Response::RepositoryLinked { .. }
+            | Response::PrBranchDeleted { .. }
+            | Response::PrCheckRetried { .. } => "",
+            Response::PullRequestUpdated { pull_request } => &pull_request.updated_at,
+            Response::PrCommentPosted { pr_comment, .. } => &pr_comment.updated_at,
+            Response::PrReviewSubmitted { pr_review, .. } => &pr_review.submitted_at,
+            Response::ThreadMarkedRead {
+                observed_revision, ..
+            } => observed_revision,
         }
     }
 
@@ -130,6 +195,79 @@ impl Response {
             }
             Response::RepositoryLinked { link_project, .. } => {
                 changed.projects.push(link_project.clone());
+            }
+            Response::ThreadMarkedRead {
+                marked_thread_id, ..
+            } => {
+                changed.inbox.push(marked_thread_id.clone());
+            }
+            Response::ReleaseDraftCreated {
+                temporary_id,
+                created_release,
+            } => {
+                changed.releases = vec![temporary_id.clone(), created_release.node_id.clone()];
+                changed
+                    .created_releases
+                    .push(crate::releases::ReleaseCreated {
+                        temporary_id: temporary_id.clone(),
+                        node_id: created_release.node_id.clone(),
+                        database_id: created_release.database_id,
+                    });
+                changed.release_transitions.push(
+                    crate::releases::ReleaseTransition::DraftCreated {
+                        release_id: created_release.node_id.clone(),
+                        repo: created_release.repo.clone(),
+                        tag_name: created_release.tag_name.clone(),
+                        name: created_release.name.clone(),
+                        at: created_release.updated_at.clone(),
+                    },
+                );
+            }
+            Response::ReleaseUpdated { updated_release } => {
+                changed.releases.push(updated_release.node_id.clone());
+                if updated_release.draft {
+                    changed.release_transitions.push(
+                        crate::releases::ReleaseTransition::DraftUpdated {
+                            release_id: updated_release.node_id.clone(),
+                            repo: updated_release.repo.clone(),
+                            tag_name: updated_release.tag_name.clone(),
+                            name: updated_release.name.clone(),
+                            at: updated_release.updated_at.clone(),
+                        },
+                    );
+                } else {
+                    changed.release_transitions.push(
+                        crate::releases::ReleaseTransition::Published {
+                            release_id: updated_release.node_id.clone(),
+                            repo: updated_release.repo.clone(),
+                            tag_name: updated_release.tag_name.clone(),
+                            name: updated_release.name.clone(),
+                            published_at: updated_release
+                                .published_at
+                                .clone()
+                                .unwrap_or_else(|| updated_release.updated_at.clone()),
+                        },
+                    );
+                }
+            }
+            Response::PullRequestUpdated { pull_request } => {
+                changed.pull_requests.push(pull_request.node_id.clone());
+            }
+            Response::PrCommentPosted { pr_comment, .. } => {
+                changed.pull_requests.push(pr_comment.pr_id.clone());
+            }
+            Response::PrReviewSubmitted { pr_review, .. } => {
+                changed.pull_requests.push(pr_review.pr_id.clone());
+            }
+            Response::PrBranchDeleted {
+                deleted_branch_pr_id,
+            } => {
+                changed.pull_requests.push(deleted_branch_pr_id.clone());
+            }
+            Response::PrCheckRetried {
+                retried_check_pr_id,
+            } => {
+                changed.pull_requests.push(retried_check_pr_id.clone());
             }
         }
         changed
@@ -802,6 +940,81 @@ pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool,
             link_project,
             linked_repo,
         } => super::projects::apply_link(cache, &link_project, linked_repo)?,
+        Response::ThreadMarkedRead {
+            marked_thread_id,
+            observed_revision,
+        } => {
+            let updated = crate::inbox::store::settle_thread_read(
+                cache,
+                marked_thread_id.clone(),
+                observed_revision,
+            )?;
+            if updated {
+                Changed {
+                    inbox: vec![marked_thread_id],
+                    ..Changed::default()
+                }
+            } else {
+                Changed::default()
+            }
+        }
+        Response::ReleaseDraftCreated {
+            created_release, ..
+        } => {
+            let repo = created_release.repo.clone();
+            super::releases::upsert_releases(
+                cache,
+                &repo,
+                vec![created_release],
+                Newer::OrSame,
+                false,
+            )?
+        }
+        Response::ReleaseUpdated { updated_release } => {
+            let repo = updated_release.repo.clone();
+            super::releases::upsert_releases(
+                cache,
+                &repo,
+                vec![updated_release],
+                Newer::OrSame,
+                false,
+            )?
+        }
+        Response::PullRequestUpdated { pull_request } => {
+            super::prs::upsert_pull_requests(cache, vec![*pull_request], Newer::OrSame, false)?
+        }
+        Response::PrCommentPosted { pr_comment, .. } => {
+            super::prs::apply_pr_comments(cache, pr_comment.pr_id.clone(), vec![pr_comment])?
+        }
+        Response::PrReviewSubmitted {
+            pr_review,
+            updated_decision,
+        } => {
+            let pr_id = pr_review.pr_id.clone();
+            let mut ch = super::prs::apply_pr_reviews(cache, pr_id.clone(), vec![pr_review])?;
+            if let Some(decision) = updated_decision {
+                let d = decision.as_str().to_string();
+                let id = pr_id.clone();
+                cache.call(move |c| {
+                    c.execute(
+                        "UPDATE pull_request SET review_decision = ?2 WHERE node_id = ?1",
+                        params![id, d],
+                    )?;
+                    Ok(())
+                })?;
+                ch.pull_requests.push(pr_id);
+            }
+            ch
+        }
+        Response::PrBranchDeleted {
+            deleted_branch_pr_id,
+        } => super::prs::mark_branch_deleted(cache, deleted_branch_pr_id)?,
+        Response::PrCheckRetried {
+            retried_check_pr_id,
+        } => Changed {
+            pull_requests: vec![retried_check_pr_id],
+            ..Changed::default()
+        },
     };
     Ok(!changed.is_empty())
 }

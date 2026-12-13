@@ -3,13 +3,28 @@
 //! Two adapters: the real one (`github::real`, the only module allowed to use the HTTP client) and [`FakeGithub`], which keeps state in memory and counts what each call costs.
 
 pub(crate) mod fake;
+pub mod prs;
 pub mod real;
+pub mod releases;
+
+pub use releases::{
+    CompareCommitsQuery, CompareCommitsResult, GenerateNotesInput, GeneratedNotesResponse,
+    MILESTONES_PER_PAGE, MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery,
+    NewReleaseDraft, RELEASES_PER_PAGE, ReleasePatch, ReleasesPage, ReleasesQuery, TAGS_PER_PAGE,
+    TagsPage, TagsQuery,
+};
 
 use std::future::Future;
 use std::pin::Pin;
 
 pub use fake::FakeGithub;
+pub use prs::{
+    DeleteRefRequest, MergePrRequest, NewPrReview, PR_DEFAULT_PER_PAGE, PR_FALLBACK_PER_PAGE,
+    PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage, PullRequestsQuery,
+    SubmittedPrReview,
+};
 
+use crate::actions::model::{Workflow, WorkflowJob, WorkflowRun};
 use crate::model::{
     Comment, IssueState, ProjectField, RemoteIssue, RemoteIssueLinks, RemoteProject,
     RemoteProjectItem, RepoIssueOptions, RepoRef,
@@ -134,6 +149,10 @@ pub enum GithubError {
     /// out (api-proof.md › Issue writes). Only writes give it; a read that fails so is `Network`.
     #[error("GitHub's answer never arrived: {0}")]
     NoAnswer(String),
+    /// A read hit GitHub's gateway timeout (502/504). Readers that support adaptive page sizing
+    /// retry the same boundary with a smaller page before backing off.
+    #[error("GitHub timed out answering the request: {0}")]
+    GatewayTimeout(String),
     #[error("GitHub answered something unexpected: {0}")]
     Unexpected(String),
 }
@@ -746,4 +765,337 @@ pub trait Github: Send + Sync {
         &self,
         project_id: String,
     ) -> BoxFuture<'_, Result<Metered<Option<RemoteProject>>, GithubError>>;
+
+    /// `GET /notifications?all=true&per_page=50&page=N` with `If-None-Match` (Milestone 8).
+    /// Returns `304` at 0 cost when unchanged, and always reports `X-Poll-Interval` when present.
+    fn list_notifications(
+        &self,
+        query: NotificationsQuery,
+    ) -> BoxFuture<'_, Result<Metered<NotificationsResponse>, GithubError>>;
+
+    /// `PATCH /notifications/threads/{id}` expecting `205 Reset Content` (1 REST request).
+    fn mark_notification_read(
+        &self,
+        thread_id: &str,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    // --- Milestone 10: Releases, tags, milestones, comparison and notes ---
+
+    /// One page of repository releases (drafts and published), with `If-None-Match` ETag support.
+    fn list_releases(
+        &self,
+        query: ReleasesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<ReleasesPage>>, GithubError>>;
+
+    /// One page of repository tags resolved to commit OIDs, with `If-None-Match` ETag support.
+    fn list_tags(
+        &self,
+        query: TagsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<TagsPage>>, GithubError>>;
+
+    /// One page of repository milestones, with `If-None-Match` ETag support.
+    fn list_milestones(
+        &self,
+        query: MilestonesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<MilestonesPage>>, GithubError>>;
+
+    /// Compares commits reachable from `target_oid` absent from `base_oid` (or reachable through
+    /// `target_oid` when `base_oid` is `None`), resolving merged PRs and linked closed issues
+    /// independently of any M7 cache.
+    fn compare_release_commits(
+        &self,
+        query: CompareCommitsQuery,
+    ) -> BoxFuture<'_, Result<Metered<CompareCommitsResult>, GithubError>>;
+
+    /// Candidate issues and pull requests belonging to a GitHub milestone.
+    fn list_milestone_candidates(
+        &self,
+        query: MilestoneCandidatesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Vec<crate::releases::MilestoneCandidate>>, GithubError>>;
+
+    /// `POST /repos/{owner}/{repo}/releases/generate-notes`.
+    fn generate_release_notes(
+        &self,
+        input: GenerateNotesInput,
+    ) -> BoxFuture<'_, Result<Metered<GeneratedNotesResponse>, GithubError>>;
+
+    /// Creates a remote draft release (`draft=true`) and returns the full release object.
+    /// Not idempotent: a lost answer (`NoAnswer`) is reconciled against visible releases.
+    fn create_release_draft(
+        &self,
+        draft: NewReleaseDraft,
+    ) -> BoxFuture<'_, Result<Metered<crate::releases::RemoteRelease>, GithubError>>;
+
+    /// Patches only the supplied fields of a release (edit or publish with `draft=Some(false)`)
+    /// and returns the full release object.
+    fn update_release(
+        &self,
+        patch: ReleasePatch,
+    ) -> BoxFuture<'_, Result<Metered<crate::releases::RemoteRelease>, GithubError>>;
+
+    /// Reads a single release by numeric `database_id` to reconcile an uncertain publish.
+    fn get_release(
+        &self,
+        repo: RepoRef,
+        database_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<Option<crate::releases::RemoteRelease>>, GithubError>>;
+
+    // ---- Actions (milestone 9) ----
+
+    /// `GET /repos/{owner}/{repo}/actions/workflows?per_page=100&page=…` with `If-None-Match`.
+    fn list_workflows(
+        &self,
+        query: WorkflowsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<WorkflowsPage>>, GithubError>>;
+
+    /// `GET /repos/{owner}/{repo}/actions/runs` (optionally scoped to a workflow or active status)
+    /// with `If-None-Match`.
+    fn list_workflow_runs(
+        &self,
+        query: WorkflowRunsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<WorkflowRunsPage>>, GithubError>>;
+
+    /// `GET /repos/{owner}/{repo}/actions/runs/{run_id}` to follow a known active run to terminal.
+    fn get_workflow_run(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<WorkflowRun>, GithubError>>;
+
+    /// `GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page=…`.
+    fn list_run_jobs(
+        &self,
+        query: RunJobsQuery,
+    ) -> BoxFuture<'_, Result<Metered<RunJobsPage>, GithubError>>;
+
+    /// `GET /repos/{owner}/{repo}/contents/{path}?ref={git_ref}` returning raw workflow YAML text.
+    fn get_workflow_file(
+        &self,
+        repo: RepoRef,
+        path: String,
+        git_ref: String,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>>;
+
+    /// `POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches` (expects `204`).
+    fn dispatch_workflow(
+        &self,
+        dispatch: WorkflowDispatchCall,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    /// `POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun` or `rerun-failed-jobs` (`201`).
+    fn rerun_workflow_run(
+        &self,
+        rerun: RerunWorkflowCall,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    /// `POST /repos/{owner}/{repo}/actions/runs/{run_id}/cancel` (`202`).
+    fn cancel_workflow_run(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    /// Step 1 of bounded job log tail: `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs`
+    /// without following redirects, returning the transient signed URL from `Location`.
+    fn get_job_log_redirect(
+        &self,
+        repo: RepoRef,
+        job_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>>;
+
+    /// Step 2 of bounded job log tail: `HEAD` on the transient signed URL (no GitHub credentials).
+    fn head_signed_url(
+        &self,
+        signed_url: String,
+    ) -> BoxFuture<'_, Result<SignedHeadResponse, GithubError>>;
+
+    /// Step 3 of bounded job log tail: `GET` with explicit `Range: bytes=start-end` on the
+    /// transient signed URL (no GitHub credentials), capped at `max_bytes`.
+    fn get_signed_url_range(
+        &self,
+        signed_url: String,
+        start: u64,
+        end: u64,
+        max_bytes: u64,
+    ) -> BoxFuture<'_, Result<SignedRangeResponse, GithubError>>;
+
+    /// One page of pull requests ordered by descending `UPDATED_AT`, with light rollup state.
+    fn list_pull_requests(
+        &self,
+        query: PullRequestsQuery,
+    ) -> BoxFuture<'_, Result<Metered<PullRequestsPage>, GithubError>>;
+
+    /// Reads current head OID, light rollup, and check contexts for the given open PR IDs.
+    fn read_pr_head_checks(
+        &self,
+        pr_ids: Vec<String>,
+    ) -> BoxFuture<'_, Result<Metered<Vec<PrHeadChecks>>, GithubError>>;
+
+    /// Reads one page of a PR detail collection (reviews, comments, timeline, files, or checks).
+    fn read_pr_detail_collection(
+        &self,
+        query: PrDetailQuery,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailCollectionPage>, GithubError>>;
+
+    /// Minimal Actions job lookup for failed step names (`GET /repos/{o}/{r}/actions/jobs/{id}`).
+    fn read_actions_job_steps(
+        &self,
+        job: crate::prs::ActionsJobRef,
+    ) -> BoxFuture<'_, Result<Metered<Vec<crate::prs::FailedStep>>, GithubError>>;
+
+    /// Posts a conversation comment on a pull request. Not idempotent.
+    fn add_pr_comment(
+        &self,
+        pr_id: String,
+        body: String,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::PrComment>, GithubError>>;
+
+    /// Submits an APPROVE or REQUEST_CHANGES review against a reviewed commit OID.
+    fn submit_pr_review(
+        &self,
+        review: NewPrReview,
+    ) -> BoxFuture<'_, Result<Metered<SubmittedPrReview>, GithubError>>;
+
+    /// Converts a PR to draft or marks it ready for review.
+    fn set_pr_draft(
+        &self,
+        pr_id: String,
+        is_draft: bool,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>>;
+
+    /// Retries failed jobs of an Actions workflow run (`POST /repos/{o}/{r}/actions/runs/{id}/rerun-failed-jobs`).
+    fn rerun_failed_actions_jobs(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    /// Requests a re-run of a supported check suite (`POST /repos/{o}/{r}/check-suites/{id}/rerequest`).
+    fn rerequest_check_suite(
+        &self,
+        repo: RepoRef,
+        check_suite_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    /// Merges a pull request with `expected_head_oid` precondition and merge method.
+    fn merge_pr(
+        &self,
+        req: MergePrRequest,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>>;
+
+    /// Deletes a merged PR's head branch ref (`deleteRef`).
+    fn delete_pr_branch(
+        &self,
+        req: DeleteRefRequest,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+}
+
+/// Notifications per page of `GET /notifications`.
+pub const NOTIFICATIONS_PER_PAGE: usize = 50;
+
+/// `GET /notifications?all=true&per_page=50&page=N`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationsQuery {
+    pub all: bool,
+    /// From 1.
+    pub page: u32,
+    /// Sent as `If-None-Match`.
+    pub etag: Option<String>,
+}
+
+/// One page of GitHub notification threads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationsPage {
+    pub threads: Vec<crate::inbox::RemoteNotification>,
+    pub has_next: bool,
+    pub last_page: Option<u32>,
+}
+
+/// Response of [`Github::list_notifications`], including `X-Poll-Interval` on both 200 and 304.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationsResponse {
+    pub outcome: Conditional<NotificationsPage>,
+    pub poll_interval_secs: Option<u64>,
+}
+
+/// Workflows per page for REST Actions listing.
+pub const ACTIONS_PER_PAGE: usize = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowsQuery {
+    pub repo: RepoRef,
+    pub page: u32,
+    pub etag: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowsPage {
+    pub workflows: Vec<Workflow>,
+    pub has_next: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRunsQuery {
+    pub repo: RepoRef,
+    pub workflow_id: Option<u64>,
+    /// Optional status filter (`"in_progress"` or `"queued"`).
+    pub status: Option<String>,
+    pub page: u32,
+    pub etag: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRunsPage {
+    pub runs: Vec<WorkflowRun>,
+    pub has_next: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunJobsQuery {
+    pub repo: RepoRef,
+    pub run_id: u64,
+    pub attempt: u32,
+    pub page: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunJobsPage {
+    pub jobs: Vec<WorkflowJob>,
+    pub has_next: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowDispatchCall {
+    pub repo: RepoRef,
+    pub workflow_id: u64,
+    pub git_ref: String,
+    pub inputs: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RerunWorkflowCall {
+    pub repo: RepoRef,
+    pub run_id: u64,
+    pub failed_only: bool,
+}
+
+/// Answer to `HEAD` on a transient signed log URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignedHeadResponse {
+    Ok { content_length: Option<u64> },
+    Expired,
+    NotFound,
+}
+
+/// Answer to `GET` with `Range: bytes=start-end` on a transient signed log URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignedRangeResponse {
+    Partial {
+        bytes: Vec<u8>,
+        content_range: Option<String>,
+    },
+    /// Server returned `200 OK` (ignored `Range` header); body was not downloaded.
+    IgnoredRange,
+    Expired,
+    NotFound,
 }

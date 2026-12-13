@@ -13,17 +13,21 @@
 //! goes: at the start of each `advance`, after each page and when a read ends. It costs no call:
 //! the counts come from the pages read anyway.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::clock::{Clock, Timestamp};
 use crate::db::{Storage, Writer};
 use crate::github::{Github, GithubError, RateReading, RateResource, Usage};
 use crate::model::RepoRef;
+use crate::prs::{CollectionLoadState, PrDetailCollection, PrDetailDemand};
 use crate::replica::{self, Changed};
 
 use super::budget::{self, Budget, MINUTE_MS};
-use super::{OnPage, Read, SoFar, SyncError, comments, issues, links, project_items};
+use super::{
+    OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, project_items, prs,
+    releases,
+};
 
 /// Whether the user is looking at the app (ADR-0004 point 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,13 +63,22 @@ pub struct InitialRead {
 /// Hears every scope's initial read, in the order of the sources.
 pub type InitialReadListener = Arc<dyn Fn(&[InitialRead]) + Send + Sync>;
 
-/// What one Reader reads: a repository's issues, comments or links, or a Project's items.
+/// What one Reader reads: a repository's issues, comments, links, PRs, head checks, releases,
+/// tags, milestones or Actions, a Project's items, or the account's notifications.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Scope {
     Issues(RepoRef),
     ProjectItems(String),
     Comments(RepoRef),
     Links(RepoRef),
+    Notifications,
+    Releases(RepoRef),
+    Tags(RepoRef),
+    Milestones(RepoRef),
+    ActionsWorkflows(RepoRef),
+    ActionsRuns(RepoRef),
+    PullRequests(RepoRef),
+    PrChecks(RepoRef),
 }
 
 /// Issues, comments and Project items: an agent's change shows up within 30 s while focused (PRD), so
@@ -73,9 +86,26 @@ pub(crate) enum Scope {
 pub(crate) const FOCUSED_MS: i64 = 25_000;
 pub(crate) const BACKGROUND_MS: i64 = 5 * 60_000;
 
+/// Notifications minimum focused poll interval (60 s, or higher when GitHub advertises
+/// `X-Poll-Interval`).
+pub(crate) const NOTIFICATIONS_FOCUSED_MS: i64 = 60_000;
+
+/// Active Actions runs refresh within 15 s under normal budget (PRD / M9 contract): 10 s leaves
+/// headroom for the read itself.
+pub(crate) const ACTIONS_ACTIVE_FOCUSED_MS: i64 = 10_000;
+
 /// Links are read again in full, so they get a long interval (architecture.md › Sync).
 pub(crate) const LINKS_FOCUSED_MS: i64 = 10 * 60_000;
 pub(crate) const LINKS_BACKGROUND_MS: i64 = 60 * 60_000;
+
+/// PR list: 2 min focused, 10 min background.
+pub(crate) const PR_LIST_FOCUSED_MS: i64 = 2 * 60_000;
+pub(crate) const PR_LIST_BACKGROUND_MS: i64 = 10 * 60_000;
+
+/// Head checks for viewer, agent, and visible open PRs: 50 s focused (within the 60 s PRD budget),
+/// 10 min background.
+pub(crate) const PR_CHECKS_FOCUSED_MS: i64 = 50_000;
+pub(crate) const PR_CHECKS_BACKGROUND_MS: i64 = 10 * 60_000;
 
 impl Scope {
     /// For people: `issues of kuxyy/pard`, `items of Project Roadmap`. A Project is named by
@@ -89,6 +119,14 @@ impl Scope {
             }
             Scope::Comments(repo) => format!("comments of {}", repo.full_name()),
             Scope::Links(repo) => format!("links of {}", repo.full_name()),
+            Scope::Notifications => "notifications".to_string(),
+            Scope::Releases(repo) => format!("releases of {}", repo.full_name()),
+            Scope::Tags(repo) => format!("tags of {}", repo.full_name()),
+            Scope::Milestones(repo) => format!("milestones of {}", repo.full_name()),
+            Scope::ActionsWorkflows(repo) => format!("workflows of {}", repo.full_name()),
+            Scope::ActionsRuns(repo) => format!("runs of {}", repo.full_name()),
+            Scope::PullRequests(repo) => format!("pull requests of {}", repo.full_name()),
+            Scope::PrChecks(repo) => format!("checks of {}", repo.full_name()),
         }
     }
 
@@ -99,21 +137,78 @@ impl Scope {
             Scope::ProjectItems(project) => (project_items::READER, project.clone()),
             Scope::Comments(repo) => (comments::READER, repo.full_name()),
             Scope::Links(repo) => (links::READER, repo.full_name()),
+            Scope::Notifications => (notifications::READER, notifications::SCOPE_KEY.to_string()),
+            Scope::Releases(repo) => (releases::RELEASES_READER, repo.full_name()),
+            Scope::Tags(repo) => (releases::TAGS_READER, repo.full_name()),
+            Scope::Milestones(repo) => (releases::MILESTONES_READER, repo.full_name()),
+            Scope::ActionsWorkflows(repo) => {
+                (crate::actions::sync::READER_WORKFLOWS, repo.full_name())
+            }
+            Scope::ActionsRuns(repo) => (crate::actions::sync::READER_RUNS, repo.full_name()),
+            Scope::PullRequests(repo) => (prs::PR_READER, repo.full_name()),
+            Scope::PrChecks(repo) => (prs::CHECKS_READER, repo.full_name()),
         }
+    }
+
+    /// Whether the main screen's initial read lists it. Releases, tags and milestones are
+    /// long-interval background reads (milestone 10), Actions have their own screen
+    /// (milestone 9) and head checks only refresh PRs the list already read: none holds back "Reading your issues".
+    fn in_initial_read(&self) -> bool {
+        !matches!(
+            self,
+            Scope::Releases(_)
+                | Scope::Tags(_)
+                | Scope::Milestones(_)
+                | Scope::ActionsWorkflows(_)
+                | Scope::ActionsRuns(_)
+                | Scope::PrChecks(_)
+        )
     }
 
     /// The limit its reads spend.
     fn resource(&self) -> RateResource {
         match self {
-            Scope::Issues(_) | Scope::ProjectItems(_) | Scope::Comments(_) => RateResource::Rest,
-            Scope::Links(_) => RateResource::Graphql,
+            Scope::Issues(_)
+            | Scope::ProjectItems(_)
+            | Scope::Comments(_)
+            | Scope::Notifications
+            | Scope::Releases(_)
+            | Scope::Tags(_)
+            | Scope::Milestones(_)
+            | Scope::ActionsWorkflows(_)
+            | Scope::ActionsRuns(_) => RateResource::Rest,
+            Scope::Links(_) | Scope::PullRequests(_) | Scope::PrChecks(_) => RateResource::Graphql,
         }
     }
 
-    fn base_interval(&self, attention: Attention) -> i64 {
+    fn base_interval(&self, attention: Attention, notifications_poll_ms: i64) -> i64 {
         match (self, attention) {
-            (Scope::Links(_), Attention::Focused) => LINKS_FOCUSED_MS,
-            (Scope::Links(_), Attention::Background) => LINKS_BACKGROUND_MS,
+            (
+                Scope::Links(_)
+                | Scope::Releases(_)
+                | Scope::Tags(_)
+                | Scope::Milestones(_)
+                | Scope::ActionsWorkflows(_),
+                Attention::Focused,
+            ) => LINKS_FOCUSED_MS,
+            (
+                Scope::Links(_)
+                | Scope::Releases(_)
+                | Scope::Tags(_)
+                | Scope::Milestones(_)
+                | Scope::ActionsWorkflows(_),
+                Attention::Background,
+            ) => LINKS_BACKGROUND_MS,
+            (Scope::Notifications, Attention::Focused) => {
+                NOTIFICATIONS_FOCUSED_MS.max(notifications_poll_ms)
+            }
+            (Scope::Notifications, Attention::Background) => {
+                BACKGROUND_MS.max(notifications_poll_ms)
+            }
+            (Scope::PullRequests(_), Attention::Focused) => PR_LIST_FOCUSED_MS,
+            (Scope::PullRequests(_), Attention::Background) => PR_LIST_BACKGROUND_MS,
+            (Scope::PrChecks(_), Attention::Focused) => PR_CHECKS_FOCUSED_MS,
+            (Scope::PrChecks(_), Attention::Background) => PR_CHECKS_BACKGROUND_MS,
             (_, Attention::Focused) => FOCUSED_MS,
             (_, Attention::Background) => BACKGROUND_MS,
         }
@@ -148,6 +243,23 @@ pub(crate) struct Scheduler {
     /// Each scope's initial read, filled at the start of `advance`.
     initial: HashMap<Scope, (InitialPhase, SoFar)>,
     listener: Option<InitialReadListener>,
+    /// Server-advertised `X-Poll-Interval` for `/notifications`, in ms (floored at 60 s).
+    notifications_poll_ms: i64,
+    /// Viewer login for PR author classification and head-check targeting.
+    viewer_login: Option<String>,
+    /// Known agent logins for PR author classification and head-check targeting.
+    known_agents: Vec<String>,
+    /// Currently visible open PR IDs whose head checks refresh on the short interval.
+    visible_pr_ids: HashSet<String>,
+    /// Queued on-demand PR detail collection fetches, drained during `advance`.
+    pr_detail_demands: VecDeque<PrDetailDemand>,
+    /// Per-(pr_id, collection) load state exposed to the UI.
+    pr_detail_states: HashMap<(String, PrDetailCollection), CollectionLoadState>,
+    /// Until when detail reads wait after one hit a GraphQL rate limit.
+    detail_paused: Option<Timestamp>,
+    /// The Budget's stretch at the start of the current `advance`, for reads that space out
+    /// extra requests of their own (the Runs Reader's job reads for stuck runs).
+    stretch: i64,
 }
 
 impl Scheduler {
@@ -163,7 +275,55 @@ impl Scheduler {
             budget: Budget::default(),
             initial: HashMap::new(),
             listener: None,
+            notifications_poll_ms: NOTIFICATIONS_FOCUSED_MS,
+            viewer_login: None,
+            known_agents: Vec::new(),
+            visible_pr_ids: HashSet::new(),
+            pr_detail_demands: VecDeque::new(),
+            pr_detail_states: HashMap::new(),
+            detail_paused: None,
+            stretch: 1,
         }
+    }
+
+    pub(crate) fn set_viewer_login(&mut self, login: Option<String>) {
+        self.viewer_login = login;
+    }
+
+    pub(crate) fn set_known_agents(&mut self, agents: Vec<String>) {
+        self.known_agents = agents;
+    }
+
+    /// The known agent logins, for the Inbox's author classification (`inbox::producers`).
+    pub(crate) fn known_agents(&self) -> &[String] {
+        &self.known_agents
+    }
+
+    pub(crate) fn set_visible_prs(&mut self, pr_ids: Vec<String>) {
+        self.visible_pr_ids = pr_ids.into_iter().collect();
+    }
+
+    pub(crate) fn request_pr_detail(&mut self, demand: PrDetailDemand) {
+        self.pr_detail_states.insert(
+            (demand.pr_id.clone(), demand.collection),
+            CollectionLoadState::Loading,
+        );
+        if !self.pr_detail_demands.contains(&demand) {
+            self.pr_detail_demands.push_back(demand);
+        }
+    }
+
+    pub(crate) fn pr_detail_load_states(
+        &self,
+        pr_id: &str,
+    ) -> BTreeMap<PrDetailCollection, CollectionLoadState> {
+        let mut out = BTreeMap::new();
+        for col in PrDetailCollection::ALL {
+            if let Some(state) = self.pr_detail_states.get(&(pr_id.to_string(), col)) {
+                out.insert(col, state.clone());
+            }
+        }
+        out
     }
 
     /// Replaces the Project titles used to name scopes.
@@ -175,7 +335,17 @@ impl Scheduler {
     pub(crate) fn describe(&self, scope: &Scope) -> String {
         let title = match scope {
             Scope::ProjectItems(project) => self.titles.get(project).map(String::as_str),
-            Scope::Issues(_) | Scope::Comments(_) | Scope::Links(_) => None,
+            Scope::Issues(_)
+            | Scope::Comments(_)
+            | Scope::Links(_)
+            | Scope::Releases(_)
+            | Scope::Tags(_)
+            | Scope::Milestones(_)
+            | Scope::Notifications
+            | Scope::ActionsWorkflows(_)
+            | Scope::ActionsRuns(_)
+            | Scope::PullRequests(_)
+            | Scope::PrChecks(_) => None,
         };
         scope.describe(title)
     }
@@ -192,6 +362,8 @@ impl Scheduler {
                 let (reader, key) = scope.cursor();
                 let phase = match replica::has_cursor(cache, reader, key) {
                     Ok(true) => InitialPhase::Done,
+                    // Head checks only refresh PRs the list already read: no initial read.
+                    _ if matches!(scope, Scope::PrChecks(_)) => InitialPhase::Done,
                     _ => InitialPhase::Waiting,
                 };
                 self.initial
@@ -212,6 +384,7 @@ impl Scheduler {
         let all: Vec<InitialRead> = self
             .scopes
             .iter()
+            .filter(|scope| scope.in_initial_read())
             .map(|scope| {
                 let (phase, so_far) = match reading {
                     Some((current, so_far)) if current == scope => (InitialPhase::Reading, so_far),
@@ -243,10 +416,28 @@ impl Scheduler {
 
     /// When `scope` is due: its last read plus its interval, stretched by the Budget, or later
     /// while it is held. Never read: now.
-    fn due(&self, scope: &Scope, attention: Attention, stretch: i64, now: Timestamp) -> Timestamp {
-        let regular = self.last_read.get(scope).map_or(now, |last| {
-            Timestamp(last.0 + scope.base_interval(attention) * stretch)
-        });
+    fn due(
+        &self,
+        storage: &Storage,
+        scope: &Scope,
+        attention: Attention,
+        stretch: i64,
+        now: Timestamp,
+    ) -> Timestamp {
+        let base_ms = match (scope, attention) {
+            (Scope::ActionsRuns(repo), Attention::Focused)
+                if !crate::actions::storage::read_active_run_ids(&storage.cache_reader, repo)
+                    .unwrap_or_default()
+                    .is_empty() =>
+            {
+                ACTIONS_ACTIVE_FOCUSED_MS
+            }
+            _ => scope.base_interval(attention, self.notifications_poll_ms),
+        };
+        let regular = self
+            .last_read
+            .get(scope)
+            .map_or(now, |last| Timestamp(last.0 + base_ms * stretch));
         self.held_until(scope, now)
             .map_or(regular, |held| regular.max(held))
     }
@@ -296,16 +487,68 @@ impl Scheduler {
         scope: &Scope,
         refresh: bool,
         on_page: OnPage<'_>,
-    ) -> Result<Read, SyncError> {
+    ) -> Result<(Read, Option<u64>), SyncError> {
         let github = self.github.as_ref();
         let cache = &storage.cache;
         match scope {
-            Scope::Issues(repo) => issues::read(github, cache, repo, on_page).await,
-            Scope::ProjectItems(project) => {
-                project_items::read(github, cache, &storage.state, project, refresh, on_page).await
+            Scope::Issues(repo) => Ok((issues::read(github, cache, repo, on_page).await?, None)),
+            Scope::ProjectItems(project) => Ok((
+                project_items::read(github, cache, &storage.state, project, refresh, on_page)
+                    .await?,
+                None,
+            )),
+            Scope::Comments(repo) => {
+                Ok((comments::read(github, cache, repo, on_page).await?, None))
             }
-            Scope::Comments(repo) => comments::read(github, cache, repo, on_page).await,
-            Scope::Links(repo) => links::read(github, cache, repo, on_page).await,
+            Scope::Links(repo) => Ok((links::read(github, cache, repo, on_page).await?, None)),
+            Scope::Notifications => {
+                let res = notifications::read(github, cache, on_page).await?;
+                Ok((res.read, res.poll_interval_secs))
+            }
+            Scope::Releases(repo) => Ok((
+                releases::read_releases(github, cache, repo, on_page).await?,
+                None,
+            )),
+            Scope::Tags(repo) => Ok((
+                releases::read_tags(github, cache, repo, on_page).await?,
+                None,
+            )),
+            Scope::Milestones(repo) => Ok((
+                releases::read_milestones(github, cache, repo, on_page).await?,
+                None,
+            )),
+            Scope::ActionsWorkflows(repo) => Ok((
+                crate::actions::sync::read_workflows(github, storage, repo, on_page).await?,
+                None,
+            )),
+            Scope::ActionsRuns(repo) => Ok((
+                crate::actions::sync::read_runs(
+                    github,
+                    storage,
+                    repo,
+                    self.clock.now(),
+                    self.stretch,
+                    on_page,
+                )
+                .await?,
+                None,
+            )),
+            Scope::PullRequests(repo) => Ok((
+                prs::read_pull_requests(github, cache, repo, on_page).await?,
+                None,
+            )),
+            Scope::PrChecks(repo) => Ok((
+                prs::read_head_checks(
+                    github,
+                    storage,
+                    repo,
+                    self.viewer_login.as_deref(),
+                    &self.known_agents,
+                    &self.visible_pr_ids,
+                )
+                .await?,
+                None,
+            )),
         }
     }
 
@@ -315,13 +558,13 @@ impl Scheduler {
         storage: &Storage,
         scope: &Scope,
         attention: Attention,
-    ) -> Result<Read, SyncError> {
+    ) -> Result<(Read, Option<u64>), SyncError> {
         let now = self.clock.now();
         let refresh = match scope {
             Scope::ProjectItems(project) => self.layout_due(project, attention, now),
             _ => false,
         };
-        if self.is_done(scope) {
+        if self.is_done(scope) || !scope.in_initial_read() {
             return self.read(storage, scope, refresh, &|_| {}).await;
         }
         let latest = std::sync::Mutex::new(SoFar::default());
@@ -355,14 +598,19 @@ impl Scheduler {
             failed: Vec::new(),
         };
         self.load_initial(cache);
-        if self.scopes.iter().any(|scope| !self.is_done(scope)) {
+        if self
+            .scopes
+            .iter()
+            .any(|scope| scope.in_initial_read() && !self.is_done(scope))
+        {
             self.report(None);
         }
         let stretch = self.budget.stretch(now);
+        self.stretch = stretch;
         let due: Vec<Scope> = self
             .scopes
             .iter()
-            .filter(|scope| self.due(scope, attention, stretch, now) <= now)
+            .filter(|scope| self.due(storage, scope, attention, stretch, now) <= now)
             .cloned()
             .collect();
         let mut fresh = Vec::new();
@@ -375,11 +623,19 @@ impl Scheduler {
             self.last_read.insert(scope.clone(), now);
             let result = self.read_reporting(storage, &scope, attention).await;
             fresh.extend(self.observe_rate_limits());
+            // A read that failed part way still spent, changed and advertised what its
+            // earlier pages did.
+            let result = match result {
+                Err(SyncError::Partial(partial)) => {
+                    let partial = *partial;
+                    self.take_read(&mut advanced, now, partial.read, partial.poll_interval_secs);
+                    Err(partial.error)
+                }
+                other => other,
+            };
             match result {
-                Ok(read) => {
-                    self.budget.record(now, read.usage);
-                    advanced.spent = advanced.spent.plus(read.usage);
-                    advanced.changed.extend(read.changed);
+                Ok((read, poll_interval_secs)) => {
+                    self.take_read(&mut advanced, now, read, poll_interval_secs);
                 }
                 Err(error) => {
                     if let SyncError::Github(GithubError::RateLimited {
@@ -398,15 +654,132 @@ impl Scheduler {
                 }
             }
         }
+        // Drain on-demand PR detail collection requests during advance (only advance hits network).
+        let mut detail_held: Option<Timestamp> = None;
+        while let Some(demand) = self.pr_detail_demands.pop_front() {
+            if let Some(until) = self.detail_held_until(now) {
+                self.pr_detail_demands.push_front(demand);
+                detail_held = Some(until);
+                break;
+            }
+            let pr_meta = replica::prs::read_pull_requests_by_ids(
+                &storage.cache_reader,
+                std::slice::from_ref(&demand.pr_id),
+            )
+            .ok()
+            .and_then(|mut v| v.pop());
+            let Some(pr) = pr_meta else {
+                self.pr_detail_states.insert(
+                    (demand.pr_id.clone(), demand.collection),
+                    CollectionLoadState::Failed {
+                        error: format!("pull request {} not found in cache", demand.pr_id),
+                    },
+                );
+                // The UI reads the detail again on `changed` and leaves `Loading`.
+                advanced.changed.pull_requests.push(demand.pr_id);
+                continue;
+            };
+            let result = prs::read_pr_detail_demand(
+                self.github.as_ref(),
+                storage,
+                &pr.repo,
+                pr.number,
+                &demand,
+            )
+            .await;
+            fresh.extend(self.observe_rate_limits());
+            match result {
+                // The page was applied but a failed-step lookup after it failed (REST): what it
+                // spent and changed counts, and the steps are looked up again at a later read.
+                Err(SyncError::Partial(partial)) => {
+                    let partial = *partial;
+                    self.take_read(&mut advanced, now, partial.read, None);
+                    self.pr_detail_states.insert(
+                        (demand.pr_id.clone(), demand.collection),
+                        CollectionLoadState::Failed {
+                            error: partial.error.to_string(),
+                        },
+                    );
+                    advanced.changed.pull_requests.push(demand.pr_id);
+                }
+                Ok((read, load_state)) => {
+                    self.take_read(&mut advanced, now, read, None);
+                    self.pr_detail_states
+                        .insert((demand.pr_id, demand.collection), load_state);
+                }
+                Err(SyncError::Github(GithubError::RateLimited {
+                    retry_after_secs,
+                    reset_at,
+                })) => {
+                    // GraphQL waits; the demand stays first in line and keeps `Loading`.
+                    let until = retry_after_secs
+                        .map(|secs| Timestamp(now.0 + secs.max(0) * 1000))
+                        .or(reset_at.filter(|reset| *reset > now))
+                        .unwrap_or(Timestamp(now.0 + MINUTE_MS));
+                    self.detail_paused = Some(until);
+                    detail_held = Some(until);
+                    self.pr_detail_demands.push_front(demand);
+                    advanced.failed.push((
+                        Scope::PrChecks(pr.repo),
+                        SyncError::Github(GithubError::RateLimited {
+                            retry_after_secs,
+                            reset_at,
+                        }),
+                    ));
+                    break;
+                }
+                Err(error) => {
+                    self.pr_detail_states.insert(
+                        (demand.pr_id.clone(), demand.collection),
+                        CollectionLoadState::Failed {
+                            error: error.to_string(),
+                        },
+                    );
+                    advanced.changed.pull_requests.push(demand.pr_id);
+                }
+            }
+        }
         Self::save_usage(cache, now, advanced.spent, fresh);
         let stretch = self.budget.stretch(now);
-        advanced.next_wake = self
+        let scopes_wake = self
             .scopes
             .iter()
-            .map(|scope| self.due(scope, attention, stretch, now))
+            .map(|scope| self.due(storage, scope, attention, stretch, now))
             .min()
             .unwrap_or(Timestamp(now.0 + BACKGROUND_MS));
+        // Queued detail demands wake as soon as GraphQL is free again.
+        advanced.next_wake = match detail_held {
+            Some(until) if !self.pr_detail_demands.is_empty() => scopes_wake.min(until),
+            _ => scopes_wake,
+        };
         advanced
+    }
+
+    /// Until when on-demand PR detail reads wait: GraphQL held by the Budget, or a rate limit a
+    /// detail read hit.
+    fn detail_held_until(&self, now: Timestamp) -> Option<Timestamp> {
+        let paused = self.detail_paused.filter(|until| *until > now);
+        paused.max(self.budget.held_until(RateResource::Graphql, now))
+    }
+
+    /// Counts what a read spent in the Budget, keeps what it changed and honors the
+    /// `X-Poll-Interval` it advertised.
+    fn take_read(
+        &mut self,
+        advanced: &mut Advanced,
+        now: Timestamp,
+        read: Read,
+        poll_interval_secs: Option<u64>,
+    ) {
+        if let Some(secs) = poll_interval_secs {
+            let advertised_ms = i64::try_from(secs)
+                .unwrap_or(i64::MAX / 1000)
+                .saturating_mul(1000);
+            self.notifications_poll_ms = NOTIFICATIONS_FOCUSED_MS.max(advertised_ms);
+        }
+        self.budget.record(now, read.usage);
+        advanced.spent = advanced.spent.plus(read.usage);
+        advanced.changed.extend(read.changed);
     }
 
     /// Sends the due writes (`send::send_due`), paced by the same Budget as the reads.

@@ -7,7 +7,10 @@ pub(crate) mod budget;
 mod comments;
 pub(crate) mod issues;
 mod links;
+pub(crate) mod notifications;
 pub(crate) mod project_items;
+pub(crate) mod prs;
+pub(crate) mod releases;
 mod scheduler;
 
 #[cfg(test)]
@@ -148,4 +151,17 @@ pub(crate) enum SyncError {
     Github(#[from] GithubError),
     #[error(transparent)]
     Db(#[from] DbError),
+    /// A read that failed after some of its pages were read and applied: what those pages
+    /// spent, changed and advertised still counts. Its cursor did not move.
+    #[error(transparent)]
+    Partial(Box<PartialRead>),
+}
+
+/// What a read did before it failed, with why it failed.
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub(crate) struct PartialRead {
+    pub(crate) error: SyncError,
+    pub(crate) read: Read,
+    pub(crate) poll_interval_secs: Option<u64>,
 }

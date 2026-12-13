@@ -13,6 +13,8 @@ import { labelColor, longDate, type IssueDetail as Detail, type Related } from "
 import { writeNote, type FieldRole } from "./field-edit.ts";
 import { hasEdits } from "./issue-edit.ts";
 import { IssueEditor } from "./IssueEditor.tsx";
+import { LinkedPullRequests } from "./LinkedPullRequests.tsx";
+import type { PullRequest } from "../store/store.ts";
 
 interface Props {
   detail: Detail;
@@ -33,6 +35,10 @@ interface Props {
   onToggleState: () => void;
   /** Post, edit and delete comments (`IssueComments.tsx`). */
   commentWrites: CommentWrites;
+  /** The pull requests that close this issue, as their current summaries. */
+  pullRequests?: readonly PullRequest[];
+  /** Opens a linked pull request, by key. */
+  onOpenPr?: (key: string) => void;
 }
 
 // GitHub-flavoured Markdown with GitHub's safe HTML subset: rehype-raw parses the raw HTML, then
@@ -69,6 +75,8 @@ export function IssueDetail({
   onCancelEdit,
   onToggleState,
   commentWrites,
+  pullRequests = [],
+  onOpenPr = () => {},
 }: Props) {
   const { issue, key, status, priority, cycle, projects } = detail;
   const note = writeNote(detail.write);
@@ -242,6 +250,7 @@ export function IssueDetail({
             </div>
           ),
         )}
+        <LinkedPullRequests prs={pullRequests} onOpen={onOpenPr} />
         <Links name="Sub-issues" links={detail.subIssues} onOpen={onOpen} />
         <Links name="Blocked by" links={detail.blockedBy} onOpen={onOpen} />
       </aside>

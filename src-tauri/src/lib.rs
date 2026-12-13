@@ -2,9 +2,13 @@
 //! token in the OS keychain and drives the engine's time with the `advance` loop.
 //! No business rules and no SQL here; those live in the engine.
 
+mod actions;
 mod comments;
+mod inbox;
 mod keychain;
 mod projects;
+mod prs;
+mod releases;
 mod sync_loop;
 
 use std::sync::Arc;
@@ -111,6 +115,24 @@ pub enum Entity {
     Projects,
     /// Issue comments written or edited: fetched as comments.
     Comments,
+    /// Inbox rows whose thread, alert, read state or visibility changed.
+    Inbox,
+    /// Releases (drafts and published): fetched as releases (M10).
+    Releases,
+    /// Git tags: fetched as tags (M10).
+    Tags,
+    /// Repository milestones: fetched as milestones (M10).
+    Milestones,
+    /// Release comparison previews updated by `advance` (M10).
+    ReleaseComparisons,
+    /// Release generated notes updated by `advance` (M10).
+    ReleaseNotes,
+    ActionsWorkflows,
+    ActionsRuns,
+    ActionsCommands,
+    ActionsTransitions,
+    /// Pull requests read or updated, or whose checks, reviews or comments changed.
+    PullRequests,
 }
 
 impl Entity {
@@ -121,6 +143,17 @@ impl Entity {
             engine::Entity::Links => Entity::Links,
             engine::Entity::Projects => Entity::Projects,
             engine::Entity::Comments => Entity::Comments,
+            engine::Entity::Inbox => Entity::Inbox,
+            engine::Entity::Releases => Entity::Releases,
+            engine::Entity::Tags => Entity::Tags,
+            engine::Entity::Milestones => Entity::Milestones,
+            engine::Entity::ReleaseComparisons => Entity::ReleaseComparisons,
+            engine::Entity::ReleaseNotes => Entity::ReleaseNotes,
+            engine::Entity::ActionsWorkflows => Entity::ActionsWorkflows,
+            engine::Entity::ActionsRuns => Entity::ActionsRuns,
+            engine::Entity::ActionsCommands => Entity::ActionsCommands,
+            engine::Entity::ActionsTransitions => Entity::ActionsTransitions,
+            engine::Entity::PullRequests => Entity::PullRequests,
         }
     }
 
@@ -131,6 +164,17 @@ impl Entity {
             Entity::Links => engine::Entity::Links,
             Entity::Projects => engine::Entity::Projects,
             Entity::Comments => engine::Entity::Comments,
+            Entity::Inbox => engine::Entity::Inbox,
+            Entity::Releases => engine::Entity::Releases,
+            Entity::Tags => engine::Entity::Tags,
+            Entity::Milestones => engine::Entity::Milestones,
+            Entity::ReleaseComparisons => engine::Entity::ReleaseComparisons,
+            Entity::ReleaseNotes => engine::Entity::ReleaseNotes,
+            Entity::ActionsWorkflows => engine::Entity::ActionsWorkflows,
+            Entity::ActionsRuns => engine::Entity::ActionsRuns,
+            Entity::ActionsCommands => engine::Entity::ActionsCommands,
+            Entity::ActionsTransitions => engine::Entity::ActionsTransitions,
+            Entity::PullRequests => engine::Entity::PullRequests,
         }
     }
 }
@@ -564,7 +608,7 @@ pub enum ItemWriteView {
 }
 
 impl ItemWriteView {
-    fn from_engine(write: engine::model::ItemWrite) -> Self {
+    pub(crate) fn from_engine(write: engine::model::ItemWrite) -> Self {
         match write {
             engine::model::ItemWrite::Pending => ItemWriteView::Pending,
             engine::model::ItemWrite::Retrying { error } => ItemWriteView::Retrying { error },
@@ -612,7 +656,7 @@ pub struct CommentView {
 }
 
 /// The store's entities: all of them from `snapshot`, the ids asked for from `fetch`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Type)]
 pub struct SnapshotView {
     pub issues: Vec<IssueView>,
     pub project_items: Vec<ProjectItemView>,
@@ -620,6 +664,36 @@ pub struct SnapshotView {
     pub projects: Vec<ProjectView>,
     /// The chosen repositories' issue comments, by issue and then oldest first.
     pub comments: Vec<CommentView>,
+    /// Projected Inbox rows (GitHub threads and derived alerts), newest first.
+    pub inbox: Vec<inbox::InboxItemView>,
+    /// The chosen repositories' releases (drafts and published, M10).
+    pub releases: Vec<releases::ReleaseView>,
+    /// The chosen repositories' git tags resolved to commit OIDs (M10).
+    pub tags: Vec<releases::TagView>,
+    /// The chosen repositories' milestones (M10).
+    pub milestones: Vec<releases::RepoMilestoneView>,
+    /// Actions workflows for the chosen repositories.
+    // Optional in the bindings so snapshots without Actions (older fixtures, other screens) stay
+    // valid; the store reads a missing list as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions_workflows: Vec<actions::ActionsWorkflowView>,
+    /// Actions runs for the chosen repositories (never includes log text).
+    // Optional in the bindings so snapshots without Actions (older fixtures, other screens) stay
+    // valid; the store reads a missing list as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions_runs: Vec<actions::ActionsRunView>,
+    /// Actions command acceptance statuses (separate from run state).
+    // Optional in the bindings so snapshots without Actions (older fixtures, other screens) stay
+    // valid; the store reads a missing list as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions_commands: Vec<actions::ActionsCommandStatusView>,
+    /// Typed Actions run failure/stuck transitions for M8 Inbox.
+    // Optional in the bindings so snapshots without Actions (older fixtures, other screens) stay
+    // valid; the store reads a missing list as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions_transitions: Vec<actions::ActionsRunTransitionView>,
+    /// The chosen repositories' pull request summaries, closed and merged ones included.
+    pub pull_requests: Vec<prs::PullRequestSummaryView>,
 }
 
 impl SnapshotView {
@@ -695,6 +769,39 @@ impl SnapshotView {
                     created_at: c.created_at,
                     updated_at: c.updated_at,
                 })
+                .collect(),
+            inbox: snapshot
+                .inbox
+                .into_iter()
+                .map(inbox::InboxItemView::from_engine)
+                .collect(),
+            releases: snapshot.releases.into_iter().map(Into::into).collect(),
+            tags: snapshot.tags.into_iter().map(Into::into).collect(),
+            milestones: snapshot.milestones.into_iter().map(Into::into).collect(),
+            actions_workflows: snapshot
+                .actions_workflows
+                .into_iter()
+                .map(actions::ActionsWorkflowView::from_engine)
+                .collect(),
+            actions_runs: snapshot
+                .actions_runs
+                .into_iter()
+                .map(actions::ActionsRunView::from_engine)
+                .collect(),
+            actions_commands: snapshot
+                .actions_commands
+                .into_iter()
+                .map(actions::ActionsCommandStatusView::from_engine)
+                .collect(),
+            actions_transitions: snapshot
+                .actions_transitions
+                .into_iter()
+                .map(actions::ActionsRunTransitionView::from_engine)
+                .collect(),
+            pull_requests: snapshot
+                .pull_requests
+                .into_iter()
+                .map(prs::PullRequestSummaryView::from_engine)
                 .collect(),
         }
     }
@@ -1334,6 +1441,7 @@ pub(crate) fn queued(app: &AppHandle, state: &App, action: engine::Action) -> Re
 
 pub(crate) fn emit_changed(app: &AppHandle, changed: &engine::Changed) {
     projects::emit_created(app, changed);
+    releases::emit_events(app, changed);
     for created in &changed.created {
         let _sent = IssueCreated {
             temporary_id: created.temporary_id.clone(),
@@ -1459,7 +1567,46 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             projects::set_auto_add,
             projects::set_initial_status,
             projects::create_project_checked,
-            projects::decline_project
+            projects::decline_project,
+            inbox::mark_inbox_read,
+            inbox::snooze_inbox,
+            inbox::unsnooze_inbox,
+            inbox::mute_inbox,
+            inbox::unmute_inbox,
+            releases::request_release_comparison,
+            releases::get_release_comparison,
+            releases::request_release_notes,
+            releases::cancel_release_notes,
+            releases::get_release_notes,
+            releases::local_release_draft,
+            releases::save_local_release_draft,
+            releases::create_release_draft,
+            releases::edit_release_draft,
+            releases::publish_release,
+            releases::discard_release_draft,
+            actions::actions_request_run_detail,
+            actions::actions_request_log_tail,
+            actions::actions_request_dispatch_schema,
+            actions::actions_run_detail,
+            actions::actions_dispatch_schema,
+            actions::actions_dispatch_workflow,
+            actions::actions_rerun_workflow_run,
+            actions::actions_cancel_workflow_run,
+            prs::pr_detail,
+            prs::request_pr_detail,
+            prs::set_visible_prs,
+            prs::set_known_agents,
+            prs::pr_checks,
+            prs::pr_comment_draft,
+            prs::set_pr_comment_draft,
+            prs::pr_review_draft,
+            prs::set_pr_review_draft,
+            prs::post_pr_comment,
+            prs::submit_pr_review,
+            prs::set_pr_draft,
+            prs::retry_failed_check,
+            prs::merge_pr,
+            prs::delete_pr_branch
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,
@@ -1467,7 +1614,9 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             SyncStatus,
             InitialReadProgress,
             IssueCreated,
-            projects::ProjectCreated
+            projects::ProjectCreated,
+            releases::ReleaseCreatedEvent,
+            releases::ReleaseTransitionEvent
         ])
 }
 
@@ -1729,6 +1878,33 @@ mod tests {
             issues: vec![issue(7)],
             project_items: vec![item(7)],
             projects: vec![project()],
+            inbox: vec![engine::inbox::InboxItem {
+                key: "alert:check_failed:PR_1:abc:1".into(),
+                state_key: "local:check_failed:PR_1".into(),
+                thread_id: None,
+                source: engine::inbox::InboxSource::PullRequestCheck,
+                repo: engine::model::RepoRef::new("kuxyy", "pard"),
+                repo_id: Some("R_1".into()),
+                reason: engine::inbox::InboxReason::CheckFailed,
+                title: "Fix the list".into(),
+                detail: Some("test / unit".into()),
+                event_time: "2026-12-09T12:00:00Z".into(),
+                revision: "2026-12-09T12:00:00Z".into(),
+                unread: true,
+                target: Some(engine::inbox::InboxTarget::PullRequestChecks {
+                    repo: engine::model::RepoRef::new("kuxyy", "pard"),
+                    repo_id: Some("R_1".into()),
+                    pr_id: Some("PR_1".into()),
+                    number: 12,
+                    head_oid: "abc".into(),
+                    check_id: None,
+                    job_id: Some(99),
+                }),
+                visibility: engine::inbox::InboxVisibility::Snoozed {
+                    until_ms: 1_765_281_600_000,
+                },
+                write: None,
+            }],
             comments: vec![engine::model::Comment {
                 node_id: "IC_1".into(),
                 database_id: 1,
@@ -1741,6 +1917,7 @@ mod tests {
                 updated_at: "2026-12-09T11:00:00Z".into(),
             }],
             comment_writes: Default::default(),
+            ..engine::Snapshot::default()
         });
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(
@@ -1833,6 +2010,36 @@ mod tests {
                     "updated_at": "2026-12-09T11:00:00Z",
                     "write": null,
                 }],
+                "inbox": [{
+                    "key": "alert:check_failed:PR_1:abc:1",
+                    "state_key": "local:check_failed:PR_1",
+                    "thread_id": null,
+                    "source": "PullRequestCheck",
+                    "repo": "kuxyy/pard",
+                    "repo_id": "R_1",
+                    "reason": "check_failed",
+                    "title": "Fix the list",
+                    "detail": "test / unit",
+                    "event_time": "2026-12-09T12:00:00Z",
+                    "revision": "2026-12-09T12:00:00Z",
+                    "unread": true,
+                    "target": {
+                        "kind": "PullRequestChecks",
+                        "repo": "kuxyy/pard",
+                        "repo_id": "R_1",
+                        "pr_id": "PR_1",
+                        "number": 12,
+                        "head_oid": "abc",
+                        "check_id": null,
+                        "job_id": "99",
+                    },
+                    "visibility": {"kind": "Snoozed", "until": "2025-12-09T12:00:00Z"},
+                    "write": null,
+                }],
+                "releases": [],
+                "tags": [],
+                "milestones": [],
+                "pull_requests": [],
             })
         );
     }
@@ -1967,16 +2174,63 @@ mod tests {
         );
     }
 
+    /// Every IPC entity, in declaration order. `listed_at` fails to compile when a variant is
+    /// added without being listed here.
+    const ALL_ENTITIES: [Entity; 16] = [
+        Entity::Issues,
+        Entity::ProjectItems,
+        Entity::Links,
+        Entity::Projects,
+        Entity::Comments,
+        Entity::Inbox,
+        Entity::Releases,
+        Entity::Tags,
+        Entity::Milestones,
+        Entity::ReleaseComparisons,
+        Entity::ReleaseNotes,
+        Entity::ActionsWorkflows,
+        Entity::ActionsRuns,
+        Entity::ActionsCommands,
+        Entity::ActionsTransitions,
+        Entity::PullRequests,
+    ];
+
+    fn listed_at(entity: Entity) -> usize {
+        match entity {
+            Entity::Issues => 0,
+            Entity::ProjectItems => 1,
+            Entity::Links => 2,
+            Entity::Projects => 3,
+            Entity::Comments => 4,
+            Entity::Inbox => 5,
+            Entity::Releases => 6,
+            Entity::Tags => 7,
+            Entity::Milestones => 8,
+            Entity::ReleaseComparisons => 9,
+            Entity::ReleaseNotes => 10,
+            Entity::ActionsWorkflows => 11,
+            Entity::ActionsRuns => 12,
+            Entity::ActionsCommands => 13,
+            Entity::ActionsTransitions => 14,
+            Entity::PullRequests => 15,
+        }
+    }
+
     #[test]
     fn every_changed_entity_maps_to_the_engine_and_back() {
-        for entity in [
-            Entity::Issues,
-            Entity::ProjectItems,
-            Entity::Links,
-            Entity::Projects,
-            Entity::Comments,
-        ] {
+        for (index, entity) in ALL_ENTITIES.into_iter().enumerate() {
+            assert_eq!(
+                listed_at(entity),
+                index,
+                "{entity:?} is listed out of place"
+            );
             assert_eq!(Entity::from_engine(entity.to_engine()), entity);
+            // Same name on both sides: a swapped pair of arms would still round-trip.
+            assert_eq!(format!("{entity:?}"), format!("{:?}", entity.to_engine()));
+            // What the UI sends back in `fetch` is the same name.
+            let json = serde_json::to_string(&entity).unwrap();
+            assert_eq!(json, format!("\"{entity:?}\""));
+            assert_eq!(serde_json::from_str::<Entity>(&json).unwrap(), entity);
         }
     }
 
@@ -1988,6 +2242,7 @@ mod tests {
             issues: (1..=2_000).map(issue).collect(),
             project_items: (1..=2_000).map(item).collect(),
             projects: vec![project()],
+            inbox: Vec::new(),
             comments: (1..=6_000)
                 .map(|id| engine::model::Comment {
                     node_id: format!("IC_{id}"),
@@ -2003,6 +2258,7 @@ mod tests {
                 })
                 .collect(),
             comment_writes: Default::default(),
+            ..engine::Snapshot::default()
         };
         #[expect(
             clippy::disallowed_methods,

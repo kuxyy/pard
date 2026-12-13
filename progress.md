@@ -6,7 +6,7 @@ Updated on 2026-12-12.
 
 ## Current milestone
 
-Milestones 1–4 and 6 are done. Milestone 5 is implemented and awaits a week of daily use by the owner. See the [roadmap](docs/roadmap/README.md).
+Milestones 1–4 and 6 are done. Milestones 5 and 7–10 are implemented and await their user checks. See the [roadmap](docs/roadmap/README.md).
 
 ## State of the branches
 
@@ -53,9 +53,13 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 - Live API proof part 2 (`scripts/proof/api_proof_part2.rs`) run on 2026-12-12 with `pard`'s OAuth device-flow token, `gh` running concurrently on the same account, a throwaway repository (`kuxyy/pard-api-proof-m6`), 10 active account repositories, and 10 large public repositories.
 - Answered every Part 2 question in [api-proof.md](docs/api-proof.md#part-2) and recorded large-repo / multi-repo safeguards for milestones 7–11 (use `If-None-Match` on `/notifications`, explicit `HEAD` + `Range: bytes=start-end` for job log tails, `docs/` subtree `git/trees/{sha}?recursive=1`, light PR rollups with adaptive page size on huge repos, and `ETag` + active-status polling instead of `created>=` for runs).
 
+## Milestones 7–10
+
+The integration branch `kuxyy/contracts-m7-m10` brings together PRs, checks, Inbox, Actions and Releases, including the post-integration audit fixes. Offline verification passed `cargo fmt`, `cargo clippy -- -D warnings`, 448 engine unit + 31 integration tests, 24 app tests, 336 UI unit tests and 162 browser tests. The unified simulated day peaked at 173 REST requests and 1,148 GraphQL points per hour across ten repositories.
+
 ## Next step
 
-Use pard for a week in place of Gitsu (milestone 5 daily-use check), then start milestone 7 (PRs and checks).
+Exercise the PR, Actions and Releases workflows in the app and use the Inbox and board for a week. See the user checks in each milestone file.
 
 ## Notes for the next session
 

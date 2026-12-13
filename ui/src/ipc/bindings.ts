@@ -161,6 +161,72 @@ export const commands = {
 	createProjectChecked: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("create_project_checked", undefined, options),
 	/** Remembers that repositories were saved without creating a Project. */
 	declineProject: (options?: InvokeOptions) => __TAURI_INVOKE<null>("decline_project", undefined, options),
+	/**
+	 * Marks an Inbox item read. For a GitHub thread, queues `PATCH /notifications/threads/{id}`
+	 * with `observed_revision`; for a local-only alert, persists the read revision in `state.db`.
+	 */
+	markInboxRead: (key: string, observedRevision: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("mark_inbox_read", { key, observedRevision }, options),
+	/** Snoozes a thread or local subject/reason `state_key` until a future UTC timestamp (`until_ms`). */
+	snoozeInbox: (stateKey: string, untilMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("snooze_inbox", { stateKey, untilMs }, options),
+	/** Clears a snooze on `state_key` (undo snooze). */
+	unsnoozeInbox: (stateKey: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("unsnooze_inbox", { stateKey }, options),
+	/** Mutes a thread or local subject/reason `state_key` until unmuted, hiding future occurrences. */
+	muteInbox: (stateKey: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("mute_inbox", { stateKey }, options),
+	/** Unmutes a previously muted `state_key`. */
+	unmuteInbox: (stateKey: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("unmute_inbox", { stateKey }, options),
+	/** Registers an on-demand comparison preview and wakes `advance` to fulfill it. */
+	requestReleaseComparison: (request: ComparisonRequestView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ReleaseComparisonView_Serialize>("request_release_comparison", { request }, options),
+	/** Reads a cached/in-memory comparison preview without touching the network. */
+	getReleaseComparison: (repo: string, baseOid: string | null, targetOid: string, milestoneId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ReleaseComparisonView_Serialize | null>("get_release_comparison", { repo, baseOid, targetOid, milestoneId }, options),
+	/** Registers an on-demand generate-notes request and wakes `advance`. */
+	requestReleaseNotes: (requestId: string, repo: string, tagName: string, targetCommitish: string, previousTagName: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ReleaseNotesStateView_Serialize>("request_release_notes", { requestId, repo, tagName, targetCommitish, previousTagName }, options),
+	/** Cancels or supersedes an active generate-notes request. */
+	cancelReleaseNotes: (nextRequestId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_release_notes", { nextRequestId }, options),
+	/** Reads the latest generate-notes state from memory. */
+	getReleaseNotes: (options?: InvokeOptions) => __TAURI_INVOKE<ReleaseNotesStateView_Serialize | null>("get_release_notes", undefined, options),
+	/** Loads an unsent local release draft from `state.db`. */
+	localReleaseDraft: (repo: string, draftId: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalReleaseDraftView_Serialize | null>("local_release_draft", { repo, draftId }, options),
+	/** Saves an unsent local release draft in `state.db`. */
+	saveLocalReleaseDraft: (draft: LocalReleaseDraftView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_local_release_draft", { draft }, options),
+	/** Creates a remote release draft (`draft=true`) via the write queue. */
+	createReleaseDraft: (temporaryId: string, repo: string, tagName: string, targetCommitish: string, name: string, body: string, prerelease: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_release_draft", { temporaryId, repo, tagName, targetCommitish, name, body, prerelease }, options),
+	/** Edits only the changed fields of a release draft via the write queue. */
+	editReleaseDraft: (releaseId: string, tagName: string | null, targetCommitish: string | null, name: string | null, body: string | null, prerelease: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("edit_release_draft", { releaseId, tagName, targetCommitish, name, body, prerelease }, options),
+	/** Explicitly publishes a saved release draft (`draft=false`) at `reviewed_revision`. */
+	publishRelease: (releaseId: string, reviewedRevision: string, expectedTargetOid: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("publish_release", { releaseId, reviewedRevision, expectedTargetOid }, options),
+	/** Discards a local/refused release draft and its unsent state. */
+	discardReleaseDraft: (repo: string, releaseId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_release_draft", { repo, releaseId }, options),
+	/** Registers detail demand for `(repo, run_id, attempt)` and wakes `advance`. */
+	actionsRequestRunDetail: (repo: string, runId: string, attempt: number, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("actions_request_run_detail", { repo, runId, attempt }, options),
+	/** Registers bounded log tail demand for a job and wakes `advance`. */
+	actionsRequestLogTail: (repo: string, runId: string, attempt: number, jobId: string, byteLimit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("actions_request_log_tail", { repo, runId, attempt, jobId, byteLimit }, options),
+	/** Registers demand to resolve a workflow's `workflow_dispatch` input schema for `git_ref`. */
+	actionsRequestDispatchSchema: (repo: string, workflowId: string, gitRef: string, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("actions_request_dispatch_schema", { repo, workflowId, gitRef }, options),
+	/** Reads cached run detail, attempt-scoped jobs and optional in-memory log tail. */
+	actionsRunDetail: (repo: string, runId: string, attempt: number, logJobId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ActionsRunDetailView_Serialize>("actions_run_detail", { repo, runId, attempt, logJobId }, options),
+	/** Reads the cached `workflow_dispatch` input schema and read phase. */
+	actionsDispatchSchema: (repo: string, workflowId: string, gitRef: string, options?: InvokeOptions) => __TAURI_INVOKE<DispatchSchemaResultView_Serialize>("actions_dispatch_schema", { repo, workflowId, gitRef }, options),
+	/** Validates and queues a `workflow_dispatch` command. Returns the action ID. */
+	actionsDispatchWorkflow: (repo: string, workflowId: string, gitRef: string, inputs: { [key in string]: string }, options?: InvokeOptions) => __TAURI_INVOKE<string>("actions_dispatch_workflow", { repo, workflowId, gitRef, inputs }, options),
+	/** Validates and queues a re-run (`"all"` or `"failed_jobs"`). Returns the action ID. */
+	actionsRerunWorkflowRun: (repo: string, runId: string, observedAttempt: number, failedOnly: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string>("actions_rerun_workflow_run", { repo, runId, observedAttempt, failedOnly }, options),
+	/** Validates and queues a cancellation for an active run attempt. Returns the action ID. */
+	actionsCancelWorkflowRun: (repo: string, runId: string, observedAttempt: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("actions_cancel_workflow_run", { repo, runId, observedAttempt }, options),
+	prDetail: (prId: string, options?: InvokeOptions) => __TAURI_INVOKE<PullRequestDetailView_Serialize | null>("pr_detail", { prId }, options),
+	requestPrDetail: (prId: string, collection: PrDetailCollectionView, cursor: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("request_pr_detail", { prId, collection, cursor }, options),
+	setVisiblePrs: (prIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_visible_prs", { prIds }, options),
+	setKnownAgents: (agents: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_known_agents", { agents }, options),
+	prChecks: (repo: string, headOid: string, options?: InvokeOptions) => __TAURI_INVOKE<CheckContextView_Serialize[]>("pr_checks", { repo, headOid }, options),
+	prCommentDraft: (prId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("pr_comment_draft", { prId }, options),
+	setPrCommentDraft: (prId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_pr_comment_draft", { prId, body }, options),
+	prReviewDraft: (prId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("pr_review_draft", { prId }, options),
+	setPrReviewDraft: (prId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_pr_review_draft", { prId, body }, options),
+	postPrComment: (prId: string, localId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("post_pr_comment", { prId, localId, body }, options),
+	submitPrReview: (prId: string, localId: string, headOid: string, event: ReviewEventView, body: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("submit_pr_review", { prId, localId, headOid, event, body }, options),
+	setPrDraft: (prId: string, isDraft: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_pr_draft", { prId, isDraft }, options),
+	retryFailedCheck: (prId: string, headOid: string, target: RetryCheckTargetView, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("retry_failed_check", { prId, headOid, target }, options),
+	mergePr: (prId: string, expectedHeadOid: string, method: MergeMethodView | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("merge_pr", { prId, expectedHeadOid, method }, options),
+	deletePrBranch: (prId: string, headRepo: string, headRefId: string, headRefName: string, expectedHeadOid: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_pr_branch", { prId, headRepo, headRefId, headRefName, expectedHeadOid }, options),
 };
 
 /** Events */
@@ -170,6 +236,8 @@ export const events = {
 	initialReadProgress: makeEvent<InitialReadProgress_Serialize, InitialReadProgress_Deserialize>("initial-read-progress"),
 	issueCreated: makeEvent<IssueCreated, IssueCreated>("issue-created"),
 	projectCreated: makeEvent<ProjectCreated, ProjectCreated>("project-created"),
+	releaseCreatedEvent: makeEvent<ReleaseCreatedEvent, ReleaseCreatedEvent>("release-created-event"),
+	releaseTransitionEvent: makeEvent<ReleaseTransitionEvent, ReleaseTransitionEvent>("release-transition-event"),
 	syncStatus: makeEvent<SyncStatus, SyncStatus>("sync-status"),
 };
 
@@ -210,6 +278,203 @@ export const tauriEvents = {
 };
 
 /* Types */
+export type ActionsCommandStatusView = ActionsCommandStatusView_Serialize | ActionsCommandStatusView_Deserialize;
+
+export type ActionsCommandStatusView_Deserialize = {
+	action_id: string,
+	repo: string,
+	workflow_id?: string | null,
+	run_id?: string | null,
+	attempt?: number | null,
+	kind: string,
+	state: string,
+	reason?: string | null,
+	updated_at: number | null,
+};
+
+export type ActionsCommandStatusView_Serialize = {
+	action_id: string,
+	repo: string,
+	workflow_id: string | null,
+	run_id: string | null,
+	attempt: number | null,
+	kind: string,
+	state: string,
+	reason: string | null,
+	updated_at: number | null,
+};
+
+export type ActionsJobRefView = ActionsJobRefView_Serialize | ActionsJobRefView_Deserialize;
+
+export type ActionsJobRefView_Deserialize = {
+	repo: string,
+	/**  Ids in decimal: Actions ids are past `u32::MAX` and JavaScript numbers lose them. */
+	run_id: string,
+	job_id: string,
+	check_suite_id?: string | null,
+};
+
+export type ActionsJobRefView_Serialize = {
+	repo: string,
+	/**  Ids in decimal: Actions ids are past `u32::MAX` and JavaScript numbers lose them. */
+	run_id: string,
+	job_id: string,
+	check_suite_id: string | null,
+};
+
+export type ActionsJobStepView = ActionsJobStepView_Serialize | ActionsJobStepView_Deserialize;
+
+export type ActionsJobStepView_Deserialize = {
+	number: number,
+	name: string,
+	status: string,
+	conclusion?: string | null,
+	started_at?: string | null,
+	completed_at?: string | null,
+};
+
+export type ActionsJobStepView_Serialize = {
+	number: number,
+	name: string,
+	status: string,
+	conclusion: string | null,
+	started_at: string | null,
+	completed_at: string | null,
+};
+
+export type ActionsJobView = ActionsJobView_Serialize | ActionsJobView_Deserialize;
+
+export type ActionsJobView_Deserialize = {
+	id: string,
+	run_id: string,
+	run_attempt: number,
+	repo: string,
+	name: string,
+	status: string,
+	conclusion?: string | null,
+	started_at?: string | null,
+	completed_at?: string | null,
+	html_url: string,
+	steps: ActionsJobStepView_Deserialize[],
+};
+
+export type ActionsJobView_Serialize = {
+	id: string,
+	run_id: string,
+	run_attempt: number,
+	repo: string,
+	name: string,
+	status: string,
+	conclusion: string | null,
+	started_at: string | null,
+	completed_at: string | null,
+	html_url: string,
+	steps: ActionsJobStepView_Serialize[],
+};
+
+export type ActionsRunDetailView = ActionsRunDetailView_Serialize | ActionsRunDetailView_Deserialize;
+
+export type ActionsRunDetailView_Deserialize = {
+	repo: string,
+	run_id: string,
+	attempt: number,
+	run?: ActionsRunView_Deserialize | null,
+	jobs: ActionsJobView_Deserialize[],
+	jobs_read: ReadPhaseView,
+	log_job_id?: string | null,
+	log_tail?: LogTailStateView | null,
+};
+
+export type ActionsRunDetailView_Serialize = {
+	repo: string,
+	run_id: string,
+	attempt: number,
+	run: ActionsRunView_Serialize | null,
+	jobs: ActionsJobView_Serialize[],
+	jobs_read: ReadPhaseView,
+	log_job_id: string | null,
+	log_tail: LogTailStateView | null,
+};
+
+export type ActionsRunTransitionView = {
+	key: string,
+	repo: string,
+	run_id: string,
+	workflow_id: string,
+	workflow_name: string,
+	run_name: string,
+	attempt: number,
+	kind: string,
+	occurred_at: number | null,
+	active: boolean,
+	head_sha: string,
+	head_branch: string,
+};
+
+export type ActionsRunView = ActionsRunView_Serialize | ActionsRunView_Deserialize;
+
+export type ActionsRunView_Deserialize = {
+	id: string,
+	node_id: string,
+	repo: string,
+	workflow_id: string,
+	workflow_name: string,
+	name: string,
+	run_number: number | null,
+	attempt: number,
+	status: string,
+	conclusion?: string | null,
+	head_sha: string,
+	head_branch: string,
+	event: string,
+	actor_login: string,
+	actor_avatar_url: string,
+	html_url: string,
+	created_at: string,
+	started_at?: string | null,
+	updated_at: string,
+	completed_at?: string | null,
+	last_transition_at: number | null,
+	last_active_observed_at?: number | null,
+};
+
+export type ActionsRunView_Serialize = {
+	id: string,
+	node_id: string,
+	repo: string,
+	workflow_id: string,
+	workflow_name: string,
+	name: string,
+	run_number: number | null,
+	attempt: number,
+	status: string,
+	conclusion: string | null,
+	head_sha: string,
+	head_branch: string,
+	event: string,
+	actor_login: string,
+	actor_avatar_url: string,
+	html_url: string,
+	created_at: string,
+	started_at: string | null,
+	updated_at: string,
+	completed_at: string | null,
+	last_transition_at: number | null,
+	last_active_observed_at: number | null,
+};
+
+export type ActionsWorkflowView = {
+	id: string,
+	node_id: string,
+	repo: string,
+	name: string,
+	path: string,
+	state: string,
+	dispatchable: boolean,
+	html_url: string,
+	updated_at: string,
+};
+
 /**  What the window shows before any data exists. */
 export type AppInfo = {
 	name: string,
@@ -296,6 +561,50 @@ export type Changed = {
 	ids: string[],
 };
 
+export type CheckContextView = CheckContextView_Serialize | CheckContextView_Deserialize;
+
+export type CheckContextView_Deserialize = {
+	repo: string,
+	head_oid: string,
+	context_key: string,
+	kind: string,
+	name: string,
+	status: string,
+	conclusion: string,
+	details_url?: string | null,
+	provider: string,
+	actions_job?: ActionsJobRefView_Deserialize | null,
+	step_info: CheckStepInfoView,
+	retry_capability: CheckRetryCapabilityView,
+	updated_at: string,
+};
+
+export type CheckContextView_Serialize = {
+	repo: string,
+	head_oid: string,
+	context_key: string,
+	kind: string,
+	name: string,
+	status: string,
+	conclusion: string,
+	details_url: string | null,
+	provider: string,
+	actions_job: ActionsJobRefView_Serialize | null,
+	step_info: CheckStepInfoView,
+	retry_capability: CheckRetryCapabilityView,
+	updated_at: string,
+};
+
+export type CheckRetryCapabilityView = { kind: "ActionsRun"; run_id: string } | { kind: "CheckSuite"; check_suite_id: string } | { kind: "Unsupported" };
+
+export type CheckStepInfoView = { kind: "NotApplicableExternal" } | { kind: "Available"; failed_steps: FailedStepView[] } | { kind: "MissingSteps" } | { kind: "Pending" } | { kind: "Failed"; error: string };
+
+export type CollectionLoadStateView = CollectionLoadStateView_Serialize | CollectionLoadStateView_Deserialize;
+
+export type CollectionLoadStateView_Deserialize = { state: "Idle" } | { state: "Loading" } | { state: "Partial"; next_cursor?: string | null } | { state: "Complete" } | { state: "Failed"; error: string };
+
+export type CollectionLoadStateView_Serialize = { state: "Idle" } | { state: "Loading" } | { state: "Partial"; next_cursor: string | null } | { state: "Complete" } | { state: "Failed"; error: string };
+
 /**
  *  A comment on an issue. Its issue is `repo` and `issue_number`, so the UI finds it by key
  *  (`owner/name#12`).
@@ -372,6 +681,36 @@ export type CommentWriteView =
  */
 { state: "Rejected"; reason: string };
 
+export type ComparisonCoverageView = { kind: "Complete" } | { kind: "Incomplete"; reasons: string[] };
+
+export type ComparisonRequestView = ComparisonRequestView_Serialize | ComparisonRequestView_Deserialize;
+
+export type ComparisonRequestView_Deserialize = {
+	repo: string,
+	base_tag?: string | null,
+	base_release_id?: string | null,
+	base_oid?: string | null,
+	target_ref: string,
+	target_oid: string,
+	milestone_id?: string | null,
+	milestone_number?: number | null,
+	page_cursor?: string | null,
+};
+
+export type ComparisonRequestView_Serialize = {
+	repo: string,
+	base_tag: string | null,
+	base_release_id: string | null,
+	base_oid: string | null,
+	target_ref: string,
+	target_oid: string,
+	milestone_id: string | null,
+	milestone_number: number | null,
+	page_cursor: string | null,
+};
+
+export type DemandStatusView = { state: "Loading" } | { state: "Partial" } | { state: "Complete" } | { state: "Failed"; error: string };
+
 /**
  *  What the user sees while signing in: the code is already in the clipboard and the page is
  *  open in the browser (PRD › Sign-in).
@@ -383,13 +722,45 @@ export type DeviceCodeView = {
 	copied: boolean,
 };
 
+export type DispatchSchemaResultView = DispatchSchemaResultView_Serialize | DispatchSchemaResultView_Deserialize;
+
+export type DispatchSchemaResultView_Deserialize = {
+	phase: ReadPhaseView,
+	schema?: WorkflowDispatchSchemaView_Deserialize | null,
+};
+
+export type DispatchSchemaResultView_Serialize = {
+	phase: ReadPhaseView,
+	schema: WorkflowDispatchSchemaView_Serialize | null,
+};
+
 export type Entity = "Issues" | "ProjectItems" | 
 /**  Issues whose sub-issues or dependencies changed: fetched as issues. */
 "Links" | 
 /**  Projects whose title, fields or mapping changed: fetched as Projects. */
 "Projects" | 
 /**  Issue comments written or edited: fetched as comments. */
-"Comments";
+"Comments" | 
+/**  Inbox rows whose thread, alert, read state or visibility changed. */
+"Inbox" | 
+/**  Releases (drafts and published): fetched as releases (M10). */
+"Releases" | 
+/**  Git tags: fetched as tags (M10). */
+"Tags" | 
+/**  Repository milestones: fetched as milestones (M10). */
+"Milestones" | 
+/**  Release comparison previews updated by `advance` (M10). */
+"ReleaseComparisons" | 
+/**  Release generated notes updated by `advance` (M10). */
+"ReleaseNotes" | "ActionsWorkflows" | "ActionsRuns" | "ActionsCommands" | "ActionsTransitions" | 
+/**  Pull requests read or updated, or whose checks, reviews or comments changed. */
+"PullRequests";
+
+export type FailedStepView = {
+	name: string,
+	number: number,
+	conclusion: string,
+};
 
 export type FieldIterationView = {
 	id: string,
@@ -407,6 +778,115 @@ export type FieldOptionView = {
 
 /**  Which of pard's fields a change sets, through the Project's mapping. */
 export type FieldRoleView = "Status" | "Priority";
+
+export type GeneratedNotesView = GeneratedNotesView_Serialize | GeneratedNotesView_Deserialize;
+
+export type GeneratedNotesView_Deserialize = {
+	request_id: string,
+	repo: string,
+	tag_name: string,
+	target_commitish: string,
+	previous_tag_name?: string | null,
+	name: string,
+	body: string,
+};
+
+export type GeneratedNotesView_Serialize = {
+	request_id: string,
+	repo: string,
+	tag_name: string,
+	target_commitish: string,
+	previous_tag_name: string | null,
+	name: string,
+	body: string,
+};
+
+/**  One projected row in the Inbox, sorted newest first then by key. */
+export type InboxItemView = InboxItemView_Serialize | InboxItemView_Deserialize;
+
+/**  One projected row in the Inbox, sorted newest first then by key. */
+export type InboxItemView_Deserialize = {
+	key: string,
+	state_key: string,
+	thread_id?: string | null,
+	source: InboxSourceView,
+	repo: string,
+	repo_id?: string | null,
+	reason: string,
+	title: string,
+	detail?: string | null,
+	event_time: string,
+	revision: string,
+	unread: boolean,
+	target?: InboxTargetView_Deserialize | null,
+	visibility: InboxVisibilityView,
+	write?: InboxWriteView | null,
+};
+
+/**  One projected row in the Inbox, sorted newest first then by key. */
+export type InboxItemView_Serialize = {
+	key: string,
+	state_key: string,
+	thread_id: string | null,
+	source: InboxSourceView,
+	repo: string,
+	repo_id: string | null,
+	reason: string,
+	title: string,
+	detail: string | null,
+	event_time: string,
+	revision: string,
+	unread: boolean,
+	target: InboxTargetView_Serialize | null,
+	visibility: InboxVisibilityView,
+	write: InboxWriteView | null,
+};
+
+/**  Where an [`InboxItemView`] originated. */
+export type InboxSourceView = "GitHubThread" | "PullRequest" | "PullRequestCheck" | "ActionsRun" | "ReleaseDraft";
+
+/**
+ *  Typed navigation destination for an [`InboxItemView`]. `None` leaves the row readable with an
+ *  unavailable open action.
+ */
+export type InboxTargetView = InboxTargetView_Serialize | InboxTargetView_Deserialize;
+
+/**
+ *  Typed navigation destination for an [`InboxItemView`]. `None` leaves the row readable with an
+ *  unavailable open action.
+ */
+export type InboxTargetView_Deserialize = { kind: "Issue"; repo: string; repo_id?: string | null; issue_id?: string | null; number: number } | { kind: "PullRequest"; repo: string; repo_id?: string | null; pr_id?: string | null; number: number } | { kind: "PullRequestChecks"; repo: string; repo_id?: string | null; pr_id?: string | null; number: number; head_oid: string; check_id?: string | null; job_id?: string | null } | { kind: "RunAttempt"; repo: string; repo_id?: string | null; run_id: string; attempt: number } | { kind: "Release"; repo: string; repo_id?: string | null; release_id: string; tag_name: string };
+
+/**
+ *  Typed navigation destination for an [`InboxItemView`]. `None` leaves the row readable with an
+ *  unavailable open action.
+ */
+export type InboxTargetView_Serialize = { kind: "Issue"; repo: string; repo_id: string | null; issue_id: string | null; number: number } | { kind: "PullRequest"; repo: string; repo_id: string | null; pr_id: string | null; number: number } | { kind: "PullRequestChecks"; repo: string; repo_id: string | null; pr_id: string | null; number: number; head_oid: string; check_id: string | null; job_id: string | null } | { kind: "RunAttempt"; repo: string; repo_id: string | null; run_id: string; attempt: number } | { kind: "Release"; repo: string; repo_id: string | null; release_id: string; tag_name: string };
+
+/**  Local visibility of an [`InboxItemView`], stored in `state.db`. */
+export type InboxVisibilityView = { kind: "Visible" } | 
+/**  Hidden until `until`, GitHub-style ISO 8601 UTC text. */
+{ kind: "Snoozed"; until: string } | { kind: "Muted" };
+
+/**  Write status for a queued GitHub thread mark-read PATCH. */
+export type InboxWriteView = { state: "Pending" } | { state: "Retrying"; error: string } | { state: "Rejected"; reason: string };
+
+export type IncludedIssueView = {
+	node_id: string,
+	number: number,
+	title: string,
+	state: string,
+	html_url: string,
+};
+
+export type IncludedPrView = {
+	node_id: string,
+	number: number,
+	title: string,
+	author_login: string,
+	merged_at: string,
+	html_url: string,
+};
 
 export type InitialPhaseView = 
 /**  Never fully read and not being read now (not due yet, or its last try failed). */
@@ -556,6 +1036,36 @@ export type LabelView = {
 	color: string,
 };
 
+export type LocalReleaseDraftView = LocalReleaseDraftView_Serialize | LocalReleaseDraftView_Deserialize;
+
+export type LocalReleaseDraftView_Deserialize = {
+	draft_id: string,
+	repo: string,
+	tag_name: string,
+	target_commitish: string,
+	name: string,
+	body: string,
+	prerelease: boolean,
+	base_tag?: string | null,
+	milestone_id?: string | null,
+};
+
+export type LocalReleaseDraftView_Serialize = {
+	draft_id: string,
+	repo: string,
+	tag_name: string,
+	target_commitish: string,
+	name: string,
+	body: string,
+	prerelease: boolean,
+	base_tag: string | null,
+	milestone_id: string | null,
+};
+
+export type LogTailScopeView = { kind: "failed_step"; step_name: string } | { kind: "job_tail" };
+
+export type LogTailStateView = { state: "loading" } | { state: "empty" } | { state: "ready"; text: string; scope: LogTailScopeView; byte_start: number | null; byte_end: number | null; total_bytes: number | null; truncated: boolean } | { state: "unavailable"; reason: string; message: string };
+
 export type MappedPriorityOptionView = {
 	id: string,
 	name: string,
@@ -566,6 +1076,18 @@ export type MappedStatusOptionView = {
 	id: string,
 	name: string,
 	meaning: StatusMeaningView,
+};
+
+export type MergeMethodView = "Merge" | "Squash" | "Rebase";
+
+export type MilestoneCandidateView = {
+	node_id: string,
+	number: number,
+	title: string,
+	kind: string,
+	state: string,
+	merged: boolean,
+	html_url: string,
 };
 
 /**  A field pard can add to a Project that lacks it. */
@@ -595,6 +1117,84 @@ export type NewIssueProjectView_Serialize = {
 	project_id: string,
 	status_option_id: string | null,
 	priority_option_id: string | null,
+};
+
+export type PrAuthorView = {
+	login: string,
+	avatar_url: string,
+	is_bot: boolean,
+};
+
+export type PrCommentView = PrCommentView_Serialize | PrCommentView_Deserialize;
+
+export type PrCommentView_Deserialize = {
+	node_id: string,
+	pr_id: string,
+	repo: string,
+	pr_number: number,
+	author_login: string,
+	author_avatar_url: string,
+	body: string,
+	created_at: string,
+	updated_at: string,
+	write?: CommentWriteView | null,
+};
+
+export type PrCommentView_Serialize = {
+	node_id: string,
+	pr_id: string,
+	repo: string,
+	pr_number: number,
+	author_login: string,
+	author_avatar_url: string,
+	body: string,
+	created_at: string,
+	updated_at: string,
+	write: CommentWriteView | null,
+};
+
+export type PrDetailCollectionView = "Reviews" | "Comments" | "Timeline" | "Files" | "Checks";
+
+export type PrFileView = {
+	path: string,
+	additions: number,
+	deletions: number,
+	status: string,
+};
+
+/**  The PR list's groups, in the order the list shows them. */
+export type PrGroupView = "Draft" | "FailingChecks" | "ChangesRequested" | "ReadyToMerge" | "Approved" | "WaitingForReview";
+
+export type PrReviewView = PrReviewView_Serialize | PrReviewView_Deserialize;
+
+export type PrReviewView_Deserialize = {
+	node_id: string,
+	pr_id: string,
+	author: PrAuthorView,
+	state: string,
+	body: string,
+	commit_oid: string,
+	submitted_at: string,
+	write?: ItemWriteView | null,
+};
+
+export type PrReviewView_Serialize = {
+	node_id: string,
+	pr_id: string,
+	author: PrAuthorView,
+	state: string,
+	body: string,
+	commit_oid: string,
+	submitted_at: string,
+	write: ItemWriteView | null,
+};
+
+export type PrTimelineEventView = {
+	node_id: string,
+	kind: string,
+	actor_login: string,
+	detail: string,
+	created_at: string,
 };
 
 /**  How the UI draws priority (a preference kept by the engine). */
@@ -791,6 +1391,102 @@ export type ProjectView_Serialize = {
 	write: ItemWriteView | null,
 };
 
+export type PullRequestDetailView = PullRequestDetailView_Serialize | PullRequestDetailView_Deserialize;
+
+export type PullRequestDetailView_Deserialize = {
+	summary: PullRequestSummaryView_Deserialize,
+	body: string,
+	reviews: PrReviewView_Deserialize[],
+	comments: PrCommentView_Deserialize[],
+	timeline: PrTimelineEventView[],
+	files: PrFileView[],
+	checks: CheckContextView_Deserialize[],
+	load_states: { [key in string]: CollectionLoadStateView_Deserialize },
+};
+
+export type PullRequestDetailView_Serialize = {
+	summary: PullRequestSummaryView_Serialize,
+	body: string,
+	reviews: PrReviewView_Serialize[],
+	comments: PrCommentView_Serialize[],
+	timeline: PrTimelineEventView[],
+	files: PrFileView[],
+	checks: CheckContextView_Serialize[],
+	load_states: { [key in string]: CollectionLoadStateView_Serialize },
+};
+
+export type PullRequestSummaryView = PullRequestSummaryView_Serialize | PullRequestSummaryView_Deserialize;
+
+export type PullRequestSummaryView_Deserialize = {
+	node_id: string,
+	repo: string,
+	repo_id: string,
+	number: number,
+	title: string,
+	author: PrAuthorView,
+	labels: LabelView[],
+	state: string,
+	is_draft: boolean,
+	head_oid: string,
+	head_ref_name: string,
+	head_ref_id?: string | null,
+	head_repo?: string | null,
+	head_repo_id?: string | null,
+	base_ref_name: string,
+	is_head_default_branch: boolean,
+	head_branch_deleted: boolean,
+	default_merge_method: MergeMethodView,
+	review_decision: string,
+	requested_reviewers: RequestedReviewerView[],
+	check_rollup: string,
+	merge_eligibility: string,
+	/**  The open group, by the engine's first-match order; `None` once closed or merged. */
+	group?: PrGroupView | null,
+	closing_issue_ids: string[],
+	url: string,
+	created_at: string,
+	updated_at: string,
+	merged_at?: string | null,
+	closed_at?: string | null,
+	write?: ItemWriteView | null,
+};
+
+export type PullRequestSummaryView_Serialize = {
+	node_id: string,
+	repo: string,
+	repo_id: string,
+	number: number,
+	title: string,
+	author: PrAuthorView,
+	labels: LabelView[],
+	state: string,
+	is_draft: boolean,
+	head_oid: string,
+	head_ref_name: string,
+	head_ref_id: string | null,
+	head_repo: string | null,
+	head_repo_id: string | null,
+	base_ref_name: string,
+	is_head_default_branch: boolean,
+	head_branch_deleted: boolean,
+	default_merge_method: MergeMethodView,
+	review_decision: string,
+	requested_reviewers: RequestedReviewerView[],
+	check_rollup: string,
+	merge_eligibility: string,
+	/**  The open group, by the engine's first-match order; `None` once closed or merged. */
+	group: PrGroupView | null,
+	closing_issue_ids: string[],
+	url: string,
+	created_at: string,
+	updated_at: string,
+	merged_at: string | null,
+	closed_at: string | null,
+	write: ItemWriteView | null,
+};
+
+export type ReadPhaseView = { state: "idle" } | { state: "loading" } | { state: "partial" } | { state: "complete" } | { state: "failed"; message: string };
+
 /**
  *  A new issue GitHub refused, as it was made: for the new-issue form, which opens again with
  *  it so it can be corrected and created again.
@@ -831,6 +1527,141 @@ export type RefusedCreateView_Serialize = {
 	reason: string,
 };
 
+export type ReleaseCommitView = {
+	oid: string,
+	headline: string,
+	author_login: string,
+	committed_at: string,
+};
+
+export type ReleaseComparisonView = ReleaseComparisonView_Serialize | ReleaseComparisonView_Deserialize;
+
+export type ReleaseComparisonView_Deserialize = {
+	cache_key: string,
+	repo: string,
+	base_tag?: string | null,
+	base_release_id?: string | null,
+	base_oid?: string | null,
+	target_ref: string,
+	target_oid: string,
+	milestone_id?: string | null,
+	commits: ReleaseCommitView[],
+	merged_prs: IncludedPrView[],
+	closed_issues: IncludedIssueView[],
+	milestone_candidates: MilestoneCandidateView[],
+	coverage: ComparisonCoverageView,
+	status: DemandStatusView,
+	next_cursor?: string | null,
+	updated_at: string,
+};
+
+export type ReleaseComparisonView_Serialize = {
+	cache_key: string,
+	repo: string,
+	base_tag: string | null,
+	base_release_id: string | null,
+	base_oid: string | null,
+	target_ref: string,
+	target_oid: string,
+	milestone_id: string | null,
+	commits: ReleaseCommitView[],
+	merged_prs: IncludedPrView[],
+	closed_issues: IncludedIssueView[],
+	milestone_candidates: MilestoneCandidateView[],
+	coverage: ComparisonCoverageView,
+	status: DemandStatusView,
+	next_cursor: string | null,
+	updated_at: string,
+};
+
+/**  Conflicting remote edit on a draft release, carrying both versions for resolution. */
+export type ReleaseConflictView = {
+	fields: string[],
+	remote_tag_name: string,
+	remote_target_commitish: string,
+	remote_name: string,
+	remote_body: string,
+	remote_prerelease: boolean,
+	remote_updated_at: string,
+	local_tag_name: string,
+	local_target_commitish: string,
+	local_name: string,
+	local_body: string,
+	local_prerelease: boolean,
+};
+
+/**  Emitted when a local release draft takes GitHub's real `node_id` and `database_id`. */
+export type ReleaseCreatedEvent = {
+	temporary_id: string,
+	node_id: string,
+	database_id: string,
+};
+
+export type ReleaseNotesStateView = ReleaseNotesStateView_Serialize | ReleaseNotesStateView_Deserialize;
+
+export type ReleaseNotesStateView_Deserialize = {
+	request_id: string,
+	status: DemandStatusView,
+	notes?: GeneratedNotesView_Deserialize | null,
+};
+
+export type ReleaseNotesStateView_Serialize = {
+	request_id: string,
+	status: DemandStatusView,
+	notes: GeneratedNotesView_Serialize | null,
+};
+
+/**  Typed release lifecycle transition emitted for M8 (Inbox) consumers. */
+export type ReleaseTransitionEvent = { kind: "DraftCreated"; release_id: string; repo: string; tag_name: string; name: string; at: string } | { kind: "DraftUpdated"; release_id: string; repo: string; tag_name: string; name: string; at: string } | { kind: "Published"; release_id: string; repo: string; tag_name: string; name: string; published_at: string } | { kind: "DraftDeleted"; release_id: string; repo: string; at: string };
+
+/**  A GitHub release (draft or published) in the UI's store. */
+export type ReleaseView = ReleaseView_Serialize | ReleaseView_Deserialize;
+
+/**  A GitHub release (draft or published) in the UI's store. */
+export type ReleaseView_Deserialize = {
+	node_id: string,
+	database_id: string,
+	repo: string,
+	tag_name: string,
+	target_commitish: string,
+	name: string,
+	body: string,
+	draft: boolean,
+	prerelease: boolean,
+	author_login: string,
+	author_avatar_url: string,
+	created_at: string,
+	published_at?: string | null,
+	updated_at: string,
+	html_url: string,
+	write?: ReleaseWriteView | null,
+};
+
+/**  A GitHub release (draft or published) in the UI's store. */
+export type ReleaseView_Serialize = {
+	node_id: string,
+	database_id: string,
+	repo: string,
+	tag_name: string,
+	target_commitish: string,
+	name: string,
+	body: string,
+	draft: boolean,
+	prerelease: boolean,
+	author_login: string,
+	author_avatar_url: string,
+	created_at: string,
+	published_at: string | null,
+	updated_at: string,
+	html_url: string,
+	write: ReleaseWriteView | null,
+};
+
+/**  Where the latest write to a release draft stands. */
+export type ReleaseWriteView = ({ state: "Pending" }) & { error?: never; reason?: never } | ({ state: "Publishing" }) & { error?: never; reason?: never } | ({ state: "Retrying"; error: string }) & { reason?: never } | ({ state: "Unconfirmed"; reason: string }) & { error?: never } | ({ state: "Rejected"; reason: string }) & { error?: never } | {
+	state: "Conflict",
+} & ReleaseConflictView;
+
 /**
  *  Available labels and assignable users of a repository (`owner/name`), for the label (`L`)
  *  and assignee (`A`) pickers.
@@ -841,6 +1672,49 @@ export type RepoIssueOptionsView = {
 	labels: LabelView[],
 	assignees: AssigneeView[],
 };
+
+/**  A repository milestone, used as a starting path for drafting a release. */
+export type RepoMilestoneView = RepoMilestoneView_Serialize | RepoMilestoneView_Deserialize;
+
+/**  A repository milestone, used as a starting path for drafting a release. */
+export type RepoMilestoneView_Deserialize = {
+	node_id: string,
+	repo: string,
+	number: number,
+	title: string,
+	description: string,
+	state: string,
+	due_on?: string | null,
+	open_issues: number,
+	closed_issues: number,
+	updated_at: string,
+};
+
+/**  A repository milestone, used as a starting path for drafting a release. */
+export type RepoMilestoneView_Serialize = {
+	node_id: string,
+	repo: string,
+	number: number,
+	title: string,
+	description: string,
+	state: string,
+	due_on: string | null,
+	open_issues: number,
+	closed_issues: number,
+	updated_at: string,
+};
+
+export type RequestedReviewerView = {
+	login: string,
+	avatar_url: string,
+	is_team: boolean,
+};
+
+export type RetryCheckTargetView = 
+/**  `run_id` in decimal: Actions ids are past `u32::MAX` and JavaScript numbers lose them. */
+{ kind: "ActionsRun"; run_id: string } | { kind: "CheckSuite"; check_suite_id: string };
+
+export type ReviewEventView = "Approve" | "RequestChanges";
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
 export type SnapshotView = SnapshotView_Serialize | SnapshotView_Deserialize;
@@ -853,6 +1727,24 @@ export type SnapshotView_Deserialize = {
 	projects: ProjectView_Deserialize[],
 	/**  The chosen repositories' issue comments, by issue and then oldest first. */
 	comments: CommentView_Deserialize[],
+	/**  Projected Inbox rows (GitHub threads and derived alerts), newest first. */
+	inbox: InboxItemView_Deserialize[],
+	/**  The chosen repositories' releases (drafts and published, M10). */
+	releases: ReleaseView_Deserialize[],
+	/**  The chosen repositories' git tags resolved to commit OIDs (M10). */
+	tags: TagView[],
+	/**  The chosen repositories' milestones (M10). */
+	milestones: RepoMilestoneView_Deserialize[],
+	/**  Actions workflows for the chosen repositories. */
+	actions_workflows?: ActionsWorkflowView[],
+	/**  Actions runs for the chosen repositories (never includes log text). */
+	actions_runs?: ActionsRunView_Deserialize[],
+	/**  Actions command acceptance statuses (separate from run state). */
+	actions_commands?: ActionsCommandStatusView_Deserialize[],
+	/**  Typed Actions run failure/stuck transitions for M8 Inbox. */
+	actions_transitions?: ActionsRunTransitionView[],
+	/**  The chosen repositories' pull request summaries, closed and merged ones included. */
+	pull_requests: PullRequestSummaryView_Deserialize[],
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
@@ -863,6 +1755,24 @@ export type SnapshotView_Serialize = {
 	projects: ProjectView_Serialize[],
 	/**  The chosen repositories' issue comments, by issue and then oldest first. */
 	comments: CommentView_Serialize[],
+	/**  Projected Inbox rows (GitHub threads and derived alerts), newest first. */
+	inbox: InboxItemView_Serialize[],
+	/**  The chosen repositories' releases (drafts and published, M10). */
+	releases: ReleaseView_Serialize[],
+	/**  The chosen repositories' git tags resolved to commit OIDs (M10). */
+	tags: TagView[],
+	/**  The chosen repositories' milestones (M10). */
+	milestones: RepoMilestoneView_Serialize[],
+	/**  Actions workflows for the chosen repositories. */
+	actions_workflows?: ActionsWorkflowView[],
+	/**  Actions runs for the chosen repositories (never includes log text). */
+	actions_runs?: ActionsRunView_Serialize[],
+	/**  Actions command acceptance statuses (separate from run state). */
+	actions_commands?: ActionsCommandStatusView_Serialize[],
+	/**  Typed Actions run failure/stuck transitions for M8 Inbox. */
+	actions_transitions?: ActionsRunTransitionView[],
+	/**  The chosen repositories' pull request summaries, closed and merged ones included. */
+	pull_requests: PullRequestSummaryView_Serialize[],
 };
 
 /**  Repositories as `owner/name`, Projects by `node_id` with their title. */
@@ -881,11 +1791,57 @@ export type SyncStatus = {
 	failures: string[],
 };
 
+/**  A git tag resolved to its commit OID. */
+export type TagView = {
+	key: string,
+	repo: string,
+	name: string,
+	commit_oid: string,
+};
+
 /**  A theme created, duplicated or imported by the user, kept in `state.db` (ADR-0009). */
 export type UserThemeView = {
 	name: string,
 	kind: string,
 	colors: { [key in string]: string },
+};
+
+export type WorkflowDispatchSchemaView = WorkflowDispatchSchemaView_Serialize | WorkflowDispatchSchemaView_Deserialize;
+
+export type WorkflowDispatchSchemaView_Deserialize = {
+	repo: string,
+	workflow_id: string,
+	git_ref: string,
+	dispatchable: boolean,
+	inputs: WorkflowInputSpecView_Deserialize[],
+};
+
+export type WorkflowDispatchSchemaView_Serialize = {
+	repo: string,
+	workflow_id: string,
+	git_ref: string,
+	dispatchable: boolean,
+	inputs: WorkflowInputSpecView_Serialize[],
+};
+
+export type WorkflowInputSpecView = WorkflowInputSpecView_Serialize | WorkflowInputSpecView_Deserialize;
+
+export type WorkflowInputSpecView_Deserialize = {
+	name: string,
+	description?: string | null,
+	required: boolean,
+	default?: string | null,
+	input_type: string,
+	options: string[],
+};
+
+export type WorkflowInputSpecView_Serialize = {
+	name: string,
+	description: string | null,
+	required: boolean,
+	default: string | null,
+	input_type: string,
+	options: string[],
 };
 
 /* Tauri Specta runtime */

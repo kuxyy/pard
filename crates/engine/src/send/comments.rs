@@ -211,7 +211,22 @@ pub(crate) fn propose(
         | Action::CreateIssue { .. }
         | Action::CreateProject { .. }
         | Action::AddProjectField { .. }
-        | Action::DiscardCreate { .. } => Ok(Changed::default()),
+        | Action::DiscardCreate { .. }
+        | Action::MarkInboxRead { .. }
+        | Action::SnoozeInbox { .. }
+        | Action::UnsnoozeInbox { .. }
+        | Action::MuteInbox { .. }
+        | Action::UnmuteInbox { .. }
+        | Action::CreateReleaseDraft { .. }
+        | Action::EditReleaseDraft { .. }
+        | Action::PublishRelease { .. }
+        | Action::DiscardReleaseDraft { .. }
+        | Action::PostPrComment { .. }
+        | Action::SubmitPrReview { .. }
+        | Action::SetPrDraft { .. }
+        | Action::RetryFailedCheck { .. }
+        | Action::MergePr { .. }
+        | Action::DeletePrBranch { .. } => Ok(Changed::default()),
     }
 }
 

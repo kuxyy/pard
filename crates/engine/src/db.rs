@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 12;
+const CACHE_SCHEMA_VERSION: i64 = 18;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -89,6 +89,62 @@ CREATE TABLE comment (
 
 CREATE INDEX comment_by_issue ON comment (repo, issue_number);
 
+-- Releases (milestone 10): drafts and published releases per repository.
+CREATE TABLE release (
+    node_id TEXT PRIMARY KEY,
+    database_id INTEGER NOT NULL,
+    repo TEXT NOT NULL,
+    tag_name TEXT NOT NULL,
+    target_commitish TEXT NOT NULL,
+    name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    draft INTEGER NOT NULL CHECK (draft IN (0, 1)),
+    prerelease INTEGER NOT NULL CHECK (prerelease IN (0, 1)),
+    author_login TEXT NOT NULL,
+    author_avatar_url TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    published_at TEXT,
+    updated_at TEXT NOT NULL,
+    html_url TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX release_by_repo ON release (repo, published_at, created_at);
+
+-- Git tags per repository, resolved to commit OIDs. Preserves tags without releases.
+CREATE TABLE tag (
+    repo TEXT NOT NULL,
+    name TEXT NOT NULL,
+    commit_oid TEXT NOT NULL,
+    PRIMARY KEY (repo, name)
+) STRICT;
+
+-- Repository milestones, used as a starting path for release drafts.
+CREATE TABLE milestone (
+    node_id TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    state TEXT NOT NULL,
+    due_on TEXT,
+    open_issues INTEGER NOT NULL,
+    closed_issues INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (repo, number)
+) STRICT;
+
+-- Cached release comparison previews, keyed by (repo, base_oid, target_oid, milestone_id).
+-- Invalidated whenever a referenced tag moves to a new commit OID.
+CREATE TABLE release_comparison (
+    cache_key TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    base_oid TEXT,
+    target_oid TEXT NOT NULL,
+    milestone_id TEXT,
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+) STRICT;
+
 -- Where each Reader stopped, per scope (a repository, a Project). It lives in the cache on
 -- purpose: when the cache is rebuilt, the Readers start over with a full read.
 CREATE TABLE read_cursor (
@@ -114,6 +170,253 @@ CREATE TABLE rate_usage (
     used INTEGER,
     reset_at INTEGER,
     PRIMARY KEY (hour, resource)
+) STRICT;
+
+-- GitHub notification threads from `GET /notifications?all=true` (Milestone 8).
+CREATE TABLE notification (
+    thread_id TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    repo_id TEXT,
+    reason TEXT NOT NULL,
+    subject_type TEXT NOT NULL,
+    subject_title TEXT NOT NULL,
+    subject_url TEXT,
+    latest_comment_url TEXT,
+    subject_id TEXT,
+    subject_number INTEGER,
+    unread INTEGER NOT NULL CHECK (unread IN (0, 1)),
+    updated_at TEXT NOT NULL,
+    last_read_at TEXT
+) STRICT;
+
+-- Derived local alerts from M7 (PRs & checks), M9 (Actions runs) and M10 (draft releases).
+CREATE TABLE inbox_alert (
+    row_key TEXT PRIMARY KEY,
+    state_key TEXT NOT NULL,
+    source TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    repo_id TEXT,
+    reason TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    occurrence TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT,
+    event_time TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    target_json TEXT
+) STRICT;
+
+CREATE INDEX inbox_alert_by_state_key ON inbox_alert (state_key);
+
+-- Actions workflows per repository (milestone 9).
+CREATE TABLE actions_workflow (
+    repo TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    node_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    state TEXT NOT NULL,
+    dispatchable INTEGER NOT NULL DEFAULT 0,
+    html_url TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (repo, id)
+) STRICT;
+
+-- Actions workflow runs per repository. Attempt-first comparison is enforced by storage.
+CREATE TABLE actions_run (
+    repo TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    node_id TEXT NOT NULL,
+    workflow_id INTEGER NOT NULL,
+    workflow_name TEXT NOT NULL,
+    name TEXT NOT NULL,
+    run_number INTEGER NOT NULL,
+    attempt INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    conclusion TEXT,
+    head_sha TEXT NOT NULL,
+    head_branch TEXT NOT NULL,
+    event TEXT NOT NULL,
+    actor_login TEXT NOT NULL,
+    actor_avatar_url TEXT NOT NULL,
+    html_url TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    last_transition_at INTEGER NOT NULL,
+    last_active_observed_at INTEGER,
+    -- When the jobs of the current attempt were last read, by the run detail or by the
+    -- Runs Reader looking for step progress before calling a run stuck.
+    jobs_read_at INTEGER,
+    PRIMARY KEY (repo, id)
+) STRICT;
+
+CREATE INDEX actions_run_by_repo_workflow ON actions_run (repo, workflow_id, updated_at DESC);
+
+-- Attempt-scoped jobs for a run. Late attempt-1 jobs stay attached to attempt 1.
+CREATE TABLE actions_job (
+    repo TEXT NOT NULL,
+    run_id INTEGER NOT NULL,
+    run_attempt INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    conclusion TEXT,
+    started_at TEXT,
+    completed_at TEXT,
+    html_url TEXT NOT NULL,
+    steps TEXT NOT NULL,
+    PRIMARY KEY (repo, run_id, run_attempt, id)
+) STRICT;
+
+-- Typed run transitions (failed / stuck) for M8 Inbox consumption.
+CREATE TABLE actions_run_transition (
+    key TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    run_id INTEGER NOT NULL,
+    workflow_id INTEGER NOT NULL,
+    workflow_name TEXT NOT NULL,
+    run_name TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('failed', 'stuck')),
+    occurred_at INTEGER NOT NULL,
+    active INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    head_branch TEXT NOT NULL
+) STRICT;
+
+-- Pull requests (milestone 7). Closed and merged PRs stay readable by ID.
+CREATE TABLE pull_request (
+    node_id TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    repo_id TEXT NOT NULL DEFAULT '',
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    author_login TEXT NOT NULL,
+    author_avatar_url TEXT NOT NULL DEFAULT '',
+    author_is_bot INTEGER NOT NULL DEFAULT 0,
+    labels TEXT NOT NULL DEFAULT '[]',
+    state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')),
+    is_draft INTEGER NOT NULL DEFAULT 0,
+    head_oid TEXT NOT NULL DEFAULT '',
+    head_ref_name TEXT NOT NULL DEFAULT '',
+    head_ref_id TEXT,
+    head_repo TEXT,
+    head_repo_id TEXT,
+    base_ref_name TEXT NOT NULL DEFAULT '',
+    is_head_default_branch INTEGER NOT NULL DEFAULT 0,
+    head_branch_deleted INTEGER NOT NULL DEFAULT 0,
+    default_merge_method TEXT NOT NULL DEFAULT 'merge',
+    review_decision TEXT NOT NULL DEFAULT 'none',
+    requested_reviewers TEXT NOT NULL DEFAULT '[]',
+    check_rollup TEXT NOT NULL DEFAULT 'none',
+    merge_eligibility TEXT NOT NULL DEFAULT 'unknown',
+    url TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    merged_at TEXT,
+    closed_at TEXT,
+    UNIQUE (repo, number)
+) STRICT;
+
+CREATE INDEX pull_request_by_repo ON pull_request (repo, state, updated_at);
+
+-- Closing issue references for each PR (milestone 7).
+CREATE TABLE linked_pr (
+    issue_id TEXT NOT NULL,
+    pr_id TEXT NOT NULL,
+    PRIMARY KEY (issue_id, pr_id)
+) STRICT;
+
+CREATE INDEX linked_pr_by_pr ON linked_pr (pr_id);
+
+-- Reviews on a PR, tied to their reviewed commit OID.
+CREATE TABLE pr_review (
+    node_id TEXT PRIMARY KEY,
+    pr_id TEXT NOT NULL,
+    author_login TEXT NOT NULL,
+    author_avatar_url TEXT NOT NULL DEFAULT '',
+    author_is_bot INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    commit_oid TEXT NOT NULL DEFAULT '',
+    submitted_at TEXT NOT NULL DEFAULT ''
+) STRICT;
+
+CREATE INDEX pr_review_by_pr ON pr_review (pr_id, submitted_at);
+
+-- Conversation comments on a PR.
+CREATE TABLE pr_comment (
+    node_id TEXT PRIMARY KEY,
+    database_id INTEGER NOT NULL DEFAULT 0,
+    pr_id TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    author_login TEXT NOT NULL,
+    author_avatar_url TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX pr_comment_by_pr ON pr_comment (pr_id, created_at);
+
+-- Timeline events on a PR.
+CREATE TABLE pr_timeline (
+    node_id TEXT PRIMARY KEY,
+    pr_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    actor_login TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX pr_timeline_by_pr ON pr_timeline (pr_id, created_at);
+
+-- Changed files on a PR.
+CREATE TABLE pr_file (
+    pr_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    additions INTEGER NOT NULL DEFAULT 0,
+    deletions INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'modified',
+    PRIMARY KEY (pr_id, path)
+) STRICT;
+
+-- Check runs and commit statuses keyed by (repo, head_oid, context_key).
+-- A new head_oid detaches old checks immediately.
+CREATE TABLE check_context (
+    repo TEXT NOT NULL,
+    head_oid TEXT NOT NULL,
+    context_key TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('check_run', 'status_context')),
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    conclusion TEXT NOT NULL,
+    details_url TEXT,
+    provider TEXT NOT NULL DEFAULT '',
+    check_run_id INTEGER,
+    check_suite_id INTEGER,
+    actions_job TEXT,
+    step_info TEXT NOT NULL,
+    retry_capability TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (repo, head_oid, context_key)
+) STRICT;
+
+-- Typed facts emitted by PR and check readers for Milestone 8 (Inbox).
+CREATE TABLE pr_fact (
+    fact_key TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    occurred_at TEXT NOT NULL
+) STRICT;
+
+-- PR facts the Inbox already consumed (`inbox::producers`). Rebuilt with `pr_fact`, so a cache
+-- rebuild replays every fact once.
+CREATE TABLE inbox_fact_seen (
+    fact_key TEXT PRIMARY KEY
 ) STRICT;";
 
 /// `state.db` migrations, in order. `PRAGMA user_version` is the number already applied.
@@ -175,6 +478,40 @@ const STATE_MIGRATIONS: &[&str] = &[
         name TEXT PRIMARY KEY,
         kind TEXT NOT NULL,
         colors TEXT NOT NULL
+    ) STRICT;",
+    // Inbox local visibility (snooze deadlines and mute) and local-only alert read revisions
+    // (ADR-0003, Milestone 8). Survives cache rebuilds.
+    "CREATE TABLE notification_state (
+        state_key TEXT PRIMARY KEY,
+        snoozed_until_ms INTEGER,
+        muted INTEGER NOT NULL DEFAULT 0 CHECK (muted IN (0, 1))
+    ) STRICT;
+     CREATE TABLE inbox_local_read (
+        row_key TEXT PRIMARY KEY,
+        read_revision TEXT NOT NULL
+    ) STRICT;",
+    // Actions command acceptance status (milestone 9): kept separate from run state in cache.db.
+    "CREATE TABLE actions_command_status (
+        action_id INTEGER PRIMARY KEY,
+        repo TEXT NOT NULL,
+        workflow_id INTEGER,
+        run_id INTEGER,
+        attempt INTEGER,
+        kind TEXT NOT NULL,
+        state TEXT NOT NULL,
+        reason TEXT,
+        updated_at INTEGER NOT NULL
+    ) STRICT;",
+    // PR check failure episodes per (pr_id, head_oid) for the Inbox (milestone 8): repeated
+    // failing samples stay one occurrence and recovery then failure starts a new one. Moved here
+    // from cache.db so a cache rebuild never restarts the episode count, which would give a new
+    // failure the key (and the read state in `inbox_local_read`) of an old one.
+    "CREATE TABLE inbox_check_state (
+        pr_id TEXT NOT NULL,
+        head_oid TEXT NOT NULL,
+        active_occurrence TEXT,
+        episode INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (pr_id, head_oid)
     ) STRICT;",
 ];
 

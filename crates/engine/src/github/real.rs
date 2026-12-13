@@ -13,11 +13,15 @@
 //! engine knows a Project by its `node_id`. One GraphQL query per Project finds them, once per
 //! run (1 point), and the answer is kept in memory.
 
+mod actions;
 pub mod auth;
 mod batch;
 mod comment_writes;
 pub(crate) mod issue_fields;
+mod notifications;
 mod project_writes;
+mod prs;
+mod releases;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, RwLock};
@@ -36,7 +40,9 @@ use super::{
 };
 use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use super::{
-    CreatedProject, CreatedProjectQuery, FieldOptions, NewField, NewProject, RepositoryLink,
+    CreatedProject, CreatedProjectQuery, DeleteRefRequest, FieldOptions, MergePrRequest, NewField,
+    NewPrReview, NewProject, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
+    PullRequestsQuery, RepositoryLink, SubmittedPrReview,
 };
 use crate::clock::Timestamp;
 use crate::model::{
@@ -2682,6 +2688,254 @@ impl Github for RealGithub {
                 project_writes::parse_read_project(body, &project_id)
             })
         })
+    }
+
+    fn list_notifications(
+        &self,
+        query: super::NotificationsQuery,
+    ) -> BoxFuture<'_, Result<Metered<super::NotificationsResponse>, GithubError>> {
+        Box::pin(async move { self.list_notifications_impl(query).await })
+    }
+
+    fn mark_notification_read(
+        &self,
+        thread_id: &str,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        let thread_id = thread_id.to_string();
+        Box::pin(async move { self.mark_notification_read_impl(&thread_id).await })
+    }
+
+    fn list_releases(
+        &self,
+        query: super::ReleasesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::ReleasesPage>>, GithubError>> {
+        Box::pin(releases::list_releases(self, query))
+    }
+
+    fn list_tags(
+        &self,
+        query: super::TagsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::TagsPage>>, GithubError>> {
+        Box::pin(releases::list_tags(self, query))
+    }
+
+    fn list_milestones(
+        &self,
+        query: super::MilestonesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::MilestonesPage>>, GithubError>> {
+        Box::pin(releases::list_milestones(self, query))
+    }
+
+    fn compare_release_commits(
+        &self,
+        query: super::CompareCommitsQuery,
+    ) -> BoxFuture<'_, Result<Metered<super::CompareCommitsResult>, GithubError>> {
+        Box::pin(releases::compare_release_commits(self, query))
+    }
+
+    fn list_milestone_candidates(
+        &self,
+        query: super::MilestoneCandidatesQuery,
+    ) -> BoxFuture<'_, Result<Metered<Vec<crate::releases::MilestoneCandidate>>, GithubError>> {
+        Box::pin(releases::list_milestone_candidates(self, query))
+    }
+
+    fn generate_release_notes(
+        &self,
+        input: super::GenerateNotesInput,
+    ) -> BoxFuture<'_, Result<Metered<super::GeneratedNotesResponse>, GithubError>> {
+        Box::pin(releases::generate_release_notes(self, input))
+    }
+
+    fn create_release_draft(
+        &self,
+        draft: super::NewReleaseDraft,
+    ) -> BoxFuture<'_, Result<Metered<crate::releases::RemoteRelease>, GithubError>> {
+        Box::pin(releases::create_release_draft(self, draft))
+    }
+
+    fn update_release(
+        &self,
+        patch: super::ReleasePatch,
+    ) -> BoxFuture<'_, Result<Metered<crate::releases::RemoteRelease>, GithubError>> {
+        Box::pin(releases::update_release(self, patch))
+    }
+
+    fn get_release(
+        &self,
+        repo: RepoRef,
+        database_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<Option<crate::releases::RemoteRelease>>, GithubError>> {
+        Box::pin(releases::get_release(self, repo, database_id))
+    }
+
+    fn list_workflows(
+        &self,
+        query: super::WorkflowsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::WorkflowsPage>>, GithubError>> {
+        Box::pin(async move { self.actions_list_workflows(query).await })
+    }
+
+    fn list_workflow_runs(
+        &self,
+        query: super::WorkflowRunsQuery,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<super::WorkflowRunsPage>>, GithubError>> {
+        Box::pin(async move { self.actions_list_runs(query).await })
+    }
+
+    fn get_workflow_run(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<crate::actions::model::WorkflowRun>, GithubError>> {
+        Box::pin(async move { self.actions_get_run(repo, run_id).await })
+    }
+
+    fn list_run_jobs(
+        &self,
+        query: super::RunJobsQuery,
+    ) -> BoxFuture<'_, Result<Metered<super::RunJobsPage>, GithubError>> {
+        Box::pin(async move { self.actions_list_run_jobs(query).await })
+    }
+
+    fn get_workflow_file(
+        &self,
+        repo: RepoRef,
+        path: String,
+        git_ref: String,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>> {
+        Box::pin(async move { self.actions_get_workflow_file(repo, path, git_ref).await })
+    }
+
+    fn dispatch_workflow(
+        &self,
+        dispatch: super::WorkflowDispatchCall,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move { self.actions_dispatch_workflow(dispatch).await })
+    }
+
+    fn rerun_workflow_run(
+        &self,
+        rerun: super::RerunWorkflowCall,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move { self.actions_rerun_workflow_run(rerun).await })
+    }
+
+    fn cancel_workflow_run(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move { self.actions_cancel_workflow_run(repo, run_id).await })
+    }
+
+    fn get_job_log_redirect(
+        &self,
+        repo: RepoRef,
+        job_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>> {
+        Box::pin(async move { self.actions_get_job_log_redirect(repo, job_id).await })
+    }
+
+    fn head_signed_url(
+        &self,
+        signed_url: String,
+    ) -> BoxFuture<'_, Result<super::SignedHeadResponse, GithubError>> {
+        Box::pin(async move { self.actions_head_signed_url(signed_url).await })
+    }
+
+    fn get_signed_url_range(
+        &self,
+        signed_url: String,
+        start: u64,
+        end: u64,
+        max_bytes: u64,
+    ) -> BoxFuture<'_, Result<super::SignedRangeResponse, GithubError>> {
+        Box::pin(async move {
+            self.actions_get_signed_url_range(signed_url, start, end, max_bytes)
+                .await
+        })
+    }
+
+    fn list_pull_requests(
+        &self,
+        query: PullRequestsQuery,
+    ) -> BoxFuture<'_, Result<Metered<PullRequestsPage>, GithubError>> {
+        Box::pin(self.list_pull_requests_impl(query))
+    }
+
+    fn read_pr_head_checks(
+        &self,
+        pr_ids: Vec<String>,
+    ) -> BoxFuture<'_, Result<Metered<Vec<PrHeadChecks>>, GithubError>> {
+        Box::pin(self.read_pr_head_checks_impl(pr_ids))
+    }
+
+    fn read_pr_detail_collection(
+        &self,
+        query: PrDetailQuery,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailCollectionPage>, GithubError>> {
+        Box::pin(self.read_pr_detail_collection_impl(query))
+    }
+
+    fn read_actions_job_steps(
+        &self,
+        job: crate::prs::ActionsJobRef,
+    ) -> BoxFuture<'_, Result<Metered<Vec<crate::prs::FailedStep>>, GithubError>> {
+        Box::pin(self.read_actions_job_steps_impl(job))
+    }
+
+    fn add_pr_comment(
+        &self,
+        pr_id: String,
+        body: String,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::PrComment>, GithubError>> {
+        Box::pin(self.add_pr_comment_impl(pr_id, body))
+    }
+
+    fn submit_pr_review(
+        &self,
+        review: NewPrReview,
+    ) -> BoxFuture<'_, Result<Metered<SubmittedPrReview>, GithubError>> {
+        Box::pin(self.submit_pr_review_impl(review))
+    }
+
+    fn set_pr_draft(
+        &self,
+        pr_id: String,
+        is_draft: bool,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>> {
+        Box::pin(self.set_pr_draft_impl(pr_id, is_draft))
+    }
+
+    fn rerun_failed_actions_jobs(
+        &self,
+        repo: RepoRef,
+        run_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(self.rerun_failed_actions_jobs_impl(repo, run_id))
+    }
+
+    fn rerequest_check_suite(
+        &self,
+        repo: RepoRef,
+        check_suite_id: u64,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(self.rerequest_check_suite_impl(repo, check_suite_id))
+    }
+
+    fn merge_pr(
+        &self,
+        req: MergePrRequest,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>> {
+        Box::pin(self.merge_pr_impl(req))
+    }
+
+    fn delete_pr_branch(
+        &self,
+        req: DeleteRefRequest,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(self.delete_pr_branch_impl(req))
     }
 }
 

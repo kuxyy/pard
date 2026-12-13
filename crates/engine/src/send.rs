@@ -32,7 +32,10 @@
 
 pub(crate) mod batch;
 pub(crate) mod comments;
+pub(crate) mod notifications;
 pub(crate) mod projects;
+pub(crate) mod prs;
+pub(crate) mod releases;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -194,6 +197,32 @@ pub(crate) enum Mutation {
     CreateField(projects::NewField),
     /// Links a repository to a Project.
     LinkRepository(projects::Link),
+    /// Marks a GitHub notification thread read (`PATCH /notifications/threads/{id}`).
+    MarkThreadRead {
+        key: String,
+        thread_id: String,
+        observed_revision: String,
+    },
+    /// Creates a remote release draft (`draft=true`, M10).
+    CreateReleaseDraft(releases::CreateDraft),
+    /// Edits changed fields of a release draft (M10).
+    EditReleaseDraft(releases::EditDraft),
+    /// Explicitly publishes a release draft (`draft=false`, M10).
+    PublishRelease(releases::PublishDraft),
+    /// Actions control command (dispatch, re-run, cancel).
+    Actions(crate::actions::send::ActionsMutation),
+    /// Posts a comment on a pull request (`send::prs`).
+    PostPrComment(prs::PostPrComment),
+    /// Submits an approve or request-changes review on a pull request (`send::prs`).
+    SubmitPrReview(prs::SubmitPrReview),
+    /// Converts a PR to draft or marks it ready for review (`send::prs`).
+    SetPrDraft(prs::SetPrDraft),
+    /// Retries failed jobs of an Actions run or re-requests a check suite (`send::prs`).
+    RetryFailedCheck(prs::RetryFailedCheck),
+    /// Merges a pull request with expected head OID precondition (`send::prs`).
+    MergePr(prs::MergePr),
+    /// Deletes a merged PR's head branch (`send::prs`).
+    DeletePrBranch(prs::DeletePrBranch),
 }
 
 impl Mutation {
@@ -217,6 +246,29 @@ impl Mutation {
             | Mutation::AddIssueAssignees { issue_id, .. }
             | Mutation::RemoveIssueAssignees { issue_id, .. }
             | Mutation::CreateIssue { issue_id, .. } => Some(issue_id),
+            _ => None,
+        }
+    }
+
+    /// The release it creates, edits or publishes (M10).
+    pub(crate) fn release_id(&self) -> Option<&str> {
+        match self {
+            Mutation::CreateReleaseDraft(c) => Some(&c.temporary_id),
+            Mutation::EditReleaseDraft(e) => Some(&e.release_id),
+            Mutation::PublishRelease(p) => Some(&p.release_id),
+            _ => None,
+        }
+    }
+
+    /// The pull request it changes, if any.
+    pub(crate) fn pr_id(&self) -> Option<&str> {
+        match self {
+            Mutation::PostPrComment(m) => Some(&m.pr_id),
+            Mutation::SubmitPrReview(m) => Some(&m.pr_id),
+            Mutation::SetPrDraft(m) => Some(&m.pr_id),
+            Mutation::RetryFailedCheck(m) => Some(&m.pr_id),
+            Mutation::MergePr(m) => Some(&m.pr_id),
+            Mutation::DeletePrBranch(m) => Some(&m.pr_id),
             _ => None,
         }
     }
@@ -305,6 +357,16 @@ impl Mutation {
                 | Mutation::PostComment(_)
                 | Mutation::CreateProject(_)
                 | Mutation::CreateField(_)
+                | Mutation::CreateReleaseDraft(_)
+                | Mutation::PublishRelease(_)
+                | Mutation::PostPrComment(_)
+                | Mutation::SubmitPrReview(_)
+                | Mutation::RetryFailedCheck(_)
+                | Mutation::MergePr(_)
+                | Mutation::Actions(
+                    crate::actions::send::ActionsMutation::DispatchWorkflow { .. }
+                        | crate::actions::send::ActionsMutation::RerunWorkflowRun { .. }
+                )
         )
     }
 
@@ -432,7 +494,18 @@ impl Mutation {
             | Mutation::CreateProject(_)
             | Mutation::SetFieldOptions(_)
             | Mutation::CreateField(_)
-            | Mutation::LinkRepository(_) => {}
+            | Mutation::LinkRepository(_)
+            | Mutation::MarkThreadRead { .. }
+            | Mutation::CreateReleaseDraft(_)
+            | Mutation::EditReleaseDraft(_)
+            | Mutation::PublishRelease(_)
+            | Mutation::Actions(_)
+            | Mutation::PostPrComment(_)
+            | Mutation::SubmitPrReview(_)
+            | Mutation::SetPrDraft(_)
+            | Mutation::RetryFailedCheck(_)
+            | Mutation::MergePr(_)
+            | Mutation::DeletePrBranch(_) => {}
         }
         Some(renamed)
     }
@@ -567,6 +640,83 @@ pub enum Action {
         project_id: String,
         field: projects::MissingField,
     },
+    /// Marks an inbox row read: queues `PATCH /notifications/threads/{id}` for a GitHub thread,
+    /// or stores the observed read revision in `state.db` for a local-only alert.
+    MarkInboxRead {
+        key: String,
+        observed_revision: String,
+    },
+    /// Snoozes a thread or local subject/reason `state_key` until a future UTC deadline (`until_ms`).
+    SnoozeInbox { state_key: String, until_ms: i64 },
+    /// Clears a snooze on `state_key` (undo snooze).
+    UnsnoozeInbox { state_key: String },
+    /// Mutes a thread or local subject/reason `state_key` until unmuted, hiding future occurrences.
+    MuteInbox { state_key: String },
+    /// Unmutes a previously muted `state_key`.
+    UnmuteInbox { state_key: String },
+    /// Creates a remote release draft (`draft=true`, M10).
+    CreateReleaseDraft {
+        temporary_id: String,
+        repo: RepoRef,
+        tag_name: String,
+        target_commitish: String,
+        name: String,
+        body: String,
+        prerelease: bool,
+    },
+    /// Patches only changed fields of a release draft (M10).
+    EditReleaseDraft {
+        release_id: String,
+        tag_name: Option<String>,
+        target_commitish: Option<String>,
+        name: Option<String>,
+        body: Option<String>,
+        prerelease: Option<bool>,
+    },
+    /// Explicitly publishes a saved release draft (`draft=false`, M10).
+    PublishRelease {
+        release_id: String,
+        reviewed_revision: String,
+        expected_target_oid: Option<String>,
+    },
+    /// Discards a local/refused release draft and its unsent state (M10).
+    DiscardReleaseDraft { repo: RepoRef, release_id: String },
+    /// Posts a conversation comment on a pull request.
+    PostPrComment {
+        pr_id: String,
+        local_id: String,
+        body: String,
+    },
+    /// Submits an approve or request-changes review on a pull request.
+    SubmitPrReview {
+        pr_id: String,
+        local_id: String,
+        head_oid: String,
+        event: crate::prs::ReviewEvent,
+        body: String,
+    },
+    /// Converts a pull request to draft or marks it ready for review.
+    SetPrDraft { pr_id: String, is_draft: bool },
+    /// Retries a supported failed check (Actions run failed jobs or check suite re-request).
+    RetryFailedCheck {
+        pr_id: String,
+        head_oid: String,
+        target: crate::prs::RetryCheckTarget,
+    },
+    /// Merges a pull request with expected head OID precondition and optional merge method.
+    MergePr {
+        pr_id: String,
+        expected_head_oid: String,
+        method: Option<crate::prs::MergeMethod>,
+    },
+    /// Deletes a merged PR's head branch on a separate request.
+    DeletePrBranch {
+        pr_id: String,
+        head_repo: RepoRef,
+        head_ref_id: String,
+        head_ref_name: String,
+        expected_head_oid: String,
+    },
 }
 
 /// Why an action was not taken. Nothing was queued.
@@ -609,10 +759,18 @@ pub enum ActionError {
     NoRepository,
     #[error("this Project already has a {0} field")]
     FieldExists(String),
+    #[error("{0}")]
+    Invalid(String),
     #[error("the Project is not created on GitHub yet; try again once it is")]
     ProjectNotCreatedYet(String),
     #[error("{0} cannot be both added and removed in the same action")]
     ConflictingChange(String),
+    #[error("the release {0} is not in the local copy")]
+    UnknownRelease(String),
+    #[error("{0}")]
+    InvalidRelease(String),
+    #[error("{0}")]
+    NotFound(String),
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -1453,15 +1611,30 @@ pub(crate) fn refused_create(
 
 /// Sends again every entry a crash or a database error left `unknown` whose mutation is
 /// idempotent, in its place in the queue. Runs on open, after `write_queue::recover`, and at the
-/// start of every send. An `unknown` create stays: it is looked up first.
-pub(crate) fn resume(storage: &Storage) -> Result<(), DbError> {
-    let ids = write_queue::entries(&storage.state)?
-        .into_iter()
-        .filter(|e| e.state == write_queue::EntryState::Unknown)
-        .filter(|e| Mutation::parse(&e.payload).is_some_and(|m| m.is_idempotent()))
-        .map(|e| e.id)
-        .collect();
-    write_queue::resend(&storage.state, ids)
+/// start of every send. An `unknown` create stays: it is looked up first. An `unknown` Actions
+/// command is never sent again: it leaves the queue with an unknown outcome
+/// (`actions::send::settle_lost`), and the commands whose status changed are returned. Any
+/// other write that is not idempotent stays `unknown` for `send_each`, which refuses it with an
+/// unknown outcome instead of sending it again.
+pub(crate) fn resume(storage: &Storage, now: Option<Timestamp>) -> Result<Changed, DbError> {
+    let entries = write_queue::entries(&storage.state)?;
+    let mut ids = Vec::new();
+    let mut changed = Changed::default();
+    for entry in entries {
+        if entry.state != write_queue::EntryState::Unknown {
+            continue;
+        }
+        match Mutation::parse(&entry.payload) {
+            Some(Mutation::Actions(_)) => {
+                // Actions commands whose response was lost on crash are never auto-replayed.
+                changed.extend(crate::actions::send::settle_lost(storage, entry.id, now)?);
+            }
+            Some(m) if m.is_idempotent() => ids.push(entry.id),
+            _ => {}
+        }
+    }
+    write_queue::resend(&storage.state, ids)?;
+    Ok(changed)
 }
 
 /// What one [`send_due`] did.
@@ -1692,6 +1865,25 @@ pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Ans
         | Mutation::LinkRepository(_) => Err(GithubError::Unexpected(
             "a Project write is sent by send::projects".into(),
         )),
+        Mutation::MarkThreadRead { .. } => Err(GithubError::Unexpected(
+            "a notification write is sent by send::notifications".into(),
+        )),
+        Mutation::CreateReleaseDraft(_)
+        | Mutation::EditReleaseDraft(_)
+        | Mutation::PublishRelease(_) => Err(GithubError::Unexpected(
+            "a release write is sent by send::releases".into(),
+        )),
+        Mutation::Actions(_) => Err(GithubError::Unexpected(
+            "an Actions command is sent by actions::send".into(),
+        )),
+        Mutation::PostPrComment(_)
+        | Mutation::SubmitPrReview(_)
+        | Mutation::SetPrDraft(_)
+        | Mutation::RetryFailedCheck(_)
+        | Mutation::MergePr(_)
+        | Mutation::DeletePrBranch(_) => Err(GithubError::Unexpected(
+            "a PR write is sent by send::prs".into(),
+        )),
     }
 }
 
@@ -1707,7 +1899,7 @@ async fn send_each(
     for response in finished {
         sent.changed.extend(response.changed());
     }
-    resume(storage)?;
+    sent.changed.extend(resume(storage, Some(now))?);
     loop {
         if let Some(until) = budget.write_held_until(now) {
             sent.next_wake = Some(until);
@@ -1742,9 +1934,17 @@ async fn send_each(
                     let entry = Sending { id, attempts, now };
                     comments::look_up(github, storage, budget, sent, entry, post).await?
                 }
+                Mutation::PostPrComment(post) => {
+                    let entry = Sending { id, attempts, now };
+                    prs::look_up(github, storage, budget, sent, entry, post).await?
+                }
                 project @ (Mutation::CreateProject(_) | Mutation::CreateField(_)) => {
                     let entry = Sending { id, attempts, now };
                     projects::look_up(github, storage, budget, sent, entry, project).await?
+                }
+                rel @ (Mutation::CreateReleaseDraft(_) | Mutation::PublishRelease(_)) => {
+                    let entry = Sending { id, attempts, now };
+                    releases::look_up(github, storage, budget, sent, entry, rel).await?
                 }
                 Mutation::CreateIssue { .. } => {
                     if look_up(github, storage, now, budget, sent, id, &payload, attempts).await? {
@@ -1753,6 +1953,20 @@ async fn send_each(
                         Flow::Stop
                     }
                 }
+                // An Actions command is never sent again: a dispatch or a re-run that reached
+                // GitHub would start a second run. Its outcome is shown as unknown.
+                Mutation::Actions(_) => {
+                    let changed = crate::actions::send::settle_lost(storage, id, Some(now))?;
+                    sent.changed.extend(changed);
+                    Flow::Next
+                }
+                // A review, a check retry or a merge that may have reached GitHub is not sent
+                // again either: the entry is refused with an unknown outcome, so the user checks
+                // the pull request and decides. Refusing it (not parking it) keeps the queue
+                // moving.
+                Mutation::SubmitPrReview(ref m) => lost_pr_write(storage, sent, id, &m.pr_id)?,
+                Mutation::RetryFailedCheck(ref m) => lost_pr_write(storage, sent, id, &m.pr_id)?,
+                Mutation::MergePr(ref m) => lost_pr_write(storage, sent, id, &m.pr_id)?,
                 // Only a create or a post stays `unknown` (`resume`); anything else is safe to
                 // send again.
                 _ => {
@@ -1782,6 +1996,81 @@ async fn send_each(
             | Mutation::LinkRepository(_)) => {
                 projects::send(github, storage, budget, sent, entry, project).await?
             }
+            Mutation::MarkThreadRead {
+                key,
+                thread_id,
+                observed_revision,
+            } => {
+                let mark = notifications::MarkRead {
+                    key,
+                    thread_id,
+                    observed_revision,
+                };
+                notifications::send_mark_read(github, storage, budget, sent, entry, mark).await?
+            }
+            rel @ (Mutation::CreateReleaseDraft(_)
+            | Mutation::EditReleaseDraft(_)
+            | Mutation::PublishRelease(_)) => {
+                releases::send(github, storage, budget, sent, entry, rel).await?
+            }
+            Mutation::Actions(actions_mut) => {
+                match crate::actions::send::send_actions_mutation(
+                    github,
+                    storage,
+                    entry.id,
+                    &actions_mut,
+                    entry.now,
+                )
+                .await?
+                {
+                    crate::actions::send::ActionsSendOutcome::Accepted { usage, changed } => {
+                        after_write(github, budget, entry.now, sent);
+                        spend(budget, entry.now, sent, usage);
+                        sent.changed.extend(changed);
+                        Flow::Next
+                    }
+                    crate::actions::send::ActionsSendOutcome::Rejected { usage, changed } => {
+                        if usage != Usage::NONE {
+                            after_write(github, budget, entry.now, sent);
+                            spend(budget, entry.now, sent, usage);
+                        }
+                        sent.changed.extend(changed);
+                        Flow::Next
+                    }
+                    crate::actions::send::ActionsSendOutcome::Unknown { changed } => {
+                        sent.changed.extend(changed);
+                        Flow::Next
+                    }
+                    crate::actions::send::ActionsSendOutcome::Retry { err } => {
+                        after_write(github, budget, entry.now, sent);
+                        match classify_idempotent(&err, entry.now, entry.attempts) {
+                            Outcome::Rejected(reason) => {
+                                crate::actions::storage::settle_command(
+                                    &storage.state,
+                                    entry.id,
+                                    crate::actions::storage::QueueSettle::Reject,
+                                    crate::actions::model::ActionsCommandState::Rejected { reason },
+                                    Some(entry.now),
+                                )?;
+                                sent.changed.actions_commands.push(entry.id.0.to_string());
+                                Flow::Next
+                            }
+                            Outcome::Retry {
+                                not_before,
+                                attempts,
+                            } => retry(storage, sent, entry, err, not_before, attempts)?,
+                        }
+                    }
+                }
+            }
+            pr @ (Mutation::PostPrComment(_)
+            | Mutation::SubmitPrReview(_)
+            | Mutation::SetPrDraft(_)
+            | Mutation::RetryFailedCheck(_)
+            | Mutation::MergePr(_)
+            | Mutation::DeletePrBranch(_)) => {
+                prs::send(github, storage, budget, sent, entry, pr).await?
+            }
             other if batch::is_batchable(&other) => {
                 batch::send_batch(github, storage, budget, sent, entry, other).await?
             }
@@ -1794,6 +2083,22 @@ async fn send_each(
             return Ok(());
         }
     }
+}
+
+/// The reason a non-idempotent PR write found `unknown` is refused with.
+pub(crate) const LOST_PR_WRITE_REASON: &str = "The app stopped while sending this change; it may have reached GitHub. Check the pull request before trying again.";
+
+/// A PR write that must not be sent twice was found `unknown`: it is refused with an unknown
+/// outcome instead of being sent again, and its pull request is told to show it.
+fn lost_pr_write(
+    storage: &Storage,
+    sent: &mut Sent,
+    id: MutationId,
+    pr_id: &str,
+) -> Result<Flow, DbError> {
+    write_queue::reject(&storage.state, id, LOST_PR_WRITE_REASON.into())?;
+    sent.changed.pull_requests.push(pr_id.to_string());
+    Ok(Flow::Next)
 }
 
 /// The entry being sent: its id, how many sends failed before, and the time of this `advance`.
@@ -2372,7 +2677,18 @@ pub(super) fn settled_without_sending(
         | Mutation::CreateProject(_)
         | Mutation::SetFieldOptions(_)
         | Mutation::CreateField(_)
-        | Mutation::LinkRepository(_) => return Ok(false),
+        | Mutation::LinkRepository(_)
+        | Mutation::MarkThreadRead { .. }
+        | Mutation::CreateReleaseDraft(_)
+        | Mutation::EditReleaseDraft(_)
+        | Mutation::PublishRelease(_)
+        | Mutation::Actions(_)
+        | Mutation::PostPrComment(_)
+        | Mutation::SubmitPrReview(_)
+        | Mutation::SetPrDraft(_)
+        | Mutation::RetryFailedCheck(_)
+        | Mutation::MergePr(_)
+        | Mutation::DeletePrBranch(_) => return Ok(false),
     };
     if remote == mutation.target_text() {
         write_queue::remove(&storage.state, id)?;

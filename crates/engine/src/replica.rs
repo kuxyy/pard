@@ -7,6 +7,8 @@
 pub(crate) mod comment_overlay;
 pub(crate) mod overlay;
 pub(crate) mod projects;
+pub(crate) mod prs;
+pub(crate) mod releases;
 pub(crate) mod write_queue;
 
 use std::collections::HashMap;
@@ -32,11 +34,37 @@ pub struct Changed {
     pub projects: Vec<String>,
     /// Issue comments written or edited.
     pub comments: Vec<String>,
+    /// Inbox row keys whose thread, alert, read state or visibility changed.
+    pub inbox: Vec<String>,
+    /// Pull requests read, updated, or whose checks/reviews/comments changed.
+    pub pull_requests: Vec<String>,
     /// Issues created in pard that GitHub confirmed: the temporary `node_id` they were shown
     /// with, and GitHub's. Both are also in `issues`.
     pub created: Vec<Created>,
     /// Projects created in pard that GitHub confirmed. Both ids are also in `projects`.
     pub created_projects: Vec<crate::send::projects::ProjectCreated>,
+    /// Releases created, edited, published or synced (M10).
+    pub releases: Vec<String>,
+    /// Git tags synced or updated, as `owner/name:tag_name` keys (M10).
+    pub tags: Vec<String>,
+    /// Repository milestones synced or updated (M10).
+    pub milestones: Vec<String>,
+    /// On-demand release comparison cache keys updated (M10).
+    pub release_comparisons: Vec<String>,
+    /// On-demand generate-notes request ids updated (M10).
+    pub release_notes: Vec<String>,
+    /// Local release drafts confirmed by GitHub (temporary id -> real node_id / database_id).
+    pub created_releases: Vec<crate::releases::ReleaseCreated>,
+    /// Typed release lifecycle transitions for M8 (Inbox).
+    pub release_transitions: Vec<crate::releases::ReleaseTransition>,
+    /// Actions workflows (`repo:id`) that were read or updated.
+    pub actions_workflows: Vec<String>,
+    /// Actions workflow runs (`repo:run_id`) that were read or updated.
+    pub actions_runs: Vec<String>,
+    /// Actions command statuses (`action_id`) that changed.
+    pub actions_commands: Vec<String>,
+    /// Actions run transitions (failed / stuck) for M8 Inbox.
+    pub actions_transitions: Vec<String>,
 }
 
 /// An issue created in pard took GitHub's `node_id` (ADR-0008 decision 2).
@@ -60,6 +88,28 @@ pub enum Entity {
     Projects,
     /// Comment `node_id`s written or edited: fetch them as comments.
     Comments,
+    /// Inbox row keys whose thread, alert, read state or visibility changed.
+    Inbox,
+    /// Release `node_id`s: fetch them as releases (M10).
+    Releases,
+    /// Tag keys (`owner/name:tag`): fetch them as tags (M10).
+    Tags,
+    /// Milestone `node_id`s: fetch them as milestones (M10).
+    Milestones,
+    /// Release comparison cache keys updated by `advance` (M10).
+    ReleaseComparisons,
+    /// Generate-notes request ids updated by `advance` (M10).
+    ReleaseNotes,
+    /// Actions workflows (`repo:id`).
+    ActionsWorkflows,
+    /// Actions runs (`repo:run_id`).
+    ActionsRuns,
+    /// Actions command acceptance statuses (`action_id`).
+    ActionsCommands,
+    /// Actions run transitions (failed / stuck) for M8 Inbox.
+    ActionsTransitions,
+    /// Pull request `node_id`s read or updated: fetch them as pull requests.
+    PullRequests,
 }
 
 impl Changed {
@@ -71,6 +121,23 @@ impl Changed {
             (Entity::Comments, self.comments.as_slice()),
             (Entity::ProjectItems, self.project_items.as_slice()),
             (Entity::Links, self.links.as_slice()),
+            (Entity::Inbox, self.inbox.as_slice()),
+            (Entity::Releases, self.releases.as_slice()),
+            (Entity::Tags, self.tags.as_slice()),
+            (Entity::Milestones, self.milestones.as_slice()),
+            (
+                Entity::ReleaseComparisons,
+                self.release_comparisons.as_slice(),
+            ),
+            (Entity::ReleaseNotes, self.release_notes.as_slice()),
+            (Entity::ActionsWorkflows, self.actions_workflows.as_slice()),
+            (Entity::ActionsRuns, self.actions_runs.as_slice()),
+            (Entity::ActionsCommands, self.actions_commands.as_slice()),
+            (
+                Entity::ActionsTransitions,
+                self.actions_transitions.as_slice(),
+            ),
+            (Entity::PullRequests, self.pull_requests.as_slice()),
         ]
         .into_iter()
         .filter(|(_, ids)| !ids.is_empty())
@@ -82,8 +149,21 @@ impl Changed {
             && self.links.is_empty()
             && self.projects.is_empty()
             && self.comments.is_empty()
+            && self.inbox.is_empty()
+            && self.pull_requests.is_empty()
             && self.created.is_empty()
             && self.created_projects.is_empty()
+            && self.releases.is_empty()
+            && self.tags.is_empty()
+            && self.milestones.is_empty()
+            && self.release_comparisons.is_empty()
+            && self.release_notes.is_empty()
+            && self.created_releases.is_empty()
+            && self.release_transitions.is_empty()
+            && self.actions_workflows.is_empty()
+            && self.actions_runs.is_empty()
+            && self.actions_commands.is_empty()
+            && self.actions_transitions.is_empty()
     }
 
     /// Keeps each id once per entity, in first-seen order.
@@ -94,6 +174,17 @@ impl Changed {
             &mut self.links,
             &mut self.projects,
             &mut self.comments,
+            &mut self.inbox,
+            &mut self.releases,
+            &mut self.tags,
+            &mut self.milestones,
+            &mut self.release_comparisons,
+            &mut self.release_notes,
+            &mut self.actions_workflows,
+            &mut self.actions_runs,
+            &mut self.actions_commands,
+            &mut self.actions_transitions,
+            &mut self.pull_requests,
         ] {
             let mut seen = std::collections::HashSet::new();
             ids.retain(|id| seen.insert(id.clone()));
@@ -103,6 +194,9 @@ impl Changed {
         let mut seen = std::collections::HashSet::new();
         self.created_projects
             .retain(|c| seen.insert(c.temporary_id.clone()));
+        let mut seen = std::collections::HashSet::new();
+        self.created_releases
+            .retain(|c| seen.insert(c.temporary_id.clone()));
     }
 
     pub(crate) fn extend(&mut self, other: Changed) {
@@ -111,8 +205,21 @@ impl Changed {
         self.links.extend(other.links);
         self.projects.extend(other.projects);
         self.comments.extend(other.comments);
+        self.inbox.extend(other.inbox);
+        self.pull_requests.extend(other.pull_requests);
         self.created.extend(other.created);
         self.created_projects.extend(other.created_projects);
+        self.releases.extend(other.releases);
+        self.tags.extend(other.tags);
+        self.milestones.extend(other.milestones);
+        self.release_comparisons.extend(other.release_comparisons);
+        self.release_notes.extend(other.release_notes);
+        self.created_releases.extend(other.created_releases);
+        self.release_transitions.extend(other.release_transitions);
+        self.actions_workflows.extend(other.actions_workflows);
+        self.actions_runs.extend(other.actions_runs);
+        self.actions_commands.extend(other.actions_commands);
+        self.actions_transitions.extend(other.actions_transitions);
     }
 }
 
@@ -939,8 +1046,9 @@ mod tests {
             links: twice(&["I_3"]),
             projects: twice(&["PVT_1"]),
             comments: twice(&["IC_1", "IC_2"]),
-            created: vec![],
-            created_projects: vec![],
+            inbox: twice(&["101"]),
+            pull_requests: twice(&["PR_1"]),
+            ..Changed::default()
         };
 
         changed.dedup();
@@ -953,8 +1061,9 @@ mod tests {
                 links: vec!["I_3".into()],
                 projects: vec!["PVT_1".into()],
                 comments: vec!["IC_1".into(), "IC_2".into()],
-                created: vec![],
-                created_projects: vec![],
+                inbox: vec!["101".into()],
+                pull_requests: vec!["PR_1".into()],
+                ..Changed::default()
             }
         );
     }

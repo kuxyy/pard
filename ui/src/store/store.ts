@@ -1,10 +1,19 @@
 import type {
+  ActionsCommandStatusView_Serialize,
+  ActionsRunTransitionView,
+  ActionsRunView_Serialize,
+  ActionsWorkflowView,
   CommentView_Serialize,
   Entity,
+  InboxItemView_Serialize,
   IssueView_Serialize,
   ProjectItemView_Serialize,
   ProjectView_Serialize,
+  ReleaseView_Serialize,
+  RepoMilestoneView_Serialize,
+  PullRequestSummaryView_Serialize,
   SnapshotView_Serialize,
+  TagView,
 } from "../ipc/bindings.ts";
 
 /** An issue, as the engine sends it. */
@@ -12,9 +21,28 @@ export type Issue = IssueView_Serialize;
 export type ProjectItem = ProjectItemView_Serialize;
 /** A chosen Project: its fields, the mapping of status, priority and cycle, and their options. */
 export type Project = ProjectView_Serialize;
-export type Snapshot = SnapshotView_Serialize;
+type Optional = "inbox" | "releases" | "tags" | "milestones" | "pull_requests";
+/**
+ * What `snapshot` and `fetch` answer. `inbox`, the M10 arrays and `pull_requests` are optional here so a snapshot
+ * built by a test, or a later milestone's snapshot field, does not have to name every entity.
+ */
+export type Snapshot = Omit<SnapshotView_Serialize, Optional> & Partial<Pick<SnapshotView_Serialize, Optional>>;
+/** An Inbox row: a GitHub notification thread or one of the app's own alerts. */
+export type InboxItem = InboxItemView_Serialize;
 /** A comment on an issue; its issue is `repo` and `issue_number`. */
 export type Comment = CommentView_Serialize;
+/** A GitHub release (draft or published) in a chosen repository (M10). */
+export type Release = ReleaseView_Serialize;
+/** A git tag resolved to a commit OID (M10). */
+export type Tag = TagView;
+/** A GitHub milestone in a chosen repository (M10). */
+export type RepoMilestone = RepoMilestoneView_Serialize;
+export type ActionsWorkflow = ActionsWorkflowView;
+export type ActionsRun = ActionsRunView_Serialize;
+export type ActionsCommandStatus = ActionsCommandStatusView_Serialize;
+export type ActionsRunTransition = ActionsRunTransitionView;
+/** A pull request summary: open ones carry their group; closed and merged ones stay by id. */
+export type PullRequest = PullRequestSummaryView_Serialize;
 
 /**
  * The workspace entities in memory (ADR-0006): loaded once from the engine's `snapshot`, then
@@ -31,9 +59,41 @@ export interface Store {
   readonly projects: ReadonlyMap<string, Project>;
   /** By `node_id`; read them by issue with `commentsOfIssue`. */
   readonly comments: ReadonlyMap<string, Comment>;
+  /** By row `key`; read them newest first with `inboxRows` (screens/inbox.ts). */
+  readonly inbox: ReadonlyMap<string, InboxItem>;
+  /** By `node_id` (M10). */
+  readonly releases: ReadonlyMap<string, Release>;
+  /** By `key` (`owner/name:tag`, M10). */
+  readonly tags: ReadonlyMap<string, Tag>;
+  /** By `node_id` (M10). */
+  readonly milestones: ReadonlyMap<string, RepoMilestone>;
+  /** Actions workflows keyed by `repo:id`. */
+  readonly actionsWorkflows: ReadonlyMap<string, ActionsWorkflow>;
+  /** Actions runs keyed by `repo:id`. */
+  readonly actionsRuns: ReadonlyMap<string, ActionsRun>;
+  /** Actions command acceptance statuses keyed by `action_id`. */
+  readonly actionsCommands: ReadonlyMap<string, ActionsCommandStatus>;
+  /** Actions run transitions keyed by `key`. */
+  readonly actionsTransitions: ReadonlyMap<string, ActionsRunTransition>;
+  /** By `node_id`, most recently updated first for what the snapshot loaded. */
+  readonly pullRequests: ReadonlyMap<string, PullRequest>;
 }
 
-export const EMPTY_STORE: Store = { issues: new Map(), items: new Map(), projects: new Map(), comments: new Map() };
+export const EMPTY_STORE: Store = {
+  issues: new Map(),
+  items: new Map(),
+  projects: new Map(),
+  comments: new Map(),
+  inbox: new Map(),
+  releases: new Map(),
+  tags: new Map(),
+  milestones: new Map(),
+  actionsWorkflows: new Map(),
+  actionsRuns: new Map(),
+  actionsCommands: new Map(),
+  actionsTransitions: new Map(),
+  pullRequests: new Map(),
+};
 
 /** A store with exactly what the snapshot holds. */
 export function loadStore(snapshot: Snapshot): Store {
@@ -42,6 +102,15 @@ export function loadStore(snapshot: Snapshot): Store {
     items: new Map(snapshot.project_items.map((p) => [p.node_id, p])),
     projects: new Map(snapshot.projects.map((p) => [p.id, p])),
     comments: new Map(snapshot.comments.map((c) => [c.node_id, c])),
+    inbox: new Map((snapshot.inbox ?? []).map((i) => [i.key, i])),
+    releases: new Map((snapshot.releases ?? []).map((r) => [r.node_id, r])),
+    tags: new Map((snapshot.tags ?? []).map((t) => [t.key, t])),
+    milestones: new Map((snapshot.milestones ?? []).map((m) => [m.node_id, m])),
+    actionsWorkflows: new Map((snapshot.actions_workflows ?? []).map((w) => [`${w.repo}:${w.id}`, w])),
+    actionsRuns: new Map((snapshot.actions_runs ?? []).map((r) => [`${r.repo}:${r.id}`, r])),
+    actionsCommands: new Map((snapshot.actions_commands ?? []).map((c) => [c.action_id, c])),
+    actionsTransitions: new Map((snapshot.actions_transitions ?? []).map((t) => [t.key, t])),
+    pullRequests: new Map((snapshot.pull_requests ?? []).map((p) => [p.node_id, p])),
   };
 }
 
@@ -49,7 +118,7 @@ export function loadStore(snapshot: Snapshot): Store {
  * Applies the answer of `fetch(entity, ids)`: every id the answer holds is inserted or replaced,
  * and every id it left out is dropped (the engine leaves out what is no longer in the chosen
  * sources). `Issues` and `Links` name issues; `ProjectItems` names Project items; `Projects`
- * names Projects, by `id`; `Comments` names comments.
+ * names Projects, by `id`; `Comments` names comments; `Inbox` names Inbox rows, by `key`.
  */
 export function applyFetched(store: Store, entity: Entity, ids: readonly string[], fetched: Snapshot): Store {
   switch (entity) {
@@ -62,6 +131,42 @@ export function applyFetched(store: Store, entity: Entity, ids: readonly string[
       return { ...store, issues: patch(store.issues, ids, fetched.issues, (i) => i.node_id) };
     case "Comments":
       return { ...store, comments: patch(store.comments, ids, fetched.comments, (c) => c.node_id) };
+    case "Inbox":
+      return { ...store, inbox: patch(store.inbox, ids, fetched.inbox ?? [], (i) => i.key) };
+    case "Releases":
+      return { ...store, releases: patch(store.releases, ids, fetched.releases ?? [], (r) => r.node_id) };
+    case "Tags":
+      return { ...store, tags: patch(store.tags, ids, fetched.tags ?? [], (t) => t.key) };
+    case "Milestones":
+      return { ...store, milestones: patch(store.milestones, ids, fetched.milestones ?? [], (m) => m.node_id) };
+    case "ReleaseComparisons":
+    case "ReleaseNotes":
+      return store;
+    case "ActionsWorkflows":
+      return {
+        ...store,
+        actionsWorkflows: patch(store.actionsWorkflows, ids, fetched.actions_workflows ?? [], (w) => `${w.repo}:${w.id}`),
+      };
+    case "ActionsRuns":
+      return {
+        ...store,
+        actionsRuns: patch(store.actionsRuns, ids, fetched.actions_runs ?? [], (r) => `${r.repo}:${r.id}`),
+      };
+    case "ActionsCommands":
+      return {
+        ...store,
+        actionsCommands: patch(store.actionsCommands, ids, fetched.actions_commands ?? [], (c) => c.action_id),
+      };
+    case "ActionsTransitions":
+      return {
+        ...store,
+        actionsTransitions: patch(store.actionsTransitions, ids, fetched.actions_transitions ?? [], (t) => t.key),
+      };
+    case "PullRequests":
+      return {
+        ...store,
+        pullRequests: patch(store.pullRequests, ids, fetched.pull_requests ?? [], (p) => p.node_id),
+      };
   }
 }
 
@@ -88,9 +193,45 @@ export function allIssues(store: Store): Issue[] {
   return [...store.issues.values()];
 }
 
+/** How people name a pull request: `owner/name#12`. */
+export function prKey(pr: Pick<PullRequest, "repo" | "number">): string {
+  return `${pr.repo}#${pr.number}`;
+}
+
+/** A pull request by its key, `owner/name#12`. */
+export function prByKey(store: Store, key: string): PullRequest | undefined {
+  return index(byPrKey, store.pullRequests, (prs) => new Map([...prs.values()].map((p) => [prKey(p), p]))).get(key);
+}
+
+/**
+ * The pull requests that close the issue `nodeId` (`Closes #12` and the like), each as its
+ * current summary: open first, then by number.
+ */
+export function pullRequestsOfIssue(store: Store, nodeId: string): readonly PullRequest[] {
+  return index(byClosedIssue, store.pullRequests, groupByClosedIssue).get(nodeId) ?? [];
+}
+
 /** Every chosen Project, in source order for what the snapshot loaded; new ones at the end. */
 export function allProjects(store: Store): Project[] {
   return [...store.projects.values()];
+}
+
+/** Releases of `repo` (or all repos if omitted). */
+export function releasesOfRepo(store: Store, repo?: string): Release[] {
+  const all = [...store.releases.values()];
+  return repo === undefined ? all : all.filter((r) => r.repo === repo);
+}
+
+/** Tags of `repo` (or all repos if omitted). */
+export function tagsOfRepo(store: Store, repo?: string): Tag[] {
+  const all = [...store.tags.values()];
+  return repo === undefined ? all : all.filter((t) => t.repo === repo);
+}
+
+/** Milestones of `repo` (or all repos if omitted). */
+export function milestonesOfRepo(store: Store, repo?: string): RepoMilestone[] {
+  const all = [...store.milestones.values()];
+  return repo === undefined ? all : all.filter((m) => m.repo === repo);
 }
 
 /** A Project by `id`; `undefined` until the engine sent it. */
@@ -161,6 +302,8 @@ export function commentsOfIssue(store: Store, key: string): readonly Comment[] {
 // makes a new map, so they never go stale.
 const byKey = new WeakMap<ReadonlyMap<string, Issue>, Map<string, Issue>>();
 const byIssue = new WeakMap<ReadonlyMap<string, ProjectItem>, Map<string, ProjectItem[]>>();
+const byPrKey = new WeakMap<ReadonlyMap<string, PullRequest>, Map<string, PullRequest>>();
+const byClosedIssue = new WeakMap<ReadonlyMap<string, PullRequest>, Map<string, PullRequest[]>>();
 // By issue key, filled as issues are asked for.
 const byIssueKey = new WeakMap<ReadonlyMap<string, Comment>, Map<string, Comment[]>>();
 
@@ -181,6 +324,21 @@ function groupByIssue(items: ReadonlyMap<string, ProjectItem>): Map<string, Proj
     if (group) group.push(item);
     else groups.set(item.content_id, [item]);
   }
+  return groups;
+}
+
+function groupByClosedIssue(prs: ReadonlyMap<string, PullRequest>): Map<string, PullRequest[]> {
+  const groups = new Map<string, PullRequest[]>();
+  for (const pr of prs.values()) {
+    for (const issueId of pr.closing_issue_ids) {
+      const group = groups.get(issueId);
+      if (group) group.push(pr);
+      else groups.set(issueId, [pr]);
+    }
+  }
+  const order = (a: PullRequest, b: PullRequest) =>
+    a.state === b.state ? a.number - b.number : a.state === "open" ? -1 : b.state === "open" ? 1 : 0;
+  for (const group of groups.values()) group.sort(order);
   return groups;
 }
 

@@ -32,7 +32,7 @@ const ROADMAP = project("P1", "Roadmap", {
 const OTHER = project("P2", "Other", { status: [["Todo", "Todo"]], priority: [["P0", "Urgent"]] });
 
 function store() {
-  return loadStore({
+  return loadStore({ pull_requests: [],
     comments: [],
     issues: [issue(1), issue(2), issue(3)],
     project_items: [
@@ -97,7 +97,7 @@ test("an issue in no chosen Project gets a note instead of a menu", () => {
 });
 
 test("a Project without the field, or not read yet, gets a note", () => {
-  const noPriority = loadStore({
+  const noPriority = loadStore({ pull_requests: [],
     comments: [],
     issues: [issue(1)],
     project_items: [item(1, "P3", {})],
@@ -107,7 +107,7 @@ test("a Project without the field, or not read yet, gets a note", () => {
     kind: "note",
     text: "Plain has no priority field. Choose one in Sources.",
   });
-  const unread = loadStore({
+  const unread = loadStore({ pull_requests: [],
     comments: [],
     issues: [issue(1)],
     project_items: [item(1, "P4", {})],
@@ -153,6 +153,7 @@ test("a change shows at once on the item, pending, and the list reads it", () =>
   assert.ok(none);
   const odd = loadStore({
     comments: [],
+    pull_requests: [],
     ...{ issues: [issue(1)], projects: [ROADMAP] },
     project_items: [item(1, "P1", { prioridade: "Média" })],
   });
@@ -196,7 +197,7 @@ test("bulkEditPlan maps cross-project options by name and semantic meaning/level
       ["High", "High"],
     ],
   });
-  const s = loadStore({
+  const s = loadStore({ pull_requests: [],
     comments: [],
     issues: [issue(1), issue(2), issue(3)],
     project_items: [
@@ -267,7 +268,7 @@ test("bulkEditPlan shows a note when no selected issue has the field, and checks
   const none = bulkEditPlan(s, ["kuxyy/pard#3", "kuxyy/pard#9"], "Status", ["P1"]);
   assert.deepEqual(none, { kind: "note", text: "None of the 2 selected issues have a status field to set." });
 
-  const sameStatusStore = loadStore({
+  const sameStatusStore = loadStore({ pull_requests: [],
     comments: [],
     issues: [issue(1), issue(2)],
     project_items: [item(1, "P1", { Status: "Todo" }), item(2, "P1", { Status: "Todo" })],
@@ -279,7 +280,7 @@ test("bulkEditPlan shows a note when no selected issue has the field, and checks
 });
 
 test("bulk status never guesses between two columns with the same meaning", () => {
-  const data = loadStore({
+  const data = loadStore({ pull_requests: [],
     issues: [issue(1), issue(2)], comments: [],
     project_items: [item(1, "A", {}), item(2, "B", {})],
     projects: [
