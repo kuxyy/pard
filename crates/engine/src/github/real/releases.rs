@@ -30,8 +30,9 @@ struct RestUser {
 struct RestRelease {
     id: u64,
     node_id: String,
+    /// `null` for a draft whose tag does not exist yet (an untagged draft).
     #[serde(default)]
-    tag_name: String,
+    tag_name: Option<String>,
     #[serde(default)]
     target_commitish: String,
     #[serde(default)]
@@ -68,7 +69,7 @@ impl RestRelease {
             node_id: self.node_id,
             database_id: self.id,
             repo,
-            tag_name: self.tag_name,
+            tag_name: self.tag_name.unwrap_or_default(),
             target_commitish: self.target_commitish,
             name: self.name.unwrap_or_default(),
             body: self.body.unwrap_or_default(),
@@ -179,6 +180,13 @@ struct RestGenerateNotes {
 #[derive(Deserialize)]
 struct GqlClosingResponse {
     data: Option<GqlClosingData>,
+    #[serde(default)]
+    errors: Option<Vec<GqlError>>,
+}
+
+#[derive(Deserialize)]
+struct GqlError {
+    message: String,
 }
 
 #[derive(Deserialize)]
@@ -243,6 +251,193 @@ fn parse_last_page(link: Option<&str>) -> Option<u32> {
     None
 }
 
+/// Percent-encodes one path segment or query value: only RFC 3986 unreserved characters stay,
+/// so a ref holding `/`, `+`, `#`, `?` or a space cannot change the URL's shape.
+fn encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// `repos/{owner}/{name}`, encoded. Paths here leave out the API host: `rest_get` adds it.
+fn repo_path(repo: &RepoRef) -> String {
+    format!("repos/{}/{}", encode(&repo.owner), encode(&repo.name))
+}
+
+fn releases_path(repo: &RepoRef, page: u32) -> String {
+    format!(
+        "{}/releases?per_page={RELEASES_PER_PAGE}&page={page}",
+        repo_path(repo)
+    )
+}
+
+fn tags_path(repo: &RepoRef, page: u32) -> String {
+    format!(
+        "{}/tags?per_page={TAGS_PER_PAGE}&page={page}",
+        repo_path(repo)
+    )
+}
+
+fn milestones_path(repo: &RepoRef, page: u32) -> String {
+    format!(
+        "{}/milestones?state=all&per_page={MILESTONES_PER_PAGE}&page={page}",
+        repo_path(repo)
+    )
+}
+
+fn compare_path(repo: &RepoRef, base: &str, target: &str, page: u32) -> String {
+    format!(
+        "{}/compare/{}...{}?per_page=100&page={page}",
+        repo_path(repo),
+        encode(base),
+        encode(target)
+    )
+}
+
+fn commits_path(repo: &RepoRef, target: &str, page: u32) -> String {
+    format!(
+        "{}/commits?sha={}&per_page=100&page={page}",
+        repo_path(repo),
+        encode(target)
+    )
+}
+
+fn commit_pulls_path(repo: &RepoRef, sha: &str) -> String {
+    format!("{}/commits/{}/pulls", repo_path(repo), encode(sha))
+}
+
+fn milestone_items_path(repo: &RepoRef, milestone_number: u64, page: u32) -> String {
+    format!(
+        "{}/issues?milestone={milestone_number}&state=all&per_page=100&page={page}",
+        repo_path(repo)
+    )
+}
+
+fn release_path(repo: &RepoRef, database_id: u64) -> String {
+    format!("{}/releases/{database_id}", repo_path(repo))
+}
+
+/// The most pages of a milestone's issues and PRs read for one comparison (100 a page).
+const MAX_CANDIDATE_PAGES: u32 = 20;
+
+/// Reads pages `1..` of a REST list while its `Link` header has a `rel="next"`, up to `max_pages`,
+/// and sums what they spent. `fetch` asks for one page.
+async fn collect_pages<T, F, Fut>(
+    mut fetch: F,
+    max_pages: u32,
+    what: &str,
+) -> Result<Metered<Vec<T>>, GithubError>
+where
+    T: serde::de::DeserializeOwned,
+    F: FnMut(u32) -> Fut,
+    Fut: std::future::Future<Output = Result<Answer, GithubError>>,
+{
+    let mut items = Vec::new();
+    let mut usage = Usage::NONE;
+    let mut page = 1;
+    loop {
+        let answer = fetch(page).await?;
+        usage = usage.plus(Usage::rest(1));
+        if !answer.status.is_success() {
+            return Err(error_for(answer.status, &answer.headers, what));
+        }
+        let parsed: Vec<T> = serde_json::from_str(&answer.body)
+            .map_err(|e| GithubError::Unexpected(format!("{what}: {e}")))?;
+        items.extend(parsed);
+        if !has_next_page(header_text(&answer.headers, "link")) || page >= max_pages {
+            break;
+        }
+        page += 1;
+    }
+    Ok(Metered {
+        value: items,
+        usage,
+    })
+}
+
+/// What a write's status means: `None` for success. A `502`, `503` or `504` is a gateway that
+/// may have passed the write on, so it is `NoAnswer`, never a refusal.
+fn write_failure(
+    status: StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    what: &str,
+) -> Option<GithubError> {
+    if matches!(
+        status,
+        StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
+    ) {
+        return Some(GithubError::NoAnswer(format!(
+            "{what}: HTTP {}",
+            status.as_u16()
+        )));
+    }
+    (!status.is_success()).then(|| error_for(status, headers, what))
+}
+
+/// The closed issues that merged PRs close, what the query cost, and why the list may be short.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ClosingIssues {
+    issues: Vec<IncludedIssue>,
+    usage: Usage,
+    reasons: Vec<String>,
+}
+
+/// Reads the `closingIssuesReferences` answer. GraphQL errors next to data keep that data and
+/// become reasons the coverage is incomplete; errors with no data are an error.
+fn read_closing_issues(body: &str) -> Result<ClosingIssues, GithubError> {
+    let parsed: GqlClosingResponse = serde_json::from_str(body)
+        .map_err(|e| GithubError::Unexpected(format!("linked closed issues: {e}")))?;
+    let messages: Vec<String> = parsed
+        .errors
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.message)
+        .collect();
+    let Some(data) = parsed.data else {
+        let why = if messages.is_empty() {
+            "GitHub answered no data".to_string()
+        } else {
+            messages.join("; ")
+        };
+        return Err(GithubError::Unexpected(format!(
+            "linked closed issues: {why}"
+        )));
+    };
+    let mut out = ClosingIssues {
+        reasons: messages
+            .into_iter()
+            .map(|m| format!("Some linked closed issues could not be read: {m}"))
+            .collect(),
+        ..ClosingIssues::default()
+    };
+    if let Some(cost) = data.rate_limit {
+        out.usage = Usage::graphql(cost.cost);
+    }
+    let mut seen = BTreeSet::new();
+    for node in data.nodes.into_iter().flatten() {
+        if let Some(conn) = node.closing_issues_references {
+            for issue in conn.nodes.into_iter().flatten() {
+                if issue.state.eq_ignore_ascii_case("closed") && seen.insert(issue.id.clone()) {
+                    out.issues.push(IncludedIssue {
+                        node_id: issue.id,
+                        number: issue.number,
+                        title: issue.title,
+                        state: "closed".to_string(),
+                        html_url: issue.url,
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 async fn rest_write(
     client: &RealGithub,
     method: reqwest::Method,
@@ -282,29 +477,19 @@ async fn rest_write(
         body: text,
     };
     client.observe(&answer);
-    if status == StatusCode::BAD_GATEWAY || status == StatusCode::GATEWAY_TIMEOUT {
-        return Err(GithubError::NoAnswer(format!(
-            "{what}: HTTP {}",
-            status.as_u16()
-        )));
+    match write_failure(status, &answer.headers, what) {
+        Some(error) => Err(error),
+        None => Ok(answer),
     }
-    if !status.is_success() {
-        return Err(error_for(status, &answer.headers, what));
-    }
-    Ok(answer)
 }
 
 pub(super) async fn list_releases(
     client: &RealGithub,
     query: ReleasesQuery,
 ) -> Result<Metered<Conditional<ReleasesPage>>, GithubError> {
-    let url = format!(
-        "{API}/repos/{}/releases?per_page={RELEASES_PER_PAGE}&page={}",
-        query.repo.full_name(),
-        query.page
-    );
+    let path = releases_path(&query.repo, query.page);
     let what = format!("releases of {}", query.repo.full_name());
-    let answer = client.rest_get(&url, query.etag.as_deref()).await?;
+    let answer = client.rest_get(&path, query.etag.as_deref()).await?;
     if answer.status == StatusCode::NOT_MODIFIED {
         return Ok(Metered {
             value: Conditional::NotModified,
@@ -339,13 +524,9 @@ pub(super) async fn list_tags(
     client: &RealGithub,
     query: TagsQuery,
 ) -> Result<Metered<Conditional<TagsPage>>, GithubError> {
-    let url = format!(
-        "{API}/repos/{}/tags?per_page={TAGS_PER_PAGE}&page={}",
-        query.repo.full_name(),
-        query.page
-    );
+    let path = tags_path(&query.repo, query.page);
     let what = format!("tags of {}", query.repo.full_name());
-    let answer = client.rest_get(&url, query.etag.as_deref()).await?;
+    let answer = client.rest_get(&path, query.etag.as_deref()).await?;
     if answer.status == StatusCode::NOT_MODIFIED {
         return Ok(Metered {
             value: Conditional::NotModified,
@@ -385,13 +566,9 @@ pub(super) async fn list_milestones(
     client: &RealGithub,
     query: MilestonesQuery,
 ) -> Result<Metered<Conditional<MilestonesPage>>, GithubError> {
-    let url = format!(
-        "{API}/repos/{}/milestones?state=all&per_page={MILESTONES_PER_PAGE}&page={}",
-        query.repo.full_name(),
-        query.page
-    );
+    let path = milestones_path(&query.repo, query.page);
     let what = format!("milestones of {}", query.repo.full_name());
-    let answer = client.rest_get(&url, query.etag.as_deref()).await?;
+    let answer = client.rest_get(&path, query.etag.as_deref()).await?;
     if answer.status == StatusCode::NOT_MODIFIED {
         return Ok(Metered {
             value: Conditional::NotModified,
@@ -446,13 +623,9 @@ pub(super) async fn compare_release_commits(
         .unwrap_or(1);
 
     let (entries, next_cursor) = if let Some(base) = &query.base_oid {
-        let url = format!(
-            "{API}/repos/{}/compare/{base}...{}?per_page=100&page={page}",
-            query.repo.full_name(),
-            query.target_oid
-        );
+        let path = compare_path(&query.repo, base, &query.target_oid, page);
         let what = format!("compare {base}...{}", query.target_oid);
-        let answer = client.rest_get(&url, None).await?;
+        let answer = client.rest_get(&path, None).await?;
         usage = usage.plus(Usage::rest(1));
         if !answer.status.is_success() {
             return Err(error_for(answer.status, &answer.headers, &what));
@@ -463,13 +636,9 @@ pub(super) async fn compare_release_commits(
             has_next_page(header_text(&answer.headers, "link")).then(|| (page + 1).to_string());
         (parsed.commits, next)
     } else {
-        let url = format!(
-            "{API}/repos/{}/commits?sha={}&per_page=100&page={page}",
-            query.repo.full_name(),
-            query.target_oid
-        );
+        let path = commits_path(&query.repo, &query.target_oid, page);
         let what = format!("commits of {}", query.target_oid);
-        let answer = client.rest_get(&url, None).await?;
+        let answer = client.rest_get(&path, None).await?;
         usage = usage.plus(Usage::rest(1));
         if !answer.status.is_success() {
             return Err(error_for(answer.status, &answer.headers, &what));
@@ -514,8 +683,8 @@ pub(super) async fn compare_release_commits(
             committed_at,
         });
         if idx < MAX_COMMIT_PR_LOOKUPS {
-            let pr_url = format!("{API}/repos/{}/commits/{sha}/pulls", query.repo.full_name());
-            match client.rest_get(&pr_url, None).await {
+            let pr_path = commit_pulls_path(&query.repo, &sha);
+            match client.rest_get(&pr_path, None).await {
                 Ok(ans) if ans.status.is_success() => {
                     usage = usage.plus(Usage::rest(1));
                     if let Ok(pulls) = serde_json::from_str::<Vec<RestCommitPull>>(&ans.body) {
@@ -553,36 +722,16 @@ pub(super) async fn compare_release_commits(
             .graphql(CLOSING_ISSUES_QUERY, serde_json::json!({ "ids": pr_ids }))
             .await
         {
-            Ok(ans) if ans.status.is_success() => {
-                if let Ok(parsed) = serde_json::from_str::<GqlClosingResponse>(&ans.body)
-                    && let Some(data) = parsed.data
-                {
-                    if let Some(cost) = data.rate_limit {
-                        usage = usage.plus(Usage::graphql(cost.cost));
-                    }
-                    let mut seen = BTreeSet::new();
-                    for node in data.nodes.into_iter().flatten() {
-                        if let Some(conn) = node.closing_issues_references {
-                            for issue in conn.nodes.into_iter().flatten() {
-                                if issue.state.eq_ignore_ascii_case("closed")
-                                    && seen.insert(issue.id.clone())
-                                {
-                                    raw_issues.push(IncludedIssue {
-                                        node_id: issue.id,
-                                        number: issue.number,
-                                        title: issue.title,
-                                        state: "closed".to_string(),
-                                        html_url: issue.url,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    incomplete_reasons
-                        .push("Could not parse linked closed issues for merged PRs.".to_string());
+            Ok(ans) if ans.status.is_success() => match read_closing_issues(&ans.body) {
+                Ok(closing) => {
+                    usage = usage.plus(closing.usage);
+                    raw_issues.extend(closing.issues);
+                    incomplete_reasons.extend(closing.reasons);
                 }
-            }
+                Err(err) => incomplete_reasons.push(format!(
+                    "Could not resolve linked closed issues for merged PRs: {err}"
+                )),
+            },
             _ => {
                 incomplete_reasons
                     .push("Could not resolve linked closed issues for merged PRs.".to_string());
@@ -615,54 +764,47 @@ pub(super) async fn list_milestone_candidates(
     client: &RealGithub,
     query: MilestoneCandidatesQuery,
 ) -> Result<Metered<Vec<MilestoneCandidate>>, GithubError> {
-    let url = format!(
-        "{API}/repos/{}/issues?milestone={}&state=all&per_page=100",
-        query.repo.full_name(),
-        query.milestone_number
-    );
     let what = format!(
         "milestone {} items of {}",
         query.milestone_number,
         query.repo.full_name()
     );
-    let answer = client.rest_get(&url, None).await?;
-    if !answer.status.is_success() {
-        return Err(error_for(answer.status, &answer.headers, &what));
-    }
-    let items: Vec<RestMilestoneItem> = serde_json::from_str(&answer.body)
-        .map_err(|e| GithubError::Unexpected(format!("{what}: {e}")))?;
-    let candidates = items
-        .into_iter()
-        .map(|item| {
-            let (kind, merged) = match item.pull_request {
-                Some(pr) => (CandidateKind::PullRequest, pr.merged_at.is_some()),
-                None => (CandidateKind::Issue, false),
-            };
-            MilestoneCandidate {
-                node_id: item.node_id,
-                number: item.number,
-                title: item.title,
-                kind,
-                state: item.state,
-                merged,
-                html_url: item.html_url,
-            }
-        })
-        .collect();
+    let items: Metered<Vec<RestMilestoneItem>> = collect_pages(
+        |page| {
+            let path = milestone_items_path(&query.repo, query.milestone_number, page);
+            async move { client.rest_get(&path, None).await }
+        },
+        MAX_CANDIDATE_PAGES,
+        &what,
+    )
+    .await?;
     Ok(Metered {
-        value: candidates,
-        usage: Usage::rest(1),
+        value: items.value.into_iter().map(candidate_from).collect(),
+        usage: items.usage,
     })
+}
+
+fn candidate_from(item: RestMilestoneItem) -> MilestoneCandidate {
+    let (kind, merged) = match item.pull_request {
+        Some(pr) => (CandidateKind::PullRequest, pr.merged_at.is_some()),
+        None => (CandidateKind::Issue, false),
+    };
+    MilestoneCandidate {
+        node_id: item.node_id,
+        number: item.number,
+        title: item.title,
+        kind,
+        state: item.state,
+        merged,
+        html_url: item.html_url,
+    }
 }
 
 pub(super) async fn generate_release_notes(
     client: &RealGithub,
     input: GenerateNotesInput,
 ) -> Result<Metered<GeneratedNotesResponse>, GithubError> {
-    let url = format!(
-        "{API}/repos/{}/releases/generate-notes",
-        input.repo.full_name()
-    );
+    let url = format!("{API}/{}/releases/generate-notes", repo_path(&input.repo));
     let what = format!("generate notes for {}", input.tag_name);
     let mut payload = serde_json::json!({
         "tag_name": input.tag_name,
@@ -689,7 +831,7 @@ pub(super) async fn create_release_draft(
     client: &RealGithub,
     draft: NewReleaseDraft,
 ) -> Result<Metered<RemoteRelease>, GithubError> {
-    let url = format!("{API}/repos/{}/releases", draft.repo.full_name());
+    let url = format!("{API}/{}/releases", repo_path(&draft.repo));
     let what = format!("create release draft {}", draft.tag_name);
     let payload = serde_json::json!({
         "tag_name": draft.tag_name,
@@ -712,11 +854,7 @@ pub(super) async fn update_release(
     client: &RealGithub,
     patch: ReleasePatch,
 ) -> Result<Metered<RemoteRelease>, GithubError> {
-    let url = format!(
-        "{API}/repos/{}/releases/{}",
-        patch.repo.full_name(),
-        patch.database_id
-    );
+    let url = format!("{API}/{}", release_path(&patch.repo, patch.database_id));
     let what = format!("update release {}", patch.database_id);
     let mut map = serde_json::Map::new();
     if let Some(tag_name) = patch.tag_name {
@@ -755,9 +893,9 @@ pub(super) async fn get_release(
     repo: RepoRef,
     database_id: u64,
 ) -> Result<Metered<Option<RemoteRelease>>, GithubError> {
-    let url = format!("{API}/repos/{}/releases/{database_id}", repo.full_name());
+    let path = release_path(&repo, database_id);
     let what = format!("release {database_id}");
-    let answer = client.rest_get(&url, None).await?;
+    let answer = client.rest_get(&path, None).await?;
     if answer.status == StatusCode::NOT_FOUND {
         return Ok(Metered {
             value: None,
@@ -773,4 +911,175 @@ pub(super) async fn get_release(
         value: Some(parsed.into_model(repo)),
         usage: Usage::rest(1),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use reqwest::header::{HeaderMap, HeaderValue};
+
+    use super::*;
+
+    fn repo() -> RepoRef {
+        RepoRef::new("kuxyy", "pard")
+    }
+
+    #[test]
+    fn an_untagged_draft_with_a_null_tag_name_is_kept_with_an_empty_tag() {
+        let body = r#"[{"id":7,"node_id":"RE_7","tag_name":null,"target_commitish":"main",
+            "name":"Next","body":null,"draft":true,"prerelease":false,"author":null,
+            "created_at":"2026-12-10T10:00:00Z","published_at":null,
+            "updated_at":"2026-12-10T10:00:00Z","html_url":"https://github.com/kuxyy/pard/releases/7"}]"#;
+        let items: Vec<RestRelease> = serde_json::from_str(body).unwrap();
+        let release = items.into_iter().next().unwrap().into_model(repo());
+        assert_eq!(
+            (release.node_id.as_str(), release.tag_name.as_str()),
+            ("RE_7", "")
+        );
+        assert!(release.draft);
+    }
+
+    #[test]
+    fn graphql_errors_next_to_closing_issues_make_the_coverage_incomplete() {
+        let body = r#"{"data":{"nodes":[
+            {"closingIssuesReferences":{"nodes":[
+              {"id":"I_1","number":1,"title":"Fixed","state":"CLOSED","url":"u1"}]}},
+            null],
+            "rateLimit":{"cost":1}},
+          "errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}"#;
+        let closing = read_closing_issues(body).unwrap();
+        assert_eq!(
+            closing.issues.len(),
+            1,
+            "the data GitHub did answer is kept"
+        );
+        assert_eq!(closing.usage, Usage::graphql(1));
+        assert_eq!(closing.reasons.len(), 1);
+        assert!(closing.reasons[0].contains("Resource not accessible"));
+
+        let clean = r#"{"data":{"nodes":[],"rateLimit":{"cost":1}}}"#;
+        assert!(read_closing_issues(clean).unwrap().reasons.is_empty());
+    }
+
+    #[test]
+    fn graphql_errors_with_no_closing_issues_data_are_an_error() {
+        let body = r#"{"data":null,"errors":[{"type":"FORBIDDEN","message":"Nope"}]}"#;
+        assert_eq!(
+            read_closing_issues(body).unwrap_err(),
+            GithubError::Unexpected("linked closed issues: Nope".into())
+        );
+    }
+
+    #[test]
+    fn a_503_on_a_release_write_is_no_answer_like_502_and_504() {
+        let headers = HeaderMap::new();
+        for status in [
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            assert!(
+                matches!(
+                    write_failure(status, &headers, "update release 1"),
+                    Some(GithubError::NoAnswer(_))
+                ),
+                "{status}"
+            );
+        }
+        assert_eq!(write_failure(StatusCode::OK, &headers, "x"), None);
+        assert!(matches!(
+            write_failure(StatusCode::UNPROCESSABLE_ENTITY, &headers, "x"),
+            Some(GithubError::Unexpected(_))
+        ));
+    }
+
+    #[test]
+    fn refs_are_percent_encoded_and_paths_leave_the_host_to_rest_get() {
+        assert_eq!(
+            compare_path(&repo(), "release/1.0", "feat+x#1 y", 2),
+            "repos/kuxyy/pard/compare/release%2F1.0...feat%2Bx%231%20y?per_page=100&page=2"
+        );
+        assert_eq!(
+            commits_path(&repo(), "a b&c", 1),
+            "repos/kuxyy/pard/commits?sha=a%20b%26c&per_page=100&page=1"
+        );
+        assert_eq!(
+            commit_pulls_path(&repo(), "abc123"),
+            "repos/kuxyy/pard/commits/abc123/pulls"
+        );
+        for path in [
+            releases_path(&repo(), 1),
+            tags_path(&repo(), 1),
+            milestones_path(&repo(), 1),
+            milestone_items_path(&repo(), 3, 1),
+            release_path(&repo(), 9),
+        ] {
+            assert!(path.starts_with("repos/kuxyy/pard/"), "{path}");
+        }
+    }
+
+    fn page(body: &str, next: Option<u32>) -> Answer {
+        let mut headers = HeaderMap::new();
+        if let Some(next) = next {
+            let link = format!(
+                "<https://api.github.com/repositories/1/issues?milestone=3&page={next}>; rel=\"next\""
+            );
+            headers.insert("link", HeaderValue::from_str(&link).unwrap());
+        }
+        Answer {
+            status: StatusCode::OK,
+            headers,
+            body: body.to_string(),
+        }
+    }
+
+    fn item(number: u64) -> String {
+        format!(
+            r#"{{"node_id":"I_{number}","number":{number},"title":"t","state":"open","html_url":"u"}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn milestone_candidates_follow_every_next_page_and_sum_their_usage() {
+        let asked = RefCell::new(Vec::new());
+        let pages = RefCell::new(std::collections::VecDeque::from([
+            page(&format!("[{},{}]", item(1), item(2)), Some(2)),
+            page(&format!("[{}]", item(3)), Some(3)),
+            page(&format!("[{}]", item(4)), None),
+        ]));
+        let read: Metered<Vec<RestMilestoneItem>> = collect_pages(
+            |n| {
+                asked.borrow_mut().push(n);
+                let answer = pages.borrow_mut().pop_front().unwrap();
+                async move { Ok(answer) }
+            },
+            MAX_CANDIDATE_PAGES,
+            "milestone 3",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read.value.iter().map(|i| i.number).collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(read.usage, Usage::rest(3));
+        assert_eq!(*asked.borrow(), [1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn milestone_candidates_stop_at_the_page_cap() {
+        let read: Metered<Vec<RestMilestoneItem>> = collect_pages(
+            |n| {
+                let answer = page(&format!("[{}]", item(u64::from(n))), Some(n + 1));
+                async move { Ok(answer) }
+            },
+            2,
+            "milestone 3",
+        )
+        .await
+        .unwrap();
+        assert_eq!(read.value.len(), 2);
+        assert_eq!(read.usage, Usage::rest(2));
+    }
 }

@@ -8,7 +8,7 @@
 //!   failed states, keep cached content on failure, and discard late responses for superseded
 //!   targets or selections.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
 use crate::clock::Clock;
@@ -20,15 +20,41 @@ use crate::github::{
 use crate::model::RepoRef;
 use crate::releases::{
     ComparisonCoverage, ComparisonKey, ComparisonRequest, DemandStatus, GeneratedNotes,
-    NotesRequest, ReleaseComparison, ReleaseNotesState, dedup_issues, dedup_prs,
+    NotesRequest, ReleaseCommit, ReleaseComparison, ReleaseNotesState, dedup_issues, dedup_prs,
 };
 use crate::replica::{self, Changed, Cursor, Newer};
 
-use super::{OnPage, Read, SoFar, SyncError};
+use super::{OnPage, PartialRead, Read, SoFar, SyncError};
 
 pub(crate) const RELEASES_READER: &str = "releases";
 pub(crate) const TAGS_READER: &str = "tags";
 pub(crate) const MILESTONES_READER: &str = "milestones";
+
+/// A page that failed: after page 1, what the earlier pages spent still counts (`Partial`); the
+/// rows are only applied once every page arrived, so nothing changed yet.
+fn failed_on(page: u32, error: crate::github::GithubError, so_far: &Read) -> SyncError {
+    if page > 1 {
+        SyncError::Partial(Box::new(PartialRead {
+            error: error.into(),
+            read: Read {
+                changed: Changed::default(),
+                usage: so_far.usage,
+            },
+            poll_interval_secs: None,
+        }))
+    } else {
+        error.into()
+    }
+}
+
+/// Commits in order, each `oid` once (pages of a moving comparison can overlap).
+fn dedup_commits(commits: Vec<ReleaseCommit>) -> Vec<ReleaseCommit> {
+    let mut seen = BTreeSet::new();
+    commits
+        .into_iter()
+        .filter(|c| seen.insert(c.oid.clone()))
+        .collect()
+}
 
 /// Reads one repository's releases (including drafts) with `If-None-Match` ETag support.
 pub(crate) async fn read_releases(
@@ -51,7 +77,8 @@ pub(crate) async fn read_releases(
                 page,
                 etag: if page == 1 { cursor.etag.clone() } else { None },
             })
-            .await?;
+            .await
+            .map_err(|error| failed_on(page, error, &result))?;
         result.usage = result.usage.plus(answer.usage);
         let (releases_page, etag) = match answer.value {
             Conditional::NotModified => return Ok(result),
@@ -109,7 +136,8 @@ pub(crate) async fn read_tags(
                 page,
                 etag: if page == 1 { cursor.etag.clone() } else { None },
             })
-            .await?;
+            .await
+            .map_err(|error| failed_on(page, error, &result))?;
         result.usage = result.usage.plus(answer.usage);
         let (tags_page, etag) = match answer.value {
             Conditional::NotModified => return Ok(result),
@@ -160,7 +188,8 @@ pub(crate) async fn read_milestones(
                 page,
                 etag: if page == 1 { cursor.etag.clone() } else { None },
             })
-            .await?;
+            .await
+            .map_err(|error| failed_on(page, error, &result))?;
         result.usage = result.usage.plus(answer.usage);
         let (ms_page, etag) = match answer.value {
             Conditional::NotModified => return Ok(result),
@@ -342,6 +371,10 @@ impl ReleaseDemands {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if next_request_id.is_none() {
+            // Dismissed: no preview or error from the old request stays behind.
+            inner.notes_state = None;
+        }
         inner.active_notes_id = next_request_id;
         inner.pending_notes = None;
     }
@@ -385,6 +418,17 @@ impl ReleaseDemands {
         if let Some((gen_id, req)) = comp_req {
             let key = req.key();
             let cache_key = key.cache_key();
+            // A later page keeps the milestone candidates the first page read.
+            let known_candidates = if req.page_cursor.is_some() {
+                self.inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .comparisons
+                    .get(&cache_key)
+                    .map(|prev| prev.milestone_candidates.clone())
+            } else {
+                None
+            };
             let compare_res = github
                 .compare_release_commits(CompareCommitsQuery {
                     repo: req.repo.clone(),
@@ -398,8 +442,10 @@ impl ReleaseDemands {
                 Ok(metered) => {
                     usage = usage.plus(metered.usage);
                     let mut result = metered.value;
-                    let mut milestone_candidates = Vec::new();
-                    if let Some(ms_num) = req.milestone_number {
+                    let mut milestone_candidates = known_candidates.clone().unwrap_or_default();
+                    if let Some(ms_num) =
+                        req.milestone_number.filter(|_| known_candidates.is_none())
+                    {
                         match github
                             .list_milestone_candidates(MilestoneCandidatesQuery {
                                 repo: req.repo.clone(),
@@ -465,7 +511,7 @@ impl ReleaseDemands {
                             base_tag: req.base_tag,
                             base_release_id: req.base_release_id,
                             target_ref: req.target_ref,
-                            commits,
+                            commits: dedup_commits(commits),
                             merged_prs: dedup_prs(prs),
                             closed_issues: dedup_issues(issues),
                             milestone_candidates,
@@ -478,7 +524,22 @@ impl ReleaseDemands {
                             .comparisons
                             .insert(cache_key.clone(), comparison.clone());
                         drop(inner);
-                        let _ = replica::releases::save_comparison(&storage.cache, &comparison);
+                        if let Err(err) =
+                            replica::releases::save_comparison(&storage.cache, &comparison)
+                        {
+                            // Shown from memory, but not kept: say so instead of passing as saved.
+                            let mut inner = self
+                                .inner
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if inner.comparison_gen == gen_id
+                                && let Some(shown) = inner.comparisons.get_mut(&cache_key)
+                            {
+                                shown.status = DemandStatus::Failed {
+                                    error: format!("Could not save this comparison: {err}"),
+                                };
+                            }
+                        }
                         changed.release_comparisons.push(cache_key);
                     }
                 }

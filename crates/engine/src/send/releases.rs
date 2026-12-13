@@ -281,14 +281,6 @@ pub(crate) fn propose_edit_draft(
         return Ok(Changed::default());
     }
 
-    // Clear previous refusal for this release before queueing the new edit.
-    for (entry, mutation) in &parsed {
-        if entry.state == EntryState::Rejected && mutation.release_id() == Some(release_id.as_str())
-        {
-            write_queue::remove(&storage.state, entry.id)?;
-        }
-    }
-
     let next_tag = tag_diff.clone().unwrap_or_else(|| shown.tag_name.clone());
     let next_target = target_diff
         .clone()
@@ -296,6 +288,64 @@ pub(crate) fn propose_edit_draft(
     let next_name = name_diff.clone().unwrap_or_else(|| shown.name.clone());
     let next_body = body_diff.clone().unwrap_or_else(|| shown.body.clone());
     let next_pre = pre_diff.unwrap_or(shown.prerelease);
+
+    // The previous refusals for this release leave as the new change comes in.
+    let refused: Vec<MutationId> = parsed
+        .iter()
+        .filter(|(entry, mutation)| {
+            entry.state == EntryState::Rejected
+                && mutation.release_id() == Some(release_id.as_str())
+        })
+        .map(|(entry, _)| entry.id)
+        .collect();
+
+    // GitHub refused the create of this temporary draft: nothing exists to edit, so the create
+    // is queued again with the new text, under the same temporary id. A create still pending,
+    // sending or unknown takes the edit below, rebound to the real id once it is confirmed.
+    let refused_create = parsed.iter().find_map(|(entry, mutation)| match mutation {
+        Mutation::CreateReleaseDraft(create)
+            if create.temporary_id == release_id && entry.state == EntryState::Rejected =>
+        {
+            Some(create.clone())
+        }
+        _ => None,
+    });
+    if is_temporary_release_id(&release_id)
+        && let Some(create) = refused_create
+    {
+        save_local_draft(
+            &storage.state,
+            &LocalReleaseDraft {
+                draft_id: release_id.clone(),
+                repo: create.repo.clone(),
+                tag_name: next_tag.clone(),
+                target_commitish: next_target.clone(),
+                name: next_name.clone(),
+                body: next_body.clone(),
+                prerelease: next_pre,
+                base_tag: None,
+                milestone_id: None,
+            },
+        )?;
+        let payload = to_payload(&Mutation::CreateReleaseDraft(CreateDraft {
+            temporary_id: release_id.clone(),
+            tag_name: next_tag,
+            target_commitish: next_target,
+            name: next_name,
+            body: next_body,
+            prerelease: next_pre,
+            lookups: 0,
+            ..create
+        }))?;
+        write_queue::enqueue_all_and_remove(&storage.state, vec![payload], refused)?;
+        return Ok(Changed {
+            releases: vec![release_id],
+            ..Changed::default()
+        });
+    }
+    for id in refused {
+        write_queue::remove(&storage.state, id)?;
+    }
 
     // Keep unsent text in state.db across restart or refusal.
     save_local_draft(
@@ -441,6 +491,42 @@ fn shown_release(
     Ok(overlaid.pop())
 }
 
+/// After a lookup read: the headers' rate-limit readings, without counting a write.
+fn observe_rates(github: &dyn Github, budget: &mut Budget, sent: &mut Sent) {
+    for reading in github.rate_limits() {
+        if budget.observe(reading) {
+            sent.readings.push(reading);
+        }
+    }
+}
+
+/// After a write that failed: one that left (GitHub answered an error, or its answer was lost)
+/// counts for the secondary limits and its headers are read; one that never left does not.
+fn after_failed_write(
+    github: &dyn Github,
+    budget: &mut Budget,
+    now: Timestamp,
+    sent: &mut Sent,
+    error: &GithubError,
+) {
+    if !matches!(error, GithubError::Network(_)) {
+        after_write(github, budget, now, sent);
+    }
+}
+
+/// [`after_failed_write`], then what the error means for the entry.
+fn failed_outcome(
+    github: &dyn Github,
+    budget: &mut Budget,
+    sent: &mut Sent,
+    entry: &Sending,
+    err: &GithubError,
+    classify_with: fn(&GithubError, Timestamp, u32) -> Outcome,
+) -> Outcome {
+    after_failed_write(github, budget, entry.now, sent, err);
+    classify_with(err, entry.now, entry.attempts)
+}
+
 fn wake_at(sent: &mut Sent, at: Timestamp) {
     sent.next_wake = Some(sent.next_wake.map_or(at, |w| w.min(at)));
 }
@@ -516,7 +602,8 @@ async fn send_create(
             confirm_create(storage, sent, entry.id, &create, metered.value)?;
             Ok(Flow::Next)
         }
-        Err(GithubError::NoAnswer(_)) => {
+        Err(err @ GithubError::NoAnswer(_)) => {
+            after_failed_write(github, budget, entry.now, sent, &err);
             let wait = Timestamp(entry.now.0 + RECONCILE_WAIT_MS);
             write_queue::mark_unknown(
                 &storage.state,
@@ -529,7 +616,7 @@ async fn send_create(
             wake_at(sent, wait);
             Ok(Flow::Stop)
         }
-        Err(err) => match classify(&err, entry.now, entry.attempts) {
+        Err(err) => match failed_outcome(github, budget, sent, &entry, &err, classify) {
             Outcome::Rejected(reason) => {
                 reject_dependent_chain(storage, sent, entry.id, &create.temporary_id, reason)?;
                 Ok(Flow::Next)
@@ -566,7 +653,7 @@ async fn look_up_create(
         {
             Ok(metered) => {
                 spend(budget, entry.now, sent, metered.usage);
-                after_write(github, budget, entry.now, sent);
+                observe_rates(github, budget, sent);
                 match metered.value {
                     crate::github::Conditional::NotModified => break,
                     crate::github::Conditional::Modified { value, .. } => {
@@ -692,8 +779,7 @@ async fn send_edit(
         if let Some(conflict) = detect_conflict(&edit, &as_release) {
             let reason = serde_json::to_string(&conflict)
                 .unwrap_or_else(|_| "Conflicting remote edit on draft release.".to_string());
-            write_queue::reject(&storage.state, entry.id, reason)?;
-            sent.changed.releases.push(edit.release_id);
+            reject_edit(storage, sent, entry.id, &edit, reason)?;
             return Ok(Flow::Next);
         }
     }
@@ -735,11 +821,11 @@ async fn send_edit(
             sent.changed.extend(response.changed());
             Ok(Flow::Next)
         }
-        Err(err) => match classify_idempotent(&err, entry.now, entry.attempts) {
+        Err(err) => match failed_outcome(github, budget, sent, &entry, &err, classify_idempotent) {
             Outcome::Rejected(reason) => {
-                // Keep unsent text in state.db on refusal!
-                write_queue::reject(&storage.state, entry.id, reason)?;
-                sent.changed.releases.push(edit.release_id);
+                // Keep unsent text in state.db on refusal, and hand this edit's base to the
+                // edits queued on top of it.
+                reject_edit(storage, sent, entry.id, &edit, reason)?;
                 Ok(Flow::Next)
             }
             Outcome::Retry {
@@ -761,6 +847,17 @@ async fn send_publish(
     entry: Sending,
     pub_m: PublishDraft,
 ) -> Result<Flow, DbError> {
+    // 0. Only a release GitHub created can be published: never `PATCH /releases/0`.
+    if pub_m.database_id == 0 || is_temporary_release_id(&pub_m.release_id) {
+        write_queue::reject(
+            &storage.state,
+            entry.id,
+            "Blocked publication: this draft was never created on GitHub.".into(),
+        )?;
+        sent.changed.releases.push(pub_m.release_id);
+        return Ok(Flow::Next);
+    }
+
     // 1. Block if any earlier edit for this release is rejected / conflicted.
     let prior_rejected = write_queue::rejected_before(&storage.state, entry.id)?;
     let parsed_rejected = replica::overlay::parse(&prior_rejected);
@@ -867,7 +964,8 @@ async fn send_publish(
             sent.changed.extend(response.changed());
             Ok(Flow::Next)
         }
-        Err(GithubError::NoAnswer(_)) => {
+        Err(err @ GithubError::NoAnswer(_)) => {
+            after_failed_write(github, budget, entry.now, sent, &err);
             let wait = Timestamp(entry.now.0 + RECONCILE_WAIT_MS);
             write_queue::mark_unknown(
                 &storage.state,
@@ -880,7 +978,7 @@ async fn send_publish(
             wake_at(sent, wait);
             Ok(Flow::Stop)
         }
-        Err(err) => match classify(&err, entry.now, entry.attempts) {
+        Err(err) => match failed_outcome(github, budget, sent, &entry, &err, classify) {
             Outcome::Rejected(reason) => {
                 write_queue::reject(&storage.state, entry.id, reason)?;
                 sent.changed.releases.push(pub_m.release_id);
@@ -911,7 +1009,7 @@ async fn look_up_publish(
     {
         Ok(metered) => {
             spend(budget, entry.now, sent, metered.usage);
-            after_write(github, budget, entry.now, sent);
+            observe_rates(github, budget, sent);
             match metered.value {
                 Some(rel) if !rel.draft => {
                     // Confirmed published on GitHub! Settle without re-patching.
@@ -1074,6 +1172,83 @@ fn rewrite_publish_revision(
         }
     }
     Ok(rewrites)
+}
+
+/// Rejects `edit` and, in the same `state.db` transaction, rebases the later edits of the same
+/// release that were made on top of it: a field whose base is this edit's new value gets this
+/// edit's base back, so the refusal does not look like a remote change to them.
+fn reject_edit(
+    storage: &Storage,
+    sent: &mut Sent,
+    entry_id: MutationId,
+    edit: &EditDraft,
+    reason: String,
+) -> Result<(), DbError> {
+    let later = write_queue::entries_holding(&storage.state, entry_id, edit.release_id.clone())?;
+    let mut rewrites = Vec::new();
+    for entry in later {
+        if entry.state == EntryState::Rejected {
+            continue;
+        }
+        let Some(mut mutation) = Mutation::parse(&entry.payload) else {
+            continue;
+        };
+        let Mutation::EditReleaseDraft(next) = &mut mutation else {
+            continue;
+        };
+        if next.release_id != edit.release_id || !rebase_onto_refused(next, edit) {
+            continue;
+        }
+        if let Ok(payload) = serde_json::to_string(&mutation) {
+            rewrites.push((entry.id, payload));
+        }
+    }
+    write_queue::reject_and_rewrite(&storage.state, entry_id, reason, rewrites)?;
+    sent.changed.releases.push(edit.release_id.clone());
+    Ok(())
+}
+
+/// Moves `next`'s base off what the refused `edit` would have set. True when anything moved.
+fn rebase_onto_refused(next: &mut EditDraft, refused: &EditDraft) -> bool {
+    fn back<T: PartialEq + Clone>(
+        base: &mut T,
+        refused_value: Option<&T>,
+        refused_base: &T,
+    ) -> bool {
+        match refused_value {
+            Some(value) if base == value && value != refused_base => {
+                *base = refused_base.clone();
+                true
+            }
+            _ => false,
+        }
+    }
+    let mut moved = back(
+        &mut next.base_tag_name,
+        refused.tag_name.as_ref(),
+        &refused.base_tag_name,
+    );
+    moved |= back(
+        &mut next.base_target_commitish,
+        refused.target_commitish.as_ref(),
+        &refused.base_target_commitish,
+    );
+    moved |= back(
+        &mut next.base_name,
+        refused.name.as_ref(),
+        &refused.base_name,
+    );
+    moved |= back(
+        &mut next.base_body,
+        refused.body.as_ref(),
+        &refused.base_body,
+    );
+    moved |= back(
+        &mut next.base_prerelease,
+        refused.prerelease.as_ref(),
+        &refused.base_prerelease,
+    );
+    moved
 }
 
 fn reject_dependent_chain(

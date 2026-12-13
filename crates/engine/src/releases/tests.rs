@@ -1301,3 +1301,469 @@ async fn edits_and_publish_queued_against_temporary_id_rebind_and_preserve_singl
     assert!(release_alerts(&engine).is_empty());
     assert!(!github.calls().contains(&"get_release"));
 }
+
+fn release_by_id(engine: &Engine, node_id: &str) -> Option<crate::releases::Release> {
+    engine
+        .snapshot()
+        .unwrap()
+        .releases
+        .into_iter()
+        .find(|r| r.node_id == node_id)
+}
+
+#[tokio::test]
+async fn editing_a_draft_whose_create_was_refused_creates_it_again_with_the_new_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    github.fail_next_writes(vec![GithubError::Unexpected(
+        "422 tag_name is invalid".into(),
+    )]);
+    engine
+        .execute(Action::CreateReleaseDraft {
+            temporary_id: "draft-release-again".into(),
+            repo: repo(),
+            tag_name: "v4.0.0".into(),
+            target_commitish: "main".into(),
+            name: "v4.0.0".into(),
+            body: "First text".into(),
+            prerelease: false,
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let refused = release_by_id(&engine, "draft-release-again").unwrap();
+    assert!(matches!(refused.write, Some(ReleaseWrite::Rejected { .. })));
+
+    engine
+        .execute(Action::EditReleaseDraft {
+            release_id: "draft-release-again".into(),
+            tag_name: None,
+            target_commitish: None,
+            name: None,
+            body: Some("Second text".into()),
+            prerelease: None,
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+
+    let remote = github.remote_releases(&repo());
+    assert_eq!(
+        remote.len(),
+        1,
+        "the draft is created once, with the new text"
+    );
+    assert_eq!(
+        (remote[0].body.as_str(), remote[0].draft),
+        ("Second text", true)
+    );
+    assert!(
+        github.release_patch_calls(&repo()).is_empty(),
+        "nothing is patched on a release GitHub never created"
+    );
+    assert!(release_by_id(&engine, "draft-release-again").is_none());
+    let created = release_by_id(&engine, &remote[0].node_id).unwrap();
+    assert_eq!(created.body, "Second text");
+}
+
+#[tokio::test]
+async fn a_refused_edit_hands_its_base_to_the_edit_queued_on_top_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    github.put_release(make_release(
+        20,
+        "v2.0.0",
+        true,
+        false,
+        None,
+        "2026-12-10T10:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    github.fail_next_writes(vec![GithubError::Unexpected(
+        "422 validation failed".into(),
+    )]);
+    for name in ["First try", "Second try"] {
+        engine
+            .execute(Action::EditReleaseDraft {
+                release_id: "RE_20".into(),
+                tag_name: None,
+                target_commitish: None,
+                name: Some(name.into()),
+                body: None,
+                prerelease: None,
+            })
+            .unwrap();
+    }
+    engine.advance(Attention::Focused).await;
+
+    assert_eq!(
+        github.remote_releases(&repo())[0].name,
+        "Second try",
+        "the second edit is not a conflict with the refused first one"
+    );
+    let patched: Vec<Option<String>> = github
+        .release_patch_calls(&repo())
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    assert_eq!(patched, [Some("Second try".to_string())]);
+}
+
+#[tokio::test]
+async fn a_publish_of_a_release_github_never_created_is_refused_without_a_patch() {
+    use crate::replica::write_queue::{self, EntryState};
+    use crate::send::releases::{PublishDraft, send};
+    use crate::send::{Mutation, Sending, Sent, to_payload};
+
+    let storage = crate::db::Storage::open_in_memory().unwrap();
+    let github = FakeGithub::signed_in("kuxyy");
+    github.put_repo(repo());
+    let publish = PublishDraft {
+        release_id: "draft-release-never".into(),
+        database_id: 0,
+        repo: repo(),
+        reviewed_revision: String::new(),
+        expected_target_oid: None,
+    };
+    let mutation = Mutation::PublishRelease(publish);
+    let id = write_queue::enqueue(&storage.state, to_payload(&mutation).unwrap()).unwrap();
+    let mut budget = crate::sync::budget::Budget::default();
+    let mut sent = Sent::default();
+    let now = Timestamp(1_765_000_000_000);
+    send(
+        &github,
+        &storage,
+        &mut budget,
+        &mut sent,
+        Sending {
+            id,
+            attempts: 0,
+            now,
+        },
+        mutation,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        write_queue::state_of(&storage.state, id).unwrap(),
+        Some(EntryState::Rejected)
+    );
+    assert!(github.release_patch_calls(&repo()).is_empty());
+}
+
+#[tokio::test]
+async fn a_lookup_read_is_not_counted_as_a_write_and_a_refused_write_is() {
+    use crate::github::{RateReading, RateResource};
+    use crate::replica::write_queue;
+    use crate::send::releases::{CreateDraft, EditDraft, look_up, send};
+    use crate::send::{Mutation, Sending, Sent, to_payload};
+    use crate::sync::budget::Budget;
+
+    let storage = crate::db::Storage::open_in_memory().unwrap();
+    let github = FakeGithub::signed_in("kuxyy");
+    github.put_repo(repo());
+    let now = Timestamp(1_765_000_000_000);
+    let reading = RateReading {
+        resource: RateResource::Rest,
+        limit: 5_000,
+        remaining: 4_000,
+        used: 1_000,
+        reset_at: Timestamp(now.0 + 3_600_000),
+    };
+    github.set_rate_limit(reading);
+    // One write short of the minute's share: one more counted write holds the next.
+    let budget_near_the_share = || {
+        let mut budget = Budget::default();
+        for _ in 0..39 {
+            budget.record_write(now);
+        }
+        budget
+    };
+
+    let create = Mutation::CreateReleaseDraft(CreateDraft {
+        temporary_id: "draft-release-lookup".into(),
+        repo: repo(),
+        tag_name: "v5.0.0".into(),
+        target_commitish: "main".into(),
+        name: "v5.0.0".into(),
+        body: String::new(),
+        prerelease: false,
+        author_login: "kuxyy".into(),
+        queued_at: now,
+        lookups: 0,
+    });
+    let id = write_queue::enqueue(&storage.state, to_payload(&create).unwrap()).unwrap();
+    let mut budget = budget_near_the_share();
+    let mut sent = Sent::default();
+    let entry = Sending {
+        id,
+        attempts: 0,
+        now,
+    };
+    look_up(&github, &storage, &mut budget, &mut sent, entry, create)
+        .await
+        .unwrap();
+    assert_eq!(
+        budget.write_held_until(now),
+        None,
+        "listing releases to reconcile is a read"
+    );
+    assert_eq!(sent.readings, [reading]);
+
+    let edit = Mutation::EditReleaseDraft(EditDraft {
+        release_id: "RE_40".into(),
+        database_id: 40,
+        repo: repo(),
+        tag_name: None,
+        target_commitish: None,
+        name: Some("New".into()),
+        body: None,
+        prerelease: None,
+        base_tag_name: "v4.0.0".into(),
+        base_target_commitish: "main".into(),
+        base_name: "Old".into(),
+        base_body: String::new(),
+        base_prerelease: false,
+    });
+    let id = write_queue::enqueue(&storage.state, to_payload(&edit).unwrap()).unwrap();
+    github.fail_next_writes(vec![GithubError::Unexpected("422 refused".into())]);
+    let mut budget = budget_near_the_share();
+    let mut sent = Sent::default();
+    let entry = Sending {
+        id,
+        attempts: 0,
+        now,
+    };
+    send(&github, &storage, &mut budget, &mut sent, entry, edit)
+        .await
+        .unwrap();
+    assert!(
+        budget.write_held_until(now).is_some(),
+        "a write GitHub answered with an error still counts"
+    );
+    assert_eq!(sent.readings, [reading]);
+}
+
+#[tokio::test]
+async fn a_page_after_the_first_that_fails_keeps_what_page_one_spent() {
+    use crate::github::Usage;
+    use crate::sync::SyncError;
+    use crate::sync::releases::{read_milestones, read_releases, read_tags};
+
+    let storage = crate::db::Storage::open_in_memory().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    for n in 1..=101u64 {
+        github.put_release(make_release(
+            n,
+            &format!("v0.0.{n}"),
+            false,
+            false,
+            Some("2026-12-10T10:00:00Z"),
+            "2026-12-10T10:00:00Z",
+        ));
+        github.put_tag(Tag {
+            repo: repo(),
+            name: format!("v0.0.{n}"),
+            commit_oid: format!("oid{n}"),
+        });
+        github.put_milestone(RepoMilestone {
+            node_id: format!("MI_{n}"),
+            repo: repo(),
+            number: n,
+            title: format!("M{n}"),
+            description: String::new(),
+            state: "open".into(),
+            due_on: None,
+            open_issues: 0,
+            closed_issues: 0,
+            updated_at: "2026-12-10T10:00:00Z".into(),
+        });
+    }
+    let failing = github.clone();
+    let fail_after_page_one = move |_| {
+        failing.fail_reads_of(&repo(), Some(GithubError::Network("offline".into())));
+    };
+    let check = |result: Result<crate::sync::Read, SyncError>, what: &str| match result {
+        Err(SyncError::Partial(partial)) => {
+            assert_eq!(partial.read.usage, Usage::rest(1), "{what}");
+        }
+        other => panic!("{what}: expected a partial read, got {other:?}"),
+    };
+
+    check(
+        read_releases(
+            github.as_ref(),
+            &storage.cache,
+            &repo(),
+            &fail_after_page_one,
+        )
+        .await,
+        "releases",
+    );
+    github.fail_reads_of(&repo(), None);
+    check(
+        read_tags(
+            github.as_ref(),
+            &storage.cache,
+            &repo(),
+            &fail_after_page_one,
+        )
+        .await,
+        "tags",
+    );
+    github.fail_reads_of(&repo(), None);
+    check(
+        read_milestones(
+            github.as_ref(),
+            &storage.cache,
+            &repo(),
+            &fail_after_page_one,
+        )
+        .await,
+        "milestones",
+    );
+}
+
+#[test]
+fn dismissing_notes_leaves_no_preview_or_error_behind() {
+    use crate::sync::releases::ReleaseDemands;
+
+    let demands = ReleaseDemands::default();
+    demands.request_notes(NotesRequest {
+        request_id: "notes-1".into(),
+        repo: repo(),
+        tag_name: "v1.0.0".into(),
+        target_commitish: "main".into(),
+        previous_tag_name: None,
+    });
+    demands.cancel_notes(Some("notes-2".into()));
+    assert!(
+        demands.notes_state().is_some(),
+        "superseded, the shown state waits for the next request"
+    );
+    demands.cancel_notes(None);
+    assert!(demands.notes_state().is_none());
+}
+
+fn paged_comparison() -> CompareCommitsResult {
+    CompareCommitsResult {
+        commits: vec![ReleaseCommit {
+            oid: "ccc333".into(),
+            headline: "feat: paged".into(),
+            author_login: "kuxyy".into(),
+            committed_at: "2026-12-10T10:00:00Z".into(),
+        }],
+        merged_prs: vec![],
+        closed_issues: vec![],
+        coverage: ComparisonCoverage::Complete,
+        next_cursor: Some("2".into()),
+    }
+}
+
+fn milestone_request(page_cursor: Option<&str>) -> ComparisonRequest {
+    ComparisonRequest {
+        repo: repo(),
+        base_tag: Some("v1.0.0".into()),
+        base_release_id: None,
+        base_oid: Some("aaa111".into()),
+        target_ref: "main".into(),
+        target_oid: "ccc333".into(),
+        milestone_id: Some("MI_3".into()),
+        milestone_number: Some(3),
+        page_cursor: page_cursor.map(str::to_string),
+    }
+}
+
+#[tokio::test]
+async fn a_later_comparison_page_keeps_milestone_candidates_and_lists_each_commit_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    // The fake answers every page with the same commit: overlapping pages.
+    github.put_comparison(
+        repo(),
+        Some("aaa111".into()),
+        "ccc333".into(),
+        paged_comparison(),
+    );
+    github.put_milestone_candidates(
+        repo(),
+        3,
+        vec![MilestoneCandidate {
+            node_id: "I_9".into(),
+            number: 9,
+            title: "Planned".into(),
+            kind: CandidateKind::Issue,
+            state: "open".into(),
+            merged: false,
+            html_url: "u".into(),
+        }],
+    );
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    engine.request_release_comparison(milestone_request(None));
+    engine.advance(Attention::Focused).await;
+    engine.request_release_comparison(milestone_request(Some("2")));
+    engine.advance(Attention::Focused).await;
+
+    let comp = engine
+        .release_comparison(&milestone_request(None).key())
+        .unwrap();
+    assert_eq!(comp.commits.len(), 1, "each commit once across pages");
+    assert_eq!(comp.milestone_candidates.len(), 1);
+    assert_eq!(
+        github
+            .calls()
+            .iter()
+            .filter(|c| **c == "list_milestone_candidates")
+            .count(),
+        1,
+        "a later page does not read the milestone again"
+    );
+}
+
+#[tokio::test]
+async fn a_comparison_that_could_not_be_saved_says_so() {
+    use crate::clock::Clock;
+    use crate::sync::releases::ReleaseDemands;
+
+    let storage = crate::db::Storage::open_in_memory().unwrap();
+    let github = FakeGithub::signed_in("kuxyy");
+    github.put_repo(repo());
+    github.put_comparison(
+        repo(),
+        Some("aaa111".into()),
+        "ccc333".into(),
+        CompareCommitsResult {
+            next_cursor: None,
+            ..paged_comparison()
+        },
+    );
+    let clock = FakeClock::at(Timestamp(1_765_000_000_000));
+    let demands = ReleaseDemands::default();
+    let request = milestone_request(None);
+    demands.request_comparison(&storage, request.clone(), clock.now().to_iso());
+    storage
+        .cache
+        .call(|c| c.execute_batch("DROP TABLE release_comparison"))
+        .unwrap();
+    demands.fulfill(&github, &storage, &clock).await;
+
+    let comp = demands.get_comparison(&storage, &request.key()).unwrap();
+    assert_eq!(comp.commits.len(), 1, "what was read is still shown");
+    match comp.status {
+        DemandStatus::Failed { error } => assert!(error.contains("save"), "{error}"),
+        other => panic!("expected Failed, got {other:?}"),
+    }
+}
