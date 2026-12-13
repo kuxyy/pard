@@ -2857,6 +2857,14 @@ impl Github for RealGithub {
         })
     }
 
+    fn probe_pull_requests(
+        &self,
+        repo: RepoRef,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
+        Box::pin(self.probe_pull_requests_impl(repo, etag))
+    }
+
     fn list_pull_requests(
         &self,
         query: PullRequestsQuery,

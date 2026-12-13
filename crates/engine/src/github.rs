@@ -919,6 +919,17 @@ pub trait Github: Send + Sync {
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<SignedRangeResponse, GithubError>>;
 
+    /// Whether any pull request of `repo` changed since `etag`: REST `GET
+    /// /repos/{owner}/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=1` with
+    /// `If-None-Match`. Its `ETag` follows the most recently updated pull request, so every
+    /// change that moves a pull request's `updated_at` moves it; check runs do not
+    /// (api-proof.md › Part 2). 1 REST request, nothing on `304`.
+    fn probe_pull_requests(
+        &self,
+        repo: RepoRef,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>>;
+
     /// One page of pull requests ordered by descending `UPDATED_AT`, with light rollup state.
     fn list_pull_requests(
         &self,

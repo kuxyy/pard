@@ -266,7 +266,7 @@ fn encode(value: &str) -> String {
 }
 
 /// `repos/{owner}/{name}`, encoded. Paths here leave out the API host: `rest_get` adds it.
-fn repo_path(repo: &RepoRef) -> String {
+pub(super) fn repo_path(repo: &RepoRef) -> String {
     format!("repos/{}/{}", encode(&repo.owner), encode(&repo.name))
 }
 

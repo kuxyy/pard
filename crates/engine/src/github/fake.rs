@@ -1733,6 +1733,38 @@ impl Github for FakeGithub {
         })
     }
 
+    fn probe_pull_requests(
+        &self,
+        repo: RepoRef,
+        etag: Option<String>,
+    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            self.scripted_failure("probe_pull_requests", &repo)?;
+            // GitHub answers 404 for a repository the token cannot see; it still counts.
+            if !self.lock().repos.contains_key(&repo) {
+                self.charge("probe_pull_requests", Usage::rest(1));
+                return Err(GithubError::NotFound(repo.full_name()));
+            }
+            let now = self.lock().prs.probe_etag(&repo);
+            if etag.as_deref() == Some(now.as_str()) {
+                self.charge("probe_pull_requests", Usage::NONE);
+                return Ok(Metered {
+                    value: Conditional::NotModified,
+                    usage: Usage::NONE,
+                });
+            }
+            self.charge("probe_pull_requests", Usage::rest(1));
+            Ok(Metered {
+                value: Conditional::Modified {
+                    value: (),
+                    etag: Some(now),
+                },
+                usage: Usage::rest(1),
+            })
+        })
+    }
+
     fn list_pull_requests(
         &self,
         query: PullRequestsQuery,

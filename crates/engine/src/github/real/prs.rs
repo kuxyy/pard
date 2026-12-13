@@ -3,11 +3,14 @@
 use reqwest::{StatusCode, header};
 use serde::Deserialize;
 
-use super::{API, API_VERSION, Answer, RealGithub, USER_AGENT, comment_writes, read_graphql, send};
+use super::{
+    API, API_VERSION, Answer, RealGithub, USER_AGENT, comment_writes, error_for, header_text,
+    read_graphql, releases::repo_path, send,
+};
 use crate::github::{
-    DeleteRefRequest, GithubError, MUTATION_POINTS, MergePrRequest, Metered, NewPrReview,
-    PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage, PullRequestsQuery,
-    SubmittedPrReview, Usage,
+    Conditional, DeleteRefRequest, GithubError, MUTATION_POINTS, MergePrRequest, Metered,
+    NewPrReview, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
+    PullRequestsQuery, SubmittedPrReview, Usage,
 };
 use crate::model::{Label, RepoRef};
 use crate::prs::{
@@ -159,7 +162,48 @@ const DELETE_REF_MUTATION: &str = "mutation($refId: ID!) {
   answer: deleteRef(input: { refId: $refId }) { clientMutationId }
 }";
 
+/// The REST list a pull request probe asks for: only the most recently updated pull request,
+/// so the answer is small and its `ETag` moves with any pull request's `updated_at`.
+fn pulls_probe_path(repo: &RepoRef) -> String {
+    format!(
+        "{}/pulls?state=all&sort=updated&direction=desc&per_page=1",
+        repo_path(repo)
+    )
+}
+
+/// Reads a pull request probe's answer: `304` is free, a success costs 1 REST request and
+/// brings the new `ETag`, anything else is [`error_for`].
+fn probe_answer(answer: &Answer, what: &str) -> Result<Metered<Conditional<()>>, GithubError> {
+    if answer.status == StatusCode::NOT_MODIFIED {
+        return Ok(Metered {
+            value: Conditional::NotModified,
+            usage: Usage::NONE,
+        });
+    }
+    if !answer.status.is_success() {
+        return Err(error_for(answer.status, &answer.headers, what));
+    }
+    Ok(Metered {
+        value: Conditional::Modified {
+            value: (),
+            etag: header_text(&answer.headers, "etag").map(str::to_string),
+        },
+        usage: Usage::rest(1),
+    })
+}
+
 impl RealGithub {
+    pub(super) async fn probe_pull_requests_impl(
+        &self,
+        repo: RepoRef,
+        etag: Option<String>,
+    ) -> Result<Metered<Conditional<()>>, GithubError> {
+        let answer = self
+            .rest_get(&pulls_probe_path(&repo), etag.as_deref())
+            .await?;
+        probe_answer(&answer, &format!("pull requests of {}", repo.full_name()))
+    }
+
     pub(super) async fn list_pull_requests_impl(
         &self,
         query: PullRequestsQuery,
@@ -1575,6 +1619,63 @@ fn parse_add_pr_comment(body: &str, pr_id: &str) -> Result<Metered<PrComment>, G
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn probe(status: StatusCode, headers: &[(&'static str, &str)]) -> Answer {
+        let mut map = header::HeaderMap::new();
+        for (name, value) in headers {
+            map.insert(*name, header::HeaderValue::from_str(value).unwrap());
+        }
+        Answer {
+            status,
+            headers: map,
+            body: "[]".into(),
+        }
+    }
+
+    #[test]
+    fn the_pull_request_probe_asks_for_the_newest_updated_pull_request_only() {
+        assert_eq!(
+            pulls_probe_path(&RepoRef::new("kuxyy", "pard")),
+            "repos/kuxyy/pard/pulls?state=all&sort=updated&direction=desc&per_page=1"
+        );
+    }
+
+    #[test]
+    fn a_pull_request_probe_304_is_free_and_a_200_costs_one_rest_request() {
+        let unchanged = probe_answer(&probe(StatusCode::NOT_MODIFIED, &[]), "prs").unwrap();
+        assert_eq!(unchanged.value, Conditional::NotModified);
+        assert_eq!(unchanged.usage, Usage::NONE);
+
+        let changed =
+            probe_answer(&probe(StatusCode::OK, &[("etag", "W/\"abc\"")]), "prs").unwrap();
+        assert_eq!(
+            changed.value,
+            Conditional::Modified {
+                value: (),
+                etag: Some("W/\"abc\"".into()),
+            }
+        );
+        assert_eq!(changed.usage, Usage::rest(1));
+    }
+
+    #[test]
+    fn a_failed_pull_request_probe_maps_like_any_rest_read() {
+        assert_eq!(
+            probe_answer(&probe(StatusCode::NOT_FOUND, &[]), "prs of x/y").unwrap_err(),
+            GithubError::NotFound("prs of x/y".into())
+        );
+        assert!(matches!(
+            probe_answer(
+                &probe(
+                    StatusCode::FORBIDDEN,
+                    &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "100")]
+                ),
+                "prs"
+            )
+            .unwrap_err(),
+            GithubError::RateLimited { .. }
+        ));
+    }
 
     #[test]
     fn only_a_confirmed_clean_merge_state_is_mergeable() {
