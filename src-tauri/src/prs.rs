@@ -116,9 +116,14 @@ pub enum RetryCheckTargetView {
     },
 }
 
-/// A GitHub id the UI sent back, in decimal.
+/// A GitHub id the UI sent back, in decimal. GitHub's ids fit in SQLite's signed 64-bit
+/// integers; a larger one would collide with every other oversized id in the cache, so it is
+/// refused here (as `actions::parse_u64` does).
 fn parse_id(id: &str) -> Result<u64, String> {
-    id.parse().map_err(|_| format!("invalid GitHub id: {id}"))
+    id.parse::<u64>()
+        .ok()
+        .filter(|n| i64::try_from(*n).is_ok())
+        .ok_or_else(|| format!("invalid GitHub id: {id} (must be a decimal number up to 2^63-1)"))
 }
 
 impl RetryCheckTargetView {
@@ -544,6 +549,8 @@ pub(crate) async fn set_visible_prs(
     pr_ids: Vec<String>,
 ) -> Result<(), String> {
     state.engine.set_visible_prs(pr_ids).await;
+    // Newly visible PRs get their head checks on the short interval: let `advance` see them now.
+    state.wake.notify_one();
     Ok(())
 }
 
@@ -553,6 +560,8 @@ pub(crate) async fn set_known_agents(
     agents: Vec<String>,
 ) -> Result<(), String> {
     state.engine.set_known_agents(agents).await;
+    // Pending PR facts and head-check targets depend on the agents: re-evaluate them now.
+    state.wake.notify_one();
     Ok(())
 }
 
@@ -772,6 +781,18 @@ pub(crate) async fn delete_pr_branch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_id_past_i64_max_is_refused_with_a_clear_message() {
+        assert_eq!(parse_id("9223372036854775807"), Ok(i64::MAX as u64));
+        let err = parse_id("9223372036854775808").unwrap_err();
+        assert!(err.contains("9223372036854775808"), "{err}");
+        assert!(parse_id("not-a-number").is_err());
+        let target = RetryCheckTargetView::CheckSuite {
+            check_suite_id: u64::MAX.to_string(),
+        };
+        assert!(target.to_engine().is_err());
+    }
 
     /// GitHub Actions run, job and check suite ids are already past `u32::MAX`: a retry built
     /// from what the UI was shown must reach the same run.

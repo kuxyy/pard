@@ -18,9 +18,9 @@ use engine::github::{FakeGithub, Usage};
 use engine::inbox::RemoteNotification;
 use engine::model::{IssueState, RemoteIssue, RemoteProject, RemoteProjectItem, RepoRef};
 use engine::prs::{
-    CheckContext, CheckKind, CheckRetryCapability, CheckRollupState, CheckStepInfo,
-    MergeEligibility, MergeMethod, PrAuthor, PrGroup, PrState, RemotePullRequest, ReviewDecision,
-    check_run_context_key, pr_group,
+    ActionsJobRef, CheckContext, CheckKind, CheckRetryCapability, CheckRollupState, CheckStepInfo,
+    FailedStep, MergeEligibility, MergeMethod, PrAuthor, PrGroup, PrState, RemotePullRequest,
+    ReviewDecision, check_run_context_key, pr_group,
 };
 use engine::releases::{RemoteRelease, RepoMilestone, Tag};
 use engine::{Action, Attention, Config, Deps, Engine, Sources};
@@ -125,7 +125,13 @@ fn failing_check(i: usize, at: i64) -> CheckContext {
         provider: "GitHub Actions".into(),
         check_run_id: Some(5_000),
         check_suite_id: Some(6_000),
-        actions_job: None,
+        // An Actions job, so its failed steps are looked up: once, not at every head-check read.
+        actions_job: Some(ActionsJobRef {
+            repo: repo(i),
+            run_id: 2_000 + i as u64,
+            job_id: 5_000,
+            check_suite_id: Some(6_000),
+        }),
         step_info: CheckStepInfo::Pending,
         retry_capability: CheckRetryCapability::Unsupported,
         updated_at: iso(at),
@@ -360,6 +366,14 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
             failing.check_rollup = CheckRollupState::Failure;
             github.put_pr(failing);
             github.put_pr_checks(repo(0), "head_0", vec![failing_check(0, now)]);
+            github.put_actions_job_steps(
+                5_000,
+                vec![FailedStep {
+                    name: "Run cargo test".into(),
+                    number: 4,
+                    conclusion: "failure".into(),
+                }],
+            );
             check_failure.made = Some(now);
         }
         if run_change.made.is_none() && now >= START.0 + 3 * HOUR + 3_000 {
@@ -473,6 +487,11 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
         run_change.delay("the run change"),
     );
     assert_eq!(failures, Vec::<String>::new(), "no read or write failed");
+    assert_eq!(
+        by_name.get("read_actions_job_steps"),
+        Some(&1),
+        "the failing check's steps are read once, not at every 50 s head-check read"
+    );
     assert_eq!(user_writes_queued, 24, "eight focused hours of user writes");
     assert!(
         total_writes >= 20,

@@ -11,7 +11,7 @@ use crate::model::RepoRef;
 use crate::prs::{MergeMethod, PrComment, PrState, RetryCheckTarget, ReviewEvent};
 use crate::replica::write_queue::{self, EntryState, Response};
 use crate::replica::{self, Changed};
-use crate::send::{ActionError, Flow, Mutation, Sending, Sent};
+use crate::send::{ActionError, Flow, Mutation, Outcome, Sending, Sent};
 use crate::sync::budget::Budget;
 
 const LOOKUP_FIRST_WAIT_MS: i64 = 5_000;
@@ -333,25 +333,37 @@ pub(crate) async fn send(
                 .await
             {
                 Ok(metered) => {
-                    budget.record(entry.now, metered.usage);
-                    budget.record_write(entry.now);
-                    sent.spent = sent.spent.plus(metered.usage);
+                    crate::send::after_write(github, budget, entry.now, sent);
+                    crate::send::spend(budget, entry.now, sent, metered.usage);
                     let response = Response::PrCommentPosted {
                         pr_local_comment_id: post.local_id,
                         pr_comment: metered.value,
                     };
                     sent.changed.extend(response.changed());
+                    comment_confirmed(storage, entry.id, &post.pr_id)?;
                     write_queue::confirm(storage, entry.id, response)?;
                     Ok(Flow::Next)
                 }
                 Err(GithubError::NoAnswer(reason)) => {
+                    crate::send::after_write(github, budget, entry.now, sent);
                     let retry_at = Timestamp(entry.now.0 + LOOKUP_FIRST_WAIT_MS);
                     write_queue::mark_unknown(&storage.state, entry.id, 0, reason, retry_at)?;
                     sent.changed.pull_requests.push(post.pr_id);
                     sent.next_wake = Some(sent.next_wake.map_or(retry_at, |w| w.min(retry_at)));
                     Ok(Flow::Stop)
                 }
-                Err(err) => handle_pr_error(storage, sent, entry, &post.pr_id, err),
+                Err(err) => handle_pr_error(
+                    github,
+                    storage,
+                    budget,
+                    sent,
+                    entry,
+                    FailedWrite {
+                        pr_id: &post.pr_id,
+                        resend_safe: false,
+                    },
+                    err,
+                ),
             }
         }
         Mutation::SubmitPrReview(rev) => {
@@ -363,18 +375,34 @@ pub(crate) async fn send(
             };
             match github.submit_pr_review(req).await {
                 Ok(metered) => {
-                    budget.record(entry.now, metered.usage);
-                    budget.record_write(entry.now);
-                    sent.spent = sent.spent.plus(metered.usage);
+                    crate::send::after_write(github, budget, entry.now, sent);
+                    crate::send::spend(budget, entry.now, sent, metered.usage);
                     let response = Response::PrReviewSubmitted {
                         pr_review: metered.value.review,
                         updated_decision: metered.value.review_decision,
                     };
                     sent.changed.extend(response.changed());
+                    forget_older_refusals(storage, entry.id, &rev.pr_id, |m| {
+                        matches!(m, Mutation::SubmitPrReview(_))
+                    })?;
                     write_queue::confirm(storage, entry.id, response)?;
                     Ok(Flow::Next)
                 }
-                Err(err) => handle_pr_error(storage, sent, entry, &rev.pr_id, err),
+                Err(err) => {
+                    let pr_id = rev.pr_id.clone();
+                    handle_pr_error(
+                        github,
+                        storage,
+                        budget,
+                        sent,
+                        entry,
+                        FailedWrite {
+                            pr_id: &pr_id,
+                            resend_safe: false,
+                        },
+                        err,
+                    )
+                }
             }
         }
         Mutation::SetPrDraft(draft) => {
@@ -383,17 +411,31 @@ pub(crate) async fn send(
                 .await
             {
                 Ok(metered) => {
-                    budget.record(entry.now, metered.usage);
-                    budget.record_write(entry.now);
-                    sent.spent = sent.spent.plus(metered.usage);
+                    crate::send::after_write(github, budget, entry.now, sent);
+                    crate::send::spend(budget, entry.now, sent, metered.usage);
                     let response = Response::PullRequestUpdated {
                         pull_request: Box::new(metered.value),
                     };
                     sent.changed.extend(response.changed());
+                    forget_older_summary_refusals(storage, entry.id, &draft.pr_id)?;
                     write_queue::confirm(storage, entry.id, response)?;
                     Ok(Flow::Next)
                 }
-                Err(err) => handle_pr_error(storage, sent, entry, &draft.pr_id, err),
+                Err(err) => {
+                    let pr_id = draft.pr_id.clone();
+                    handle_pr_error(
+                        github,
+                        storage,
+                        budget,
+                        sent,
+                        entry,
+                        FailedWrite {
+                            pr_id: &pr_id,
+                            resend_safe: true,
+                        },
+                        err,
+                    )
+                }
             }
         }
         Mutation::RetryFailedCheck(retry) => {
@@ -411,9 +453,9 @@ pub(crate) async fn send(
             };
             match res {
                 Ok(metered) => {
-                    budget.record(entry.now, metered.usage);
-                    budget.record_write(entry.now);
-                    sent.spent = sent.spent.plus(metered.usage);
+                    crate::send::after_write(github, budget, entry.now, sent);
+                    crate::send::spend(budget, entry.now, sent, metered.usage);
+                    forget_older_summary_refusals(storage, entry.id, &retry.pr_id)?;
                     let response = Response::PrCheckRetried {
                         retried_check_pr_id: retry.pr_id,
                     };
@@ -421,7 +463,21 @@ pub(crate) async fn send(
                     write_queue::confirm(storage, entry.id, response)?;
                     Ok(Flow::Next)
                 }
-                Err(err) => handle_pr_error(storage, sent, entry, &retry.pr_id, err),
+                Err(err) => {
+                    let pr_id = retry.pr_id.clone();
+                    handle_pr_error(
+                        github,
+                        storage,
+                        budget,
+                        sent,
+                        entry,
+                        FailedWrite {
+                            pr_id: &pr_id,
+                            resend_safe: false,
+                        },
+                        err,
+                    )
+                }
             }
         }
         Mutation::MergePr(merge) => {
@@ -432,9 +488,8 @@ pub(crate) async fn send(
             };
             match github.merge_pr(req).await {
                 Ok(metered) => {
-                    budget.record(entry.now, metered.usage);
-                    budget.record_write(entry.now);
-                    sent.spent = sent.spent.plus(metered.usage);
+                    crate::send::after_write(github, budget, entry.now, sent);
+                    crate::send::spend(budget, entry.now, sent, metered.usage);
                     let response = Response::PullRequestUpdated {
                         pull_request: Box::new(metered.value),
                     };
@@ -443,7 +498,21 @@ pub(crate) async fn send(
                     write_queue::confirm(storage, entry.id, response)?;
                     Ok(Flow::Next)
                 }
-                Err(err) => handle_pr_error(storage, sent, entry, &merge.pr_id, err),
+                Err(err) => {
+                    let pr_id = merge.pr_id.clone();
+                    handle_pr_error(
+                        github,
+                        storage,
+                        budget,
+                        sent,
+                        entry,
+                        FailedWrite {
+                            pr_id: &pr_id,
+                            resend_safe: false,
+                        },
+                        err,
+                    )
+                }
             }
         }
         Mutation::DeletePrBranch(del) => {
@@ -454,9 +523,8 @@ pub(crate) async fn send(
             };
             match github.delete_pr_branch(req).await {
                 Ok(metered) => {
-                    budget.record(entry.now, metered.usage);
-                    budget.record_write(entry.now);
-                    sent.spent = sent.spent.plus(metered.usage);
+                    crate::send::after_write(github, budget, entry.now, sent);
+                    crate::send::spend(budget, entry.now, sent, metered.usage);
                     let pr_id = del.pr_id.clone();
                     let response = Response::PrBranchDeleted {
                         deleted_branch_pr_id: del.pr_id,
@@ -466,7 +534,21 @@ pub(crate) async fn send(
                     write_queue::confirm(storage, entry.id, response)?;
                     Ok(Flow::Next)
                 }
-                Err(err) => handle_pr_error(storage, sent, entry, &del.pr_id, err),
+                Err(err) => {
+                    let pr_id = del.pr_id.clone();
+                    handle_pr_error(
+                        github,
+                        storage,
+                        budget,
+                        sent,
+                        entry,
+                        FailedWrite {
+                            pr_id: &pr_id,
+                            resend_safe: true,
+                        },
+                        err,
+                    )
+                }
             }
         }
         _ => Ok(Flow::Next),
@@ -513,12 +595,17 @@ pub(crate) async fn look_up(
         issue_number: post.pr_number,
         since: Some(Timestamp(since_ms).to_iso()),
     };
+    // Comments pard already knew before this post can never be it, even with the same text.
+    let known = known_comment_ids(storage, &post.pr_id)?;
+    let since_iso = Timestamp(since_ms).to_iso();
     match github.list_comments_of_issue(query).await {
         Ok(metered) => {
-            budget.record(entry.now, metered.usage);
-            sent.spent = sent.spent.plus(metered.usage);
+            crate::send::spend(budget, entry.now, sent, metered.usage);
             let found = metered.value.into_iter().find(|c| {
-                c.body == post.body && c.author_login.eq_ignore_ascii_case(&post.author_login)
+                c.body == post.body
+                    && c.author_login.eq_ignore_ascii_case(&post.author_login)
+                    && c.created_at.as_str() >= since_iso.as_str()
+                    && !known.contains(&c.node_id)
             });
             if let Some(comment) = found {
                 let pr_comment = PrComment {
@@ -539,6 +626,7 @@ pub(crate) async fn look_up(
                     pr_comment,
                 };
                 sent.changed.extend(response.changed());
+                comment_confirmed(storage, entry.id, &post.pr_id)?;
                 write_queue::confirm(storage, entry.id, response)?;
                 Ok(Flow::Next)
             } else {
@@ -583,43 +671,54 @@ pub(crate) async fn look_up(
     }
 }
 
+/// The PR a failed write was for, and whether sending it twice does no harm (a draft toggle or a
+/// branch delete; not a review, a check re-run or a merge).
+#[derive(Clone, Copy)]
+struct FailedWrite<'a> {
+    pr_id: &'a str,
+    resend_safe: bool,
+}
+
+/// A failed PR write; `resend_safe` says whether sending it twice does no harm. A lost answer to a write that is not safe to send twice (a review, a
+/// check re-run, a merge) becomes `unknown` and is never sent again blindly (shared contract);
+/// other transient failures wait a growing backoff, or the rate limit; the rest are refused.
 fn handle_pr_error(
+    github: &dyn Github,
     storage: &Storage,
+    budget: &mut Budget,
     sent: &mut Sent,
     entry: Sending,
-    pr_id: &str,
+    failed: FailedWrite<'_>,
     err: GithubError,
 ) -> Result<Flow, DbError> {
+    let FailedWrite { pr_id, resend_safe } = failed;
+    // The call went out: count it and read the rate-limit headers it brought.
+    crate::send::after_write(github, budget, entry.now, sent);
     sent.changed.pull_requests.push(pr_id.to_string());
-    match err {
-        GithubError::Network(msg)
-        | GithubError::GatewayTimeout(msg)
-        | GithubError::NoAnswer(msg) => {
-            let retry_at = Timestamp(entry.now.0 + 2_000);
-            write_queue::retry_later(&storage.state, entry.id, entry.attempts + 1, msg, retry_at)?;
-            sent.next_wake = Some(sent.next_wake.map_or(retry_at, |w| w.min(retry_at)));
-            Ok(Flow::Stop)
-        }
-        GithubError::RateLimited {
-            retry_after_secs,
-            reset_at,
-        } => {
-            let retry_at = retry_after_secs
-                .map(|s| Timestamp(entry.now.0 + s.max(1) * 1000))
-                .or(reset_at)
-                .unwrap_or(Timestamp(entry.now.0 + 60_000));
-            write_queue::retry_later(
-                &storage.state,
-                entry.id,
-                entry.attempts + 1,
-                "rate limited".into(),
-                retry_at,
-            )?;
-            sent.next_wake = Some(sent.next_wake.map_or(retry_at, |w| w.min(retry_at)));
-            Ok(Flow::Stop)
-        }
-        other => {
-            write_queue::reject(&storage.state, entry.id, other.to_string())?;
+    if let GithubError::NoAnswer(reason) = &err
+        && !resend_safe
+    {
+        write_queue::mark_unknown(
+            &storage.state,
+            entry.id,
+            entry.attempts,
+            format!("GitHub did not answer; check GitHub before trying again ({reason})"),
+            entry.now,
+        )?;
+        return Ok(Flow::Stop);
+    }
+    // A gateway timeout is GitHub's own trouble, like a lost network.
+    let err = match err {
+        GithubError::GatewayTimeout(msg) => GithubError::Network(msg),
+        other => other,
+    };
+    match crate::send::classify_idempotent(&err, entry.now, entry.attempts) {
+        Outcome::Retry {
+            not_before,
+            attempts,
+        } => crate::send::retry(storage, sent, entry, err, not_before, attempts),
+        Outcome::Rejected(reason) => {
+            write_queue::reject(&storage.state, entry.id, reason)?;
             Ok(Flow::Next)
         }
     }
@@ -632,19 +731,61 @@ fn forget_older_summary_refusals(
     id: crate::replica::write_queue::MutationId,
     pr_id: &str,
 ) -> Result<(), DbError> {
+    forget_older_refusals(storage, id, pr_id, is_summary_write)
+}
+
+/// The PR writes whose state shows on the summary (and the list row); comments and reviews
+/// show on the detail only.
+pub(crate) fn is_summary_write(m: &Mutation) -> bool {
+    matches!(
+        m,
+        Mutation::SetPrDraft(_)
+            | Mutation::MergePr(_)
+            | Mutation::DeletePrBranch(_)
+            | Mutation::RetryFailedCheck(_)
+    )
+}
+
+/// Clears prior rejected entries for `pr_id` that `same_kind` picks once a newer one succeeds.
+fn forget_older_refusals(
+    storage: &Storage,
+    id: crate::replica::write_queue::MutationId,
+    pr_id: &str,
+    same_kind: impl Fn(&Mutation) -> bool,
+) -> Result<(), DbError> {
     for entry in write_queue::rejected_before(&storage.state, id)? {
         if let Some(m) = Mutation::parse(&entry.payload)
-            && matches!(
-                m,
-                Mutation::SetPrDraft(_)
-                    | Mutation::MergePr(_)
-                    | Mutation::DeletePrBranch(_)
-                    | Mutation::RetryFailedCheck(_)
-            )
+            && same_kind(&m)
             && m.pr_id() == Some(pr_id)
         {
             write_queue::remove(&storage.state, entry.id)?;
         }
     }
     Ok(())
+}
+
+/// A PR comment GitHub holds: its saved draft is no longer needed (kept until now so a refusal
+/// gives it back), and earlier refused posts on the PR are settled.
+fn comment_confirmed(
+    storage: &Storage,
+    id: crate::replica::write_queue::MutationId,
+    pr_id: &str,
+) -> Result<(), DbError> {
+    crate::local::draft::save(&storage.state, format!("pr_comment:{pr_id}"), String::new())?;
+    forget_older_refusals(storage, id, pr_id, |m| {
+        matches!(m, Mutation::PostPrComment(_))
+    })
+}
+
+/// The ids of `pr_id`'s comments already in `cache.db`.
+fn known_comment_ids(
+    storage: &Storage,
+    pr_id: &str,
+) -> Result<std::collections::HashSet<String>, DbError> {
+    let pr_id = pr_id.to_string();
+    storage.cache_reader.call(move |c| {
+        let mut stmt = c.prepare_cached("SELECT node_id FROM pr_comment WHERE pr_id = ?1")?;
+        let rows = stmt.query_map([&pr_id], |r| r.get::<_, String>(0))?;
+        rows.collect()
+    })
 }

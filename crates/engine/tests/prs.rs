@@ -974,3 +974,380 @@ async fn confirmed_pr_comment_review_and_merge_are_never_read_again() {
     assert_eq!(merged.comments.len(), 1);
     assert!(merged.comments[0].write.is_none());
 }
+
+/// A failed Actions check on `pr`'s head whose job is `job_id` (run 777).
+fn failed_actions_check(pr: &RemotePullRequest, job_id: u64) -> CheckContext {
+    CheckContext {
+        repo: repo(),
+        head_oid: pr.head_oid.clone(),
+        context_key: check_run_context_key(&job_id.to_string()),
+        kind: CheckKind::CheckRun,
+        name: "CI / test".into(),
+        status: "completed".into(),
+        conclusion: "failure".into(),
+        details_url: None,
+        provider: "GitHub Actions".into(),
+        check_run_id: Some(job_id),
+        check_suite_id: Some(888),
+        actions_job: Some(ActionsJobRef {
+            repo: repo(),
+            run_id: 777,
+            job_id,
+            check_suite_id: Some(888),
+        }),
+        step_info: CheckStepInfo::Pending,
+        retry_capability: CheckRetryCapability::ActionsRun { run_id: 777 },
+        updated_at: "2026-12-12T11:00:00Z".into(),
+    }
+}
+
+fn failed_step() -> FailedStep {
+    FailedStep {
+        name: "Run cargo test".into(),
+        number: 4,
+        conclusion: "failure".into(),
+    }
+}
+
+/// An agent PR with a failed Actions check, synced once.
+#[allow(clippy::unwrap_used, reason = "test helper")]
+async fn failing_pr(engine: &Engine, github: &FakeGithub) -> RemotePullRequest {
+    let mut pr = make_pr(80, "codex-bot", "2026-12-12T10:00:00Z");
+    pr.check_rollup = CheckRollupState::Failure;
+    github.put_pr(pr.clone());
+    github.put_pr_checks(repo(), &pr.head_oid, vec![failed_actions_check(&pr, 4242)]);
+    github.put_actions_job_steps(4242, vec![failed_step()]);
+    engine.advance(Attention::Focused).await;
+    pr
+}
+
+#[allow(clippy::unwrap_used, reason = "test helper")]
+async fn step_info(engine: &Engine, pr_id: &str) -> CheckStepInfo {
+    let detail = engine.pr_detail(pr_id).await.unwrap().unwrap();
+    detail.checks[0].step_info.clone()
+}
+
+/// Incident: the head-check Reader passed GitHub's raw `Pending` step info to the lookup, so
+/// every failed Actions check cost one REST call every 50 s forever.
+#[tokio::test]
+async fn failed_steps_are_read_once_not_at_every_head_check_read() {
+    let (engine, github, clock, _dir) = setup().await;
+    failing_pr(&engine, &github).await;
+    assert_eq!(
+        step_info(&engine, "PR_80").await,
+        CheckStepInfo::Available {
+            failed_steps: vec![failed_step()]
+        }
+    );
+    let before = github.calls_len();
+    for _ in 0..12 {
+        clock.advance(50_000);
+        engine.advance(Attention::Focused).await;
+    }
+    assert!(
+        github.count_calls_since(before, |c| c == "read_pr_head_checks") >= 10,
+        "head checks kept being read"
+    );
+    assert_eq!(
+        github.count_calls_since(0, |c| c == "read_actions_job_steps"),
+        1,
+        "the failed steps are read once"
+    );
+}
+
+#[tokio::test]
+async fn a_rate_limited_step_lookup_keeps_the_check_pending_and_tries_again_later() {
+    let (engine, github, clock, _dir) = setup().await;
+    github.fail_next_job_steps(vec![engine::github::GithubError::RateLimited {
+        retry_after_secs: Some(1),
+        reset_at: None,
+    }]);
+    failing_pr(&engine, &github).await;
+    assert_eq!(
+        step_info(&engine, "PR_80").await,
+        CheckStepInfo::Pending,
+        "a rate limit is not a lasting failure"
+    );
+
+    clock.advance(50_000);
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        step_info(&engine, "PR_80").await,
+        CheckStepInfo::Available {
+            failed_steps: vec![failed_step()]
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_failed_later_pr_page_keeps_what_the_first_page_read_and_spent() {
+    let (engine, github, _clock, _dir) = setup().await;
+    for n in 1..=55 {
+        github.put_pr(make_pr(n, "codex-bot", "2026-12-12T10:00:00Z"));
+    }
+    github.fail_next_later_pr_page(
+        repo(),
+        engine::github::GithubError::Network("connection reset".into()),
+    );
+    let adv = engine.advance(Attention::Focused).await;
+    assert_eq!(adv.failed.len(), 1, "{:?}", adv.failed);
+    assert!(adv.spent.graphql_points >= 1, "page 1 was spent");
+    assert_eq!(
+        engine.snapshot().unwrap().pull_requests.len(),
+        50,
+        "page 1 is kept"
+    );
+}
+
+#[allow(clippy::unwrap_used, reason = "test helper")]
+fn queue_states(dir: &tempfile::TempDir) -> Vec<String> {
+    let db = rusqlite::Connection::open(dir.path().join("state.db")).unwrap();
+    let mut stmt = db
+        .prepare("SELECT state FROM write_queue ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Builds the action under test for a PR.
+type ActionFor = fn(&RemotePullRequest) -> Action;
+
+/// A review, a check re-run or a merge whose answer was lost may have gone through: it becomes
+/// `unknown` and is not sent again on its own (shared contract).
+#[tokio::test]
+async fn a_lost_answer_to_a_review_retry_or_merge_is_unknown_and_not_sent_again() {
+    let cases: [(&str, ActionFor); 3] = [
+        ("submit_pr_review", |pr| Action::SubmitPrReview {
+            pr_id: pr.node_id.clone(),
+            local_id: "pending:rev-lost".into(),
+            head_oid: pr.head_oid.clone(),
+            event: ReviewEvent::Approve,
+            body: "Ship it".into(),
+        }),
+        ("rerun_failed_actions_jobs", |pr| Action::RetryFailedCheck {
+            pr_id: pr.node_id.clone(),
+            head_oid: pr.head_oid.clone(),
+            target: RetryCheckTarget::ActionsRun { run_id: 901 },
+        }),
+        ("merge_pr", |pr| Action::MergePr {
+            pr_id: pr.node_id.clone(),
+            expected_head_oid: pr.head_oid.clone(),
+            method: None,
+        }),
+    ];
+    for (write, action) in cases {
+        let (engine, github, _clock, dir) = setup().await;
+        let pr = make_pr(90, "codex-bot", "2026-12-12T10:00:00Z");
+        github.put_pr(pr.clone());
+        engine.advance(Attention::Focused).await;
+
+        github.fail_next_writes(vec![engine::github::GithubError::NoAnswer(
+            "timed out".into(),
+        )]);
+        engine.execute(action(&pr)).unwrap();
+        let before = github.calls_len();
+        engine.advance(Attention::Focused).await;
+        assert_eq!(
+            github.calls().get(before..),
+            Some(&[write][..]),
+            "{write} is sent once, with no immediate retry"
+        );
+        assert_eq!(queue_states(&dir), vec!["unknown"], "{write}");
+        let detail = engine.pr_detail(&pr.node_id).await.unwrap().unwrap();
+        let shown = detail.summary.write.is_some()
+            || detail
+                .reviews
+                .iter()
+                .any(|r| matches!(r.write, Some(engine::model::ItemWrite::Retrying { .. })));
+        assert!(shown, "{write}: the unknown outcome shows");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_comment_shows_on_the_detail_and_leaves_the_pr_row_alone() {
+    let (engine, github, _clock, _dir) = setup().await;
+    github.put_pr(make_pr(91, "codex-bot", "2026-12-12T10:00:00Z"));
+    engine.advance(Attention::Focused).await;
+
+    github.fail_next_writes(vec![engine::github::GithubError::NotFound("PR_91".into())]);
+    engine
+        .execute(Action::PostPrComment {
+            pr_id: "PR_91".into(),
+            local_id: "pending:c-refused".into(),
+            body: "Please rebase".into(),
+        })
+        .unwrap();
+    // The UI keeps the draft until GitHub holds the comment.
+    engine
+        .set_pr_comment_draft("PR_91", "Please rebase".into())
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+
+    let (_, row_write) = group_and_write(&engine, "PR_91");
+    assert!(!row_write, "a refused comment does not mark the PR row");
+    let detail = engine.pr_detail("PR_91").await.unwrap().unwrap();
+    assert!(detail.summary.write.is_none());
+    assert!(matches!(
+        detail.comments.as_slice(),
+        [c] if c.node_id == "pending:c-refused"
+            && matches!(c.write, Some(engine::model::CommentWrite::Rejected { .. }))
+    ));
+    assert_eq!(engine.pr_comment_draft("PR_91").unwrap(), "Please rebase");
+
+    // A later comment GitHub holds clears the draft and the earlier refusal.
+    engine
+        .execute(Action::PostPrComment {
+            pr_id: "PR_91".into(),
+            local_id: "pending:c-ok".into(),
+            body: "Please rebase".into(),
+        })
+        .unwrap();
+    engine
+        .set_pr_comment_draft("PR_91", "Please rebase".into())
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(engine.pr_comment_draft("PR_91").unwrap(), "");
+    let detail = engine.pr_detail("PR_91").await.unwrap().unwrap();
+    assert_eq!(detail.comments.len(), 1);
+    assert!(detail.comments[0].write.is_none());
+}
+
+#[tokio::test]
+async fn a_confirmed_draft_toggle_clears_an_earlier_refusal() {
+    let (engine, github, _clock, _dir) = setup().await;
+    github.put_pr(make_pr(92, "codex-bot", "2026-12-12T10:00:00Z"));
+    engine.advance(Attention::Focused).await;
+
+    github.fail_next_writes(vec![engine::github::GithubError::NotFound("PR_92".into())]);
+    engine
+        .execute(Action::SetPrDraft {
+            pr_id: "PR_92".into(),
+            is_draft: true,
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert!(group_and_write(&engine, "PR_92").1, "the refusal shows");
+
+    engine
+        .execute(Action::SetPrDraft {
+            pr_id: "PR_92".into(),
+            is_draft: true,
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        group_and_write(&engine, "PR_92"),
+        (Some(PrGroup::Draft), false),
+        "a confirmed toggle leaves no earlier refusal behind"
+    );
+}
+
+/// The lookup of a lost post must not take an older comment with the same text for it.
+#[tokio::test]
+async fn a_lost_comment_is_not_mistaken_for_an_earlier_one_with_the_same_text() {
+    let (engine, github, clock, _dir) = setup().await;
+    github.put_pr(make_pr(93, "codex-bot", "2026-12-12T10:00:00Z"));
+    engine.advance(Attention::Focused).await;
+
+    let post = |local: &str| Action::PostPrComment {
+        pr_id: "PR_93".into(),
+        local_id: local.into(),
+        body: "LGTM".into(),
+    };
+    engine.execute(post("pending:first")).unwrap();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.pr_comments("PR_93").len(), 1);
+
+    // The second post never reaches GitHub and its answer is lost.
+    clock.advance(1_000);
+    github.fail_next_writes(vec![engine::github::GithubError::NoAnswer(
+        "timed out".into(),
+    )]);
+    engine.execute(post("pending:second")).unwrap();
+    engine.advance(Attention::Focused).await;
+    for _ in 0..8 {
+        clock.advance(6_000);
+        engine.advance(Attention::Focused).await;
+    }
+    assert_eq!(
+        github.pr_comments("PR_93").len(),
+        2,
+        "the lost comment was not found, so it was sent again"
+    );
+}
+
+#[tokio::test]
+async fn a_rate_limited_detail_read_waits_loading_and_wakes_when_the_limit_lifts() {
+    let (engine, github, clock, _dir) = setup().await;
+    github.put_pr(make_pr(94, "codex-bot", "2026-12-12T10:00:00Z"));
+    engine.advance(Attention::Focused).await;
+
+    github.fail_reads_of(
+        &repo(),
+        Some(engine::github::GithubError::RateLimited {
+            retry_after_secs: Some(120),
+            reset_at: None,
+        }),
+    );
+    engine
+        .request_pr_detail("PR_94".into(), PrDetailCollection::Reviews, None)
+        .await
+        .unwrap();
+    let adv = engine.advance(Attention::Background).await;
+    assert!(!adv.failed.is_empty(), "the rate limit is reported");
+    assert!(
+        adv.next_wake.0 <= clock_now(&clock) + 120_000,
+        "wakes when the hold ends: {:?}",
+        adv.next_wake
+    );
+    let state = |d: &engine::prs::PullRequestDetail| {
+        d.load_states.get(&PrDetailCollection::Reviews).cloned()
+    };
+    let detail = engine.pr_detail("PR_94").await.unwrap().unwrap();
+    assert_eq!(state(&detail), Some(CollectionLoadState::Loading));
+
+    // Still held a minute later: nothing is read.
+    let before = github.calls_len();
+    clock.advance(60_000);
+    engine.advance(Attention::Background).await;
+    assert_eq!(
+        github.count_calls_since(before, |c| c == "read_pr_detail_collection"),
+        0
+    );
+
+    github.fail_reads_of(&repo(), None);
+    clock.advance(61_000);
+    engine.advance(Attention::Background).await;
+    let detail = engine.pr_detail("PR_94").await.unwrap().unwrap();
+    assert_eq!(state(&detail), Some(CollectionLoadState::Complete));
+}
+
+#[tokio::test]
+async fn a_failed_detail_read_says_changed_so_the_ui_leaves_loading() {
+    let (engine, github, _clock, _dir) = setup().await;
+    github.put_pr(make_pr(95, "codex-bot", "2026-12-12T10:00:00Z"));
+    engine.advance(Attention::Focused).await;
+
+    github.fail_reads_of(
+        &repo(),
+        Some(engine::github::GithubError::Unexpected("boom".into())),
+    );
+    engine
+        .request_pr_detail("PR_95".into(), PrDetailCollection::Files, None)
+        .await
+        .unwrap();
+    let adv = engine.advance(Attention::Focused).await;
+    assert!(adv.changed.pull_requests.contains(&"PR_95".to_string()));
+    let detail = engine.pr_detail("PR_95").await.unwrap().unwrap();
+    assert!(matches!(
+        detail.load_states.get(&PrDetailCollection::Files),
+        Some(CollectionLoadState::Failed { .. })
+    ));
+}
+
+fn clock_now(clock: &FakeClock) -> i64 {
+    use engine::clock::Clock;
+    clock.now().0
+}

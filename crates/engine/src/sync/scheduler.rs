@@ -255,6 +255,8 @@ pub(crate) struct Scheduler {
     pr_detail_demands: VecDeque<PrDetailDemand>,
     /// Per-(pr_id, collection) load state exposed to the UI.
     pr_detail_states: HashMap<(String, PrDetailCollection), CollectionLoadState>,
+    /// Until when detail reads wait after one hit a GraphQL rate limit.
+    detail_paused: Option<Timestamp>,
     /// The Budget's stretch at the start of the current `advance`, for reads that space out
     /// extra requests of their own (the Runs Reader's job reads for stuck runs).
     stretch: i64,
@@ -279,6 +281,7 @@ impl Scheduler {
             visible_pr_ids: HashSet::new(),
             pr_detail_demands: VecDeque::new(),
             pr_detail_states: HashMap::new(),
+            detail_paused: None,
             stretch: 1,
         }
     }
@@ -537,7 +540,7 @@ impl Scheduler {
             Scope::PrChecks(repo) => Ok((
                 prs::read_head_checks(
                     github,
-                    cache,
+                    storage,
                     repo,
                     self.viewer_login.as_deref(),
                     &self.known_agents,
@@ -652,9 +655,11 @@ impl Scheduler {
             }
         }
         // Drain on-demand PR detail collection requests during advance (only advance hits network).
+        let mut detail_held: Option<Timestamp> = None;
         while let Some(demand) = self.pr_detail_demands.pop_front() {
-            if self.budget.held_until(RateResource::Graphql, now).is_some() {
+            if let Some(until) = self.detail_held_until(now) {
                 self.pr_detail_demands.push_front(demand);
+                detail_held = Some(until);
                 break;
             }
             let pr_meta = replica::prs::read_pull_requests_by_ids(
@@ -670,11 +675,13 @@ impl Scheduler {
                         error: format!("pull request {} not found in cache", demand.pr_id),
                     },
                 );
+                // The UI reads the detail again on `changed` and leaves `Loading`.
+                advanced.changed.pull_requests.push(demand.pr_id);
                 continue;
             };
             let result = prs::read_pr_detail_demand(
                 self.github.as_ref(),
-                cache,
+                storage,
                 &pr.repo,
                 pr.number,
                 &demand,
@@ -682,32 +689,77 @@ impl Scheduler {
             .await;
             fresh.extend(self.observe_rate_limits());
             match result {
+                // The page was applied but a failed-step lookup after it failed (REST): what it
+                // spent and changed counts, and the steps are looked up again at a later read.
+                Err(SyncError::Partial(partial)) => {
+                    let partial = *partial;
+                    self.take_read(&mut advanced, now, partial.read, None);
+                    self.pr_detail_states.insert(
+                        (demand.pr_id.clone(), demand.collection),
+                        CollectionLoadState::Failed {
+                            error: partial.error.to_string(),
+                        },
+                    );
+                    advanced.changed.pull_requests.push(demand.pr_id);
+                }
                 Ok((read, load_state)) => {
-                    self.budget.record(now, read.usage);
-                    advanced.spent = advanced.spent.plus(read.usage);
-                    advanced.changed.extend(read.changed);
+                    self.take_read(&mut advanced, now, read, None);
                     self.pr_detail_states
                         .insert((demand.pr_id, demand.collection), load_state);
                 }
+                Err(SyncError::Github(GithubError::RateLimited {
+                    retry_after_secs,
+                    reset_at,
+                })) => {
+                    // GraphQL waits; the demand stays first in line and keeps `Loading`.
+                    let until = retry_after_secs
+                        .map(|secs| Timestamp(now.0 + secs.max(0) * 1000))
+                        .or(reset_at.filter(|reset| *reset > now))
+                        .unwrap_or(Timestamp(now.0 + MINUTE_MS));
+                    self.detail_paused = Some(until);
+                    detail_held = Some(until);
+                    self.pr_detail_demands.push_front(demand);
+                    advanced.failed.push((
+                        Scope::PrChecks(pr.repo),
+                        SyncError::Github(GithubError::RateLimited {
+                            retry_after_secs,
+                            reset_at,
+                        }),
+                    ));
+                    break;
+                }
                 Err(error) => {
                     self.pr_detail_states.insert(
-                        (demand.pr_id, demand.collection),
+                        (demand.pr_id.clone(), demand.collection),
                         CollectionLoadState::Failed {
                             error: error.to_string(),
                         },
                     );
+                    advanced.changed.pull_requests.push(demand.pr_id);
                 }
             }
         }
         Self::save_usage(cache, now, advanced.spent, fresh);
         let stretch = self.budget.stretch(now);
-        advanced.next_wake = self
+        let scopes_wake = self
             .scopes
             .iter()
             .map(|scope| self.due(storage, scope, attention, stretch, now))
             .min()
             .unwrap_or(Timestamp(now.0 + BACKGROUND_MS));
+        // Queued detail demands wake as soon as GraphQL is free again.
+        advanced.next_wake = match detail_held {
+            Some(until) if !self.pr_detail_demands.is_empty() => scopes_wake.min(until),
+            _ => scopes_wake,
+        };
         advanced
+    }
+
+    /// Until when on-demand PR detail reads wait: GraphQL held by the Budget, or a rate limit a
+    /// detail read hit.
+    fn detail_held_until(&self, now: Timestamp) -> Option<Timestamp> {
+        let paused = self.detail_paused.filter(|until| *until > now);
+        paused.max(self.budget.held_until(RateResource::Graphql, now))
     }
 
     /// Counts what a read spent in the Budget, keeps what it changed and honors the

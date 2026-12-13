@@ -1,6 +1,6 @@
 //! In-memory GitHub pull request, review, check, and job-step state for `FakeGithub`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::github::{
     DeleteRefRequest, GithubError, MUTATION_POINTS, MergePrRequest, Metered, NewPrReview,
@@ -46,6 +46,23 @@ pub(super) struct PrStateStore {
     pub(super) rerequest_suite_calls: Vec<(RepoRef, u64)>,
     /// Counter for created PR comments / reviews.
     pub(super) next_id: u64,
+    /// Scripted failures for the next `read_actions_job_steps` calls, one each, in order.
+    pub(super) job_step_failures: VecDeque<GithubError>,
+    /// One-shot failure for the next `list_pull_requests` page after the first, per repository.
+    pub(super) later_page_failures: BTreeMap<RepoRef, GithubError>,
+}
+
+impl super::FakeGithub {
+    /// Makes the next failed-step lookups fail with `errors`, one each, in order. A failed call
+    /// is charged nothing.
+    pub fn fail_next_job_steps(&self, errors: Vec<GithubError>) {
+        self.lock().prs.job_step_failures.extend(errors);
+    }
+
+    /// Makes the next PR list page of `repo` after its first fail once with `error`.
+    pub fn fail_next_later_pr_page(&self, repo: RepoRef, error: GithubError) {
+        self.lock().prs.later_page_failures.insert(repo, error);
+    }
 }
 
 impl PrStateStore {
@@ -55,9 +72,14 @@ impl PrStateStore {
     }
 
     pub(super) fn list_pull_requests(
-        &self,
+        &mut self,
         query: &PullRequestsQuery,
     ) -> Result<Metered<PullRequestsPage>, GithubError> {
+        if query.after.is_some()
+            && let Some(error) = self.later_page_failures.remove(&query.repo)
+        {
+            return Err(error);
+        }
         if let Some(&limit) = self.max_page_size.get(&query.repo)
             && query.per_page > limit
         {
@@ -206,9 +228,12 @@ impl PrStateStore {
     }
 
     pub(super) fn read_actions_job_steps(
-        &self,
+        &mut self,
         job: &ActionsJobRef,
     ) -> Result<Metered<Vec<FailedStep>>, GithubError> {
+        if let Some(error) = self.job_step_failures.pop_front() {
+            return Err(error);
+        }
         let steps = self.job_steps.get(&job.job_id).cloned().unwrap_or_default();
         Ok(Metered {
             value: steps,
