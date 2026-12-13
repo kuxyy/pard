@@ -255,6 +255,9 @@ pub(crate) struct Scheduler {
     pr_detail_demands: VecDeque<PrDetailDemand>,
     /// Per-(pr_id, collection) load state exposed to the UI.
     pr_detail_states: HashMap<(String, PrDetailCollection), CollectionLoadState>,
+    /// The Budget's stretch at the start of the current `advance`, for reads that space out
+    /// extra requests of their own (the Runs Reader's job reads for stuck runs).
+    stretch: i64,
 }
 
 impl Scheduler {
@@ -276,6 +279,7 @@ impl Scheduler {
             visible_pr_ids: HashSet::new(),
             pr_detail_demands: VecDeque::new(),
             pr_detail_states: HashMap::new(),
+            stretch: 1,
         }
     }
 
@@ -515,8 +519,15 @@ impl Scheduler {
                 None,
             )),
             Scope::ActionsRuns(repo) => Ok((
-                crate::actions::sync::read_runs(github, storage, repo, self.clock.now(), on_page)
-                    .await?,
+                crate::actions::sync::read_runs(
+                    github,
+                    storage,
+                    repo,
+                    self.clock.now(),
+                    self.stretch,
+                    on_page,
+                )
+                .await?,
                 None,
             )),
             Scope::PullRequests(repo) => Ok((
@@ -592,6 +603,7 @@ impl Scheduler {
             self.report(None);
         }
         let stretch = self.budget.stretch(now);
+        self.stretch = stretch;
         let due: Vec<Scope> = self
             .scopes
             .iter()
@@ -608,17 +620,19 @@ impl Scheduler {
             self.last_read.insert(scope.clone(), now);
             let result = self.read_reporting(storage, &scope, attention).await;
             fresh.extend(self.observe_rate_limits());
+            // A read that failed part way still spent, changed and advertised what its
+            // earlier pages did.
+            let result = match result {
+                Err(SyncError::Partial(partial)) => {
+                    let partial = *partial;
+                    self.take_read(&mut advanced, now, partial.read, partial.poll_interval_secs);
+                    Err(partial.error)
+                }
+                other => other,
+            };
             match result {
                 Ok((read, poll_interval_secs)) => {
-                    if let Some(secs) = poll_interval_secs {
-                        let advertised_ms = i64::try_from(secs)
-                            .unwrap_or(i64::MAX / 1000)
-                            .saturating_mul(1000);
-                        self.notifications_poll_ms = NOTIFICATIONS_FOCUSED_MS.max(advertised_ms);
-                    }
-                    self.budget.record(now, read.usage);
-                    advanced.spent = advanced.spent.plus(read.usage);
-                    advanced.changed.extend(read.changed);
+                    self.take_read(&mut advanced, now, read, poll_interval_secs);
                 }
                 Err(error) => {
                     if let SyncError::Github(GithubError::RateLimited {
@@ -694,6 +708,26 @@ impl Scheduler {
             .min()
             .unwrap_or(Timestamp(now.0 + BACKGROUND_MS));
         advanced
+    }
+
+    /// Counts what a read spent in the Budget, keeps what it changed and honors the
+    /// `X-Poll-Interval` it advertised.
+    fn take_read(
+        &mut self,
+        advanced: &mut Advanced,
+        now: Timestamp,
+        read: Read,
+        poll_interval_secs: Option<u64>,
+    ) {
+        if let Some(secs) = poll_interval_secs {
+            let advertised_ms = i64::try_from(secs)
+                .unwrap_or(i64::MAX / 1000)
+                .saturating_mul(1000);
+            self.notifications_poll_ms = NOTIFICATIONS_FOCUSED_MS.max(advertised_ms);
+        }
+        self.budget.record(now, read.usage);
+        advanced.spent = advanced.spent.plus(read.usage);
+        advanced.changed.extend(read.changed);
     }
 
     /// Sends the due writes (`send::send_due`), paced by the same Budget as the reads.

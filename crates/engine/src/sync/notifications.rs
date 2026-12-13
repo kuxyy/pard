@@ -6,13 +6,15 @@
 //!   the advertised `X-Poll-Interval` so the Scheduler honors it.
 //! - On `200 OK`, reads all pages, applies them to `cache.db`, and updates the durable ETag
 //!   cursor only after every page succeeds.
+//! - A page that fails after earlier pages were read returns [`SyncError::Partial`] with what
+//!   those pages spent, changed and advertised; the cursor stays where it was.
 
 use crate::db::Writer;
 use crate::github::{Conditional, Github, NotificationsQuery};
 use crate::inbox::store;
 use crate::replica::{self, Cursor};
 
-use super::{OnPage, Read, SoFar, SyncError};
+use super::{OnPage, PartialRead, Read, SoFar, SyncError};
 
 pub(crate) const READER: &str = "notifications";
 pub(crate) const SCOPE_KEY: &str = "account";
@@ -38,13 +40,24 @@ pub(crate) async fn read(
     let mut page1_etag: Option<String> = None;
 
     loop {
-        let answer = github
+        let answer = match github
             .list_notifications(NotificationsQuery {
                 all: true,
                 page,
                 etag: if page == 1 { cursor.etag.clone() } else { None },
             })
-            .await?;
+            .await
+        {
+            Ok(answer) => answer,
+            Err(error) if page > 1 => {
+                return Err(SyncError::Partial(Box::new(PartialRead {
+                    error: error.into(),
+                    read: out.read,
+                    poll_interval_secs: out.poll_interval_secs,
+                })));
+            }
+            Err(error) => return Err(error.into()),
+        };
         out.read.usage = out.read.usage.plus(answer.usage);
         if let Some(secs) = answer.value.poll_interval_secs {
             out.poll_interval_secs =

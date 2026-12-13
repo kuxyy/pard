@@ -19,7 +19,7 @@ use super::dispatch::parse_workflow_dispatch_yaml;
 use super::log_tail::fetch_job_log_tail;
 use super::model::{
     ActionsRunDetail, DispatchSchemaDemand, LogTailDemand, LogTailState, ReadPhase,
-    RunDetailDemand, WorkflowDispatchSchema, WorkflowJob, WorkflowRun,
+    RunDetailDemand, STUCK_RUN_THRESHOLD_MS, WorkflowDispatchSchema, WorkflowJob, WorkflowRun,
 };
 use super::storage;
 use crate::clock::Timestamp;
@@ -36,6 +36,17 @@ const READER_RUNS_QUEUED: &str = "actions_runs_queued";
 
 /// Maximum pages fetched in one runs list sweep.
 const MAX_RUNS_PAGES: u32 = 3;
+
+/// Most runs whose jobs one runs read reads to look for step progress. A run left over waits
+/// for the next read before it can be called stuck.
+pub(crate) const MAX_STUCK_JOB_READS: usize = 2;
+
+/// How long a run already called stuck waits before its jobs are read again, times the
+/// Budget's stretch.
+pub(crate) const STUCK_JOBS_REREAD_MS: i64 = 5 * 60 * 1_000;
+
+/// Most pages of jobs read for one run while looking for step progress.
+const MAX_STUCK_JOB_PAGES: u32 = 3;
 
 /// Reads a repository's Actions workflows with ETag.
 pub(crate) async fn read_workflows(
@@ -114,6 +125,7 @@ pub(crate) async fn read_runs(
     storage: &Storage,
     repo: &RepoRef,
     now: Timestamp,
+    stretch: i64,
     on_page: OnPage<'_>,
 ) -> Result<Read, SyncError> {
     let scope_key = repo.full_name();
@@ -253,8 +265,17 @@ pub(crate) async fn read_runs(
         }
     }
 
+    // 4. A run that would now be stuck has its jobs read first: the run's status and
+    //    `updated_at` do not show step progress, and the detail may never have been opened.
+    let progress =
+        read_jobs_of_stuck_candidates(github, storage, repo, &collected, now, stretch).await?;
+    usage = usage.plus(progress.usage);
+
     let runs_vec: Vec<WorkflowRun> = collected.into_values().collect();
-    let (changed_runs, changed_transitions) = storage::upsert_runs(&storage.cache, runs_vec, now)?;
+    let (mut changed_runs, mut changed_transitions) =
+        storage::upsert_runs(&storage.cache, runs_vec, now, progress.deferred)?;
+    changed_runs.extend(progress.changed_runs);
+    changed_transitions.extend(progress.changed_transitions);
 
     if list_modified || list_cursor.etag.is_none() {
         replica::save_cursor(
@@ -275,6 +296,105 @@ pub(crate) async fn read_runs(
         ..Changed::default()
     };
     Ok(Read { changed, usage })
+}
+
+/// What reading the jobs of stuck candidates found.
+#[derive(Debug, Default)]
+struct StuckProgress {
+    usage: Usage,
+    /// Runs that would be stuck but whose jobs were not read on this read.
+    deferred: HashSet<u64>,
+    changed_runs: Vec<String>,
+    changed_transitions: Vec<String>,
+}
+
+/// Reads the jobs of the runs that would be stuck now (30 minutes since their last observed
+/// transition, same status and attempt), and of runs already stuck once their re-read is due,
+/// so step progress made outside the run detail moves their last transition. At most
+/// `MAX_STUCK_JOB_READS` runs per read, the oldest first; a run not yet stuck that is left over,
+/// or whose jobs read failed, is deferred and not called stuck on this read.
+async fn read_jobs_of_stuck_candidates(
+    github: &dyn Github,
+    storage: &Storage,
+    repo: &RepoRef,
+    collected: &BTreeMap<u64, WorkflowRun>,
+    now: Timestamp,
+    stretch: i64,
+) -> Result<StuckProgress, SyncError> {
+    let mut out = StuckProgress::default();
+    let reread_ms = STUCK_JOBS_REREAD_MS.saturating_mul(stretch.max(1));
+    let mut due: Vec<storage::StuckWatch> = storage::read_stuck_watch(&storage.cache_reader, repo)?
+        .into_iter()
+        .filter(|watch| {
+            collected.get(&watch.run_id).is_some_and(|run| {
+                run.status.is_active() && run.attempt == watch.attempt && run.status == watch.status
+            })
+        })
+        .filter(|watch| now.0.saturating_sub(watch.last_transition_at) >= STUCK_RUN_THRESHOLD_MS)
+        .filter(|watch| {
+            !watch.stuck_active
+                || watch
+                    .jobs_read_at
+                    .is_none_or(|at| now.0.saturating_sub(at) >= reread_ms)
+        })
+        .collect();
+    // Runs about to be called stuck first, then the longest without a transition.
+    due.sort_by_key(|watch| (watch.stuck_active, watch.last_transition_at, watch.run_id));
+
+    for (index, watch) in due.into_iter().enumerate() {
+        if index >= MAX_STUCK_JOB_READS {
+            if !watch.stuck_active {
+                out.deferred.insert(watch.run_id);
+            }
+            continue;
+        }
+        let mut jobs: Vec<WorkflowJob> = Vec::new();
+        let mut failed = false;
+        for page in 1..=MAX_STUCK_JOB_PAGES {
+            match github
+                .list_run_jobs(RunJobsQuery {
+                    repo: repo.clone(),
+                    run_id: watch.run_id,
+                    attempt: watch.attempt,
+                    page,
+                })
+                .await
+            {
+                Ok(metered) => {
+                    out.usage = out.usage.plus(metered.usage);
+                    jobs.extend(metered.value.jobs);
+                    if !metered.value.has_next {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if failed {
+            // A failed read proves nothing: the run waits for a later read.
+            if !watch.stuck_active {
+                out.deferred.insert(watch.run_id);
+            }
+            continue;
+        }
+        let (any_changed, transitions) = storage::upsert_jobs(
+            &storage.cache,
+            repo.clone(),
+            watch.run_id,
+            watch.attempt,
+            jobs,
+            now,
+        )?;
+        if any_changed {
+            out.changed_runs
+                .push(WorkflowRun::store_key(repo, watch.run_id));
+        }
+        out.changed_transitions.extend(transitions);
+    }
+    Ok(out)
 }
 
 /// Merges two copies of the same run in memory using attempt-first comparison, then `updated_at`.

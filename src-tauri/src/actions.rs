@@ -447,9 +447,13 @@ fn parse_repo(full_name: &str) -> Result<RepoRef, String> {
     Ok(RepoRef::new(owner, name))
 }
 
+/// An ID the UI sent as text. GitHub's IDs fit in SQLite's signed 64-bit integers; a larger one
+/// would collide with every other oversized ID in the cache, so it is refused here.
 fn parse_u64(label: &str, text: &str) -> Result<u64, String> {
     text.parse::<u64>()
-        .map_err(|_| format!("invalid {label} '{text}'"))
+        .ok()
+        .filter(|id| i64::try_from(*id).is_ok())
+        .ok_or_else(|| format!("invalid {label} '{text}'"))
 }
 
 /// Registers detail demand for `(repo, run_id, attempt)` and wakes `advance`.
@@ -614,4 +618,33 @@ pub(crate) async fn actions_cancel_workflow_run(
     emit_changed(&app, &changed);
     state.wake.notify_one();
     Ok(action_id.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_u64;
+
+    #[test]
+    fn an_id_from_the_ui_parses_up_to_i64_max_and_nothing_else() {
+        assert_eq!(parse_u64("run_id", "18000000001"), Ok(18_000_000_001));
+        assert_eq!(
+            parse_u64("run_id", "9223372036854775807"),
+            Ok(9_223_372_036_854_775_807)
+        );
+        for bad in [
+            "9223372036854775808",
+            "18446744073709551615",
+            "abc",
+            "-1",
+            "",
+            "1.5",
+            " 1",
+        ] {
+            assert_eq!(
+                parse_u64("run_id", bad),
+                Err(format!("invalid run_id '{bad}'")),
+                "{bad}"
+            );
+        }
+    }
 }

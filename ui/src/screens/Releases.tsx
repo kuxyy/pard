@@ -433,12 +433,14 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
           e.preventDefault();
           setFocusedIndex((i) => Math.min(rows.length - 1, i + 1));
           setBaseOverride(undefined);
+          setFormError(null);
         }
       } else if (key === "k" || e.key === "ArrowUp") {
         if (rows.length > 0) {
           e.preventDefault();
           setFocusedIndex((i) => Math.max(0, i - 1));
           setBaseOverride(undefined);
+          setFormError(null);
         }
       } else if (key === "c" || key === "t") {
         e.preventDefault();
@@ -915,6 +917,11 @@ export function Releases({ repos, store, onBackToIssues, focus = null }: Props) 
                       }
                     >
                       {releaseBadge(selectedRow.release).detail}
+                    </div>
+                  )}
+                  {formError !== null && (
+                    <div className="release-alert danger" role="alert">
+                      {formError}
                     </div>
                   )}
                   {selectedRow.release.body && <pre className="release-text">{selectedRow.release.body}</pre>}

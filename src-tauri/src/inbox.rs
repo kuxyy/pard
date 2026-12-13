@@ -253,10 +253,7 @@ pub(crate) fn snooze_inbox(
     state_key: String,
     until_ms: f64,
 ) -> Result<bool, String> {
-    if !until_ms.is_finite() {
-        return Err("snooze deadline must be a valid timestamp".to_string());
-    }
-    let deadline = until_ms.trunc() as i64;
+    let deadline = snooze_deadline(until_ms)?;
     execute(
         &app,
         &state,
@@ -266,6 +263,22 @@ pub(crate) fn snooze_inbox(
         },
         true,
     )
+}
+
+/// The snooze deadline the UI sent, in whole milliseconds. JavaScript numbers can be NaN,
+/// infinite, negative or beyond `i64`, which a cast would silently saturate: those are refused
+/// here, and the engine refuses a deadline in the past or after year 9999.
+fn snooze_deadline(until_ms: f64) -> Result<i64, String> {
+    // 2^63 is exactly representable; anything at or above it does not fit in an i64.
+    const I64_LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if !until_ms.is_finite() || until_ms < 0.0 || until_ms >= I64_LIMIT {
+        return Err("snooze deadline must be a valid timestamp".to_string());
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "checked above: finite, not negative and below 2^63"
+    )]
+    Ok(until_ms.trunc() as i64)
 }
 
 /// Clears a snooze on `state_key` (undo snooze).
@@ -323,4 +336,25 @@ fn execute(
         state.wake.notify_one();
     }
     Ok(any)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::snooze_deadline;
+
+    #[test]
+    fn a_snooze_deadline_from_the_ui_is_a_whole_finite_millisecond_in_i64() {
+        assert_eq!(snooze_deadline(1_797_120_000_000.0), Ok(1_797_120_000_000));
+        assert_eq!(snooze_deadline(1.5), Ok(1));
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -1.0,
+            1e20,
+            9_223_372_036_854_775_808.0,
+        ] {
+            assert!(snooze_deadline(bad).is_err(), "{bad} must be refused");
+        }
+    }
 }

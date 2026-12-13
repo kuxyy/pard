@@ -371,3 +371,30 @@ test("the snooze menu names its active choice, and a cut title is readable on ho
   await page.keyboard.press("j");
   await expect.poll(activeChoice).toBe("Tomorrow, 9:00");
 });
+
+test.describe("snooze deadlines on a fixed clock in São Paulo", () => {
+  test.use({ timezoneId: "America/Sao_Paulo" });
+
+  // Saturday 23:59 in São Paulo is already Sunday 02:59 in UTC: deadlines must follow local time.
+  const NOW = Date.parse("2026-12-12T23:59:00-03:00");
+
+  for (const [down, label, until] of [
+    [0, "In 1 hour", NOW + 3_600_000],
+    [1, "Tomorrow, 9:00", Date.parse("2026-12-13T09:00:00-03:00")],
+    [2, "Next Monday, 9:00", Date.parse("2026-12-14T09:00:00-03:00")],
+  ] as const) {
+    test(`${label} snoozes until its exact local deadline`, async ({ page }) => {
+      await page.clock.setFixedTime(NOW);
+      await openInbox(page);
+      await page.keyboard.press("h");
+      const menu = page.getByRole("menu", { name: "Snooze until" });
+      await expect(menu).toBeFocused();
+      for (let i = 0; i < down; i++) await page.keyboard.press("j");
+      await page.keyboard.press("Enter");
+      await expect(menu).toBeHidden();
+      expect((await calls(page, "snooze_inbox")).map((c) => c.args)).toEqual([
+        { stateKey: "thread:202", untilMs: until },
+      ]);
+    });
+  }
+});

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { answer, calls, emit, EMPTY_SNAPSHOT, issueView, mockIpc } from "./tauri-mock.ts";
+import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc } from "./tauri-mock.ts";
 
 const REPO = "kuxyy/pard";
 
@@ -95,7 +95,7 @@ function detail(runId: string, logTail: unknown = null, logJobId: string | null 
   };
 }
 
-async function start(page: Page, runs: unknown[] = [CI_RUN, FAILED_RUN, DEPLOY_RUN]) {
+async function start(page: Page, runs: unknown[] = [CI_RUN, FAILED_RUN, DEPLOY_RUN], runDetail: unknown = detail(FAILED_RUN.id)) {
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
@@ -110,7 +110,7 @@ async function start(page: Page, runs: unknown[] = [CI_RUN, FAILED_RUN, DEPLOY_R
     actions_request_run_detail: 1,
     actions_request_log_tail: 1,
     actions_request_dispatch_schema: 1,
-    actions_run_detail: detail(FAILED_RUN.id),
+    actions_run_detail: runDetail,
     actions_dispatch_schema: SCHEMA,
     actions_dispatch_workflow: "A_1",
   });
@@ -289,4 +289,58 @@ test("in a narrow window the runs heading stays visible and the active run scrol
   const duration = await active.locator(".actions-run-meta > span").last().boundingBox();
   if (meta === null || duration === null) throw new Error("missing box");
   expect(duration.x + duration.width).toBeLessThanOrEqual(meta.x + meta.width + 0.5);
+});
+
+async function openRun(page: Page, downs: number) {
+  await page.keyboard.press("Enter");
+  for (let i = 0; i < downs; i++) await page.keyboard.press("j");
+  await page.keyboard.press("Enter");
+  const pane = page.getByRole("region", { name: "Run detail" });
+  await expect(pane).toBeFocused();
+  return pane;
+}
+
+test("a failed run is re-run, failed jobs or all, and acceptance shows apart from the run", async ({ page }) => {
+  await start(page);
+  // Newest first: 103 Deploy, 102 failed CI, 101 CI.
+  const pane = await openRun(page, 1);
+  await pane.getByRole("button", { name: "Re-run failed jobs" }).click();
+  await pane.getByRole("button", { name: "Re-run all jobs" }).click();
+  await expect.poll(async () => (await calls(page, "actions_rerun_workflow_run")).map((c) => c.args)).toEqual([
+    { repo: REPO, runId: FAILED_RUN.id, observedAttempt: 1, failedOnly: true },
+    { repo: REPO, runId: FAILED_RUN.id, observedAttempt: 1, failedOnly: false },
+  ]);
+  expect(await calls(page, "actions_cancel_workflow_run")).toHaveLength(0);
+
+  const accepted = {
+    action_id: "A_2", repo: REPO, workflow_id: null, run_id: FAILED_RUN.id, attempt: 1,
+    kind: "rerun_failed_jobs", state: "accepted", reason: null, updated_at: 2,
+  };
+  await answer(page, "fetch", { ...EMPTY_SNAPSHOT, actions_commands: [accepted] });
+  await emit(page, "changed", { entity: "ActionsCommands", ids: ["A_2"] });
+  await expect(pane.getByRole("status", { name: "Command" })).toContainText("Re-run of failed jobs accepted by GitHub");
+  // Accepting the command does not make the run look restarted.
+  await expect(page.locator(`#run-${FAILED_RUN.id}`)).toContainText("failure");
+});
+
+test("a running run is cancelled; a refused cancel says why; an older attempt has no controls", async ({ page }) => {
+  const running = run("105", CI.id, CI.name, {
+    status: "in_progress", conclusion: null, completed_at: null, attempt: 2, created_at: "2026-12-12T10:09:00Z",
+  });
+  await start(page, [running], { ...detail(running.id), attempt: 2, jobs: [] });
+  const pane = await openRun(page, 0);
+  await expect(pane.getByRole("button", { name: "Re-run all jobs" })).toBeDisabled();
+  await expect(pane.getByRole("button", { name: "Re-run failed jobs" })).toBeDisabled();
+
+  await answer(page, "actions_cancel_workflow_run", failure("The run already finished"));
+  await pane.getByRole("button", { name: "Cancel run" }).click();
+  await expect.poll(async () => (await calls(page, "actions_cancel_workflow_run")).map((c) => c.args)).toEqual([
+    { repo: REPO, runId: running.id, observedAttempt: 2 },
+  ]);
+  await expect(pane.getByRole("alert").filter({ hasText: "The run already finished" })).toBeVisible();
+
+  await pane.getByLabel("Attempt").selectOption("1");
+  for (const name of ["Re-run all jobs", "Re-run failed jobs", "Cancel run"]) {
+    await expect(pane.getByRole("button", { name })).toBeDisabled();
+  }
 });

@@ -816,3 +816,236 @@ async fn combines_sources_only_for_same_occurrence_and_pages_all_notifications()
             .any(|r| r.reason == InboxReason::CheckFailed)
     );
 }
+
+#[tokio::test]
+async fn a_notifications_read_failing_on_page_two_keeps_its_cost_and_poll_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.set_notifications_page_size(2);
+    github.set_notifications_poll_interval(Some(120));
+    for (id, minute) in [("1001", "03"), ("1002", "02"), ("1003", "01")] {
+        github.put_notification(thread(
+            id,
+            "mention",
+            "Issue",
+            &format!("Thread {id}"),
+            true,
+            &format!("2026-12-13T00:{minute}:00Z"),
+        ));
+    }
+    github.fail_notifications_page_once(2, GithubError::Network("connection reset".into()));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+
+    let github_before = github.spent();
+    let first = engine.advance(Attention::Focused).await;
+    assert_eq!(first.failed.len(), 1, "the read failed on page 2");
+    assert_eq!(first.failed[0].what, "notifications");
+    assert_eq!(
+        first.spent.rest_requests,
+        github.spent().rest_requests - github_before.rest_requests,
+        "page 1 was spent and counts in the Budget"
+    );
+    let snap = engine.snapshot().unwrap();
+    assert!(snap.inbox.iter().any(|r| r.key == "1001"), "page 1 is kept");
+    assert!(
+        !snap.inbox.iter().any(|r| r.key == "1003"),
+        "page 2 never came"
+    );
+
+    // Page 1 advertised X-Poll-Interval: 120, so the retry waits 120 s, not 60 s.
+    clock.advance(60_000);
+    let before_retry = github.calls_len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.count_calls_since(before_retry, |c| c == "list_notifications"),
+        0,
+        "the advertised interval survives a failed page"
+    );
+
+    // The cursor did not move: the retry reads every page again instead of a 304.
+    clock.advance(60_000);
+    let retry = engine.advance(Attention::Focused).await;
+    assert_eq!(retry.failed, []);
+    assert_eq!(
+        github.count_calls_since(before_retry, |c| c == "list_notifications"),
+        2,
+        "no ETag was saved from the failed read"
+    );
+    let snap = engine.snapshot().unwrap();
+    assert!(snap.inbox.iter().any(|r| r.key == "1003"));
+}
+
+#[tokio::test]
+async fn a_mark_read_without_answer_retries_after_a_restart_and_settles_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "401",
+        "mention",
+        "Issue",
+        "Timeout thread",
+        true,
+        "2026-12-13T04:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    github.fail_mark_notification_read(GithubError::NoAnswer("client timeout".into()));
+    engine
+        .execute(Action::MarkInboxRead {
+            key: "401".to_string(),
+            observed_revision: "2026-12-13T04:00:00Z".to_string(),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let row = |engine: &Engine| {
+        engine
+            .snapshot()
+            .unwrap()
+            .inbox
+            .into_iter()
+            .find(|r| r.key == "401")
+            .unwrap()
+    };
+    let timed_out = row(&engine);
+    assert!(!timed_out.unread, "a write without answer stays read");
+    assert!(
+        matches!(timed_out.write, Some(InboxWrite::Retrying { .. })),
+        "{:?}",
+        timed_out.write
+    );
+    assert!(github.notification("401").unwrap().unread);
+
+    // The app closes before the retry and opens again: the write is still queued.
+    drop(engine);
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let reopened = row(&engine);
+    assert!(!reopened.unread);
+    assert!(
+        reopened.write.is_some(),
+        "the queued write survives a restart"
+    );
+
+    for _ in 0..60 {
+        clock.advance(10_000);
+        engine.advance(Attention::Focused).await;
+        if row(&engine).write.is_none() {
+            break;
+        }
+    }
+    let settled = row(&engine);
+    assert_eq!(settled.write, None);
+    assert!(!settled.unread);
+    assert_eq!(
+        github.count_calls_since(0, |c| c == "mark_notification_read"),
+        1,
+        "one PATCH reached GitHub"
+    );
+    assert!(!github.notification("401").unwrap().unread);
+}
+
+#[tokio::test]
+async fn a_snooze_ends_exactly_at_its_deadline_and_wakes_the_engine_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "501",
+        "mention",
+        "Issue",
+        "Snooze clock",
+        true,
+        "2026-12-13T05:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Background).await;
+
+    let deadline = START.0 + 3 * 60_000;
+    engine
+        .execute(Action::SnoozeInbox {
+            state_key: thread_state_key("501"),
+            until_ms: deadline,
+        })
+        .unwrap();
+    let visibility = |engine: &Engine| {
+        engine
+            .snapshot()
+            .unwrap()
+            .inbox
+            .into_iter()
+            .find(|r| r.key == "501")
+            .unwrap()
+            .visibility
+    };
+
+    // In the background the reads wait minutes, but the engine wakes for the deadline.
+    clock.advance(60_000);
+    let adv = engine.advance(Attention::Background).await;
+    assert!(
+        adv.next_wake.0 <= deadline,
+        "next wake {} is after the deadline {deadline}",
+        adv.next_wake.0
+    );
+
+    clock.advance(deadline - 1 - clock_now(&clock));
+    assert_eq!(
+        visibility(&engine),
+        InboxVisibility::Snoozed { until_ms: deadline },
+        "1 ms before the deadline it is still snoozed"
+    );
+
+    // Closed across the deadline: the first snapshot after opening already shows it.
+    drop(engine);
+    clock.advance(1);
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    assert_eq!(visibility(&engine), InboxVisibility::Visible);
+    assert_eq!(
+        github.count_calls_since(0, |c| c == "mark_notification_read"),
+        0
+    );
+}
+
+fn clock_now(clock: &FakeClock) -> i64 {
+    use crate::clock::Clock;
+    clock.now().0
+}
+
+#[tokio::test]
+async fn a_snooze_after_the_year_9999_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "601",
+        "mention",
+        "Issue",
+        "Far",
+        true,
+        "2026-12-13T06:00:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    for until_ms in [crate::inbox::LATEST_SNOOZE_MS + 1, i64::MAX] {
+        let refused = engine.execute(Action::SnoozeInbox {
+            state_key: thread_state_key("601"),
+            until_ms,
+        });
+        assert!(
+            matches!(refused, Err(ActionError::Invalid(_))),
+            "{until_ms}"
+        );
+    }
+    engine
+        .execute(Action::SnoozeInbox {
+            state_key: thread_state_key("601"),
+            until_ms: crate::inbox::LATEST_SNOOZE_MS,
+        })
+        .unwrap();
+    assert_eq!(
+        Timestamp(crate::inbox::LATEST_SNOOZE_MS).to_iso(),
+        "9999-12-31T23:59:59Z"
+    );
+}

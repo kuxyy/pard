@@ -3,6 +3,8 @@
 //! Remote data lives in `cache.db` (disposable, rebuilt from GitHub).
 //! Command acceptance status lives in `state.db` (separate from run state).
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::model::{
@@ -93,11 +95,13 @@ pub(crate) fn set_workflow_dispatchable(
 /// an attempt. Updates `last_transition_at`, `last_active_observed_at`, and emits or clears
 /// `actions_run_transition` rows for M8 Inbox.
 ///
-/// `observed_at` is the injected clock time of this fresh read.
+/// `observed_at` is the injected clock time of this fresh read. A run in `stuck_deferred` is
+/// not called stuck on this read: its jobs were not read, so step progress is unknown.
 pub(crate) fn upsert_runs(
     cache: &Writer,
     runs: Vec<WorkflowRun>,
     observed_at: Timestamp,
+    stuck_deferred: HashSet<u64>,
 ) -> Result<(Vec<String>, Vec<String>), DbError> {
     if runs.is_empty() {
         return Ok((Vec::new(), Vec::new()));
@@ -238,6 +242,7 @@ pub(crate) fn upsert_runs(
                 &incoming,
                 observed_at,
                 transitioned,
+                stuck_deferred.contains(&incoming.id),
                 &mut changed_transitions,
             )?;
         }
@@ -252,12 +257,14 @@ pub(crate) fn upsert_runs(
 /// - Failure: emitted once per `(run_id, attempt)` when conclusion is a failure.
 /// - Stuck: requires a fresh active observation (`last_active_observed_at == Some(observed_at.0)`)
 ///   and `observed_at.0 - last_transition_at >= STUCK_RUN_THRESHOLD_MS`.
+/// - Not stuck while `stuck_deferred`: the jobs were not read, so step progress is unknown.
 /// - Cleared on progress (`transitioned`) or completion (`!status.is_active()`).
 fn evaluate_run_transitions_tx(
     tx: &Connection,
     run: &WorkflowRun,
     observed_at: Timestamp,
     transitioned: bool,
+    stuck_deferred: bool,
     changed_transitions: &mut Vec<String>,
 ) -> Result<(), rusqlite::Error> {
     let stuck_key =
@@ -321,7 +328,7 @@ fn evaluate_run_transitions_tx(
 
         let fresh_active = run.last_active_observed_at == Some(observed_at.0);
         let elapsed_since_transition = observed_at.0.saturating_sub(run.last_transition_at);
-        if fresh_active && elapsed_since_transition >= STUCK_RUN_THRESHOLD_MS {
+        if fresh_active && !stuck_deferred && elapsed_since_transition >= STUCK_RUN_THRESHOLD_MS {
             let rows = tx.execute(
                 "INSERT INTO actions_run_transition
                      (key, repo, run_id, workflow_id, workflow_name, run_name, attempt, kind,
@@ -356,8 +363,11 @@ fn evaluate_run_transitions_tx(
 /// Upserts attempt-scoped jobs for a run. Late jobs for an earlier attempt remain attached to
 /// that attempt and never overwrite the current attempt's jobs.
 ///
-/// If a job or step status changes for the current active attempt, advances the run's
-/// `last_transition_at` and clears any active stuck condition.
+/// A job or step status change against the cached jobs of the current active attempt is a
+/// transition at `observed_at`. A job or step that started or finished after the run's last
+/// transition is one at that time (never later than `observed_at`), which covers jobs read for
+/// the first time. Either advances the run's `last_transition_at` and clears an active stuck
+/// condition. Records `jobs_read_at` for the run's current attempt, even with no jobs.
 pub(crate) fn upsert_jobs(
     cache: &Writer,
     repo: RepoRef,
@@ -366,9 +376,6 @@ pub(crate) fn upsert_jobs(
     jobs: Vec<WorkflowJob>,
     observed_at: Timestamp,
 ) -> Result<(bool, Vec<String>), DbError> {
-    if jobs.is_empty() {
-        return Ok((false, Vec::new()));
-    }
     cache.call(move |conn| {
         let tx = conn.transaction()?;
         let repo_str = repo.full_name();
@@ -376,6 +383,20 @@ pub(crate) fn upsert_jobs(
         let attempt_i64 = i64::from(attempt);
         let mut any_changed = false;
         let mut step_or_job_progressed = false;
+        let latest_step_at = jobs
+            .iter()
+            .filter(|job| job.run_attempt == attempt)
+            .flat_map(|job| {
+                let job_times = [&job.started_at, &job.completed_at];
+                let step_times = job
+                    .steps
+                    .iter()
+                    .flat_map(|step| [&step.started_at, &step.completed_at]);
+                job_times.into_iter().chain(step_times)
+            })
+            .filter_map(|at| at.as_deref().and_then(Timestamp::from_iso))
+            .map(|at| at.0.min(observed_at.0))
+            .max();
 
         for job in jobs {
             let job_id_i64 = i64::try_from(job.id).unwrap_or(i64::MAX);
@@ -436,16 +457,27 @@ pub(crate) fn upsert_jobs(
         }
 
         let mut changed_transitions = Vec::new();
-        if step_or_job_progressed
+        tx.execute(
+            "UPDATE actions_run SET jobs_read_at = ?1
+             WHERE repo = ?2 AND id = ?3 AND attempt = ?4",
+            params![observed_at.0, repo_str, run_id_i64, attempt_i64],
+        )?;
+        let progressed_at = if step_or_job_progressed {
+            Some(observed_at.0)
+        } else {
+            latest_step_at
+        };
+        if let Some(progressed_at) = progressed_at
             && let Some(run) = load_run_tx(&tx, &repo_str, run_id_i64)?
             && run.attempt == attempt
             && run.status.is_active()
+            && progressed_at > run.last_transition_at
         {
             tx.execute(
                 "UPDATE actions_run
                  SET last_transition_at = ?1
                  WHERE repo = ?2 AND id = ?3 AND attempt = ?4",
-                params![observed_at.0, repo_str, run_id_i64, attempt_i64],
+                params![progressed_at, repo_str, run_id_i64, attempt_i64],
             )?;
             let stuck_key =
                 RunTransition::key_for(&repo, run_id, attempt, RunTransitionKind::Stuck);
@@ -570,6 +602,63 @@ pub(crate) fn read_active_run_ids(
             if let Ok(id) = u64::try_from(row?) {
                 out.push(id);
             }
+        }
+        Ok(out)
+    })
+}
+
+/// What the Runs Reader needs to decide whether a cached active run's jobs are read for step
+/// progress before it can be called stuck.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StuckWatch {
+    pub run_id: u64,
+    pub attempt: u32,
+    pub status: RunStatus,
+    pub last_transition_at: i64,
+    pub jobs_read_at: Option<i64>,
+    pub stuck_active: bool,
+}
+
+/// The cached active runs of `repo` with their stuck bookkeeping.
+pub(crate) fn read_stuck_watch(
+    cache_reader: &Reader,
+    repo: &RepoRef,
+) -> Result<Vec<StuckWatch>, DbError> {
+    let repo_str = repo.full_name();
+    cache_reader.call(move |conn| {
+        let mut stmt = conn.prepare_cached(
+            "SELECT r.id, r.attempt, r.status, r.last_transition_at, r.jobs_read_at,
+                    EXISTS (SELECT 1 FROM actions_run_transition t
+                            WHERE t.repo = r.repo AND t.run_id = r.id AND t.attempt = r.attempt
+                              AND t.kind = 'stuck' AND t.active != 0)
+             FROM actions_run r
+             WHERE r.repo = ?1
+               AND r.status IN ('queued', 'in_progress', 'waiting', 'requested', 'pending')",
+        )?;
+        let rows = stmt.query_map(params![repo_str], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, bool>(5)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, attempt, status, last_transition_at, jobs_read_at, stuck_active) = row?;
+            let (Ok(run_id), Ok(attempt)) = (u64::try_from(id), u32::try_from(attempt)) else {
+                continue;
+            };
+            out.push(StuckWatch {
+                run_id,
+                attempt,
+                status: RunStatus::parse(&status),
+                last_transition_at,
+                jobs_read_at,
+                stuck_active,
+            });
         }
         Ok(out)
     })
