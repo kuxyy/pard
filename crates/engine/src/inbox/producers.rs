@@ -5,6 +5,11 @@
 //!
 //! - **PR facts** (`pr_fact`, written by the M7 readers and confirmed writes) are consumed once,
 //!   tracked in `inbox_fact_seen` (both live in `cache.db`, so a rebuild replays them together).
+//!   A fact is marked seen once it is decided; one that depends on an author not yet known as
+//!   an agent (an open PR's opening or a failed check on its current head) stays pending and is
+//!   read again on each advance, so an agent named later still raises its alert, while a PR
+//!   closed or a head moved meanwhile decides it with no alert. Nothing is consumed before the
+//!   viewer is known. Alerts are keyed by their subject, so a replayed fact raises no duplicate.
 //!   An agent's PR opened, a review requested from the viewer and a review received on the
 //!   viewer's PR raise PR alerts. A failed check on the current head of a viewer or agent PR
 //!   raises or enriches the check alert of that head.
@@ -26,7 +31,7 @@ use crate::clock::Timestamp;
 use crate::db::{DbError, Writer};
 use crate::model::RepoRef;
 use crate::prs::{
-    ActionsJobRef, AuthorClass, CheckRollupState, CheckStepInfo, PrFact, classify_author,
+    ActionsJobRef, AuthorClass, CheckRollupState, CheckStepInfo, PrFact, classify_pr_author,
 };
 use crate::replica::Changed;
 
@@ -44,8 +49,8 @@ pub(crate) struct Audience {
 }
 
 impl Audience {
-    fn class(&self, login: &str) -> AuthorClass {
-        classify_author(login, self.viewer.as_deref(), &self.agents)
+    fn class(&self, login: &str, is_bot: bool) -> AuthorClass {
+        classify_pr_author(login, is_bot, self.viewer.as_deref(), &self.agents)
     }
 
     fn is_viewer(&self, login: &str) -> bool {
@@ -55,8 +60,11 @@ impl Audience {
     }
 
     /// Viewer and agent PRs are the ones whose checks need the viewer (M8 contract).
-    fn watches_checks_of(&self, author: &str) -> bool {
-        matches!(self.class(author), AuthorClass::Viewer | AuthorClass::Agent)
+    fn watches_checks_of(&self, pr: &PrRow) -> bool {
+        matches!(
+            self.class(&pr.author, pr.author_is_bot),
+            AuthorClass::Viewer | AuthorClass::Agent
+        )
     }
 }
 
@@ -100,6 +108,7 @@ struct PrRow {
     number: u64,
     title: String,
     author: String,
+    author_is_bot: bool,
     state: String,
     head_oid: String,
     rollup: CheckRollupState,
@@ -107,7 +116,8 @@ struct PrRow {
 
 fn read_pr(tx: &Connection, pr_id: &str) -> rusqlite::Result<Option<PrRow>> {
     tx.query_row(
-        "SELECT repo, repo_id, number, title, author_login, state, head_oid, check_rollup
+        "SELECT repo, repo_id, number, title, author_login, state, head_oid, check_rollup,
+                author_is_bot
          FROM pull_request WHERE node_id = ?1",
         [pr_id],
         |r| {
@@ -120,6 +130,7 @@ fn read_pr(tx: &Connection, pr_id: &str) -> rusqlite::Result<Option<PrRow>> {
                 number: u64::try_from(number).unwrap_or(0),
                 title: r.get(3)?,
                 author: r.get(4)?,
+                author_is_bot: r.get::<_, i64>(8)? != 0,
                 state: r.get(5)?,
                 head_oid: r.get(6)?,
                 rollup: CheckRollupState::parse(&rollup),
@@ -143,6 +154,10 @@ fn consume_pr_facts(
     audience: &Audience,
     rows: &mut Vec<String>,
 ) -> rusqlite::Result<()> {
+    // Who reviews and whose PR it is are unknown until the viewer is: decide nothing yet.
+    if audience.viewer.is_none() {
+        return Ok(());
+    }
     let facts: Vec<(String, String)> = {
         let mut stmt = tx.prepare_cached(
             "SELECT fact_key, payload FROM pr_fact
@@ -153,9 +168,13 @@ fn consume_pr_facts(
             .collect::<rusqlite::Result<_>>()?
     };
     for (key, payload) in facts {
-        // A payload this build cannot read is skipped once, like any other consumed fact.
-        if let Ok(fact) = serde_json::from_str::<PrFact>(&payload) {
-            ingest_fact(tx, audience, fact, rows)?;
+        // A payload this build cannot read is skipped once, like any other decided fact.
+        let decided = match serde_json::from_str::<PrFact>(&payload) {
+            Ok(fact) => ingest_fact(tx, audience, fact, rows)? == Decision::Decided,
+            Err(_) => true,
+        };
+        if !decided {
+            continue;
         }
         tx.execute(
             "INSERT OR IGNORE INTO inbox_fact_seen (fact_key) VALUES (?1)",
@@ -165,12 +184,19 @@ fn consume_pr_facts(
     Ok(())
 }
 
+/// Whether a fact is done with, or waits for its author to be known as an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Decided,
+    Pending,
+}
+
 fn ingest_fact(
     tx: &Connection,
     audience: &Audience,
     fact: PrFact,
     rows: &mut Vec<String>,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<Decision> {
     let key = match fact {
         PrFact::PrOpened {
             pr_id,
@@ -181,8 +207,16 @@ fn ingest_fact(
             title,
             occurred_at,
         } => {
-            if audience.class(&author_login) != AuthorClass::Agent {
-                return Ok(());
+            let pr = read_pr(tx, &pr_id)?;
+            let is_bot = pr.as_ref().is_some_and(|pr| pr.author_is_bot);
+            match audience.class(&author_login, is_bot) {
+                AuthorClass::Agent => {}
+                AuthorClass::Viewer => return Ok(Decision::Decided),
+                // Someone else's PR, while open, may still turn out to be an agent's.
+                AuthorClass::Other if pr.is_some_and(|pr| pr.state == "open") => {
+                    return Ok(Decision::Pending);
+                }
+                AuthorClass::Other => return Ok(Decision::Decided),
             }
             ingest_pr_alert(
                 tx,
@@ -207,7 +241,7 @@ fn ingest_fact(
             occurred_at,
         } => {
             if !audience.is_viewer(&reviewer_login) {
-                return Ok(());
+                return Ok(Decision::Decided);
             }
             ingest_pr_alert(
                 tx,
@@ -237,10 +271,10 @@ fn ingest_fact(
         } => {
             // On the viewer's own PR, from someone else.
             let Some(pr) = read_pr(tx, &pr_id)? else {
-                return Ok(());
+                return Ok(Decision::Decided);
             };
             if !audience.is_viewer(&pr.author) || audience.is_viewer(&author_login) {
-                return Ok(());
+                return Ok(Decision::Decided);
             }
             ingest_pr_alert(
                 tx,
@@ -267,14 +301,15 @@ fn ingest_fact(
             ..
         } => {
             let Some(pr) = read_pr(tx, &pr_id)? else {
-                return Ok(());
+                return Ok(Decision::Decided);
             };
-            // A late fact for an old head, a closed PR or someone else's PR raises nothing.
-            if pr.state != "open"
-                || pr.head_oid != head_oid
-                || !audience.watches_checks_of(&pr.author)
-            {
-                return Ok(());
+            // A late fact for an old head or a closed PR raises nothing.
+            if pr.state != "open" || pr.head_oid != head_oid {
+                return Ok(Decision::Decided);
+            }
+            // Someone else's current head may still turn out to be an agent's.
+            if !audience.watches_checks_of(&pr) {
+                return Ok(Decision::Pending);
             }
             let failed_step = failed_step_of(tx, &pr.repo, &head_oid, &context_key)?;
             ingest_pr_check(
@@ -300,7 +335,7 @@ fn ingest_fact(
         }
     };
     rows.extend(key);
-    Ok(())
+    Ok(Decision::Decided)
 }
 
 /// The first failed step M7's job lookup found for a check context, when it found one.
@@ -407,7 +442,7 @@ fn sample_pr_rollup(
     }
     // A new head detaches the old head's failure.
     retire_check_alerts(tx, pr_id, Some(&pr.head_oid), rows)?;
-    if !audience.watches_checks_of(&pr.author) || pr.head_oid.is_empty() {
+    if !audience.watches_checks_of(&pr) || pr.head_oid.is_empty() {
         return Ok(());
     }
     let state = if pr.rollup.is_failing() {

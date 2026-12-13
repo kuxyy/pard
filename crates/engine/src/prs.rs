@@ -46,6 +46,21 @@ pub fn classify_author(
     AuthorClass::Other
 }
 
+/// Classifies a PR author: the viewer first, then the explicit agents, then any bot account
+/// GitHub marks as one (`is_bot`), so agents' PRs are known from synced data alone, before the
+/// UI names any agent and after a restart.
+pub fn classify_pr_author(
+    author_login: &str,
+    author_is_bot: bool,
+    viewer_login: Option<&str>,
+    known_agents: &[String],
+) -> AuthorClass {
+    match classify_author(author_login, viewer_login, known_agents) {
+        AuthorClass::Other if author_is_bot => AuthorClass::Agent,
+        class => class,
+    }
+}
+
 /// Lifecycle state of a pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

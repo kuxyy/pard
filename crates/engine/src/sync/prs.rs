@@ -10,7 +10,7 @@ use crate::github::{
 use crate::model::RepoRef;
 use crate::prs::{
     AuthorClass, CheckContext, CheckStepInfo, CollectionLoadState, PrDetailCollection,
-    PrDetailDemand, RemotePullRequest, classify_author,
+    PrDetailDemand, RemotePullRequest, classify_pr_author,
 };
 use crate::replica::{self, Changed, Cursor, Newer};
 use crate::sync::{OnPage, Read, SoFar, SyncError};
@@ -117,7 +117,12 @@ pub(crate) async fn read_head_checks(
         .filter(|pr| {
             visible_pr_ids.contains(&pr.node_id)
                 || matches!(
-                    classify_author(&pr.author.login, viewer_login, known_agents),
+                    classify_pr_author(
+                        &pr.author.login,
+                        pr.author.is_bot,
+                        viewer_login,
+                        known_agents
+                    ),
                     AuthorClass::Viewer | AuthorClass::Agent
                 )
         })

@@ -1,6 +1,8 @@
 //! M7 (PRs and checks) and M9 (Actions runs) feed the M8 Inbox through `Engine::advance`, offline
 //! against `FakeGithub`: alerts are raised, enriched, kept as one occurrence, and retired on
-//! recovery, a new head, a close, a cleared stuck condition or a successful re-run.
+//! recovery, a new head, a close, a cleared stuck condition or a successful re-run. Agents are
+//! known from GitHub's bot flag before any is named, and an agent named late gets the alerts of
+//! its PRs that are still open, once, across restarts.
 
 #![allow(
     clippy::unwrap_used,
@@ -20,7 +22,7 @@ use engine::prs::{
     FailedStep, MergeEligibility, MergeMethod, PrAuthor, PrState, RemotePullRequest,
     RequestedReviewer, ReviewDecision, check_run_context_key,
 };
-use engine::{Attention, Config, Deps, Engine, Sources};
+use engine::{Action, Attention, Config, Deps, Engine, Sources};
 use tempfile::TempDir;
 
 const START: Timestamp = Timestamp(1_765_540_800_000); // 2026-12-12T12:00:00Z
@@ -124,21 +126,17 @@ fn run(id: u64, attempt: u32, status: RunStatus, conclusion: Option<RunConclusio
 }
 
 async fn setup() -> (Engine, Arc<FakeGithub>, Arc<FakeClock>, TempDir) {
+    setup_with_agents(&["codex-bot"]).await
+}
+
+/// An engine with `agents` named the way the PR screen names them (none: the UI never opened).
+async fn setup_with_agents(agents: &[&str]) -> (Engine, Arc<FakeGithub>, Arc<FakeClock>, TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(FakeClock::at(START));
     let github = Arc::new(FakeGithub::signed_in("kuxyy"));
     github.set_clock(clock.clone());
     github.put_repo(repo());
-    let engine = Engine::open(
-        Config {
-            data_dir: dir.path().to_path_buf(),
-        },
-        Deps {
-            github: github.clone(),
-            clock: clock.clone(),
-        },
-    )
-    .unwrap();
+    let engine = open(&dir, &github, &clock);
     engine.viewer().await.unwrap();
     engine
         .set_sources(Sources {
@@ -147,8 +145,31 @@ async fn setup() -> (Engine, Arc<FakeGithub>, Arc<FakeClock>, TempDir) {
         })
         .await
         .unwrap();
-    engine.set_known_agents(vec!["codex-bot".into()]).await;
+    if !agents.is_empty() {
+        engine
+            .set_known_agents(agents.iter().map(|a| (*a).to_string()).collect())
+            .await;
+    }
     (engine, github, clock, dir)
+}
+
+/// Opens (or reopens, after a restart) the engine on `dir`.
+fn open(dir: &TempDir, github: &Arc<FakeGithub>, clock: &Arc<FakeClock>) -> Engine {
+    Engine::open(
+        Config {
+            data_dir: dir.path().to_path_buf(),
+        },
+        Deps {
+            github: github.clone(),
+            clock: clock.clone(),
+        },
+    )
+    .unwrap()
+}
+
+fn bot(mut pr: RemotePullRequest) -> RemotePullRequest {
+    pr.author.is_bot = true;
+    pr
 }
 
 fn alerts(engine: &Engine, reason: &InboxReason) -> Vec<InboxItem> {
@@ -375,4 +396,176 @@ async fn a_stuck_run_raises_an_alert_that_completion_retires() {
     let done = engine.advance(Attention::Focused).await;
     assert!(alerts(&engine, &InboxReason::RunStuck).is_empty());
     assert!(done.changed.inbox.contains(&stuck[0].key));
+}
+
+#[tokio::test]
+async fn a_bot_authored_pr_is_an_agent_on_first_sync_and_after_restart_before_any_agent_is_named() {
+    // The PR screen never opened: no agent was ever named.
+    let (engine, github, clock, dir) = setup_with_agents(&[]).await;
+    let pr = bot(make_pr(30, "renovate[bot]", CheckRollupState::Failure));
+    github.put_pr(pr.clone());
+    github.put_pr_checks(
+        repo(),
+        &pr.head_oid,
+        vec![failed_check(&pr.head_oid, 901, 300)],
+    );
+    // The viewer wins over a bot flag: their own PR is never an agent's.
+    github.put_pr(bot(make_pr(31, "kuxyy", CheckRollupState::Success)));
+
+    engine.advance(Attention::Focused).await;
+    let opened = alerts(&engine, &InboxReason::AgentPrOpened);
+    assert_eq!(opened.len(), 1, "only the bot's PR: {opened:?}");
+    assert_eq!(opened[0].title, "PR #30");
+    let failed = alerts(&engine, &InboxReason::CheckFailed);
+    assert_eq!(failed.len(), 1, "its failing head is watched: {failed:?}");
+
+    // After a restart nothing is named either; the bot's next failing head is still watched.
+    drop(engine);
+    let engine = open(&dir, &github, &clock);
+    let mut moved = pr.clone();
+    moved.head_oid = "sha_30_v2".into();
+    moved.updated_at = "2026-12-12T12:10:00Z".into();
+    github.put_pr(moved.clone());
+    github.put_pr_checks(
+        repo(),
+        &moved.head_oid,
+        vec![failed_check(&moved.head_oid, 902, 301)],
+    );
+    clock.advance(NEXT_READ_MS);
+    engine.advance(Attention::Focused).await;
+    let failed = alerts(&engine, &InboxReason::CheckFailed);
+    assert_eq!(
+        failed.len(),
+        1,
+        "the old head's alert is retired: {failed:?}"
+    );
+    match failed[0].target.as_ref().unwrap() {
+        InboxTarget::PullRequestChecks {
+            head_oid, job_id, ..
+        } => {
+            assert_eq!(head_oid, "sha_30_v2");
+            assert_eq!(*job_id, Some(902));
+        }
+        other => panic!("unexpected target {other:?}"),
+    }
+    assert_eq!(alerts(&engine, &InboxReason::AgentPrOpened).len(), 1);
+}
+
+#[tokio::test]
+async fn an_agent_named_late_raises_its_open_prs_alerts_once_and_nothing_stale() {
+    let (engine, github, clock, _dir) = setup_with_agents(&[]).await;
+    // Three PRs of an account GitHub does not flag as a bot.
+    let open_pr = make_pr(40, "helper", CheckRollupState::Failure);
+    github.put_pr(open_pr.clone());
+    github.put_pr_checks(
+        repo(),
+        &open_pr.head_oid,
+        vec![failed_check(&open_pr.head_oid, 911, 310)],
+    );
+    let closing = make_pr(41, "helper", CheckRollupState::Success);
+    github.put_pr(closing.clone());
+    let moving = make_pr(42, "helper", CheckRollupState::Failure);
+    github.put_pr(moving.clone());
+    github.put_pr_checks(
+        repo(),
+        &moving.head_oid,
+        vec![failed_check(&moving.head_oid, 912, 311)],
+    );
+    engine.advance(Attention::Focused).await;
+    assert!(alerts(&engine, &InboxReason::AgentPrOpened).is_empty());
+    assert!(alerts(&engine, &InboxReason::CheckFailed).is_empty());
+    // The other PRs' check facts exist only once a visible PR's checks are read.
+    engine
+        .set_visible_prs(vec!["PR_40".into(), "PR_42".into()])
+        .await;
+    clock.advance(NEXT_READ_MS);
+    engine.advance(Attention::Focused).await;
+    assert!(
+        alerts(&engine, &InboxReason::CheckFailed).is_empty(),
+        "not an agent yet"
+    );
+
+    // Before "helper" is named: #41 closes and #42 moves to a passing head.
+    let mut closed = closing.clone();
+    closed.state = PrState::Closed;
+    closed.closed_at = Some("2026-12-12T12:20:00Z".into());
+    closed.updated_at = "2026-12-12T12:20:00Z".into();
+    github.put_pr(closed);
+    let mut moved = moving.clone();
+    moved.head_oid = "sha_42_v2".into();
+    moved.check_rollup = CheckRollupState::Pending;
+    moved.updated_at = "2026-12-12T12:20:00Z".into();
+    github.put_pr(moved);
+    engine.set_visible_prs(Vec::new()).await;
+    clock.advance(NEXT_READ_MS);
+    engine.advance(Attention::Focused).await;
+
+    engine.set_known_agents(vec!["helper".into()]).await;
+    clock.advance(NEXT_READ_MS);
+    engine.advance(Attention::Focused).await;
+    let mut opened: Vec<String> = alerts(&engine, &InboxReason::AgentPrOpened)
+        .into_iter()
+        .map(|a| a.title)
+        .collect();
+    opened.sort();
+    // The open PRs, not #41, closed before its author was known.
+    assert_eq!(opened, ["PR #40", "PR #42"]);
+    let failed = alerts(&engine, &InboxReason::CheckFailed);
+    assert_eq!(
+        failed.len(),
+        1,
+        "only #40's current head, not #42's old one: {failed:?}"
+    );
+    assert_eq!(failed[0].title, "PR #40");
+
+    // Named again on later advances: no duplicate.
+    for _ in 0..2 {
+        clock.advance(NEXT_READ_MS);
+        engine.advance(Attention::Focused).await;
+    }
+    assert_eq!(alerts(&engine, &InboxReason::AgentPrOpened).len(), 2);
+    assert_eq!(alerts(&engine, &InboxReason::CheckFailed).len(), 1);
+}
+
+#[tokio::test]
+async fn replayed_facts_after_restarts_keep_one_alert_and_its_read_state() {
+    let (engine, github, clock, dir) = setup_with_agents(&[]).await;
+    github.put_pr(bot(make_pr(50, "renovate[bot]", CheckRollupState::Success)));
+    github.put_pr(make_pr(51, "helper", CheckRollupState::Success));
+    engine.advance(Attention::Focused).await;
+    let opened = alerts(&engine, &InboxReason::AgentPrOpened);
+    assert_eq!(opened.len(), 1);
+    engine
+        .execute(Action::MarkInboxRead {
+            key: opened[0].key.clone(),
+            observed_revision: opened[0].revision.clone(),
+        })
+        .unwrap();
+
+    // A restart replays what the cache holds: the read alert stays one, and read.
+    drop(engine);
+    let engine = open(&dir, &github, &clock);
+    for _ in 0..2 {
+        clock.advance(NEXT_READ_MS);
+        engine.advance(Attention::Focused).await;
+    }
+    let opened = alerts(&engine, &InboxReason::AgentPrOpened);
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert!(
+        !opened[0].unread,
+        "a replay does not bring a read alert back"
+    );
+
+    // #51's opening waited through the restart; naming its author raises it once.
+    engine.set_known_agents(vec!["helper".into()]).await;
+    for _ in 0..2 {
+        clock.advance(NEXT_READ_MS);
+        engine.advance(Attention::Focused).await;
+    }
+    let mut titles: Vec<String> = alerts(&engine, &InboxReason::AgentPrOpened)
+        .into_iter()
+        .map(|a| a.title)
+        .collect();
+    titles.sort();
+    assert_eq!(titles, ["PR #50", "PR #51"]);
 }
