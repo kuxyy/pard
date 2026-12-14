@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
-import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, snap } from "./tauri-mock.ts";
+import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, snap, tokenRgb } from "./tauri-mock.ts";
+import { recordedExits, recordMotion, settled } from "./motion.ts";
 import { expectOptions, pickOption } from "./select.ts";
 import { expectHint } from "./tooltip.ts";
 
@@ -534,4 +535,19 @@ test("a running run is cancelled; a refused cancel says why; an older attempt ha
   for (const name of ["Re-run all jobs", "Re-run failed jobs", "Cancel run"]) {
     await expect(pane.getByRole("button", { name })).toBeDisabled();
   }
+});
+
+test("a row menu leaves with the surface motion, and a branch is a neutral outlined pill", async ({ page }) => {
+  await start(page);
+  const pill = page.locator(".actions-branch-pill").first();
+  await expect(pill).toHaveCSS("height", "24px");
+  await expect(pill).toHaveCSS("border-top-color", await tokenRgb(page, "--border-default"));
+  await runList(page).getByRole("button", { name: /^Actions for run/ }).first().click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await settled(menu);
+  await recordMotion(page, ".actions-menu");
+  await page.keyboard.press("Escape");
+  await expect.poll(() => recordedExits(page)).toEqual(["closed opacity to 0", "closed scale to 0.98"]);
+  await expect(menu).toHaveCount(0);
 });

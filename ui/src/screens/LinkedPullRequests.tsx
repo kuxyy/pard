@@ -36,7 +36,7 @@ function LinkedPr({ pr, onOpen }: { pr: PullRequest; onOpen: (key: string) => vo
       <div className="linked-pr-head">
         <CheckIcon tone={summary.tone} />
         <button type="button" className="side-link" aria-label={`Open ${key} ${pr.title}`} onClick={() => onOpen(key)}>
-          <span className="mono secondary">#{pr.number}</span>
+          <span className="id">#{pr.number}</span>
           <Tooltip label={pr.title} truncated>
             {(trigger) => (
               <span className={pr.state === "open" ? "side-link-title" : "side-link-title closed"} {...trigger}>{pr.title}</span>

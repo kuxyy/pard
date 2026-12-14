@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { EMPTY_SNAPSHOT, issueView, mockIpc } from "./tauri-mock.ts";
-import { settled } from "./motion.ts";
+import { recordMotion, recordedMotion, settled } from "./motion.ts";
 import { openSelect, pickOption } from "./select.ts";
 import { THEMES, rgb } from "./themes.ts";
 
@@ -176,41 +176,12 @@ test("in the new-issue form, the keys an open list takes never reach the form", 
   await expect(repo).toBeFocused();
 });
 
-/**
- * Records the transitions each select list starts, one frame after it appears and one frame after
- * it is told to close: read from the page, so nothing races the 140–270 ms motion.
- */
-async function recordListMotion(page: Page) {
-  await page.evaluate(() => {
-    const log: string[] = [];
-    Object.assign(window, { listMotion: log });
-    const record = (list: Element) => {
-      const state = list.getAttribute("data-state");
-      requestAnimationFrame(() => {
-        for (const motion of list.getAnimations()) {
-          const property = (motion as CSSTransition).transitionProperty;
-          const frames = (motion.effect as KeyframeEffect).getKeyframes();
-          log.push(`${state} ${property} ${String(frames[0]?.[property])} to ${String(frames.at(-1)?.[property])}`);
-        }
-      });
-    };
-    new MutationObserver((changes) => {
-      for (const change of changes) {
-        const nodes = change.type === "childList" ? change.addedNodes : [change.target];
-        for (const node of nodes) if (node instanceof Element && node.matches(".select-menu")) record(node);
-      }
-    }).observe(document.body, { subtree: true, childList: true, attributeFilter: ["data-state"] });
-  });
-}
-
-const listMotion = (page: Page) => page.evaluate(() => (window as unknown as { listMotion: string[] }).listMotion.sort());
-
 test("the list enters and leaves with the surface motion", async ({ page }) => {
   await start(page);
-  await recordListMotion(page);
+  await recordMotion(page, ".select-menu");
   await labelFilter(page).focus();
   await page.keyboard.press("Enter");
-  await expect.poll(() => listMotion(page)).toEqual(["open opacity 0 to 1", "open scale 0.98 to none"]);
+  await expect.poll(() => recordedMotion(page)).toEqual(["open opacity 0 to 1", "open scale 0.98 to none"]);
   await expect(menu(page)).toHaveCSS("transform-origin", "0px 0px");
   await expect(menu(page)).toHaveCSS("border-radius", "12px");
 
@@ -218,7 +189,7 @@ test("the list enters and leaves with the surface motion", async ({ page }) => {
   await page.keyboard.press("Escape");
   // Where each starts is wherever the list was; where it ends is the recipe.
   await expect
-    .poll(async () => (await listMotion(page)).filter((m) => m.startsWith("closed")).map((m) => m.replace(/ \S+ to /, " to ")))
+    .poll(async () => (await recordedMotion(page)).filter((m) => m.startsWith("closed")).map((m) => m.replace(/ \S+ to /, " to ")))
     .toEqual(["closed opacity to 0", "closed scale to 0.98"]);
   // Gone from the DOM once the exit ended.
   await expect(page.locator(".select-menu")).toHaveCount(0);
@@ -227,7 +198,7 @@ test("the list enters and leaves with the surface motion", async ({ page }) => {
 test("with reduced motion the list comes and goes at once", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await start(page);
-  await recordListMotion(page);
+  await recordMotion(page, ".select-menu");
   await labelFilter(page).focus();
   await page.keyboard.press("Enter");
   await expect(menu(page)).toHaveCSS("transition-duration", "0s");
@@ -235,7 +206,7 @@ test("with reduced motion the list comes and goes at once", async ({ page }) => 
   await expect(menu(page)).toHaveCSS("scale", "none");
   await page.keyboard.press("Escape");
   await expect(page.locator(".select-menu")).toHaveCount(0);
-  expect(await listMotion(page)).toEqual([]);
+  expect(await recordedMotion(page)).toEqual([]);
 });
 
 test("a focused control has one ring: 1 px of accent, on the edge", async ({ page }) => {

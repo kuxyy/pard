@@ -45,37 +45,28 @@ const pard = {
 // Migration to scale tokens (docs/design.md); Wave 2 removes these entries.
 export const SCALE_MIGRATION = {
   "pard/no-literal-type": [
-    "src/screens/Actions.css",
     "src/screens/Appearance.css",
     "src/screens/CommandPalette.css",
     "src/screens/Inbox.css",
     "src/screens/IssueBoard.css",
     "src/screens/IssueList.css",
-    "src/screens/PullRequests.css",
-    "src/screens/Releases.css",
   ],
   "pard/no-literal-shape": [
-    "src/screens/Actions.css",
     "src/screens/Appearance.css",
     "src/screens/CommandPalette.css",
     "src/screens/Inbox.css",
     "src/screens/IssueBoard.css",
     "src/screens/IssueList.css",
-    "src/screens/PullRequests.css",
-    "src/screens/Releases.css",
   ],
   "pard/no-literal-motion": [
     "src/screens/IssueBoard.css",
     "src/screens/IssueList.css",
   ],
   "pard/mono-only-for-code": [
-    "src/screens/Actions.css",
     "src/screens/Appearance.css",
     "src/screens/CommandPalette.css",
     "src/screens/IssueBoard.css",
     "src/screens/IssueList.css",
-    "src/screens/PullRequests.css",
-    "src/screens/Releases.css",
   ],
 };
 
