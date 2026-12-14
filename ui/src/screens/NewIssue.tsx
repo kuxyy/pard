@@ -69,7 +69,8 @@ export function NewIssue({ repos: chosen, projects, lastRepo, start, onCreate, o
   const projectName = project?.title || "its Project";
   return (
     <div className="dialog-backdrop">
-      <section className="new-issue" role="dialog" aria-modal="true" aria-label="New issue">
+      <div className="scrim" data-state="open" />
+      <section className="new-issue dialog" data-state="open" role="dialog" aria-modal="true" aria-label="New issue">
         <header className="new-issue-head">
           <Select
             className="chip-select"
@@ -160,8 +161,10 @@ export function ConfirmDiscard({ onDiscard, onCancel }: { onDiscard: () => void;
   useLayoutEffect(() => discard.current?.focus(), []);
   return (
     <div className="dialog-backdrop">
+      <div className="scrim" data-state="open" />
       <div
-        className="confirm-discard"
+        className="confirm-discard dialog"
+        data-state="open"
         role="alertdialog"
         aria-modal="true"
         aria-label="Discard this new issue?"

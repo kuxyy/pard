@@ -185,6 +185,11 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   await expect(hints).toHaveCSS("color", secondary);
   await expect(hints.locator(".hint")).toHaveText(["E edit", "JK next, previous", "R comment", "Esc back"]);
   await expect(side.getByLabel("Blocked by")).toContainText("pard#3Sync status bar");
+  // Issue numbers are ids in the UI font: monospace is for code and git only.
+  const family = (text: string) => d.getByText(text, { exact: true }).evaluate((el) => getComputedStyle(el).fontFamily);
+  const ui = await d.evaluate((el) => getComputedStyle(el).fontFamily);
+  expect(await family("kuxyy/pard#1")).toBe(ui);
+  expect(await family("pard#3")).toBe(ui);
   await expect(side).toContainText("UpdatedDec 8, 2026");
   // The fields sit in titled sections on the page, not in a panel of their own.
   // The Project's section is named by its real title, the one it was chosen with.

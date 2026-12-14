@@ -516,7 +516,9 @@ export type ListAction =
   /** `Shift+C`: closes open issues, or reopens when all targeted issues are closed. */
   | "toggle-state"
   /** `Delete`: discards a new issue GitHub refused, after asking. */
-  | "discard";
+  | "discard"
+  /** `Shift+F10` or the menu key: the context menu of the focused row. */
+  | "menu";
 
 /**
  * The list's (and board's) keys. `field` says where the key was pressed: the text filter, another
@@ -563,6 +565,8 @@ const LIST_KEYS: readonly (readonly [ShortcutId, ListAction])[] = [
   ["list.toggleState", "toggle-state"],
   ["list.create", "create"],
   ["list.discard", "discard"],
+  ["list.menu", "menu"],
+  ["list.menu", "menu"],
 ];
 
 /** The row's date, `Dec 9`, with the year when it is not `now`'s. */

@@ -324,12 +324,12 @@ test("a Project's mapping drives the list: its Status order, Prioridade icons, t
   await expect(row("acme/elsewhere#9")).toHaveAttribute("aria-setsize", "5");
   await expect(row("acme/elsewhere#9").locator(".priority-icon")).toHaveClass(/medium/);
 
-  // Assignees: 16 px avatars before the date, the initial without a picture; the row stays 44 px.
+  // Assignees: avatars of `--size-avatar` before the date, the initial without a picture; the row stays 44 px.
   const avatars = row("kuxyy/pard#1").getByLabel("Assigned to octocat, kuxyy");
   await expect(avatars.locator("img.avatar")).toHaveAttribute("src", AVATAR);
   await expect(avatars.locator(".avatar-initial")).toHaveText("K");
-  expect((await avatars.locator(".avatar").first().boundingBox())?.width).toBe(16);
-  expect((await avatars.locator(".avatar").first().boundingBox())?.height).toBe(16);
+  expect((await avatars.locator(".avatar").first().boundingBox())?.width).toBe(18);
+  expect((await avatars.locator(".avatar").first().boundingBox())?.height).toBe(18);
   expect((await row("kuxyy/pard#1").boundingBox())?.height).toBe(44);
   await expect(row("kuxyy/pard#3").getByLabel("Assigned to hubot")).toHaveText("H");
   await expect(row("kuxyy/pard#2").locator(".row-assignees")).toHaveCount(0);

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, EMPTY_SNAPSHOT, emit, failure, issueView, itemView, mockIpc, ROADMAP, snap } from "./tauri-mock.ts";
+import { answer, calls, EMPTY_SNAPSHOT, emit, failure, issueView, itemView, mockIpc, ROADMAP, snap, tokenRgb } from "./tauri-mock.ts";
+import { settled } from "./motion.ts";
 import { pickOption } from "./select.ts";
 
 // E edits an issue's title and description, Shift+C closes or reopens it, and C creates one
@@ -198,6 +199,10 @@ test("C opens the new-issue form on the Project's repository with its first stat
   await expect(form(page).getByRole("combobox", { name: "Status" })).toHaveText("Backlog");
   await expect(form(page).getByRole("combobox", { name: "Priority" })).toHaveText("No priority");
   await expect(form(page)).toContainText("Goes into Roadmap.");
+  // A dialog over the dimmed page, entering with the shared dialog motion.
+  await expect(page.locator(".dialog-backdrop > .scrim")).toHaveCSS("background-color", await tokenRgb(page, "--overlay"));
+  await expect(form(page)).toHaveClass(/(^| )dialog( |$)/);
+  await settled(form(page));
   await snap(page, "test-results/new-issue.png");
 
   await page.keyboard.type("Crash on start");

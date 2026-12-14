@@ -51,6 +51,7 @@ interface BoardProps {
   onToggle: (key: string, shift: boolean) => void;
   onRangeSelect: (key: string) => void;
   onOpen: (key: string) => void;
+  onMenu: (key: string, pointer: { x: number; y: number }) => void;
   onDropColumn: (keys: string[], column: BoardColumn, primaryKey: string, anchor: Element | null) => void;
 }
 
@@ -82,6 +83,7 @@ export function IssueBoard({
   onToggle,
   onRangeSelect,
   onOpen,
+  onMenu,
   onDropColumn,
 }: BoardProps) {
   const [dragging, setDragging] = useState<{ keys: string[]; primaryKey: string } | null>(null);
@@ -150,6 +152,7 @@ export function IssueBoard({
             onToggle={onToggle}
             onRangeSelect={onRangeSelect}
             onOpen={onOpen}
+            onMenu={onMenu}
             onDragStartCard={startDrag}
             onDragEndCard={endDrag}
             onDragOverCol={(e) => {
@@ -200,6 +203,7 @@ interface ColumnViewProps {
   onToggle: (key: string, shift: boolean) => void;
   onRangeSelect: (key: string) => void;
   onOpen: (key: string) => void;
+  onMenu: (key: string, pointer: { x: number; y: number }) => void;
   onDragStartCard: (key: string, e: DragEvent<HTMLDivElement>) => void;
   onDragEndCard: () => void;
   onDragOverCol: (e: DragEvent<HTMLElement>) => void;
@@ -221,6 +225,7 @@ function BoardColumnView({
   onToggle,
   onRangeSelect,
   onOpen,
+  onMenu,
   onDragStartCard,
   onDragEndCard,
   onDragOverCol,
@@ -327,6 +332,7 @@ function BoardColumnView({
                 onToggle={(shift) => onToggle(item.key, shift)}
                 onRangeSelect={() => onRangeSelect(item.key)}
                 onOpen={() => onOpen(item.key)}
+                onMenu={(pointer) => onMenu(item.key, pointer)}
                 onDragStart={(e) => onDragStartCard(item.key, e)}
                 onDragEnd={onDragEndCard}
               />
@@ -354,6 +360,7 @@ interface CardProps {
   onToggle: (shift: boolean) => void;
   onRangeSelect: () => void;
   onOpen: () => void;
+  onMenu: (pointer: { x: number; y: number }) => void;
   onDragStart: (e: DragEvent<HTMLDivElement>) => void;
   onDragEnd: () => void;
 }
@@ -374,6 +381,7 @@ function BoardCard({
   onToggle,
   onRangeSelect,
   onOpen,
+  onMenu,
   onDragStart,
   onDragEnd,
 }: CardProps) {
@@ -412,6 +420,10 @@ function BoardCard({
       onDoubleClick={(e) => {
         if (!(e.target instanceof Element && e.target.closest(".board-card-check"))) onOpen();
       }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onMenu({ x: e.clientX, y: e.clientY });
+      }}
     >
       <div className="board-card-top">
         <span aria-hidden="true" className={`board-card-check checkbox${checked ? " checked" : ""}`} />
@@ -428,7 +440,7 @@ function BoardCard({
         </Tooltip>
         <Tooltip label={item.key}>
           {(trigger) => (
-            <span className="board-card-number" {...trigger}>
+            <span className="board-card-number id" {...trigger}>
               {numberLabel(issue, disambiguateRepo)}
             </span>
           )}
@@ -444,7 +456,7 @@ function BoardCard({
             {(trigger) => (
               <span className="row-assignees" aria-label={`Assigned to ${assignees}`} {...trigger}>
                 {issue.assignees.slice(0, CARD_AVATARS).map((a) => (
-                  <Avatar key={a.login} assignee={a} size={14} />
+                  <Avatar key={a.login} assignee={a} />
                 ))}
               </span>
             )}
@@ -462,8 +474,8 @@ function BoardCard({
         {showProjectOrigin && item.projectTitle !== null && (
           <Tooltip label={`Project: ${item.projectTitle}`}>
             {(trigger) => (
-              <span className="origin-project" {...trigger}>
-                {item.projectTitle}
+              <span className="pill origin-project" {...trigger}>
+                <span className="pill-text">{item.projectTitle}</span>
               </span>
             )}
           </Tooltip>
@@ -471,10 +483,10 @@ function BoardCard({
         {labelNames.length > 0 && (
           <span className="board-card-labels">
             {labelNames.map((l) => (
-              <span key={l.name} className="board-card-label">
+              <span key={l.name} className="pill board-card-label">
                 <span className="label-dot" aria-hidden="true"
                   style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }} />
-                {l.name}
+                <span className="pill-text">{l.name}</span>
               </span>
             ))}
           </span>

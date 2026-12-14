@@ -38,6 +38,9 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   create_project: null,
   add_project_field: null,
   open_workflows: null,
+  // A row's context menu: a page opened in the browser and text put on the clipboard.
+  open_on_github: null,
+  copy_text: null,
   refresh_project_workflows: null,
   // pard's auto-add per Project, and the first-setup default of "Create a Project".
   set_auto_add: null,

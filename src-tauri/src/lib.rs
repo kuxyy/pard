@@ -6,6 +6,7 @@ mod actions;
 mod comments;
 mod inbox;
 mod keychain;
+mod links;
 mod projects;
 mod prs;
 mod releases;
@@ -1583,6 +1584,8 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             projects::set_initial_status,
             projects::create_project_checked,
             projects::decline_project,
+            links::open_on_github,
+            links::copy_text,
             inbox::mark_inbox_read,
             inbox::mark_inbox_done,
             inbox::snooze_inbox,

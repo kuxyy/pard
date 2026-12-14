@@ -144,4 +144,5 @@
   --duration-spin: 1.2s; /* one turn of a spinner */
   --duration-pulse: 1.8s; /* one breath of a waiting icon */
   --ease-pulse: cubic-bezier(0.42, 0, 0.58, 1); /* there and back, for the pulse */
+  --size-context-menu: 190px; /* width of a row's context menu */
 }

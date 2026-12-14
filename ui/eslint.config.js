@@ -48,25 +48,16 @@ export const SCALE_MIGRATION = {
     "src/screens/Appearance.css",
     "src/screens/CommandPalette.css",
     "src/screens/Inbox.css",
-    "src/screens/IssueBoard.css",
-    "src/screens/IssueList.css",
   ],
   "pard/no-literal-shape": [
     "src/screens/Appearance.css",
     "src/screens/CommandPalette.css",
     "src/screens/Inbox.css",
-    "src/screens/IssueBoard.css",
-    "src/screens/IssueList.css",
   ],
-  "pard/no-literal-motion": [
-    "src/screens/IssueBoard.css",
-    "src/screens/IssueList.css",
-  ],
+  "pard/no-literal-motion": [],
   "pard/mono-only-for-code": [
     "src/screens/Appearance.css",
     "src/screens/CommandPalette.css",
-    "src/screens/IssueBoard.css",
-    "src/screens/IssueList.css",
   ],
 };
 

@@ -81,6 +81,11 @@ test("S on the focused row opens the status menu, and Enter changes the status a
   expect((await menu(page).boundingBox())?.width).toBe(210);
   expect((await menu(page).getByRole("combobox").boundingBox())?.height).toBe(36);
   expect((await menuOptions(page).first().boundingBox())?.height).toBe(32);
+  // The highlight is the menu's own hover, not the tint of a selection.
+  await expect(menu(page).getByRole("option", { selected: true })).toHaveCSS(
+    "background-color",
+    await tokenRgb(page, "--bg-hover-menu"),
+  );
   await snap(page, "test-results/field-menu-status.png");
 
   // The arrows move, typing filters.

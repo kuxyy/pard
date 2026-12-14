@@ -10,6 +10,7 @@ import {
   projectView,
   ROADMAP,
   snap,
+  tokenRgb,
 } from "./tauri-mock.ts";
 
 // Multi-select (X, Shift ranges by keyboard and mouse, Esc/Clear) and bulk actions (S, P,
@@ -104,6 +105,15 @@ test("X, Shift+J/K, mouse checkbox, Shift+Click, and Esc/Clear manage selection"
   await expect(bar(page).locator(".selection-count")).toHaveText("3 selected");
   await expect(focused(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
   await expect(checkedRows(page)).toHaveCount(3);
+  // Only selected rows are tinted, with no border; a ring says which of them the keys are on.
+  const highlight = (n: number) =>
+    row(page, n).evaluate((el) => {
+      const style = getComputedStyle(el, "::before");
+      return { fill: style.backgroundColor, border: style.borderTopWidth, ring: style.outlineStyle };
+    });
+  const tinted = await tokenRgb(page, "--bg-selected");
+  await expect.poll(() => highlight(1)).toEqual({ fill: tinted, border: "0px", ring: "none" });
+  await expect.poll(() => highlight(3)).toEqual({ fill: tinted, border: "0px", ring: "solid" });
   await snap(page, "test-results/bulk-selection-bar.png");
 
   await page.keyboard.press("Shift+K");
