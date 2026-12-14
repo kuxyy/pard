@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { failedCheck, pullRequest } from "../test/fixtures.ts";
 import {
+  branchStatusText,
   checksSignature,
   checkTone,
   closingIssues,
@@ -127,4 +128,13 @@ test("the retry signature changes when a Reader sees new results on the same hea
   assert.equal(checksSignature("h", [failedCheck("h")]), before);
   assert.notEqual(checksSignature("h", [failedCheck("h", { updated_at: "2026-12-12T11:45:00Z" })]), before);
   assert.notEqual(checksSignature("h2", [failedCheck("h")]), before);
+});
+
+test("the branch column says whether the source merges cleanly, and what became of it after", () => {
+  assert.equal(branchStatusText(pullRequest(1)), "No conflicts");
+  assert.equal(branchStatusText(pullRequest(2, { merge_eligibility: "conflicting" })), "Has conflicts");
+  assert.equal(branchStatusText(pullRequest(3, { merge_eligibility: "unknown" })), "Checking for conflicts");
+  assert.equal(branchStatusText(pullRequest(4, { state: "merged" })), "Merged");
+  assert.equal(branchStatusText(pullRequest(5, { state: "merged", head_branch_deleted: true })), "Branch deleted");
+  assert.equal(branchStatusText(pullRequest(6, { state: "closed" })), "Closed");
 });

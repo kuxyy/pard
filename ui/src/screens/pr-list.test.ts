@@ -6,8 +6,11 @@ import {
   agentLogins,
   authorClass,
   checkSummary,
+  diffStats,
+  expandedByDefault,
   filterChoices,
   groupPullRequests,
+  prIconState,
   NO_PR_FILTERS,
   reviewSummary,
   rowOrder,
@@ -30,7 +33,7 @@ test("the viewer wins over an agent on the same account, then bots and known age
   assert.equal(authorClass(named, "kuxyy", []), "other");
 });
 
-test("open PRs show in the engine's group, in the list's order, newest first; closed ones in none", () => {
+test("open PRs show in the engine's group, ready to merge first, newest first; merged and closed last", () => {
   const prs = [
     pullRequest(1, { group: "ReadyToMerge" }),
     pullRequest(2, { group: "Draft", is_draft: true }),
@@ -38,18 +41,37 @@ test("open PRs show in the engine's group, in the list's order, newest first; cl
     pullRequest(4, { group: "WaitingForReview", updated_at: "2026-12-12T12:00:00Z" }),
     pullRequest(5, { group: null, state: "merged" }),
     pullRequest(6, { group: "FailingChecks", check_rollup: "failure", review_decision: "approved" }),
+    pullRequest(7, { group: null, state: "closed" }),
   ];
   const groups = groupPullRequests(prs, NO_PR_FILTERS, "kuxyy", []);
   assert.deepEqual(
     groups.map((g) => [g.title, g.prs.map((p) => p.number)]),
     [
-      ["Draft", [2]],
-      ["Waiting for review", [4, 3]],
-      ["Failing checks", [6]],
       ["Ready to merge", [1]],
+      ["Failing checks", [6]],
+      ["Waiting for review", [4, 3]],
+      ["Draft", [2]],
+      ["Merged", [5]],
+      ["Closed", [7]],
     ],
   );
-  assert.deepEqual(rowOrder(groups), ["kuxyy/pard#2", "kuxyy/pard#4", "kuxyy/pard#3", "kuxyy/pard#6", "kuxyy/pard#1"]);
+  assert.deepEqual(rowOrder(groups), [
+    "kuxyy/pard#1",
+    "kuxyy/pard#6",
+    "kuxyy/pard#4",
+    "kuxyy/pard#3",
+    "kuxyy/pard#2",
+    "kuxyy/pard#5",
+    "kuxyy/pard#7",
+  ]);
+  // Collapsed by default, the merged and closed groups show no rows for `J`/`K` to walk.
+  assert.deepEqual(rowOrder(groups, expandedByDefault), [
+    "kuxyy/pard#1",
+    "kuxyy/pard#6",
+    "kuxyy/pard#4",
+    "kuxyy/pard#3",
+    "kuxyy/pard#2",
+  ]);
   // A failing check wins, but the review summary still shows the approval.
   const failing = prs[5];
   assert.ok(failing);
@@ -97,11 +119,38 @@ test("unknown merge eligibility is never shown as ready to merge", () => {
   assert.deepEqual(
     groups.map((g) => [g.group, g.prs.map((p) => p.number)]),
     [
-      ["Approved", [1]],
       ["ReadyToMerge", [2]],
+      ["Approved", [1]],
     ],
   );
   // The list never regroups on its own: an unknown PR the engine left ungrouped stays out of Ready.
   const waiting = pullRequest(3, { merge_eligibility: "unknown", check_rollup: "success" });
   assert.equal(groupPullRequests([waiting], NO_PR_FILTERS, "kuxyy", [])[0]?.group, "WaitingForReview");
+});
+
+test("the open PRs' groups start expanded; merged and closed start collapsed", () => {
+  for (const g of ["ReadyToMerge", "FailingChecks", "ChangesRequested", "Approved", "WaitingForReview", "Draft"] as const) {
+    assert.equal(expandedByDefault(g), true, g);
+  }
+  assert.equal(expandedByDefault("Merged"), false);
+  assert.equal(expandedByDefault("Closed"), false);
+});
+
+test("a PR's icon follows its state, a draft only while open", () => {
+  assert.equal(prIconState(pullRequest(1)), "open");
+  assert.equal(prIconState(pullRequest(2, { is_draft: true })), "draft");
+  assert.equal(prIconState(pullRequest(3, { state: "merged", is_draft: true })), "merged");
+  assert.equal(prIconState(pullRequest(4, { state: "closed" })), "closed");
+});
+
+test("diff stats add up the files' lines", () => {
+  assert.deepEqual(diffStats([]), { files: 0, additions: 0, deletions: 0 });
+  assert.deepEqual(
+    diffStats([
+      { additions: 12, deletions: 3 },
+      { additions: 0, deletions: 7 },
+      { additions: 244, deletions: 48 },
+    ]),
+    { files: 3, additions: 256, deletions: 58 },
+  );
 });
