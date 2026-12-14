@@ -1,6 +1,7 @@
 import "./Tooltip.css";
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { usePresence } from "./use-presence.ts";
 import { useTooltip } from "./use-tooltip.ts";
 import { KeyChips } from "../shortcuts/KeyChips.tsx";
 
@@ -15,8 +16,15 @@ export function Floating({
   anchor,
   side,
   children,
+  className,
+  open = true,
+  instant = false,
   ...props
 }: {
+  /** False while it leaves: it stays, with its exit motion, then renders nothing. */
+  open?: boolean;
+  /** Shown without the enter motion. */
+  instant?: boolean;
   anchor: HTMLElement;
   side: Side;
   id: string;
@@ -26,10 +34,12 @@ export function Floating({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const present = usePresence(open, ref);
   // After every render: its size follows its content.
   useLayoutEffect(() => {
     const element = ref.current;
-    if (element === null) return;
+    // A leaving one stays where it is: its anchor may be gone.
+    if (element === null || !open) return;
     const from = anchor.getBoundingClientRect();
     const { offsetWidth: width, offsetHeight: height } = element;
     const left = side === "right" ? from.right + 8 : from.left;
@@ -38,9 +48,20 @@ export function Floating({
       side === "right" ? from.top + (from.height - height) / 2 : above < EDGE ? from.bottom + 8 : above;
     element.style.left = `${Math.max(EDGE, Math.min(left, window.innerWidth - width - EDGE))}px`;
     element.style.top = `${Math.max(EDGE, Math.min(top, window.innerHeight - height - EDGE))}px`;
+    // It grows from the edge that faces the anchor.
+    const origin = side === "right" ? "left center" : above < EDGE ? "center top" : "center bottom";
+    element.style.setProperty("--surface-origin", origin);
   });
+  if (!present) return null;
   return createPortal(
-    <div ref={ref} {...props}>
+    <div
+      ref={ref}
+      {...props}
+      className={`${className} surface`}
+      data-state={open ? "open" : "closed"}
+      data-instant={instant || undefined}
+      aria-hidden={!open || undefined}
+    >
       {children}
     </div>,
     document.body,
@@ -75,13 +96,25 @@ export function Tooltip({
   truncated?: boolean;
   children: (trigger: ReturnType<typeof useTooltip>["trigger"]) => ReactNode;
 }) {
-  const { id, anchor, trigger } = useTooltip({ truncated });
+  const { id, anchor, instant, trigger } = useTooltip({ truncated });
   const shown = lines.length > 0 ? anchor : null;
+  // Where it hangs while it leaves.
+  const [last, setLast] = useState<HTMLElement | null>(null);
+  if (shown !== null && shown !== last) setLast(shown);
+  const from = shown ?? last;
   return (
     <>
       {children(shown === null ? { ...trigger, "aria-describedby": undefined } : trigger)}
-      {shown !== null && (
-        <Floating anchor={shown} side={side} id={id} className="tooltip" role="tooltip">
+      {from !== null && lines.length > 0 && (
+        <Floating
+          anchor={from}
+          side={side}
+          id={id}
+          className="tooltip"
+          role="tooltip"
+          open={shown !== null}
+          instant={instant}
+        >
           {lines.map((line) => (
             <span key={line.label} className="tooltip-line">
               <span>{line.label}</span>

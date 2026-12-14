@@ -637,7 +637,7 @@ function SnoozeMenu({
   return (
     <div
       ref={menu}
-      className="menu inbox-snooze options"
+      className="menu inbox-snooze options surface"
       role="menu"
       aria-label="Snooze until"
       tabIndex={-1}

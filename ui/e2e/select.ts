@@ -1,13 +1,16 @@
 import { expect, type Locator } from "@playwright/test";
+import { settled } from "./motion.ts";
 
 // Driving a <Select> (src/screens/Select.tsx): Playwright's `selectOption` only knows the native one.
 // The chosen value is the trigger's `data-value` and its text the chosen label.
 
-/** Opens the list and returns it. */
+/** Opens the list and returns it, once its enter motion ended (base.css › Surfaces and motion). */
 export async function openSelect(trigger: Locator): Promise<Locator> {
   await trigger.click();
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
-  return trigger.page().locator(`[id="${await trigger.getAttribute("aria-controls")}"]`);
+  const list = trigger.page().locator(`[id="${await trigger.getAttribute("aria-controls")}"]`);
+  await settled(list);
+  return list;
 }
 
 /** Picks the option that reads exactly `label`. */

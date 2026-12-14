@@ -331,7 +331,7 @@ function RoleButton({ mapping, noneLabel, heading, title, open, onOpen, onClose,
         )}
       </Tooltip>
       {open && (
-        <div ref={menu} className="menu mapping-menu" role="menu" aria-label={label} onKeyDown={onMenuKey}>
+        <div ref={menu} className="menu mapping-menu surface" role="menu" aria-label={label} onKeyDown={onMenuKey}>
           <div className="menu-heading">{heading ?? `${label} field`}</div>
           {options.map((o, index) => (
             <div
