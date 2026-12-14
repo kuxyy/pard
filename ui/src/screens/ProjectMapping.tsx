@@ -10,6 +10,7 @@ import {
   type RoleMapping,
 } from "./sources-list.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { usePresence } from "./use-presence.ts";
 import { pressed } from "../shortcuts/registry.ts";
 
 interface Props {
@@ -255,6 +256,7 @@ function RoleButton({ mapping, noneLabel, heading, title, open, onOpen, onClose,
   const [at, setAt] = useState(0);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const present = usePresence(open, menu);
   // Nothing picked is a missing field only for a field role.
   const missing = fieldId === null && noneLabel === undefined;
 
@@ -330,8 +332,16 @@ function RoleButton({ mapping, noneLabel, heading, title, open, onOpen, onClose,
           </button>
         )}
       </Tooltip>
-      {open && (
-        <div ref={menu} className="menu mapping-menu surface" role="menu" aria-label={label} onKeyDown={onMenuKey}>
+      {present && (
+        <div
+          ref={menu}
+          className="menu mapping-menu surface"
+          data-state={open ? "open" : "closed"}
+          aria-hidden={!open || undefined}
+          role="menu"
+          aria-label={label}
+          onKeyDown={onMenuKey}
+        >
           <div className="menu-heading">{heading ?? `${label} field`}</div>
           {options.map((o, index) => (
             <div

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { pressed } from "../shortcuts/registry.ts";
+import { usePresence } from "./use-presence.ts";
 
 interface Props {
   priorityIcons: PriorityIconsView;
@@ -23,6 +24,7 @@ export function DisplayMenu({ priorityIcons, onPriorityIcons }: Props) {
   const [at, setAt] = useState(0);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const present = usePresence(open, menu);
 
   const show = () => {
     setAt(Math.max(0, STYLES.findIndex((s) => s.value === priorityIcons)));
@@ -88,8 +90,16 @@ export function DisplayMenu({ priorityIcons, onPriorityIcons }: Props) {
       >
         Display
       </button>
-      {open && (
-        <div ref={menu} className="menu surface" role="menu" aria-label="Display" onKeyDown={onMenuKey}>
+      {present && (
+        <div
+          ref={menu}
+          className="menu surface"
+          data-state={open ? "open" : "closed"}
+          aria-hidden={!open || undefined}
+          role="menu"
+          aria-label="Display"
+          onKeyDown={onMenuKey}
+        >
           <div className="menu-heading" id="display-priority">
             Priority icons
           </div>

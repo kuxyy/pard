@@ -50,7 +50,7 @@
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-row);
   background: none;
   color: var(--text-muted);
   cursor: pointer;
@@ -70,8 +70,8 @@
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: var(--size-icon-lg);
+  height: var(--size-icon-lg);
 }
 
 /* The title keeps some room: on a narrow window the pills give way first. */
@@ -81,14 +81,14 @@
 
 /* The row's background (base.css › .issue-row), so a pill hides what it covers. */
 .issue-row {
-  --row-bg: var(--bg-app);
+  --row-bg: var(--bg-panel);
 }
 
-.issue-row:hover,
-.issue-row.checked {
+.issue-row:hover {
   --row-bg: var(--bg-hover);
 }
 
+.issue-row.checked,
 .issue-row.active {
   --row-bg: var(--bg-selected);
 }
@@ -118,26 +118,13 @@
   align-items: center;
 }
 
+/* The shape is `.pill` (base.css); here it hides the title it spreads over. */
 .row-pill {
-  flex: none;
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
   max-width: 224px;
-  padding: 0 8px;
-  border: 1px solid var(--border-default);
-  border-radius: 9999px;
   background: var(--row-bg);
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 450;
-  line-height: 1;
-  white-space: nowrap;
 }
 
-.row-label {
+.pill.row-label {
   flex-shrink: 1;
   min-width: 0;
 }
@@ -160,8 +147,7 @@
 .row-label-more,
 .row-label-size-more {
   padding: 0 7px;
-  font-family: var(--font-mono);
-  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 /*
@@ -244,19 +230,19 @@
 @media (prefers-reduced-motion: no-preference) {
   .row-labels.stacked .row-pill {
     transition:
-      max-width 300ms ease,
-      margin-left 300ms ease;
+      max-width var(--speed-slow) var(--ease-out-quad),
+      margin-left var(--speed-slow) var(--ease-out-quad);
   }
 
   /* On the way back, the stack keeps its size until the pills have closed. */
   .row-label-stack {
     transition:
-      max-width 0s linear 300ms,
-      padding-left 0s linear 300ms;
+      max-width 0s linear var(--speed-slow),
+      padding-left 0s linear var(--speed-slow);
   }
 
   .row-meta {
-    transition: clip-path 0s linear 300ms;
+    transition: clip-path 0s linear var(--speed-slow);
   }
 
   .row-labels.stacked:hover .row-label-stack,
@@ -266,18 +252,9 @@
   }
 }
 
-/* The `origin-project` pill rules (IssueBoard.css) give way to the row's pill here. */
+/* Over the `origin-project` width (IssueBoard.css). */
 .issue-row .row-project {
-  flex: 0 0 auto;
   max-width: 160px;
-  padding: 0 8px;
-  border: 1px solid var(--border-default);
-  border-radius: 9999px;
-  background: var(--row-bg);
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 450;
-  line-height: 1;
 }
 
 .row-project-icon {
@@ -285,14 +262,8 @@
   color: var(--accent);
 }
 
-.row-pr .mono {
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
-
 .row-pr-more {
   color: var(--text-muted);
-  font-size: 11px;
 }
 
 .row-pr .pr-state-open {

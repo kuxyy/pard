@@ -210,7 +210,7 @@ export function FieldNote({ text, anchor, onClose }: { text: string; anchor: Anc
     };
   }, [onClose]);
   return (
-    <p className="field-note" role="status" style={{ top: place.top, left: place.left }}>
+    <p className="field-note surface" role="status" style={{ top: place.top, left: place.left }}>
       {text}
     </p>
   );

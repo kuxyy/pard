@@ -817,7 +817,6 @@ input.checkbox:focus-visible {
   min-height: 36px;
   padding: 4px 12px;
   box-sizing: border-box;
-  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-row);
   background: var(--bg-elevated);
   font-size: var(--type-ui-size);
@@ -881,7 +880,8 @@ input.checkbox:focus-visible {
  * Softer than the kit (owner's request, 2026-12-10): no divider between rows, rounded corners on
  * the group headers and on the hovered or focused row, and no accent bar on the focused one.
  * A row keeps its height but draws its background 2 px in from the top and bottom, so two
- * highlighted rows never touch.
+ * highlighted rows never touch. Hover is neutral and only a selected row is tinted: the focused
+ * one, and those checked. With rows checked, a ring says which of them the keys are on.
  */
 .group-row {
   gap: 8px;
@@ -912,7 +912,6 @@ input.checkbox:focus-visible {
   position: absolute;
   inset: 2px 0;
   z-index: -1;
-  border: 1px solid transparent;
   border-radius: var(--radius-row);
 }
 
@@ -920,18 +919,14 @@ input.checkbox:focus-visible {
   background: var(--bg-hover);
 }
 
-.issue-row.checked::before {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
-}
-
+.issue-row.checked::before,
 .issue-row.active::before {
   background: var(--bg-selected);
 }
 
-.issue-row.active.checked::before {
-  background: var(--bg-selected);
-  border-color: var(--border-strong);
+.issue-list.selecting .issue-row.active::before {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .row-check {
@@ -951,11 +946,6 @@ input.checkbox:focus-visible {
   flex: none;
   min-width: var(--number-width);
   color: var(--text-muted);
-  font-feature-settings: var(--features-id);
-  font-size: var(--type-id-size);
-  line-height: var(--type-id-line);
-  font-weight: var(--type-id-weight);
-  letter-spacing: var(--type-id-tracking);
 }
 
 .issue-title {
@@ -1649,7 +1639,7 @@ input.checkbox:focus-visible {
 }
 
 .side-name {
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
   overflow-wrap: anywhere;
@@ -1686,7 +1676,7 @@ input.checkbox:focus-visible {
   box-sizing: border-box;
   min-height: var(--size-pill);
   padding: 0 8px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-full);
   color: var(--text-secondary);
   font-size: var(--type-meta-size);
@@ -1737,6 +1727,7 @@ input.checkbox:focus-visible {
   background: var(--bg-hover);
 }
 
+.side-link .id,
 .side-link .mono {
   flex: none;
   font-size: var(--type-meta-size);
@@ -1860,6 +1851,13 @@ input.checkbox:focus-visible {
   overflow: hidden;
 }
 
+/* The menus of the issue screens highlight with the menu's own hover, keyboard or pointer. */
+.field-menu .option.active,
+.display .option.active,
+.mapping-menu .option.active {
+  background: var(--bg-hover-menu);
+}
+
 .field-menu-search {
   box-sizing: border-box;
   display: block;
@@ -1903,13 +1901,13 @@ input.checkbox:focus-visible {
   max-width: 280px;
   margin: 0;
   padding: 8px 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-row);
-  background: var(--bg-menu);
-  color: var(--text-secondary);
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
-  box-shadow: var(--shadow-menu);
+}
+
+/* Both classes: `.surface` comes later and sets the menu's text color. */
+.field-note.surface {
+  color: var(--text-secondary);
 }
 
 /* The detail's status and priority: the value itself opens the menu; its hover hangs outside. */
@@ -2076,6 +2074,15 @@ input.checkbox:focus-visible {
   justify-content: center;
   align-items: flex-start;
   padding-top: 13vh;
+}
+
+.dialog-backdrop > .scrim {
+  position: absolute;
+  inset: 0;
+}
+
+.dialog-backdrop > .dialog {
+  position: relative;
 }
 
 .new-issue {

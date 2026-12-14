@@ -851,7 +851,7 @@ export function IssueList({
 
       {selectedKeys.length > 0 && (
         <div className="selection-bar" role="toolbar" aria-label="Bulk actions">
-          <span className="selection-count mono">{selectedKeys.length} selected</span>
+          <span className="selection-count num">{selectedKeys.length} selected</span>
           <div className="selection-actions">
             <Tooltip label="Status" keys={chips("list.status")}>
               {(trigger) => (
@@ -1230,7 +1230,7 @@ function IssueRow({
       </Tooltip>
       <Tooltip label={item.key}>
         {(trigger) => (
-          <span className="issue-number" {...trigger}>
+          <span className="issue-number id" {...trigger}>
             {numberLabel(issue, disambiguateRepo)}
           </span>
         )}
@@ -1264,7 +1264,7 @@ function IssueRow({
             {(trigger) => (
               <span className="row-assignees" aria-label={`Assigned to ${assignees}`} {...trigger}>
                 {issue.assignees.slice(0, ROW_AVATARS).map((a) => (
-                  <Avatar key={a.login} assignee={a} size={16} />
+                  <Avatar key={a.login} assignee={a} />
                 ))}
               </span>
             )}
@@ -1299,7 +1299,7 @@ function RowPills({
   const pills = (
     <>
       {shown.map((l) => (
-        <span key={l.name} className="row-pill row-label">
+        <span key={l.name} className="pill row-pill row-label">
           <span
             className="label-dot"
             aria-hidden="true"
@@ -1315,7 +1315,7 @@ function RowPills({
       {more > 0 && (
         <Tooltip label={labels.map((l) => l.name).join(", ")}>
           {(trigger) => (
-            <span className="row-pill row-label-more" {...trigger}>
+            <span className="pill row-pill row-label-more" {...trigger}>
               +{more}
             </span>
           )}
@@ -1326,7 +1326,7 @@ function RowPills({
         <Tooltip label={`Project: ${projectTitle}`}>
           {(trigger) => (
             // `origin-project` marks the pill where it tells Projects apart (cross-Project view).
-            <span className={`row-pill row-project${showProjectOrigin ? " origin-project" : ""}`} {...trigger}>
+            <span className={`pill row-pill row-project${showProjectOrigin ? " origin-project" : ""}`} {...trigger}>
               <ProjectCubeIcon size={12} className="row-project-icon" />
               <span className="row-pill-text">{projectTitle}</span>
             </span>
@@ -1340,16 +1340,16 @@ function RowPills({
     <span className="row-labels stacked">
       <span className="row-labels-sizer" aria-hidden="true">
         {shown.map((l) => (
-          <span key={l.name} className="row-pill row-label-size" data-text={l.name} />
+          <span key={l.name} className="pill row-pill row-label-size" data-text={l.name} />
         ))}
-        {more > 0 && <span className="row-pill row-label-size-more" data-text={`+${more}`} />}
+        {more > 0 && <span className="pill row-pill row-label-size-more" data-text={`+${more}`} />}
         {firstPr !== undefined && (
           <span
-            className="row-pill row-pill-size-icon"
+            className="pill row-pill row-pill-size-icon"
             data-text={prs.length > 1 ? `#${firstPr.number} +${prs.length - 1}` : `#${firstPr.number}`}
           />
         )}
-        {projectTitle !== null && <span className="row-pill row-pill-size-icon" data-text={projectTitle} />}
+        {projectTitle !== null && <span className="pill row-pill row-pill-size-icon" data-text={projectTitle} />}
       </span>
       <span className="row-label-stack">{pills}</span>
     </span>
@@ -1365,9 +1365,9 @@ function PrBadge({ prs }: { prs: readonly LinkedPr[] }) {
   return (
     <Tooltip lines={prs.map((pr) => ({ label: `#${pr.number} ${pr.title} (${PR_STATE_NAME[pr.state]})` }))}>
       {(trigger) => (
-        <span className="row-pill row-pr" {...trigger}>
+        <span className="pill row-pill row-pr" {...trigger}>
           <PrStateIcon state={first.state} size={12} />
-          <span className="mono">#{first.number}</span>
+          <span className="num">#{first.number}</span>
           {prs.length > 1 && <span className="row-pr-more">+{prs.length - 1}</span>}
         </span>
       )}

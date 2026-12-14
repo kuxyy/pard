@@ -440,7 +440,7 @@ function BoardCard({
         </Tooltip>
         <Tooltip label={item.key}>
           {(trigger) => (
-            <span className="board-card-number" {...trigger}>
+            <span className="board-card-number id" {...trigger}>
               {numberLabel(issue, disambiguateRepo)}
             </span>
           )}
@@ -456,7 +456,7 @@ function BoardCard({
             {(trigger) => (
               <span className="row-assignees" aria-label={`Assigned to ${assignees}`} {...trigger}>
                 {issue.assignees.slice(0, CARD_AVATARS).map((a) => (
-                  <Avatar key={a.login} assignee={a} size={14} />
+                  <Avatar key={a.login} assignee={a} />
                 ))}
               </span>
             )}
@@ -474,8 +474,8 @@ function BoardCard({
         {showProjectOrigin && item.projectTitle !== null && (
           <Tooltip label={`Project: ${item.projectTitle}`}>
             {(trigger) => (
-              <span className="origin-project" {...trigger}>
-                {item.projectTitle}
+              <span className="pill origin-project" {...trigger}>
+                <span className="pill-text">{item.projectTitle}</span>
               </span>
             )}
           </Tooltip>
@@ -483,10 +483,10 @@ function BoardCard({
         {labelNames.length > 0 && (
           <span className="board-card-labels">
             {labelNames.map((l) => (
-              <span key={l.name} className="board-card-label">
+              <span key={l.name} className="pill board-card-label">
                 <span className="label-dot" aria-hidden="true"
                   style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }} />
-                {l.name}
+                <span className="pill-text">{l.name}</span>
               </span>
             ))}
           </span>
