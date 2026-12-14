@@ -1179,19 +1179,12 @@ function IssueRow({
         )}
       </Tooltip>
       <span className="row-meta">
-        <RowLabels labels={issue.labels} />
-        {prs[0] !== undefined && <PrBadge prs={prs} />}
-        {item.projectTitle !== null && (
-          <Tooltip label={`Project: ${item.projectTitle}`}>
-            {(trigger) => (
-              // `origin-project` marks the pill where it tells Projects apart (cross-Project view).
-              <span className={`row-pill row-project${showProjectOrigin ? " origin-project" : ""}`} {...trigger}>
-                <ProjectCubeIcon size={12} className="row-project-icon" />
-                <span className="row-pill-text">{item.projectTitle}</span>
-              </span>
-            )}
-          </Tooltip>
-        )}
+        <RowPills
+          labels={issue.labels}
+          prs={prs}
+          projectTitle={item.projectTitle}
+          showProjectOrigin={showProjectOrigin}
+        />
         {note !== null && <Tooltip label={note.text}>
           {(trigger) => (
             <span className={`write-mark ${note.kind}`} aria-hidden="true" {...trigger} />
@@ -1215,13 +1208,25 @@ function IssueRow({
 }
 
 /**
- * The row's label pills. Two or more are stacked, each over the one before, and spread leftwards
- * over the title while the group is hovered: `row-labels-sizer` keeps the stacked width in the
- * row's layout, so nothing moves under the pills that spread out of it.
+ * The row's metadata pills: labels, linked PR and Project. Two or more are stacked tightly, each
+ * over the one before, and spread leftwards over the title while the group is hovered:
+ * `row-labels-sizer` keeps the stacked width in the row's layout, so nothing moves under them.
  */
-function RowLabels({ labels }: { labels: ListIssue["issue"]["labels"] }) {
+function RowPills({
+  labels,
+  prs,
+  projectTitle,
+  showProjectOrigin,
+}: {
+  labels: ListIssue["issue"]["labels"];
+  prs: readonly LinkedPr[];
+  projectTitle: string | null;
+  showProjectOrigin: boolean;
+}) {
   const { shown, more } = rowLabels(labels, ROW_LABELS);
-  if (shown.length === 0) return null;
+  const firstPr = prs[0];
+  const count = shown.length + (more > 0 ? 1 : 0) + (firstPr !== undefined ? 1 : 0) + (projectTitle !== null ? 1 : 0);
+  if (count === 0) return null;
   const pills = (
     <>
       {shown.map((l) => (
@@ -1247,9 +1252,21 @@ function RowLabels({ labels }: { labels: ListIssue["issue"]["labels"] }) {
           )}
         </Tooltip>
       )}
+      {firstPr !== undefined && <PrBadge prs={prs} />}
+      {projectTitle !== null && (
+        <Tooltip label={`Project: ${projectTitle}`}>
+          {(trigger) => (
+            // `origin-project` marks the pill where it tells Projects apart (cross-Project view).
+            <span className={`row-pill row-project${showProjectOrigin ? " origin-project" : ""}`} {...trigger}>
+              <ProjectCubeIcon size={12} className="row-project-icon" />
+              <span className="row-pill-text">{projectTitle}</span>
+            </span>
+          )}
+        </Tooltip>
+      )}
     </>
   );
-  if (labels.length === 1) return <span className="row-labels">{pills}</span>;
+  if (count === 1) return <span className="row-labels">{pills}</span>;
   return (
     <span className="row-labels stacked">
       <span className="row-labels-sizer" aria-hidden="true">
@@ -1257,6 +1274,13 @@ function RowLabels({ labels }: { labels: ListIssue["issue"]["labels"] }) {
           <span key={l.name} className="row-pill row-label-size" data-text={l.name} />
         ))}
         {more > 0 && <span className="row-pill row-label-size-more" data-text={`+${more}`} />}
+        {firstPr !== undefined && (
+          <span
+            className="row-pill row-pill-size-icon"
+            data-text={prs.length > 1 ? `#${firstPr.number} +${prs.length - 1}` : `#${firstPr.number}`}
+          />
+        )}
+        {projectTitle !== null && <span className="row-pill row-pill-size-icon" data-text={projectTitle} />}
       </span>
       <span className="row-label-stack">{pills}</span>
     </span>

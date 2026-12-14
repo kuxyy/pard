@@ -185,8 +185,15 @@
   width: 8px;
 }
 
+.row-pill-size-icon::before {
+  content: "";
+  flex: none;
+  width: 12px;
+}
+
 .row-label-size::after,
-.row-label-size-more::after {
+.row-label-size-more::after,
+.row-pill-size-icon::after {
   content: attr(data-text);
   min-width: 0;
   overflow: hidden;
@@ -207,14 +214,14 @@
   background: linear-gradient(to right, transparent, var(--row-bg) 16px);
 }
 
-.row-labels.stacked .row-pill {
+.issue-row .row-labels.stacked .row-pill {
   position: relative;
   flex: none;
-  max-width: 56px;
+  max-width: 46px;
 }
 
-.row-labels.stacked .row-pill + .row-pill {
-  margin-left: -6px;
+.issue-row .row-labels.stacked .row-pill + .row-pill {
+  margin-left: -12px;
 }
 
 /* Spread out: a soft left edge over the end of the title. */
@@ -224,13 +231,13 @@
   padding-left: 16px;
 }
 
-.row-labels.stacked:hover .row-label-stack .row-pill,
-.row-labels.stacked:focus-within .row-label-stack .row-pill {
+.issue-row .row-labels.stacked:hover .row-label-stack .row-pill,
+.issue-row .row-labels.stacked:focus-within .row-label-stack .row-pill {
   max-width: 200px;
 }
 
-.row-labels.stacked:hover .row-label-stack .row-pill + .row-pill,
-.row-labels.stacked:focus-within .row-label-stack .row-pill + .row-pill {
+.issue-row .row-labels.stacked:hover .row-label-stack .row-pill + .row-pill,
+.issue-row .row-labels.stacked:focus-within .row-label-stack .row-pill + .row-pill {
   margin-left: 4px;
 }
 
@@ -262,7 +269,7 @@
 /* The `origin-project` pill rules (IssueBoard.css) give way to the row's pill here. */
 .issue-row .row-project {
   flex: 0 0 auto;
-  max-width: 140px;
+  max-width: 160px;
   padding: 0 8px;
   border: 1px solid var(--border-default);
   border-radius: 9999px;

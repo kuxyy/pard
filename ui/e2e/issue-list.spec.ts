@@ -524,15 +524,19 @@ test("stacked labels spread over the title while hovered, without moving it, and
   const pills = group.locator(".row-label-stack .row-pill");
   const stack = group.locator(".row-label-stack");
   const title = row.locator(".issue-title");
-  await expect(pills).toHaveText(["Hub", "Improvement", "Bug", "+1"]);
+  await expect(pills).toHaveText(["Hub", "Improvement", "Bug", "+1", "#31+1", "Roadmap"]);
   const width = async () => (await boxOf(stack)).width;
 
-  // At rest: narrow pills, each over the one before, in exactly the room the row keeps for them.
+  // At rest: narrow pills (including linked PR and Project), each over the one before.
   const rest = await width();
   expect(rest).toBeCloseTo((await boxOf(group)).width, 0);
   const [first, second] = [await boxOf(pills.nth(0)), await boxOf(pills.nth(1))];
-  expect(second.width).toBeLessThanOrEqual(56);
-  expect(second.x).toBeCloseTo(first.x + first.width - 6, 0);
+  expect(second.width).toBeLessThanOrEqual(46);
+  expect(second.x).toBeCloseTo(first.x + first.width - 12, 0);
+  const [prPill, projectPill] = [await boxOf(pills.nth(4)), await boxOf(pills.nth(5))];
+  expect(prPill.width).toBeLessThanOrEqual(46);
+  expect(projectPill.width).toBeLessThanOrEqual(46);
+  expect(projectPill.x).toBeCloseTo(prPill.x + prPill.width - 12, 0);
   // The later pill is the one painted where they overlap.
   expect(await pillAt(page, second.x + 2, second.y + second.height / 2)).toBe("Improvement");
   const titleAtRest = await boxOf(title);
@@ -567,7 +571,7 @@ test("only the labels themselves spread them: not the title, not the rest of the
   const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
   const stack = row.locator(".row-label-stack");
   const rest = (await boxOf(stack)).width;
-  for (const part of [".issue-title", ".row-project", ".issue-date"]) {
+  for (const part of [".issue-title", ".issue-date"]) {
     await row.locator(part).hover();
     expect((await boxOf(stack)).width, part).toBe(rest);
   }
@@ -575,11 +579,14 @@ test("only the labels themselves spread them: not the title, not the rest of the
   expect((await boxOf(stack)).width).toBeGreaterThan(rest + 40);
 });
 
-test("a single label keeps its natural width, unstacked", async ({ page }) => {
+test("a single pill keeps its natural width, unstacked", async ({ page }) => {
   const name = "waiting for the upstream release";
   await withSnapshot(page, {
     ...COLUMNS,
     issues: [{ ...issueView(1, "One label"), labels: [{ name, color: "0075ca" }] }],
+    project_items: [],
+    projects: [],
+    pull_requests: [],
   });
   await page.goto("/");
   const pill = issues(page).locator(".row-label");
