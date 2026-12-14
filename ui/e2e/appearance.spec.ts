@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { calls, EMPTY_SNAPSHOT, failure, issueView, mockIpc } from "./tauri-mock.ts";
 import { pickOption } from "./select.ts";
-import dark from "../src/themes/ayu-dark.json" with { type: "json" };
+import dark from "../src/themes/pard-dark.json" with { type: "json" };
 import light from "../src/themes/gruvbox-light.json" with { type: "json" };
 
 const initial = { theme: dark.name, ui_font: null, mono_font: null, themes: [] };
@@ -67,8 +67,8 @@ test("a persisted theme is restored on startup and a failed save keeps the draft
   await start(page, { appearance: { ...initial, theme: light.name }, set_appearance: failure("Storage full") });
   await expect.poll(() => token(page, "--bg-app")).toBe(light.colors["bg/app"]);
   await page.getByRole("button", { name: "Appearance" }).click();
-  await page.getByRole("button", { name: "Duplicate Ayu Dark" }).click();
-  await page.getByLabel("accent hex value", { exact: true }).fill("#F5BC58");
+  await page.getByRole("button", { name: "Duplicate Pard Dark" }).click();
+  await page.getByLabel("accent hex value", { exact: true }).fill("#6B57D6");
   await page.getByRole("button", { name: "Apply theme" }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("dialog")).toContainText(/could not save|storage full/i);
@@ -80,22 +80,34 @@ test("imported colors and a renamed copy survive a round trip through the prefer
   await start(page);
   await page.getByRole("button", { name: "Appearance" }).click();
   await page.getByRole("button", { name: "Import JSON" }).click();
-  const theme = { ...dark, name: "Night Shift", colors: { ...dark.colors, accent: "#F5BC58" } };
+  const theme = { ...dark, name: "Night Shift", colors: { ...dark.colors, accent: "#6B57D6" } };
   await page.locator('input[type="file"]').setInputFiles({
     name: "night.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(theme)),
   });
   await page.getByRole("button", { name: "Import theme", exact: true }).click();
   await page.getByRole("button", { name: "Duplicate Night Shift" }).click();
   await page.getByLabel("Theme name", { exact: true }).fill("Moonrise");
-  await page.getByLabel("accent hex value", { exact: true }).fill("#74C4F0");
+  await page.getByLabel("accent hex value", { exact: true }).fill("#4E64CE");
   await page.getByRole("button", { name: "Apply theme" }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  const copy = { ...theme, name: "Moonrise", colors: { ...theme.colors, accent: "#74C4F0" } };
+  const copy = { ...theme, name: "Moonrise", colors: { ...theme.colors, accent: "#4E64CE" } };
   expect((await calls(page, "set_appearance"))[0]?.args).toEqual({
     appearance: { ...initial, theme: copy.name, themes: [theme, copy] },
   });
   expect(await token(page, "--accent")).toBe(copy.colors.accent);
   await page.getByRole("button", { name: "Appearance" }).click();
   await expect(page.getByRole("button", { name: "Edit Moonrise" })).toBeVisible();
+});
+
+test("the editor keeps the overlay's alpha when its color changes", async ({ page }) => {
+  await start(page);
+  await page.getByRole("button", { name: "Appearance" }).click();
+  await page.getByRole("button", { name: `Duplicate ${dark.name}` }).click();
+  const hex = page.getByLabel("overlay hex value", { exact: true });
+  await hex.fill("#11223344");
+  await expect(hex).toHaveValue("#11223344");
+  await page.getByLabel("overlay color picker", { exact: true }).fill("#aabbcc");
+  await expect(hex).toHaveValue("#AABBCC44");
+  await expect.poll(() => token(page, "--overlay")).toBe("#AABBCC44");
 });

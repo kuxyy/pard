@@ -31,6 +31,7 @@ const TOKEN_PREFIXES = [
   "--text-",
   "--border-",
   "--accent",
+  "--overlay",
   "--danger",
   "--status-",
   "--priority-",

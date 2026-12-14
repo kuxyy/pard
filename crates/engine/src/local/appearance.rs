@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::db::{DbError, Writer};
 
 /// The built-in theme used until the user picks another (ADR-0009).
-pub const DEFAULT_THEME_NAME: &str = "Ayu Dark";
+pub const DEFAULT_THEME_NAME: &str = "Pard Dark";
 
 const THEME_KEY: &str = "appearance_theme";
 const UI_FONT_KEY: &str = "appearance_ui_font";
@@ -28,7 +28,7 @@ pub struct UserTheme {
 /// The user's appearance preferences.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Appearance {
-    /// Active theme name; defaults to `"Ayu Dark"`.
+    /// Active theme name; defaults to `"Pard Dark"`.
     pub theme: String,
     /// Selected UI font family, or `None` for the bundled default (Inter).
     pub ui_font: Option<String>,
@@ -175,12 +175,12 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_ayu_dark_bundled_fonts_and_no_custom_themes() {
+    fn defaults_are_pard_dark_bundled_fonts_and_no_custom_themes() {
         let storage = Storage::open_in_memory().unwrap();
         assert_eq!(
             load(&storage.state).unwrap(),
             Appearance {
-                theme: "Ayu Dark".into(),
+                theme: "Pard Dark".into(),
                 ui_font: None,
                 mono_font: None,
                 themes: Vec::new(),

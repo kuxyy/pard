@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { BUILT_IN_THEMES, COLOR_TOKENS, SHADOW_TOKENS, SHADOWS, applyTheme, cssVar, type ThemeFile } from "./tokens.ts";
-import { contrast, validateTheme } from "./contrast.ts";
+import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, contrast, validateTheme } from "./contrast.ts";
+import { DERIVED_TOKENS, deriveMissingTokens } from "./derive.ts";
 import { applyAppearance, applyLiveThemePreview } from "./appearance.ts";
 
 /** The CSS variables `apply` sets. */
@@ -98,39 +99,33 @@ test("missing token does not hide AA contrast failures on other valid pairs", ()
   assert.ok(problems.some((p) => p.startsWith("text/secondary on bg/app")), problems.join("\n"));
 });
 
-/**
- * Check icons carry meaning (passed, failed, running, queued), so they need 3:1 against every
- * background they sit on (WCAG 1.4.11). Built-in themes only: imported themes keep validating
- * against REQUIRED_PAIRS, so this adds no rule to the import policy.
- * Where the icons sit: pull request rows and detail, linked checks in the issue side panel (bg/app,
- * bg/hover, bg/selected for the active row) and the actions badge dot (bg/elevated).
- * `check/skipped` is left out on purpose: it is the muted "nothing ran" sign, like text/muted.
- */
-const MEANINGFUL_CHECK_TOKENS = ["check/success", "check/failure", "check/running", "check/queued", "pr/merged"] as const;
-const CHECK_ICON_BACKGROUNDS = [
-  { bg: "bg/app", where: "list, detail and side panel" },
-  { bg: "bg/hover", where: "hovered pull request row" },
-  { bg: "bg/selected", where: "active pull request row" },
-  { bg: "bg/elevated", where: "actions badge" },
-] as const;
-
 for (const theme of BUILT_IN_THEMES) {
   test(`${theme.name} check icons reach 3:1 on every background they sit on`, () => {
     const file = `ui/src/themes/${theme.name.toLowerCase().replaceAll(" ", "-")}.json`;
     const way = theme.kind === "light" ? "Darken" : "Lighten";
     const failures: string[] = [];
-    for (const token of MEANINGFUL_CHECK_TOKENS) {
+    for (const token of CHECK_ICON_TOKENS) {
       for (const { bg, where } of CHECK_ICON_BACKGROUNDS) {
         const fg = theme.colors[token] as string;
         const ratio = contrast(fg, theme.colors[bg] as string);
         if (ratio < 3) {
           failures.push(
             `${token} ${fg} on ${bg} (${where}): ${ratio.toFixed(2)}:1, needs 3:1. ` +
-              `${way} ${token} in ${file}, keeping its hue.`,
+              `${way} ${token} in ${file}, keeping its hue (Pard files are generated: fix generate.ts).`,
           );
         }
       }
     }
     assert.deepEqual(failures, []);
+  });
+}
+
+/** The tokens derive.ts adds are written into the hand-made files by its rule, not by taste. */
+for (const theme of BUILT_IN_THEMES.filter((t) => !t.name.startsWith("Pard "))) {
+  test(`${theme.name} holds the derived values of the newer tokens`, () => {
+    const older = Object.fromEntries(Object.entries(theme.colors).filter(([t]) => !(DERIVED_TOKENS as string[]).includes(t)));
+    const { colors, derived } = deriveMissingTokens(older, theme.kind);
+    assert.deepEqual([...derived], DERIVED_TOKENS);
+    assert.deepEqual(theme.colors, colors, `Write the values derive.ts gives into ${theme.name}'s JSON file.`);
   });
 }
