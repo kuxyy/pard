@@ -26,6 +26,8 @@ export interface ContextMenuRequest {
   y: number;
   /** Opened with the keyboard: the first item starts active. */
   keyboard: boolean;
+  /** Where the menu ends when it has to open upwards, if not at `y`: the focused row's top. */
+  flipY?: number;
 }
 
 interface Props {
@@ -41,32 +43,27 @@ interface Props {
  * then the menu. Choosing closes it first, so what the item opens keeps the focus.
  */
 export function ContextMenu({ request, onClose }: Props) {
-  const root = useRef<HTMLDivElement>(null);
+  // The first level: it carries the transitions every level shares, so the exit is its own.
+  const surface = useRef<HTMLDivElement>(null);
   const open = request !== null;
-  const present = usePresence(open, root);
-  // What keeps being drawn while the menu leaves.
-  const [shown, setShown] = useState(request);
-  if (request !== null && request !== shown) setShown(request);
-  if (!present || shown === null) return null;
+  const present = usePresence(open, surface);
+  // What keeps being drawn while the menu leaves. Each opening starts with fresh state.
+  const [shown, setShown] = useState({ request, opening: 0 });
+  if (request !== null && request !== shown.request) setShown({ request, opening: shown.opening + 1 });
+  if (!present || shown.request === null) return null;
   return createPortal(
-    <Menu
-      key={`${shown.x},${shown.y},${shown.label}`}
-      root={root}
-      request={shown}
-      open={open}
-      onClose={onClose}
-    />,
+    <Menu key={shown.opening} surface={surface} request={shown.request} open={open} onClose={onClose} />,
     document.body,
   );
 }
 
 function Menu({
-  root,
+  surface,
   request,
   open,
   onClose,
 }: {
-  root: RefObject<HTMLDivElement | null>;
+  surface: RefObject<HTMLDivElement | null>;
   request: ContextMenuRequest;
   open: boolean;
   onClose: () => void;
@@ -76,6 +73,7 @@ function Menu({
     request.keyboard ? moveMenu(entries, [-1], "first") : [-1],
   );
   const levels = openLevels(entries, state);
+  const root = useRef<HTMLDivElement>(null);
   const menus = useRef<(HTMLDivElement | null)[]>([]);
 
   // The focus is on the deepest menu the keys are in.
@@ -101,7 +99,7 @@ function Menu({
         const lead = (menu.firstElementChild as HTMLElement | null)?.offsetTop ?? 0;
         place = placeAt({ x: beside.right, y: item.getBoundingClientRect().top - lead - 1 }, box, view, beside.left);
       } else {
-        place = placeAt(request, box, view);
+        place = placeAt(request, box, view, request.x, request.flipY);
       }
       menu.style.left = `${place.left}px`;
       menu.style.top = `${place.top}px`;
@@ -123,7 +121,7 @@ function Menu({
       window.removeEventListener("resize", onClose);
       window.removeEventListener("blur", onClose);
     };
-  }, [open, onClose, root]);
+  }, [open, onClose]);
 
   const choose = (item: MenuItem, from: MenuState) => {
     if (item.disabled) return;
@@ -189,6 +187,7 @@ function Menu({
             key={depth === 0 ? "root" : `${depth}-${state[depth - 1]}`}
             ref={(element) => {
               menus.current[depth] = element;
+              if (depth === 0) surface.current = element;
             }}
             className="context-menu-list surface"
             data-state={open ? "open" : "closed"}
@@ -206,8 +205,10 @@ function Menu({
                   data-at={index}
                   className={index === active ? "context-menu-item active" : "context-menu-item"}
                   role="menuitem"
-                  // As in the S and P menus, the current value says so in its name.
+                  // As in the S and P menus, the current value says so in its name. A reason is a
+                  // description, not part of the name.
                   aria-label={entry.checked === true ? `${entry.label}, current value` : entry.label}
+                  aria-describedby={entry.reason === undefined ? undefined : `${id(index)}-reason`}
                   aria-disabled={entry.disabled || undefined}
                   aria-haspopup={entry.children === undefined ? undefined : "menu"}
                   aria-expanded={entry.children === undefined ? undefined : index === active && levels.length > depth + 1}
@@ -217,7 +218,14 @@ function Menu({
                   onClick={() => choose(entry, [...state.slice(0, depth), index])}
                 >
                   {entry.icon !== undefined && <span className="context-menu-icon">{entry.icon}</span>}
-                  <span className="context-menu-label">{entry.label}</span>
+                  <span className="context-menu-label">
+                    {entry.label}
+                    {entry.reason !== undefined && (
+                      <span id={`${id(index)}-reason`} className="context-menu-reason">
+                        {entry.reason}
+                      </span>
+                    )}
+                  </span>
                   {entry.checked === true && <span className="menu-check" aria-hidden="true" />}
                   {entry.shortcut !== undefined && (
                     <span className="context-menu-keys" aria-hidden="true">

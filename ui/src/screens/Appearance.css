@@ -484,7 +484,12 @@
   font-weight: var(--weight-medium);
 }
 
+/* Success is in the icon: the icon color is only held to 3:1, the sentence to 4.5:1. */
 .appearance-banner.ok .appearance-banner-title {
+  color: var(--text-primary);
+}
+
+.appearance-banner.ok svg {
   color: var(--check-success);
 }
 

@@ -664,3 +664,22 @@ test("a notes request that fails after the selection changed leaves the new form
   await page.getByLabel("Release title").fill("Still mine");
   await expect(page.getByRole("alert").filter({ hasText: "GitHub could not generate notes" })).toHaveCount(0);
 });
+
+test("words standing in for a missing tag stay in the UI font; code and git keep the mono one", async ({ page }) => {
+  const draft = { ...SNAPSHOT.releases[0], tag_name: "", name: "Untagged draft", draft: true, published_at: null };
+  await mockIpc(page, {
+    auth_state: true,
+    sources: SOURCES,
+    snapshot: { ...SNAPSHOT, releases: [draft], tags: [] },
+  });
+  await page.goto("/");
+  await expect(page.getByRole("region", { name: "Issue list" })).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("r");
+  const screen = page.getByRole("region", { name: "Releases", exact: true });
+  const words = screen.getByText("No tag", { exact: true });
+  // The list row and the detail.
+  await expect(words).toHaveCount(2);
+  for (const text of await words.all()) await expect(text).not.toHaveCSS("font-family", /Mono/);
+  await expect(screen.getByText("main", { exact: true }).first()).toHaveCSS("font-family", /Mono/);
+});

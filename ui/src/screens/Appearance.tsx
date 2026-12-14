@@ -685,7 +685,9 @@ function OpenAppearance({
                       Fix rate-limit backoff in sync scheduler
                     </span>
                   </div>
-                  <span className="appearance-specimen-meta sha">14ms · a8f3c1e</span>
+                  <span className="appearance-specimen-meta">
+                    14ms · <span className="sha">a8f3c1e</span>
+                  </span>
                 </div>
               </section>
             </>

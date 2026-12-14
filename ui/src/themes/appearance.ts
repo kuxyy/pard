@@ -67,8 +67,8 @@ export const TOKEN_GROUPS: readonly TokenGroup[] = [
     tokens: [
       { token: "text/primary", role: "Main text" },
       { token: "text/secondary", role: "Supporting text, metadata" },
-      { token: "text/muted", role: "Placeholder, disabled" },
-      { token: "text/faint", role: "Decoration, never text to read" },
+      { token: "text/muted", role: "Quiet text: counts, dates, navigation" },
+      { token: "text/faint", role: "Placeholder, disabled, separators" },
       { token: "text/link", role: "Links" },
     ],
   },
@@ -180,13 +180,22 @@ function normalizeTheme(theme: UserThemeView): CustomTheme {
   };
 }
 
-/** A stored theme with the tokens added since it was saved (derive.ts). */
-function upgradeStoredTheme(theme: UserThemeView): { theme: UserThemeView; derived: ReadonlySet<ColorToken> } {
+/** An older theme, stored or imported, with what it lacks (derive.ts). */
+function upgradeTheme(theme: UserThemeView): { theme: UserThemeView; derived: ReadonlySet<ColorToken> } {
   if ((theme.kind !== "light" && theme.kind !== "dark") || !theme.colors || typeof theme.colors !== "object") {
     return { theme, derived: new Set() };
   }
   const { colors, derived } = deriveMissingTokens(theme.colors as Record<string, string>, theme.kind);
   return { theme: { ...theme, colors }, derived };
+}
+
+/** Upgrades an older theme and audits it: it is never rejected because of a value derived for it. */
+function auditUpgraded(candidate: UserThemeView): { theme: UserThemeView; problems: ThemeAudit["problems"] } {
+  const { theme, derived } = upgradeTheme(candidate);
+  const problems = auditUserTheme(theme).problems.filter(
+    (p) => !(p.kind === "contrast" && [p.token, p.bgToken].some((token) => token && derived.has(token))),
+  );
+  return { theme, problems };
 }
 
 export interface RejectedStoredTheme {
@@ -219,11 +228,7 @@ export function resolveAppearance(appearance: AppearanceView | null | undefined)
         rejectedThemes.push({ name: "(unnamed)", problems: ["theme entry is not an object"] });
         continue;
       }
-      const { theme: upgraded, derived } = upgradeStoredTheme(candidate);
-      // A theme saved before a token existed is never rejected because of the value derived for it.
-      const problems = auditUserTheme(upgraded).problems.filter(
-        (p) => !(p.kind === "contrast" && [p.token, p.bgToken].some((token) => token && derived.has(token))),
-      );
+      const { theme: upgraded, problems } = auditUpgraded(candidate);
       if (problems.length > 0) {
         rejectedThemes.push({
           name: typeof candidate.name === "string" && candidate.name.trim() ? candidate.name.trim() : "(unnamed)",
@@ -364,12 +369,12 @@ export function parseThemeJson(raw: string): ThemeImportResult {
         : (null as unknown as Record<string, string>),
   };
 
-  const audit = auditUserTheme(candidate);
-  if (!audit.valid) {
-    return { ok: false, problems: audit.problems.map((p) => p.message) };
+  const { theme, problems } = auditUpgraded(candidate);
+  if (problems.length > 0) {
+    return { ok: false, problems: problems.map((p) => p.message) };
   }
 
-  return { ok: true, theme: normalizeTheme(candidate) };
+  return { ok: true, theme: normalizeTheme(theme) };
 }
 
 /** Deduplicates and sorts system font names, keeping an active font visible even if missing. */

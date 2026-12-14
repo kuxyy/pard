@@ -1,9 +1,15 @@
-/* Every key chip: the UI font in an outline (docs/design.md › Key). `kbd.key` wins over base.css's
-   `.key` whichever sheet loads first. */
+/* Every key chip: the UI font in an outline (docs/design.md › Key). */
 kbd.key {
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 3px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-key);
   background: transparent;
+  color: var(--text-secondary);
   font-family: var(--font-ui);
   font-size: var(--type-meta-size);
   font-weight: var(--type-meta-weight);

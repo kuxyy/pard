@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { calls, EMPTY_SNAPSHOT, failure, issueView, mockIpc, snap } from "./tauri-mock.ts";
+import { calls, EMPTY_SNAPSHOT, failure, issueView, mockIpc, snap, tokenRgb } from "./tauri-mock.ts";
 import { settled } from "./motion.ts";
 import { pickOption } from "./select.ts";
 import dark from "../src/themes/pard-dark.json" with { type: "json" };
@@ -194,4 +194,20 @@ test("a color edited by hand detaches the theme from the generator and its input
   expect((await calls(page, "set_appearance"))[0]?.args).toEqual({
     appearance: { ...initial, theme: copy.name, themes: [copy] },
   });
+});
+
+test("durations stay in the UI font and the success sentence in the text color", async ({ page }) => {
+  await start(page);
+  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  const specimen = page.locator(".appearance-specimen-meta");
+  await expect(specimen).toHaveText("14ms · a8f3c1e");
+  await expect(specimen).not.toHaveCSS("font-family", /Mono/);
+  await expect(specimen.locator(".sha")).toHaveCSS("font-family", /Mono/);
+
+  await page.getByRole("button", { name: "New theme" }).click();
+  const banner = page.locator(".appearance-banner.ok .appearance-banner-title");
+  await expect(banner).toContainText("WCAG AA contrast checks pass");
+  expect(await banner.evaluate((el) => getComputedStyle(el).color)).toBe(await tokenRgb(page, "--text-primary"));
+  const icon = banner.locator("svg");
+  expect(await icon.evaluate((el) => getComputedStyle(el).color)).toBe(await tokenRgb(page, "--check-success"));
 });

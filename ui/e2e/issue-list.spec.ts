@@ -206,6 +206,8 @@ test("the Display menu switches the priority icons between lines and bars and ke
   await page.getByRole("button", { name: "Display" }).focus();
   await page.keyboard.press("Enter");
   const menu = page.getByRole("menu", { name: "Display" });
+  // It hangs from the button's right edge, so it grows from that corner (screens/DisplayMenu.css).
+  await expect(menu).toHaveCSS("transform-origin", "210px 0px");
   await expect(menu.getByRole("menuitemradio", { name: "Bars" })).toHaveAttribute("aria-checked", "true");
   await expect(menu.getByRole("menuitemradio", { name: "Bars" })).toBeFocused();
   await snap(page, "test-results/display-menu.png");

@@ -68,7 +68,7 @@
 }
 
 .palette-search-input::placeholder {
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 /* The search is the palette's only field and always holds the focus: the caret says so. */
@@ -268,4 +268,11 @@
   clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
+}
+
+/* It leaves a step smaller than a menu (docs/design.md › Motion). */
+@media (prefers-reduced-motion: no-preference) {
+  .surface.palette[data-state="closed"] {
+    scale: var(--scale-from-command);
+  }
 }

@@ -13,17 +13,18 @@
 // item steps away from bg/menu, not from the panel. bg/selected is the only accent tint.
 // Borders: three levels, base + offset * f (table BORDERS): none is visible at contrast 0.
 // Text: four levels of fixed lightness (table TEXT); muted and faint gain with contrast. The first
-// three are then moved until they read at 4.5:1; faint is decoration and stays as it falls.
+// three are then moved until they read at 4.5:1 (muted on MUTED_BACKGROUNDS); faint is decoration
+// and stays as it falls.
 // Accent: the input, its lightness moved only as far as needed for a label on it (4.5:1) and for
 // the focus ring on bg/app (3:1). The label is white when that moves the accent by 10 or less,
 // and otherwise whichever of white and near black moves it less. danger is the red family treated
-// the same way, at 4.5:1 on bg/app because it is also error text.
+// the same way, at 4.5:1 on bg/app and bg/menu because it is also error text.
 // Status, priority and check icons: one hue per family (FAMILIES), moved until 3:1 on every
 // background of CHECK_ICON_BACKGROUNDS. Neutral signs reuse the text levels.
 
-import { CHECK_ICON_BACKGROUNDS, contrast } from "./contrast.ts";
+import { CHECK_ICON_BACKGROUNDS, MUTED_BACKGROUNDS, contrast } from "./contrast.ts";
 import { hexToLch, lchToHex, nearestLightness, type Lch } from "./color-space.ts";
-import { OVERLAY, accentHover, linkColor } from "./derive.ts";
+import { OVERLAY, accentHover, readableText } from "./derive.ts";
 import type { ColorToken, ThemeFile } from "./tokens.ts";
 
 /** `#RRGGBB`, or `[lightness, chroma, hue]` when hex would lose the hue of a near grey. */
@@ -103,13 +104,13 @@ function readable(color: Lch, backgrounds: readonly string[], min: number): stri
 }
 
 /** A filled color and the label on it (see the recipe above). */
-function solid(color: Lch, window: string, windowMin: number): { fill: string; label: string } {
+function solid(color: Lch, windows: readonly string[], windowMin: number): { fill: string; label: string } {
   const hue = color[2];
   const labels = [lchToHex([100, 5, hue]), lchToHex([5, 5, hue])];
   const options = labels.flatMap((label) => {
     const found = nearestLightness(
       color,
-      (hex) => contrast(label, hex) >= 4.5 && contrast(hex, window) >= windowMin,
+      (hex) => contrast(label, hex) >= 4.5 && windows.every((window) => contrast(hex, window) >= windowMin),
     );
     return found ? [{ fill: found.hex, label, moved: found.moved }] : [];
   });
@@ -159,18 +160,15 @@ export function generateTheme(inputs: ThemeInputs): ThemeFile {
   const everywhere = [colors["bg/app"], colors["bg/panel"], colors["bg/elevated"], colors["bg/menu"]];
   colors["text/primary"] = readable(text("text/primary"), everywhere, 4.5);
   colors["text/secondary"] = readable(text("text/secondary"), everywhere, 4.5);
-  colors["text/muted"] = readable(text("text/muted"), [colors["bg/app"], colors["bg/panel"]], 4.5);
+  colors["text/muted"] = readable(text("text/muted"), MUTED_BACKGROUNDS.map((bg) => colors[bg]), 4.5);
   colors["text/faint"] = lchToHex(text("text/faint"));
 
-  const primary = solid(accent, colors["bg/app"], 3);
+  const primary = solid(accent, [colors["bg/app"]], 3);
   colors.accent = primary.fill;
   colors["accent/text"] = primary.label;
   colors["accent/hover"] = accentHover(hexToLch(primary.fill), kind);
-  colors["text/link"] = linkColor(
-    [pick(57, 45), Math.min(70, accent[1] * 1.18), accent[2]],
-    [colors["bg/app"], colors["bg/panel"], colors["bg/elevated"]],
-  );
-  const danger = solid(FAMILIES.red, colors["bg/app"], 4.5);
+  colors["text/link"] = readableText([pick(57, 45), Math.min(70, accent[1] * 1.18), accent[2]], everywhere);
+  const danger = solid(FAMILIES.red, [colors["bg/app"], colors["bg/menu"]], 4.5);
   colors.danger = danger.fill;
   colors["danger/text"] = danger.label;
 

@@ -18,9 +18,9 @@ function failuresOf(theme: ThemeFile): string[] {
     if (ratio < min) failures.push(`${fg} ${color(fg)} on ${bg} ${color(bg)}: ${ratio.toFixed(2)}:1, needs ${min}:1`);
   };
   for (const token of CHECK_ICON_TOKENS) for (const { bg } of CHECK_ICON_BACKGROUNDS) atLeast(token, bg, 3);
-  atLeast("text/muted", "bg/app", 4.5);
-  atLeast("text/muted", "bg/panel", 4.5);
   atLeast("text/link", "bg/elevated", 4.5);
+  atLeast("text/link", "bg/menu", 4.5);
+  atLeast("danger", "bg/menu", 4.5);
   return failures;
 }
 

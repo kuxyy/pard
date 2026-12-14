@@ -31,11 +31,13 @@ export function encodeColor(color: ColorInput): string {
   return typeof color === "string" ? color.toUpperCase() : `lch(${color.join(" ")})`;
 }
 
-/** A stored color as `generateTheme` takes it, or `null` when it is neither form. */
+/** A stored color as `generateTheme` takes it, or `null` when it is neither form or out of range. */
 export function decodeColor(text: string): ColorInput | null {
   if (/^#[0-9a-f]{6}$/i.test(text)) return text;
   const parts = /^lch\(([^)]*)\)$/.exec(text)?.[1]?.trim().split(/\s+/).map(Number);
   if (parts?.length !== 3 || !parts.every(Number.isFinite)) return null;
+  const [lightness, chroma] = parts as [number, number, number];
+  if (lightness < 0 || lightness > 100 || chroma < 0) return null;
   return parts as unknown as ColorInput;
 }
 

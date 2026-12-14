@@ -1,3 +1,4 @@
+import "./DisplayMenu.css";
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";

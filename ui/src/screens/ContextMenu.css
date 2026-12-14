@@ -1,5 +1,5 @@
 /* The context menu (docs/design.md › Context menu). Border, background, shadow and motion are
-   `.surface` (base.css); every level is placed by ContextMenu.tsx. A submenu opens at once. */
+   `.surface` (base.css); every level is placed by ContextMenu.tsx. A submenu opens at once and leaves with the menu. */
 .context-menu-list {
   position: fixed;
   z-index: 38;
@@ -17,7 +17,7 @@
   outline: none;
 }
 
-.context-menu-list:not(:first-child) {
+.context-menu-list:not(:first-child)[data-state="open"] {
   transition: none;
   opacity: 1;
   scale: 1;
@@ -50,7 +50,7 @@
 }
 
 .context-menu-item[aria-disabled="true"] {
-  color: var(--text-muted);
+  color: var(--text-faint);
   cursor: default;
 }
 
@@ -66,6 +66,19 @@
   overflow: hidden;
   min-width: 0;
   text-overflow: ellipsis;
+}
+
+/* An item with a reason takes a second line: the reason is text to read, the label is disabled. */
+.context-menu-item:has(.context-menu-reason) {
+  height: auto;
+  padding-block: 6px;
+}
+
+.context-menu-reason {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .context-menu-keys {

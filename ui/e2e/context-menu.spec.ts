@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, ROADMAP, snap, tokenRgb } from "./tauri-mock.ts";
-import { settled } from "./motion.ts";
+import { recordMotion, recordedExits, settled } from "./motion.ts";
 
 // The context menu of an issue row, in the list and on the board (docs/design.md › Context menu):
 // a right click, Shift+F10 or the menu key, then the keys of a menu.
@@ -18,7 +18,7 @@ const SNAPSHOT = {
   projects: [ROADMAP],
 };
 
-async function open(page: Page) {
+async function open(page: Page, snapshot: object = SNAPSHOT) {
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
@@ -26,7 +26,7 @@ async function open(page: Page) {
     available_sources: { repos: [], projects: [] },
     set_sources: null,
     sign_out: null,
-    snapshot: SNAPSHOT,
+    snapshot,
     fetch: EMPTY_SNAPSHOT,
   });
   await page.goto("/");
@@ -65,6 +65,13 @@ test("a right click opens the menu at the pointer, and Esc gives the focus back 
   // The shortcuts are drawn as key chips; nothing is highlighted until the pointer or a key moves.
   await expect(item(page, "Status").locator("kbd")).toHaveText("S");
   await expect(item(page, "Priority").locator("kbd")).toHaveText("P");
+  // The one key chip of the app (src/shortcuts/Keys.css): an outlined 17 px box in the UI font.
+  const chip = item(page, "Status").locator("kbd");
+  await expect(chip).toHaveCSS("height", "17px");
+  await expect(chip).toHaveCSS("min-width", "17px");
+  await expect(chip).toHaveCSS("border-top-width", "1px");
+  await expect(chip).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  expect(await chip.evaluate((el) => getComputedStyle(el).color)).toBe(await tokenRgb(page, "--text-secondary"));
   await expect(active(page)).toHaveCount(0);
   await expect(list.getByRole("separator")).toHaveCount(1);
   await settled(list);
@@ -258,4 +265,70 @@ test("the menu grows in and fades out; with reduced motion it comes and goes at 
   expect(await running()).toBe(0);
   await page.keyboard.press("Escape");
   await expect(page.locator(".context-menu-list")).toHaveCount(0);
+});
+
+test("closing keeps the menu, and its submenu, in the page until the exit transition ends", async ({ page }) => {
+  await open(page);
+  await recordMotion(page, ".context-menu-list");
+  await page.keyboard.press("Shift+F10");
+  await settled(menu(page));
+  await page.keyboard.press("Escape");
+  const exit = ["closed opacity to 0", "closed scale to 0.98"];
+  await expect.poll(async () => (await recordedExits(page)).filter((m) => m.startsWith("closed"))).toEqual(exit);
+  await expect(page.locator(".context-menu-list")).toHaveCount(0);
+
+  await page.keyboard.press("Shift+F10");
+  await page.keyboard.press("ArrowRight");
+  await expect(menus(page)).toHaveCount(2);
+  await settled(menu(page));
+  await page.keyboard.press("Tab");
+  // Both levels leave the same way.
+  await expect.poll(async () => (await recordedExits(page)).length).toBe(3 * exit.length);
+  await expect(page.locator(".context-menu-list")).toHaveCount(0);
+});
+
+test("near the bottom edge the keyboard menu opens above its row, never over it", async ({ page }) => {
+  await open(page);
+  // The third row has a whole menu's room above it.
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
+  const box = await row(page, 3).boundingBox();
+  if (!box) throw new Error("no row");
+  await page.setViewportSize({ width: 1200, height: Math.ceil(box.y + box.height) + 60 });
+  // A resize closes an open menu, so let the page hear this one before opening.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await page.keyboard.press("Shift+F10");
+  const list = menu(page, "kuxyy/pard#3");
+  await settled(list);
+  const placed = await list.boundingBox();
+  if (!placed) throw new Error("no menu");
+  expect(placed.y + placed.height).toBeLessThanOrEqual(box.y);
+  expect(await list.evaluate((el) => el.style.getPropertyValue("--surface-origin"))).toBe("left bottom");
+});
+
+test("past ten selected issues, Open on GitHub is disabled and shows why", async ({ page }) => {
+  const many = Array.from({ length: 11 }, (_, n) => ({
+    ...issueView(n + 1),
+    updated_at: `2026-11-${String(28 - n).padStart(2, "0")}T00:00:00Z`,
+  }));
+  await open(page, { issues: many, project_items: [], projects: [ROADMAP] });
+  for (let n = 0; n < many.length; n++) {
+    await page.keyboard.press("x");
+    await page.keyboard.press("j");
+  }
+  await expect(page.getByRole("toolbar", { name: "Bulk actions" })).toContainText("11 selected");
+  await row(page, 11).click({ button: "right" });
+
+  const disabled = item(page, "Open 11 on GitHub");
+  await expect(disabled).toHaveAttribute("aria-disabled", "true");
+  await expect(disabled).toHaveAccessibleDescription("Up to 10 at a time");
+  const reason = disabled.locator(".context-menu-reason");
+  await expect(reason).toBeVisible();
+  expect(await reason.evaluate((el) => getComputedStyle(el).color)).toBe(await tokenRgb(page, "--text-muted"));
+  expect(await disabled.evaluate((el) => getComputedStyle(el).color)).toBe(await tokenRgb(page, "--text-faint"));
+  await settled(menu(page, "11 issues"));
+  await snap(page, "test-results/context-menu-open-limit.png");
+  await disabled.click({ force: true });
+  expect(await calls(page, "open_on_github")).toEqual([]);
 });

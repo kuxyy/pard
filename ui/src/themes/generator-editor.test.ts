@@ -106,3 +106,12 @@ test("reopening a saved generated theme restores its inputs and keeps its colors
   assert.equal(draft.colors.accent, "#123456");
   assert.deepEqual(savedTheme(draft).generator, stored.generator);
 });
+
+test("an lch() out of range is not a stored color, and the generator's math survives one", () => {
+  for (const text of ["lch(500 50 30)", "lch(1e300 0 0)", "lch(-1 0 0)", "lch(50 -1 0)"]) {
+    assert.equal(decodeColor(text), null, text);
+  }
+  assert.deepEqual(decodeColor("lch(100 0 0)"), [100, 0, 0]);
+  const theme = generateTheme({ name: "Wild", kind: "dark", base: [500, 0, 0], accent: [500, 50, 30], contrast: 30 });
+  assert.deepEqual(validateTheme(theme), []);
+});
