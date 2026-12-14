@@ -457,6 +457,20 @@ test("rows follow GitHub Notifications' columns: dot, checkbox, state icon, repo
   await expect(pr).toHaveClass(/unread/);
   await expect(ci).not.toHaveClass(/unread/);
   await expect(pr.locator(".inbox-icon .pr-state-merged")).toBeVisible();
+  // A merged PR is purple, as on GitHub: the theme's `pr/merged`, never the orange accent.
+  const resolved = (token: string) =>
+    page.evaluate((name) => {
+      const probe = document.createElement("span");
+      probe.style.color = `var(${name})`;
+      document.body.append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    }, token);
+  const merged = await resolved("--pr-merged");
+  expect(merged).not.toBe(await resolved("--accent"));
+  expect(merged).not.toBe(await resolved("--status-done"));
+  await expect(pr.locator(".inbox-icon .pr-state-merged")).toHaveCSS("color", merged);
   await expect(ci.locator(".inbox-icon .check-failed")).toBeVisible();
   await expect(pr.locator(".inbox-subject")).toHaveText("kuxyy/pard #33");
   await expect(ci.locator(".inbox-subject")).toHaveText("kuxyy/pard – CI");

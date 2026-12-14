@@ -73,7 +73,10 @@
   color: var(--accent);
 }
 
-.inbox-icon .pr-state-merged,
+.inbox-icon .pr-state-merged {
+  color: var(--pr-merged);
+}
+
 .inbox-icon .issue-state-closed {
   color: var(--status-done);
 }

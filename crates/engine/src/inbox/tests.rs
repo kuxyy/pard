@@ -1516,3 +1516,103 @@ async fn mark_done_on_a_local_alert_hides_it_with_no_github_request() {
     });
     assert!(matches!(missing, Err(ActionError::Invalid(_))));
 }
+
+/// Puts `count` notification threads a minute apart, newest first; `unread(i)` says which.
+fn notification_history(github: &FakeGithub, count: usize, unread: impl Fn(usize) -> bool) {
+    for i in 0..count {
+        let minutes_ago = u32::try_from(i).unwrap();
+        github.put_notification(thread(
+            &format!("{}", 5000 + i),
+            "subscribed",
+            "Issue",
+            &format!("Thread {i}"),
+            unread(i),
+            &format!(
+                "2026-12-12T{:02}:{:02}:00Z",
+                23 - minutes_ago / 60,
+                59 - minutes_ago % 60
+            ),
+        ));
+    }
+}
+
+/// `list_notifications` calls of one first read, and what they spent.
+async fn first_notifications_read(
+    count: usize,
+    unread: impl Fn(usize) -> bool,
+) -> (usize, crate::github::Usage) {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.set_notifications_page_size(2);
+    notification_history(&github, count, unread);
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock).await;
+    let adv = engine.advance(Attention::Focused).await;
+    assert_eq!(adv.failed, []);
+    let is_list = |c: &str| c == "list_notifications";
+    (
+        github.count_calls_since(0, is_list),
+        github.spent_since(0, is_list),
+    )
+}
+
+#[tokio::test]
+async fn notifications_paging_stops_after_the_recent_pages_once_a_page_has_nothing_unread() {
+    // `all=true` brings the whole read history (15–30 pages on a real account), and reading it
+    // all held the first Inbox for seconds. 10 pages of 2: only the newest thread is unread.
+    let (calls, spent) = first_notifications_read(20, |i| i == 0).await;
+    assert_eq!(
+        calls, 3,
+        "pages 1–3 are always read, then a read-only page ends it"
+    );
+    assert_eq!(spent.rest_requests, 3);
+
+    // Unread threads on pages 1–3: page 4 is read too, and ends it with nothing unread.
+    let (calls, _) = first_notifications_read(20, |i| i < 6).await;
+    assert_eq!(calls, 4, "a page with unread threads asks for the next one");
+
+    // Every thread unread: never past the hard cap.
+    let (calls, _) = first_notifications_read(20, |_| true).await;
+    assert_eq!(
+        calls,
+        usize::try_from(crate::sync::notifications::MAX_NOTIFICATION_PAGES).unwrap()
+    );
+
+    // A short history still ends at its last page.
+    let (calls, _) = first_notifications_read(3, |_| false).await;
+    assert_eq!(calls, 2);
+}
+
+#[tokio::test]
+async fn a_bounded_notifications_read_keeps_its_etag_so_the_idle_poll_is_a_free_304() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.set_notifications_page_size(2);
+    notification_history(&github, 20, |i| i == 0);
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+    let inbox = engine.snapshot().unwrap().inbox;
+    assert_eq!(inbox.len(), 6, "the 3 pages read are in the Inbox");
+
+    clock.advance(60_000);
+    let before = github.calls_len();
+    let idle = engine.advance(Attention::Focused).await;
+    assert_eq!(idle.failed, []);
+    let is_list = |c: &str| c == "list_notifications";
+    assert_eq!(
+        github.count_calls_since(before, is_list),
+        1,
+        "only page 1 is probed"
+    );
+    assert_eq!(
+        github.spent_since(before, is_list).rest_requests,
+        0,
+        "the probe is a free 304"
+    );
+    assert_eq!(
+        engine.snapshot().unwrap().inbox,
+        inbox,
+        "a 304 keeps every row"
+    );
+}
