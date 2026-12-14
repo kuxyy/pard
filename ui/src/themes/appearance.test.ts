@@ -30,7 +30,7 @@ function fakeRoot(): { root: StyleTarget; vars: Map<string, string> } {
   return { root, vars };
 }
 
-test("TOKEN_GROUPS covers all 28 COLOR_TOKENS exactly once", () => {
+test("TOKEN_GROUPS covers all 29 COLOR_TOKENS exactly once", () => {
   const listed = TOKEN_GROUPS.flatMap((g) => g.tokens.map((t) => t.token));
   assert.equal(listed.length, COLOR_TOKENS.length);
   assert.deepEqual([...listed].sort(), [...COLOR_TOKENS].sort());
@@ -45,7 +45,7 @@ test("DEFAULT_APPEARANCE matches the IPC defaults", () => {
   });
 });
 
-test("applyAppearance sets all 28 color tokens, independent fonts and colorScheme", () => {
+test("applyAppearance sets all 29 color tokens, independent fonts and colorScheme", () => {
   const { root, vars } = fakeRoot();
   const gruvboxLight = BUILT_IN_THEMES.find((t) => t.name === "Gruvbox Light") as ThemeFile;
   const resolved = applyAppearance(
@@ -181,7 +181,7 @@ test("parseThemeJson reports actionable errors for malformed, missing, AA, and c
   }
 });
 
-test("themeToCssVars maps all 28 color tokens to CSS custom properties", () => {
+test("themeToCssVars maps all 29 color tokens to CSS custom properties", () => {
   const vars = themeToCssVars(DEFAULT_THEME);
   assert.equal(Object.keys(vars).length, COLOR_TOKENS.length);
   assert.equal(vars["--bg-app"], DEFAULT_THEME.colors["bg/app"]);

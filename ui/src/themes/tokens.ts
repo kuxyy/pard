@@ -37,6 +37,7 @@ export const COLOR_TOKENS = [
   "check/running",
   "check/skipped",
   "check/queued",
+  "pr/merged",
 ] as const;
 
 export type ColorToken = (typeof COLOR_TOKENS)[number];

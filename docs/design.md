@@ -99,6 +99,7 @@ Verified against the sources on 2026-12-09. Values marked * are derived (see bel
 | `check/running` | Checks and runs | `#73B8FF` | `#80BFFF` | `#3E81C3`* | `#83A598` | `#076678` |
 | `check/skipped` | Checks and runs | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
 | `check/queued` | Checks and runs | `#FFB454` | `#FFCD66` | `#A87402`* | `#FABD2F` | `#996101`* |
+| `pr/merged` | Merged pull request | `#D2A6FF` | `#DFBFFF` | `#7E52B5`* | `#D3869B` | `#8F3F71` |
 
 `check/skipped` and `check/queued` were added on 2026-12-09 for the skipped and queued check icons.
 

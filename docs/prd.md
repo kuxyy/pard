@@ -117,7 +117,7 @@ Single-letter keys, following the conventions keyboard-driven issue trackers alr
 - `X` toggles the focused issue. Shift with up/down, J/K or a click extends a range. Esc clears the selection. The palette can select every filtered issue, including rows outside the viewport.
 - Bulk status and priority changes match each Project's own option by name, then by meaning when unambiguous. The app reports skipped issues. Shift+C closes open issues in a mixed selection and reopens an all-closed selection.
 - Label and assignee menus show shared options. Picking an option present on every selected issue removes it. Otherwise only issues missing the value receive it. Unrelated values are preserved.
-- Appearance previews changes immediately. Save persists the theme and fonts locally. Escape backs out of the editor or discards the preview. Imported themes must supply all 28 color tokens and pass the contrast checks.
+- Appearance previews changes immediately. Save persists the theme and fonts locally. Escape backs out of the editor or discards the preview. Imported themes must supply all 29 color tokens and pass the contrast checks.
 
 ## Agents
 

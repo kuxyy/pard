@@ -41,7 +41,7 @@ export interface TokenGroup {
   tokens: readonly TokenDescriptor[];
 }
 
-/** All 28 semantic color tokens grouped for the Appearance theme editor (docs/design.md). */
+/** All 29 semantic color tokens grouped for the Appearance theme editor (docs/design.md). */
 export const TOKEN_GROUPS: readonly TokenGroup[] = [
   {
     id: "surfaces",
@@ -90,6 +90,7 @@ export const TOKEN_GROUPS: readonly TokenGroup[] = [
       { token: "status/in-progress", role: "In progress" },
       { token: "status/done", role: "Done" },
       { token: "status/canceled", role: "Canceled" },
+      { token: "pr/merged", role: "Merged pull request" },
     ],
   },
   {

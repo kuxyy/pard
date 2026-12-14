@@ -106,7 +106,7 @@ test("missing token does not hide AA contrast failures on other valid pairs", ()
  * bg/hover, bg/selected for the active row) and the actions badge dot (bg/elevated).
  * `check/skipped` is left out on purpose: it is the muted "nothing ran" sign, like text/muted.
  */
-const MEANINGFUL_CHECK_TOKENS = ["check/success", "check/failure", "check/running", "check/queued"] as const;
+const MEANINGFUL_CHECK_TOKENS = ["check/success", "check/failure", "check/running", "check/queued", "pr/merged"] as const;
 const CHECK_ICON_BACKGROUNDS = [
   { bg: "bg/app", where: "list, detail and side panel" },
   { bg: "bg/hover", where: "hovered pull request row" },

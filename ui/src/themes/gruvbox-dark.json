@@ -29,6 +29,7 @@
     "check/failure": "#FE6453",
     "check/running": "#83A598",
     "check/skipped": "#7C6F64",
-    "check/queued": "#FABD2F"
+    "check/queued": "#FABD2F",
+    "pr/merged": "#D3869B"
   }
 }
