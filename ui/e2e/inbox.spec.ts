@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, AVATAR, calls, EMPTY_SNAPSHOT, failure, inboxView, issueView, mockIpc, snap } from "./tauri-mock.ts";
+import { answer, AVATAR, calls, EMPTY_SNAPSHOT, failure, inboxView, issueView, mockIpc, snap, tokenRgb } from "./tauri-mock.ts";
 import { expectHint } from "./tooltip.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
@@ -458,18 +458,9 @@ test("rows follow GitHub Notifications' columns: dot, checkbox, state icon, repo
   await expect(ci).not.toHaveClass(/unread/);
   await expect(pr.locator(".inbox-icon .pr-state-merged")).toBeVisible();
   // A merged PR is purple, as on GitHub: the theme's `pr/merged`, never the orange accent.
-  const resolved = (token: string) =>
-    page.evaluate((name) => {
-      const probe = document.createElement("span");
-      probe.style.color = `var(${name})`;
-      document.body.append(probe);
-      const color = getComputedStyle(probe).color;
-      probe.remove();
-      return color;
-    }, token);
-  const merged = await resolved("--pr-merged");
-  expect(merged).not.toBe(await resolved("--accent"));
-  expect(merged).not.toBe(await resolved("--status-done"));
+  const merged = await tokenRgb(page, "--pr-merged");
+  expect(merged).not.toBe(await tokenRgb(page, "--accent"));
+  expect(merged).not.toBe(await tokenRgb(page, "--status-done"));
   await expect(pr.locator(".inbox-icon .pr-state-merged")).toHaveCSS("color", merged);
   await expect(ci.locator(".inbox-icon .check-failed")).toBeVisible();
   await expect(pr.locator(".inbox-subject")).toHaveText("kuxyy/pard #33");
@@ -531,6 +522,16 @@ test("X checks rows; the bar's Done marks every checked row done and Clear unche
   const bar = page.getByRole("toolbar", { name: "Checked rows" });
   await expect(bar.getByText("2 selected")).toBeVisible();
   await expect(page.locator(".inbox-row.checked")).toHaveCount(2);
+  // Only a selection is tinted: the keyboard's row and the cursor's are neutral.
+  const highlight = (key: string) =>
+    page.locator(`.inbox-row[data-key="${key}"]`).evaluate((row) => getComputedStyle(row, "::before").backgroundColor);
+  await page.keyboard.press("j");
+  await page.mouse.move(0, 0);
+  expect(await highlight("alert:run_failed:RUN_1:1")).toBe(await tokenRgb(page, "--bg-active"));
+  expect(await highlight("202")).toBe(await tokenRgb(page, "--bg-selected"));
+  await page.locator('.inbox-row[data-key="alert:check_failed:PR_7:abc:1"]').hover();
+  expect(await highlight("alert:check_failed:PR_7:abc:1")).toBe(await tokenRgb(page, "--bg-hover"));
+  await snap(page, test.info().outputPath("inbox-checked.png"));
 
   // Clear, then check again with the mouse.
   await bar.getByRole("button", { name: "Clear" }).click();

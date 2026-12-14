@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 pub use db::DbError;
 pub use fonts::{system_fonts, system_fonts_in_dirs};
-pub use local::appearance::{Appearance, DEFAULT_THEME_NAME, UserTheme};
+pub use local::appearance::{Appearance, DEFAULT_THEME_NAME, ThemeGenerator, UserTheme};
 pub use replica::{Changed, Created, Entity};
 pub use send::projects::{MissingField, ProjectCreated};
 pub use send::{Action, ActionError, FieldRole, NewIssueProject, RefusedCreate};
@@ -2105,6 +2105,7 @@ mod tests {
                 name: "Custom Night".into(),
                 kind: "dark".into(),
                 colors: custom_colors,
+                generator: None,
             }],
         };
         {

@@ -1,7 +1,7 @@
 /*
- * Command palette (docs/design.md › Command palette, Figma 19:739):
- * 640 px wide, 62 px search, 42 px rows (11 x 14 px padding, 6 px corners, 16 px icon + 16 px gap),
- * 30 px subsections, 0.5 px dividers. Scoped under `.palette-*` with semantic tokens only.
+ * Command palette (docs/design.md › Command palette): 640 px wide, a 40 px search over 46 px
+ * options. Border, corners, background and motion are `.surface.palette` (base.css › Surfaces and
+ * motion); it leaves a step smaller than a menu.
  */
 
 .palette-backdrop {
@@ -15,6 +15,11 @@
   box-sizing: border-box;
 }
 
+/* While the palette leaves, the screen under it takes the pointer again. */
+.palette-backdrop[data-state="closed"] {
+  pointer-events: none;
+}
+
 .palette-dialog {
   box-sizing: border-box;
   display: flex;
@@ -22,11 +27,11 @@
   width: min(640px, 100%);
   max-height: calc(100vh - 20vh);
   overflow: hidden;
-  border: 0.5px solid var(--border-strong);
-  border-radius: 8px;
-  background: var(--bg-elevated);
-  color: var(--text-primary);
   font-family: var(--font-ui);
+}
+
+/* Two classes: it sits higher than a menu whichever sheet loads first. */
+.palette-dialog.surface {
   box-shadow: var(--shadow-dialog);
 }
 
@@ -36,9 +41,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 62px;
-  padding: 0 18px;
-  border-bottom: 0.5px solid var(--border-default);
+  height: var(--size-palette-input);
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .palette-search-icon {
@@ -57,32 +62,34 @@
   color: var(--text-primary);
   caret-color: var(--accent);
   font-family: var(--font-ui);
-  font-size: 15px;
-  line-height: 22px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
 }
 
 .palette-search-input::placeholder {
   color: var(--text-muted);
 }
 
-.palette-search-input:focus {
+/* The search is the palette's only field and always holds the focus: the caret says so. */
+.palette-search-input:focus-visible {
   outline: none;
 }
 
 .palette-context-pill {
+  box-sizing: border-box;
   flex: none;
   max-width: 200px;
+  height: var(--size-pill);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 2px 8px;
-  border: 0.5px solid var(--border-default);
-  border-radius: 4px;
-  background: var(--bg-panel);
+  padding: 0 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
   color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-ui-multiline-line);
 }
 
 .palette-context-pill.bulk {
@@ -95,47 +102,43 @@
   min-height: 0;
   max-height: min(440px, calc(100vh - 20vh - 96px));
   overflow-y: auto;
-  padding: 6px;
+  padding: 4px 6px;
 }
 
 .palette-group + .palette-group {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 0.5px solid var(--border-default);
+  margin-top: 8px;
 }
 
 .palette-group-header {
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  height: 30px;
-  padding: 0 14px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.4;
-  font-weight: 500;
+  height: var(--size-menu-item);
+  padding: 0 12px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--weight-medium);
 }
 
 .palette-option {
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 16px;
-  height: 42px;
-  padding: 11px 14px;
-  border-radius: 6px;
-  color: var(--text-primary);
-  font-size: 13px;
-  line-height: 1.4;
+  gap: 12px;
+  height: var(--size-palette-option);
+  padding: 0 12px;
+  border-radius: var(--radius-row);
+  color: var(--text-secondary);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
   cursor: pointer;
 }
 
-.palette-option:hover:not(.disabled):not(.active) {
-  background: var(--bg-hover);
-}
-
+/* The pointer moves the highlight itself, so there is no second hover color. */
 .palette-option.active {
-  background: var(--bg-selected);
+  background: var(--bg-hover-menu);
+  color: var(--text-primary);
 }
 
 .palette-option.disabled {
@@ -146,7 +149,7 @@
 .palette-option-icon {
   flex: none;
   display: block;
-  color: var(--text-secondary);
+  color: var(--text-muted);
 }
 
 .palette-option.active .palette-option-icon {
@@ -165,11 +168,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 400;
-}
-
-.palette-option.active .palette-option-label {
-  font-weight: 500;
 }
 
 .palette-option-subtitle {
@@ -178,14 +176,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.3;
-}
-
-.palette-option.active .palette-option-subtitle {
-  color: var(--text-primary);
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .palette-option-meta {
@@ -196,43 +189,22 @@
 }
 
 .palette-badge {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  border: 0.5px solid var(--border-default);
-  border-radius: 4px;
-  background: var(--bg-panel);
+  height: var(--size-pill);
+  padding: 0 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
   color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.3;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .palette-keys {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-}
-
-.palette-key {
-  box-sizing: border-box;
-  display: inline-grid;
-  place-items: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 5px;
-  border-radius: 3px;
-  background: var(--bg-hover);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.3;
-}
-
-.palette-option.active .palette-key {
-  background: var(--bg-panel);
-  color: var(--text-primary);
 }
 
 .palette-empty {
@@ -247,17 +219,17 @@
 
 .palette-empty-title {
   margin: 0;
-  color: var(--text-primary);
-  font-size: 13px;
-  line-height: 1.4;
-  font-weight: 500;
+  color: var(--text-secondary);
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
 }
 
 .palette-empty-hint {
   margin: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.4;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .palette-footer {
@@ -267,13 +239,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  height: 32px;
+  height: 36px;
   padding: 0 14px;
-  border-top: 0.5px solid var(--border-default);
-  background: var(--bg-panel);
-  color: var(--text-secondary);
-  font-size: 11px;
-  line-height: 1.3;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .palette-footer-hints {
@@ -286,17 +256,6 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-}
-
-.palette-footer .palette-key {
-  min-width: 17px;
-  height: 17px;
-  padding: 0 4px;
-}
-
-.palette-footer-count {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
 }
 
 .palette-sr-only {

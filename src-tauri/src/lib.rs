@@ -185,6 +185,35 @@ pub struct UserThemeView {
     pub name: String,
     pub kind: String,
     pub colors: std::collections::BTreeMap<String, String>,
+    /// The inputs the theme generator made `colors` from; absent once a color is edited by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generator: Option<ThemeGeneratorView>,
+}
+
+/// What the theme generator was given (`themes/generate.ts`); the engine only keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ThemeGeneratorView {
+    pub base: String,
+    pub accent: String,
+    pub contrast: u8,
+}
+
+impl ThemeGeneratorView {
+    fn from_engine(generator: engine::ThemeGenerator) -> Self {
+        Self {
+            base: generator.base,
+            accent: generator.accent,
+            contrast: generator.contrast,
+        }
+    }
+
+    fn into_engine(self) -> engine::ThemeGenerator {
+        engine::ThemeGenerator {
+            base: self.base,
+            accent: self.accent,
+            contrast: self.contrast,
+        }
+    }
 }
 
 impl UserThemeView {
@@ -193,6 +222,7 @@ impl UserThemeView {
             name: theme.name,
             kind: theme.kind,
             colors: theme.colors,
+            generator: theme.generator.map(ThemeGeneratorView::from_engine),
         }
     }
 
@@ -201,6 +231,7 @@ impl UserThemeView {
             name: self.name,
             kind: self.kind,
             colors: self.colors,
+            generator: self.generator.map(ThemeGeneratorView::into_engine),
         }
     }
 }
@@ -2157,6 +2188,7 @@ mod tests {
                 name: "Custom".into(),
                 kind: "dark".into(),
                 colors,
+                generator: None,
             }],
         };
         assert_eq!(
@@ -2180,6 +2212,21 @@ mod tests {
                     }
                 ]
             })
+        );
+
+        let mut generated = view;
+        generated.themes[0].generator = Some(ThemeGeneratorView {
+            base: "#10141C".into(),
+            accent: "#6B57D6".into(),
+            contrast: 72,
+        });
+        assert_eq!(
+            AppearanceView::from_engine(generated.clone().into_engine()),
+            generated
+        );
+        assert_eq!(
+            serde_json::to_value(&generated.themes[0].generator).unwrap(),
+            serde_json::json!({ "base": "#10141C", "accent": "#6B57D6", "contrast": 72 })
         );
     }
 

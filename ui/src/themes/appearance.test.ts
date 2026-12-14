@@ -7,12 +7,12 @@ import {
   TOKEN_GROUPS,
   applyAppearance,
   applyLiveThemePreview,
-  duplicateTheme,
   formatFontStack,
   normalizeSystemFonts,
   parseThemeJson,
   resolveAppearance,
   themeToCssVars,
+  uniqueThemeName,
   type AppearanceView,
   type StyleTarget,
 } from "./appearance.ts";
@@ -135,13 +135,10 @@ test("applyLiveThemePreview falls back per-token for mid-edit incomplete hex val
   assert.equal(vars.get("--accent"), DEFAULT_THEME.colors["accent"]);
 });
 
-test("duplicateTheme copies all tokens and picks unique incremental names", () => {
+test("uniqueThemeName picks incremental names past built-in and custom ones", () => {
   const existing = new Set([`${DEFAULT_THEME.name} Copy`, `${DEFAULT_THEME.name} Copy 2`]);
-  const copy = duplicateTheme(DEFAULT_THEME, existing);
-  assert.equal(copy.name, `${DEFAULT_THEME.name} Copy 3`);
-  assert.equal(copy.kind, DEFAULT_THEME.kind);
-  assert.deepEqual(copy.colors, DEFAULT_THEME.colors);
-  assert.notEqual(copy.colors, DEFAULT_THEME.colors);
+  assert.equal(uniqueThemeName(`${DEFAULT_THEME.name} Copy`, existing), `${DEFAULT_THEME.name} Copy 3`);
+  assert.equal(uniqueThemeName(DEFAULT_THEME.name, new Set()), `${DEFAULT_THEME.name} 2`);
 });
 
 test("parseThemeJson reports actionable errors for malformed, missing, AA, and collision cases", () => {
@@ -239,4 +236,16 @@ test("overlay takes an alpha channel and no other token does", () => {
   const problems = (colors: Record<string, string>) => resolveAppearance({ theme: "Mine", ui_font: null, mono_font: null, themes: [{ ...theme, colors }] }).rejectedThemes[0]?.problems;
   assert.deepEqual(problems({ ...theme.colors, overlay: "#000000" }), ['overlay: "#000000" is not a #RRGGBBAA color']);
   assert.deepEqual(problems({ ...theme.colors, "bg/menu": "#00000066" }), ['bg/menu: "#00000066" is not a #RRGGBB color']);
+});
+
+test("a stored theme keeps its generator inputs, and loses unreadable ones only", () => {
+  const generator = { base: "lch(5.52 0.4 272)", accent: "#6B57D6", contrast: 40 };
+  const theme = { name: "Night", kind: "dark", colors: { ...DEFAULT_THEME.colors }, generator };
+  const stored = { theme: "Night", ui_font: null, mono_font: null, themes: [theme] };
+  assert.deepEqual(resolveAppearance(stored).validUserThemes[0]?.generator, generator);
+
+  const broken = { ...theme, generator: { ...generator, contrast: 400 } };
+  const resolved = resolveAppearance({ ...stored, themes: [broken] });
+  assert.equal(resolved.validUserThemes[0]?.name, "Night");
+  assert.equal("generator" in (resolved.validUserThemes[0] ?? {}), false);
 });

@@ -137,3 +137,9 @@
   --size-avatar: 18px;
   --layout-panel-inset: 8px;
 }
+
+/* Wave 2 additions */
+:root {
+  --size-palette-input: 40px; /* The command palette's search row */
+  --size-palette-option: 46px; /* A command palette option */
+}

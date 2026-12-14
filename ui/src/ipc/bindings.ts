@@ -521,7 +521,7 @@ export type AppearanceView_Deserialize = {
 	theme: string,
 	ui_font?: string | null,
 	mono_font?: string | null,
-	themes: UserThemeView[],
+	themes: UserThemeView_Deserialize[],
 };
 
 /**
@@ -532,7 +532,7 @@ export type AppearanceView_Serialize = {
 	theme: string,
 	ui_font: string | null,
 	mono_font: string | null,
-	themes: UserThemeView[],
+	themes: UserThemeView_Serialize[],
 };
 
 /**  A user assigned to an issue. */
@@ -1831,11 +1831,32 @@ export type TagView = {
 	commit_oid: string,
 };
 
+/**  What the theme generator was given (`themes/generate.ts`); the engine only keeps it. */
+export type ThemeGeneratorView = {
+	base: string,
+	accent: string,
+	contrast: number,
+};
+
 /**  A theme created, duplicated or imported by the user, kept in `state.db` (ADR-0009). */
-export type UserThemeView = {
+export type UserThemeView = UserThemeView_Serialize | UserThemeView_Deserialize;
+
+/**  A theme created, duplicated or imported by the user, kept in `state.db` (ADR-0009). */
+export type UserThemeView_Deserialize = {
 	name: string,
 	kind: string,
 	colors: { [key in string]: string },
+	/**  The inputs the theme generator made `colors` from; absent once a color is edited by hand. */
+	generator?: ThemeGeneratorView | null,
+};
+
+/**  A theme created, duplicated or imported by the user, kept in `state.db` (ADR-0009). */
+export type UserThemeView_Serialize = {
+	name: string,
+	kind: string,
+	colors: { [key in string]: string },
+	/**  The inputs the theme generator made `colors` from; absent once a color is edited by hand. */
+	generator?: ThemeGeneratorView,
 };
 
 export type WorkflowDispatchSchemaView = WorkflowDispatchSchemaView_Serialize | WorkflowDispatchSchemaView_Deserialize;

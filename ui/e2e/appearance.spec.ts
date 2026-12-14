@@ -1,8 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import { calls, EMPTY_SNAPSHOT, failure, issueView, mockIpc } from "./tauri-mock.ts";
+import { calls, EMPTY_SNAPSHOT, failure, issueView, mockIpc, snap } from "./tauri-mock.ts";
+import { settled } from "./motion.ts";
 import { pickOption } from "./select.ts";
 import dark from "../src/themes/pard-dark.json" with { type: "json" };
 import light from "../src/themes/gruvbox-light.json" with { type: "json" };
+import { generateTheme } from "../src/themes/generate.ts";
 
 const initial = { theme: dark.name, ui_font: null, mono_font: null, themes: [] };
 
@@ -18,6 +20,14 @@ async function start(page: Page, answers: Record<string, unknown> = {}) {
   await page.goto("/");
   await expect(page.locator(".issue-row.active")).toBeVisible();
 }
+
+/** A preset opens in the generator: the color by color editor is behind Advanced. */
+async function advanced(page: Page) {
+  await page.getByRole("button", { name: "Advanced", exact: true }).click();
+}
+
+const slider = (page: Page) => page.getByRole("slider", { name: /Contrast/ });
+const hexField = (page: Page, label: string) => page.getByLabel(`${label} hex value`, { exact: true });
 
 async function token(page: Page, name: string) {
   return page.evaluate((key) => document.documentElement.style.getPropertyValue(key), name);
@@ -68,6 +78,7 @@ test("a persisted theme is restored on startup and a failed save keeps the draft
   await expect.poll(() => token(page, "--bg-app")).toBe(light.colors["bg/app"]);
   await page.getByRole("button", { name: "Appearance" }).click();
   await page.getByRole("button", { name: "Duplicate Pard Dark" }).click();
+  await advanced(page);
   await page.getByLabel("accent hex value", { exact: true }).fill("#6B57D6");
   await page.getByRole("button", { name: "Apply theme" }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -104,10 +115,83 @@ test("the editor keeps the overlay's alpha when its color changes", async ({ pag
   await start(page);
   await page.getByRole("button", { name: "Appearance" }).click();
   await page.getByRole("button", { name: `Duplicate ${dark.name}` }).click();
+  await advanced(page);
   const hex = page.getByLabel("overlay hex value", { exact: true });
   await hex.fill("#11223344");
   await expect(hex).toHaveValue("#11223344");
   await page.getByLabel("overlay color picker", { exact: true }).fill("#aabbcc");
   await expect(hex).toHaveValue("#AABBCC44");
   await expect.poll(() => token(page, "--overlay")).toBe("#AABBCC44");
+});
+
+test("a theme made with the generator previews live, is saved with its inputs and reopens with them", async ({
+  page,
+  context,
+}) => {
+  await start(page);
+  await page.getByRole("button", { name: "Appearance" }).click();
+  await page.getByRole("button", { name: "New theme", exact: true }).click();
+  await page.getByLabel("Theme name", { exact: true }).fill("Harbor");
+  await hexField(page, "Base color").fill("#101820");
+  await hexField(page, "Accent color").fill("#3366FF");
+  await slider(page).fill("70");
+  const made = generateTheme({ name: "Harbor", kind: "dark", base: "#101820", accent: "#3366FF", contrast: 70 });
+  await expect.poll(() => token(page, "--accent")).toBe(made.colors.accent);
+  expect(await token(page, "--bg-app")).toBe(made.colors["bg/app"]);
+  // Advanced is closed: none of its fields takes the focus.
+  await expect(page.getByLabel("accent hex value", { exact: true })).not.toBeVisible();
+  await settled(page.getByRole("dialog"));
+  await snap(page, test.info().outputPath("appearance-generator.png"));
+
+  await page.getByRole("button", { name: "Apply theme" }).click();
+  await settled(page.getByRole("dialog"));
+  await snap(page, test.info().outputPath("appearance-themes.png"));
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const stored = {
+    name: "Harbor",
+    kind: "dark",
+    colors: made.colors,
+    generator: { base: "#101820", accent: "#3366FF", contrast: 70 },
+  };
+  const [save] = await calls(page, "set_appearance");
+  expect(save?.args).toEqual({ appearance: { ...initial, theme: "Harbor", themes: [stored] } });
+
+  // The app as it starts the next time, with what was saved.
+  const next = await context.newPage();
+  await start(next, { appearance: (save?.args as { appearance: unknown }).appearance });
+  await next.getByRole("button", { name: "Appearance" }).click();
+  await next.getByRole("button", { name: "Edit Harbor" }).click();
+  await expect(hexField(next, "Base color")).toHaveValue("#101820");
+  await expect(hexField(next, "Accent color")).toHaveValue("#3366FF");
+  await expect(slider(next)).toHaveValue("70");
+  expect(await token(next, "--accent")).toBe(made.colors.accent);
+});
+
+test("a color edited by hand detaches the theme from the generator and its inputs are not saved", async ({ page }) => {
+  await start(page);
+  await page.getByRole("button", { name: "Appearance" }).click();
+  await page.getByRole("button", { name: `Duplicate ${dark.name}` }).click();
+  // The preset's own inputs.
+  await expect(slider(page)).toHaveValue("27");
+  await advanced(page);
+  await page.getByLabel("accent hex value", { exact: true }).fill("#6B57D6");
+  await expect(page.getByRole("status").filter({ hasText: "detached from the generator" })).toBeVisible();
+  await expect(slider(page)).toBeDisabled();
+  await expect(hexField(page, "Base color")).toBeDisabled();
+  await settled(page.locator(".appearance-dialog .collapse"));
+  await snap(page, test.info().outputPath("appearance-detached.png"));
+
+  await page.getByRole("button", { name: "Use the generator again" }).click();
+  await expect(slider(page)).toBeEnabled();
+  await expect(page.getByLabel("accent hex value", { exact: true })).toHaveValue(dark.colors.accent);
+
+  await page.getByLabel("accent hex value", { exact: true }).fill("#6B57D6");
+  await page.getByRole("button", { name: "Apply theme" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const copy = { name: `${dark.name} Copy`, kind: "dark", colors: { ...dark.colors, accent: "#6B57D6" } };
+  expect((await calls(page, "set_appearance"))[0]?.args).toEqual({
+    appearance: { ...initial, theme: copy.name, themes: [copy] },
+  });
 });

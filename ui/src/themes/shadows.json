@@ -1,11 +1,13 @@
 {
   "dark": {
+    "shadow/ring": "0 0 0 1px var(--bg-app)",
     "shadow/raised": "0 0.5px 1px 1px #0000004D",
     "shadow/tooltip": "0 0.5px 1px 1px #0000004D",
     "shadow/menu": "0 3px 8px 0 #00000020, 0 2px 5px 0 #00000020, 0 1px 1px 0 #00000020",
     "shadow/dialog": "0 4px 40px 0 #0000001A, 0 3px 20px 0 #00000020, 0 3px 12px 0 #00000020, 0 2px 8px 0 #00000020, 0 1px 1px 0 #00000020"
   },
   "light": {
+    "shadow/ring": "0 0 0 1px var(--bg-app)",
     "shadow/raised": "0 3px 6px -2px #00000005, 0 1px 1px 0 #0000000A",
     "shadow/tooltip": "0 3px 6px -2px #00000005, 0 1px 1px 0 #0000000A",
     "shadow/menu": "0 6px 18px 0 #00000005, 0 3px 9px 0 #0000000A, 0 1px 1px 0 #0000000A",
