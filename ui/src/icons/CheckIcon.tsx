@@ -1,13 +1,23 @@
 import type { CheckTone } from "../screens/pr-list.ts";
+import "./CheckIcon.css";
 
 /**
  * A check's state, drawn after Lucide's `circle-check`, `circle-x`, `loader-circle`,
  * `circle-slash` and `clock` (docs/design.md › Icons), in the `check/*` color tokens.
+ * Active states (`running`, `queued`) animate continuously unless reduced motion is requested.
  */
-export function CheckIcon({ tone, size = 14 }: { tone: CheckTone; size?: number }) {
+export function CheckIcon({
+  tone,
+  size = 14,
+  className,
+}: {
+  tone: CheckTone;
+  size?: number;
+  className?: string;
+}) {
   return (
     <svg
-      className={`check-icon ${tone}`}
+      className={className ? `check-icon ${tone} ${className}` : `check-icon ${tone}`}
       width={size}
       height={size}
       viewBox="0 0 24 24"
