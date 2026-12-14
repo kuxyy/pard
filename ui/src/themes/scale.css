@@ -45,6 +45,9 @@
   --scale-from-surface: 0.98;
   --scale-from-command: 0.96;
   --scale-from-dialog: 0.95;
+  --duration-spin: 1.2s; /* one turn of a spinner */
+  --duration-pulse: 1.8s; /* one breath of a waiting icon */
+  --ease-pulse: cubic-bezier(0.42, 0, 0.58, 1); /* there and back, for the pulse */
 
   /* Radius: keys, code blocks, rows and controls, cards, surfaces (panel, menus, dialogs) */
   --radius-key: 4px;
@@ -127,33 +130,25 @@
   --type-h3-weight: var(--weight-semibold);
   --type-h3-tracking: 0;
 
+  --type-glyph-line: 1; /* a single glyph centered in its box: an avatar's initial */
+  --type-device-code-tracking: 0.08em; /* the sign-in code, read and typed letter by letter */
+
   /* Sizes */
   --size-row: 44px;
   --size-sidebar-item: 28px;
   --size-menu-item: 32px;
   --size-control: 28px;
+  --size-field: 32px; /* a text field that stands on its own, one step above a control */
   --size-pill: 24px;
   --size-icon: 14px;
   --size-icon-lg: 16px;
   --size-avatar: 18px;
-  --layout-panel-inset: 8px;
   --size-title-field: 44px; /* the issue title while it is edited */
   --size-hint-bar: 28px;
   --size-scrollbar: 14px; /* thickness, and the length of an arrow button */
   --size-scrollbar-thumb-min: 32px;
-
-  /* Wave 2 additions */
-  --size-field: 32px; /* a text field that stands on its own, one step above a control */
-  --type-glyph-line: 1; /* a single glyph centered in its box: an avatar's initial */
-  --type-device-code-tracking: 0.08em; /* the sign-in code, read and typed letter by letter */
-  --duration-spin: 1.2s; /* one turn of a spinner */
-  --duration-pulse: 1.8s; /* one breath of a waiting icon */
-  --ease-pulse: cubic-bezier(0.42, 0, 0.58, 1); /* there and back, for the pulse */
   --size-context-menu: 190px; /* width of a row's context menu */
-}
-
-/* Wave 2 additions */
-:root {
-  --size-palette-input: 40px; /* The command palette's search row */
-  --size-palette-option: 46px; /* A command palette option */
+  --size-palette-input: 40px; /* the command palette's search row */
+  --size-palette-option: 46px; /* a command palette option */
+  --layout-panel-inset: 8px;
 }

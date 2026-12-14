@@ -645,7 +645,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                     <span className={`pill dotted release-badge ${badge.tone}`}>{badge.label}</span>
                   </div>
                   <div className="release-row-meta">
-                    <span className="branch">{row.release.tag_name || "No tag"}</span>
+                    <TagName tag={row.release.tag_name} />
                     <Tooltip label={row.release.published_at ?? row.release.created_at}>
                       {(trigger) => (
                         <span {...trigger}>
@@ -961,7 +961,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                         {selectedRow.release.name || selectedRow.release.tag_name || "Untitled draft"}
                       </h3>
                       <div className="release-row-meta">
-                        <span className="branch">{selectedRow.release.tag_name || "No tag"}</span>
+                        <TagName tag={selectedRow.release.tag_name} />
                         <span className="branch">{selectedRow.release.target_commitish}</span>
                       </div>
                     </div>
@@ -1055,7 +1055,10 @@ export function Releases({ repos, store, focus = null }: Props) {
             <div className="release-section" aria-label="Comparison preview">
               <div className="release-compare-bar">
                 <span>
-                  Base: <strong className="branch">{targetInfo.baseTag ?? "Repository root (first release)"}</strong>
+                  Base:{" "}
+                  <strong className={targetInfo.baseTag === null ? undefined : "branch"}>
+                    {targetInfo.baseTag ?? "Repository root (first release)"}
+                  </strong>
                 </span>
                 <span>→</span>
                 <span>
@@ -1161,6 +1164,11 @@ export function Releases({ repos, store, focus = null }: Props) {
       </div>
     </section>
   );
+}
+
+/** A release's tag in the monospace font, or words in the UI font while it has none. */
+function TagName({ tag }: { tag: string | null | undefined }) {
+  return tag ? <span className="branch">{tag}</span> : <span>No tag</span>;
 }
 
 /**

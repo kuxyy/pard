@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { loadStore } from "../store/store.ts";
 import { issue, item, project } from "../test/fixtures.ts";
 import { isItem, type MenuItem } from "./context-menu.ts";
-import { issueMenu, type IssueMenuActions } from "./issue-menu.ts";
+import { OPEN_LIMIT, issueMenu, type IssueMenuActions } from "./issue-menu.ts";
 
 const ROADMAP = project("P1", "Roadmap", {
   status: [
@@ -19,7 +19,13 @@ function store() {
   return loadStore({
     pull_requests: [],
     comments: [],
-    issues: [issue(1), issue(2), issue(3, { repo: "kuxyy/other" }), issue(4, { number: 0 })],
+    issues: [
+      issue(1),
+      issue(2),
+      issue(3, { repo: "kuxyy/other" }),
+      issue(4, { number: 0 }),
+      ...Array.from({ length: OPEN_LIMIT }, (_, n) => issue(10 + n)),
+    ],
     project_items: [item(1, "P1", { Status: "Todo" }), item(2, "P1", { Status: "Done" })],
     projects: [ROADMAP],
   });
@@ -100,4 +106,17 @@ test("a selection across repositories copies one line each, with the repository"
 test("an issue GitHub has not numbered yet has no page to open or copy", () => {
   const { find } = build([`kuxyy/pard#new-4`]);
   for (const label of ["Open on GitHub", "Copy link", "Copy number"]) assert.equal(find(label).disabled, true, label);
+});
+
+test(`past ${OPEN_LIMIT} issues, Open on GitHub is disabled and says why; copying is not`, () => {
+  const many = Array.from({ length: OPEN_LIMIT }, (_, n) => `kuxyy/pard#${10 + n}`);
+  const atLimit = build(many).find(`Open ${OPEN_LIMIT} on GitHub`);
+  assert.equal(atLimit.disabled, false);
+  assert.equal(atLimit.reason, undefined);
+
+  const { find } = build([...many, "kuxyy/pard#1"]);
+  const open = find(`Open ${OPEN_LIMIT + 1} on GitHub`);
+  assert.equal(open.disabled, true);
+  assert.equal(open.reason, "Up to 10 at a time");
+  assert.equal(find("Copy links").disabled, false);
 });

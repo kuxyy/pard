@@ -10,6 +10,8 @@ export interface MenuItem {
   run?: () => void;
   children?: readonly MenuEntry[];
   disabled?: boolean | undefined;
+  /** Why a disabled item cannot be chosen, shown under its label. */
+  reason?: string | undefined;
   /** Shown as key chips; pressing it with the menu open chooses the item. */
   shortcut?: ShortcutId;
   /** Drawn before the label. */
@@ -103,14 +105,17 @@ export function hoverMenu(entries: readonly MenuEntry[], state: MenuState, depth
 /** How far into its row a menu opened by a key starts. */
 const KEYBOARD_MENU_INDENT = 48;
 
-/** Where a row's menu opens: at the pointer, or under the row when a key opened it. */
+/**
+ * Where a row's menu opens: at the pointer, or under the row when a key opened it. Such a menu
+ * flips above the row (`flipY`), never over it.
+ */
 export function menuAt(
   pointer: { x: number; y: number } | null,
-  row: { left: number; bottom: number } | undefined,
+  row: { left: number; top: number; bottom: number } | undefined,
   view: Box,
-): { x: number; y: number; keyboard: boolean } {
+): { x: number; y: number; keyboard: boolean; flipY?: number } {
   if (pointer !== null) return { ...pointer, keyboard: false };
-  if (row !== undefined) return { x: row.left + KEYBOARD_MENU_INDENT, y: row.bottom, keyboard: true };
+  if (row !== undefined) return { x: row.left + KEYBOARD_MENU_INDENT, y: row.bottom, keyboard: true, flipY: row.top };
   return { x: view.width / 2, y: view.height / 3, keyboard: true };
 }
 
@@ -132,13 +137,14 @@ const MARGIN = 8;
 /**
  * Where a menu opening at a point goes: right and down from it, or to the other side when it would
  * leave the window, then clamped inside it. A submenu passes its parent's left edge as `flipAt`,
- * so that on the left it sits beside the parent and not over it.
+ * so that on the left it sits beside the parent and not over it. `flipY` does the same upwards.
  */
 export function placeAt(
   point: { x: number; y: number },
   box: Box,
   view: Box,
   flipAt: number = point.x,
+  flipY: number = point.y,
 ): Placement {
   const fitsRight = point.x + box.width + MARGIN <= view.width;
   const fitsBelow = point.y + box.height + MARGIN <= view.height;
@@ -146,7 +152,7 @@ export function placeAt(
     Math.max(MARGIN, Math.min(value, room - size - MARGIN));
   return {
     left: clamp(fitsRight ? point.x : flipAt - box.width, box.width, view.width),
-    top: clamp(fitsBelow ? point.y : point.y - box.height, box.height, view.height),
+    top: clamp(fitsBelow ? point.y : flipY - box.height, box.height, view.height),
     origin: `${fitsRight ? "left" : "right"} ${fitsBelow ? "top" : "bottom"}`,
   };
 }

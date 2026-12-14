@@ -6,6 +6,9 @@ import { issueByKey, type Store } from "../store/store.ts";
 import type { MenuEntry, MenuItem } from "./context-menu.ts";
 import { bulkEditPlan, type BulkEditTarget, type FieldChoice, type FieldRole } from "./field-edit.ts";
 
+/** How many issue pages one choice opens: each is a browser tab. */
+export const OPEN_LIMIT = 10;
+
 export interface IssueMenuActions {
   /** The option marker of the `S` and `P` menus. */
   marker: (choice: FieldChoice) => ReactNode;
@@ -61,7 +64,10 @@ export function issueMenu(
     field("Status", "list.status"),
     field("Priority", "list.priority"),
     { separator: true },
-    link(several ? `Open ${confirmed.length} on GitHub` : "Open on GitHub", () => actions.openOnGithub(urls())),
+    {
+      ...link(several ? `Open ${confirmed.length} on GitHub` : "Open on GitHub", () => actions.openOnGithub(urls())),
+      ...(confirmed.length > OPEN_LIMIT && { disabled: true, reason: `Up to ${OPEN_LIMIT} at a time` }),
+    },
     link(several ? "Copy links" : "Copy link", () => actions.copy(urls().join("\n"))),
     link(several ? "Copy numbers" : "Copy number", () => actions.copy(numbers().join("\n"))),
   ];

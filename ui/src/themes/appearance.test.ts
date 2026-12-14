@@ -17,6 +17,8 @@ import {
   type StyleTarget,
 } from "./appearance.ts";
 import { DERIVED_TOKENS } from "./derive.ts";
+import { hexToLch } from "./color-space.ts";
+import { MUTED_BACKGROUNDS, contrast } from "./contrast.ts";
 
 function fakeRoot(): { root: StyleTarget; vars: Map<string, string> } {
   const vars = new Map<string, string>();
@@ -248,4 +250,43 @@ test("a stored theme keeps its generator inputs, and loses unreadable ones only"
   const resolved = resolveAppearance({ ...stored, themes: [broken] });
   assert.equal(resolved.validUserThemes[0]?.name, "Night");
   assert.equal("generator" in (resolved.validUserThemes[0] ?? {}), false);
+});
+
+/** An old theme whose muted text predates the AA rule: Gruvbox Dark's first value. */
+function quietTheme(): ThemeFile {
+  const theme = oldTheme("Quiet", "Gruvbox Dark");
+  theme.colors["text/muted"] = "#7C6F64";
+  return theme;
+}
+
+function assertReadableMuted(colors: Record<string, string>): void {
+  const muted = colors["text/muted"] as string;
+  for (const bg of MUTED_BACKGROUNDS) assert.ok(contrast(muted, colors[bg] as string) >= 4.5, `${muted} on ${bg}`);
+  const [lightness, chroma, hue] = hexToLch(muted);
+  const [oldLightness, oldChroma, oldHue] = hexToLch("#7C6F64");
+  assert.ok(lightness > oldLightness, "only lighter, on a dark theme");
+  assert.ok(Math.abs(chroma - oldChroma) < 1 && Math.abs(hue - oldHue) < 2, `the hue stays: ${muted}`);
+}
+
+test("an old stored theme with faint muted text is made readable, not rejected", () => {
+  const resolved = resolveAppearance({ theme: "Quiet", ui_font: null, mono_font: null, themes: [quietTheme()] });
+  assert.deepEqual(resolved.rejectedThemes, []);
+  assertReadableMuted(resolved.theme.colors);
+  assert.notEqual(resolved.theme.colors["text/faint"], resolved.theme.colors["text/muted"]);
+});
+
+test("an old theme JSON is upgraded on import as a stored one is", () => {
+  const imported = parseThemeJson(JSON.stringify(quietTheme()));
+  assert.equal(imported.ok, true, imported.ok ? "" : imported.problems.join("\n"));
+  if (!imported.ok) return;
+  assert.deepEqual(Object.keys(imported.theme.colors).sort(), [...COLOR_TOKENS].sort());
+  assertReadableMuted(imported.theme.colors);
+});
+
+test("a theme with every token is held to the muted pairs, not rewritten", () => {
+  const gruvbox = BUILT_IN_THEMES.find((t) => t.name === "Gruvbox Dark") as ThemeFile;
+  const theme = { name: "Quiet", kind: "dark", colors: { ...gruvbox.colors, "text/muted": "#7C6F64" } };
+  const imported = parseThemeJson(JSON.stringify(theme));
+  assert.equal(imported.ok, false);
+  if (!imported.ok) assert.ok(imported.problems.some((p) => p.startsWith("text/muted on bg/selected")));
 });

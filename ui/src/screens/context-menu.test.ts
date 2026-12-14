@@ -85,8 +85,16 @@ test("a submenu with no room on the right sits beside its parent, on the left", 
 
 test("a row's menu opens at the pointer, or under the row when a key opened it", () => {
   const view = { width: 900, height: 600 };
-  const row = { left: 100, bottom: 200 };
+  const row = { left: 100, top: 156, bottom: 200 };
   assert.deepEqual(menuAt({ x: 5, y: 7 }, row, view), { x: 5, y: 7, keyboard: false });
-  assert.deepEqual(menuAt(null, row, view), { x: 148, y: 200, keyboard: true });
+  assert.deepEqual(menuAt(null, row, view), { x: 148, y: 200, keyboard: true, flipY: 156 });
   assert.deepEqual(menuAt(null, undefined, view), { x: 450, y: 200, keyboard: true });
+});
+
+test("near the bottom edge a row's keyboard menu opens above the row, not over it", () => {
+  const view = { width: 1200, height: 800 };
+  const at = menuAt(null, { left: 0, top: 740, bottom: 784 }, view);
+  const placed = placeAt(at, BOX, view, at.x, at.flipY);
+  assert.equal(placed.top + BOX.height, 740);
+  assert.equal(placed.origin, "left bottom");
 });

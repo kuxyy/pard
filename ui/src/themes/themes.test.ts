@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+// eslint-disable-next-line pard/no-ui-network -- a test that reads the app's own style sheets; nothing here ships
+import { readdirSync, readFileSync } from "node:fs";
 
 import { BUILT_IN_THEMES, COLOR_TOKENS, SHADOW_TOKENS, SHADOWS, applyTheme, cssVar, type ThemeFile } from "./tokens.ts";
 import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, contrast, validateTheme } from "./contrast.ts";
@@ -129,3 +131,36 @@ for (const theme of BUILT_IN_THEMES.filter((t) => !t.name.startsWith("Pard "))) 
     assert.deepEqual(theme.colors, colors, `Write the values derive.ts gives into ${theme.name}'s JSON file.`);
   });
 }
+
+test("quiet text below AA on any surface it sits on is rejected, naming the pair", () => {
+  const base = BUILT_IN_THEMES[0] as ThemeFile;
+  for (const bg of ["bg/app", "bg/panel", "bg/hover", "bg/selected", "bg/menu", "bg/hover-menu"]) {
+    // That one surface takes the muted text's own color.
+    const colors = { ...base.colors, [bg]: base.colors["text/muted"] as string };
+    const problems = validateTheme({ name: "Mine", kind: "dark", colors });
+    assert.ok(problems.some((p) => p.startsWith(`text/muted on ${bg} `)), `${bg}: ${problems.join("\n")}`);
+  }
+});
+
+/** Every `{selector, color}` of the app's style sheets. */
+function textColors(): { where: string; selector: string; color: string }[] {
+  const src = new URL("../", import.meta.url);
+  const sheets = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".css"));
+  return sheets.flatMap((file) => {
+    const css = readFileSync(new URL(file.replaceAll("\\", "/"), src), "utf8").replaceAll(/\/\*[\s\S]*?\*\//g, "");
+    return [...css.matchAll(/([^{};]+)\{([^{}]*)\}/g)].flatMap(([, selector, body]) => {
+      const color = /(?:^|;)\s*color:\s*([^;]+)/.exec(body as string)?.[1]?.trim();
+      return color === undefined ? [] : [{ where: file, selector: (selector as string).trim(), color }];
+    });
+  });
+}
+
+test("placeholders, disabled items and separators are drawn in text/faint", () => {
+  const decoration = textColors().filter(({ selector }) => /::placeholder|-separator|\[aria-disabled/.test(selector));
+  assert.ok(decoration.length >= 6, "the scan no longer finds the app's placeholders");
+  assert.deepEqual(
+    decoration.filter(({ color }) => color !== "var(--text-faint)"),
+    [],
+    "Decoration is not text to read: use color: var(--text-faint) (docs/design.md › Semantic tokens).",
+  );
+});

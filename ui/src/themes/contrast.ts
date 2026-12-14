@@ -14,6 +14,20 @@ interface Pair {
   use: string;
 }
 
+/**
+ * `text/muted` is quiet text people read (counts, dates, navigation), so it passes AA on every
+ * surface it sits on. Decoration (placeholders, disabled, separators) is `text/faint`, which has
+ * no pair. The generator and the upgrade of older themes (derive.ts) read this list too.
+ */
+export const MUTED_BACKGROUNDS = [
+  "bg/app",
+  "bg/panel",
+  "bg/hover",
+  "bg/selected",
+  "bg/menu",
+  "bg/hover-menu",
+] as const satisfies readonly ColorToken[];
+
 export const REQUIRED_PAIRS: readonly Pair[] = [
   { fg: "text/primary", bg: "bg/app", min: 4.5, use: "main text" },
   { fg: "text/primary", bg: "bg/elevated", min: 4.5, use: "main text in menus" },
@@ -21,6 +35,7 @@ export const REQUIRED_PAIRS: readonly Pair[] = [
   { fg: "text/secondary", bg: "bg/elevated", min: 4.5, use: "supporting text in menus" },
   { fg: "text/primary", bg: "bg/menu", min: 4.5, use: "menu item" },
   { fg: "text/secondary", bg: "bg/menu", min: 4.5, use: "supporting text in a menu" },
+  ...MUTED_BACKGROUNDS.map((bg): Pair => ({ fg: "text/muted", bg, min: 4.5, use: "quiet text" })),
   { fg: "text/link", bg: "bg/app", min: 4.5, use: "link" },
   { fg: "text/link", bg: "bg/panel", min: 4.5, use: "link in the content panel" },
   { fg: "accent/text", bg: "accent", min: 4.5, use: "primary button label" },
@@ -35,7 +50,7 @@ export const REQUIRED_PAIRS: readonly Pair[] = [
  * issue side panel (bg/app, bg/hover, bg/selected for the active row) and the actions badge dot
  * (bg/elevated). Built-in and generated themes only (a test): imported themes keep validating
  * against REQUIRED_PAIRS, so this adds no rule to the import policy.
- * `check/skipped` is left out on purpose: it is the muted "nothing ran" sign, like text/muted.
+ * `check/skipped` is left out on purpose: it is the quiet "nothing ran" sign.
  */
 export const CHECK_ICON_TOKENS = ["check/success", "check/failure", "check/running", "check/queued", "pr/merged"] as const;
 export const CHECK_ICON_BACKGROUNDS = [

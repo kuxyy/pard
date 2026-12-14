@@ -341,22 +341,6 @@ p {
   background: var(--bg-hover);
 }
 
-/* Key (docs/design.md: 3 px corners, micro text in the mono font, 17 px square). */
-.key {
-  display: inline-grid;
-  place-items: center;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 3px;
-  box-sizing: border-box;
-  border-radius: var(--radius-key);
-  background: var(--bg-hover);
-  color: var(--text-secondary);
-  font-family: var(--font-ui);
-  font-size: var(--type-micro-size);
-  line-height: var(--type-micro-line);
-}
-
 /* Text field (docs/design.md: 6 px corners, 13 px padding, normal text). */
 .field {
   box-sizing: border-box;
@@ -375,7 +359,7 @@ p {
 }
 
 .field::placeholder {
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 /* A select's trigger, while its list is open. */
@@ -488,7 +472,7 @@ p {
 /* A flex item drops its leading space, so the dot gets its room from padding. */
 .mapping-separator {
   padding: 0 4px;
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .mapping-button {
@@ -1409,7 +1393,7 @@ input.checkbox:focus-visible {
 }
 
 .comment-input::placeholder {
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .comment-input:focus {
@@ -1874,7 +1858,7 @@ input.checkbox:focus-visible {
 }
 
 .field-menu-search::placeholder {
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .field-menu-search:focus {
@@ -2030,7 +2014,7 @@ input.checkbox:focus-visible {
 
 .editor-title::placeholder,
 .editor-body::placeholder {
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 /* The one focus ring, drawn over the field's own border. */
@@ -2218,10 +2202,6 @@ input.checkbox:focus-visible {
   --surface-origin: top left;
 }
 
-.display .menu.surface {
-  --surface-origin: top right;
-}
-
 /*
  * A dialog and the scrim behind it, both driven by `data-state`. The scrim is a sibling of the
  * dialog, not its parent, so the dialog itself stays opaque.
@@ -2281,11 +2261,6 @@ input.checkbox:focus-visible {
     transition:
       opacity var(--duration-surface-exit) var(--ease-spring-exit),
       scale var(--duration-surface-exit) var(--ease-spring-exit);
-  }
-
-  /* The command palette leaves a step smaller than a menu. */
-  .surface.palette[data-state="closed"] {
-    scale: var(--scale-from-command);
   }
 
   .dialog {

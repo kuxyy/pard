@@ -90,7 +90,9 @@ export function lchToHex([l, c, h]: Lch): string {
 
 /** The color nearest to `color` in lightness, keeping chroma and hue, that `accepts` takes. */
 export function nearestLightness(color: Lch, accepts: (hex: string) => boolean): { hex: string; moved: number } | null {
-  const [l, c, h] = color;
+  const [given, c, h] = color;
+  // A lightness outside 0-100 would never step back into the range.
+  const l = Math.min(100, Math.max(0, given));
   for (let moved = 0; moved <= 100; moved += 0.25) {
     for (const lightness of [l + moved, l - moved]) {
       if (lightness < 0 || lightness > 100) continue;
