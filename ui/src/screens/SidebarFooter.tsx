@@ -18,7 +18,7 @@ export function SyncInfoButton({ lines, problem, failures }: {
   const failed = problem !== null || failures.length > 0;
   return (
     <>
-      <button type="button" className={`icon-button${failed ? " failed" : ""}`} aria-label="Sync status" {...trigger}>
+      <button type="button" className={`icon-button hoverable${failed ? " failed" : ""}`} aria-label="Sync status" {...trigger}>
         <InfoIcon />
       </button>
       {anchor !== null && (
@@ -85,7 +85,7 @@ function ReadProgress({ reads }: { reads: InitialReadView[] }) {
     <>
       <button
         type="button"
-        className="icon-button"
+        className="icon-button hoverable"
         aria-label={percent === null ? "Initial read in progress" : `Initial read: ${percent}%`}
         aria-expanded={anchor !== null}
         {...trigger}

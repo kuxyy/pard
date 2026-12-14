@@ -312,6 +312,12 @@ test("with no issue after the read, the list says so in the middle and opens the
   await emit(page, "sync-status", { rest_requests: 1, graphql_points: 0, failures: [] });
   const empty = page.getByRole("listbox", { name: "Issues" }).getByRole("region", { name: "No issues" });
   await expect(empty).toContainText("The chosen repositories and Projects have no issues yet.");
+  const title = empty.getByRole("heading");
+  await expect(title).toHaveCSS("font-size", "15px");
+  await expect(title).toHaveCSS("font-weight", "600");
+  const text = empty.getByText("The chosen repositories and Projects have no issues yet.");
+  await expect(text).toHaveCSS("line-height", "20px");
+  await expect(text).toHaveCSS("color", await tokenRgb(page, "--text-muted"));
   await snap(page, "test-results/main-empty.png");
   await empty.getByRole("button", { name: /Choose sources/ }).click();
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();

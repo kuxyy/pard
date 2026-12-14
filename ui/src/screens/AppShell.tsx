@@ -88,7 +88,7 @@ export function AppShell({
       {(trigger) => (
         <button
           type="button"
-          className="sidebar-item"
+          className="sidebar-item hoverable"
           aria-current={current === id ? "page" : undefined}
           disabled={disabled}
           {...trigger}
@@ -122,7 +122,7 @@ export function AppShell({
           {page("actions", "actions", "Actions", <ActionsIcon />, [{ label: "Actions", keys: chips("go.actions") }])}
           <Tooltip label="Documents arrive in milestone 11" side="right">
             {(trigger) => (
-              <button type="button" className="sidebar-item soon" aria-disabled="true" {...trigger}>
+              <button type="button" className="sidebar-item soon hoverable" aria-disabled="true" {...trigger}>
                 <DocumentsIcon />
                 <span className="sidebar-label">Documents</span>
                 <span className="sidebar-soon">Soon</span>
@@ -138,7 +138,7 @@ export function AppShell({
               {(trigger) => (
                 <button
                   type="button"
-                  className="sidebar-item"
+                  className="sidebar-item hoverable"
                   disabled={busy}
                   aria-busy={syncing}
                   {...trigger}
@@ -153,7 +153,7 @@ export function AppShell({
               {(trigger) => (
                 <button
                   type="button"
-                  className="sidebar-item"
+                  className="sidebar-item hoverable"
                   disabled={busy}
                   {...trigger}
                   onClick={onCommands}
@@ -166,7 +166,7 @@ export function AppShell({
             {page("sources", "sources", "Sources", <SourcesIcon />, [{ label: "Sources", keys: chips("app.sources") }], undefined, false)}
             <button
               type="button"
-              className="sidebar-item"
+              className="sidebar-item hoverable"
               aria-current={appearanceOpen ? "true" : undefined}
               disabled={busy}
               onClick={onAppearance}
@@ -174,7 +174,7 @@ export function AppShell({
               <AppearanceIcon />
               <span className="sidebar-label">Appearance</span>
             </button>
-            <button type="button" className="sidebar-item" onClick={onSignOut}>
+            <button type="button" className="sidebar-item hoverable" onClick={onSignOut}>
               <SignOutIcon />
               <span className="sidebar-label">Sign out</span>
             </button>
@@ -252,7 +252,7 @@ function NoticeCard({ notice, failures, problem }: {
 
 function CloseButton({ label, onClose }: { label: string; onClose: () => void }) {
   return (
-    <button type="button" className="notice-close" aria-label={label} onClick={onClose}>
+    <button type="button" className="notice-close hoverable" aria-label={label} onClick={onClose}>
       <CloseIcon />
     </button>
   );

@@ -51,7 +51,7 @@ export function SignIn({ info, problem }: Props) {
   return (
     <main className="screen center">
       <div className="stack">
-        <h1 className="title1">{info?.name ?? "pard"}</h1>
+        <h1 className="title2">{info?.name ?? "pard"}</h1>
         <p className="header">{info?.header ?? "less noise. more progress."}</p>
         {phase.name === "waiting" ? (
           <Waiting code={phase.code} />
@@ -88,7 +88,7 @@ function Waiting({ code }: { code: DeviceCodeView }) {
         {code.copied ? "Copied to the clipboard. " : "Copy it: the clipboard refused it. "}
         {`${hostAndPath(code.verification_uri)} opened in your browser; paste it there and approve.`}
       </p>
-      <p className="link mono">{code.verification_uri}</p>
+      <p className="link">{code.verification_uri}</p>
       {/* eslint-disable-next-line pard/empty-state -- the last step of the centered sign-in, not a screen */}
       <p className="secondary">Waiting for GitHub…</p>
     </section>
