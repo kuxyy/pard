@@ -1,12 +1,13 @@
 # Design
 
-Visual identity, themes, typography, icons and component measurements. The reasoning is in [ADR-0009](adr/0009-visual-identity-and-themes.md).
+Visual identity, themes, typography, shape, motion, icons and component measurements. The reasoning is in [ADR-0009](adr/0009-visual-identity-and-themes.md).
 
 ## Identity
 
 - **Colors only through semantic tokens.** No component uses a literal color: it uses `bg/app`, `text/primary`, `accent` and so on. A theme is a set of values for those tokens.
-- **Default theme: Ayu Dark.** Ayu and Gruvbox themes ship built in, and users can create their own (see "Themes").
-- **Typography: Geist** for the UI and **Geist Mono** for issue numbers, keys, durations, SHAs and code. Users can change both, independently (see "Typography").
+- **Default theme: Pard Dark.** The Pard themes are generated from three inputs; the Ayu and Gruvbox themes also ship built in, and users can make their own (see "Themes").
+- **Typography: Inter** for the UI and **Geist Mono** for code and git only. Users can change both, independently (see "Typography" and "Monospace").
+- **One scale.** Type, weights, radius, motion and sizes are tokens in `ui/src/themes/scale.css`; the lints read the names from that file, so a literal value fails the build.
 - **Icons in a system of our own:** our own drawings for status, priority and checks; Lucide and Octicons for the rest (see "Icons").
 - Quality reference: the component measurements and states below come from a Figma Community kit, a good example of a keyboard-driven issue tracker. The kit is a reference for structure and measurements only, never for color, icons or brand.
 
@@ -67,18 +68,52 @@ When you find a new, useful value, add it here with the date.
 
 ## Semantic tokens
 
+The list of color tokens is `COLOR_TOKENS` in `ui/src/themes/tokens.ts`; the role of each, as the theme editor shows it, is `TOKEN_GROUPS` in `ui/src/themes/appearance.ts`. A token `bg/app` is the CSS variable `--bg-app`. Every token is opaque `#RRGGBB` except `overlay` (`#RRGGBBAA`).
+
+### Pard themes (the default)
+
+Pard Dark (default), Pard Light, Pard Ember (dark) and Pard Tide (light). Their values are `ui/src/themes/pard-*.json`, and those files are the source: each is `generateTheme` applied to its entry in `presets.json`. Never edit one by hand; a test fails and prints the content to paste. The engine's default theme name and the window background in `tauri.conf.json` follow Pard Dark.
+
+**The generator** (`ui/src/themes/generate.ts`; its header holds the formulas and tables) builds every token from a base color, an accent, a contrast from 0 to 100 and a kind, in CIE LCH:
+
+- The base is the panel color, clamped to stay very dark or very light and near neutral. Everything else takes its hue with little chroma.
+- Surfaces are lightness offsets from the base that barely grow past contrast 30: `bg/app` is the darkest, and elevated, menu, hover and active step away from the panel. `bg/selected` is the only accent tint.
+- Three border levels keep growing with contrast; none is visible at contrast 0.
+- Four text levels. Primary, secondary and muted are moved until they read at 4.5:1; `text/faint` is decoration.
+- The accent's lightness moves only as far as a label on it (4.5:1) and the focus ring on `bg/app` (3:1) require; `danger` likewise, at 4.5:1 as error text.
+- Status, priority and check icons take one hue per family, moved until 3:1 on every background they sit on.
+
+A test runs the generator over a grid of its whole input range and checks every theme for AA (`ui/src/themes/generate.test.ts`).
+
+### Tokens added with the visual foundation (2026-12-14)
+
+A theme written before these existed gets them from its own tokens (`ui/src/themes/derive.ts`); the same rule wrote them into the Ayu and Gruvbox files.
+
+| Token | Use | Derived as |
+|---|---|---|
+| `bg/menu` | Menus, popovers, dialogs | `bg/elevated` |
+| `bg/active` | Current sidebar item, pressed control | halfway from `bg/hover` to `bg/selected` |
+| `bg/hover-menu` | Highlighted menu item | `bg/hover` |
+| `border/subtle` | Panel edge, cards, separators | halfway from `bg/panel` to `border/default` |
+| `text/faint` | Decoration, never text to read | `text/muted`, a quarter of the way to `bg/app` |
+| `text/link` | Links | `accent`, moved until 4.5:1 on `bg/app` and `bg/panel` |
+| `accent/hover` | Hovered primary action | `accent`, lighter in dark themes, darker in light ones |
+| `overlay` | Scrim behind a dialog | black, weaker in light themes |
+
+### Ayu and Gruvbox
+
 Verified against the sources on 2026-12-09. Values marked * are derived (see below); every other value is a source color.
 
 | Token | Use | Ayu Dark | Ayu Mirage | Ayu Light | Gruvbox Dark | Gruvbox Light |
 |---|---|---|---|---|---|---|
-| `bg/app` | Window background | `#10141C` | `#242936` | `#FCFCFC` | `#282828` | `#FBF1C7` |
-| `bg/panel` | Sidebar, panels | `#0D1017` | `#1F2430` | `#F8F9FA` | `#1D2021` | `#F2E5BC` |
-| `bg/elevated` | Menus, palette, tooltip | `#141821` | `#282E3B` | `#FFFFFF` | `#32302F` | `#F9F5D7` |
+| `bg/app` | Window and sidebar | `#10141C` | `#242936` | `#FCFCFC` | `#282828` | `#FBF1C7` |
+| `bg/panel` | Content card | `#0D1017` | `#1F2430` | `#F8F9FA` | `#1D2021` | `#F2E5BC` |
+| `bg/elevated` | Cards, fields, group header | `#141821` | `#282E3B` | `#FFFFFF` | `#32302F` | `#F9F5D7` |
 | `bg/hover` | Row or item under the cursor | `#1E242E`* | `#343C4F`* | `#E8EAED`* | `#3C3836` | `#EBDBB2` |
 | `bg/selected` | Selected row or item | `#262D3A`* | `#3D475E`* | `#D9DEE2`* | `#504945` | `#D5C4A1` |
 | `text/primary` | Main text | `#BFBDB6` | `#CCCAC2` | `#5C6166` | `#EBDBB2` | `#3C3836` |
 | `text/secondary` | Supporting text, metadata | `#92949A`* | `#A3A6AA`* | `#6B737D`* | `#A89984` | `#665C54` |
-| `text/muted` | Placeholder, disabled, decoration (never text to read: about 3:1, below AA) | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
+| `text/muted` | Placeholder, disabled, quiet labels (4.5:1 on `bg/app` and `bg/panel` in generated themes; about 3:1 in Ayu and Gruvbox) | `#5A6378` | `#707A8C` | `#828E9F` | `#7C6F64` | `#A89984` |
 | `border/default` | Dividers, outlines | `#1B1F29` | `#171B24` | `#EAEDEF`* | `#3C3836` | `#EBDBB2` |
 | `border/strong` | Field outline | `#2E3645`* | `#47536C`* | `#C9D0D6`* | `#504945` | `#D5C4A1` |
 | `accent` | Primary action, focus, selection | `#E6B450` | `#FFCC66` | `#F29718` | `#FABD2F` | `#D79921` |
@@ -103,7 +138,7 @@ Verified against the sources on 2026-12-09. Values marked * are derived (see bel
 
 `check/skipped` and `check/queued` were added on 2026-12-09 for the skipped and queued check icons.
 
-**Check icons.** A check icon carries meaning, so `check/success`, `check/failure`, `check/running` and `check/queued` reach 3:1 (WCAG 1.4.11) on `bg/app`, `bg/hover`, `bg/selected` and `bg/elevated`, where the PR rows, linked checks and run badges put them. Where the source color fell short (2026-12-12), only its OKLCH lightness moved, keeping hue and chroma, to the first value that passes: Ayu Light `check/success` `#6CBF43` → `#408F01`, `check/failure` `#FF7383` → `#D64E62`, `check/running` `#478ACC` → `#3E81C3`, `check/queued` `#EBA400` → `#A87402`; Gruvbox Dark `check/failure` `#FD6352` → `#FE6453`; Gruvbox Light `check/success` `#79740E` → `#757005`, `check/queued` `#B57614` → `#996101`. The status and priority tokens that shared those colors keep them. `check/skipped` is the muted "nothing ran" sign and stays below 3:1, like `text/muted`. A test checks these pairs for the built-in themes only; imported themes are not held to them. `danger/text` was added on 2026-12-09: `accent/text` on `danger` failed AA in both Gruvbox themes.
+**Check icons.** A check icon carries meaning, so `check/success`, `check/failure`, `check/running` and `check/queued` reach 3:1 (WCAG 1.4.11) on `bg/app`, `bg/hover`, `bg/selected` and `bg/elevated`, where the PR rows, linked checks and run badges put them. Where the source color fell short (2026-12-12), only its OKLCH lightness moved, keeping hue and chroma, to the first value that passes: Ayu Light `check/success` `#6CBF43` → `#408F01`, `check/failure` `#FF7383` → `#D64E62`, `check/running` `#478ACC` → `#3E81C3`, `check/queued` `#EBA400` → `#A87402`; Gruvbox Dark `check/failure` `#FD6352` → `#FE6453`; Gruvbox Light `check/success` `#79740E` → `#757005`, `check/queued` `#B57614` → `#996101`. The status and priority tokens that shared those colors keep them. `check/skipped` is the muted "nothing ran" sign and stays below 3:1, like `text/muted`. A test checks these pairs for the built-in and generated themes; imported themes are not held to them. `danger/text` was added on 2026-12-09: `accent/text` on `danger` failed AA in both Gruvbox themes.
 
 **Focus ring.** The focus ring stays `accent` in every theme, by the owner's decision on 2026-12-09, after seeing it applied. In Ayu Light (2.22:1) and Gruvbox Light (2.19:1) it is below the 3:1 WCAG asks of non-text indicators; the contrast test exempts this pair in place, with this reason.
 
@@ -162,44 +197,70 @@ All pass 4.5:1. Pairs outside the required set that fail, still open:
 - `danger` as error text on `bg/app`: fixed in Ayu Light (`#D03A3A`, 4.71) and Gruvbox Dark (`#FD6352`, 4.97).
 - `text/secondary` on `bg/selected`: Mirage 3.80, Light 3.54, Gruvbox Dark 3.17, Gruvbox Light 3.80.
 
-A test checks contrast in the app.
+The pairs a theme must pass are `REQUIRED_PAIRS` in `ui/src/themes/contrast.ts`; the app checks them on every stored and imported theme.
 
 ## Themes
 
-- A theme is a JSON file with a value for every color token, plus a name and a kind (light or dark).
-- Built in: Ayu Dark (default), Ayu Mirage, Ayu Light, Gruvbox Dark and Gruvbox Light.
-- Users can duplicate a theme, edit its values in Settings or import a JSON file. The app rejects a theme with a missing token or contrast below AA, naming the token that failed.
-- User themes live in `state.db`.
-- **Theme generator** (2026-12-14): "New theme" asks for a mode, a base color, an accent and a contrast (0 to 100) and previews the whole window; the colors come from `generateTheme` (`ui/src/themes/generate.ts`). The inputs are saved with the theme, so reopening it shows the controls, and duplicating a Pard preset brings its own. "Advanced" holds the color by color editor: a color edited there detaches the theme from the generator, which the screen says, and saving drops the inputs. The engine stores the inputs and computes nothing.
+- A theme is a JSON file with a value for every color token, plus a name and a kind (light or dark). Shadows, type, radius and motion are not part of it.
+- Built in: Pard Dark (default), Pard Light, Pard Ember, Pard Tide, Ayu Dark, Ayu Mirage, Ayu Light, Gruvbox Dark and Gruvbox Light.
+- Users can make a theme, duplicate one, edit its values in Appearance or import a JSON file. The app rejects a theme with a missing token or contrast below AA, naming the token that failed.
+- User themes live in `state.db`. One saved before a token existed is completed by derivation (see "Tokens added with the visual foundation"), and is never rejected for a derived value.
+- **Generator editor** (2026-12-14): "New theme" asks for a mode, a base color, an accent and a contrast, previewing the whole window. The inputs are saved with the theme (`generator`), so reopening it shows the controls, and duplicating a Pard preset brings its own. "Advanced" holds the color by color editor: a color edited there detaches the theme from the generator, which the screen says (with a button to use the generator again), and saving drops the inputs. The engine stores the inputs and computes nothing.
 - In Figma, the color collection has one mode per built-in theme, so every screen can be previewed in every theme.
 
 ## Typography
 
-Default: Geist and Geist Mono (SIL Open Font License 1.1), bundled with the app.
+Default: **Inter** (variable, with optical sizes) for the UI and **Geist Mono** for code, both SIL Open Font License 1.1 and bundled with the app.
 
-Users pick, independently, the **UI font** and the **mono font** (issue numbers, keys, durations, SHAs, code):
+Users pick, independently, the **UI font** and the **mono font**: the bundled Inter, Geist and Geist Mono, or any font installed on the system, listed by the engine. In the UI the fonts are two tokens (`font/ui` and `font/mono`), swapped like the color tokens. Row, button and field heights don't change with the font; only the text inside them does, so no screen breaks.
 
-- Bundled, so they look the same on all three OSes: Geist, Inter and IBM Plex Sans; Geist Mono, JetBrains Mono and IBM Plex Mono. All under the OFL.
-- Any font installed on the system, listed by the engine.
-- Base size adjustable by ±1 px.
-- Row, button and field heights don't change with the font; only the text inside them does, so no screen breaks.
-- In the UI the fonts are two tokens (`font/ui` and `font/mono`), swapped like the color tokens.
+Each style has four variables, `--type-<style>-size`, `-line`, `-weight` and `-tracking`; the values are in `ui/src/themes/scale.css`.
 
-The scale below is tuned for Geist.
+| Style | Use |
+|---|---|
+| `micro` | The smallest labels and badges |
+| `meta` | Metadata, hints, pills, key chips, tooltips |
+| `control` | Buttons |
+| `ui` | The default: rows, menus, fields |
+| `ui-strong` | Sidebar items, selects |
+| `ui-multiline` | UI text that wraps, Markdown code blocks and tables |
+| `id` | Issue ids and numbers, in the UI font |
+| `body` | Reading text: descriptions and comments |
+| `section` | Section headings, the brand, empty-state titles |
+| `title` | Page and issue titles |
+| `h1`, `h2`, `h3` | Headings inside rendered Markdown only |
 
-| Style | Size | Line height | Use |
-|---|---|---|---|
-| title1 | 36 | 1.1 | Large display text (empty states use title3, owner's reference 2026-12-10) |
-| title2 | 24 | 1.2 | Page title |
-| issue-title | 22 | 1.3 | Title in issue detail |
-| title3 | 20 | 1.3 | Sections, empty states |
-| large | 18 | 1.6 | Long descriptions |
-| normal | 15 | 22 px | Body, fields |
-| small | 13 | 1.4 | List rows, menus, M buttons |
-| mini | 12 | 1.4 | Metadata, S buttons |
-| micro | 11 | 1.3 | Keys, tooltip |
+Weights: `--weight-regular` 450, `--weight-medium` 500, `--weight-semibold` 600 (titles and section headings). Numbers that align take `.num`, ids take `.id`. ESLint `pard/no-literal-type` flags a size, weight, line height, tracking or `font` shorthand not taken from these tokens.
 
-Weights 400 and 500; 600 only for titles. The kit's 100% line heights clip accents in Portuguese and other languages with Geist: check in milestone 2 and adjust.
+## Monospace
+
+Monospace means "this is literally code or git". Issue ids, numbers, dates, durations and keys stay in the UI font. The utilities in `ui/src/base.css` are the only way in: `.code`, `.code-block`, `.sha`, `.branch` and `.diff` (Markdown code and the sign-in code are styled in that file too). ESLint `pard/mono-only-for-code` flags `var(--font-mono)` in any other CSS file.
+
+## Shape
+
+Corners come from one radius scale in `scale.css`:
+
+| Token | Use |
+|---|---|
+| `--radius-key` | Key chips, checkboxes, inline code |
+| `--radius-code` | Code blocks |
+| `--radius-row` | Rows and controls |
+| `--radius-card` | Cards |
+| `--radius-surface` | The content card, menus, popovers, dialogs |
+| `--radius-full` | Pills, primary and secondary buttons |
+
+`0` and `50%` are allowed. ESLint `pard/no-literal-shape` flags any other radius, and any `box-shadow` that is not a shadow token. Fixed sizes (rows, controls, icons, avatars, the panel inset) are `--size-*` and `--layout-*` tokens in the same file.
+
+## Motion
+
+Times and easings are tokens in `scale.css` (`--speed-*`, `--duration-*`, `--delay-*`, `--ease-*`, and the `--scale-from-*` a surface grows from); ESLint `pard/no-literal-motion` flags a literal one. The `--ease-spring-*` curves are springs sampled as `linear()`, with a cubic-bezier fallback. The shared recipes are in `ui/src/base.css` ("Surfaces and motion"); a component takes a class and, to leave with motion, `data-state` with `use-presence.ts`.
+
+- **Surface** (`.surface`: menus, popovers, select lists, tooltips, the context menu, the palette): fades in fast while it grows from its trigger's corner with the enter spring; leaves faster, shrinking back. The command palette leaves a step smaller than a menu. A submenu opens with no motion.
+- **Dialog** (`.dialog` with `.scrim`): the dialog grows with its own spring; the scrim fades in over a longer time than it fades out. `use-dialog-presence.ts` gives each opening fresh state.
+- **Tooltip:** waits `--delay-tooltip` on hover; a neighbour hovered right after shows at once, without motion (`tooltip-streak.ts`).
+- **Collapse** (`.collapse`): a region that opens and closes in height.
+- **Hover** (`.hoverable`): the highlight comes at once and fades out.
+- **Reduced motion:** every transition sits under `prefers-reduced-motion: no-preference`; with reduced motion, states change at once.
 
 ## Icons
 
@@ -313,17 +374,15 @@ The ids marked "in" and the kit's full icon list still need one Figma read: list
 
 ## Shadows
 
-Elevation tokens, read from the kit's Shadows (`14:136`) on 2026-12-13, as `x y blur spread color`. The values live in `ui/src/themes/shadows.json`. They are not part of a theme file and not editable: every theme, built in or custom, takes those of its kind, dark or light. The 0.5 px outlines stay: in dark themes the outline separates, the shadow adds depth. The content card takes `shadow/raised`; rows, list groups, the sidebar and confirmations written into the page have none. The list a `<Select>` opens is a menu and takes `shadow/menu`.
+Elevation tokens. The values are in `ui/src/themes/shadows.json`, one set for dark themes (short, dense) and one for light ones (soft, several layers). They are not part of a theme file and not editable: every theme, built in or custom, takes those of its kind. A shadow adds depth; the border separates. The content card takes `shadow/raised`; rows, list groups, the sidebar and confirmations written into the page have none.
 
-| Token | Use | Dark | Light |
-|---|---|---|---|
-| `shadow/raised` | Primary button, content card | `0 1 2 0 #00000017` | `0 1 2 0 #0000000F` |
-| `shadow/tooltip` | Tooltips | `0 2 4 0 #0000001A` | `0 2 4 0 #00000014` |
-| `shadow/menu` | Menus, popovers, the note in a menu's place | `0 4 24 0 #00000033` | `0 4 24 0 #0000001F` |
-| `shadow/dialog` | Command palette, Appearance editor, new-issue and discard dialogs | `0 16 70 0 #00000080` | `0 16 70 0 #00000038` |
-| `shadow/ring` | The gap around overlapping avatars, in the content card's color | `0 0 0 1px` `bg/panel` | the same |
-
-The kit's 120 px background blur behind the command bar is not used.
+| Token | Use |
+|---|---|
+| `shadow/raised` | Primary button, content card |
+| `shadow/tooltip` | Tooltips |
+| `shadow/menu` | Menus, popovers, select lists, the note in a menu's place |
+| `shadow/dialog` | Command palette, Appearance, new-issue and discard dialogs |
+| `shadow/ring` | The 1 px gap around overlapping avatars, in the content card's color |
 
 ## Component measurements
 
@@ -336,44 +395,44 @@ Taken from the reference kit on 2026-12-05. Colors always come from the tokens a
 - **Icon button:** 28 × 28 px.
 - **Pill** (`.pill` in `ui/src/base.css`): 24 px, fully rounded, 1 px `border/default`, `meta` text in `text/secondary`, no fill. Color only in an icon or in the `.dotted` 8 px dot (branches, release badges, the pull request state).
 - **Text field** (`11:130`; 2026-12-14): 32 px (`--size-field`), 28 px in the filter bar, row radius, 1 px `border/default` on `bg/elevated`, `ui` type, 12 px side padding. Focus: the one ring, over the border. Select (`14:344`): 58 px with label.
-- **Select** (`14:344`, 2026-12-13, from the measurements here, without a Figma read): every drop-down is `<Select>` (`ui/src/screens/Select.tsx`), since the OS draws a native `<select>`'s list and ignores the tokens (ESLint `pard/no-native-select`). The trigger is the filter bar's menu (32 px, `bg/elevated`, 1 px `border/strong`, 4 px corners, weight 500, a 4 px chevron in `text/secondary`, a 1 px `accent` border when focused or open) unless a screen gives it its own class. The list is the simple menu: `bg/elevated`, 0.5 px `border/strong`, 6 px corners, 4 px padding, `shadow/menu`, at least as wide as the trigger, at most 8 options before it scrolls, 4 px under the trigger or above it when there is no room below. Options are 32 px with 6 px corners, `bg/hover` on the active one and the 16 px check on the chosen one; a group has a 12 px heading in `text/secondary`. `Enter`, `Space`, `↑` or `↓` open it, `↑`/`↓` move and wrap, `Enter` or `Space` pick, `Esc` closes unchanged, `Tab` or a press outside closes. The focus stays on the trigger, and no letter shortcut acts while it does.
-- **Menu option** (`14:100`): 32 px tall; 8 px vertical and 6 px left padding; 6 px corners; 16 px check on the right when selected.
+- **Select** (`14:344`, 2026-12-13, from the measurements here, without a Figma read): every drop-down is `<Select>` (`ui/src/screens/Select.tsx`), since the OS draws a native `<select>`'s list and ignores the tokens (ESLint `pard/no-native-select`). The trigger is the filter bar's menu (32 px, `bg/elevated`, 1 px `border/strong`, row radius, `ui-strong` type, a 4 px chevron in `text/secondary`, an `accent` border while open, the app's one ring on focus) unless a screen gives it its own class. The list is a `.surface` with 4 px padding, at least as wide as the trigger, at most 8 options before it scrolls, 4 px under the trigger or above it when there is no room below. Options are 32 px with the row radius, `bg/hover` on the active one and the 16 px check on the chosen one; a group has a `meta` heading in `text/secondary`. `Enter`, `Space`, `↑` or `↓` open it, `↑`/`↓` move and wrap, `Enter` or `Space` pick, `Esc` closes unchanged, `Tab` or a press outside closes. The focus stays on the trigger, and no letter shortcut acts while it does.
+- **Menu option** (`14:100`): 32 px tall; 8 px vertical and 6 px left padding; row radius; 16 px check on the right when selected.
 - **Menu with search** (`40:1597`): 210 px wide; 36 px search; 32 px options.
 - **Command palette** (`19:739`, updated 2026-12-14): the `.surface .palette` recipe (640 px wide, 12 px corners, `shadow/dialog`); 40 px search and 46 px options (`--size-palette-input`, `--size-palette-option`); the highlighted option is `bg/hover-menu`.
-- **Key** (`19:534`): 3 px corners, `micro` text in the mono font, square at 16, 17 or 20 px. In the UI a key is a `<kbd>` with a chip class (`key`, or a screen's own `*-key` such as `palette-key`); ESLint `pard/key-chip` flags a `<kbd>` without one and the `key` class on any other element (2026-12-12).
+- **Key** (`19:534`; 2026-12-14): a chip in the UI font, `meta` type, 1 px `border/strong` outline, key radius. In the UI a key is a `<kbd>` with a chip class (`key`, or a screen's own `*-key` such as `palette-key`); ESLint `pard/key-chip` flags a `<kbd>` without one and the `key` class on any other element (2026-12-12).
 - **Shortcuts** (2026-12-13): every shortcut is declared in `ui/src/shortcuts/registry.ts` and the rest of the UI names it by id: `pressed(e, id)` to act, `chips(id)`, `keyText(id)` and `ariaKeys(id)` to show it. Only that folder reads a key from an event or draws a `<kbd>`; ESLint `pard/shortcuts-module` flags it anywhere else, as well as key names compared by hand, hand-written chip lists and `aria-keyshortcuts`, and sentences that spell a key.
-- **Hint bar** (2026-12-13): the screen's keys sit in a 28 px bar at the foot of the content card (no fill or line of its own, 12 px in `text/secondary`, 16 px between hints, 32 px side padding, 16 px up to 960 px), each hint its chips then its words. No bar when there is nothing to say. What holds the focus (a comment or review box) wins over what is open (a detail), which wins over the page. No hint line sits inside a screen; a dialog with its own footer (Appearance, the command palette) keeps its hints there.
-- **Tooltip** (`22:2058`): 27 px tall, 0.5 px outline, 4 px corners, 8 px side padding; 17 px keys with 3 px between them.
+- **Hint bar** (2026-12-13): the screen's keys sit in a 28 px bar at the foot of the content card (no fill or line of its own, `meta` type in `text/secondary`, 16 px between hints, 32 px side padding, 16 px up to 960 px), each hint its chips then its words. No bar when there is nothing to say. What holds the focus (a comment or review box) wins over what is open (a detail), which wins over the page. No hint line sits inside a screen; a dialog with its own footer (Appearance, the command palette) keeps its hints there.
+- **Tooltip** (`22:2058`; 2026-12-14): at least 27 px tall, a `.surface` with the row radius and `shadow/tooltip`, 8 px side padding, `meta` type; 3 px between keys.
   - Buttons show their shortcut only in the tooltip; hints use `<Tooltip>`, never `title` (2026-12-13).
 - **Sidebar item** (`28:329`; 2026-12-14): 28 px (`--size-sidebar-item`), row radius, 8 px side padding, 16 px icon with an 8 px gap, `ui-strong` type in `text/muted`; hover `bg/hover`, the current one `text/primary` on `bg/active`. 220 px sidebar.
 - **App shell** (2026-12-14): the window and the sidebar are on `bg/app`, with no line between them; the page is a card on `bg/panel`, inset 8 px (`--layout-panel-inset`) from the top, right and bottom, with the surface radius, a 1 px `border/subtle` and `shadow/raised`, and it scrolls on its own (24 × 32 px padding, 16 px in windows up to 960 px). Sign-in, the starting screen and the first Sources setup have the whole window. Top to bottom in the sidebar: a 44 px brand row (16 px side padding, the 16 px mark left of "pard" in the `section` style); the pages (Inbox with its unread count, Issues, Pull requests, Releases, Actions, and Documents disabled with "Soon", both in the `meta` style); at the bottom, the footer card, the utilities (Sync now, Commands, Sources, Appearance, Sign out) and a row of 28 px icon buttons.
-- **Shortcuts in tooltips** (2026-12-13): a button never holds its key; its tooltip does, 500 ms after hover or at once on keyboard focus, gone on blur, mouse leave or `Esc`, to the right of a sidebar item and above a footer icon, inside the window. Lines: the label in `text/primary` 12 px, then the key chips.
-- **Sync info and first read** (2026-12-13): the `i` at the foot of the sidebar (in `danger` while a read failed or the local copy cannot be read) opens a popover, the tooltip's surface with 8 × 10 px padding, 6 px corners and at most 280 px, saying what is synced, loaded and last read. While the first read runs, a 16 px ring in `accent` beside it fills with the mean of the known shares (spinning when none is known, still under reduced motion); its popover (at most 360 px) lists each scope over the page, and a click pins it until `Esc` or a click outside.
+- **Shortcuts in tooltips** (2026-12-13): a button never holds its key; its tooltip does, 500 ms after hover or at once on keyboard focus, gone on blur, mouse leave or `Esc`, to the right of a sidebar item and above a footer icon, inside the window. Lines: the label in `meta` type, then the key chips.
+- **Sync info and first read** (2026-12-13): the `i` at the foot of the sidebar (in `danger` while a read failed or the local copy cannot be read) opens a popover, a `.surface` with 8 × 10 px padding and at most 280 px, saying what is synced, loaded and last read. While the first read runs, a 16 px ring in `accent` beside it fills with the mean of the known shares (spinning when none is known, still under reduced motion); its popover (at most 360 px) lists each scope over the page, and a click pins it until `Esc` or a click outside.
 - **Footer card** (2026-12-13): `bg/elevated`, 1 px `border/subtle`, card radius, 10 px padding, `meta` type, a 16 px close at the top right. It holds the notice about a Project just created and the failed reads ("N reads failed" and the first one), which come back when a new failure arrives.
-- **List row** (`62:2104`; updated 2026-12-13): 44 px tall, 11 px vertical and 12 px left padding. Checkbox, 16 px priority, issue number as an id (UI font, `text/muted`), 16 px status icon on every row, title, then right-aligned metadata: labels (up to 3 + `+N`), linked PR badge (`#N` with PR icon: `status/done` open, `pr/merged` purple merged, `danger` closed, `text/muted` draft) and Project pill (cube icon + name) stacked tightly when 2 or more pills exist (`46 px` max-width, `-12 px` overlap, opaque row-colored background) and spreading smoothly leftwards over the title on hover (`200 px`, `+4 px` gap, `--speed-slow`) without reflowing it; followed by write mark, up to 3 round avatars (`--size-avatar`) overlapping with a 1 px ring (`shadow/ring`), and the short date at the far right. Group header (`60:1809`): 36 px, collapsible with a disclosure chevron on the left and a `+` new-issue icon button on the right. Softer than the kit (owner, 2026-12-10): no divider between rows; the group header and the hovered or focused row have 6 px corners, the row's background 2 px in from top and bottom; no accent bar on the focused row. Hover is neutral (`bg/hover`); the focused row and the checked ones are tinted (`bg/selected`), with no border, and while rows are checked an `accent` ring marks the focused one (2026-12-14). Board cards: `bg/elevated`, `border/subtle`, card radius, on columns with no border of their own and a 36 px tinted header.
+- **List row** (`62:2104`; updated 2026-12-13): 44 px tall, 11 px vertical and 12 px left padding. Checkbox, 16 px priority, issue number as an id (UI font, `text/muted`), 16 px status icon on every row, title, then right-aligned metadata: labels (up to 3 + `+N`), linked PR badge (`#N` with PR icon: `status/done` open, `pr/merged` purple merged, `danger` closed, `text/muted` draft) and Project pill (cube icon + name) stacked tightly when 2 or more pills exist (`46 px` max-width, `-12 px` overlap, opaque row-colored background) and spreading smoothly leftwards over the title on hover (`200 px`, `+4 px` gap, `--speed-slow`) without reflowing it; followed by write mark, up to 3 round avatars (`--size-avatar`) overlapping with a 1 px ring (`shadow/ring`), and the short date at the far right. Group header (`60:1809`): 36 px, collapsible with a disclosure chevron on the left and a `+` new-issue icon button on the right. Softer than the kit (owner, 2026-12-10): no divider between rows; the group header and the hovered or focused row have the row radius, the row's background 2 px in from top and bottom; no accent bar on the focused row. Hover is neutral (`bg/hover`); the focused row and the checked ones are tinted (`bg/selected`), with no border, and while rows are checked an `accent` ring marks the focused one (2026-12-14). Board cards: `bg/elevated`, `border/subtle`, card radius, on columns with no border of their own and a 36 px tinted header.
 - **Issue detail side:** no panel of its own (owner, 2026-12-10). The fields sit on the page background in sections with a heading in `text/muted`, as are the field names (Properties, each Project's title, Sub-issues, Blocked by), 32 px apart, with no divider. Properties shows Cycle only when set, and Assignees with 18 px avatars and logins (`Unassigned` when empty). Each label has an 8 px dot in its GitHub color, taken only if it is 6 hex digits, else `text/muted` (2026-12-10).
-- **Description HTML** (2026-12-10): `<details>` has a 0.5 px `border/default` outline, 6 px corners, 8 × 12 px padding and a `bg/panel` background; `<summary>` is weight 500 in `text/secondary`, `text/primary` when hovered or open, with a 1 px `accent` focus ring. `<kbd>` is in the mono font at 0.85em, with a 0.5 px `border/strong` outline and 3 px corners.
+- **Description HTML** (2026-12-10): `<details>` has a 1 px `border/subtle` outline, the code radius, 8 × 12 px padding and a `bg/elevated` background; `<summary>` is weight 500 in `text/secondary`, `text/primary` when hovered or open. `<kbd>` is in the UI font at 0.85em, with a 1 px `border/strong` outline and the key radius.
 - **Project field mapping** (sources picker, 2026-12-10): a 12 px line under each chosen Project, aligned with its name, reading `Status: <field> · Priority: <field> · Cycle: <field>`, each role a quiet button in `text/secondary`. A role with no field reads `not found` in `text/muted` with a dotted underline and a tooltip. One click opens a menu of `None` and the compatible fields (arrows, `Enter` or `Space`, `Esc`). Before the first read the line says `Fields detected on first read`. Estimate joins the line (2026-12-11). A role pard can add (priority, cycle, estimate: none plays it, the fields were read and no field has its name) is followed by a quiet `Add it` button in `accent` (ADR-0011 decision 4, only when asked); the line then ends with `· Auto-add: on` (or `off`), a quiet toggle in the same style (`aria-pressed`, `Enter` or `Space` or a click, saved at once; its tooltip names what it adds, and says "pard adds nothing yet" when none of the Project's linked repositories is chosen, 2026-12-11), then, when the Project has status options, `· Initial status: <option>` (or `Project default`), a quiet button like a role's that opens a menu headed "Initial status" of `Project default` and the status options (owner, 2026-12-11); a refused pick goes back to what was shown and says why; while the Project's "Item added to project" is on, the same place reads `· Initial status: Set by GitHub: <status>` (or `Set by GitHub` until pard learned it) as plain `text/secondary` text, not a button, its tooltip saying GitHub sets it and to turn that workflow off to choose it in pard (owner, 2026-12-11), for pard's auto-add of that Project (ADR-0011 decision 6; 2026-12-11, without a Figma read); a refused change ends the line in `danger`: "GitHub refused the change: <reason>". Under the line, once the Project's page is known, a 12 px note in `text/secondary` on 18 px lines, at most 720 px, aligned with the line (owner, 2026-12-11): "pard adds issues created outside it on its next sync (about 30 s, up to 5 min in the background), only while it is open, and catches up when it opens. GitHub's auto-add is optional: it only helps issues enter while pard is closed, which matters when agents read the Project. With pard closed, issues GitHub's auto-add brings in get GitHub's status." (ADR-0011; the last sentence, owner, 2026-12-11), and while "Item added to project" is on, "GitHub's “Item added to project” sets the initial status; turn it off there to choose it in pard." (owner, 2026-12-11), followed by the quiet button "GitHub's auto-add ↗" in `accent`, which opens the Project's Workflows page on github.com.
 - **New Project step** (sources picker, 2026-12-11, from the measurements above, without a Figma read; needs a Figma lookup for a dedicated onboarding frame): under the list, while a repository is checked, a 13 px row with the 14 px checkbox, "Create a Project for this repository" (or "these repositories"), checked only on the first setup (no source chosen yet) and while no Project is checked; once repositories were saved with it unchecked it comes unchecked from then on (2026-12-11). Checked, 24 px in under it: `Title` in `text/secondary` and a 32 px text field (at most 420 px) holding the repository's name (or the owner the repositories share), the checkbox "Add the N open issues of …" (without N until every repository was read), and a 12 px note in `text/secondary` on what it sets up. A Project still being created is listed last among the Projects, noted `being created`. `Tab` reaches the step from the list, `Esc` gives the keys back, `Enter` saves.
 - **New Project line** (2026-12-11; in the sidebar's footer card since 2026-12-13): "Creating the Project “<title>” on GitHub…", then "Project “<title>” created. How new issues get into it is set in Sources." with a 24 px tertiary button `Open Sources` (opens the sources picker and hides the line) and `Dismiss`; it never links to GitHub, since GitHub's auto-add is never a step (owner, 2026-12-11). A refusal reads in `danger`.
 - **Empty state** (2026-12-14): a drawing of stacked issue rows in the theme's tokens, a title in the `section` style in `text/secondary`, a line in `ui-multiline` in `text/muted` and, when there is one, the action or the progress below, centered in the list area. The first read is shown there while no issue is loaded. Every empty, loading or waiting screen uses `<EmptyState>`, centered in the area its content will fill (a positioned box such as `.options-area`); ESLint `pard/empty-state` flags such text written straight into a block element (2026-12-10).
-- **Filter bar** (2026-12-10): the label, priority and cycle menus look like the Display button beside them (`bg/elevated`, `border/strong`, 4 px corners, weight 500, 32 px), with a 4 px chevron in `text/secondary` instead of the system arrow.
+- **Filter bar** (2026-12-10): the label, priority and cycle menus look like the Display button beside them (28 px in the filter bar, a pill, `control` weight, `bg/hover` on hover), with a 4 px chevron in `text/secondary` instead of the system arrow.
 - **Search fields** (2026-12-10): the placeholder holds only words and the `/` key is in the hint bar (2026-12-13). No placeholder names a shortcut. ESLint `pard/placeholder-keys` flags key combinations (`Ctrl+`, `+Enter`, `⌘`) and "Press X" in a placeholder, interpolated modifiers included (2026-12-12).
-- **List number column** (2026-12-10): as wide as the longest short key (`repo#123`) among all issues, in `ch` of the mono font, so titles start on one line and filtering never moves them. Group headers are hidden from screen readers; each option says its group and its place (`aria-description`, `aria-posinset`, `aria-setsize`).
+- **List number column** (2026-12-10): as wide as the longest short key (`repo#123`) among all issues, in `ch` of its font, so titles start on one line and filtering never moves them. Group headers are hidden from screen readers; each option says its group and its place (`aria-description`, `aria-posinset`, `aria-setsize`).
 - **Issue detail column** (2026-12-10): the breadcrumbs, title, state and description share the description's 760 px measure, The key is shown once, in the breadcrumbs. A field name sits on its value's 18 px line, and a link row's hover padding hangs outside its heading's edge.
-- **Comments** (issue detail, 2026-12-11): below the description, 40 px under it and on its 760 px measure, a `Comments` heading (13 px, weight 500, `text/primary`) with the count in `text/secondary`, 12 px above the list. Each comment is a card 12 px from the next: 0.5 px `border/default` outline, 6 px corners, 12 × 16 px padding on `bg/panel`. Its head is one 18 px line, 8 px apart: an 18 px avatar (the kit's comment subsection, `113:6259`, uses 24 px beside the input; the detail keeps the side panel's 18 px), the login at weight 500 and the short date (`Dec 9, 2026`) in `text/secondary`, the full time in its tooltip. The body uses the description's Markdown pipeline in the `normal` style (15 px on 22 px), 6 px below the head and 26 px in, so it starts under the login. Oldest first. An issue without comments shows no heading and no list, only the comment box.
-- **Comment box** (issue detail, milestone 3, from the kit's comment subsection `113:6259`): 24 px under the last comment, a 24 px avatar of the viewer, then 24 px to a box on `bg/panel` (0.5 px `border/default`, `accent` while focused, 6 px corners) holding a plain-text area (placeholder "Leave a comment..." in `text/muted`, 15 px on 22 px, 12 × 16 px padding, at least 96 px tall) and a foot row with a secondary `Comment` button on the right; while the box has the focus, the hint bar shows its keys (`Ctrl` `Enter` comment, `Esc` leave; `⌘` on macOS). The kit's attachment icon is left out until attachments exist. A refusal shows one mini line in `danger` under the box: "GitHub refused the comment: <reason>". `R` focuses the box from the detail; the hint bar lists it.
-- **Own comments** (milestone 3): `Edit` and `Delete` as quiet 12 px text buttons at the end of the comment's head, `text/secondary`, `bg/hover` on hover. Edit swaps the body for the same box as above (with `Save` and `Cancel`). Delete shows one line under the body, "Delete this comment? GitHub keeps no copy.", with `Cancel` and a secondary `Delete` button in `danger` text, focused. A comment's write state is the 6 px mark after its date (as in Write state below), and past "Saving to GitHub…" a mini line under its body: "Sent; GitHub has not answered, checking whether it got it…", "Not saved yet, trying again: <error>", or "GitHub refused the change: <reason>" in `danger`.
-- **Field menu** (status and priority, `75:2342` and `77:2802`; 2026-12-11, from the measurements above, without a Figma read): the menu with search, 210 px wide, `bg/elevated`, a 0.5 px `border/strong` outline and 6 px corners. The search is 36 px, borderless, with a 0.5 px `border/default` line under it and a `small` placeholder ("Change status…"). Options are 32 px with their 16 px status or priority icon, the Project's names and order, and the 16 px check on the current one; at most 8 show before the list scrolls. Status ends with "No status", priority starts with "No priority". It opens 4 px under the focused row or the detail's field, left-aligned with it, and above it when there is no room below. With nothing matching, one `small` line in `text/secondary`.
-- **Context menu** (2026-12-14, without a Figma read): a right click, `Shift+F10` or the menu key on an issue row, board card or pull request row (`ui/src/screens/ContextMenu.tsx`, generic: its entries come from `context-menu.ts`). 190 px wide, opening right and down from the pointer (from under the row by keyboard), to the other side near an edge, and growing from the corner it opens. 32 px items with an 8 px highlight inset 6 px in `bg/hover-menu`, key chips for the shortcuts, a `border/subtle` separator and a chevron for a submenu, which opens without motion. The arrows, `Home` and `End` move, `→`/`←` go into and out of a submenu, `Enter` or `Space` choose, a shown shortcut chooses its item, `Esc` leaves the submenu and then the menu, `Tab` or a press outside closes; the focus goes back to the row. An issue offers Status and Priority (the options of `S` and `P`, the same write), Open on GitHub, Copy link and Copy number; on a selected row it acts on the selection. A pull request offers Request reviewer (open ones only: it opens the pull request on its Add reviewer popover), a separator, Open on GitHub, Copy link and Copy branch name.
-- **Field note** (2026-12-11): where the field menu would open, when it cannot (the issue is in no chosen Project, the Project has no such field, the change was refused): one `mini` line, up to 280 px wide, in `text/secondary` on `bg/elevated`, 8 × 10 px padding, the menu's outline and corners. Any key, a click or 4 s close it.
-- **Write state** (2026-12-11): a change made in pard that GitHub has not confirmed shows as a 6 px ring (1.5 px, `text/secondary`); a refused one as a 6 px dot in `danger`, its value back to GitHub's. On the list row the mark sits before the date, with the text in its tooltip and in the row's description. In the detail, one `mini` line (18 px) under Priority, the text starting on the values' column with the mark hanging 12 px to its left at the first line's middle: "Saving to GitHub…" in `text/secondary`, "GitHub refused the change: <reason>" in `danger`.
-- **Detail status and priority** (2026-12-11): each value is a quiet button that opens its menu: `bg/hover` with 4 px corners when hovered, hanging 6 px outside the value, and a 1 px `accent` focus ring.
-- **Issue editor** (2026-12-11, `E`): in the detail, the title and description become a title field (the detail title's 22 px, weight 600, 44 px tall) and a plain Markdown textarea (15 px on 22 px, at least 280 px tall), both on `bg/panel` with a 1 px `border/strong` outline turning `accent` when focused, 6 px corners, on the description's 760 px measure, 12 px apart. Under them, right-aligned, `Cancel` (tertiary) and `Save` (primary), `Esc` and `Ctrl` `Enter` in their tooltips. Leaving with typed text replaces the buttons with one line on `bg/elevated` (0.5 px `border/strong`, 6 px corners, 8 × 10 px padding): "Discard your changes?", `Keep editing` and `Discard` (`Esc` and `Enter` in their tooltips), the focus on Discard.
+- **Comments** (issue detail, 2026-12-11): below the description, 40 px under it and on its 760 px measure, a `Comments` heading (`section` type, `text/primary`) with the count in `text/secondary`, 12 px above the list. Each comment is a card 12 px from the next: 1 px `border/subtle` outline, card radius, 12 × 16 px padding on `bg/elevated`. Its head is one 18 px line, 8 px apart: an 18 px avatar (the kit's comment subsection, `113:6259`, uses 24 px beside the input; the detail keeps the side panel's 18 px), the login at weight 500 and the short date (`Dec 9, 2026`) in `text/secondary`, the full time in its tooltip. The body uses the description's Markdown pipeline in the `body` style, 6 px below the head and 26 px in, so it starts under the login. Oldest first. An issue without comments shows no heading and no list, only the comment box.
+- **Comment box** (issue detail, milestone 3, from the kit's comment subsection `113:6259`): 24 px under the last comment, a 24 px avatar of the viewer, then 24 px to a box on `bg/elevated` (1 px `border/default`, `accent` while focused, card radius) holding a plain-text area (placeholder "Leave a comment..." in `text/muted`, `body` type, 12 × 16 px padding, at least 96 px tall) and a foot row with a secondary `Comment` button on the right; while the box has the focus, the hint bar shows its keys (`Ctrl` `Enter` comment, `Esc` leave; `⌘` on macOS). The kit's attachment icon is left out until attachments exist. A refusal shows one `meta` line in `danger` under the box: "GitHub refused the comment: <reason>". `R` focuses the box from the detail; the hint bar lists it.
+- **Own comments** (milestone 3): `Edit` and `Delete` as quiet `meta` text buttons at the end of the comment's head, `text/secondary`, `bg/hover` on hover. Edit swaps the body for the same box as above (with `Save` and `Cancel`). Delete shows one line under the body, "Delete this comment? GitHub keeps no copy.", with `Cancel` and a secondary `Delete` button in `danger` text, focused. A comment's write state is the 6 px mark after its date (as in Write state below), and past "Saving to GitHub…" a `meta` line under its body: "Sent; GitHub has not answered, checking whether it got it…", "Not saved yet, trying again: <error>", or "GitHub refused the change: <reason>" in `danger`.
+- **Field menu** (status and priority, `75:2342` and `77:2802`; 2026-12-11, from the measurements above, without a Figma read): the menu with search, a `.surface` 210 px wide. The search is 36 px, borderless, with a 1 px `border/default` line under it and a placeholder ("Change status…"). Options are 32 px with their 16 px status or priority icon, the Project's names and order, and the 16 px check on the current one; at most 8 show before the list scrolls. Status ends with "No status", priority starts with "No priority". It opens 4 px under the focused row or the detail's field, left-aligned with it, and above it when there is no room below. With nothing matching, one line in `text/secondary`. The highlighted option is `bg/hover-menu`.
+- **Context menu** (2026-12-14, without a Figma read): a right click, `Shift+F10` or the menu key on an issue row, board card or pull request row (`ui/src/screens/ContextMenu.tsx`, generic: its entries come from `context-menu.ts`). A `.surface` 190 px wide (`--size-context-menu`), opening right and down from the pointer (from under the row by keyboard), to the other side near an edge, and growing from the corner it opens. 32 px items with a row-radius highlight inset 6 px in `bg/hover-menu`, key chips for the shortcuts, a `border/subtle` separator and a chevron for a submenu, which opens without motion. The arrows, `Home` and `End` move, `→`/`←` go into and out of a submenu, `Enter` or `Space` choose, a shown shortcut chooses its item, `Esc` leaves the submenu and then the menu, `Tab` or a press outside closes; the focus goes back to the row. An issue offers Status and Priority (the options of `S` and `P`, the same write), Open on GitHub, Copy link and Copy number; on a selected row it acts on the selection. A pull request offers Request reviewer (open ones only: it opens the pull request on its Add reviewer popover), a separator, Open on GitHub, Copy link and Copy branch name.
+- **Field note** (2026-12-11): where the field menu would open, when it cannot (the issue is in no chosen Project, the Project has no such field, the change was refused): one `meta` line, up to 280 px wide, in `text/secondary`, a `.surface` with 8 × 10 px padding. Any key, a click or 4 s close it.
+- **Write state** (2026-12-11): a change made in pard that GitHub has not confirmed shows as a 6 px ring (1.5 px, `text/secondary`); a refused one as a 6 px dot in `danger`, its value back to GitHub's. On the list row the mark sits before the date, with the text in its tooltip and in the row's description. In the detail, one `meta` line under Priority, the text starting on the values' column with the mark hanging 12 px to its left at the first line's middle: "Saving to GitHub…" in `text/secondary`, "GitHub refused the change: <reason>" in `danger`.
+- **Detail status and priority** (2026-12-11): each value is a quiet button that opens its menu: `bg/hover` when hovered, hanging 6 px outside the value, with the app's one focus ring.
+- **Issue editor** (2026-12-11, `E`): in the detail, the title and description become a title field (`title` type, 44 px tall) and a plain Markdown textarea (`body` type, at least 280 px tall), both on `bg/elevated` with a 1 px `border/default` outline and the app's one focus ring, row radius, on the description's 760 px measure, 12 px apart. Under them, right-aligned, `Cancel` (tertiary) and `Save` (primary), `Esc` and `Ctrl` `Enter` in their tooltips. Leaving with typed text replaces the buttons with one line on `bg/elevated` (1 px `border/strong`, row radius, 8 × 10 px padding): "Discard your changes?", `Keep editing` and `Discard` (`Esc` and `Enter` in their tooltips), the focus on Discard.
 - **Close and reopen** (2026-12-11): a 24 px tertiary button after the state badge, "Close issue" or "Reopen issue" (`Shift` `C` in its tooltip); the issue's own write note (title, body, state) follows on that line, in the write state's style.
-- **New issue** (2026-12-11, Figma `96:4315`, one screenshot): a dialog 750 px wide, 13% of the window from the top, over the list or the detail, which stay visible: `bg/elevated`, 0.5 px `border/strong`, 8 px corners, 12 × 16 px padding. The head is one 18 px `mini` line: the repository as a 24 px chip menu, `›`, "New issue". Then the title (18 px, weight 600, borderless, placeholder "Issue title"), the description (13 px on 20 px, borderless, at least 110 px, "Add description…"), the status and priority as 24 px chip menus (0.5 px `border/strong`, 4 px corners, `bg/hover` when hovered), and a footer 12 px under a 0.5 px `border/default` line: where the issue goes ("Goes into <Project>." or "<repo> is in no chosen Project: the issue is created without one."), `Cancel` and `Create issue` (`Esc` and `Ctrl` `Enter` in their tooltips). The kit's assignee, label and attachment chips and "Create more" are not built yet. Since 2026-12-14 it takes the shared dialog recipe: `overlay` behind it and the dialog motion, as does the question before discarding a refused issue.
+- **New issue** (2026-12-11, Figma `96:4315`, one screenshot): a dialog 750 px wide, 13% of the window from the top, over the list or the detail, which stay visible: `bg/menu`, 1 px `border/strong`, surface radius, 12 × 16 px padding. The head is one `meta` line: the repository as a 24 px chip menu, `›`, "New issue". Then the title (`section` type, borderless, placeholder "Issue title"), the description (`ui-multiline` type, borderless, at least 110 px, "Add description…"), the status and priority as 24 px chip menus (pills with a 1 px `border/strong`, `bg/hover` when hovered), and a footer 12 px under a 1 px `border/default` line: where the issue goes ("Goes into <Project>." or "<repo> is in no chosen Project: the issue is created without one."), `Cancel` and `Create issue` (`Esc` and `Ctrl` `Enter` in their tooltips). The kit's assignee, label and attachment chips and "Create more" are not built yet. Since 2026-12-14 it takes the shared dialog recipe: `overlay` behind it and the dialog motion, as does the question before discarding a refused issue.
 - **New issue in the list** (2026-12-11): until GitHub answers, its number reads `name#new` and it carries the pending ring; it is focused when created from the list.
-- **Checkbox** (`62:1963`): 14 × 14 px, 3 px corners. **Toggle** (`22:1232`): 30 × 20 px. **Filter button:** 24 px.
+- **Checkbox** (`62:1963`): 14 × 14 px, key radius. **Toggle** (`22:1232`): 30 × 20 px. **Filter button:** 24 px.
 - **Scrollbars** (2026-12-13, owner's request, without a Figma read): 14 px wide or tall, track and corner transparent. The thumb is 8 px drawn inside the 14 px hit area, fully rounded, at least 32 px long, `border/strong`, `text/muted` when hovered or dragged. One arrow button at each end, 14 × 14 px with no background: an 8 × 4 px triangle in `text/secondary`, `text/primary` when hovered. They are `::-webkit-scrollbar` rules in `ui/src/base.css`, the only place scrollbars are styled (ESLint `pard/scrollbar-styles`); an engine without them gets `scrollbar-color` in `border/strong` on a transparent track. On macOS this replaces the overlay scrollbar with one that takes room.
 
 ## What to change in Figma
@@ -381,9 +440,9 @@ Taken from the reference kit on 2026-12-05. Colors always come from the tokens a
 The file is still a copy of the reference kit. To turn it into the app's design system:
 
 1. **Colors.** The kit's colors are 71 **paint styles** (not variables) named after their own hex value or role (`grey/858699`, `primary/5E6AD2`, `ui/*`, `decoration/*`). Create the semantic collection from the table above, with one mode per built-in theme (Ayu and Gruvbox), and rebind the components to it. Then delete the old styles.
-2. **Typography.** Today there are 18 text styles in Inter. Switch the family to Geist and add Geist Mono for issue numbers, keys and code. Revisit the 100% line heights.
+2. **Typography.** Today there are 18 text styles in Inter, the app's UI font. Replace them with the styles in "Typography", add Geist Mono for code and git, and revisit the 100% line heights.
 3. **Icons.** The status, priority and navigation icons are the kit's. Follow the curation in "Icons".
-4. **Radii and spacing.** Today they are loose values. Create number variables (radius 3, 4, 6; spacing 4, 6, 8, 12, 16) and bind the components.
+4. **Radii and spacing.** Today they are loose values. Create number variables (the radius scale in "Shape"; spacing 4, 6, 8, 12, 16) and bind the components.
 5. **Shadows.** Bind the components to the four elevations in "Shadows", without the glow on the destructive button.
 6. **Sample text.** Replace "My Workspace" and the `MY-4` numbers with the app's format (`repository#123`).
 7. **Pages.** Delete "Thumbnail" and "To Do", or reuse one as "Themes" (one screen in each mode).
@@ -396,7 +455,7 @@ The file is still a copy of the reference kit. To turn it into the app's design 
 - **Blocked: the Figma MCP call limit** of the Starter plan was reached. Still to do:
   - Rebind the 616 instance overrides on `8:2` (mostly icon colors), the swatches in `11:23` and the overrides on `84:3815`.
   - Delete the 71 paint styles.
-  - Typography (Geist and Geist Mono are available in Figma), Layout bindings, shadows, sample text and pages.
+  - Typography (Inter and Geist Mono are available in Figma), Layout bindings, shadows, sample text and pages.
 - **Mapping used** (by meaning, so a later run can finish it):
   - Text: `grey/EEEFFC`, `grey/E0E1EC` and `grey/D2D3E0` → `text/primary`. `grey/858699` and `ui/icon-default` → `text/secondary`. `grey/4C4F6B` and `ui/icon-default-2` → `text/muted`.
   - Backgrounds: `ui/app-background` → `bg/app`. `grey/191A23`, `grey/151621` and `ui/background-sub-issue` → `bg/panel`. `grey/1D1E2B`, `grey/292A35`, `ui/tooltip-background`, `ui/background-command-bar` and `ui/linear-gradient` → `bg/elevated`. Hover fills → `bg/hover`. `primary/2A2B51`, `primary/222342`, `primary/242546` and `ui/button-issues-hover` → `bg/selected`.

@@ -39,7 +39,7 @@ Each rule says what enforces it. A rule without automatic enforcement is provisi
 8. **Cache and local state are separate.** What comes from GitHub goes to `cache.db`; what only the app knows goes to `state.db`. See [ADR-0003](adr/0003-sqlite-cache-and-local-state.md). Enforced by: a test deletes `cache.db`, syncs with the fake and checks that local state is intact.
 9. **Clock and ids are injected.** Nothing reads the system time or generates an id outside `Clock` and `IdGenerator`. Enforced by: clippy `disallowed-methods` for `SystemTime::now`, `Utc::now` and `Uuid::new_v4` outside those modules.
 10. **Typed errors.** The engine returns an error `enum` per module (`thiserror`); the UI receives a code and a message. No `unwrap` or `expect` outside tests. Enforced by: clippy `unwrap_used` and `expect_used` as errors.
-11. **Colors and fonts are tokens.** The UI uses only semantic tokens ([design.md](design.md)). Enforced by: ESLint forbids literal colors outside the tokens file; a test checks every theme for missing tokens and WCAG AA contrast.
+11. **Design values are tokens.** The UI takes colors and fonts from semantic tokens, and type, shape, motion and monospace from `ui/src/themes/scale.css` and the utilities of `base.css` ([design.md](design.md)). Enforced by: ESLint forbids literal colors outside the tokens file and literal scale values (`pard/no-literal-type`, `pard/no-literal-shape`, `pard/no-literal-motion`, `pard/mono-only-for-code`); tests check every theme for missing tokens and WCAG AA contrast, the generated ones over a grid of their inputs.
 12. **Lint with no discount.** `cargo clippy -- -D warnings`, `cargo fmt --check`, ESLint with `--max-warnings 0` and `tsc --noEmit`. An exception goes in place, with the reason written. A new rule is born with a case that violates it and fails.
 
 ## Folders
@@ -63,7 +63,7 @@ ui/src/
   store/       in-memory entities and event subscription
   screens/     one folder per PRD screen
   components/  shared pieces (follow docs/design.md)
-  themes/      semantic tokens and built-in themes (JSON)
+  themes/      semantic and scale tokens, theme generator and built-in themes (JSON)
   icons/       SVG icons (see docs/design.md#icons)
   shortcuts/   every key binding, and the only code that reads or draws keys
 scripts/proof/ proofs against the real API
@@ -141,7 +141,7 @@ What is implemented through milestone 5 (details live in module docstrings and t
   - `db`: one non-`Clone` writer thread per SQLite file, `query_only` readers, WAL + PRAGMAs, `cache.db` rebuild on schema change, versioned `state.db` migrations, FTS5 tokenizer.
   - `model` & `mapping`: domain types (`Issue`, `Comment`, `ProjectItem`, `Project`, `ProjectMapping`, `ProjectInfo`) and automatic per-Project field detection for status, priority, cycle and estimate ([ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md)).
   - `replica`: `cache.db` upserts (`WHERE excluded.updated_at > updated_at RETURNING`), `read_cursor`, `write_queue` with `User` / `Background` priority, crash-safe 3-step confirmation, recovery on open and before sends, and in-memory overlays for items, issues, Projects and comments ([ADR-0005](adr/0005-optimistic-writes-without-refetch.md), [ADR-0008](adr/0008-engine-facade-and-replica.md)).
-  - `fonts` enumerates installed OpenType and TrueType families from standard platform directories on a blocking worker. The window uses bundled Geist while loading preferences.
+  - `fonts` enumerates installed OpenType and TrueType families from standard platform directories on a blocking worker. The window uses the bundled Inter while loading preferences.
   - `local`: `state.db` tables for sources, project mappings, drafts (comment boxes), preferences and themes.
 - **`crates/engine` — sync & writes:**
   - `sync`: `Scheduler`, `Budget` (primary 30% target + secondary limits + `x-ratelimit-*` headers, [ADR-0004](adr/0004-rate-limit-budget.md)), and Readers for `issues`, `comments`, `project_items` (with free Project probe when spanning pages) and `links`, plus the simulated-day test.
@@ -152,6 +152,6 @@ What is implemented through milestone 5 (details live in module docstrings and t
   - `store/`: pure in-memory store (`loadStore`, `applyFetched`, selectors), serialized fetch queue, and optimistic previews (`edit`) protected against older in-flight fetches ([ADR-0006](adr/0006-ui-reads-from-memory.md)).
   - `screens/`: Sign-in, Sources picker (with Project creation, field mapping menus, auto-add and initial-status controls), virtualized list and board sharing filters and selection, command palette, Appearance, Issue Detail (safe GFM Markdown, inline edit, close/reopen, comments with drafts and `R`), and New Issue dialog (including reopening refused creates).
   - Bulk edits apply one optimistic store update. The engine resolves label names and logins to repository-specific IDs. The UI starts with cached values and requests more options through `repo_issue_options`. Label and assignee cursors advance independently, up to ten pages.
-  - `themes/` & `icons/`: five built-in themes (Ayu Dark default) validated for WCAG AA contrast, custom theme import and editing, independent UI and mono fonts, custom status and priority icons.
+  - `themes/` & `icons/`: nine built-in themes (Pard Dark default; the four Pard ones are generated) validated for WCAG AA contrast, custom theme generation, import and editing, independent UI and mono fonts, custom status and priority icons.
   - `e2e/`: Playwright suite against Vite with mocked Tauri IPC (`ui/e2e/tauri-mock.ts`).
 - **`scripts/proof/`:** Manual proofs run against the real GitHub API (never part of the test suite): sign-in, read issues/comments/Project probe, issue/comment/Project writes, auto-add, and database-matches-site check.

@@ -14,7 +14,7 @@ On top of that, developers who work with coding agents spend the day following w
 
 A desktop client for the whole GitHub work cycle (Issues, Projects, Pull Requests, Actions, Releases and documents). Fast, good-looking and keyboard-first, for a solo developer who works with agents. Runs on Windows, macOS and Linux.
 
-Ayu Dark is the default theme, with more built-in themes and custom themes ([ADR-0009](adr/0009-visual-identity-and-themes.md)).
+Pard Dark is the default theme, with more built-in themes and custom themes ([ADR-0009](adr/0009-visual-identity-and-themes.md)).
 
 At any moment, the app answers two questions: **what is left to do** (issues and Projects) and **what needs my attention now** (a PR to review, a failed check, a stuck run, a pending release).
 
