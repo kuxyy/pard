@@ -10,6 +10,7 @@ import {
   mockIpc,
   ROADMAP,
 } from "./tauri-mock.ts";
+import { settled } from "./motion.ts";
 
 // The app shell (docs/design.md › App shell): one sidebar for every signed-in page, with the
 // shortcuts in tooltips and the sync status at its foot.
@@ -113,6 +114,7 @@ test("a shortcut shows in the tooltip on focus, never inside a sidebar button", 
   await expect(item(page, "Issues")).toBeFocused();
   await expect(tooltip.locator("kbd.key")).toHaveText(["G", "I", "G", "L", "G", "B"]);
   // Inside the window, beside the sidebar.
+  await settled(tooltip);
   const box = await tooltip.boundingBox();
   expect(box?.x).toBeGreaterThanOrEqual(200);
 

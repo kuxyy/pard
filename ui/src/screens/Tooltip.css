@@ -1,18 +1,15 @@
 /*
- * Tooltip (docs/design.md › App shell; Figma 22:2058): 27 px tall, `bg/elevated` with a 0.5 px
- * `border/strong` outline, 4 px corners, the label then its key chips; a long label wraps at
- * 360 px. The popover is the same surface holding several lines.
+ * Tooltip (docs/design.md › App shell; Figma 22:2058): the label then its key chips; a long label
+ * wraps at 360 px. The popover is the same surface holding several lines. Border, background,
+ * colors and motion are `.surface` (base.css › Surfaces and motion).
  */
 .tooltip,
 .popover {
   position: fixed;
   z-index: 40;
   box-sizing: border-box;
-  border: 0.5px solid var(--border-strong);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .tooltip {
@@ -20,14 +17,27 @@
   flex-direction: column;
   justify-content: center;
   gap: 2px;
-  box-shadow: var(--shadow-tooltip);
   min-height: 27px;
   width: max-content;
   max-width: min(360px, calc(100vw - 8px));
   padding: 4px 8px;
-  border-radius: 4px;
   overflow-wrap: anywhere;
   pointer-events: none;
+}
+
+/* Two classes: they win over `.surface` whichever sheet loads first. */
+.tooltip.surface {
+  border-radius: var(--radius-row);
+  box-shadow: var(--shadow-tooltip);
+}
+
+/* In a hover streak the next one is simply there, and the one before is simply gone. */
+.tooltip.surface[data-instant] {
+  transition: none;
+}
+
+body:has(> .tooltip[data-instant][data-state="open"]) > .tooltip[data-state="closed"] {
+  display: none;
 }
 
 .tooltip-line {
@@ -53,8 +63,6 @@
   max-width: min(280px, calc(100vw - 8px));
   max-height: calc(100vh - 56px);
   overflow-y: auto;
-  box-shadow: var(--shadow-menu);
   padding: 8px 10px;
-  border-radius: 6px;
   overflow-wrap: anywhere;
 }

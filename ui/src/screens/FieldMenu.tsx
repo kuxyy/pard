@@ -122,7 +122,7 @@ export function ChoiceMenu<T extends { name: string; id: string | null }>({
   return (
     <div
       ref={root}
-      className="menu field-menu"
+      className="menu field-menu surface"
       role="dialog"
       aria-label={title}
       style={{ top: place.top, left: place.left }}

@@ -89,7 +89,7 @@ export function DisplayMenu({ priorityIcons, onPriorityIcons }: Props) {
         Display
       </button>
       {open && (
-        <div ref={menu} className="menu" role="menu" aria-label="Display" onKeyDown={onMenuKey}>
+        <div ref={menu} className="menu surface" role="menu" aria-label="Display" onKeyDown={onMenuKey}>
           <div className="menu-heading" id="display-priority">
             Priority icons
           </div>

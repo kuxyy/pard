@@ -843,7 +843,7 @@ function PrPopover({
   return createPortal(
     <div
       ref={root}
-      className="menu field-menu pr-popover"
+      className="menu field-menu pr-popover surface"
       role="dialog"
       aria-label={label}
       style={{ top: place.top, left: place.left }}

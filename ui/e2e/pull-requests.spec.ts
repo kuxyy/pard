@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { answer, calls, emit, failure, issueView, mockIpc, tokenRgb } from "./tauri-mock.ts";
+import { settled } from "./motion.ts";
 
 // The PR list and detail (milestone 7), side by side: filter and open by keyboard, collapsible
 // groups, the Overview and Files tabs, the failed step from a linked issue, a refused review that
@@ -830,6 +831,7 @@ test("the checks rollup opens a searchable popover: re-run failing, groups, prov
   const search = popover.getByRole("combobox", { name: "Open pull request checks" });
   await expect(search).toBeFocused();
   await expect(search).toHaveAttribute("placeholder", "Open pull request checks...");
+  await settled(popover);
   const popBox = await popover.boundingBox();
   expect(popBox?.width).toBe(300);
   await expect(popover.locator(".pr-popover-heading")).toHaveText(["1 failed check", "1 running check", "1 successful check"]);
@@ -895,6 +897,7 @@ test("Add reviewer offers the repository's people and any typed login, and the r
   const popover = page.getByRole("dialog", { name: "Add reviewer" });
   const search = popover.getByRole("combobox", { name: "Select people" });
   await expect(search).toBeFocused();
+  await settled(popover);
   expect((await popover.boundingBox())?.width).toBe(300);
   // The one already requested is checked and cannot be picked; the author is not offered.
   await expect(popover.getByRole("option")).toHaveText([/bea$/, /alex$/]);

@@ -55,9 +55,6 @@ export const SCALE_MIGRATION = {
     "src/screens/IssueList.css",
     "src/screens/PullRequests.css",
     "src/screens/Releases.css",
-    "src/screens/Select.css",
-    "src/screens/Tooltip.css",
-    "src/shortcuts/Keys.css",
   ],
   "pard/no-literal-shape": [
     "src/base.css",
@@ -70,8 +67,6 @@ export const SCALE_MIGRATION = {
     "src/screens/IssueList.css",
     "src/screens/PullRequests.css",
     "src/screens/Releases.css",
-    "src/screens/Select.css",
-    "src/screens/Tooltip.css",
   ],
   "pard/no-literal-motion": [
     "src/icons/CheckIcon.css",

@@ -13,6 +13,7 @@ import {
   snap,
 } from "./tauri-mock.ts";
 import { expectHint } from "./tooltip.ts";
+import { settled } from "./motion.ts";
 
 // S and P set the status and priority of an issue in its first chosen Project (docs/prd.md ›
 // Keyboard), shown at once and sent by the engine in the background (ADR-0005).
@@ -76,6 +77,7 @@ test("S on the focused row opens the status menu, and Enter changes the status a
   await expect(menu(page).getByRole("option", { name: "Todo, current value", exact: true })).toHaveText("Todo");
   await expect(menu(page).getByRole("option", { selected: true })).toHaveText("Todo");
   // design.md › Menu with search: 210 px wide, a 36 px search, 32 px options.
+  await settled(menu(page));
   expect((await menu(page).boundingBox())?.width).toBe(210);
   expect((await menu(page).getByRole("combobox").boundingBox())?.height).toBe(36);
   expect((await menuOptions(page).first().boundingBox())?.height).toBe(32);
@@ -159,6 +161,7 @@ test("in the detail, S, P and a click on the value open the menus under the fiel
   await expect(menu(page)).toHaveAttribute("aria-label", "Set priority of kuxyy/pard#1");
   const field = page.getByRole("button", { name: "Priority: P1. Change" });
   const fieldBox = await field.boundingBox();
+  await settled(menu(page));
   const menuBox = await menu(page).boundingBox();
   expect(menuBox && fieldBox && Math.round(menuBox.y - (fieldBox.y + fieldBox.height))).toBe(4);
   await page.keyboard.press("Escape");

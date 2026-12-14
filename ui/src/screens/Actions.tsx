@@ -506,7 +506,7 @@ function ActionMenu({ label, items }: { label: string; items: readonly MenuItem[
         createPortal(
           <div
             ref={menu}
-            className="menu actions-menu"
+            className="menu actions-menu surface"
             role="menu"
             aria-label={label}
             tabIndex={-1}

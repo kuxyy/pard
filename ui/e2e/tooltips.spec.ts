@@ -114,3 +114,48 @@ test("the issue detail toolbar keeps its keys in tooltips", async ({ page }) => 
   await expect(page.getByRole("tooltip").locator("kbd.key")).toHaveText(["Shift", "C"]);
   await shot(page, "issue-detail-toolbar");
 });
+
+test("the first tooltip waits, a neighbour comes at once, and a pause starts over", async ({ page }) => {
+  await start(page);
+  await page.clock.install();
+  await page.clock.pauseAt(Date.now() + 60_000);
+  const tooltip = page.getByRole("tooltip");
+  await sidebar(page, "Inbox").hover();
+  await page.clock.runFor(499);
+  await expect(tooltip).toHaveCount(0);
+  await page.clock.runFor(1);
+  await expect(tooltip).toContainText("Inbox");
+  await expect(tooltip).toHaveCSS("transition-property", "opacity, scale");
+
+  // No time passes on the page's clock: it is there without the delay, and without motion.
+  await sidebar(page, "Releases").hover();
+  await expect(tooltip).toContainText("Releases");
+  await expect(tooltip).toHaveCSS("transition-duration", "0s");
+  // The one before it is not left fading beside it.
+  // Read once, with no retry: a retry would outlast the exit motion it must not have.
+  expect(await page.locator(".tooltip:visible").count()).toBe(1);
+
+  await page.mouse.move(600, 400);
+  await expect(page.locator(".tooltip")).toHaveCount(0);
+  await page.clock.runFor(301);
+  await sidebar(page, "Actions").hover();
+  await page.clock.runFor(499);
+  await expect(tooltip).toHaveCount(0);
+  await page.clock.runFor(1);
+  await expect(tooltip).toContainText("Actions");
+});
+
+test("a tooltip is a small surface with outlined keys in the UI font", async ({ page }) => {
+  await start(page);
+  await sidebar(page, "Inbox").hover();
+  const tooltip = page.getByRole("tooltip");
+  await expect(tooltip).toHaveCSS("border-radius", "8px");
+  await expect(tooltip).toHaveCSS("border-top-width", "1px");
+  await expect(tooltip).toHaveCSS("font-size", "12px");
+  const key = tooltip.locator("kbd.key").first();
+  await expect(key).toHaveCSS("font-family", /^"Inter Variable"/);
+  await expect(key).toHaveCSS("font-size", "12px");
+  await expect(key).toHaveCSS("border-top-width", "1px");
+  await expect(key).toHaveCSS("border-radius", "4px");
+  await expect(key).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+});

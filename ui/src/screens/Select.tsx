@@ -2,6 +2,7 @@ import "./Select.css";
 import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { pressed } from "../shortcuts/registry.ts";
+import { usePresence } from "./use-presence.ts";
 import { flattenOptions, isGroup, placeBox, shownLabel, stepActive, type SelectItem, type SelectOption } from "./select-menu.ts";
 
 interface Props {
@@ -40,6 +41,11 @@ export function Select({ value, options, onChange, className, disabled, id, ...r
   const active = open ? Math.min(at, choices.length - 1) : 0;
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const present = usePresence(open, list);
+  // The option that stays highlighted while the list leaves.
+  const [lastActive, setLastActive] = useState(0);
+  if (open && active !== lastActive) setLastActive(active);
+  const highlighted = open ? active : lastActive;
 
   const show = () => setAt(Math.max(0, selected));
   const close = () => setAt(null);
@@ -64,6 +70,8 @@ export function Select({ value, options, onChange, className, disabled, id, ...r
     );
     menu.style.top = `${top}px`;
     menu.style.left = `${left}px`;
+    // It grows from the trigger: from above it when the list opened there.
+    menu.style.setProperty("--surface-origin", top < from.top ? "left bottom" : "left top");
   }, []);
 
   // After every render: the options may change under an open list.
@@ -126,7 +134,7 @@ export function Select({ value, options, onChange, className, disabled, id, ...r
         data-at={index}
         role="option"
         aria-selected={index === selected}
-        className={index === active ? "select-option active" : "select-option"}
+        className={index === highlighted ? "select-option active" : "select-option"}
         // Movement, not entry: a list scrolled by the arrows slides options under a still cursor.
         onMouseMove={() => setAt(index)}
         onClick={(e) => {
@@ -171,12 +179,14 @@ export function Select({ value, options, onChange, className, disabled, id, ...r
         <span className="select-value">{shownLabel(choices, value)}</span>
         <span className="select-chevron" aria-hidden="true" />
       </button>
-      {open &&
+      {present &&
         createPortal(
           <div
             ref={list}
             id={listId}
-            className="select-menu"
+            className="select-menu surface"
+            data-state={open ? "open" : "closed"}
+            aria-hidden={!open || undefined}
             role="listbox"
             aria-label={rest["aria-label"]}
             aria-labelledby={rest["aria-label"] ? undefined : (rest["aria-labelledby"] ?? triggerId)}

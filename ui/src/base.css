@@ -2222,3 +2222,160 @@ input.checkbox:focus-visible {
   flex: none;
   font-size: 12px;
 }
+
+/*
+ * Surfaces and motion (docs/design.md). The shared recipes for floating surfaces; a component takes
+ * a class and, to leave with motion, `data-state` with use-presence.ts. Everything that moves sits
+ * under `prefers-reduced-motion: no-preference`; with reduced motion, states change at once.
+ */
+
+/* One focus ring. */
+:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 0;
+}
+
+/* Menus, popovers, select lists, tooltips, context menus. Positioning code sets `--surface-origin`. */
+.surface {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-surface);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-menu);
+  transform-origin: var(--surface-origin, center);
+}
+
+.surface[data-state="closed"] {
+  pointer-events: none;
+}
+
+/* The menus of base.css and the screens open away from their trigger's edge. */
+.menu.surface {
+  --surface-origin: top left;
+}
+
+.display .menu.surface {
+  --surface-origin: top right;
+}
+
+/*
+ * A dialog and the scrim behind it, both driven by `data-state`. The scrim is a sibling of the
+ * dialog, not its parent: it is see-through as a whole. No overlay color token exists yet.
+ */
+.scrim {
+  background: var(--bg-app);
+  opacity: 0.6;
+}
+
+.scrim:not([data-state="open"]),
+.dialog:not([data-state="open"]) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* A region that opens and closes in height: the class on the wrapper, one child inside. */
+.collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.collapse > * {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.collapse:not([data-state="open"]) {
+  grid-template-rows: 0fr;
+}
+
+.collapse:not([data-state="open"]) > * {
+  visibility: hidden;
+}
+
+/* The hover highlight comes at once and fades out. */
+.hoverable:hover {
+  background: var(--bg-hover);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .surface {
+    transition:
+      opacity var(--duration-surface-enter-fade) linear,
+      scale var(--duration-surface-enter) var(--ease-spring-enter);
+  }
+
+  /* eslint-disable-next-line css/use-baseline -- WebView2 has it; an engine without it just skips the enter motion */
+  @starting-style {
+    .surface {
+      opacity: 0;
+      scale: var(--scale-from-surface);
+    }
+  }
+
+  .surface[data-state="closed"] {
+    opacity: 0;
+    scale: var(--scale-from-surface);
+    transition:
+      opacity var(--duration-surface-exit) var(--ease-spring-exit),
+      scale var(--duration-surface-exit) var(--ease-spring-exit);
+  }
+
+  /* The command palette leaves a step smaller than a menu. */
+  .surface.palette[data-state="closed"] {
+    scale: var(--scale-from-command);
+  }
+
+  .dialog {
+    transition:
+      opacity var(--duration-dialog) var(--ease-spring-dialog),
+      scale var(--duration-dialog) var(--ease-spring-dialog);
+  }
+
+  .dialog:not([data-state="open"]) {
+    scale: var(--scale-from-dialog);
+  }
+
+  .scrim {
+    transition: opacity var(--duration-scrim-enter) var(--ease-out-quad);
+  }
+
+  .scrim:not([data-state="open"]) {
+    transition-duration: var(--duration-scrim-exit);
+  }
+
+  /* eslint-disable-next-line css/use-baseline -- WebView2 has it; an engine without it just skips the enter motion */
+  @starting-style {
+    .dialog[data-state="open"] {
+      opacity: 0;
+      scale: var(--scale-from-dialog);
+    }
+
+    .scrim[data-state="open"] {
+      opacity: 0;
+    }
+  }
+
+  .collapse {
+    transition: grid-template-rows var(--duration-collapse) var(--ease-spring-collapse);
+  }
+
+  /* Visibility flips at the end of the way closed, and at the start of the way open. */
+  .collapse > * {
+    transition: visibility var(--duration-collapse);
+  }
+
+  .hoverable:not(:hover) {
+    transition: background-color var(--speed-fade-out) var(--ease-out-quad);
+  }
+
+  /* An engine without `linear()` takes the nearest cubic-bezier for the springs. */
+  /* eslint-disable-next-line pard/no-literal-motion -- a feature query names the function; it times nothing */
+  @supports not (transition-timing-function: linear(0, 1)) {
+    .surface,
+    .surface[data-state="closed"],
+    .dialog,
+    .collapse {
+      transition-timing-function: var(--ease-out-cubic);
+    }
+  }
+}

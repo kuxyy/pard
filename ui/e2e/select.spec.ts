@@ -1,7 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { EMPTY_SNAPSHOT, issueView, mockIpc } from "./tauri-mock.ts";
+import { settled } from "./motion.ts";
 import { openSelect, pickOption } from "./select.ts";
 import { THEMES, rgb } from "./themes.ts";
+
+const ayu = THEMES[0] as (typeof THEMES)[number];
 
 // <Select> (docs/design.md › Select): the themed drop-down, on the issue list's filters.
 
@@ -171,4 +174,129 @@ test("in the new-issue form, the keys an open list takes never reach the form", 
   await expect(list).toHaveCount(0);
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await expect(repo).toBeFocused();
+});
+
+/**
+ * Records the transitions each select list starts, one frame after it appears and one frame after
+ * it is told to close: read from the page, so nothing races the 140–270 ms motion.
+ */
+async function recordListMotion(page: Page) {
+  await page.evaluate(() => {
+    const log: string[] = [];
+    Object.assign(window, { listMotion: log });
+    const record = (list: Element) => {
+      const state = list.getAttribute("data-state");
+      requestAnimationFrame(() => {
+        for (const motion of list.getAnimations()) {
+          const property = (motion as CSSTransition).transitionProperty;
+          const frames = (motion.effect as KeyframeEffect).getKeyframes();
+          log.push(`${state} ${property} ${String(frames[0]?.[property])} to ${String(frames.at(-1)?.[property])}`);
+        }
+      });
+    };
+    new MutationObserver((changes) => {
+      for (const change of changes) {
+        const nodes = change.type === "childList" ? change.addedNodes : [change.target];
+        for (const node of nodes) if (node instanceof Element && node.matches(".select-menu")) record(node);
+      }
+    }).observe(document.body, { subtree: true, childList: true, attributeFilter: ["data-state"] });
+  });
+}
+
+const listMotion = (page: Page) => page.evaluate(() => (window as unknown as { listMotion: string[] }).listMotion.sort());
+
+test("the list enters and leaves with the surface motion", async ({ page }) => {
+  await start(page);
+  await recordListMotion(page);
+  await labelFilter(page).focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => listMotion(page)).toEqual(["open opacity 0 to 1", "open scale 0.98 to none"]);
+  await expect(menu(page)).toHaveCSS("transform-origin", "0px 0px");
+  await expect(menu(page)).toHaveCSS("border-radius", "12px");
+
+  await settled(menu(page));
+  await page.keyboard.press("Escape");
+  // Where each starts is wherever the list was; where it ends is the recipe.
+  await expect
+    .poll(async () => (await listMotion(page)).filter((m) => m.startsWith("closed")).map((m) => m.replace(/ \S+ to /, " to ")))
+    .toEqual(["closed opacity to 0", "closed scale to 0.98"]);
+  // Gone from the DOM once the exit ended.
+  await expect(page.locator(".select-menu")).toHaveCount(0);
+});
+
+test("with reduced motion the list comes and goes at once", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await start(page);
+  await recordListMotion(page);
+  await labelFilter(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(menu(page)).toHaveCSS("transition-duration", "0s");
+  await expect(menu(page)).toHaveCSS("opacity", "1");
+  await expect(menu(page)).toHaveCSS("scale", "none");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".select-menu")).toHaveCount(0);
+  expect(await listMotion(page)).toEqual([]);
+});
+
+test("a focused control has one ring: 1 px of accent, on the edge", async ({ page }) => {
+  await start(page);
+  // A control with no rule of its own, reached by keyboard.
+  await page.evaluate(() => {
+    const probe = document.createElement("button");
+    probe.id = "ring-probe";
+    probe.textContent = "probe";
+    document.body.prepend(probe);
+  });
+  await page.keyboard.press("Shift");
+  const probe = page.locator("#ring-probe");
+  await probe.focus();
+  await expect(probe).toHaveCSS("outline", `1px solid ${rgb(ayu.colors.accent)}`);
+  await expect(probe).toHaveCSS("outline-offset", "0px");
+});
+
+/** What each shared recipe of base.css resolves to on a bare element, open or closed. */
+function recipes(page: Page) {
+  return page.evaluate(() => {
+    const read = (className: string, state: string) => {
+      const probe = document.createElement("div");
+      probe.className = className;
+      probe.dataset.state = state;
+      document.body.append(probe);
+      // Past its own enter transition, if it has one: the resting values.
+      for (const motion of probe.getAnimations()) motion.finish();
+      const style = getComputedStyle(probe);
+      const found = {
+        transition: `${style.transitionProperty} / ${style.transitionDuration}`,
+        opacity: style.opacity,
+        scale: style.scale,
+        rows: style.gridTemplateRows,
+      };
+      probe.remove();
+      return found;
+    };
+    return {
+      palette: read("surface palette", "closed"),
+      dialog: read("dialog", "closed"),
+      openScrim: read("scrim", "open"),
+      closedScrim: read("scrim", "closed"),
+      collapse: read("collapse", "closed"),
+      hover: read("hoverable", "open"),
+    };
+  });
+}
+
+test("the shared recipes move as measured, and not at all with reduced motion", async ({ page }) => {
+  await start(page);
+  const moving = await recipes(page);
+  expect(moving.palette).toMatchObject({ scale: "0.96", opacity: "0" });
+  expect(moving.dialog).toMatchObject({ transition: "opacity, scale / 0.3s, 0.3s", scale: "0.95", opacity: "0" });
+  expect(moving.openScrim).toMatchObject({ transition: "opacity / 0.4s", opacity: "0.6" });
+  expect(moving.closedScrim).toMatchObject({ transition: "opacity / 0.28s", opacity: "0" });
+  expect(moving.collapse).toMatchObject({ transition: "grid-template-rows / 0.19s", rows: "0px" });
+  expect(moving.hover.transition).toBe("background-color / 0.15s");
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const still = await recipes(page);
+  for (const [name, found] of Object.entries(still)) expect(found.transition, name).toBe("all / 0s");
+  expect(still.dialog).toMatchObject({ scale: "none", opacity: "0" });
 });
