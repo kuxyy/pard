@@ -15,6 +15,10 @@ import { shortcutsModule } from "./eslint/shortcuts-module.js";
 import { shortcutInTooltip } from "./eslint/shortcut-in-tooltip.js";
 import { noNativeTitle } from "./eslint/no-native-title.js";
 import { noNativeSelect } from "./eslint/no-native-select.js";
+import { noLiteralType } from "./eslint/no-literal-type.js";
+import { noLiteralShape } from "./eslint/no-literal-shape.js";
+import { noLiteralMotion } from "./eslint/no-literal-motion.js";
+import { monoOnlyForCode } from "./eslint/mono-only-for-code.js";
 
 const pard = {
   rules: {
@@ -31,7 +35,60 @@ const pard = {
     "shortcut-in-tooltip": shortcutInTooltip,
     "no-native-title": noNativeTitle,
     "no-native-select": noNativeSelect,
+    "no-literal-type": noLiteralType,
+    "no-literal-shape": noLiteralShape,
+    "no-literal-motion": noLiteralMotion,
+    "mono-only-for-code": monoOnlyForCode,
   },
+};
+
+// Migration to scale tokens (docs/design.md); Wave 2 removes these entries.
+export const SCALE_MIGRATION = {
+  "pard/no-literal-type": [
+    "src/base.css",
+    "src/screens/Actions.css",
+    "src/screens/AppShell.css",
+    "src/screens/Appearance.css",
+    "src/screens/CommandPalette.css",
+    "src/screens/Inbox.css",
+    "src/screens/IssueBoard.css",
+    "src/screens/IssueList.css",
+    "src/screens/PullRequests.css",
+    "src/screens/Releases.css",
+    "src/screens/Select.css",
+    "src/screens/Tooltip.css",
+    "src/shortcuts/Keys.css",
+  ],
+  "pard/no-literal-shape": [
+    "src/base.css",
+    "src/screens/Actions.css",
+    "src/screens/AppShell.css",
+    "src/screens/Appearance.css",
+    "src/screens/CommandPalette.css",
+    "src/screens/Inbox.css",
+    "src/screens/IssueBoard.css",
+    "src/screens/IssueList.css",
+    "src/screens/PullRequests.css",
+    "src/screens/Releases.css",
+    "src/screens/Select.css",
+    "src/screens/Tooltip.css",
+  ],
+  "pard/no-literal-motion": [
+    "src/icons/CheckIcon.css",
+    "src/screens/AppShell.css",
+    "src/screens/IssueBoard.css",
+    "src/screens/IssueList.css",
+  ],
+  "pard/mono-only-for-code": [
+    "src/screens/Actions.css",
+    "src/screens/AppShell.css",
+    "src/screens/Appearance.css",
+    "src/screens/CommandPalette.css",
+    "src/screens/IssueBoard.css",
+    "src/screens/IssueList.css",
+    "src/screens/PullRequests.css",
+    "src/screens/Releases.css",
+  ],
 };
 
 const IPC_MESSAGE =
@@ -87,6 +144,18 @@ export default tseslint.config(
     files: ["**/*.css"],
     ignores: ["src/base.css"],
     rules: { "pard/scrollbar-styles": "error" },
+  },
+  // Design rule: type, corners, elevation, motion and monospace only through src/themes/scale.css
+  // and the utilities of src/base.css, the one place for monospace and relative sizes.
+  ...Object.entries(SCALE_MIGRATION).map(([rule, migrating]) => ({
+    files: ["**/*.css"],
+    ignores: ["src/themes/**", ...(rule === "pard/mono-only-for-code" ? ["src/base.css"] : []), ...migrating],
+    rules: { [rule]: "error" },
+  })),
+  {
+    files: ["src/base.css"],
+    ignores: SCALE_MIGRATION["pard/no-literal-type"],
+    rules: { "pard/no-literal-type": ["error", { relativeSizes: true }] },
   },
   // Architecture rule 5 & offline tests: UI source and unit tests never call the network or Node I/O.
   {

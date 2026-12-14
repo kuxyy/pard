@@ -67,8 +67,9 @@ test("applyAppearance sets all 29 color tokens, independent fonts and colorSchem
   assert.equal(vars.get("--font-mono"), DEFAULT_FONTS["font/mono"]);
 });
 
-test("formatFontStack sanitizes CSS-breaking characters and falls back to bundled Geist", () => {
+test("formatFontStack sanitizes CSS-breaking characters and falls back to the bundled fonts", () => {
   assert.equal(formatFontStack(null, "ui"), DEFAULT_FONTS["font/ui"]);
+  assert.match(DEFAULT_FONTS["font/ui"], /^"Inter Variable", /);
   assert.equal(formatFontStack("   ", "mono"), DEFAULT_FONTS["font/mono"]);
   assert.equal(
     formatFontStack('JetBrains Mono; } body { color: red', "mono"),

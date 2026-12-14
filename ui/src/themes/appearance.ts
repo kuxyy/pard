@@ -129,7 +129,7 @@ export function sanitizeFontName(font: string | null | undefined): string | null
   return cleaned.length > 0 ? cleaned : null;
 }
 
-/** Builds a CSS font-family value, falling back to the bundled Geist / Geist Mono stack. */
+/** Builds a CSS font-family value, falling back to the bundled Inter / Geist Mono stack. */
 export function formatFontStack(font: string | null | undefined, kind: "ui" | "mono"): string {
   const fallback = kind === "ui" ? DEFAULT_FONTS["font/ui"] : DEFAULT_FONTS["font/mono"];
   const cleaned = sanitizeFontName(font);

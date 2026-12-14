@@ -1,6 +1,9 @@
 /* Colors and fonts come only from the token variables set by applyTheme (src/themes/tokens.ts). */
+@import "@fontsource-variable/inter/opsz.css";
+@import "@fontsource-variable/inter/opsz-italic.css";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
+@import "./themes/scale.css";
 
 html,
 body,
@@ -13,9 +16,13 @@ body {
   background: var(--bg-app);
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 15px;
-  line-height: 22px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
+  letter-spacing: var(--type-ui-tracking);
+  font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 /* Type scale (docs/design.md › Typography). */
@@ -36,6 +43,42 @@ body {
 .mono {
   font-family: var(--font-mono);
 }
+
+/*
+ * Type utilities. Monospace means code or git, and only these classes (and this file) use it
+ * (ESLint `pard/mono-only-for-code`). Ids and aligned numbers stay in the UI font.
+ */
+.code {
+  font-family: var(--font-mono);
+  font-size: 0.9375em;
+}
+
+.code-block {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+}
+
+.sha,
+.branch,
+.diff {
+  font-family: var(--font-mono);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-ui-multiline-line);
+}
+
+.id {
+  font-family: var(--font-ui);
+  font-feature-settings: var(--features-id);
+  font-size: var(--type-id-size);
+  line-height: var(--type-id-line);
+  font-weight: var(--type-id-weight);
+  letter-spacing: var(--type-id-tracking);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+/* End of type utilities. */
 
 .secondary {
   color: var(--text-secondary);

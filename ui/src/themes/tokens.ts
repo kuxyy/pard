@@ -69,9 +69,9 @@ export const BUILT_IN_THEMES: readonly ThemeFile[] = [
 
 export const DEFAULT_THEME: ThemeFile = ayuDark as ThemeFile;
 
-/** The two font tokens. Bundled defaults: Geist and Geist Mono (see fonts.css). */
+/** The two font tokens. Bundled defaults: Inter and Geist Mono (imported by base.css). */
 export const DEFAULT_FONTS = {
-  "font/ui": '"Geist Variable", system-ui, sans-serif',
+  "font/ui": '"Inter Variable", "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif',
   "font/mono": '"Geist Mono Variable", ui-monospace, monospace',
 } as const;
 

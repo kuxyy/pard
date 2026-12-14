@@ -56,9 +56,17 @@ type ModalMode =
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-/** A font menu: the bundled default (an empty value), then the installed fonts. */
-function fontChoices(bundled: string, installed: readonly string[]): SelectGroup[] {
-  const groups = [{ label: "Bundled", options: [{ value: "", label: bundled }] }];
+/** The bundled choices of each font menu; the empty value is the default. */
+const BUNDLED_UI_FONTS = [
+  { value: "", label: "Inter (bundled default)" },
+  { value: "Geist Variable", label: "Geist" },
+];
+const BUNDLED_MONO_FONTS = [{ value: "", label: "Geist Mono (bundled default)" }];
+
+/** A font menu: the bundled fonts, then the installed ones. */
+function fontChoices(bundled: SelectGroup["options"], systemFonts: readonly string[]): SelectGroup[] {
+  const installed = systemFonts.filter((font) => !bundled.some((option) => option.value === font));
+  const groups = [{ label: "Bundled", options: bundled }];
   if (installed.length === 0) return groups;
   return [...groups, { label: "Installed system fonts", options: installed.map((font) => ({ value: font, label: font })) }];
 }
@@ -74,7 +82,7 @@ function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
  * Appearance settings modal (ADR-0009, docs/design.md).
  * Lets users pick among five built-in Ayu/Gruvbox themes, duplicate and edit all 28 semantic
  * tokens with live preview and safe cancel, import validated theme JSON, and choose UI and
- * mono fonts independently from bundled Geist or installed system fonts.
+ * mono fonts independently from the bundled fonts or installed system fonts.
  */
 export function Appearance({
   open,
@@ -612,7 +620,7 @@ function OpenAppearance({
                   <div>
                     <h3 className="appearance-section-title">Typography</h3>
                     <span className="appearance-section-meta">
-                      Choose UI and monospace fonts independently from bundled Geist or installed system fonts.
+                      Choose UI and monospace fonts independently from bundled or installed system fonts.
                     </span>
                   </div>
                 </div>
@@ -629,7 +637,7 @@ function OpenAppearance({
                           className="appearance-card-action"
                           onClick={() => setDraft((prev) => ({ ...prev, ui_font: null }))}
                         >
-                          Reset to Geist
+                          Reset to Inter
                         </button>
                       )}
                     </div>
@@ -638,7 +646,7 @@ function OpenAppearance({
                       className="appearance-select"
                       value={draft.ui_font ?? ""}
                       onChange={(value) => setDraft((prev) => ({ ...prev, ui_font: value === "" ? null : value }))}
-                      options={fontChoices("Geist (bundled default)", uiFontOptions)}
+                      options={fontChoices(BUNDLED_UI_FONTS, uiFontOptions)}
                     />
                   </div>
 
@@ -662,7 +670,7 @@ function OpenAppearance({
                       className="appearance-select"
                       value={draft.mono_font ?? ""}
                       onChange={(value) => setDraft((prev) => ({ ...prev, mono_font: value === "" ? null : value }))}
-                      options={fontChoices("Geist Mono (bundled default)", monoFontOptions)}
+                      options={fontChoices(BUNDLED_MONO_FONTS, monoFontOptions)}
                     />
                   </div>
                 </div>
