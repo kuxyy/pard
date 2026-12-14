@@ -490,8 +490,8 @@ test("the detail shows the issue's comments below the description, oldest first"
   await expect(comments.nth(0).locator("img:not(.avatar)")).not.toHaveAttribute("onerror");
   await expect(comments.nth(0).locator("script, style")).toHaveCount(0);
   expect(await page.evaluate(() => (window as { __ranHtml?: boolean }).__ranHtml)).toBeUndefined();
-  // Colors only from tokens: the comment sits on the panel background.
-  expect(await comments.nth(0).evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(await tokenRgb(page, "--bg-panel"));
+  // Colors only from tokens: the comment is a card, raised over the content panel.
+  expect(await comments.nth(0).evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(await tokenRgb(page, "--bg-elevated"));
   await section.scrollIntoViewIfNeeded();
   await snap(page, "test-results/issue-detail-comments.png");
 

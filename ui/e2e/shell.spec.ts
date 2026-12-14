@@ -31,6 +31,9 @@ test("the shell starts in Pard Dark with Inter and the header from the engine", 
   // document.fonts.check() answers true for a family that was never registered, so look for
   // the bundled faces themselves and require that they loaded.
   const loaded = await page.evaluate(async () => {
+    // Nothing on this screen is code, so the mono face is asked for by name: an unbundled one
+    // would not load.
+    await document.fonts.load('13px "Geist Mono Variable"');
     await document.fonts.ready;
     const families = [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family);
     return [...new Set(families.map((f) => f.replaceAll('"', "")))].sort();

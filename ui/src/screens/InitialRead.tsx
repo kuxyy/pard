@@ -10,7 +10,7 @@ export function InitialRead({ reads }: { reads: InitialReadView[] }) {
         return (
           <li key={r.what} className="initial-read-row">
             <span className="initial-read-what">{r.what}</span>
-            <span className="secondary mono">{initialReadText(r)}</span>
+            <span className="secondary num">{initialReadText(r)}</span>
             <span
               className="meter"
               role="progressbar"

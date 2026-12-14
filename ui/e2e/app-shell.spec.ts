@@ -9,6 +9,7 @@ import {
   itemView,
   mockIpc,
   ROADMAP,
+  tokenRgb,
 } from "./tauri-mock.ts";
 import { settled } from "./motion.ts";
 
@@ -97,6 +98,57 @@ test("the board and the detail are still Issues, and G L goes back to the list",
   await page.keyboard.press("Enter");
   await expect(page.locator(".issue-detail")).toBeVisible();
   await expect(current(page)).toHaveText("Issues");
+});
+
+/** What the browser computes for `property: var(token)`, so a test names the token, not a value. */
+async function computedFor(page: Page, property: string, token: string): Promise<string> {
+  return page.evaluate(
+    ([property, token]) => {
+      const probe = document.createElement("div");
+      probe.style.setProperty(property as string, `var(${token})`);
+      document.body.append(probe);
+      const value = getComputedStyle(probe).getPropertyValue(property as string);
+      probe.remove();
+      return value;
+    },
+    [property, token],
+  );
+}
+
+test("the content is a card inset in the window, and the sidebar has no divider", async ({ page }) => {
+  await start(page);
+  const card = page.locator(".app-main");
+  const inset = await computedFor(page, "margin-top", "--layout-panel-inset");
+  for (const side of ["top", "right", "bottom"]) await expect(card).toHaveCSS(`margin-${side}`, inset);
+  await expect(card).toHaveCSS("margin-left", "0px");
+  await expect(card).toHaveCSS("border-radius", await computedFor(page, "border-radius", "--radius-surface"));
+  await expect(card).toHaveCSS("border-top-width", "1px");
+  await expect(card).toHaveCSS("border-top-color", await tokenRgb(page, "--border-subtle"));
+  await expect(card).toHaveCSS("background-color", await tokenRgb(page, "--bg-panel"));
+  await expect(card).toHaveCSS("box-shadow", await computedFor(page, "box-shadow", "--shadow-raised"));
+  // The window shows behind the sidebar, with nothing between them; the hint bar is in the card.
+  await expect(sidebar(page)).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(sidebar(page)).toHaveCSS("border-right-width", "0px");
+  await expect(card.locator(".hint-bar")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(card.locator(".hint-bar")).toHaveCSS("border-top-width", "0px");
+});
+
+test("sidebar items are muted, the current one neutral and primary, and hover is neutral", async ({ page }) => {
+  await start(page);
+  const inbox = item(page, "Inbox");
+  const issues = item(page, "Issues");
+  await expect(inbox).toHaveCSS("height", await computedFor(page, "height", "--size-sidebar-item"));
+  await expect(inbox).toHaveCSS("border-radius", await computedFor(page, "border-radius", "--radius-row"));
+  await expect(inbox).toHaveCSS("font-weight", await computedFor(page, "font-weight", "--type-ui-strong-weight"));
+  await expect(inbox).toHaveCSS("color", await tokenRgb(page, "--text-muted"));
+  await expect(issues).toHaveCSS("color", await tokenRgb(page, "--text-primary"));
+  const active = await tokenRgb(page, "--bg-active");
+  await expect(issues).toHaveCSS("background-color", active);
+
+  await inbox.hover();
+  await expect(inbox).toHaveCSS("background-color", await tokenRgb(page, "--bg-hover"));
+  await issues.hover();
+  await expect(issues).toHaveCSS("background-color", active);
 });
 
 test("a shortcut shows in the tooltip on focus, never inside a sidebar button", async ({ page }) => {

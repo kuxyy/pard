@@ -61,7 +61,7 @@ export const ALPHA_TOKENS: ReadonlySet<ColorToken> = new Set(["overlay"]);
  * Elevation (docs/design.md › Shadows). A shadow is not part of a theme file and not editable: a
  * theme takes its family's, light or dark, so imported and custom themes always have one.
  */
-export const SHADOW_TOKENS = ["shadow/raised", "shadow/tooltip", "shadow/menu", "shadow/dialog"] as const;
+export const SHADOW_TOKENS = ["shadow/raised", "shadow/tooltip", "shadow/menu", "shadow/dialog", "shadow/ring"] as const;
 
 export type ShadowToken = (typeof SHADOW_TOKENS)[number];
 
