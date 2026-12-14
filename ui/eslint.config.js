@@ -42,24 +42,13 @@ const pard = {
   },
 };
 
-// Migration to scale tokens (docs/design.md); Wave 2 removes these entries.
-export const SCALE_MIGRATION = {
-  "pard/no-literal-type": [
-    "src/screens/Appearance.css",
-    "src/screens/CommandPalette.css",
-    "src/screens/Inbox.css",
-  ],
-  "pard/no-literal-shape": [
-    "src/screens/Appearance.css",
-    "src/screens/CommandPalette.css",
-    "src/screens/Inbox.css",
-  ],
-  "pard/no-literal-motion": [],
-  "pard/mono-only-for-code": [
-    "src/screens/Appearance.css",
-    "src/screens/CommandPalette.css",
-  ],
-};
+// The scale lints: every CSS file outside src/themes/ uses the tokens of src/themes/scale.css.
+export const SCALE_RULES = [
+  "pard/no-literal-type",
+  "pard/no-literal-shape",
+  "pard/no-literal-motion",
+  "pard/mono-only-for-code",
+];
 
 const IPC_MESSAGE =
   "Call the engine and listen to events through the generated bindings in src/ipc/ (architecture rule 4).";
@@ -117,14 +106,13 @@ export default tseslint.config(
   },
   // Design rule: type, corners, elevation, motion and monospace only through src/themes/scale.css
   // and the utilities of src/base.css, the one place for monospace and relative sizes.
-  ...Object.entries(SCALE_MIGRATION).map(([rule, migrating]) => ({
+  ...SCALE_RULES.map((rule) => ({
     files: ["**/*.css"],
-    ignores: ["src/themes/**", ...(rule === "pard/mono-only-for-code" ? ["src/base.css"] : []), ...migrating],
+    ignores: ["src/themes/**", ...(rule === "pard/mono-only-for-code" ? ["src/base.css"] : [])],
     rules: { [rule]: "error" },
   })),
   {
     files: ["src/base.css"],
-    ignores: SCALE_MIGRATION["pard/no-literal-type"],
     rules: { "pard/no-literal-type": ["error", { relativeSizes: true }] },
   },
   // Architecture rule 5 & offline tests: UI source and unit tests never call the network or Node I/O.

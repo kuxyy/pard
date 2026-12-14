@@ -661,8 +661,8 @@ export function IssueList({
 
   return (
     <>
-    {palette && <CommandPalette
-      open
+    <CommandPalette
+      open={palette}
       onClose={onClosePalette}
       context={{
         screen: covered ? "detail" : board ? "board" : "list",
@@ -719,7 +719,7 @@ export function IssueList({
         onOpenAppearance: onAppearance,
         onSignOut,
       }}
-    />}
+    />
     {/* Covered, not unmounted: `visibility: hidden` keeps the scroll and the row heights, and takes
     // the list out of the focus order and the accessibility tree. */}
     <section

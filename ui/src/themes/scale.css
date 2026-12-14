@@ -146,3 +146,9 @@
   --ease-pulse: cubic-bezier(0.42, 0, 0.58, 1); /* there and back, for the pulse */
   --size-context-menu: 190px; /* width of a row's context menu */
 }
+
+/* Wave 2 additions */
+:root {
+  --size-palette-input: 40px; /* The command palette's search row */
+  --size-palette-option: 46px; /* A command palette option */
+}

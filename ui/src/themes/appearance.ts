@@ -1,5 +1,5 @@
 // Appearance state, validation, JSON import, font stacks and live application (ADR-0009).
-import type { AppearanceView_Serialize, UserThemeView } from "../ipc/bindings.ts";
+import type { AppearanceView_Serialize, UserThemeView_Serialize } from "../ipc/bindings.ts";
 
 import {
   BUILT_IN_THEMES,
@@ -13,8 +13,10 @@ import {
 } from "./tokens.ts";
 import { auditTheme, isValidColor, type ThemeAudit } from "./contrast.ts";
 import { deriveMissingTokens } from "./derive.ts";
+import { readGenerator, type CustomTheme } from "./generator-editor.ts";
 
-export type { UserThemeView };
+export type { CustomTheme };
+export type UserThemeView = UserThemeView_Serialize;
 export type AppearanceView = AppearanceView_Serialize;
 
 export const DEFAULT_APPEARANCE: AppearanceView = {
@@ -163,16 +165,18 @@ export function auditUserTheme(theme: UserThemeView): ThemeAudit {
   return { valid: problems.length === 0, problems };
 }
 
-/** Normalizes a validated theme into a clean `ThemeFile` containing only canonical tokens. */
-function normalizeTheme(theme: UserThemeView): ThemeFile {
+/** Normalizes a validated theme into a clean `CustomTheme` containing only canonical tokens. */
+function normalizeTheme(theme: UserThemeView): CustomTheme {
   const colors: Record<string, string> = {};
   for (const token of COLOR_TOKENS) {
     colors[token] = (theme.colors[token] as string).toUpperCase();
   }
+  const generator = readGenerator(theme.generator);
   return {
     name: theme.name.trim(),
     kind: theme.kind as "light" | "dark",
     colors,
+    ...(generator && { generator }),
   };
 }
 
@@ -194,7 +198,7 @@ export interface ResolvedAppearance {
   theme: ThemeFile;
   uiFont: string;
   monoFont: string;
-  validUserThemes: ThemeFile[];
+  validUserThemes: CustomTheme[];
   rejectedThemes: RejectedStoredTheme[];
 }
 
@@ -205,7 +209,7 @@ export interface ResolvedAppearance {
  */
 export function resolveAppearance(appearance: AppearanceView | null | undefined): ResolvedAppearance {
   const raw = appearance ?? DEFAULT_APPEARANCE;
-  const validUserThemes: ThemeFile[] = [];
+  const validUserThemes: CustomTheme[] = [];
   const rejectedThemes: RejectedStoredTheme[] = [];
   const seenCustomNames = new Set<string>();
 
@@ -311,21 +315,16 @@ export function themeToCssVars(
   return vars;
 }
 
-/** Creates a unique copy of `source` suitable for opening directly in the theme editor. */
-export function duplicateTheme(source: ThemeFile, existingNames: ReadonlySet<string>): ThemeFile {
+/** `base`, numbered until no built-in or custom theme has the name. */
+export function uniqueThemeName(base: string, existingNames: ReadonlySet<string>): string {
   const taken = new Set([...BUILT_IN_NAMES_LOWER, ...Array.from(existingNames, (n) => n.trim().toLowerCase())]);
-  const base = `${source.name} Copy`;
   let name = base;
   let suffix = 2;
   while (taken.has(name.toLowerCase())) {
     name = `${base} ${suffix}`;
     suffix += 1;
   }
-  return {
-    name,
-    kind: source.kind,
-    colors: { ...source.colors },
-  };
+  return name;
 }
 
 export type ThemeImportResult =

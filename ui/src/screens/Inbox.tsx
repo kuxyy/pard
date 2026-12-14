@@ -487,7 +487,7 @@ function InboxRow({
       <span className="inbox-text">
         <span className="inbox-subject">
           <span className="inbox-repo">{item.repo}</span>
-          {subject !== "" && <span className="inbox-number"> {subject}</span>}
+          {subject !== "" && <span className="inbox-number id"> {subject}</span>}
         </span>
         <span className="inbox-title-line">
           <Tooltip label={item.title} truncated>
@@ -505,7 +505,7 @@ function InboxRow({
         {(trigger) => (
           <span className="inbox-people" {...trigger}>
             {people.map((person) => (
-              <Avatar key={person.login} assignee={person} size={20} />
+              <Avatar key={person.login} assignee={person} size={18} />
             ))}
           </span>
         )}
@@ -513,7 +513,7 @@ function InboxRow({
       <span className="inbox-when">
         <Tooltip label={fullTime(item.event_time)}>
           {(trigger) => (
-            <span className="inbox-age" {...trigger}>
+            <span className="inbox-age num" {...trigger}>
               {age}
             </span>
           )}
@@ -560,7 +560,7 @@ function RowAction({
       {(trigger) => (
         <button
           type="button"
-          className="inbox-action"
+          className="inbox-action hoverable"
           tabIndex={-1}
           aria-label={label}
           onMouseDown={(e) => e.preventDefault()}

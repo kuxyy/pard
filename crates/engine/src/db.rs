@@ -524,6 +524,9 @@ const STATE_MIGRATIONS: &[&str] = &[
         row_key TEXT PRIMARY KEY,
         done_revision TEXT NOT NULL
     ) STRICT;",
+    // What a generated theme was generated from, as JSON; NULL for a theme written color by
+    // color, which every theme saved before this column is.
+    "ALTER TABLE theme ADD COLUMN generator TEXT;",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").
@@ -1029,6 +1032,43 @@ mod tests {
             assert_eq!(sources, 2);
             assert_eq!(queue_row, ("{\"kind\":\"test\"}".to_string(), 0, 0));
         }
+    }
+
+    /// A theme saved before generated themes existed stays as it was: same colors, no inputs.
+    #[test]
+    fn a_theme_saved_before_the_generator_migrates_without_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = STATE_MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("ADD COLUMN generator"))
+            .unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.db")).unwrap();
+            configure(&conn, Durability::Full).unwrap();
+            for sql in STATE_MIGRATIONS.iter().take(before) {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as i64)
+                .unwrap();
+            conn.execute(
+                "INSERT INTO theme (position, name, kind, colors)
+                 VALUES (0, 'Night', 'dark', '{\"bg/app\":\"#10141C\"}')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let storage = Storage::open(dir.path()).unwrap();
+        let themes = crate::local::appearance::load(&storage.state)
+            .unwrap()
+            .themes;
+        assert_eq!(themes.len(), 1);
+        assert_eq!(themes[0].name, "Night");
+        assert_eq!(
+            themes[0].colors.get("bg/app").map(String::as_str),
+            Some("#10141C")
+        );
+        assert_eq!(themes[0].generator, None);
     }
 
     #[test]

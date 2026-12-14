@@ -82,7 +82,7 @@ For people coming from Linear: where each concept lives on GitHub. A Linear team
 10. **Actions.** Filtered runs list (`Workflow`, `Event`, `Status`, `Branch`, `Actor`) with animated active icons, PR-matched subtitles, branch pills, timestamps and durations. Opening a run switches to a two-pane view: jobs on the left, and the selected job's bordered steps card with durations and expandable failed-step log tail on the right. Actions: re-run (all or only the failed jobs), cancel and trigger a workflow with `workflow_dispatch`, filling in its inputs.
 11. **Releases.** Releases and tags per repository, with what went in since the last one (PRs and closed issues). Actions: create a draft from a tag or a milestone, generate notes with GitHub, edit and publish.
 12. **Documents.** The tree of Markdown files in a chosen folder of each repository (default `docs/`). Opens straight into the rich editor: the Markdown is rendered and edited in place, with headings, lists, tables, code, links and issue mentions (`#123`). The draft is saved to disk on every keystroke; sending it to GitHub makes a commit. Full-text search across all documents.
-13. **Settings.** Sign-in, chosen repositories and Projects, theme (pick, duplicate, edit, import), UI font and mono font, sync status and rate-limit usage.
+13. **Settings.** Sign-in, chosen repositories and Projects, theme (pick, create, duplicate, edit, import), UI font and mono font, sync status and rate-limit usage.
 
 Sources are picked from a list of the repositories and Projects the account can reach, with nothing chosen by default.
 
@@ -118,7 +118,7 @@ Single-letter keys, following the conventions keyboard-driven issue trackers alr
 - `X` toggles the focused issue. Shift with up/down, J/K or a click extends a range. Esc clears the selection. The palette can select every filtered issue, including rows outside the viewport.
 - Bulk status and priority changes match each Project's own option by name, then by meaning when unambiguous. The app reports skipped issues. Shift+C closes open issues in a mixed selection and reopens an all-closed selection.
 - Label and assignee menus show shared options. Picking an option present on every selected issue removes it. Otherwise only issues missing the value receive it. Unrelated values are preserved.
-- Appearance previews changes immediately. Save persists the theme and fonts locally. Escape backs out of the editor or discards the preview. Imported themes must supply all 29 color tokens and pass the contrast checks.
+- Appearance previews changes immediately. Save persists the theme and fonts locally. Escape backs out of the editor or discards the preview. Imported themes must supply every color token and pass the contrast checks. A new theme is made from a base color, an accent, a contrast and a light or dark mode; those inputs are kept and shown again, until a color is edited by hand, which detaches the theme from them.
 
 ## Agents
 

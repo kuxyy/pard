@@ -43,5 +43,6 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 | 2026-12-09 | The UI uses npm, and TypeScript stays on 6.0 until `typescript-eslint` supports TypeScript 7. | [AGENTS.md](../../AGENTS.md#commands) |
 | 2026-12-09 | The repository is named `kuxyy/pard` and written in English; agents talk to the owner in Brazilian Portuguese keeping technical terms in English. | [AGENTS.md](../../AGENTS.md) |
 | 2026-12-09 | The design has its own visual identity; the Figma Community kit is only a reference for structure and measurements. | [design.md](../design.md) |
+| 2026-12-14 | A custom theme keeps the theme generator's inputs (base, accent, contrast) next to its colors. The UI computes the colors and the engine only stores both; editing a color by hand drops the inputs. | [design.md](../design.md#themes) |
 | 2026-12-12 | A Project filter scopes workflow edits across the list, board and detail. Bulk changes match option names first and use semantic mappings only when unique. | [PRD](../prd.md#keyboard) |
 | 2026-12-12 | M7 owns shared check and job references. M8 consumes engine transitions for local alerts. M9 and M10 supply their own transitions without adding Inbox polls. | [Implementation contracts](../roadmap/README.md#implementation-contracts-for-milestones-710) |
