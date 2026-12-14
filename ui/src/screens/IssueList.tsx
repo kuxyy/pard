@@ -47,9 +47,10 @@ import { Select } from "./Select.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { DisplayMenu } from "./DisplayMenu.tsx";
 import { Avatar } from "./Avatar.tsx";
-import { FieldNote, fieldMarker, type Anchor } from "./FieldMenu.tsx";
+import { FieldNote, fieldMarker, noteAnchor, type Anchor } from "./FieldMenu.tsx";
 import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.tsx";
 import { issueMenu } from "./issue-menu.ts";
+import { menuAt } from "./context-menu.ts";
 import { commands } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
@@ -164,9 +165,6 @@ function focusesControl(target: HTMLElement | null): boolean {
   return target?.closest("button, a, summary") != null;
 }
 
-/** How far into its row a menu opened by a key starts. */
-const KEYBOARD_MENU_INDENT = 48;
-
 /** Rows rendered above and below the viewport, so a fast scroll shows no gap. */
 const OVERSCAN = 8;
 
@@ -180,15 +178,6 @@ const NO_COLLAPSED: ReadonlySet<string> = new Set();
 const NO_PRS: readonly LinkedPr[] = [];
 /** The filter menus' "no filter" value: a label, priority or cycle can be any text, but not this. */
 const ANY = "\u0000any";
-
-function noteAnchor(element: Element | null): Anchor {
-  if (element !== null) {
-    const box = element.getBoundingClientRect();
-    return { left: box.left, top: box.top, bottom: box.bottom };
-  }
-  const middle = window.innerHeight / 3;
-  return { left: window.innerWidth / 2 - 105, top: middle, bottom: middle };
-}
 
 /**
  * The issue list (and status board), the start screen: grouped by status, filtered by label,
@@ -409,16 +398,12 @@ export function IssueList({
       const keys = selectedKeys.length > 0 && (pointer === null || selectedSet.has(key)) ? selectedKeys : [key];
       const index = rows.findIndex((row) => row.kind === "issue" && row.item.key === key);
       const element = document.getElementById(isBoard ? boardCardId(key) : rowId(index));
-      const box = element?.getBoundingClientRect();
-      const at = pointer ?? (box
-        ? { x: box.left + KEYBOARD_MENU_INDENT, y: box.bottom }
-        : { x: window.innerWidth / 2, y: window.innerHeight / 3 });
+      const view = { width: window.innerWidth, height: window.innerHeight };
       const failed = (e: unknown) => setNote({ text: problemText(e), anchor: noteAnchor(element) });
       setFocused(key);
       setMenu({
         label: keys.length === 1 ? keys[0] ?? key : `${keys.length} issues`,
-        ...at,
-        keyboard: pointer === null,
+        ...menuAt(pointer, element?.getBoundingClientRect(), view),
         entries: issueMenu(store, keys, effectiveProjectOrder, {
           marker: (choice) => fieldMarker(choice, priorityIcons),
           setField: (target, choice) => onSetField(target, choice, element),

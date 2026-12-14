@@ -187,6 +187,16 @@ export function ChoiceMenu<T extends { name: string; id: string | null }>({
 /** How long a note stays when nothing else closes it. */
 export const NOTE_MS = 4000;
 
+/** A note under `element`, or in the middle of the window when there is none. */
+export function noteAnchor(element: Element | null): Anchor {
+  if (element !== null) {
+    const box = element.getBoundingClientRect();
+    return { left: box.left, top: box.top, bottom: box.bottom };
+  }
+  const middle = window.innerHeight / 3;
+  return { left: window.innerWidth / 2 - 105, top: middle, bottom: middle };
+}
+
 /**
  * A one-line note where the menu would open, when `S` or `P` cannot open it (the issue is in no
  * chosen Project, the Project has no such field) or the engine refused the change. Any key, a

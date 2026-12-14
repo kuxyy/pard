@@ -107,7 +107,7 @@ Single-letter keys, following the conventions keyboard-driven issue trackers alr
 - `C` creates, `E` edits, `Enter` opens, `Esc` goes back. `Shift+C` closes the open issue, or reopens a closed one.
 - `J`/`K` or arrows move the focus.
 - `S` changes status, `P` changes priority, `L` changes labels, `A` assigns.
-- A right click, `Shift+F10` or the menu key opens the context menu of an issue in the list or on the board: status, priority, open on GitHub, copy the link or the number, for the row or the selection.
+- A right click, `Shift+F10` or the menu key opens the context menu of an issue in the list or on the board: status, priority, open on GitHub, copy the link or the number, for the row or the selection. On a pull request row it offers request reviewer (open pull requests only), open on GitHub, copy the link or the branch name.
 - On a new issue GitHub refused, `Enter` opens it in the new-issue form again, with GitHub's reason, to correct and create; `Delete` discards it, after asking.
 - `R` writes a comment on the open issue. In a text box, `Ctrl+Enter` (`Cmd+Enter` on macOS) sends and `Esc` leaves, keeping the draft.
 - `G I` or `G L` opens the list, `G B` the board, `G P` pull requests, `G R` Releases, `G A` Actions, `G S` Sources and `G N` the Inbox. Switching between list and board keeps filters, selection and focus.

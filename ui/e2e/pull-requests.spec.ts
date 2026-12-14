@@ -950,3 +950,77 @@ test("Add reviewer offers the repository's people and any typed login, and the r
   await expect(popover).toHaveCount(0);
   expect((await calls(page, "request_pr_reviewer")).at(-1)?.args).toEqual({ prId: "PR_67", reviewerLogin: "new-dev" });
 });
+
+const rowMenu = (page: Page, n: number) => page.getByRole("menu", { name: `kuxyy/pard#${n}`, exact: true });
+const menuItem = (page: Page, name: string) => page.getByRole("menuitem", { name, exact: true });
+const rowOf = (page: Page, n: number) => prList(page).locator(`[data-key="kuxyy/pard#${n}"]`);
+
+test("a row's context menu opens its page and copies its link and branch; Esc gives the list its keys back", async ({ page }) => {
+  await signedIn(page, { pull_requests: [prView(12), prView(13)] });
+  await goToPrs(page);
+  await rowOf(page, 13).click({ button: "right" });
+  const list = rowMenu(page, 13);
+  await expect(list).toBeFocused();
+  await expect(rowOf(page, 13)).toHaveAttribute("aria-selected", "true");
+  await expect(list.getByRole("menuitem")).toHaveText(["Request reviewer", "Open on GitHub", "Copy link", "Copy branch name"]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(prList(page)).toBeFocused();
+
+  for (const name of ["Open on GitHub", "Copy link", "Copy branch name"]) {
+    await rowOf(page, 13).click({ button: "right" });
+    await menuItem(page, name).click();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  }
+  expect((await calls(page, "open_on_github")).map((c) => c.args)).toEqual([{ url: "https://github.com/kuxyy/pard/pull/13" }]);
+  expect((await calls(page, "copy_text")).map((c) => c.args)).toEqual([
+    { text: "https://github.com/kuxyy/pard/pull/13" },
+    { text: "agent/pr-13" },
+  ]);
+});
+
+test("Request reviewer on a row opens that pull request's reviewer popover, also from the keyboard", async ({ page }) => {
+  await signedIn(page, { pull_requests: [prView(12), prView(13)] }, { request_pr_reviewer: true });
+  await goToPrs(page);
+  await page.keyboard.press("j");
+  const focused = (await focusedRow(page).getAttribute("data-key")) ?? "";
+  const number = Number(focused.split("#")[1]);
+  await page.keyboard.press("Shift+F10");
+  await expect(rowMenu(page, number)).toBeFocused();
+  await expect(menuItem(page, "Request reviewer")).toHaveClass(/active/);
+  await page.keyboard.press("Enter");
+
+  const popover = page.getByRole("dialog", { name: "Add reviewer" });
+  await expect(popover.getByRole("combobox")).toBeFocused();
+  await expect(prDetail(page, number)).toBeVisible();
+  await page.keyboard.type("bea");
+  await page.keyboard.press("Enter");
+  expect((await calls(page, "request_pr_reviewer")).map((c) => c.args)).toEqual([{ prId: `PR_${number}`, reviewerLogin: "bea" }]);
+
+  // Asked once: going back to the list and opening the row again shows no popover.
+  await expect(popover).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(prList(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(prDetail(page, number)).toBeVisible();
+  await expect(popover).toHaveCount(0);
+});
+
+test("Request reviewer from the menu leaves the Files tab for the popover's button", async ({ page }) => {
+  await signedIn(page, { pull_requests: [prView(12)] });
+  await goToPrs(page);
+  await page.keyboard.press("Enter");
+  await prDetail(page, 12).getByRole("tab", { name: /Files/ }).click();
+  await rowOf(page, 12).click({ button: "right" });
+  await menuItem(page, "Request reviewer").click();
+  await expect(page.getByRole("dialog", { name: "Add reviewer" }).getByRole("combobox")).toBeFocused();
+  await expect(prDetail(page, 12).getByRole("tab", { name: /Overview/ })).toHaveAttribute("aria-selected", "true");
+});
+
+test("a copy the system refused says why at the row", async ({ page }) => {
+  await signedIn(page, { pull_requests: [prView(12)] }, { copy_text: failure("The clipboard is busy.") });
+  await goToPrs(page);
+  await rowOf(page, 12).click({ button: "right" });
+  await menuItem(page, "Copy link").click();
+  await expect(page.getByRole("status").filter({ hasText: "The clipboard is busy." })).toBeVisible();
+});

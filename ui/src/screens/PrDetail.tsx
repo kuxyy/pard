@@ -110,6 +110,9 @@ interface Props {
   focusChecks?: boolean;
   /** The people the reviewer popover offers (`suggestedReviewers`). */
   reviewerChoices?: readonly ReviewerChoice[];
+  /** Asked from outside (the row's menu): opens the reviewer popover, then says so. */
+  addReviewer?: boolean;
+  onAddingReviewer?: () => void;
 }
 
 /** How long a check picked in the checks popover stays highlighted. */
@@ -131,6 +134,8 @@ export function PrDetail({
   keysOff,
   focusChecks = false,
   reviewerChoices = [],
+  addReviewer = false,
+  onAddingReviewer,
 }: Props) {
   const { detail, error: loadError, reload } = usePrDetail(pr.node_id, active);
   const main = useRef<HTMLDivElement>(null);
@@ -252,6 +257,14 @@ export function PrDetail({
     if (anchor) setPopover({ kind, anchor, open: true, id: (popover?.id ?? 0) + 1 });
   };
   const hidePopover = () => setPopover((p) => (p === null ? null : { ...p, open: false }));
+  // Asked from outside: the same press of "Add reviewer", which is on the Overview.
+  if (addReviewer && tab !== "overview") setTab("overview");
+  useLayoutEffect(() => {
+    if (!addReviewer || tab !== "overview") return;
+    reviewersTrigger.current?.scrollIntoView({ block: "nearest" });
+    reviewersTrigger.current?.click();
+    onAddingReviewer?.();
+  }, [addReviewer, tab, onAddingReviewer]);
   /** Closes the popover and gives the focus back to its trigger. */
   const closePopover = () => {
     const trigger = popover?.kind === "reviewers" ? reviewersTrigger : checksTrigger;
