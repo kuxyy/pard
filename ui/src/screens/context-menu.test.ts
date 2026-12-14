@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { hoverMenu, moveMenu, openLevels, placeAt, type MenuEntry, type MenuState } from "./context-menu.ts";
+import { hoverMenu, moveMenu, openLevels, placeAt, type MenuEntry, type MenuState, menuAt } from "./context-menu.ts";
 
 const ENTRIES: MenuEntry[] = [
   { label: "Status", children: [{ label: "Todo" }, { label: "Done", checked: true }] },
@@ -81,4 +81,12 @@ test("it stays inside the window, however small", () => {
 test("a submenu with no room on the right sits beside its parent, on the left", () => {
   // Parent from 700 to 890: the submenu ends where the parent starts.
   assert.equal(placeAt({ x: 890, y: 100 }, BOX, VIEW, 700).left, 510);
+});
+
+test("a row's menu opens at the pointer, or under the row when a key opened it", () => {
+  const view = { width: 900, height: 600 };
+  const row = { left: 100, bottom: 200 };
+  assert.deepEqual(menuAt({ x: 5, y: 7 }, row, view), { x: 5, y: 7, keyboard: false });
+  assert.deepEqual(menuAt(null, row, view), { x: 148, y: 200, keyboard: true });
+  assert.deepEqual(menuAt(null, undefined, view), { x: 450, y: 200, keyboard: true });
 });

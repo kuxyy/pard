@@ -100,6 +100,20 @@ export function hoverMenu(entries: readonly MenuEntry[], state: MenuState, depth
   return state[depth] === index && state.length > depth + 1 ? state : [...path, -1];
 }
 
+/** How far into its row a menu opened by a key starts. */
+const KEYBOARD_MENU_INDENT = 48;
+
+/** Where a row's menu opens: at the pointer, or under the row when a key opened it. */
+export function menuAt(
+  pointer: { x: number; y: number } | null,
+  row: { left: number; bottom: number } | undefined,
+  view: Box,
+): { x: number; y: number; keyboard: boolean } {
+  if (pointer !== null) return { ...pointer, keyboard: false };
+  if (row !== undefined) return { x: row.left + KEYBOARD_MENU_INDENT, y: row.bottom, keyboard: true };
+  return { x: view.width / 2, y: view.height / 3, keyboard: true };
+}
+
 export interface Box {
   width: number;
   height: number;

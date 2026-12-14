@@ -1,10 +1,15 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { commands } from "../ipc/bindings.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
 import { ChevronIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
 import { isTyping } from "../shortcuts/go.ts";
 import { Select } from "./Select.tsx";
-import { issueById, prByKey, prKey, type Store } from "../store/store.ts";
+import { issueById, prByKey, prKey, type PullRequest, type Store } from "../store/store.ts";
+import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.tsx";
+import { menuAt } from "./context-menu.ts";
+import { FieldNote, noteAnchor, type Anchor } from "./FieldMenu.tsx";
+import { prMenu } from "./pr-menu.ts";
+import { problemText } from "../ipc/use-event.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { PrDetail } from "./PrDetail.tsx";
 import { closingIssues, suggestedReviewers } from "./pr-detail.ts";
@@ -87,6 +92,10 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
   // The focused row and where it was, so a row that leaves gives the focus to the one after it.
   const [focus, setFocus] = useState<{ key: string; index: number } | null>(null);
   const rows = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<ContextMenuRequest | null>(null);
+  const [note, setNote] = useState<{ text: string; anchor: Anchor } | null>(null);
+  // The pull request whose detail should open its reviewer popover, asked from its row's menu.
+  const [reviewerFor, setReviewerFor] = useState<string | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const openPr = open === null ? undefined : prByKey(store, open);
   // The open PR left the chosen sources: back to the list.
@@ -158,6 +167,33 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
     // The list took the keys back from an open PR: the right pane follows the focus again.
     if (open !== null) onClose();
   };
+  // The context menu of a row, at the pointer, or under the row when a key opened it.
+  const openMenu = (pr: PullRequest, pointer: { x: number; y: number } | null) => {
+    const key = prKey(pr);
+    const element = document.getElementById(rowId(key));
+    const failed = (e: unknown) => setNote({ text: problemText(e), anchor: noteAnchor(element) });
+    const view = { width: window.innerWidth, height: window.innerHeight };
+    setFocused(key);
+    rows.current?.focus();
+    setMenu({
+      label: key,
+      ...menuAt(pointer, element?.getBoundingClientRect(), view),
+      entries: prMenu(pr, {
+        requestReviewer: () => {
+          setReviewerFor(pr.node_id);
+          onOpen(key);
+        },
+        openOnGithub: (url) => void commands.openOnGithub(url).catch(failed),
+        copy: (text) => void commands.copyText(text).catch(failed),
+      }),
+    });
+  };
+  const closeMenu = useCallback(() => {
+    setMenu(null);
+    rows.current?.focus();
+  }, []);
+  const closeNote = useCallback(() => setNote(null), []);
+  const reviewerAsked = useCallback(() => setReviewerFor(null), []);
   const toggle = (group: PrListGroup) => setToggled(new Map(toggled).set(group, !expanded(group)));
   // Under an open pull request, the detail has the keys.
   useHints("page", open === null ? [hint("search", "prs.search")] : []);
@@ -171,6 +207,10 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
       onOpen(focusKey);
     }
     else if (pressed(e, "prs.search")) search.current?.focus();
+    else if (pressed(e, "list.menu") && focusKey !== null) {
+      const focused = prByKey(store, focusKey);
+      if (focused !== undefined) openMenu(focused, null);
+    }
     else return;
     e.preventDefault();
   };
@@ -286,6 +326,10 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
                             setFocused(key);
                             onOpen(key);
                           }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            openMenu(pr, { x: e.clientX, y: e.clientY });
+                          }}
                         >
                           <PrStateIcon state={state} />
                           <Tooltip label={`${key} ${pr.title}`} truncated>
@@ -329,6 +373,8 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
             keysOff={keysOff}
             focusChecks={openPr !== undefined && focusChecks}
             reviewerChoices={reviewerChoices}
+            addReviewer={openPr !== undefined && reviewerFor === shownPr.node_id}
+            onAddingReviewer={reviewerAsked}
           />
         ) : filteredOut ? (
           <EmptyState title="No matching pull requests" text="No pull request passes the filters." />
@@ -337,6 +383,8 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
           prs.size > 0 && <EmptyState title="No pull request selected" text="Choose one in the list to see it here." />
         )}
       </div>
+      {note !== null && <FieldNote text={note.text} anchor={note.anchor} onClose={closeNote} />}
+      <ContextMenu request={menu} onClose={closeMenu} />
     </div>
   );
 }
