@@ -2239,7 +2239,7 @@ input.checkbox:focus-visible {
 .surface {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-surface);
-  background: var(--bg-elevated);
+  background: var(--bg-menu);
   color: var(--text-primary);
   box-shadow: var(--shadow-menu);
   transform-origin: var(--surface-origin, center);
@@ -2260,11 +2260,10 @@ input.checkbox:focus-visible {
 
 /*
  * A dialog and the scrim behind it, both driven by `data-state`. The scrim is a sibling of the
- * dialog, not its parent: it is see-through as a whole. No overlay color token exists yet.
+ * dialog, not its parent, so the dialog itself stays opaque.
  */
 .scrim {
-  background: var(--bg-app);
-  opacity: 0.6;
+  background: var(--overlay);
 }
 
 .scrim:not([data-state="open"]),

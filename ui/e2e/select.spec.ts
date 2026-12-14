@@ -128,7 +128,7 @@ for (const theme of THEMES) {
   test(`the list takes its colors from the tokens of ${theme.name}`, async ({ page }) => {
     await start(page, { appearance: { theme: theme.name, ui_font: null, mono_font: null, themes: [] } });
     await openSelect(labelFilter(page));
-    await expect(menu(page)).toHaveCSS("background-color", rgb(theme.colors["bg/elevated"]));
+    await expect(menu(page)).toHaveCSS("background-color", rgb(theme.colors["bg/menu"]));
     await expect(menu(page)).toHaveCSS("border-top-color", rgb(theme.colors["border/strong"]));
     await expect(menu(page)).toHaveCSS("color", rgb(theme.colors["text/primary"]));
     await expect(menu(page)).not.toHaveCSS("box-shadow", "none");
@@ -290,7 +290,7 @@ test("the shared recipes move as measured, and not at all with reduced motion", 
   const moving = await recipes(page);
   expect(moving.palette).toMatchObject({ scale: "0.96", opacity: "0" });
   expect(moving.dialog).toMatchObject({ transition: "opacity, scale / 0.3s, 0.3s", scale: "0.95", opacity: "0" });
-  expect(moving.openScrim).toMatchObject({ transition: "opacity / 0.4s", opacity: "0.6" });
+  expect(moving.openScrim).toMatchObject({ transition: "opacity / 0.4s", opacity: "1" });
   expect(moving.closedScrim).toMatchObject({ transition: "opacity / 0.28s", opacity: "0" });
   expect(moving.collapse).toMatchObject({ transition: "grid-template-rows / 0.19s", rows: "0px" });
   expect(moving.hover.transition).toBe("background-color / 0.15s");
