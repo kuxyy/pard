@@ -42,7 +42,7 @@
   justify-content: space-between;
   gap: 8px 16px;
   padding-bottom: 12px;
-  border-bottom: 0.5px solid var(--border-default);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .actions-toolbar-side {
@@ -54,22 +54,26 @@
 }
 
 .actions-count {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
   color: var(--text-primary);
   white-space: nowrap;
 }
 
-/* Quiet filter triggers, as GitHub's run list draws them: text and chevron until hovered. */
+/* Quiet filter triggers, as GitHub's run list draws them: text and chevron until hovered. The
+   focus ring and the open state's accent border are Select.css's. */
 .select.actions-filter {
-  height: 28px;
+  height: var(--size-control);
   max-width: 200px;
   padding: 0 8px;
   gap: 6px;
   border-color: transparent;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
 }
 
 .select.actions-filter:hover {
@@ -77,16 +81,16 @@
   color: var(--text-primary);
 }
 
-.select.actions-filter:focus,
 .select.actions-filter[aria-expanded="true"] {
-  outline: none;
   border-color: var(--accent);
 }
 
 .button.actions-small-button {
-  height: 28px;
+  height: var(--size-control);
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
 }
 
 .actions-runs-area {
@@ -102,39 +106,35 @@
   padding: 2px;
   display: flex;
   flex-direction: column;
+  gap: 2px;
   height: 100%;
   box-sizing: border-box;
   overflow: auto;
 }
 
-.actions-runs:focus {
-  outline: none;
-}
-
 .actions-runs:focus-visible {
-  outline: 1px solid var(--accent);
   outline-offset: -1px;
-  border-radius: 6px;
+  border-radius: var(--radius-row);
 }
 
-/* A soft row: no divider, a 6 px corner on hover and on the active one. */
+/* A soft row (design.md › List row): no divider, an inset highlight on hover and on the active one. */
 .actions-run-row {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) minmax(0, 220px) 170px 28px;
   align-items: center;
   gap: 12px;
-  min-height: 56px;
-  padding: 8px 8px 8px 12px;
-  border-radius: 6px;
+  flex: none;
+  min-height: var(--size-row);
+  padding: 4px 8px 4px 12px;
+  border-radius: var(--radius-row);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
 }
 
-.actions-run-row:hover {
-  background: var(--bg-hover);
-}
-
-.actions-run-row.selected {
+/* `.hoverable` in the selector so the selection stays tinted under the pointer. */
+.actions-run-row.hoverable.selected {
   background: var(--bg-selected);
 }
 
@@ -155,8 +155,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
-  font-weight: 500;
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
   color: var(--text-primary);
 }
 
@@ -164,14 +165,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  color: var(--text-muted);
 }
 
 .actions-run-lead {
-  font-weight: 500;
-  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
 }
 
 .actions-run-branch {
@@ -179,26 +181,16 @@
   min-width: 0;
 }
 
-/* A branch as a mono pill; a long one from an agent session ends in an ellipsis, its name in the tooltip. */
-.actions-branch {
-  display: inline-block;
+/* A branch in a pill; a long one from an agent session ends in an ellipsis, its name in the tooltip. */
+.actions-branch-pill {
   min-width: 0;
-  max-width: 100%;
-  box-sizing: border-box;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--bg-selected);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.4;
+}
+
+.actions-branch {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.actions-run-row.selected .actions-branch {
-  background: var(--bg-elevated);
 }
 
 .actions-run-timing {
@@ -206,8 +198,11 @@
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .actions-run-when,
@@ -225,12 +220,7 @@
   text-overflow: ellipsis;
 }
 
-.actions-run-duration > span {
-  font-family: var(--font-mono);
-}
-
 .actions-run-duration.running > span {
-  font-family: var(--font-ui);
   font-style: italic;
 }
 
@@ -239,30 +229,28 @@
   justify-content: flex-end;
 }
 
-/* A quiet 28 px icon button: the row's menu and the pane's close. */
+/* A quiet icon button: the row's menu and the pane's close. */
 .actions-icon-button {
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: var(--size-control);
+  height: var(--size-control);
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-row);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   cursor: pointer;
 }
 
 .actions-icon-button:hover,
 .actions-icon-button[aria-expanded="true"] {
-  background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-.actions-icon-button:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
+.actions-icon-button.hoverable[aria-expanded="true"] {
+  background: var(--bg-active);
 }
 
 /* The row menu lives in <body>, placed by Actions.tsx. */
@@ -270,6 +258,11 @@
   position: fixed;
   right: auto;
   width: 180px;
+}
+
+.actions-menu .option:hover,
+.actions-menu .option.active {
+  background: var(--bg-hover-menu);
 }
 
 /* Narrow windows: the timing column shrinks first, then the branch. */
@@ -286,10 +279,12 @@
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-card);
   background: var(--bg-elevated);
-  border: 0.5px solid var(--border-default);
-  font-size: 13px;
+  border: 1px solid var(--border-default);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
 }
 
 .actions-command-banner.state-accepted {
@@ -314,8 +309,8 @@
   grid-template-columns: 300px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
-  border: 0.5px solid var(--border-default);
-  border-radius: 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-card);
   overflow: hidden;
 }
 
@@ -324,7 +319,6 @@
 }
 
 .actions-detail:focus-visible {
-  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -337,7 +331,7 @@
   padding: 12px;
   overflow: auto;
   background: var(--bg-panel);
-  border-right: 0.5px solid var(--border-default);
+  border-right: 1px solid var(--border-subtle);
 }
 
 .actions-run-head {
@@ -346,15 +340,17 @@
   align-items: flex-start;
   gap: 8px;
   padding-bottom: 12px;
-  border-bottom: 0.5px solid var(--border-default);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .button.actions-back {
-  height: 24px;
+  height: var(--size-pill);
   padding: 0 8px 0 4px;
   margin-left: -4px;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
 }
 
 .actions-back-icon {
@@ -364,9 +360,9 @@
 .actions-detail-title {
   margin: 0;
   max-width: 100%;
-  font-size: 15px;
-  line-height: 1.4;
-  font-weight: 600;
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
+  font-weight: var(--type-section-weight);
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -380,15 +376,18 @@
   gap: 8px;
   max-width: 100%;
   min-width: 0;
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  color: var(--text-muted);
 }
 
 .actions-pane-title {
   margin: 4px 0 0;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-secondary);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+  color: var(--text-muted);
 }
 
 .actions-jobs {
@@ -406,28 +405,25 @@
   gap: 8px;
   width: 100%;
   box-sizing: border-box;
-  min-height: 32px;
+  min-height: var(--size-menu-item);
   padding: 6px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-row);
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
   text-align: left;
   cursor: pointer;
 }
 
-.actions-job:hover {
-  background: var(--bg-hover);
-}
-
-.actions-job.selected {
+.actions-job.hoverable.selected {
   background: var(--bg-selected);
 }
 
 .actions-job:focus-visible {
-  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -442,9 +438,11 @@
 .actions-duration {
   flex: none;
   margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .actions-steps-pane {
@@ -473,14 +471,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
+  font-weight: var(--type-section-weight);
   color: var(--text-primary);
 }
 
 .actions-job-workflow {
-  font-weight: 400;
-  color: var(--text-secondary);
+  font-weight: var(--weight-regular);
+  color: var(--text-muted);
 }
 
 .actions-spacer {
@@ -491,9 +490,9 @@
 .actions-steps {
   list-style: none;
   margin: 0;
-  padding: 6px 0;
-  border: 0.5px solid var(--border-strong);
-  border-radius: 6px;
+  padding: 4px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-card);
   background: var(--bg-panel);
 }
 
@@ -503,13 +502,16 @@
   gap: 8px;
   width: 100%;
   box-sizing: border-box;
-  min-height: 30px;
-  padding: 4px 16px;
+  min-height: var(--size-menu-item);
+  padding: 4px 12px;
   border: 0;
+  border-radius: var(--radius-row);
   background: transparent;
   color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: 12px;
+  font-family: var(--font-ui);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
   text-align: left;
 }
 
@@ -517,12 +519,7 @@ button.actions-step-row {
   cursor: pointer;
 }
 
-button.actions-step-row:hover {
-  background: var(--bg-hover);
-}
-
 button.actions-step-row:focus-visible {
-  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -544,7 +541,7 @@ button.actions-step-row:focus-visible {
 }
 
 .actions-step .actions-log-panel {
-  margin: 4px 16px 8px 46px;
+  margin: 4px 12px 8px 40px;
 }
 
 .actions-job-tail {
@@ -564,32 +561,32 @@ button.actions-step-row:focus-visible {
   align-items: flex-start;
   gap: 8px;
   padding: 10px;
-  border-radius: 6px;
+  border-radius: var(--radius-row);
   background: var(--bg-app);
-  border: 0.5px solid var(--border-default);
+  border: 1px solid var(--border-subtle);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .actions-log-pre {
   align-self: stretch;
   margin: 0;
   padding: 10px;
-  border-radius: 4px;
+  border-radius: var(--radius-code);
   background: var(--bg-panel);
   color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 18px;
   overflow: auto;
   max-height: 260px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.actions-log-pre:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
+/* `.code-block`'s font (base.css), at the diff's fixed 12 px on 20 px: log output lines up. */
+.actions-log-panel .actions-log-pre {
+  font-size: var(--type-meta-size);
+  line-height: var(--type-ui-multiline-line);
 }
 
 /* Narrow windows: the jobs over the steps. */
@@ -602,7 +599,7 @@ button.actions-step-row:focus-visible {
   .actions-jobs-pane {
     max-height: 45vh;
     border-right: 0;
-    border-bottom: 0.5px solid var(--border-default);
+    border-bottom: 1px solid var(--border-subtle);
   }
 }
 
@@ -611,9 +608,9 @@ button.actions-step-row:focus-visible {
   flex-direction: column;
   gap: 10px;
   padding: 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   background: var(--bg-elevated);
-  border: 0.5px solid var(--border-strong);
+  border: 1px solid var(--border-default);
 }
 
 .actions-field {
@@ -623,20 +620,23 @@ button.actions-step-row:focus-visible {
 }
 
 .actions-field label {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
   color: var(--text-primary);
 }
 
 .actions-field-note {
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  color: var(--text-muted);
 }
 
 .actions-dispatch-title {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
 }
 
 .actions-field input,
@@ -645,29 +645,33 @@ button.actions-step-row:focus-visible {
   background: var(--bg-app);
   color: var(--text-primary);
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius-row);
   padding: 6px 8px;
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
 }
 
 .actions-attempt {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  color: var(--text-muted);
 }
 
 .actions-field .select,
 .actions-attempt .select {
-  font-weight: 400;
+  font-weight: var(--weight-regular);
 }
 
 .actions-attempt .select {
-  height: 24px;
+  height: var(--size-pill);
   padding: 2px 6px;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .actions-field input:focus,
@@ -684,6 +688,8 @@ button.actions-step-row:focus-visible {
 
 .actions-field-error {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
   color: var(--danger);
 }

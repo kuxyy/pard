@@ -46,27 +46,21 @@ const pard = {
 export const SCALE_MIGRATION = {
   "pard/no-literal-type": [
     "src/base.css",
-    "src/screens/Actions.css",
     "src/screens/AppShell.css",
     "src/screens/Appearance.css",
     "src/screens/CommandPalette.css",
     "src/screens/Inbox.css",
     "src/screens/IssueBoard.css",
     "src/screens/IssueList.css",
-    "src/screens/PullRequests.css",
-    "src/screens/Releases.css",
   ],
   "pard/no-literal-shape": [
     "src/base.css",
-    "src/screens/Actions.css",
     "src/screens/AppShell.css",
     "src/screens/Appearance.css",
     "src/screens/CommandPalette.css",
     "src/screens/Inbox.css",
     "src/screens/IssueBoard.css",
     "src/screens/IssueList.css",
-    "src/screens/PullRequests.css",
-    "src/screens/Releases.css",
   ],
   "pard/no-literal-motion": [
     "src/icons/CheckIcon.css",
@@ -75,14 +69,11 @@ export const SCALE_MIGRATION = {
     "src/screens/IssueList.css",
   ],
   "pard/mono-only-for-code": [
-    "src/screens/Actions.css",
     "src/screens/AppShell.css",
     "src/screens/Appearance.css",
     "src/screens/CommandPalette.css",
     "src/screens/IssueBoard.css",
     "src/screens/IssueList.css",
-    "src/screens/PullRequests.css",
-    "src/screens/Releases.css",
   ],
 };
 

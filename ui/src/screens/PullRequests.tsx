@@ -259,13 +259,13 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
                 <div key={g.group} role="group" aria-label={g.title} className="pr-group">
                   <button
                     type="button"
-                    className="pr-group-header"
+                    className="pr-group-header hoverable"
                     aria-expanded={isOpen}
                     tabIndex={-1}
                     onClick={() => toggle(g.group)}
                   >
                     <span className="group-name">{g.title}</span>
-                    <span className="group-count">{g.prs.length}</span>
+                    <span className="group-count num">{g.prs.length}</span>
                     <ChevronIcon direction={isOpen ? "down" : "right"} size={12} className="pr-group-chevron" />
                   </button>
                   {isOpen &&
@@ -281,7 +281,7 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
                           role="option"
                           aria-selected={key === focusKey}
                           aria-label={`${key} ${pr.title}`}
-                          className={`pr-row ${state}${key === focusKey ? " active" : ""}${shownPr?.node_id === pr.node_id ? " shown" : ""}`}
+                          className={`pr-row hoverable ${state}${key === focusKey ? " active" : ""}${shownPr?.node_id === pr.node_id ? " shown" : ""}`}
                           onClick={() => {
                             setFocused(key);
                             onOpen(key);
@@ -305,7 +305,7 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
                               )}
                             </Tooltip>
                           )}
-                          <span className="mono secondary pr-age">{compactRelativeTime(pr.updated_at, now)}</span>
+                          <span className="pr-age">{compactRelativeTime(pr.updated_at, now)}</span>
                         </div>
                       );
                     })}
