@@ -44,8 +44,9 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   set_initial_status: null,
   create_project_checked: true,
   decline_project: null,
-  // The Inbox: a read queued, a snooze or a mute stored and taken back.
+  // The Inbox: a read or a done queued, a snooze or a mute stored and taken back.
   mark_inbox_read: true,
+  mark_inbox_done: true,
   snooze_inbox: true,
   unsnooze_inbox: true,
   mute_inbox: true,

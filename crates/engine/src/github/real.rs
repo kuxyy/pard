@@ -3007,6 +3007,14 @@ impl Github for RealGithub {
         Box::pin(async move { self.mark_notification_read_impl(&thread_id).await })
     }
 
+    fn mark_notification_done(
+        &self,
+        thread_id: &str,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        let thread_id = thread_id.to_string();
+        Box::pin(async move { self.mark_notification_done_impl(&thread_id).await })
+    }
+
     fn list_releases(
         &self,
         query: super::ReleasesQuery,

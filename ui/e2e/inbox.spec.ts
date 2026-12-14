@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, EMPTY_SNAPSHOT, failure, inboxView, issueView, mockIpc } from "./tauri-mock.ts";
+import { answer, AVATAR, calls, EMPTY_SNAPSHOT, failure, inboxView, issueView, mockIpc } from "./tauri-mock.ts";
 import { expectHint } from "./tooltip.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
@@ -26,7 +26,7 @@ const ROWS = [
   }),
 ];
 
-async function openInbox(page: Page, rows: unknown[] = ROWS) {
+async function openInbox(page: Page, rows: unknown[] = ROWS, more: Record<string, unknown> = {}) {
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
@@ -34,7 +34,7 @@ async function openInbox(page: Page, rows: unknown[] = ROWS) {
     available_sources: { repos: [], projects: [] },
     set_sources: null,
     sign_out: null,
-    snapshot: { ...EMPTY_SNAPSHOT, issues: [issueView(1, "Fix the sync loop")], inbox: rows },
+    snapshot: { ...EMPTY_SNAPSHOT, issues: [issueView(1, "Fix the sync loop")], inbox: rows, ...more },
     fetch: EMPTY_SNAPSHOT,
   });
   await page.goto("/");
@@ -400,4 +400,161 @@ test.describe("snooze deadlines on a fixed clock in São Paulo", () => {
       ]);
     });
   }
+});
+
+function prSummary(number: number, extra: Record<string, unknown> = {}) {
+  return {
+    node_id: `PR_${number}`,
+    repo: "kuxyy/pard",
+    repo_id: "R_pard",
+    number,
+    title: `PR ${number}`,
+    author: { login: "kuxyy", avatar_url: AVATAR, is_bot: false },
+    labels: [],
+    state: "open",
+    is_draft: false,
+    head_oid: "abc0000",
+    head_ref_name: `branch-${number}`,
+    head_ref_id: null,
+    head_repo: "kuxyy/pard",
+    head_repo_id: "R_pard",
+    base_ref_name: "main",
+    is_head_default_branch: false,
+    head_branch_deleted: false,
+    default_merge_method: "Squash",
+    review_decision: "review_required",
+    requested_reviewers: [{ login: "ana", avatar_url: "", is_team: false }],
+    check_rollup: "success",
+    merge_eligibility: "mergeable",
+    group: null,
+    closing_issue_ids: [],
+    url: "",
+    created_at: "2026-12-09T10:00:00Z",
+    updated_at: "2026-12-09T12:00:00Z",
+    merged_at: null,
+    closed_at: null,
+    write: null,
+    ...extra,
+  };
+}
+
+const prTarget = (number: number) => ({ kind: "PullRequest", repo: "kuxyy/pard", repo_id: null, pr_id: `PR_${number}`, number });
+
+test("rows follow GitHub Notifications' columns: dot, checkbox, state icon, repository and title, reason, people, age", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(Date.parse("2026-12-09T13:00:00Z"));
+  await openInbox(
+    page,
+    [
+      inboxView("33", "DEV-355: rules enforced by locks", "2026-12-09T12:00:00Z", { reason: "author", target: prTarget(33) }),
+      inboxView("61", "CI workflow run failed for staging branch", "2026-12-08T19:00:00Z", { reason: "ci_activity", unread: false }),
+    ],
+    { pull_requests: [prSummary(33, { state: "merged", merged_at: "2026-12-09T11:00:00Z" })] },
+  );
+  const pr = page.locator('.inbox-row[data-key="33"]');
+  const ci = page.locator('.inbox-row[data-key="61"]');
+  await expect(pr).toHaveClass(/unread/);
+  await expect(ci).not.toHaveClass(/unread/);
+  await expect(pr.locator(".inbox-icon .pr-state-merged")).toBeVisible();
+  await expect(ci.locator(".inbox-icon .check-failed")).toBeVisible();
+  await expect(pr.locator(".inbox-subject")).toHaveText("kuxyy/pard #33");
+  await expect(ci.locator(".inbox-subject")).toHaveText("kuxyy/pard – CI");
+  await expect(pr.locator(".inbox-title")).toHaveText("DEV-355: rules enforced by locks");
+  await expect(pr.locator(".inbox-reason")).toHaveText("author");
+  await expect(ci.locator(".inbox-reason")).toHaveText("ci activity");
+  await expect(pr.locator(".inbox-people .avatar")).toHaveCount(2);
+  await expect(ci.locator(".inbox-people .avatar")).toHaveCount(0);
+  await expect(ci.locator(".inbox-age")).toHaveText("18 hours ago");
+
+  // Left to right, as on GitHub; every row's columns line up.
+  const columns = [".inbox-dot", ".inbox-check", ".inbox-icon", ".inbox-text", ".inbox-reason", ".inbox-people", ".inbox-when"];
+  const lefts = async (row: typeof pr) =>
+    Promise.all(columns.map(async (c) => (await row.locator(c).boundingBox())?.x ?? -1));
+  const prLefts = await lefts(pr);
+  expect([...prLefts].sort((a, b) => a - b)).toEqual(prLefts);
+  expect(await lefts(ci)).toEqual(prLefts);
+
+  // Hover shows the quick actions in the age's place; the age's tooltip has the full time.
+  await ci.hover();
+  await expect(ci.getByRole("button", { name: "Done" })).toBeVisible();
+  await expect(ci.getByRole("button", { name: "Mark read" })).toHaveCount(0);
+  await expect(ci.locator(".inbox-age")).toBeHidden();
+});
+
+test("E marks the focused row done: it leaves at once and the focus goes to the next row", async ({ page }) => {
+  await openInbox(page);
+  expect(await active(page)).toBe("202");
+  await page.keyboard.press("e");
+  await expect.poll(() => keys(page)).toEqual(["alert:check_failed:PR_7:abc:1", "201", "alert:run_failed:RUN_1:1"]);
+  expect(await active(page)).toBe("alert:check_failed:PR_7:abc:1");
+  await expect(page.getByText("2 unread")).toBeVisible();
+  expect((await calls(page, "mark_inbox_done")).map((c) => c.args)).toEqual([
+    { key: "202", observedRevision: "2026-12-09T12:00:00Z" },
+  ]);
+  await expect(inbox(page)).toBeFocused();
+});
+
+test("the Done button on a hovered row marks that row done", async ({ page }) => {
+  await openInbox(page);
+  const row = page.locator('.inbox-row[data-key="201"]');
+  await row.hover();
+  await row.getByRole("button", { name: "Done" }).click();
+  await expect.poll(() => keys(page)).toEqual(["202", "alert:check_failed:PR_7:abc:1", "alert:run_failed:RUN_1:1"]);
+  expect((await calls(page, "mark_inbox_done")).map((c) => c.args)).toEqual([
+    { key: "201", observedRevision: "2026-12-09T10:00:00Z" },
+  ]);
+  await expect(inbox(page)).toBeFocused();
+});
+
+test("X checks rows; the bar's Done marks every checked row done and Clear unchecks", async ({ page }) => {
+  await openInbox(page);
+  await page.keyboard.press("x");
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await page.keyboard.press("x");
+  const bar = page.getByRole("toolbar", { name: "Checked rows" });
+  await expect(bar.getByText("2 selected")).toBeVisible();
+  await expect(page.locator(".inbox-row.checked")).toHaveCount(2);
+
+  // Clear, then check again with the mouse.
+  await bar.getByRole("button", { name: "Clear" }).click();
+  await expect(bar).toBeHidden();
+  await page.getByRole("checkbox", { name: "Select “Review the Inbox”" }).check();
+  await page.getByRole("checkbox", { name: "Select “Fix the sync loop”" }).check();
+  await expect(bar.getByText("2 selected")).toBeVisible();
+
+  await bar.getByRole("button", { name: "Done" }).click();
+  await expect.poll(() => keys(page)).toEqual(["alert:check_failed:PR_7:abc:1", "alert:run_failed:RUN_1:1"]);
+  await expect(bar).toBeHidden();
+  expect((await calls(page, "mark_inbox_done")).map((c) => c.args)).toEqual([
+    { key: "202", observedRevision: "2026-12-09T12:00:00Z" },
+    { key: "201", observedRevision: "2026-12-09T10:00:00Z" },
+  ]);
+});
+
+test("Select all checks every row, and E marks them all done", async ({ page }) => {
+  await openInbox(page);
+  await page.keyboard.press("x");
+  const bar = page.getByRole("toolbar", { name: "Checked rows" });
+  await bar.getByRole("checkbox", { name: "Select all" }).check();
+  await expect(bar.getByText("4 selected")).toBeVisible();
+  await inbox(page).focus();
+  await page.keyboard.press("e");
+  await expect(page.getByRole("region", { name: "Nothing needs you" })).toBeVisible();
+  expect(await calls(page, "mark_inbox_done")).toHaveLength(4);
+});
+
+test("a refused done brings the row back and says why", async ({ page }) => {
+  await openInbox(page);
+  await answer(page, "mark_inbox_done", failure("GitHub refused the done"));
+  await answer(page, "fetch", {
+    ...EMPTY_SNAPSHOT,
+    inbox: [{ ...ROWS[2], write: { state: "DoneRejected", reason: "Not Found" } }],
+  });
+  await page.keyboard.press("e");
+  await expect(page.getByRole("status").filter({ hasText: "GitHub refused the done" })).toBeVisible();
+  await expect.poll(() => keys(page)).toContain("202");
+  await expect(page.locator('.inbox-row[data-key="202"] .inbox-note')).toHaveText("Not marked done: Not Found");
+  expect((await calls(page, "fetch")).map((c) => c.args)).toContainEqual({ entity: "Inbox", ids: ["202"] });
 });

@@ -84,6 +84,11 @@ pub(crate) enum Response {
         marked_thread_id: String,
         observed_revision: String,
     },
+    /// `DELETE /notifications/threads/{id}` answered `204 No Content` (empty body).
+    ThreadMarkedDone {
+        done_thread_id: String,
+        observed_revision: String,
+    },
     /// A release draft created in pard and confirmed by GitHub (M10).
     ReleaseDraftCreated {
         temporary_id: String,
@@ -131,6 +136,7 @@ impl Response {
             Response::ThreadMarkedRead {
                 marked_thread_id, ..
             } => marked_thread_id,
+            Response::ThreadMarkedDone { done_thread_id, .. } => done_thread_id,
             Response::ReleaseDraftCreated {
                 created_release, ..
             } => &created_release.node_id,
@@ -168,6 +174,9 @@ impl Response {
             Response::PrReviewSubmitted { pr_review, .. } => &pr_review.submitted_at,
             Response::ThreadMarkedRead {
                 observed_revision, ..
+            }
+            | Response::ThreadMarkedDone {
+                observed_revision, ..
             } => observed_revision,
         }
     }
@@ -200,6 +209,9 @@ impl Response {
                 marked_thread_id, ..
             } => {
                 changed.inbox.push(marked_thread_id.clone());
+            }
+            Response::ThreadMarkedDone { done_thread_id, .. } => {
+                changed.inbox.push(done_thread_id.clone());
             }
             Response::ReleaseDraftCreated {
                 temporary_id,
@@ -952,6 +964,24 @@ pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool,
             if updated {
                 Changed {
                     inbox: vec![marked_thread_id],
+                    ..Changed::default()
+                }
+            } else {
+                Changed::default()
+            }
+        }
+        Response::ThreadMarkedDone {
+            done_thread_id,
+            observed_revision,
+        } => {
+            let updated = crate::inbox::store::settle_thread_done(
+                cache,
+                done_thread_id.clone(),
+                observed_revision,
+            )?;
+            if updated {
+                Changed {
+                    inbox: vec![done_thread_id],
                     ..Changed::default()
                 }
             } else {

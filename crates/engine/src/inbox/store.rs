@@ -1,7 +1,8 @@
 //! SQLite persistence and projection for Milestone 8 (Inbox).
 //!
 //! Remote threads and derived alert occurrences live in `cache.db` (rebuildable); snooze, mute,
-//! local-only read revisions and queued remote mark-read writes live in `state.db` (ADR-0003).
+//! local-only read and done revisions and queued remote mark-read and mark-done writes live in
+//! `state.db` (ADR-0003).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -44,7 +45,7 @@ impl LocalStateRow {
     }
 }
 
-/// What a write-queue `MarkThreadRead` entry overlays on a thread.
+/// What a write-queue `MarkThreadRead` or `MarkThreadDone` entry overlays on a thread.
 #[derive(Debug, Clone)]
 struct ThreadWriteOverlay {
     observed_revision: String,
@@ -142,6 +143,25 @@ pub(crate) fn settle_thread_read(
             "UPDATE notification
              SET unread = 0, last_read_at = COALESCE(last_read_at, ?2)
              WHERE thread_id = ?1 AND updated_at <= ?2 AND unread = 1",
+            params![thread_id, observed_revision],
+        )?;
+        Ok(rows > 0)
+    })
+}
+
+/// Settles a confirmed `204 No Content` mark-done on a GitHub thread: keeps `observed_revision`
+/// as the thread's done mark, so it stays out of the Inbox while its `updated_at` is not newer.
+/// A newer update that arrived while the DELETE was in flight keeps the thread in the Inbox.
+/// Returns whether the done mark moved.
+pub(crate) fn settle_thread_done(
+    cache: &Writer,
+    thread_id: String,
+    observed_revision: String,
+) -> Result<bool, DbError> {
+    cache.call(move |c| {
+        let rows = c.execute(
+            "UPDATE notification SET done_revision = ?2
+             WHERE thread_id = ?1 AND (done_revision IS NULL OR done_revision < ?2)",
             params![thread_id, observed_revision],
         )?;
         Ok(rows > 0)
@@ -849,6 +869,29 @@ pub(crate) fn mark_local_read(
     })
 }
 
+/// Stores the observed done revision of a local-only alert in `state.db`: the alert leaves the
+/// Inbox until a newer revision.
+pub(crate) fn mark_local_done(
+    state: &Writer,
+    row_key: String,
+    observed_revision: String,
+) -> Result<(), DbError> {
+    state.call(move |c| {
+        c.execute(
+            "INSERT INTO inbox_local_done (row_key, done_revision)
+             VALUES (?1, ?2)
+             ON CONFLICT (row_key) DO UPDATE SET
+                 done_revision = CASE
+                     WHEN excluded.done_revision > inbox_local_done.done_revision
+                     THEN excluded.done_revision
+                     ELSE inbox_local_done.done_revision
+                 END",
+            params![row_key, observed_revision],
+        )?;
+        Ok(())
+    })
+}
+
 /// Clears expired snooze deadlines (`snoozed_until_ms <= now`) in `state.db` and returns:
 /// `(expired_state_keys, earliest_future_snooze_ms)`.
 pub(crate) fn expire_snoozes(
@@ -959,20 +1002,41 @@ fn load_local_reads(state: &Writer) -> Result<HashMap<String, String>, DbError> 
     })
 }
 
-fn load_thread_write_overlays(
-    state: &Writer,
-) -> Result<HashMap<String, ThreadWriteOverlay>, DbError> {
+fn load_local_dones(state: &Writer) -> Result<HashMap<String, String>, DbError> {
+    state.call(|c| {
+        let mut stmt = c.prepare_cached("SELECT row_key, done_revision FROM inbox_local_done")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        Ok(rows)
+    })
+}
+
+/// The write queue's thread overlays, by thread ID: mark-read ones, then mark-done ones.
+type ThreadOverlays = (
+    HashMap<String, ThreadWriteOverlay>,
+    HashMap<String, ThreadWriteOverlay>,
+);
+
+fn load_thread_write_overlays(state: &Writer) -> Result<ThreadOverlays, DbError> {
     let entries = write_queue::entries(state)?;
-    let mut overlays: HashMap<String, ThreadWriteOverlay> = HashMap::new();
+    let mut reads: HashMap<String, ThreadWriteOverlay> = HashMap::new();
+    let mut dones: HashMap<String, ThreadWriteOverlay> = HashMap::new();
     for entry in entries {
-        let Ok(Mutation::MarkThreadRead {
-            thread_id,
-            observed_revision,
-            ..
-        }) = serde_json::from_str::<Mutation>(&entry.payload)
-        else {
-            continue;
-        };
+        let (overlays, thread_id, observed_revision) =
+            match serde_json::from_str::<Mutation>(&entry.payload) {
+                Ok(Mutation::MarkThreadRead {
+                    thread_id,
+                    observed_revision,
+                    ..
+                }) => (&mut reads, thread_id, observed_revision),
+                Ok(Mutation::MarkThreadDone {
+                    thread_id,
+                    observed_revision,
+                    ..
+                }) => (&mut dones, thread_id, observed_revision),
+                _ => continue,
+            };
         let write = match entry.state {
             EntryState::Pending | EntryState::Sending | EntryState::Unknown => {
                 if let Some(err) = entry.error {
@@ -996,7 +1060,7 @@ fn load_thread_write_overlays(
             },
         );
     }
-    Ok(overlays)
+    Ok((reads, dones))
 }
 
 struct StoredAlert {
@@ -1023,7 +1087,8 @@ pub(crate) fn read_inbox(
 ) -> Result<Vec<InboxItem>, DbError> {
     let visibility_map = load_visibility_map(&storage.state)?;
     let local_reads = load_local_reads(&storage.state)?;
-    let write_overlays = load_thread_write_overlays(&storage.state)?;
+    let local_dones = load_local_dones(&storage.state)?;
+    let (write_overlays, done_overlays) = load_thread_write_overlays(&storage.state)?;
 
     let wanted: Option<BTreeSet<String>> = only_keys.map(|keys| keys.iter().cloned().collect());
     let (threads, alerts, subjects) = storage.cache_reader.call(move |c| {
@@ -1044,7 +1109,8 @@ pub(crate) fn read_inbox(
             }
             _ => true,
         };
-        let subjects = resolve_subject_ids(c, threads.iter().filter(|t| needed(t)))?;
+        let subjects =
+            resolve_subject_ids(c, threads.iter().map(|(t, _)| t).filter(|t| needed(t)))?;
         Ok((threads, alerts, subjects))
     })?;
 
@@ -1065,7 +1131,7 @@ pub(crate) fn read_inbox(
 
     let mut items: Vec<InboxItem> = Vec::with_capacity(threads.len() + alerts.len());
 
-    for thread in threads {
+    for (thread, done_revision) in threads {
         let reason = InboxReason::from_wire(&thread.reason);
         // GitHub's REST threads carry no node ID: the subject is resolved from the cache by
         // number (issue, PR) or release ID, tag or name.
@@ -1100,9 +1166,33 @@ pub(crate) fn read_inbox(
                     }
                     write = Some(overlay.write.clone());
                 }
-                InboxWrite::Rejected { .. } => {
+                InboxWrite::Rejected { .. } | InboxWrite::DoneRejected { .. } => {
                     // Restore unread state from cache and surface rejection reason.
                     write = Some(overlay.write.clone());
+                }
+            }
+        }
+
+        // Done (confirmed in the cache, or queued) hides the thread, and the alert it combines
+        // with, until newer activity moves `updated_at` past the revision marked done.
+        if done_revision
+            .as_deref()
+            .is_some_and(|done| thread.updated_at.as_str() <= done)
+        {
+            continue;
+        }
+        if let Some(overlay) = done_overlays.get(&thread.thread_id) {
+            match &overlay.write {
+                InboxWrite::Pending | InboxWrite::Retrying { .. } => {
+                    if thread.updated_at <= overlay.observed_revision {
+                        continue;
+                    }
+                }
+                InboxWrite::Rejected { reason } | InboxWrite::DoneRejected { reason } => {
+                    // Back in the Inbox, saying why.
+                    write = Some(InboxWrite::DoneRejected {
+                        reason: reason.clone(),
+                    });
                 }
             }
         }
@@ -1134,7 +1224,11 @@ pub(crate) fn read_inbox(
     }
 
     for (idx, alert) in alerts.into_iter().enumerate() {
-        if consumed_alerts[idx] {
+        if consumed_alerts[idx]
+            || local_dones
+                .get(&alert.row_key)
+                .is_some_and(|done_rev| alert.revision <= *done_rev)
+        {
             continue;
         }
         let unread = local_reads
@@ -1180,18 +1274,21 @@ pub(crate) fn read_inbox(
     Ok(items)
 }
 
-fn read_notifications_raw(conn: &Connection) -> rusqlite::Result<Vec<RemoteNotification>> {
+/// Every cached thread, with the revision GitHub confirmed as done, if any.
+fn read_notifications_raw(
+    conn: &Connection,
+) -> rusqlite::Result<Vec<(RemoteNotification, Option<String>)>> {
     let mut stmt = conn.prepare_cached(
         "SELECT thread_id, repo, repo_id, reason, subject_type, subject_title,
                 subject_url, latest_comment_url, subject_id, subject_number,
-                unread, updated_at, last_read_at
+                unread, updated_at, last_read_at, done_revision
          FROM notification",
     )?;
     stmt.query_map([], |r| {
         let repo_str: String = r.get(1)?;
         let repo = parse_repo(&repo_str)?;
         let number: Option<i64> = r.get(9)?;
-        Ok(RemoteNotification {
+        let thread = RemoteNotification {
             thread_id: r.get(0)?,
             repo,
             repo_id: r.get(2)?,
@@ -1205,7 +1302,8 @@ fn read_notifications_raw(conn: &Connection) -> rusqlite::Result<Vec<RemoteNotif
             unread: r.get::<_, i64>(10)? != 0,
             updated_at: r.get(11)?,
             last_read_at: r.get(12)?,
-        })
+        };
+        Ok((thread, r.get(13)?))
     })?
     .collect()
 }

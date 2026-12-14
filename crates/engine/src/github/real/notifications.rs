@@ -1,6 +1,7 @@
 //! Real GitHub REST calls for Milestone 8 (Inbox):
 //! - `GET /notifications?all=true&per_page=50&page=N` with `If-None-Match` and `X-Poll-Interval`
 //! - `PATCH /notifications/threads/{id}` expecting `205 Reset Content`
+//! - `DELETE /notifications/threads/{id}` ("Mark a thread as done") expecting `204 No Content`
 
 use reqwest::StatusCode;
 use reqwest::header::{self, HeaderMap};
@@ -60,6 +61,39 @@ impl RealGithub {
         };
         self.observe(&answer);
         parse_mark_read_answer(&answer, thread_id)
+    }
+
+    pub(super) async fn mark_notification_done_impl(
+        &self,
+        thread_id: &str,
+    ) -> Result<Metered<()>, GithubError> {
+        let request = self
+            .http
+            .delete(format!("{API}/notifications/threads/{thread_id}"))
+            .bearer_auth(self.token())
+            .header(header::ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", API_VERSION)
+            .header(header::USER_AGENT, USER_AGENT)
+            .timeout(std::time::Duration::from_secs(
+                comment_writes::WRITE_TIMEOUT_SECS,
+            ));
+        let response = request
+            .send()
+            .await
+            .map_err(|e| comment_writes::unanswered(e.is_connect(), e.to_string()))?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response
+            .text()
+            .await
+            .map_err(|e| GithubError::NoAnswer(e.to_string()))?;
+        let answer = Answer {
+            status,
+            headers,
+            body,
+        };
+        self.observe(&answer);
+        parse_mark_done_answer(&answer, thread_id)
     }
 }
 
@@ -158,6 +192,34 @@ pub(crate) fn parse_mark_read_answer(
     if answer.status == StatusCode::BAD_GATEWAY || answer.status == StatusCode::GATEWAY_TIMEOUT {
         return Err(GithubError::NoAnswer(format!(
             "HTTP {} marking thread {thread_id} read",
+            answer.status.as_u16()
+        )));
+    }
+    Err(super::error_for(
+        answer.status,
+        &answer.headers,
+        &format!("notification thread {thread_id}"),
+    ))
+}
+
+/// GitHub answers "Mark a thread as done" with `204 No Content`; `205` and `200` are taken as
+/// done too. A `502`/`504` may have been applied, so it is retried (the DELETE is idempotent).
+pub(crate) fn parse_mark_done_answer(
+    answer: &Answer,
+    thread_id: &str,
+) -> Result<Metered<()>, GithubError> {
+    if answer.status == StatusCode::NO_CONTENT
+        || answer.status == StatusCode::RESET_CONTENT
+        || answer.status == StatusCode::OK
+    {
+        return Ok(Metered {
+            value: (),
+            usage: Usage::rest(1),
+        });
+    }
+    if answer.status == StatusCode::BAD_GATEWAY || answer.status == StatusCode::GATEWAY_TIMEOUT {
+        return Err(GithubError::NoAnswer(format!(
+            "HTTP {} marking thread {thread_id} done",
             answer.status.as_u16()
         )));
     }
@@ -289,5 +351,37 @@ mod tests {
         };
         let parsed = parse_mark_read_answer(&answer, "1001").unwrap();
         assert_eq!(parsed.usage, Usage::rest(1));
+    }
+
+    fn answer(status: StatusCode) -> Answer {
+        Answer {
+            status,
+            headers: HeaderMap::new(),
+            body: String::new(),
+        }
+    }
+
+    #[test]
+    fn mark_done_accepts_204_no_content_at_one_request() {
+        for status in [
+            StatusCode::NO_CONTENT,
+            StatusCode::RESET_CONTENT,
+            StatusCode::OK,
+        ] {
+            let parsed = parse_mark_done_answer(&answer(status), "1001").unwrap();
+            assert_eq!(parsed.usage, Usage::rest(1), "{status}");
+        }
+    }
+
+    #[test]
+    fn mark_done_retries_a_502_as_no_answer() {
+        let err = parse_mark_done_answer(&answer(StatusCode::BAD_GATEWAY), "1001").unwrap_err();
+        assert!(matches!(err, GithubError::NoAnswer(_)), "{err:?}");
+    }
+
+    #[test]
+    fn mark_done_rejects_a_403() {
+        let err = parse_mark_done_answer(&answer(StatusCode::FORBIDDEN), "1001").unwrap_err();
+        assert!(matches!(err, GithubError::Unexpected(_)), "{err:?}");
     }
 }

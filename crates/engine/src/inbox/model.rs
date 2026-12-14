@@ -190,13 +190,22 @@ pub enum InboxVisibility {
     Muted,
 }
 
-/// Where a queued remote mark-read write for a GitHub thread stands.
+/// Where a queued remote mark-read or mark-done write for a GitHub thread stands. A pending
+/// mark-done hides its row, so only its refusal shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InboxWrite {
     Pending,
-    Retrying { error: String },
-    Rejected { reason: String },
+    Retrying {
+        error: String,
+    },
+    Rejected {
+        reason: String,
+    },
+    /// GitHub refused to mark the thread done: it is back in the Inbox.
+    DoneRejected {
+        reason: String,
+    },
 }
 
 /// A projected row in the Inbox, ready for `Snapshot` and the UI store.
@@ -219,8 +228,8 @@ pub struct InboxItem {
     pub detail: Option<String>,
     /// ISO 8601 UTC timestamp used for newest-first ordering.
     pub event_time: String,
-    /// Observed revision passed back to `MarkInboxRead` so newer unread updates arriving in flight
-    /// are preserved.
+    /// Observed revision passed back to `MarkInboxRead` and `MarkInboxDone` so newer unread
+    /// updates arriving in flight are preserved.
     pub revision: String,
     pub unread: bool,
     pub target: Option<InboxTarget>,

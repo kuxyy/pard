@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 18;
+const CACHE_SCHEMA_VERSION: i64 = 19;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -186,7 +186,10 @@ CREATE TABLE notification (
     subject_number INTEGER,
     unread INTEGER NOT NULL CHECK (unread IN (0, 1)),
     updated_at TEXT NOT NULL,
-    last_read_at TEXT
+    last_read_at TEXT,
+    -- The `updated_at` GitHub confirmed as done (`DELETE /notifications/threads/{id}`): the
+    -- thread stays out of the Inbox until newer activity moves `updated_at` past it.
+    done_revision TEXT
 ) STRICT;
 
 -- Derived local alerts from M7 (PRs & checks), M9 (Actions runs) and M10 (draft releases).
@@ -512,6 +515,12 @@ const STATE_MIGRATIONS: &[&str] = &[
         active_occurrence TEXT,
         episode INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (pr_id, head_oid)
+    ) STRICT;",
+    // Local-only Inbox alerts marked done (Milestone 8): the alert's revision when it was marked,
+    // so it leaves the Inbox until a newer revision. Survives cache rebuilds.
+    "CREATE TABLE inbox_local_done (
+        row_key TEXT PRIMARY KEY,
+        done_revision TEXT NOT NULL
     ) STRICT;",
 ];
 

@@ -164,13 +164,15 @@ impl InboxVisibilityView {
     }
 }
 
-/// Write status for a queued GitHub thread mark-read PATCH.
+/// Write status for a queued GitHub thread mark-read PATCH, or a refused mark-done DELETE (a
+/// pending one hides its row).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "state")]
 pub enum InboxWriteView {
     Pending,
     Retrying { error: String },
     Rejected { reason: String },
+    DoneRejected { reason: String },
 }
 
 impl InboxWriteView {
@@ -179,6 +181,7 @@ impl InboxWriteView {
             InboxWrite::Pending => InboxWriteView::Pending,
             InboxWrite::Retrying { error } => InboxWriteView::Retrying { error },
             InboxWrite::Rejected { reason } => InboxWriteView::Rejected { reason },
+            InboxWrite::DoneRejected { reason } => InboxWriteView::DoneRejected { reason },
         }
     }
 }
@@ -238,6 +241,27 @@ pub(crate) fn mark_inbox_read(
         &app,
         &state,
         engine::Action::MarkInboxRead {
+            key,
+            observed_revision,
+        },
+        true,
+    )
+}
+
+/// Marks an Inbox item done: it leaves the Inbox at once. For a GitHub thread, queues
+/// `DELETE /notifications/threads/{id}` with `observed_revision`; for a local-only alert, persists
+/// the done revision in `state.db`.
+#[tauri::command]
+pub(crate) fn mark_inbox_done(
+    app: AppHandle,
+    state: State<'_, App>,
+    key: String,
+    observed_revision: String,
+) -> Result<bool, String> {
+    execute(
+        &app,
+        &state,
+        engine::Action::MarkInboxDone {
             key,
             observed_revision,
         },

@@ -1648,6 +1648,21 @@ impl Github for FakeGithub {
         })
     }
 
+    fn mark_notification_done(
+        &self,
+        thread_id: &str,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        let thread_id = thread_id.to_string();
+        Box::pin(async move {
+            let mut state = self.lock();
+            let result = state.notifications.mark_done(&thread_id);
+            if let Ok(metered) = &result {
+                state.calls.push(("mark_notification_done", metered.usage));
+            }
+            result
+        })
+    }
+
     fn list_releases(
         &self,
         query: super::ReleasesQuery,
@@ -2079,6 +2094,11 @@ impl FakeGithub {
 
     pub fn fail_mark_notification_read(&self, error: GithubError) {
         self.lock().notifications.push_mark_read_failure(error);
+    }
+
+    /// The next `DELETE /notifications/threads/{id}` fails with `error`, once.
+    pub fn fail_mark_notification_done(&self, error: GithubError) {
+        self.lock().notifications.push_mark_done_failure(error);
     }
 
     pub fn notification(&self, thread_id: &str) -> Option<crate::inbox::RemoteNotification> {

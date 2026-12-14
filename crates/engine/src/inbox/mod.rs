@@ -73,6 +73,59 @@ pub(crate) fn propose_mark_read(
     )))
 }
 
+/// Proposes marking an inbox row done; the row leaves the Inbox at once.
+///
+/// - If `key` is a GitHub thread, queues a `MarkThreadDone` DELETE in `state.db`
+///   (`write_queue`); the overlay hides the thread while it is pending and a refusal brings it
+///   back with the reason.
+/// - If `key` is a local-only alert, persists `observed_revision` in `state.db`
+///   (`inbox_local_done`) with no remote call.
+/// - Returns `ActionError::Invalid` without queueing anything on validation failure.
+pub(crate) fn propose_mark_done(
+    storage: &Storage,
+    key: String,
+    observed_revision: String,
+) -> Result<Changed, ActionError> {
+    if key.trim().is_empty() || observed_revision.trim().is_empty() {
+        return Err(ActionError::Invalid(
+            "inbox key and observed revision are required".to_string(),
+        ));
+    }
+
+    let thread = storage
+        .cache_reader
+        .call(|c| store::read_thread_revision(c, &key))?;
+    if thread.is_some() {
+        let mutation = Mutation::MarkThreadDone {
+            key: key.clone(),
+            thread_id: key.clone(),
+            observed_revision,
+        };
+        let payload = serde_json::to_string(&mutation)
+            .map_err(|e| ActionError::Invalid(format!("could not encode mark-done write: {e}")))?;
+        write_queue::enqueue(&storage.state, payload)?;
+        return Ok(Changed {
+            inbox: vec![key],
+            ..Changed::default()
+        });
+    }
+
+    let alert = storage
+        .cache_reader
+        .call(|c| store::read_alert_revision(c, &key))?;
+    if alert.is_some() {
+        store::mark_local_done(&storage.state, key.clone(), observed_revision)?;
+        return Ok(Changed {
+            inbox: vec![key],
+            ..Changed::default()
+        });
+    }
+
+    Err(ActionError::Invalid(format!(
+        "inbox item {key} was not found"
+    )))
+}
+
 /// Snoozes a thread or local subject/reason `state_key` until a future UTC deadline (`until_ms`).
 /// Does not mark anything read or change remote subscriptions.
 /// 9999-12-31T23:59:59.999Z: a later deadline has no ISO 8601 date the UI can show.
