@@ -30,7 +30,7 @@ pub struct UserTheme {
 pub struct Appearance {
     /// Active theme name; defaults to `"Ayu Dark"`.
     pub theme: String,
-    /// Selected UI font family, or `None` for the bundled default (Geist).
+    /// Selected UI font family, or `None` for the bundled default (Inter).
     pub ui_font: Option<String>,
     /// Selected monospace font family, or `None` for the bundled default (Geist Mono).
     pub mono_font: Option<String>,

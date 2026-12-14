@@ -141,12 +141,18 @@ test("in a dialog, Esc closes only the list, and a font menu lists its groups", 
   const font = dialog.getByLabel("UI font", { exact: true });
 
   const list = await openSelect(font);
-  await expect(list.getByRole("group", { name: "Bundled" }).getByRole("option")).toHaveText(["Geist (bundled default)"]);
+  await expect(list.getByRole("group", { name: "Bundled" }).getByRole("option")).toHaveText(["Inter (bundled default)", "Geist"]);
   await expect(list.getByRole("group", { name: "Installed system fonts" }).getByRole("option")).toHaveText(["Consolas", "Verdana"]);
   await page.keyboard.press("Escape");
   await expect(list).toHaveCount(0);
   await expect(dialog).toBeVisible();
   await expect(font).toBeFocused();
+
+  // Geist is still a choice now that Inter is the default, and is listed once, as bundled.
+  await pickOption(font, "Geist");
+  await expect(page.locator("body")).toHaveCSS("font-family", /^"Geist Variable", "Inter Variable"/);
+  await expect((await openSelect(font)).getByRole("option", { name: /Geist/ })).toHaveText(["Geist"]);
+  await page.keyboard.press("Escape");
 
   // A press on an option, though the list is outside the dialog, is not a press outside it.
   await pickOption(font, "Verdana");

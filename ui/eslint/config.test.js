@@ -1,8 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ESLint } from "eslint";
+import cssPlugin from "@eslint/css";
+import { SCALE_MIGRATION } from "../eslint.config.js";
 
 const UI_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const eslint = new ESLint({ cwd: UI_ROOT });
@@ -94,5 +97,46 @@ describe("eslint.config.js integration", () => {
       'export function Example() { return <p><kbd className="key">Esc</kbd> back <kbd className="palette-key">D</kbd> run</p>; }\n',
     );
     assert.equal(ok.filter((m) => m.ruleId === "pard/key-chip").length, 0, JSON.stringify(ok));
+  });
+
+  it("enforces the scale tokens on a CSS file outside the migration list", async () => {
+    const msgs = await lint(
+      "src/screens/Example.css",
+      "a { font-size: 13px; border-radius: 6px; transition: color 100ms ease; font-family: var(--font-mono); }\n",
+    );
+    const rules = new Set(msgs.map((m) => m.ruleId));
+    for (const rule of Object.keys(SCALE_MIGRATION)) assert.ok(rules.has(rule), `${rule}: ${JSON.stringify(msgs)}`);
+  });
+
+  it("keeps the type utilities of base.css within the scale rules", async () => {
+    const css = readFileSync(resolve(UI_ROOT, "src/base.css"), "utf8");
+    const section = css.slice(css.indexOf(" * Type utilities."), css.indexOf("/* End of type utilities. */"));
+    assert.match(section, /\.num/, "the Type utilities section of src/base.css was not found");
+    // Linted as base.css, but with its migration entry out of the way.
+    const clean = new ESLint({
+      cwd: UI_ROOT,
+      overrideConfigFile: true,
+      overrideConfig: [
+        {
+          files: ["**/*.css"],
+          language: "css/css",
+          plugins: { css: cssPlugin, pard: (await eslint.calculateConfigForFile("src/screens/Tooltip.css")).plugins.pard },
+          rules: {
+            "pard/no-literal-type": ["error", { relativeSizes: true }],
+            "pard/no-literal-shape": "error",
+            "pard/no-literal-motion": "error",
+          },
+        },
+      ],
+    });
+    const [result] = await clean.lintText(`/*${section}`, { filePath: resolve(UI_ROOT, "src/base.css") });
+    assert.deepEqual(result.messages, []);
+  });
+
+  it("lists only existing files in the scale migration (remove the stale entry from eslint.config.js)", () => {
+    const stale = Object.values(SCALE_MIGRATION)
+      .flat()
+      .filter((path) => !existsSync(resolve(UI_ROOT, path)));
+    assert.deepEqual(stale, []);
   });
 });

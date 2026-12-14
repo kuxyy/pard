@@ -16,7 +16,7 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("the shell starts in Ayu Dark with Geist and the header from the engine", async ({ page }) => {
+test("the shell starts in Ayu Dark with Inter and the header from the engine", async ({ page }) => {
   expect(tauri.app.windows[0]?.backgroundColor).toBe(ayuDark.colors["bg/app"]);
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("pard");
@@ -35,7 +35,11 @@ test("the shell starts in Ayu Dark with Geist and the header from the engine", a
     const families = [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family);
     return [...new Set(families.map((f) => f.replaceAll('"', "")))].sort();
   });
-  expect(loaded).toEqual(["Geist Mono Variable", "Geist Variable"]);
+  expect(loaded).toEqual(["Geist Mono Variable", "Inter Variable"]);
+  // The root text is the `ui` type style of src/themes/scale.css.
+  await expect(body).toHaveCSS("font-size", "13px");
+  await expect(body).toHaveCSS("line-height", "16px");
+  await expect(body).toHaveCSS("font-weight", "450");
 });
 
 test("the starting screen uses EmptyState while auth_state is pending", async ({ page }) => {
