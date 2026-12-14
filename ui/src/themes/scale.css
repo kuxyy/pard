@@ -41,6 +41,7 @@
   --duration-collapse: 190ms;
   --duration-toast: 400ms;
   --delay-tooltip: 500ms;
+  --delay-tooltip-streak: 300ms; /* after a tooltip, how long its neighbour still shows at once */
   --scale-from-surface: 0.98;
   --scale-from-command: 0.96;
   --scale-from-dialog: 0.95;
@@ -136,6 +137,10 @@
   --size-icon-lg: 16px;
   --size-avatar: 18px;
   --layout-panel-inset: 8px;
+  --size-title-field: 44px; /* the issue title while it is edited */
+  --size-hint-bar: 28px;
+  --size-scrollbar: 14px; /* thickness, and the length of an arrow button */
+  --size-scrollbar-thumb-min: 32px;
 
   /* Wave 2 additions */
   --size-field: 32px; /* a text field that stands on its own, one step above a control */

@@ -1,20 +1,21 @@
 // Design rule: durations and easings come from the scale tokens (docs/design.md).
 
-import { call, scaleRule } from "./scale-rule.js";
+import { call, parts, scaleRule } from "./scale-rule.js";
 
 const time = (name) => /^--(speed|duration|delay)-/.test(name);
 const easing = (name) => name.startsWith("--ease-");
 
-const TIME = /^-?\d*\.?\d+m?s$/i;
-const ZERO_TIME = /^0*\.?0+m?s$/i;
+const TIME = /^[+-]?\d*\.?\d+(e[+-]?\d+)?m?s$/i;
+const ZERO_TIME = /^[+-]?0*\.?0+(e[+-]?\d+)?m?s$/i;
 const EASING_KEYWORD = /^(ease(-in|-out|-in-out)?|step-(start|end))$/i;
 const EASING_FUNCTION = new Set(["cubic-bezier", "linear", "steps"]);
 
 // Everything else in these properties (names, `none`, `infinite`, counts) is not a design value.
-// `0s` means "at once", and the `linear` keyword means "no easing": both are allowed.
-function literal(part) {
+// `0s` means "at once", and the `linear` keyword means "no easing": both are allowed. A function
+// such as `max()` or `clamp()` is only as good as what it wraps.
+function literal(part, accepts) {
   const fn = call(part);
-  if (fn) return !EASING_FUNCTION.has(fn.name) && fn.name !== "var" && fn.name !== "calc";
+  if (fn) return !EASING_FUNCTION.has(fn.name) && fn.name !== "var" && fn.name !== "calc" && parts(fn.args).every(accepts);
   if (TIME.test(part)) return ZERO_TIME.test(part);
   return !EASING_KEYWORD.test(part);
 }

@@ -34,27 +34,29 @@ body {
   letter-spacing: var(--type-title-tracking);
 }
 
-.mono {
-  font-family: var(--font-mono);
-}
-
 /*
- * Type utilities. Monospace means code or git, and only these classes (and this file) use it
- * (ESLint `pard/mono-only-for-code`). Ids and aligned numbers stay in the UI font.
+ * Type utilities. Monospace means code or git, and only these classes use it
+ * (ESLint `pard/mono-only-for-code`; each use here says why). Ids and aligned numbers stay in the UI
+ * font.
  */
 .code {
+  /* eslint-disable-next-line pard/mono-only-for-code -- this utility is how code gets monospace */
   font-family: var(--font-mono);
+  /* eslint-disable-next-line pard/no-literal-type -- code scales with the text around it */
   font-size: 0.9375em;
 }
 
 .code-block {
+  /* eslint-disable-next-line pard/mono-only-for-code -- this utility is how code gets monospace */
   font-family: var(--font-mono);
+  /* eslint-disable-next-line pard/no-literal-type -- code scales with the text around it */
   font-size: 0.875em;
 }
 
 .sha,
 .branch,
 .diff {
+  /* eslint-disable-next-line pard/mono-only-for-code -- these utilities are how git names and diffs get monospace */
   font-family: var(--font-mono);
   font-size: var(--type-meta-size);
   line-height: var(--type-ui-multiline-line);
@@ -93,8 +95,8 @@ p {
  * apart from the thumb or change on hover, so they are only the fallback at the end.
  */
 ::-webkit-scrollbar {
-  width: 14px;
-  height: 14px;
+  width: var(--size-scrollbar);
+  height: var(--size-scrollbar);
   background: transparent;
 }
 
@@ -105,8 +107,8 @@ p {
 
 /* 8 px drawn, 14 px to grab: the border is see-through. */
 ::-webkit-scrollbar-thumb {
-  min-width: 32px;
-  min-height: 32px;
+  min-width: var(--size-scrollbar-thumb-min);
+  min-height: var(--size-scrollbar-thumb-min);
   border: 3px solid transparent;
   border-radius: var(--radius-full);
   background-color: var(--border-strong);
@@ -129,8 +131,8 @@ p {
  */
 ::-webkit-scrollbar-button:single-button {
   display: block;
-  width: 14px;
-  height: 14px;
+  width: var(--size-scrollbar);
+  height: var(--size-scrollbar);
   background-color: transparent;
   background-repeat: no-repeat;
 }
@@ -274,6 +276,7 @@ p {
 
 .user-code {
   margin-bottom: 8px;
+  /* eslint-disable-next-line pard/mono-only-for-code -- the sign-in code is a literal code, typed letter by letter */
   font-family: var(--font-mono);
   font-size: var(--type-title-size);
   line-height: var(--type-title-line);
@@ -668,11 +671,6 @@ input.checkbox:focus-visible {
   gap: 6px;
 }
 
-.status .mono {
-  font-size: var(--type-ui-size);
-  line-height: var(--type-ui-line);
-}
-
 .failures {
   margin: 4px 0 0;
   padding: 0;
@@ -1001,8 +999,8 @@ input.checkbox:focus-visible {
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: var(--size-icon-lg);
+  height: var(--size-icon-lg);
 }
 
 .priority-icon,
@@ -1312,7 +1310,7 @@ input.checkbox:focus-visible {
 }
 
 .comment-action {
-  height: 18px;
+  height: var(--size-avatar);
   padding: 0 6px;
   border: none;
   border-radius: var(--radius-key);
@@ -1509,7 +1507,9 @@ input.checkbox:focus-visible {
   padding: 1px 4px;
   border-radius: var(--radius-key);
   background: var(--bg-elevated);
+  /* eslint-disable-next-line pard/mono-only-for-code -- Markdown code is code, and takes no class */
   font-family: var(--font-mono);
+  /* eslint-disable-next-line pard/no-literal-type -- code scales with the text around it */
   font-size: 0.9375em;
 }
 
@@ -1601,6 +1601,7 @@ input.checkbox:focus-visible {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-key);
   font-family: var(--font-ui);
+  /* eslint-disable-next-line pard/no-literal-type -- a key in Markdown scales with the text around it */
   font-size: 0.85em;
 }
 
@@ -1647,7 +1648,7 @@ input.checkbox:focus-visible {
 
 .side-value {
   display: flex;
-  min-height: 18px;
+  min-height: var(--size-avatar);
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
@@ -1727,8 +1728,7 @@ input.checkbox:focus-visible {
   background: var(--bg-hover);
 }
 
-.side-link .id,
-.side-link .mono {
+.side-link .id {
   flex: none;
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
@@ -1915,7 +1915,7 @@ input.checkbox:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 18px;
+  min-height: var(--size-avatar);
   margin: -2px -6px;
   padding: 2px 6px;
   border: none;
@@ -2013,7 +2013,7 @@ input.checkbox:focus-visible {
 }
 
 .editor-title {
-  height: 44px;
+  height: var(--size-title-field);
   padding: 0 12px;
   font-size: var(--type-title-size);
   line-height: var(--type-title-line);
@@ -2119,7 +2119,7 @@ input.checkbox:focus-visible {
 }
 
 .new-issue .editor-title {
-  height: 32px;
+  height: var(--size-field);
   font-size: var(--type-section-size);
   line-height: var(--type-section-line);
 }

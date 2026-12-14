@@ -16,7 +16,7 @@ kbd.key {
   flex: none;
   gap: 16px;
   align-items: center;
-  height: 28px;
+  height: var(--size-hint-bar);
   padding: 0 32px;
   overflow: hidden;
   border-top: 0.5px solid var(--border-default);

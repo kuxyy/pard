@@ -8,12 +8,7 @@ const keyword = (part) => CSS_WIDE.has(part.toLowerCase());
 const keywordOrNormal = (part) => keyword(part) || part.toLowerCase() === "normal";
 
 const PROPERTIES = {
-  "font-size": {
-    token: style("size"),
-    // `em` and `%` scale with the surrounding text; only the file that sets `relativeSizes`
-    // (src/base.css, where the type utilities live) may use them.
-    literal: (part, { relativeSizes }) => keyword(part) || (relativeSizes === true && /^\d*\.?\d+(em|%)$/.test(part)),
-  },
+  "font-size": { token: style("size"), literal: keyword },
   "font-weight": { token: (name) => name.startsWith("--weight-") || style("weight")(name), literal: keyword },
   "line-height": { token: style("line"), literal: keywordOrNormal },
   "letter-spacing": { token: style("tracking"), literal: keywordOrNormal },

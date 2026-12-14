@@ -284,6 +284,7 @@
 }
 
 .appearance-mini-brand {
+  /* eslint-disable-next-line pard/no-literal-size -- the preview miniature is a drawing, not a control of this size */
   width: 14px;
   height: 5px;
   border-radius: var(--radius-full);
@@ -325,6 +326,7 @@
 }
 
 .appearance-mini-cta {
+  /* eslint-disable-next-line pard/no-literal-size -- the preview miniature is a drawing, not a control of this size */
   width: 24px;
   height: 11px;
   border-radius: var(--radius-full);
@@ -335,6 +337,7 @@
   display: flex;
   align-items: center;
   gap: 5px;
+  /* eslint-disable-next-line pard/no-literal-size -- the preview miniature is a drawing, not a control of this size */
   height: 14px;
   padding: 0 4px;
   border-radius: var(--radius-key);
@@ -365,6 +368,7 @@
 
 .appearance-mini-key {
   flex: none;
+  /* eslint-disable-next-line pard/no-literal-size -- the preview miniature is a drawing, not a control of this size */
   width: 18px;
   height: 4px;
   border-radius: var(--radius-full);

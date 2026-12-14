@@ -6,9 +6,9 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { pressed } from "../shortcuts/registry.ts";
 import { parseDuration, tooltipStreak } from "./tooltip-streak.ts";
 
-/** The delay's one source is the token in src/themes/scale.css. */
-function hoverDelay(): number {
-  return parseDuration(getComputedStyle(document.documentElement).getPropertyValue("--delay-tooltip"));
+/** The one source of the tooltip's times is their token in src/themes/scale.css. */
+function time(token: "--delay-tooltip" | "--delay-tooltip-streak"): number {
+  return parseDuration(getComputedStyle(document.documentElement).getPropertyValue(token));
 }
 
 /** True when the element's text does not fit and is cut off. */
@@ -55,7 +55,7 @@ export function useTooltip({ truncated = false }: { truncated?: boolean } = {}) 
     onMouseEnter: (e: MouseEvent<HTMLElement>) => {
       const element = e.currentTarget;
       clearTimeout(timer.current);
-      const delay = tooltipStreak.delay(performance.now(), hoverDelay());
+      const delay = tooltipStreak.delay(performance.now(), time("--delay-tooltip"), time("--delay-tooltip-streak"));
       if (delay === 0) show(element, true);
       else timer.current = setTimeout(() => show(element), delay);
     },

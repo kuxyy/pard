@@ -462,7 +462,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 28px;
+  min-height: var(--size-control);
 }
 
 .actions-job-title {
@@ -529,8 +529,8 @@ button.actions-step-row:focus-visible {
 
 .actions-step-chevron {
   flex: none;
-  width: 14px;
-  height: 14px;
+  width: var(--size-icon);
+  height: var(--size-icon);
   color: var(--text-secondary);
 }
 

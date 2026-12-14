@@ -6,7 +6,7 @@
  */
 
 .inbox-bar {
-  min-height: 32px;
+  min-height: var(--size-field);
 }
 
 /* Checked rows: Select all, the count and the bulk actions, beside the unread count. */

@@ -7,7 +7,7 @@ Visual identity, themes, typography, shape, motion, icons and component measurem
 - **Colors only through semantic tokens.** No component uses a literal color: it uses `bg/app`, `text/primary`, `accent` and so on. A theme is a set of values for those tokens.
 - **Default theme: Pard Dark.** The Pard themes are generated from three inputs; the Ayu and Gruvbox themes also ship built in, and users can make their own (see "Themes").
 - **Typography: Inter** for the UI and **Geist Mono** for code and git only. Users can change both, independently (see "Typography" and "Monospace").
-- **One scale.** Type, weights, radius, motion and sizes are tokens in `ui/src/themes/scale.css`; the lints read the names from that file, so a literal value fails the build.
+- **One scale.** Type, weights, radius, motion and sizes are tokens in `ui/src/themes/scale.css`; the lints read that file, in CSS and in inline styles, so a literal type, radius, duration or easing fails the build, as does a literal height or width that has a size token (see "Shape").
 - **Icons in a system of our own:** our own drawings for status, priority and checks; Lucide and Octicons for the rest (see "Icons").
 - Quality reference: the component measurements and states below come from a Figma Community kit, a good example of a keyboard-driven issue tracker. The kit is a reference for structure and measurements only, never for color, icons or brand.
 
@@ -234,7 +234,7 @@ Weights: `--weight-regular` 450, `--weight-medium` 500, `--weight-semibold` 600 
 
 ## Monospace
 
-Monospace means "this is literally code or git". Issue ids, numbers, dates, durations and keys stay in the UI font. The utilities in `ui/src/base.css` are the only way in: `.code`, `.code-block`, `.sha`, `.branch` and `.diff` (Markdown code and the sign-in code are styled in that file too). ESLint `pard/mono-only-for-code` flags `var(--font-mono)` in any other CSS file.
+Monospace means "this is literally code or git". Issue ids, numbers, dates, durations and keys stay in the UI font. The utilities in `ui/src/base.css` are the only way in: `.code`, `.code-block`, `.sha`, `.branch` and `.diff` (Markdown code and the sign-in code are styled in that file too). ESLint `pard/mono-only-for-code` flags `var(--font-mono)` anywhere else, inline styles included; each use in `base.css` carries an `eslint-disable-next-line` with its reason.
 
 ## Shape
 
@@ -249,7 +249,7 @@ Corners come from one radius scale in `scale.css`:
 | `--radius-surface` | The content card, menus, popovers, dialogs |
 | `--radius-full` | Pills, primary and secondary buttons |
 
-`0` and `50%` are allowed. ESLint `pard/no-literal-shape` flags any other radius, and any `box-shadow` that is not a shadow token. Fixed sizes (rows, controls, icons, avatars, the panel inset) are `--size-*` and `--layout-*` tokens in the same file.
+`0` and `50%` are allowed. ESLint `pard/no-literal-shape` flags any other radius, any `box-shadow` that is not a shadow token and any `filter: drop-shadow()`. Fixed sizes (rows, controls, icons, avatars, the panel inset) are `--size-*` and `--layout-*` tokens in the same file. ESLint `pard/no-literal-size` flags a `height`, `width`, `block-size`, `inline-size` (or their `min-`/`max-` forms) whose whole value equals a `--size-*` token; spacing, other sizes and terms inside `calc()`, `min()`, `max()` or `clamp()` are not checked. A value that only happens to match keeps its literal, with an `eslint-disable-next-line` saying what it is. All the scale lints read inline styles in TS and TSX too (`ui/eslint/style-adapter.js`).
 
 ## Motion
 
@@ -257,7 +257,7 @@ Times and easings are tokens in `scale.css` (`--speed-*`, `--duration-*`, `--del
 
 - **Surface** (`.surface`: menus, popovers, select lists, tooltips, the context menu, the palette): fades in fast while it grows from its trigger's corner with the enter spring; leaves faster, shrinking back. The command palette leaves a step smaller than a menu. A submenu opens with no motion.
 - **Dialog** (`.dialog` with `.scrim`): the dialog grows with its own spring; the scrim fades in over a longer time than it fades out. `use-dialog-presence.ts` gives each opening fresh state.
-- **Tooltip:** waits `--delay-tooltip` on hover; a neighbour hovered right after shows at once, without motion (`tooltip-streak.ts`).
+- **Tooltip:** waits `--delay-tooltip` on hover; a neighbour hovered within `--delay-tooltip-streak` shows at once, without motion (`tooltip-streak.ts`).
 - **Collapse** (`.collapse`): a region that opens and closes in height.
 - **Hover** (`.hoverable`): the highlight comes at once and fades out.
 - **Reduced motion:** every transition sits under `prefers-reduced-motion: no-preference`; with reduced motion, states change at once.

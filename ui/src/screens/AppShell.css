@@ -58,7 +58,7 @@
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 44px;
+  height: var(--size-row);
   padding: 0 16px;
   color: var(--text-primary);
   font-size: var(--type-section-size);

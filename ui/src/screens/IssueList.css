@@ -46,8 +46,8 @@
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: var(--size-pill);
+  height: var(--size-pill);
   padding: 0;
   border: 0;
   border-radius: var(--radius-row);
@@ -203,6 +203,7 @@
 .issue-row .row-labels.stacked .row-pill {
   position: relative;
   flex: none;
+  /* eslint-disable-next-line pard/no-literal-size -- a stacked Project pill's own width, not a palette option's height */
   max-width: 46px;
 }
 
@@ -283,6 +284,7 @@
 }
 
 .issue-row .issue-date {
+  /* eslint-disable-next-line pard/no-literal-size -- the date column's own width, not a palette option's height */
   min-width: 46px;
   text-align: right;
   font-variant-numeric: tabular-nums;
