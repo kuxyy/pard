@@ -176,6 +176,13 @@ export const commands = {
 	/** Remembers that repositories were saved without creating a Project. */
 	declineProject: (options?: InvokeOptions) => __TAURI_INVOKE<null>("decline_project", undefined, options),
 	/**
+	 * Opens an issue's or pull request's page on github.com in the browser. Only such a page:
+	 * anything else is refused.
+	 */
+	openOnGithub: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_on_github", { url }, options),
+	/** Puts `text` on the clipboard. */
+	copyText: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("copy_text", { text }, options),
+	/**
 	 * Marks an Inbox item read. For a GitHub thread, queues `PATCH /notifications/threads/{id}`
 	 * with `observed_revision`; for a local-only alert, persists the read revision in `state.db`.
 	 */

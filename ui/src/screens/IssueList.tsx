@@ -47,12 +47,22 @@ import { Select } from "./Select.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { DisplayMenu } from "./DisplayMenu.tsx";
 import { Avatar } from "./Avatar.tsx";
-import { FieldNote, type Anchor } from "./FieldMenu.tsx";
+import { FieldNote, fieldMarker, type Anchor } from "./FieldMenu.tsx";
+import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.tsx";
+import { issueMenu } from "./issue-menu.ts";
+import { commands } from "../ipc/bindings.ts";
+import { problemText } from "../ipc/use-event.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import { ChevronIcon, PlusIcon, PrStateIcon, ProjectCubeIcon } from "../icons/GitHubIcons.tsx";
 import { labelColor } from "./issue-detail.ts";
-import { writeNote, type FieldRole, type ResolvedBulkChange } from "./field-edit.ts";
+import {
+  writeNote,
+  type BulkEditTarget,
+  type FieldChoice,
+  type FieldRole,
+  type ResolvedBulkChange,
+} from "./field-edit.ts";
 import { isRefusedNew } from "./new-issue.ts";
 import {
   clearSelection,
@@ -97,6 +107,8 @@ interface Props {
     anchor: Element | null,
     scopeProjectOrder?: readonly string[],
   ) => void;
+  /** An option picked in a row's context menu: the same write as from the `S` or `P` menu. */
+  onSetField: (target: BulkEditTarget, choice: FieldChoice, anchor: Element | null) => void;
   /** Controlled board view mode (`false` = list, `true` = board). */
   board: boolean;
   /** Called when the user toggles between List and Board view. */
@@ -152,6 +164,9 @@ function focusesControl(target: HTMLElement | null): boolean {
   return target?.closest("button, a, summary") != null;
 }
 
+/** How far into its row a menu opened by a key starts. */
+const KEYBOARD_MENU_INDENT = 48;
+
 /** Rows rendered above and below the viewport, so a fast scroll shows no gap. */
 const OVERSCAN = 8;
 
@@ -186,6 +201,7 @@ export function IssueList({
   projectOrder,
   onOpen,
   onEditField,
+  onSetField,
   board,
   onBoardChange,
   onMoveStatus,
@@ -216,7 +232,8 @@ export function IssueList({
 
   const [focused, setFocused] = useState<string | null>(open);
   const [selection, setSelection] = useState<SelectionState>(NO_SELECTION);
-  const [boardNote, setBoardNote] = useState<{ text: string; anchor: Anchor } | null>(null);
+  const [note, setNote] = useState<{ text: string; anchor: Anchor } | null>(null);
+  const [menu, setMenu] = useState<ContextMenuRequest | null>(null);
   // Status groups folded in the list; all open at first.
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(NO_COLLAPSED);
   // The focus follows the open issue, also one opened from a link, so going back lands on it.
@@ -346,7 +363,7 @@ export function IssueList({
         return;
       }
       if (plan.kind === "invalid") {
-        setBoardNote({ text: plan.reason, anchor: noteAnchor(anchorEl) });
+        setNote({ text: plan.reason, anchor: noteAnchor(anchorEl) });
         focusView();
         return;
       }
@@ -384,6 +401,39 @@ export function IssueList({
     if (scroller.current) scroller.current.scrollTop = 0;
     setScrollTop(0);
   }, [setFilters]);
+
+  // The context menu of the row `key`, at the pointer, or under the row when a key opened it.
+  // It acts on the selection, as S and P do; a right click outside the selection, on that row.
+  const openMenu = useCallback(
+    (key: string, pointer: { x: number; y: number } | null) => {
+      const keys = selectedKeys.length > 0 && (pointer === null || selectedSet.has(key)) ? selectedKeys : [key];
+      const index = rows.findIndex((row) => row.kind === "issue" && row.item.key === key);
+      const element = document.getElementById(isBoard ? boardCardId(key) : rowId(index));
+      const box = element?.getBoundingClientRect();
+      const at = pointer ?? (box
+        ? { x: box.left + KEYBOARD_MENU_INDENT, y: box.bottom }
+        : { x: window.innerWidth / 2, y: window.innerHeight / 3 });
+      const failed = (e: unknown) => setNote({ text: problemText(e), anchor: noteAnchor(element) });
+      setFocused(key);
+      setMenu({
+        label: keys.length === 1 ? keys[0] ?? key : `${keys.length} issues`,
+        ...at,
+        keyboard: pointer === null,
+        entries: issueMenu(store, keys, effectiveProjectOrder, {
+          marker: (choice) => fieldMarker(choice, priorityIcons),
+          setField: (target, choice) => onSetField(target, choice, element),
+          explain: (role) => onEditField(keys, role, element, effectiveProjectOrder),
+          openOnGithub: (urls) => urls.forEach((url) => void commands.openOnGithub(url).catch(failed)),
+          copy: (text) => void commands.copyText(text).catch(failed),
+        }),
+      });
+    },
+    [selectedKeys, selectedSet, rows, isBoard, store, effectiveProjectOrder, priorityIcons, onSetField, onEditField],
+  );
+  const closeMenu = useCallback(() => {
+    setMenu(null);
+    focusView();
+  }, [focusView]);
 
   // Under an open issue, the detail has the keys.
   useHints("page", open === null ? [hint("search", "list.search")] : []);
@@ -557,6 +607,9 @@ export function IssueList({
             handler(targetKeys, activeAnchor);
           }
           break;
+        case "menu":
+          if (activeKey !== null) openMenu(activeKey, null);
+          break;
         case "search":
           search.current?.focus();
           search.current?.select();
@@ -585,6 +638,7 @@ export function IssueList({
     onEditLabels,
     onEditAssignees,
     filter,
+    openMenu,
     open,
     onClose,
     onEditIssue,
@@ -918,6 +972,10 @@ export function IssueList({
             boardRef.current?.focus();
           }}
           onOpen={onOpen}
+          onMenu={(key, pointer) => {
+            boardRef.current?.focus();
+            openMenu(key, pointer);
+          }}
           onDropColumn={moveCardsToColumn}
         />
       ) : (
@@ -993,15 +1051,20 @@ export function IssueList({
                     scroller.current?.focus();
                   }}
                   onOpen={() => onOpen(row.item.key)}
+                  onMenu={(pointer) => {
+                    scroller.current?.focus();
+                    openMenu(row.item.key, pointer);
+                  }}
                 />
               ),
             )}
           </div>
         </div>
       )}
-      {boardNote !== null && (
-        <FieldNote text={boardNote.text} anchor={boardNote.anchor} onClose={() => setBoardNote(null)} />
+      {note !== null && (
+        <FieldNote text={note.text} anchor={note.anchor} onClose={() => setNote(null)} />
       )}
+      <ContextMenu request={menu} onClose={closeMenu} />
     </section>
     </>
   );
@@ -1088,6 +1151,7 @@ interface RowProps {
   onToggle: (shift: boolean) => void;
   onRangeSelect: () => void;
   onOpen: () => void;
+  onMenu: (pointer: { x: number; y: number }) => void;
 }
 
 function IssueRow({
@@ -1110,6 +1174,7 @@ function IssueRow({
   onToggle,
   onRangeSelect,
   onOpen,
+  onMenu,
 }: RowProps) {
   const { issue, priority } = item;
   const assignees = issue.assignees.map((a) => a.login).join(", ");
@@ -1142,6 +1207,10 @@ function IssueRow({
       }}
       onDoubleClick={(e) => {
         if (!(e.target instanceof Element && e.target.closest(".row-check"))) onOpen();
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onMenu({ x: e.clientX, y: e.clientY });
       }}
     >
       <span

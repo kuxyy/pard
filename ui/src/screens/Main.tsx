@@ -157,6 +157,10 @@ export function Main({
   const dismissNote = useCallback(() => setEditing(null), []);
   const pick = (target: BulkEditTarget, choice: FieldChoice, anchor: Anchor) => {
     closeEditing();
+    setField(target, choice, anchor);
+  };
+  // What picking an option writes, from the S or P menu and from a row's context menu.
+  const setField = (target: BulkEditTarget, choice: FieldChoice, anchor: Anchor) => {
     const { updates, skipped } = resolveBulkChoice(target, choice);
     submitFields(target.role, updates, skipped, anchor);
   };
@@ -440,6 +444,7 @@ export function Main({
           projectOrder={projectOrder}
           onOpen={onOpenIssue}
           onEditField={editField}
+          onSetField={(target, choice, element) => setField(target, choice, anchorOf(element))}
           onEditLabels={(keys, el) => editMembership("labels", keys, el)}
           onEditAssignees={(keys, el) => editMembership("assignees", keys, el)}
           open={detail === null ? null : openIssue}

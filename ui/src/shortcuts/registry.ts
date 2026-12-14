@@ -77,6 +77,8 @@ export const SHORTCUTS = {
   "list.create": key("c", "C", plain),
   "list.toggleState": key("c", "Shift C", shifted),
   "list.discard": key("Delete", "Delete"),
+  // The row's context menu, as the system opens one.
+  "list.menu": any("Shift F10", { key: "F10", ...shifted }, { key: "ContextMenu" }),
 
   "detail.back": key("Escape", "Esc"),
   "detail.next": key("j", "J"),
@@ -110,6 +112,10 @@ export const SHORTCUTS = {
   "menu.choose": key("Enter", "Enter"),
   "menu.toggle": key(" ", "Space"),
   "menu.close": any("Esc", { key: "Escape" }, { key: "Tab" }),
+  "menu.first": key("Home", "Home"),
+  "menu.last": key("End", "End"),
+  "menu.into": key("ArrowRight", "→"),
+  "menu.outOf": key("ArrowLeft", "←"),
 
   "dialog.cancel": key("Escape", "Esc"),
   "dialog.confirm": key("Enter", "Enter"),

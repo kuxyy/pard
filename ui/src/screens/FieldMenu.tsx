@@ -51,13 +51,18 @@ export function FieldMenu({ target, anchor, priorityIcons, onPick, onClose }: Me
     choices={target.choices}
     initial={target.current === null ? 0 : target.choices.indexOf(target.current)}
     selected={(choice) => choice === target.current}
-    marker={(choice) => <>
-      {choice.tone !== null && <StatusIcon tone={choice.tone} />}
-      {choice.level !== null && <PriorityIcon level={choice.level} style={priorityIcons} />}
-    </>}
+    marker={(choice) => fieldMarker(choice, priorityIcons)}
     onPick={onPick}
     onClose={onClose}
   />;
+}
+
+/** The icon of a status or priority option, here and in a row's context menu. */
+export function fieldMarker(choice: FieldChoice, priorityIcons: PriorityIconsView): ReactNode {
+  return <>
+    {choice.tone !== null && <StatusIcon tone={choice.tone} />}
+    {choice.level !== null && <PriorityIcon level={choice.level} style={priorityIcons} />}
+  </>;
 }
 
 interface ChoiceProps<T> {

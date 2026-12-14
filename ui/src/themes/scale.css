@@ -137,3 +137,8 @@
   --size-avatar: 18px;
   --layout-panel-inset: 8px;
 }
+
+/* Wave 2 additions */
+:root {
+  --size-context-menu: 190px; /* width of a row's context menu */
+}
