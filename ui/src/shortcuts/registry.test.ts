@@ -31,6 +31,17 @@ test("a letter matches in either case, and only the Shift key counts as Shift", 
   assert.equal(pressed(press("h", { shiftKey: true }), "inbox.hidden"), true);
 });
 
+test("E marks Inbox rows done and X checks one; with Shift or a modifier they do nothing", () => {
+  assert.equal(pressed(press("e"), "inbox.done"), true);
+  assert.equal(pressed(press("E"), "inbox.done"), true, "Caps Lock alone");
+  assert.equal(pressed(press("e", { shiftKey: true }), "inbox.done"), false);
+  assert.equal(pressed(press("e", { ctrlKey: true }), "inbox.done"), false);
+  assert.equal(pressed(press("x"), "inbox.toggleSelect"), true);
+  assert.equal(pressed(press("x", { shiftKey: true }), "inbox.toggleSelect"), false);
+  assert.deepEqual(chips("inbox.done"), ["E"]);
+  assert.deepEqual(chips("inbox.toggleSelect"), ["X"]);
+});
+
 test("two shortcuts of one scope never share a chord", () => {
   const ids = Object.keys(SHORTCUTS) as ShortcutId[];
   const scope = (id: ShortcutId) => id.slice(0, id.indexOf("."));

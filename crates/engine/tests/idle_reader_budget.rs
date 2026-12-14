@@ -322,6 +322,18 @@ impl Github for Recording {
         })
     }
 
+    fn mark_notification_done(
+        &self,
+        thread_id: &str,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        let thread_id = thread_id.to_string();
+        Box::pin(async move {
+            let answer = self.inner.mark_notification_done(&thread_id).await;
+            self.record("mark_notification_done", &answer);
+            answer
+        })
+    }
+
     fn head_signed_url(
         &self,
         signed_url: String,

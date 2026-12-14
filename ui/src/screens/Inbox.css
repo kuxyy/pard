@@ -1,0 +1,246 @@
+/*
+ * Inbox rows in GitHub Notifications' columns (docs/roadmap/08-inbox.md): unread dot, checkbox,
+ * subject icon, repository and title on two lines, reason, people, age. On hover or focus the
+ * row's quick actions take the age's place. The row's base (soft highlight) is in base.css; the
+ * rules here are scoped to `.inbox-list` so they win over it whatever the stylesheet order.
+ */
+
+.inbox-bar {
+  min-height: 32px;
+}
+
+/* Checked rows: Select all, the count and the bulk actions, beside the unread count. */
+.inbox-selection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 8px;
+  font-size: 13px;
+}
+
+.inbox-selection .button {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.inbox-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.inbox-list .inbox-row {
+  gap: 12px;
+  min-height: 56px;
+  padding: 8px 16px 8px 12px;
+}
+
+.inbox-list .inbox-row.checked::before {
+  background: var(--bg-hover);
+}
+
+.inbox-list .inbox-row.active.checked::before {
+  background: var(--bg-selected);
+}
+
+/* The unread dot keeps its place on read rows, so every column lines up. */
+.inbox-list .inbox-row .inbox-dot {
+  background: transparent;
+}
+
+.inbox-list .inbox-row.unread .inbox-dot {
+  background: var(--check-running);
+}
+
+.inbox-check {
+  flex: none;
+}
+
+.inbox-icon {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-secondary);
+}
+
+.inbox-icon .pr-state-open,
+.inbox-icon .issue-state-open {
+  color: var(--accent);
+}
+
+.inbox-icon .pr-state-merged,
+.inbox-icon .issue-state-closed {
+  color: var(--status-done);
+}
+
+.inbox-icon .pr-state-draft {
+  color: var(--text-muted);
+}
+
+.inbox-icon .pr-state-closed {
+  color: var(--danger);
+}
+
+.inbox-icon .check-failed {
+  color: var(--check-failure);
+}
+
+.inbox-list .inbox-text {
+  gap: 2px;
+}
+
+.inbox-subject,
+.inbox-title-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-subject {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.inbox-title-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.inbox-list .inbox-title,
+.inbox-list .inbox-row.unread .inbox-title {
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-primary);
+  font-weight: 400;
+}
+
+.inbox-list .inbox-row.unread .inbox-title {
+  font-weight: 600;
+}
+
+.inbox-note {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.inbox-note.problem {
+  color: var(--danger);
+}
+
+.inbox-reason {
+  flex: none;
+  width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-align: right;
+}
+
+/* Up to 3 people, 20 px, overlapping like GitHub's. */
+.inbox-people {
+  flex: none;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: 64px;
+}
+
+.inbox-people .avatar {
+  box-shadow: 0 0 0 1.5px var(--bg-app);
+}
+
+.inbox-people .avatar + .avatar {
+  margin-left: -6px;
+}
+
+.inbox-when {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  justify-content: flex-end;
+  align-items: center;
+  width: 108px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.inbox-age {
+  white-space: nowrap;
+}
+
+.inbox-actions {
+  position: absolute;
+  inset: 0;
+  display: none;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 2px;
+}
+
+.inbox-row:hover .inbox-actions,
+.inbox-list:focus .inbox-row.active .inbox-actions {
+  display: flex;
+}
+
+.inbox-row:hover .inbox-age,
+.inbox-list:focus .inbox-row.active .inbox-age {
+  visibility: hidden;
+}
+
+.inbox-action {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.inbox-action:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.inbox-row.active .inbox-action:hover {
+  background: var(--bg-app);
+}
+
+.inbox-action .check-icon {
+  color: currentColor;
+}
+
+/* Mark read: the unread dot as a ring. */
+.inbox-read-glyph {
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+
+@media (max-width: 960px) {
+  .inbox-reason {
+    width: 96px;
+  }
+
+  .inbox-people {
+    display: none;
+  }
+}

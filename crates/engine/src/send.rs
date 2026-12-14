@@ -203,6 +203,12 @@ pub(crate) enum Mutation {
         thread_id: String,
         observed_revision: String,
     },
+    /// Marks a GitHub notification thread done (`DELETE /notifications/threads/{id}`).
+    MarkThreadDone {
+        key: String,
+        thread_id: String,
+        observed_revision: String,
+    },
     /// Creates a remote release draft (`draft=true`, M10).
     CreateReleaseDraft(releases::CreateDraft),
     /// Edits changed fields of a release draft (M10).
@@ -496,6 +502,7 @@ impl Mutation {
             | Mutation::CreateField(_)
             | Mutation::LinkRepository(_)
             | Mutation::MarkThreadRead { .. }
+            | Mutation::MarkThreadDone { .. }
             | Mutation::CreateReleaseDraft(_)
             | Mutation::EditReleaseDraft(_)
             | Mutation::PublishRelease(_)
@@ -643,6 +650,13 @@ pub enum Action {
     /// Marks an inbox row read: queues `PATCH /notifications/threads/{id}` for a GitHub thread,
     /// or stores the observed read revision in `state.db` for a local-only alert.
     MarkInboxRead {
+        key: String,
+        observed_revision: String,
+    },
+    /// Marks an inbox row done: queues `DELETE /notifications/threads/{id}` for a GitHub thread,
+    /// or stores the observed done revision in `state.db` for a local-only alert. The row leaves
+    /// the Inbox at once.
+    MarkInboxDone {
         key: String,
         observed_revision: String,
     },
@@ -1865,9 +1879,9 @@ pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Ans
         | Mutation::LinkRepository(_) => Err(GithubError::Unexpected(
             "a Project write is sent by send::projects".into(),
         )),
-        Mutation::MarkThreadRead { .. } => Err(GithubError::Unexpected(
-            "a notification write is sent by send::notifications".into(),
-        )),
+        Mutation::MarkThreadRead { .. } | Mutation::MarkThreadDone { .. } => Err(
+            GithubError::Unexpected("a notification write is sent by send::notifications".into()),
+        ),
         Mutation::CreateReleaseDraft(_)
         | Mutation::EditReleaseDraft(_)
         | Mutation::PublishRelease(_) => Err(GithubError::Unexpected(
@@ -2007,6 +2021,18 @@ async fn send_each(
                     observed_revision,
                 };
                 notifications::send_mark_read(github, storage, budget, sent, entry, mark).await?
+            }
+            Mutation::MarkThreadDone {
+                key,
+                thread_id,
+                observed_revision,
+            } => {
+                let done = notifications::MarkRead {
+                    key,
+                    thread_id,
+                    observed_revision,
+                };
+                notifications::send_mark_done(github, storage, budget, sent, entry, done).await?
             }
             rel @ (Mutation::CreateReleaseDraft(_)
             | Mutation::EditReleaseDraft(_)
@@ -2679,6 +2705,7 @@ pub(super) fn settled_without_sending(
         | Mutation::CreateField(_)
         | Mutation::LinkRepository(_)
         | Mutation::MarkThreadRead { .. }
+        | Mutation::MarkThreadDone { .. }
         | Mutation::CreateReleaseDraft(_)
         | Mutation::EditReleaseDraft(_)
         | Mutation::PublishRelease(_)

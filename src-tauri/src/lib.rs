@@ -1584,6 +1584,7 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             projects::create_project_checked,
             projects::decline_project,
             inbox::mark_inbox_read,
+            inbox::mark_inbox_done,
             inbox::snooze_inbox,
             inbox::unsnooze_inbox,
             inbox::mute_inbox,

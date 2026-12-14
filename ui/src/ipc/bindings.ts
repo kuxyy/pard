@@ -180,6 +180,12 @@ export const commands = {
 	 * with `observed_revision`; for a local-only alert, persists the read revision in `state.db`.
 	 */
 	markInboxRead: (key: string, observedRevision: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("mark_inbox_read", { key, observedRevision }, options),
+	/**
+	 * Marks an Inbox item done: it leaves the Inbox at once. For a GitHub thread, queues
+	 * `DELETE /notifications/threads/{id}` with `observed_revision`; for a local-only alert, persists
+	 * the done revision in `state.db`.
+	 */
+	markInboxDone: (key: string, observedRevision: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("mark_inbox_done", { key, observedRevision }, options),
 	/** Snoozes a thread or local subject/reason `state_key` until a future UTC timestamp (`until_ms`). */
 	snoozeInbox: (stateKey: string, untilMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("snooze_inbox", { stateKey, untilMs }, options),
 	/** Clears a snooze on `state_key` (undo snooze). */
@@ -882,8 +888,11 @@ export type InboxVisibilityView = { kind: "Visible" } |
 /**  Hidden until `until`, GitHub-style ISO 8601 UTC text. */
 { kind: "Snoozed"; until: string } | { kind: "Muted" };
 
-/**  Write status for a queued GitHub thread mark-read PATCH. */
-export type InboxWriteView = { state: "Pending" } | { state: "Retrying"; error: string } | { state: "Rejected"; reason: string };
+/**
+ *  Write status for a queued GitHub thread mark-read PATCH, or a refused mark-done DELETE (a
+ *  pending one hides its row).
+ */
+export type InboxWriteView = { state: "Pending" } | { state: "Retrying"; error: string } | { state: "Rejected"; reason: string } | { state: "DoneRejected"; reason: string };
 
 export type IncludedIssueView = {
 	node_id: string,

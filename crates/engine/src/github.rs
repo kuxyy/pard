@@ -850,6 +850,13 @@ pub trait Github: Send + Sync {
         thread_id: &str,
     ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
 
+    /// `DELETE /notifications/threads/{id}` ("Mark a thread as done") expecting `204 No Content`
+    /// (1 REST request). The thread leaves GitHub's inbox until new activity brings it back.
+    fn mark_notification_done(
+        &self,
+        thread_id: &str,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
     // --- Milestone 10: Releases, tags, milestones, comparison and notes ---
 
     /// One page of repository releases (drafts and published), with `If-None-Match` ETag support.

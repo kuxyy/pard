@@ -454,6 +454,10 @@ impl Engine {
                 key,
                 observed_revision,
             } => inbox::propose_mark_read(&self.storage, key, observed_revision),
+            Action::MarkInboxDone {
+                key,
+                observed_revision,
+            } => inbox::propose_mark_done(&self.storage, key, observed_revision),
             Action::SnoozeInbox {
                 state_key,
                 until_ms,

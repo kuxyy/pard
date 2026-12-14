@@ -213,6 +213,7 @@ pub(crate) fn propose(
         | Action::AddProjectField { .. }
         | Action::DiscardCreate { .. }
         | Action::MarkInboxRead { .. }
+        | Action::MarkInboxDone { .. }
         | Action::SnoozeInbox { .. }
         | Action::UnsnoozeInbox { .. }
         | Action::MuteInbox { .. }
