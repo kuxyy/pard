@@ -1,6 +1,10 @@
 // Semantic tokens (docs/design.md, ADR-0009). Every color and font in the UI comes from here:
 // ESLint forbids literal colors outside src/themes/.
 
+import pardDark from "./pard-dark.json" with { type: "json" };
+import pardLight from "./pard-light.json" with { type: "json" };
+import pardEmber from "./pard-ember.json" with { type: "json" };
+import pardTide from "./pard-tide.json" with { type: "json" };
 import ayuDark from "./ayu-dark.json" with { type: "json" };
 import ayuMirage from "./ayu-mirage.json" with { type: "json" };
 import ayuLight from "./ayu-light.json" with { type: "json" };
@@ -12,15 +16,23 @@ export const COLOR_TOKENS = [
   "bg/app",
   "bg/panel",
   "bg/elevated",
+  "bg/menu",
   "bg/hover",
+  "bg/active",
+  "bg/hover-menu",
   "bg/selected",
   "text/primary",
   "text/secondary",
   "text/muted",
+  "text/faint",
+  "text/link",
+  "border/subtle",
   "border/default",
   "border/strong",
   "accent",
   "accent/text",
+  "accent/hover",
+  "overlay",
   "danger",
   "danger/text",
   "status/backlog",
@@ -42,6 +54,9 @@ export const COLOR_TOKENS = [
 
 export type ColorToken = (typeof COLOR_TOKENS)[number];
 
+/** Tokens painted over content: written `#RRGGBBAA`. Every other token is opaque `#RRGGBB`. */
+export const ALPHA_TOKENS: ReadonlySet<ColorToken> = new Set(["overlay"]);
+
 /**
  * Elevation (docs/design.md › Shadows). A shadow is not part of a theme file and not editable: a
  * theme takes its family's, light or dark, so imported and custom themes always have one.
@@ -60,6 +75,10 @@ export interface ThemeFile {
 }
 
 export const BUILT_IN_THEMES: readonly ThemeFile[] = [
+  pardDark as ThemeFile,
+  pardLight as ThemeFile,
+  pardEmber as ThemeFile,
+  pardTide as ThemeFile,
   ayuDark as ThemeFile,
   ayuMirage as ThemeFile,
   ayuLight as ThemeFile,
@@ -67,7 +86,7 @@ export const BUILT_IN_THEMES: readonly ThemeFile[] = [
   gruvboxLight as ThemeFile,
 ];
 
-export const DEFAULT_THEME: ThemeFile = ayuDark as ThemeFile;
+export const DEFAULT_THEME: ThemeFile = pardDark as ThemeFile;
 
 /** The two font tokens. Bundled defaults: Geist and Geist Mono (see fonts.css). */
 export const DEFAULT_FONTS = {

@@ -10,8 +10,8 @@ import {
   type CSSProperties,
   type KeyboardEvent,
 } from "react";
-import { BUILT_IN_THEMES, COLOR_TOKENS, DEFAULT_THEME, type ColorToken, type ThemeFile } from "../themes/tokens.ts";
-import { isValidHex } from "../themes/contrast.ts";
+import { ALPHA_TOKENS, BUILT_IN_THEMES, COLOR_TOKENS, DEFAULT_THEME, type ColorToken, type ThemeFile } from "../themes/tokens.ts";
+import { isValidColor } from "../themes/contrast.ts";
 import {
   TOKEN_GROUPS,
   applyAppearance,
@@ -72,7 +72,7 @@ function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
 
 /**
  * Appearance settings modal (ADR-0009, docs/design.md).
- * Lets users pick among five built-in Ayu/Gruvbox themes, duplicate and edit all 28 semantic
+ * Lets users pick among the built-in themes, duplicate and edit every semantic
  * tokens with live preview and safe cancel, import validated theme JSON, and choose UI and
  * mono fonts independently from bundled Geist or installed system fonts.
  */
@@ -749,7 +749,7 @@ function OpenAppearance({
                   {editAudit.valid ? (
                     <>
                       <CheckIcon />
-                      <span>All 28 tokens valid and WCAG AA contrast checks pass.</span>
+                      <span>All {COLOR_TOKENS.length} tokens valid and WCAG AA contrast checks pass.</span>
                     </>
                   ) : (
                     <span>
@@ -801,7 +801,8 @@ function OpenAppearance({
                     <div className="appearance-token-grid">
                       {group.tokens.map(({ token, role }) => {
                         const rawVal = mode.theme.colors[token] ?? "";
-                        const validHex = isValidHex(rawVal);
+                        const validHex = isValidColor(token, rawVal);
+                        const alpha = ALPHA_TOKENS.has(token);
                         const swatchVal = validHex ? rawVal : (mode.fallback.colors[token] ?? DEFAULT_THEME.colors[token] ?? "");
                         const isInvalid = !validHex || invalidEditTokens.has(token);
                         return (
@@ -813,9 +814,10 @@ function OpenAppearance({
                               type="color"
                               className="appearance-swatch"
                               aria-label={`${token} color picker`}
-                              value={swatchVal}
+                              value={swatchVal.slice(0, 7)}
                               onChange={(e) => {
-                                const nextHex = e.target.value.toUpperCase();
+                                // The OS picker has no alpha: keep the one the value had.
+                                const nextHex = (e.target.value + (alpha ? swatchVal.slice(7) : "")).toUpperCase();
                                 setMode((prev) =>
                                   prev.kind === "edit"
                                     ? {
@@ -840,7 +842,7 @@ function OpenAppearance({
                               aria-label={`${token} hex value`}
                               aria-invalid={isInvalid || undefined}
                               value={rawVal}
-                              maxLength={7}
+                              maxLength={alpha ? 9 : 7}
                               onChange={(e) => {
                                 const nextHex = e.target.value;
                                 setMode((prev) =>
@@ -864,7 +866,7 @@ function OpenAppearance({
                 ))}
                 {filteredGroups.length === 0 && (
                   <span className="appearance-section-meta">
-                    No tokens match “{tokenFilter.trim()}”. Clear the filter to see all 28 tokens.
+                    No tokens match “{tokenFilter.trim()}”. Clear the filter to see all {COLOR_TOKENS.length} tokens.
                   </span>
                 )}
               </div>
@@ -892,7 +894,7 @@ function OpenAppearance({
                   Choose JSON file…
                 </button>
                 <span className="appearance-section-meta">
-                  Requires name, kind (&quot;light&quot; or &quot;dark&quot;), all 28 #RRGGBB tokens, and WCAG AA contrast.
+                  Requires name, kind (&quot;light&quot; or &quot;dark&quot;), all {COLOR_TOKENS.length} hex color tokens, and WCAG AA contrast.
                 </span>
               </div>
 

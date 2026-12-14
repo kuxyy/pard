@@ -11,7 +11,8 @@ import {
   type ColorToken,
   type ThemeFile,
 } from "./tokens.ts";
-import { auditTheme, isValidHex, type ThemeAudit } from "./contrast.ts";
+import { auditTheme, isValidColor, type ThemeAudit } from "./contrast.ts";
+import { deriveMissingTokens } from "./derive.ts";
 
 export type { UserThemeView };
 export type AppearanceView = AppearanceView_Serialize;
@@ -41,7 +42,7 @@ export interface TokenGroup {
   tokens: readonly TokenDescriptor[];
 }
 
-/** All 29 semantic color tokens grouped for the Appearance theme editor (docs/design.md). */
+/** Every semantic color token, grouped for the Appearance theme editor (docs/design.md). */
 export const TOKEN_GROUPS: readonly TokenGroup[] = [
   {
     id: "surfaces",
@@ -49,9 +50,13 @@ export const TOKEN_GROUPS: readonly TokenGroup[] = [
     tokens: [
       { token: "bg/app", role: "Window background" },
       { token: "bg/panel", role: "Sidebar, panels" },
-      { token: "bg/elevated", role: "Menus, palette, modal" },
+      { token: "bg/elevated", role: "Palette, modal, group header" },
+      { token: "bg/menu", role: "Menus, popovers" },
       { token: "bg/hover", role: "Hovered row or control" },
+      { token: "bg/active", role: "Current sidebar item, pressed control" },
+      { token: "bg/hover-menu", role: "Highlighted menu item" },
       { token: "bg/selected", role: "Selected row or item" },
+      { token: "overlay", role: "Scrim behind a dialog" },
     ],
   },
   {
@@ -61,12 +66,15 @@ export const TOKEN_GROUPS: readonly TokenGroup[] = [
       { token: "text/primary", role: "Main text" },
       { token: "text/secondary", role: "Supporting text, metadata" },
       { token: "text/muted", role: "Placeholder, disabled" },
+      { token: "text/faint", role: "Decoration, never text to read" },
+      { token: "text/link", role: "Links" },
     ],
   },
   {
     id: "borders",
     label: "Borders",
     tokens: [
+      { token: "border/subtle", role: "Panel edge, separators" },
       { token: "border/default", role: "Dividers, subtle outlines" },
       { token: "border/strong", role: "Field and dialog outlines" },
     ],
@@ -76,6 +84,7 @@ export const TOKEN_GROUPS: readonly TokenGroup[] = [
     label: "Actions",
     tokens: [
       { token: "accent", role: "Primary action, focus ring" },
+      { token: "accent/hover", role: "Hovered primary action" },
       { token: "accent/text", role: "Text on accent" },
       { token: "danger", role: "Destructive action, error" },
       { token: "danger/text", role: "Text on danger" },
@@ -167,6 +176,15 @@ function normalizeTheme(theme: UserThemeView): ThemeFile {
   };
 }
 
+/** A stored theme with the tokens added since it was saved (derive.ts). */
+function upgradeStoredTheme(theme: UserThemeView): { theme: UserThemeView; derived: ReadonlySet<ColorToken> } {
+  if ((theme.kind !== "light" && theme.kind !== "dark") || !theme.colors || typeof theme.colors !== "object") {
+    return { theme, derived: new Set() };
+  }
+  const { colors, derived } = deriveMissingTokens(theme.colors as Record<string, string>, theme.kind);
+  return { theme: { ...theme, colors }, derived };
+}
+
 export interface RejectedStoredTheme {
   name: string;
   problems: string[];
@@ -181,8 +199,8 @@ export interface ResolvedAppearance {
 }
 
 /**
- * Validates stored appearance data: rejects any invalid user themes (missing tokens, bad hex,
- * invalid kind, built-in name collision, or AA contrast failure) and falls back to Ayu Dark
+ * Validates stored appearance data: upgrades themes saved without the newer tokens, rejects any invalid user themes (missing tokens, bad hex,
+ * invalid kind, built-in name collision, or AA contrast failure) and falls back to the default theme
  * if the selected theme is missing or invalid.
  */
 export function resolveAppearance(appearance: AppearanceView | null | undefined): ResolvedAppearance {
@@ -197,15 +215,19 @@ export function resolveAppearance(appearance: AppearanceView | null | undefined)
         rejectedThemes.push({ name: "(unnamed)", problems: ["theme entry is not an object"] });
         continue;
       }
-      const audit = auditUserTheme(candidate);
-      if (!audit.valid) {
+      const { theme: upgraded, derived } = upgradeStoredTheme(candidate);
+      // A theme saved before a token existed is never rejected because of the value derived for it.
+      const problems = auditUserTheme(upgraded).problems.filter(
+        (p) => !(p.kind === "contrast" && [p.token, p.bgToken].some((token) => token && derived.has(token))),
+      );
+      if (problems.length > 0) {
         rejectedThemes.push({
           name: typeof candidate.name === "string" && candidate.name.trim() ? candidate.name.trim() : "(unnamed)",
-          problems: audit.problems.map((p) => p.message),
+          problems: problems.map((p) => p.message),
         });
         continue;
       }
-      const normalized = normalizeTheme(candidate);
+      const normalized = normalizeTheme(upgraded);
       const key = normalized.name.toLowerCase();
       if (seenCustomNames.has(key)) {
         rejectedThemes.push({
@@ -235,7 +257,7 @@ export function resolveAppearance(appearance: AppearanceView | null | undefined)
 
 /**
  * Applies a persisted or draft `AppearanceView` to `root` (defaults to `document.documentElement`).
- * Invalid stored themes are rejected; missing or invalid active themes fall back to Ayu Dark.
+ * Invalid stored themes are rejected; missing or invalid active themes fall back to the default theme.
  */
 export function applyAppearance(
   appearance: AppearanceView | null | undefined,
@@ -265,7 +287,7 @@ export function applyLiveThemePreview(
 ): void {
   for (const token of COLOR_TOKENS) {
     const candidate = editing.colors[token];
-    const value = isValidHex(candidate) ? candidate : fallback.colors[token];
+    const value = isValidColor(token, candidate) ? candidate : fallback.colors[token];
     if (value !== undefined) root.style.setProperty(cssVar(token), value);
   }
   root.style.setProperty(cssVar("font/ui"), formatFontStack(fonts.ui_font, "ui"));
@@ -283,7 +305,7 @@ export function themeToCssVars(
   const vars: Record<string, string> = {};
   for (const token of COLOR_TOKENS) {
     const candidate = theme.colors[token];
-    const value = isValidHex(candidate) ? candidate : fallback.colors[token];
+    const value = isValidColor(token, candidate) ? candidate : fallback.colors[token];
     if (value !== undefined) vars[cssVar(token)] = value;
   }
   return vars;

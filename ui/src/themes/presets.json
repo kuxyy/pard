@@ -1,0 +1,6 @@
+[
+  { "name": "Pard Dark", "kind": "dark", "base": [5.52, 0.4, 272], "accent": [47.92, 59.3, 288.42], "contrast": 27 },
+  { "name": "Pard Light", "kind": "light", "base": [97.94, 0.5, 282], "accent": [53, 52.26, 286.91], "contrast": 30 },
+  { "name": "Pard Ember", "kind": "dark", "base": [8, 5, 50], "accent": [66, 62, 52], "contrast": 30 },
+  { "name": "Pard Tide", "kind": "light", "base": [97.5, 3, 215], "accent": [47, 38, 225], "contrast": 30 }
+]

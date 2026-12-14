@@ -16,6 +16,7 @@ import {
   type AppearanceView,
   type StyleTarget,
 } from "./appearance.ts";
+import { DERIVED_TOKENS } from "./derive.ts";
 
 function fakeRoot(): { root: StyleTarget; vars: Map<string, string> } {
   const vars = new Map<string, string>();
@@ -30,7 +31,7 @@ function fakeRoot(): { root: StyleTarget; vars: Map<string, string> } {
   return { root, vars };
 }
 
-test("TOKEN_GROUPS covers all 29 COLOR_TOKENS exactly once", () => {
+test("TOKEN_GROUPS covers every one of the COLOR_TOKENS exactly once", () => {
   const listed = TOKEN_GROUPS.flatMap((g) => g.tokens.map((t) => t.token));
   assert.equal(listed.length, COLOR_TOKENS.length);
   assert.deepEqual([...listed].sort(), [...COLOR_TOKENS].sort());
@@ -38,14 +39,14 @@ test("TOKEN_GROUPS covers all 29 COLOR_TOKENS exactly once", () => {
 
 test("DEFAULT_APPEARANCE matches the IPC defaults", () => {
   assert.deepEqual(DEFAULT_APPEARANCE, {
-    theme: "Ayu Dark",
+    theme: "Pard Dark",
     ui_font: null,
     mono_font: null,
     themes: [],
   });
 });
 
-test("applyAppearance sets all 29 color tokens, independent fonts and colorScheme", () => {
+test("applyAppearance sets every color token, independent fonts and colorScheme", () => {
   const { root, vars } = fakeRoot();
   const gruvboxLight = BUILT_IN_THEMES.find((t) => t.name === "Gruvbox Light") as ThemeFile;
   const resolved = applyAppearance(
@@ -76,11 +77,11 @@ test("formatFontStack sanitizes CSS-breaking characters and falls back to bundle
   );
 });
 
-test("resolveAppearance rejects invalid stored custom themes and falls back to Ayu Dark", () => {
+test("resolveAppearance rejects invalid stored custom themes and falls back to the default theme", () => {
   const validCustom: ThemeFile = {
     name: "Midnight Custom",
     kind: "dark",
-    colors: { ...DEFAULT_THEME.colors, accent: "#73B8FF" },
+    colors: { ...DEFAULT_THEME.colors, accent: "#6B57D6" },
   };
   const missingToken = {
     name: "Broken Missing",
@@ -96,7 +97,7 @@ test("resolveAppearance rejects invalid stored custom themes and falls back to A
   };
 
   const builtInCollision = {
-    name: "Ayu Dark",
+    name: "Pard Dark",
     kind: "dark",
     colors: { ...DEFAULT_THEME.colors },
   };
@@ -109,7 +110,7 @@ test("resolveAppearance rejects invalid stored custom themes and falls back to A
   };
 
   const resolved = resolveAppearance(appearance);
-  assert.equal(resolved.theme.name, "Ayu Dark");
+  assert.equal(resolved.theme.name, DEFAULT_THEME.name);
   assert.deepEqual(
     resolved.validUserThemes.map((t) => t.name),
     ["Midnight Custom"],
@@ -134,9 +135,9 @@ test("applyLiveThemePreview falls back per-token for mid-edit incomplete hex val
 });
 
 test("duplicateTheme copies all tokens and picks unique incremental names", () => {
-  const existing = new Set(["Ayu Dark Copy", "Ayu Dark Copy 2"]);
+  const existing = new Set([`${DEFAULT_THEME.name} Copy`, `${DEFAULT_THEME.name} Copy 2`]);
   const copy = duplicateTheme(DEFAULT_THEME, existing);
-  assert.equal(copy.name, "Ayu Dark Copy 3");
+  assert.equal(copy.name, `${DEFAULT_THEME.name} Copy 3`);
   assert.equal(copy.kind, DEFAULT_THEME.kind);
   assert.deepEqual(copy.colors, DEFAULT_THEME.colors);
   assert.notEqual(copy.colors, DEFAULT_THEME.colors);
@@ -171,17 +172,17 @@ test("parseThemeJson reports actionable errors for malformed, missing, AA, and c
     JSON.stringify({
       name: "Oceanic",
       kind: "dark",
-      colors: { ...DEFAULT_THEME.colors, accent: "#73b8ff" },
+      colors: { ...DEFAULT_THEME.colors, accent: "#6b57d6" },
     }),
   );
   assert.equal(valid.ok, true);
   if (valid.ok) {
     assert.equal(valid.theme.name, "Oceanic");
-    assert.equal(valid.theme.colors["accent"], "#73B8FF");
+    assert.equal(valid.theme.colors["accent"], "#6B57D6");
   }
 });
 
-test("themeToCssVars maps all 29 color tokens to CSS custom properties", () => {
+test("themeToCssVars maps every color token to CSS custom properties", () => {
   const vars = themeToCssVars(DEFAULT_THEME);
   assert.equal(Object.keys(vars).length, COLOR_TOKENS.length);
   assert.equal(vars["--bg-app"], DEFAULT_THEME.colors["bg/app"]);
@@ -191,4 +192,50 @@ test("themeToCssVars maps all 29 color tokens to CSS custom properties", () => {
 test("normalizeSystemFonts deduplicates, sorts, and keeps an active font if absent", () => {
   const list = normalizeSystemFonts(["Segoe UI", "inter", "Inter", "", "Consolas"], "Custom Font");
   assert.deepEqual(list, ["Consolas", "Custom Font", "inter", "Segoe UI"]);
+});
+
+/** A theme as saved before the newer tokens existed. */
+function oldTheme(name: string, from: string): ThemeFile {
+  const source = BUILT_IN_THEMES.find((t) => t.name === from) as ThemeFile;
+  const colors = Object.fromEntries(Object.entries(source.colors).filter(([t]) => !(DERIVED_TOKENS as string[]).includes(t)));
+  return { name, kind: source.kind, colors };
+}
+
+test("a stored theme without the newer tokens is upgraded, not rejected", () => {
+  const stored = oldTheme("Mine", "Gruvbox Dark");
+  const resolved = resolveAppearance({ theme: "Mine", ui_font: null, mono_font: null, themes: [stored] });
+  assert.deepEqual(resolved.rejectedThemes, []);
+  assert.equal(resolved.theme.name, "Mine");
+  assert.deepEqual(resolved.theme.colors, BUILT_IN_THEMES.find((t) => t.name === "Gruvbox Dark")?.colors);
+});
+
+test("a derived value that cannot reach AA does not reject the stored theme", () => {
+  const stored = oldTheme("Split", "Ayu Dark");
+  // A black window beside a mid grey panel: no link color reads at 4.5:1 on both.
+  Object.assign(stored.colors, {
+    "bg/app": "#000000",
+    "bg/panel": "#808080",
+    "bg/elevated": "#000000",
+    "text/primary": "#FFFFFF",
+    "text/secondary": "#FFFFFF",
+    danger: "#FF6666",
+  });
+  const resolved = resolveAppearance({ theme: "Split", ui_font: null, mono_font: null, themes: [stored] });
+  assert.deepEqual(resolved.rejectedThemes, []);
+  assert.equal(resolved.theme.name, "Split");
+});
+
+test("an upgrade does not hide the theme's own problems", () => {
+  const stored = oldTheme("Faded", "Ayu Dark");
+  stored.colors["text/secondary"] = "#151922";
+  const resolved = resolveAppearance({ theme: "Faded", ui_font: null, mono_font: null, themes: [stored] });
+  assert.equal(resolved.rejectedThemes.length, 1);
+  assert.ok(resolved.rejectedThemes[0]?.problems.some((p) => p.startsWith("text/secondary on bg/app")));
+});
+
+test("overlay takes an alpha channel and no other token does", () => {
+  const theme = { ...DEFAULT_THEME, name: "Mine" };
+  const problems = (colors: Record<string, string>) => resolveAppearance({ theme: "Mine", ui_font: null, mono_font: null, themes: [{ ...theme, colors }] }).rejectedThemes[0]?.problems;
+  assert.deepEqual(problems({ ...theme.colors, overlay: "#000000" }), ['overlay: "#000000" is not a #RRGGBBAA color']);
+  assert.deepEqual(problems({ ...theme.colors, "bg/menu": "#00000066" }), ['bg/menu: "#00000066" is not a #RRGGBB color']);
 });

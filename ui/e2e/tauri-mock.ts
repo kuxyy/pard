@@ -11,7 +11,7 @@ export function failure(message: string): Failure {
 
 /** What the preference, mapping, field and comment commands answer when a test does not say. */
 const PREFERENCE_DEFAULTS: Record<string, unknown> = {
-  appearance: { theme: "Ayu Dark", ui_font: null, mono_font: null, themes: [] },
+  appearance: { theme: "Pard Dark", ui_font: null, mono_font: null, themes: [] },
   system_fonts: [],
   set_appearance: null,
   priority_icons: "Lines",
