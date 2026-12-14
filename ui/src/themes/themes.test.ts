@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 
 import { BUILT_IN_THEMES, COLOR_TOKENS, SHADOW_TOKENS, SHADOWS, applyTheme, cssVar, type ThemeFile } from "./tokens.ts";
-import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, contrast, validateTheme } from "./contrast.ts";
+import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, MUTED_BACKGROUNDS, contrast, validateTheme } from "./contrast.ts";
 import { DERIVED_TOKENS, deriveMissingTokens } from "./derive.ts";
 import { applyAppearance, applyLiveThemePreview } from "./appearance.ts";
 
@@ -164,3 +164,21 @@ test("placeholders, disabled items and separators are drawn in text/faint", () =
     "Decoration is not text to read: use color: var(--text-faint) (docs/design.md › Semantic tokens).",
   );
 });
+
+// Hierarchy comes from the text levels: supporting text never reads quieter than quiet text.
+// text/muted was raised for AA on every row surface (2026-12-14), so text/secondary (and, in Ayu
+// Light, text/primary) rose with it. Built-in themes only: imported ones keep REQUIRED_PAIRS.
+for (const theme of BUILT_IN_THEMES) {
+  test(`${theme.name} keeps its text levels in order on every row surface`, () => {
+    for (const bg of MUTED_BACKGROUNDS) {
+      const level = (token: string) => contrast(theme.colors[token] ?? "", theme.colors[bg] ?? "");
+      const [primary, secondary, muted, faint] = ["text/primary", "text/secondary", "text/muted", "text/faint"].map(level);
+      const shown = [primary, secondary, muted, faint].map((n) => n?.toFixed(2)).join(" > ");
+      assert.ok((secondary ?? 0) >= 4.5, `${theme.name}: text/secondary on ${bg} is below AA (${shown})`);
+      assert.ok(
+        (primary ?? 0) >= (secondary ?? 0) && (secondary ?? 0) > (muted ?? 0) && (muted ?? 0) > (faint ?? 0),
+        `${theme.name} on ${bg}: primary > secondary > muted > faint must hold, got ${shown}; move the lightness of the level out of order`,
+      );
+    }
+  });
+}

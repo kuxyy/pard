@@ -111,8 +111,8 @@ Verified against the sources on 2026-12-09. Values marked * are derived (see bel
 | `bg/elevated` | Cards, fields, group header | `#141821` | `#282E3B` | `#FFFFFF` | `#32302F` | `#F9F5D7` |
 | `bg/hover` | Row or item under the cursor | `#1E242E`* | `#343C4F`* | `#E8EAED`* | `#3C3836` | `#EBDBB2` |
 | `bg/selected` | Selected row or item | `#262D3A`* | `#3D475E`* | `#D9DEE2`* | `#504945` | `#D5C4A1` |
-| `text/primary` | Main text | `#BFBDB6` | `#CCCAC2` | `#5C6166` | `#EBDBB2` | `#3C3836` |
-| `text/secondary` | Supporting text, metadata | `#92949A`* | `#A3A6AA`* | `#6B737D`* | `#A89984` | `#665C54` |
+| `text/primary` | Main text | `#BFBDB6` | `#CCCAC2` | `#4B5055`† | `#EBDBB2` | `#3C3836` |
+| `text/secondary` | Supporting text, metadata | `#9D9FA5`† | `#BFC2C6`† | `#525963`† | `#D5C5AF`† | `#514740`† |
 | `text/muted` | Quiet text: navigation, counts, dates (see "Quiet text") | `#8A94AA`* | `#ABB5C9`* | `#576373`* | `#C5B7AB`* | `#5E503D`* |
 | `border/default` | Dividers, outlines | `#1B1F29` | `#171B24` | `#EAEDEF`* | `#3C3836` | `#EBDBB2` |
 | `border/strong` | Field outline | `#2E3645`* | `#47536C`* | `#C9D0D6`* | `#504945` | `#D5C4A1` |
@@ -137,6 +137,8 @@ Verified against the sources on 2026-12-09. Values marked * are derived (see bel
 | `pr/merged` | Merged pull request | `#D2A6FF` | `#DFBFFF` | `#7E52B5`* | `#D3869B` | `#8F3F71` |
 
 `check/skipped` and `check/queued` were added on 2026-12-09 for the skipped and queued check icons.
+
+**Text levels in order (2026-12-14).** Values marked † were moved, by OKLCH lightness only, keeping hue and chroma: once `text/muted` became readable text that passes AA on every row surface, `text/secondary` fell below it in the hand-made themes, and in Ayu Light `text/primary` fell below `text/secondary`. Each moved to the first lightness where primary > secondary > muted > faint holds on every row surface and `text/secondary` passes AA there (test: `keeps its text levels in order on every row surface` in `ui/src/themes/themes.test.ts`). Ayu Light `text/primary` `#5C6166` → `#4B5055`; `text/secondary` Ayu Dark `#92949A` → `#9D9FA5`, Ayu Mirage `#A3A6AA` → `#BFC2C6`, Ayu Light `#6B737D` → `#525963`, Gruvbox Dark `#A89984` → `#D5C5AF`, Gruvbox Light `#665C54` → `#514740`. `priority/medium` keeps its earlier color.
 
 **Check icons.** A check icon carries meaning, so `check/success`, `check/failure`, `check/running` and `check/queued` reach 3:1 (WCAG 1.4.11) on `bg/app`, `bg/hover`, `bg/selected` and `bg/elevated`, where the PR rows, linked checks and run badges put them. Where the source color fell short (2026-12-12), only its OKLCH lightness moved, keeping hue and chroma, to the first value that passes: Ayu Light `check/success` `#6CBF43` → `#408F01`, `check/failure` `#FF7383` → `#D64E62`, `check/running` `#478ACC` → `#3E81C3`, `check/queued` `#EBA400` → `#A87402`; Gruvbox Dark `check/failure` `#FD6352` → `#FE6453`; Gruvbox Light `check/success` `#79740E` → `#757005`, `check/queued` `#B57614` → `#996101`. The status and priority tokens that shared those colors keep them. `check/skipped` is the quiet "nothing ran" sign and keeps the source color, below 3:1. A test checks these pairs for the built-in and generated themes; imported themes are not held to them. `danger/text` was added on 2026-12-09: `accent/text` on `danger` failed AA in both Gruvbox themes.
 
