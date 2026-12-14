@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import { commands } from "../ipc/bindings.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
 import { isTyping } from "../shortcuts/go.ts";
+import { Select } from "./Select.tsx";
 import { issueById, prByKey, prKey, type Store } from "../store/store.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { PrDetail } from "./PrDetail.tsx";
@@ -169,32 +170,20 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
               </button>
             ))}
           </div>
-          <select
+          <Select
             className="field filter-menu"
             aria-label="Repository"
             value={filters.repo ?? ""}
-            onChange={(e) => setFilters({ ...filters, repo: e.target.value === "" ? null : e.target.value })}
-          >
-            <option value="">All repositories</option>
-            {choices.repos.map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
-          </select>
-          <select
+            onChange={(value) => setFilters({ ...filters, repo: value === "" ? null : value })}
+            options={[{ value: "", label: "All repositories" }, ...choices.repos.map((r) => ({ value: r, label: r }))]}
+          />
+          <Select
             className="field filter-menu"
             aria-label="Label"
             value={filters.label ?? ""}
-            onChange={(e) => setFilters({ ...filters, label: e.target.value === "" ? null : e.target.value })}
-          >
-            <option value="">All labels</option>
-            {choices.labels.map((l) => (
-              <option key={l} value={l}>
-                {l}
-              </option>
-            ))}
-          </select>
+            onChange={(value) => setFilters({ ...filters, label: value === "" ? null : value })}
+            options={[{ value: "", label: "All labels" }, ...choices.labels.map((l) => ({ value: l, label: l }))]}
+          />
         </div>
         <div
           className="pr-rows"

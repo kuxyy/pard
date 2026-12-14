@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { calls, EMPTY_SNAPSHOT, failure, issueView, mockIpc } from "./tauri-mock.ts";
+import { pickOption } from "./select.ts";
 import dark from "../src/themes/ayu-dark.json" with { type: "json" };
 import light from "../src/themes/gruvbox-light.json" with { type: "json" };
 
@@ -37,8 +38,8 @@ test("preview changes the entire window, Escape reverts, and Save persists both 
   await page.getByRole("combobox", { name: "Search commands" }).fill("change theme");
   await page.keyboard.press("Enter");
   await theme.click();
-  await modal.getByLabel("UI font", { exact: true }).selectOption({ label: "Verdana" });
-  await modal.getByLabel("Mono font", { exact: true }).selectOption({ label: "Consolas" });
+  await pickOption(modal.getByLabel("UI font", { exact: true }), "Verdana");
+  await pickOption(modal.getByLabel("Mono font", { exact: true }), "Consolas");
   await modal.getByRole("button", { name: "Save", exact: true }).click();
   await expect(modal).toHaveCount(0);
   expect(await token(page, "--font-ui")).toContain("Verdana");

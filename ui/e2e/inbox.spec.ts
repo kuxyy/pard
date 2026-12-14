@@ -350,7 +350,7 @@ test("Enter on a check alert opens the PR on its checks; on a run alert, the run
   expect(await active(page)).toBe("alert:run_failed:300:attempt-2");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("region", { name: "Run detail" })).toBeFocused();
-  await expect(page.getByRole("combobox", { name: "Attempt" })).toHaveValue("2");
+  await expect(page.getByRole("combobox", { name: "Attempt" })).toHaveAttribute("data-value", "2");
   await expect
     .poll(async () => (await calls(page, "actions_request_run_detail")).map((c) => c.args))
     .toContainEqual({ repo: "kuxyy/pard", runId: "300", attempt: 2 });

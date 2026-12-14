@@ -27,6 +27,8 @@ import {
   type UserThemeView,
 } from "../themes/appearance.ts";
 import "./Appearance.css";
+import { Select } from "./Select.tsx";
+import type { SelectGroup } from "./select-menu.ts";
 import { KeyHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
 import { pressed } from "../shortcuts/registry.ts";
@@ -52,7 +54,14 @@ type ModalMode =
   | { kind: "import" };
 
 const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** A font menu: the bundled default (an empty value), then the installed fonts. */
+function fontChoices(bundled: string, installed: readonly string[]): SelectGroup[] {
+  const groups = [{ label: "Bundled", options: [{ value: "", label: bundled }] }];
+  if (installed.length === 0) return groups;
+  return [...groups, { label: "Installed system fonts", options: installed.map((font) => ({ value: font, label: font })) }];
+}
 
 function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
   if (!container) return [];
@@ -624,30 +633,13 @@ function OpenAppearance({
                         </button>
                       )}
                     </div>
-                    <select
+                    <Select
                       id={`${baseId}-ui-font`}
                       className="appearance-select"
                       value={draft.ui_font ?? ""}
-                      onChange={(e) =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          ui_font: e.target.value === "" ? null : e.target.value,
-                        }))
-                      }
-                    >
-                      <optgroup label="Bundled">
-                        <option value="">Geist (bundled default)</option>
-                      </optgroup>
-                      {uiFontOptions.length > 0 && (
-                        <optgroup label="Installed system fonts">
-                          {uiFontOptions.map((font) => (
-                            <option key={font} value={font}>
-                              {font}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
+                      onChange={(value) => setDraft((prev) => ({ ...prev, ui_font: value === "" ? null : value }))}
+                      options={fontChoices("Geist (bundled default)", uiFontOptions)}
+                    />
                   </div>
 
                   <div className="appearance-font-field">
@@ -665,30 +657,13 @@ function OpenAppearance({
                         </button>
                       )}
                     </div>
-                    <select
+                    <Select
                       id={`${baseId}-mono-font`}
                       className="appearance-select"
                       value={draft.mono_font ?? ""}
-                      onChange={(e) =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          mono_font: e.target.value === "" ? null : e.target.value,
-                        }))
-                      }
-                    >
-                      <optgroup label="Bundled">
-                        <option value="">Geist Mono (bundled default)</option>
-                      </optgroup>
-                      {monoFontOptions.length > 0 && (
-                        <optgroup label="Installed system fonts">
-                          {monoFontOptions.map((font) => (
-                            <option key={font} value={font}>
-                              {font}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
+                      onChange={(value) => setDraft((prev) => ({ ...prev, mono_font: value === "" ? null : value }))}
+                      options={fontChoices("Geist Mono (bundled default)", monoFontOptions)}
+                    />
                   </div>
                 </div>
 

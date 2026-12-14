@@ -8,6 +8,7 @@ import {
 } from "../ipc/bindings.ts";
 import { problemText, useEvent } from "../ipc/use-event.ts";
 import { isTyping } from "../shortcuts/go.ts";
+import { Select } from "./Select.tsx";
 import {
   milestonesOfRepo,
   releasesOfRepo,
@@ -554,23 +555,18 @@ export function Releases({ repos, store, focus = null }: Props) {
         <div className="releases-header-left">
           <h2 className="releases-title">Releases</h2>
           {repos.length > 1 && (
-            <select
+            <Select
               aria-label="Repository"
               className="release-select"
               value={activeRepo}
-              onChange={(e) => {
-                setSelectedRepo(e.target.value);
+              onChange={(value) => {
+                setSelectedRepo(value);
                 setFocusedIndex(0);
                 setForm(null);
                 setBaseOverride(undefined);
               }}
-            >
-              {repos.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
+              options={repos.map((r) => ({ value: r, label: r }))}
+            />
           )}
         </div>
         <div className="releases-header-actions">
@@ -704,12 +700,12 @@ export function Releases({ repos, store, focus = null }: Props) {
               {form.startKind === "tag" && form.releaseId === null && tags.length > 0 && (
                 <div className="release-field">
                   <label htmlFor="release-start-tag">Existing tag</label>
-                  <select
+                  <Select
                     id="release-start-tag"
                     className="release-select"
                     value={form.tagName}
-                    onChange={(e) => {
-                      const chosen = tags.find((t) => t.name === e.target.value);
+                    onChange={(value) => {
+                      const chosen = tags.find((t) => t.name === value);
                       if (chosen) {
                         updateForm(
                           {
@@ -721,25 +717,20 @@ export function Releases({ repos, store, focus = null }: Props) {
                         );
                       }
                     }}
-                  >
-                    {tags.map((t) => (
-                      <option key={t.key} value={t.name}>
-                        {t.name} ({t.commit_oid.slice(0, 7)})
-                      </option>
-                    ))}
-                  </select>
+                    options={tags.map((t) => ({ value: t.name, label: `${t.name} (${t.commit_oid.slice(0, 7)})` }))}
+                  />
                 </div>
               )}
 
               {form.startKind === "milestone" && form.releaseId === null && (
                 <div className="release-field">
                   <label htmlFor="release-start-milestone">GitHub milestone</label>
-                  <select
+                  <Select
                     id="release-start-milestone"
                     className="release-select"
                     value={form.milestoneId ?? ""}
-                    onChange={(e) => {
-                      const chosen = milestones.find((m) => m.node_id === e.target.value) ?? null;
+                    onChange={(value) => {
+                      const chosen = milestones.find((m) => m.node_id === value) ?? null;
                       updateForm(
                         {
                           milestoneId: chosen?.node_id ?? null,
@@ -749,14 +740,14 @@ export function Releases({ repos, store, focus = null }: Props) {
                         true,
                       );
                     }}
-                  >
-                    <option value="">Select a milestone…</option>
-                    {milestones.map((m) => (
-                      <option key={m.node_id} value={m.node_id}>
-                        {m.title} ({m.closed_issues} closed, {m.open_issues} open)
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: "", label: "Select a milestone…" },
+                      ...milestones.map((m) => ({
+                        value: m.node_id,
+                        label: `${m.title} (${m.closed_issues} closed, ${m.open_issues} open)`,
+                      })),
+                    ]}
+                  />
                 </div>
               )}
 
@@ -796,21 +787,16 @@ export function Releases({ repos, store, focus = null }: Props) {
                 </div>
                 <div className="release-field">
                   <label htmlFor="release-prev-tag">Previous tag (for comparison & notes)</label>
-                  <select
+                  <Select
                     id="release-prev-tag"
                     className="release-select mono"
                     value={form.previousTag ?? ""}
-                    onChange={(e) =>
-                      updateForm({ previousTag: e.target.value === "" ? null : e.target.value }, true)
-                    }
-                  >
-                    <option value="">None (first release)</option>
-                    {tags.map((t) => (
-                      <option key={t.key} value={t.name}>
-                        {t.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(value) => updateForm({ previousTag: value === "" ? null : value }, true)}
+                    options={[
+                      { value: "", label: "None (first release)" },
+                      ...tags.map((t) => ({ value: t.name, label: t.name })),
+                    ]}
+                  />
                 </div>
               </div>
 
@@ -1073,23 +1059,17 @@ export function Releases({ repos, store, focus = null }: Props) {
                   {targetInfo.targetOid ? ` (${targetInfo.targetOid.slice(0, 7)})` : ""}
                 </span>
                 {form === null && (
-                  <select
+                  <Select
                     aria-label="Compare base tag"
                     className="release-select mono"
                     value={baseOverride === undefined ? "__default__" : baseOverride}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setBaseOverride(v === "__default__" ? undefined : v);
-                    }}
-                  >
-                    <option value="__default__">Default previous release</option>
-                    <option value="">None (first release)</option>
-                    {tags.map((t) => (
-                      <option key={t.key} value={t.name}>
-                        {t.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(v) => setBaseOverride(v === "__default__" ? undefined : v)}
+                    options={[
+                      { value: "__default__", label: "Default previous release" },
+                      { value: "", label: "None (first release)" },
+                      ...tags.map((t) => ({ value: t.name, label: t.name })),
+                    ]}
+                  />
                 )}
               </div>
 

@@ -224,6 +224,7 @@
 .release-select {
   min-width: 0;
   max-width: 100%;
+  font-weight: 400;
 }
 
 .release-input:focus,

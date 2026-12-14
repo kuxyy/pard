@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { AVATAR, calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, projectView, snap } from "./tauri-mock.ts";
+import { expectOptions, pickOption } from "./select.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -164,11 +165,11 @@ test("/ focuses the text filter, letters type there, and Esc clears it, then lea
 test("the label and priority menus filter the list", async ({ page }) => {
   await withSnapshot(page, SMALL, ["PVT_roadmap", "PVT_other"]);
   await page.goto("/");
-  await page.getByRole("combobox", { name: "Filter by label" }).selectOption("bug");
+  await pickOption(page.getByRole("combobox", { name: "Filter by label" }), "bug");
   await expect.poll(() => rowTexts(page)).toEqual(["[In progress1]", "kuxyy/pard#1"]);
-  await page.getByRole("combobox", { name: "Filter by label" }).selectOption("Any label");
+  await pickOption(page.getByRole("combobox", { name: "Filter by label" }), "Any label");
   const priority = page.getByRole("combobox", { name: "Filter by priority" });
-  await priority.selectOption("No priority");
+  await pickOption(priority, "No priority");
   await expect.poll(() => rowTexts(page)).toEqual([
     "[Done1]",
     "kuxyy/pard#6",
@@ -336,19 +337,19 @@ test("a Project's mapping drives the list: its Status order, Prioridade icons, t
 
   // The cycle menu lists the Project's iterations in order, and filters.
   const cycle = page.getByRole("combobox", { name: "Filter by cycle" });
-  await expect(cycle.locator("option")).toHaveText(["Any cycle", "No cycle", "Ciclo 1", "Ciclo 2"]);
-  await cycle.selectOption("Ciclo 1");
+  await expectOptions(cycle, ["Any cycle", "No cycle", "Ciclo 1", "Ciclo 2"]);
+  await pickOption(cycle, "Ciclo 1");
   await expect.poll(() => rowTexts(page)).toEqual(["[Doing1]", "kuxyy/pard#2", "[Shipped1]", "kuxyy/pard#4"]);
-  await cycle.selectOption("No cycle");
+  await pickOption(cycle, "No cycle");
   await expect.poll(() => rowTexts(page)).toEqual(["[Doing1]", "acme/elsewhere#9", "[Backlog1]", "kuxyy/pard#3"]);
   // Esc gives the keys back to the list.
   await cycle.focus();
   await page.keyboard.press("Escape");
   await expect(issues(page)).toBeFocused();
-  await cycle.selectOption("Any cycle");
+  await pickOption(cycle, "Any cycle");
   await expect(page.getByText("5", { exact: true })).toBeVisible();
   // The priority menu offers the Portuguese values from urgent down.
-  await expect(page.getByRole("combobox", { name: "Filter by priority" }).locator("option")).toHaveText([
+  await expectOptions(page.getByRole("combobox", { name: "Filter by priority" }), [
     "Any priority",
     "No priority",
     "Urgente",

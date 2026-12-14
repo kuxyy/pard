@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc } from "./tauri-mock.ts";
+import { pickOption } from "./select.ts";
 import { expectHint } from "./tooltip.ts";
 
 const REPO = "kuxyy/pard";
@@ -145,7 +146,7 @@ test("an invalid dispatch input is corrected, then the request is accepted and t
   await expect(form).toBeVisible();
   await expect(form.getByLabel("Branch or tag")).toBeFocused();
   await expect(form.getByLabel("target (required)")).toBeVisible();
-  await expect(form.getByLabel("env (required)")).toHaveValue("staging");
+  await expect(form.getByLabel("env (required)")).toHaveAttribute("data-value", "staging");
 
   // Required input missing: nothing is sent, the field says why and takes the focus.
   await form.getByRole("button", { name: "Run workflow" }).click();
@@ -341,7 +342,7 @@ test("a running run is cancelled; a refused cancel says why; an older attempt ha
   ]);
   await expect(pane.getByRole("alert").filter({ hasText: "The run already finished" })).toBeVisible();
 
-  await pane.getByLabel("Attempt").selectOption("1");
+  await pickOption(pane.getByRole("combobox", { name: "Attempt" }), "1");
   for (const name of ["Re-run all jobs", "Re-run failed jobs", "Cancel run"]) {
     await expect(pane.getByRole("button", { name })).toBeDisabled();
   }

@@ -4,6 +4,7 @@ import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { filterChoices, type BulkEditTarget, type FieldChoice } from "./field-edit.ts";
 import { pressed } from "../shortcuts/registry.ts";
+import { placeBox } from "./select-menu.ts";
 
 /** Where the menu or the note opens: under this box, or above it when there is no room below. */
 export interface Anchor {
@@ -19,15 +20,10 @@ const OPTION = 32;
 const PADDING = 4;
 /** Options shown before the list scrolls. */
 const VISIBLE = 8;
-const GAP = 4;
-const MARGIN = 8;
 
 /** The menu's top-left corner: under the anchor, or above it when it would leave the window. */
 export function placeMenu(anchor: Anchor, height: number, view: { width: number; height: number }) {
-  const below = anchor.bottom + GAP;
-  const top = below + height <= view.height - MARGIN ? below : Math.max(MARGIN, anchor.top - GAP - height);
-  const left = Math.max(MARGIN, Math.min(anchor.left, view.width - WIDTH - MARGIN));
-  return { top, left };
+  return placeBox(anchor, { width: WIDTH, height }, view);
 }
 
 interface MenuProps {

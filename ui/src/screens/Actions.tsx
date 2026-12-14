@@ -15,6 +15,7 @@ import {
 import { problemText } from "../ipc/use-event.ts";
 import type { ActionsRun, ActionsWorkflow, Store } from "../store/store.ts";
 import { isTyping } from "../shortcuts/go.ts";
+import { Select } from "./Select.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import {
   checkTone,
@@ -169,21 +170,18 @@ export function Actions({ sources, store, lastSync, focus = null, onBack }: Prop
           <h1 className="actions-title">Actions</h1>
           <label className="actions-field">
             <span className="secondary">Repository</span>
-            <select
+            <Select
               aria-label="Repository"
               value={repo ?? ""}
-              onChange={(e) => {
-                setRepo(e.target.value || null);
+              onChange={(value) => {
+                setRepo(value || null);
                 setWorkflowIndex(0);
                 setWorkflowId(null);
                 setRunIndex(0);
                 setOpenRunKey(null);
               }}
-            >
-              {sources.repos.map((r) => (
-                <option key={r} value={r}>{r}</option>
-              ))}
-            </select>
+              options={sources.repos.map((r) => ({ value: r, label: r }))}
+            />
           </label>
         </div>
         <div className="actions-header-right">
@@ -462,20 +460,17 @@ function RunDetail({
         {run.attempt > 1 && (
           <label className="actions-attempt">
             Attempt{" "}
-            <select
+            <Select
               aria-label="Attempt"
-              value={attempt}
-              onChange={(e) => {
-                const chosen = Number(e.target.value);
+              value={String(attempt)}
+              onChange={(value) => {
+                const chosen = Number(value);
                 followLatest.current = chosen === run.attempt;
                 setAttempt(chosen);
                 setLogJobId(null);
               }}
-            >
-              {Array.from({ length: run.attempt }, (_, i) => run.attempt - i).map((n) => (
-                <option key={n} value={n}>{n}</option>
-              ))}
-            </select>
+              options={Array.from({ length: run.attempt }, (_, i) => String(run.attempt - i)).map((n) => ({ value: n, label: n }))}
+            />
           </label>
         )}
       </div>
@@ -731,12 +726,18 @@ function DispatchInput({ spec, value, error, onChange }: {
       <label htmlFor={id}>{label}</label>
       {spec.description && <span id={`${id}-description`} className="actions-field-note">{spec.description}</span>}
       {options ? (
-        <select id={id} data-input={spec.name} value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={error !== undefined} aria-describedby={described}>
-          {!options.includes(value) && <option value={value}>{value || "—"}</option>}
-          {options.map((o) => (
-            <option key={o} value={o}>{o}</option>
-          ))}
-        </select>
+        <Select
+          id={id}
+          data-input={spec.name}
+          value={value}
+          onChange={onChange}
+          aria-invalid={error !== undefined}
+          aria-describedby={described}
+          options={[
+            ...(options.includes(value) ? [] : [{ value, label: value || "—" }]),
+            ...options.map((o) => ({ value: o, label: o })),
+          ]}
+        />
       ) : (
         <input
           id={id}

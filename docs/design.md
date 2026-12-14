@@ -311,7 +311,7 @@ The ids marked "in" and the kit's full icon list still need one Figma read: list
 
 ## Shadows
 
-Elevation tokens, read from the kit's Shadows (`14:136`) on 2026-12-13, as `x y blur spread color`. The values live in `ui/src/themes/shadows.json`. They are not part of a theme file and not editable: every theme, built in or custom, takes those of its kind, dark or light. The 0.5 px outlines stay: in dark themes the outline separates, the shadow adds depth. Rows, list groups, the sidebar and confirmations written into the page have none. The list a native `<select>` opens is drawn by the system and takes no shadow.
+Elevation tokens, read from the kit's Shadows (`14:136`) on 2026-12-13, as `x y blur spread color`. The values live in `ui/src/themes/shadows.json`. They are not part of a theme file and not editable: every theme, built in or custom, takes those of its kind, dark or light. The 0.5 px outlines stay: in dark themes the outline separates, the shadow adds depth. Rows, list groups, the sidebar and confirmations written into the page have none. The list a `<Select>` opens is a menu and takes `shadow/menu`.
 
 | Token | Use | Dark | Light |
 |---|---|---|---|
@@ -332,6 +332,7 @@ Taken from the reference kit on 2026-12-05. Colors always come from the tokens a
 - **Button** (`16:114`): 4 px corners; 14 px side padding; `small` text (M) or `mini` (S and XS). Heights: 48, 32, 28 and 24. Focus: 1 px ring in `accent`. Disabled: opacity 0.6.
 - **Icon button:** 28 × 28 px.
 - **Text field** (`11:130`): `small` label above, 4 px gap; 6 px corners; 13 px padding; `normal` text. Select (`14:344`): 58 px with label.
+- **Select** (`14:344`, 2026-12-13, from the measurements here, without a Figma read): every drop-down is `<Select>` (`ui/src/screens/Select.tsx`), since the OS draws a native `<select>`'s list and ignores the tokens (ESLint `pard/no-native-select`). The trigger is the filter bar's menu (32 px, `bg/elevated`, 1 px `border/strong`, 4 px corners, weight 500, a 4 px chevron in `text/secondary`, a 1 px `accent` border when focused or open) unless a screen gives it its own class. The list is the simple menu: `bg/elevated`, 0.5 px `border/strong`, 6 px corners, 4 px padding, `shadow/menu`, at least as wide as the trigger, at most 8 options before it scrolls, 4 px under the trigger or above it when there is no room below. Options are 32 px with 6 px corners, `bg/hover` on the active one and the 16 px check on the chosen one; a group has a 12 px heading in `text/secondary`. `Enter`, `Space`, `↑` or `↓` open it, `↑`/`↓` move and wrap, `Enter` or `Space` pick, `Esc` closes unchanged, `Tab` or a press outside closes. The focus stays on the trigger, and no letter shortcut acts while it does.
 - **Menu option** (`14:100`): 32 px tall; 8 px vertical and 6 px left padding; 6 px corners; 16 px check on the right when selected.
 - **Menu with search** (`40:1597`): 210 px wide; 36 px search; 32 px options.
 - **Command palette** (`19:739`): 640 px wide; 62 px search; 42 px rows with 11 × 14 px padding, 6 px corners and a 16 px icon with a 16 px gap; 30 px subsections; 0.5 px divider.

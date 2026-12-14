@@ -327,8 +327,8 @@
 }
 
 .actions-field input,
-.actions-field select,
-.actions-attempt select {
+.actions-field .select,
+.actions-attempt .select {
   background: var(--bg-app);
   color: var(--text-primary);
   border: 1px solid var(--border-strong);
@@ -344,20 +344,26 @@
   gap: 6px;
 }
 
-.actions-attempt select {
+.actions-field .select,
+.actions-attempt .select {
+  font-weight: 400;
+}
+
+.actions-attempt .select {
+  height: 24px;
   padding: 2px 6px;
   font-size: 12px;
 }
 
 .actions-field input:focus,
-.actions-field select:focus,
-.actions-attempt select:focus {
+.actions-field .select:focus,
+.actions-attempt .select:focus {
   outline: none;
   border-color: var(--accent);
 }
 
 .actions-field input[aria-invalid="true"],
-.actions-field select[aria-invalid="true"] {
+.actions-field .select[aria-invalid="true"] {
   border-color: var(--danger);
 }
 

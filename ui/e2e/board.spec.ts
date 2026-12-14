@@ -14,6 +14,7 @@ import {
   ROADMAP,
   snap,
 } from "./tauri-mock.ts";
+import { pickOption } from "./select.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -274,12 +275,12 @@ test("cross-project view shows origin, filters by project scope, and single-Proj
 
   // Project scope filter: No project shows only #4.
   const projectFilter = page.getByRole("combobox", { name: "Filter by project" });
-  await projectFilter.selectOption({ label: "No project" });
+  await pickOption(projectFilter, "No project");
   await expect(list.locator(".issue-row")).toHaveCount(1);
   await expect(list.locator('[data-key="kuxyy/pard#4"]')).toBeVisible();
 
   // Single-Project scope: Infra shows #1 under Infra's status (Shipped) and #9 under Queued.
-  await projectFilter.selectOption({ label: "Infra" });
+  await pickOption(projectFilter, "Infra");
   await expect(list.locator(".issue-row")).toHaveCount(2);
   await expect(list.locator('[data-key="kuxyy/pard#1"]')).toHaveAttribute("aria-description", "Shipped");
   // Project origin pill hides when scoped to a single Project.
@@ -322,7 +323,7 @@ test("a shared issue keeps the chosen Project across list, detail, palette and b
     { id: "PVT_infra", title: "Infra" },
   ], ["kuxyy/pard", "acme/elsewhere"]);
   await page.goto("/");
-  await page.getByRole("combobox", { name: "Filter by project" }).selectOption({ label: "Infra" });
+  await pickOption(page.getByRole("combobox", { name: "Filter by project" }), "Infra");
   await page.locator('.issue-row[data-key="kuxyy/pard#1"]').dblclick();
   await expect(page.getByRole("button", { name: "Status: Shipped. Change" })).toBeVisible();
   await page.keyboard.press("Control+k");

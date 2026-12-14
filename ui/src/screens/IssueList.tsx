@@ -39,6 +39,7 @@ import {
 import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import { detailAction, stepOpen } from "./issue-detail.ts";
 import { isTyping } from "../shortcuts/go.ts";
+import { Select } from "./Select.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { DisplayMenu } from "./DisplayMenu.tsx";
 import { Avatar } from "./Avatar.tsx";
@@ -421,15 +422,7 @@ export function IssueList({
       }
       // A focused button or link keeps its own Enter and Space.
       if ((target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement) && pressed(e, "list.open")) return;
-      const field =
-        target === search.current
-          ? "search"
-          : target instanceof HTMLInputElement ||
-              target instanceof HTMLSelectElement ||
-              target instanceof HTMLTextAreaElement ||
-              target?.isContentEditable
-            ? "control"
-            : null;
+      const field = target === search.current ? "search" : isTyping(target) ? "control" : null;
       const action = listAction(e, field, filters.text, selectedKeys.length > 0, isBoard);
       if (action === null) return;
       e.preventDefault();
@@ -646,7 +639,7 @@ export function IssueList({
         onBulkReopenIssues: closedKeys.length ? () => onToggleState(closedKeys, null) : undefined,
         onFocusSearch: () => search.current?.focus(),
         onFocusFilter: (field) => {
-          search.current?.closest(".filters")?.querySelector<HTMLSelectElement>(`[aria-label="Filter by ${field}"]`)?.focus();
+          search.current?.closest(".filters")?.querySelector<HTMLElement>(`[aria-label="Filter by ${field}"]`)?.focus();
         },
         onMoveCard: (by) => {
           const column = adjacentMoveTarget(columns, activeKey, by);
@@ -685,62 +678,47 @@ export function IssueList({
             onChange={(e) => filter({ text: e.target.value })}
           />
         </span>
-        <select
+        <Select
           className="field filter-menu"
           aria-label="Filter by label"
           value={filters.label ?? ANY}
-          onChange={(e) => filter({ label: e.target.value === ANY ? null : e.target.value })}
-        >
-          <option value={ANY}>Any label</option>
-          {menus.labels.map((l) => (
-            <option key={l} value={l}>
-              {l}
-            </option>
-          ))}
-        </select>
-        <select
+          onChange={(value) => filter({ label: value === ANY ? null : value })}
+          options={[{ value: ANY, label: "Any label" }, ...menus.labels.map((l) => ({ value: l, label: l }))]}
+        />
+        <Select
           className="field filter-menu"
           aria-label="Filter by priority"
           value={filters.priority ?? ANY}
-          onChange={(e) => filter({ priority: e.target.value === ANY ? null : e.target.value })}
-        >
-          <option value={ANY}>Any priority</option>
-          <option value={NO_PRIORITY}>No priority</option>
-          {menus.priorities.map((p) => (
-            <option key={p} value={p}>
-              {p}
-            </option>
-          ))}
-        </select>
-        <select
+          onChange={(value) => filter({ priority: value === ANY ? null : value })}
+          options={[
+            { value: ANY, label: "Any priority" },
+            { value: NO_PRIORITY, label: "No priority" },
+            ...menus.priorities.map((p) => ({ value: p, label: p })),
+          ]}
+        />
+        <Select
           className="field filter-menu"
           aria-label="Filter by cycle"
           value={filters.cycle ?? ANY}
-          onChange={(e) => filter({ cycle: e.target.value === ANY ? null : e.target.value })}
-        >
-          <option value={ANY}>Any cycle</option>
-          <option value={NO_CYCLE}>No cycle</option>
-          {menus.cycles.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
+          onChange={(value) => filter({ cycle: value === ANY ? null : value })}
+          options={[
+            { value: ANY, label: "Any cycle" },
+            { value: NO_CYCLE, label: "No cycle" },
+            ...menus.cycles.map((c) => ({ value: c, label: c })),
+          ]}
+        />
         {projects.length > 0 && (
-          <select
+          <Select
             className="field filter-menu"
             aria-label="Filter by project"
             value={filters.project ?? ANY}
-            onChange={(e) => filter({ project: e.target.value === ANY ? null : e.target.value })}
-          >
-            <option value={ANY}>All projects</option>
-            <option value={NO_PROJECT}>No project</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title || p.id}
-              </option>
-            ))}
-          </select>
+            onChange={(value) => filter({ project: value === ANY ? null : value })}
+            options={[
+              { value: ANY, label: "All projects" },
+              { value: NO_PROJECT, label: "No project" },
+              ...projects.map((p) => ({ value: p.id, label: p.title || p.id })),
+            ]}
+          />
         )}
         <DisplayMenu priorityIcons={priorityIcons} onPriorityIcons={onPriorityIcons} />
         <div className="view-switch" role="group" aria-label="View">

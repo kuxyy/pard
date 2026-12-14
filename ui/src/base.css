@@ -711,19 +711,9 @@ input.checkbox:focus-visible {
   width: auto;
   max-width: 160px;
   text-overflow: ellipsis;
-  padding: 0 28px 0 12px;
+  padding: 0 12px;
   border-radius: 4px;
-  appearance: none;
   background-color: var(--bg-elevated);
-  /* A 4 px chevron drawn from two half-squares, in the token color. */
-  background-image:
-    linear-gradient(45deg, transparent 50%, var(--text-secondary) 50%),
-    linear-gradient(135deg, var(--text-secondary) 50%, transparent 50%);
-  background-position:
-    calc(100% - 16px) 55%,
-    calc(100% - 12px) 55%;
-  background-size: 4px 4px;
-  background-repeat: no-repeat;
   font-weight: 500;
   cursor: pointer;
 }
@@ -744,7 +734,7 @@ input.checkbox:focus-visible {
     grid-template-columns: minmax(150px, 2fr) repeat(3, minmax(0, 1.2fr));
   }
 
-  .filters:has(select[aria-label="Filter by project"]) {
+  .filters:has([aria-label="Filter by project"]) {
     grid-template-columns: minmax(150px, 1.5fr) repeat(4, minmax(0, 1fr));
   }
 
@@ -2071,7 +2061,7 @@ input.checkbox:focus-visible {
   box-shadow: var(--shadow-dialog);
 }
 
-/* A 24 px property chip (design.md › Property chips) holding a native menu. */
+/* A 24 px property chip (design.md › Property chips) holding a menu. */
 .chip-select {
   height: 24px;
   padding: 0 8px;
@@ -2081,6 +2071,7 @@ input.checkbox:focus-visible {
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 12px;
+  font-weight: 400;
   cursor: pointer;
 }
 

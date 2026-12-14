@@ -16,6 +16,7 @@ import {
   type NewIssueStart,
 } from "./new-issue.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { Select } from "./Select.tsx";
 import { chips, pressed } from "../shortcuts/registry.ts";
 
 interface Props {
@@ -70,18 +71,13 @@ export function NewIssue({ repos: chosen, projects, lastRepo, start, onCreate, o
     <div className="dialog-backdrop">
       <section className="new-issue" role="dialog" aria-modal="true" aria-label="New issue">
         <header className="new-issue-head">
-          <select
+          <Select
             className="chip-select"
             aria-label="Repository"
             value={repo}
-            onChange={(e) => setRepo(e.target.value)}
-          >
-            {repos.map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
-          </select>
+            onChange={setRepo}
+            options={repos.map((r) => ({ value: r, label: r }))}
+          />
           <span className="secondary" aria-hidden="true">
             ›
           </span>
@@ -145,18 +141,13 @@ function ChoiceSelect({
   onChange: (id: string | null) => void;
 }) {
   return (
-    <select
+    <Select
       className="chip-select"
       aria-label={label}
       value={value ?? NONE}
-      onChange={(e) => onChange(e.target.value === NONE ? null : e.target.value)}
-    >
-      {choices.map((c) => (
-        <option key={c.id ?? NONE} value={c.id ?? NONE}>
-          {c.name}
-        </option>
-      ))}
-    </select>
+      onChange={(picked) => onChange(picked === NONE ? null : picked)}
+      options={choices.map((c) => ({ value: c.id ?? NONE, label: c.name }))}
+    />
   );
 }
 

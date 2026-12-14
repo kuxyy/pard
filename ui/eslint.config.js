@@ -14,6 +14,7 @@ import { oneShell } from "./eslint/one-shell.js";
 import { shortcutsModule } from "./eslint/shortcuts-module.js";
 import { shortcutInTooltip } from "./eslint/shortcut-in-tooltip.js";
 import { noNativeTitle } from "./eslint/no-native-title.js";
+import { noNativeSelect } from "./eslint/no-native-select.js";
 
 const pard = {
   rules: {
@@ -29,6 +30,7 @@ const pard = {
     "shortcuts-module": shortcutsModule,
     "shortcut-in-tooltip": shortcutInTooltip,
     "no-native-title": noNativeTitle,
+    "no-native-select": noNativeSelect,
   },
 };
 
@@ -136,6 +138,8 @@ export default tseslint.config(
       // Buttons show their shortcut in a <Tooltip>, which also replaces the native `title`.
       "pard/shortcut-in-tooltip": "error",
       "pard/no-native-title": "error",
+      // Drop-downs are <Select>: the OS draws a native one's list, ignoring the theme.
+      "pard/no-native-select": "error",
       // One app shell: pages render inside <AppShell> (the rule names the full-window screens).
       "pard/one-shell": "error",
     },

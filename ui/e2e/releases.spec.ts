@@ -1,5 +1,6 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { answer, byArg, calls, deferred, emit, failure, mockIpc, settle, waiting } from "./tauri-mock.ts";
+import { pickOption } from "./select.ts";
 import { expectHint } from "./tooltip.ts";
 
 const SOURCES = { repos: ["kuxyy/pard"], projects: [] };
@@ -643,7 +644,7 @@ test("a notes request that fails after the selection changed leaves the new form
   await page.keyboard.press("n");
   await expect.poll(() => waiting(page, "notes")).toBe(1);
   // Another previous tag: a new selection, so the request in flight no longer belongs to the form.
-  await page.getByLabel("Previous tag (for comparison & notes)").selectOption("");
+  await pickOption(page.getByLabel("Previous tag (for comparison & notes)"), "None (first release)");
   await settle(page, "notes", failure("GitHub could not generate notes"));
   await page.getByLabel("Release title").fill("Still mine");
   await expect(page.getByRole("alert").filter({ hasText: "GitHub could not generate notes" })).toHaveCount(0);

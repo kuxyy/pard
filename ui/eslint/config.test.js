@@ -77,6 +77,11 @@ describe("eslint.config.js integration", () => {
     assert.equal(ok.filter((m) => m.ruleId === "pard/placeholder-keys").length, 0, JSON.stringify(ok));
   });
 
+  it("blocks a native <select> on TSX screens", async () => {
+    const bad = await lint("src/screens/Example.tsx", "export function Example() { return <select />; }\n");
+    assert.ok(bad.some((m) => m.ruleId === "pard/no-native-select"), JSON.stringify(bad));
+  });
+
   it("enforces key-chip on TSX screens", async () => {
     const bad = await lint(
       "src/screens/Example.tsx",
