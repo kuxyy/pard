@@ -85,7 +85,7 @@ Two SQLite files per account.
 - `check` (check runs and statuses of each open PR's head commit)
 - `workflow`, `run`, `job` (with the tail of the failed step's log)
 - `release`, `tag`
-- `notification` (thread, reason, read)
+- `notification` (thread, reason, read, `done_revision`)
 - `document` (path, blob `sha`, content)
 - `sync_cursor` (per reader: last read, ETag or `Last-Modified`)
 - `rate_usage` (per clock hour and per limit, `core` or `graphql`: what the app spent, and the latest `x-ratelimit-*` reading for the whole account: limit, remaining, used, reset)
@@ -95,7 +95,7 @@ Full-text search with FTS5 over titles, bodies, comments and documents.
 **`state.db`** (app-only, never deleted by sync):
 
 - `write_queue` (pending mutations with their state, priority, attempts, error and the base value of each field they change; [ADR-0008](adr/0008-engine-facade-and-replica.md))
-- `notification_state` (snoozed until, muted)
+- `notification_state` (snoozed until, muted) and `inbox_local_done` (dismissed local alerts)
 - `draft` (text being edited for an issue, comment or document, with the source `sha`)
 - `source` (chosen repositories and Projects, with each Project's title)
 - `project_mapping` (per Project, which fields play status, priority and cycle; [ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md), decision 3)

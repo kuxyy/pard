@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc } from "./tauri-mock.ts";
+import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, snap } from "./tauri-mock.ts";
 import { expectOptions, pickOption } from "./select.ts";
 import { expectHint } from "./tooltip.ts";
 
@@ -221,6 +221,7 @@ test("the run list reads like GitHub's: status, title, origin, branch, when and 
   await expect(done.locator(".check-icon.success")).toBeVisible();
   await expect(done.locator(".actions-run-subtitle")).toHaveText("CI #101: Commit abcdef1 pushed by kuxyy");
   await expect(done.locator(".actions-run-duration")).toHaveText("30s");
+  await snap(page, "test-results/actions-list.png");
 });
 
 test("each filter menu narrows the runs, and a filter that matches nothing says so", async ({ page }) => {
@@ -358,6 +359,7 @@ test("an opened run shows its jobs beside the failed job's steps, and a step's l
   }, "900"));
   await emit(page, "sync-status", { rest_requests: 2, graphql_points: 0, failures: [] });
   await expect(tail).toContainText("Failed step: Run tests");
+  await snap(page, "test-results/actions-two-panes.png");
   await expect(tail).toContainText("error: assertion failed");
 
   // Closing the step hides its tail; opening it again asks for nothing more.

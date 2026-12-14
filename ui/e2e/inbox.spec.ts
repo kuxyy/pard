@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, AVATAR, calls, EMPTY_SNAPSHOT, failure, inboxView, issueView, mockIpc } from "./tauri-mock.ts";
+import { answer, AVATAR, calls, EMPTY_SNAPSHOT, failure, inboxView, issueView, mockIpc, snap } from "./tauri-mock.ts";
 import { expectHint } from "./tooltip.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
@@ -480,6 +480,7 @@ test("rows follow GitHub Notifications' columns: dot, checkbox, state icon, repo
   await expect(ci.getByRole("button", { name: "Done" })).toBeVisible();
   await expect(ci.getByRole("button", { name: "Mark read" })).toHaveCount(0);
   await expect(ci.locator(".inbox-age")).toBeHidden();
+  await snap(page, "test-results/inbox-columns.png");
 });
 
 test("E marks the focused row done: it leaves at once and the focus goes to the next row", async ({ page }) => {
