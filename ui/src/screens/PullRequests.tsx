@@ -7,7 +7,7 @@ import { Select } from "./Select.tsx";
 import { issueById, prByKey, prKey, type Store } from "../store/store.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { PrDetail } from "./PrDetail.tsx";
-import { closingIssues } from "./pr-detail.ts";
+import { closingIssues, suggestedReviewers } from "./pr-detail.ts";
 import {
   agentLogins,
   checkSummary,
@@ -63,7 +63,14 @@ const AGE_TICK_MS = 30_000;
  * and the arrows move the focus, `Enter` opens, `/` filters, `Esc` goes back to the list.
  * Merged and closed PRs wait in collapsed groups at the end.
  */
-export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onOpenIssue, keysOff, focusChecks = false }: Props) {
+export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onClose, onOpenIssue, keysOff, focusChecks = false }: Props) {
+  // The PR this list opened last: any other open PR came from another screen (the Inbox, the
+  // palette, an issue) and stays shown whatever the filters keep.
+  const [openedHere, setOpenedHere] = useState<string | null>(null);
+  const onOpen = (key: string) => {
+    setOpenedHere(key);
+    openKey(key);
+  };
   const [filters, setFilters] = useState<PrFilters>(NO_PR_FILTERS);
   // Groups the viewer opened or closed; the rest keep `expandedByDefault`.
   const [toggled, setToggled] = useState<ReadonlyMap<PrListGroup, boolean>>(new Map());
@@ -94,8 +101,19 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
       ? focus.key
       : (order[Math.min(focus?.index ?? 0, order.length - 1)] ?? null);
   const setFocused = (key: string) => setFocus({ key, index: order.indexOf(key) });
+  // The filters keep no pull request: the list says nothing and the right pane says so (Linear's
+  // Reviews), never showing a PR the list opened before the filters left it out.
+  const filteredOut = loaded && prs.size > 0 && groups.length === 0;
+  const openedElsewhere = open !== null && open !== openedHere;
   // The right pane: the open PR, or the focused row while the list has the keys.
-  const shownPr = openPr ?? (open === null && focusKey !== null ? prByKey(store, focusKey) : undefined);
+  const shownPr =
+    filteredOut && !openedElsewhere
+      ? undefined
+      : (openPr ?? (open === null && focusKey !== null ? prByKey(store, focusKey) : undefined));
+  const reviewerChoices = useMemo(
+    () => (shownPr === undefined ? [] : suggestedReviewers(shownPr, prs.values(), store.issues.values())),
+    [shownPr, prs, store.issues],
+  );
 
   // The engine refreshes the head checks of the open PRs on screen, and knows which authors are agents.
   const visibleKey = order
@@ -229,7 +247,10 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
             ) : prs.size === 0 ? (
               <EmptyState title="No pull requests" text="The chosen repositories have no pull requests read yet." />
             ) : (
-              <EmptyState title="No matching pull requests" text="No pull request passes the filters." />
+              // Said in the right pane; here only when the list is the one pane shown (narrow).
+              <div className="pr-rows-empty">
+                <EmptyState title="No matching pull requests" text="No pull request passes the filters." />
+              </div>
             )
           ) : (
             groups.map((g) => {
@@ -294,7 +315,7 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
           )}
         </div>
       </div>
-      <div className="pr-pane">
+      <div className="pr-pane pr-detail-pane">
         {shownPr !== undefined ? (
           <PrDetail
             key={shownPr.node_id}
@@ -307,7 +328,10 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
             onOpenIssue={onOpenIssue}
             keysOff={keysOff}
             focusChecks={openPr !== undefined && focusChecks}
+            reviewerChoices={reviewerChoices}
           />
+        ) : filteredOut ? (
+          <EmptyState title="No matching pull requests" text="No pull request passes the filters." />
         ) : (
           loaded &&
           prs.size > 0 && <EmptyState title="No pull request selected" text="Choose one in the list to see it here." />

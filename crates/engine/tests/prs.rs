@@ -174,6 +174,8 @@ async fn failed_check_detected_with_unchanged_pr_timestamp_within_60s_and_fetche
                 step_info: CheckStepInfo::Pending,
                 retry_capability: CheckRetryCapability::ActionsRun { run_id: 777 },
                 updated_at: "2026-12-12T12:00:40Z".into(),
+                started_at: None,
+                completed_at: None,
             },
             CheckContext {
                 repo: repo(),
@@ -191,6 +193,8 @@ async fn failed_check_detected_with_unchanged_pr_timestamp_within_60s_and_fetche
                 step_info: CheckStepInfo::NotApplicableExternal,
                 retry_capability: CheckRetryCapability::Unsupported,
                 updated_at: "2026-12-12T12:00:41Z".into(),
+                started_at: None,
+                completed_at: None,
             },
         ],
     );
@@ -294,6 +298,8 @@ async fn new_head_detaches_old_checks_and_discards_late_old_head_response() {
             step_info: CheckStepInfo::MissingSteps,
             retry_capability: CheckRetryCapability::Unsupported,
             updated_at: "2026-12-12T10:00:00Z".into(),
+            started_at: None,
+            completed_at: None,
         }],
     );
 
@@ -345,6 +351,8 @@ async fn new_head_detaches_old_checks_and_discards_late_old_head_response() {
             step_info: CheckStepInfo::Pending,
             retry_capability: CheckRetryCapability::ActionsRun { run_id: 20_001 },
             updated_at: "2026-12-12T10:04:00Z".into(),
+            started_at: None,
+            completed_at: None,
         }],
     );
     github.put_actions_job_steps(
@@ -998,6 +1006,8 @@ fn failed_actions_check(pr: &RemotePullRequest, job_id: u64) -> CheckContext {
         step_info: CheckStepInfo::Pending,
         retry_capability: CheckRetryCapability::ActionsRun { run_id: 777 },
         updated_at: "2026-12-12T11:00:00Z".into(),
+        started_at: None,
+        completed_at: None,
     }
 }
 
@@ -1350,4 +1360,146 @@ async fn a_failed_detail_read_says_changed_so_the_ui_leaves_loading() {
 fn clock_now(clock: &FakeClock) -> i64 {
     use engine::clock::Clock;
     clock.now().0
+}
+
+#[tokio::test]
+async fn a_requested_reviewer_shows_at_once_lands_without_a_read_and_a_refusal_rolls_back() {
+    let (engine, github, _clock, _dir) = setup().await;
+    let mut pr = make_pr(90, "codex-bot", "2026-12-12T10:00:00Z");
+    pr.requested_reviewers = vec![RequestedReviewer {
+        login: "bob".into(),
+        avatar_url: "https://avatars.example/bob".into(),
+        is_team: false,
+    }];
+    github.put_pr(pr);
+    engine.advance(Attention::Focused).await;
+
+    // Local refusals: no call, nothing queued.
+    for bad in ["codex-bot", "@codex-bot", "not a login", "-dash", ""] {
+        assert!(
+            engine
+                .execute(Action::RequestPrReviewer {
+                    pr_id: "PR_90".into(),
+                    reviewer_login: bad.into(),
+                })
+                .is_err(),
+            "{bad:?} must be refused before queueing"
+        );
+    }
+    // Already requested: nothing to do.
+    let again = engine
+        .execute(Action::RequestPrReviewer {
+            pr_id: "PR_90".into(),
+            reviewer_login: "Bob".into(),
+        })
+        .unwrap();
+    assert!(again.is_empty());
+
+    // Optimistic: the reviewer shows before GitHub answers.
+    let changed = engine
+        .execute(Action::RequestPrReviewer {
+            pr_id: "PR_90".into(),
+            reviewer_login: " @alice ".into(),
+        })
+        .unwrap();
+    assert_eq!(changed.pull_requests, vec!["PR_90".to_string()]);
+    let pending = engine.pr_detail("PR_90").await.unwrap().unwrap();
+    let logins: Vec<_> = pending
+        .summary
+        .requested_reviewers
+        .iter()
+        .map(|r| r.login.as_str())
+        .collect();
+    assert_eq!(logins, vec!["bob", "alice"]);
+    assert_eq!(
+        pending.summary.write,
+        Some(engine::model::ItemWrite::Pending)
+    );
+
+    // Confirmed: one REST request, then the reviewer is in cache.db from the answer, never read
+    // again.
+    let before = github.calls_len();
+    let adv = engine.advance(Attention::Focused).await;
+    assert!(adv.failed.is_empty(), "{:?}", adv.failed);
+    assert_eq!(
+        github.count_calls_since(before, |c| c == "request_pr_reviewer"),
+        1
+    );
+    assert_eq!(
+        github.count_calls_since(before, |c| c == "list_pull_requests"
+            || c == "read_pr_detail_collection"),
+        0,
+        "a confirmed review request must not re-fetch the pull request"
+    );
+    let confirmed = engine.pr_detail("PR_90").await.unwrap().unwrap();
+    assert!(confirmed.summary.write.is_none());
+    let alice = confirmed
+        .summary
+        .requested_reviewers
+        .iter()
+        .find(|r| r.login == "alice")
+        .expect("alice is requested");
+    assert_eq!(alice.avatar_url, "https://avatars.example/alice");
+    assert_eq!(confirmed.summary.requested_reviewers.len(), 2);
+
+    // Refused by GitHub: the optimistic reviewer goes away and the reason is shown.
+    github.set_pr_reviewer_refusal(
+        "mallory",
+        "Reviews may only be requested from collaborators.",
+    );
+    engine
+        .execute(Action::RequestPrReviewer {
+            pr_id: "PR_90".into(),
+            reviewer_login: "mallory".into(),
+        })
+        .unwrap();
+    let optimistic = engine.pr_detail("PR_90").await.unwrap().unwrap();
+    assert!(
+        optimistic
+            .summary
+            .requested_reviewers
+            .iter()
+            .any(|r| r.login == "mallory")
+    );
+    engine.advance(Attention::Focused).await;
+    let refused = engine.pr_detail("PR_90").await.unwrap().unwrap();
+    assert!(
+        !refused
+            .summary
+            .requested_reviewers
+            .iter()
+            .any(|r| r.login == "mallory"),
+        "a refused reviewer is rolled back"
+    );
+    match refused.summary.write {
+        Some(engine::model::ItemWrite::Rejected { reason }) => {
+            assert!(reason.contains("collaborators"), "{reason}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn check_start_and_end_times_survive_the_cache() {
+    let (engine, github, clock, _dir) = setup().await;
+    let mut pr = make_pr(91, "codex-bot", "2026-12-12T10:00:00Z");
+    pr.check_rollup = CheckRollupState::Failure;
+    github.put_pr(pr.clone());
+    let mut check = failed_actions_check(&pr, 9_101);
+    check.started_at = Some("2026-12-12T10:00:00Z".into());
+    check.completed_at = Some("2026-12-12T10:08:25Z".into());
+    github.put_pr_checks(repo(), &pr.head_oid, vec![check]);
+    engine.advance(Attention::Focused).await;
+    clock.advance(50_000);
+    engine.advance(Attention::Focused).await;
+    let checks = engine.pr_checks(&repo(), &pr.head_oid).unwrap();
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!(
+        checks[0].started_at.as_deref(),
+        Some("2026-12-12T10:00:00Z")
+    );
+    assert_eq!(
+        checks[0].completed_at.as_deref(),
+        Some("2026-12-12T10:08:25Z")
+    );
 }

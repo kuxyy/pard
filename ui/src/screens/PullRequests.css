@@ -24,7 +24,9 @@
   border-right: 0.5px solid var(--border-default);
 }
 
+/* Each pane holds its own empty state: `.empty-state` fills its nearest positioned box. */
 .pr-pane {
+  position: relative;
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -44,6 +46,15 @@
   .pr-screen.has-open .pr-list {
     display: none;
   }
+
+  .pr-rows-empty {
+    display: contents;
+  }
+}
+
+/* With both panes shown, the right one says that the filters keep nothing. */
+.pr-rows-empty {
+  display: none;
 }
 
 .pr-list-head {
@@ -129,6 +140,7 @@
 }
 
 .pr-rows {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -230,13 +242,17 @@
   color: var(--status-done);
 }
 
-.pr-state-draft,
-.pr-state-closed {
+.pr-state-draft {
   color: var(--text-secondary);
 }
 
+/* Closed in red and merged in purple, as on GitHub and in Linear. */
+.pr-state-closed {
+  color: var(--danger);
+}
+
 .pr-state-merged {
-  color: var(--accent);
+  color: var(--pr-merged);
 }
 
 .sr-only {
@@ -439,13 +455,55 @@
   color: var(--status-done);
 }
 
-.pr-state-badge.draft,
+.pr-state-badge.draft {
+  color: var(--text-secondary);
+}
+
+/* `pr/merged` and `danger` reach 3:1 as icon and border colors; the word stays in text colors. */
 .pr-state-badge.closed {
+  border-color: var(--danger);
   color: var(--text-secondary);
 }
 
 .pr-state-badge.merged {
-  border-color: var(--accent);
+  border-color: var(--pr-merged);
+  color: var(--text-primary);
+}
+
+/* A value of the strip that opens a popover: the checks rollup, "Add reviewer". */
+.pr-meta-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  margin: 0 -6px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-ui);
+  font-size: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
+
+.pr-meta-trigger:hover,
+.pr-meta-trigger[aria-expanded="true"] {
+  background: var(--bg-hover);
+}
+
+.pr-meta-trigger:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.pr-add-reviewer {
+  margin-left: 0;
+  color: var(--text-secondary);
+}
+
+.pr-add-reviewer:hover {
   color: var(--text-primary);
 }
 
@@ -631,6 +689,14 @@ button.pr-resolves-item:focus-visible {
   font-size: 13px;
 }
 
+/* A check picked in the checks popover, for a moment. */
+.check-row.highlighted {
+  margin: 0 -8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-selected);
+}
+
 .check-provider,
 .check-note {
   font-size: 12px;
@@ -761,4 +827,88 @@ button.pr-resolves-item:focus-visible {
 
 .linked-pr .check-list {
   padding-left: 4px;
+}
+
+/*
+ * The checks and reviewer popovers (Linear's checks and people menus): 300 px wide, 8 px corners,
+ * a 36 px search, 32 px rows, sections parted by a thin line. Fixed in a portal under the trigger.
+ */
+.menu.field-menu.pr-popover {
+  width: 300px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-menu);
+}
+
+.pr-popover-list {
+  max-height: calc(10 * 32px + 2 * 28px);
+  padding: 4px;
+  overflow-y: auto;
+}
+
+.pr-popover-section.parted {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 0.5px solid var(--border-default);
+}
+
+.pr-popover-heading {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.option.pr-popover-row {
+  gap: 8px;
+}
+
+.option.pr-popover-row.disabled {
+  cursor: default;
+}
+
+.pr-popover-check {
+  min-width: 0;
+}
+
+.pr-popover-check-name {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.pr-popover-duration {
+  flex: none;
+  font-size: 12px;
+}
+
+.pr-popover-action {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+/* The 12 px checkbox before a person; checked for one already requested. */
+.pr-popover-box {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+}
+
+.pr-popover-box.checked {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.pr-popover-plus {
+  flex: none;
+  color: var(--text-secondary);
 }

@@ -380,8 +380,10 @@ pub(crate) fn apply_pr_checks(
                 "INSERT INTO check_context (
                     repo, head_oid, context_key, kind, name, status, conclusion,
                     details_url, provider, check_run_id, check_suite_id,
-                    actions_job, step_info, retry_capability, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                    actions_job, step_info, retry_capability, updated_at,
+                    started_at, completed_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                    ?16, ?17)
                 ON CONFLICT (repo, head_oid, context_key) DO UPDATE SET
                     kind = excluded.kind,
                     name = excluded.name,
@@ -394,7 +396,9 @@ pub(crate) fn apply_pr_checks(
                     actions_job = excluded.actions_job,
                     step_info = excluded.step_info,
                     retry_capability = excluded.retry_capability,
-                    updated_at = excluded.updated_at",
+                    updated_at = excluded.updated_at,
+                    started_at = excluded.started_at,
+                    completed_at = excluded.completed_at",
                 params![
                     &repo_full,
                     &head_oid,
@@ -411,6 +415,8 @@ pub(crate) fn apply_pr_checks(
                     step_info_json,
                     retry_json,
                     &check.updated_at,
+                    &check.started_at,
+                    &check.completed_at,
                 ],
             )?;
             if is_changed {
@@ -750,6 +756,62 @@ pub(crate) fn mark_branch_deleted(cache: &Writer, pr_id: String) -> Result<Chang
     })
 }
 
+/// Adds a reviewer GitHub confirmed as requested to the PR's requested reviewers in
+/// `cache.db`, from the write's answer: nothing is read again. Already listed (the reader got
+/// there first), it only gains the avatar it lacked.
+pub(crate) fn add_requested_reviewer(
+    cache: &Writer,
+    pr_id: String,
+    reviewer: RequestedReviewer,
+) -> Result<Changed, DbError> {
+    cache.call(move |c| {
+        let current: Option<String> = c
+            .query_row(
+                "SELECT requested_reviewers FROM pull_request WHERE node_id = ?1",
+                [&pr_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(current) = current else {
+            return Ok(Changed::default());
+        };
+        let mut reviewers = from_sql_json::<Vec<RequestedReviewer>>(&current);
+        let next = with_requested_reviewer(reviewers.clone(), reviewer);
+        if next == reviewers {
+            return Ok(Changed::default());
+        }
+        reviewers = next;
+        c.execute(
+            "UPDATE pull_request SET requested_reviewers = ?2 WHERE node_id = ?1",
+            params![&pr_id, to_sql_json(&reviewers)?],
+        )?;
+        Ok(Changed {
+            pull_requests: vec![pr_id],
+            ..Changed::default()
+        })
+    })
+}
+
+/// `reviewers` with `reviewer` among them: appended when its login is new, else the listed one
+/// takes its avatar when it had none.
+pub(crate) fn with_requested_reviewer(
+    mut reviewers: Vec<RequestedReviewer>,
+    reviewer: RequestedReviewer,
+) -> Vec<RequestedReviewer> {
+    match reviewers
+        .iter_mut()
+        .find(|r| !r.is_team && r.login.eq_ignore_ascii_case(&reviewer.login))
+    {
+        Some(listed) => {
+            if listed.avatar_url.is_empty() && !reviewer.avatar_url.is_empty() {
+                listed.avatar_url = reviewer.avatar_url;
+            }
+        }
+        None => reviewers.push(reviewer),
+    }
+    reviewers
+}
+
 fn insert_fact(tx: &Connection, key: &str, fact: &PrFact) -> rusqlite::Result<()> {
     let payload = to_sql_json(fact)?;
     let occurred_at = match fact {
@@ -1085,7 +1147,8 @@ fn load_checks_for_head(
     let mut stmt = c.prepare_cached(
         "SELECT repo, head_oid, context_key, kind, name, status, conclusion,
                 details_url, provider, check_run_id, check_suite_id,
-                actions_job, step_info, retry_capability, updated_at
+                actions_job, step_info, retry_capability, updated_at,
+                started_at, completed_at
          FROM check_context
          WHERE repo = ?1 AND head_oid = ?2
          ORDER BY name ASC, context_key ASC",
@@ -1121,6 +1184,8 @@ fn load_checks_for_head(
             step_info,
             retry_capability,
             updated_at: r.get(14)?,
+            started_at: r.get(15)?,
+            completed_at: r.get(16)?,
         })
     })?;
     rows.collect()
@@ -1223,6 +1288,17 @@ pub(crate) fn apply_summary_overlays(
                     // merge NEVER marks a PR as merged until confirmed!
                     if let crate::send::Mutation::SetPrDraft(ref m) = mutation {
                         pr.is_draft = m.is_draft;
+                    }
+                    // A requested reviewer shows at once; a refusal takes it away again.
+                    if let crate::send::Mutation::RequestPrReviewer(ref m) = mutation {
+                        pr.requested_reviewers = with_requested_reviewer(
+                            std::mem::take(&mut pr.requested_reviewers),
+                            RequestedReviewer {
+                                login: m.reviewer_login.clone(),
+                                avatar_url: String::new(),
+                                is_team: false,
+                            },
+                        );
                     }
                     // An unknown outcome is not sent again: say why it waits.
                     let unknown = entry.state == crate::replica::write_queue::EntryState::Unknown;

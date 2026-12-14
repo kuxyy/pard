@@ -247,6 +247,11 @@ export const commands = {
 	retryFailedCheck: (prId: string, headOid: string, target: RetryCheckTargetView, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("retry_failed_check", { prId, headOid, target }, options),
 	mergePr: (prId: string, expectedHeadOid: string, method: MergeMethodView | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("merge_pr", { prId, expectedHeadOid, method }, options),
 	deletePrBranch: (prId: string, headRepo: string, headRefId: string, headRefName: string, expectedHeadOid: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_pr_branch", { prId, headRepo, headRefId, headRefName, expectedHeadOid }, options),
+	/**
+	 * Requests a review from one GitHub user on an open pull request. `false` when nothing was
+	 * queued (already requested).
+	 */
+	requestPrReviewer: (prId: string, reviewerLogin: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("request_pr_reviewer", { prId, reviewerLogin }, options),
 };
 
 /** Events */
@@ -597,6 +602,8 @@ export type CheckContextView_Deserialize = {
 	step_info: CheckStepInfoView,
 	retry_capability: CheckRetryCapabilityView,
 	updated_at: string,
+	started_at?: string | null,
+	completed_at?: string | null,
 };
 
 export type CheckContextView_Serialize = {
@@ -613,6 +620,8 @@ export type CheckContextView_Serialize = {
 	step_info: CheckStepInfoView,
 	retry_capability: CheckRetryCapabilityView,
 	updated_at: string,
+	started_at: string | null,
+	completed_at: string | null,
 };
 
 export type CheckRetryCapabilityView = { kind: "ActionsRun"; run_id: string } | { kind: "CheckSuite"; check_suite_id: string } | { kind: "Unsupported" };

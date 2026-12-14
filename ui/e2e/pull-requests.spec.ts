@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, emit, failure, issueView, mockIpc } from "./tauri-mock.ts";
+import { answer, calls, emit, failure, issueView, mockIpc, tokenRgb } from "./tauri-mock.ts";
 
 // The PR list and detail (milestone 7), side by side: filter and open by keyboard, collapsible
 // groups, the Overview and Files tabs, the failed step from a linked issue, a refused review that
@@ -716,4 +716,214 @@ test("running checks spin in the row, the metadata strip and the check list", as
   // Animated unless reduced motion is asked for.
   const animation = await focusedRow(page).locator(".check-icon").evaluate((el) => getComputedStyle(el).animationName);
   expect(animation).toBe("check-icon-spin");
+});
+
+/** The box of `locator` on screen. */
+async function box(page: Page, selector: string) {
+  const b = await page.locator(selector).first().boundingBox();
+  if (b === null) throw new Error(`${selector} has no box`);
+  return b;
+}
+
+/** Whether `inner` lies inside `outer`, to the pixel. */
+function inside(inner: { x: number; y: number; width: number; height: number }, outer: { x: number; y: number; width: number; height: number }) {
+  return (
+    inner.x >= outer.x - 0.5 &&
+    inner.y >= outer.y - 0.5 &&
+    inner.x + inner.width <= outer.x + outer.width + 0.5 &&
+    inner.y + inner.height <= outer.y + outer.height + 0.5
+  );
+}
+
+test("an empty state stays inside its own pane: nothing selected, and filters that keep nothing", async ({ page }) => {
+  await signedIn(page, {
+    pull_requests: [
+      prView(61, { state: "merged", group: null, merged_at: "2026-12-12T12:00:00Z", title: "Merged one" }),
+      prView(62, { state: "closed", group: null, closed_at: "2026-12-12T12:00:00Z", title: "Closed one" }),
+    ],
+  });
+  await goToPrs(page);
+  // Only collapsed Merged and Closed groups: the right pane says nothing is selected, inside itself.
+  await expect(prList(page).getByRole("group")).toHaveText([/Merged\s*1/, /Closed\s*1/]);
+  const pane = page.locator(".pr-detail-pane");
+  const none = pane.getByRole("region", { name: "No pull request selected" });
+  await expect(none).toBeVisible();
+  expect(inside(await box(page, ".pr-detail-pane .empty-state"), await box(page, ".pr-detail-pane"))).toBe(true);
+  expect((await box(page, ".pr-detail-pane .empty-state")).x).toBeGreaterThanOrEqual((await box(page, ".pr-list")).x + (await box(page, ".pr-list")).width - 0.5);
+  await shot(page, "pr-empty-nothing-selected");
+});
+
+test("filters that keep no pull request show no stale detail, only the empty state in the right pane", async ({ page }) => {
+  const pr = prView(63, { title: "Fix the sync loop" });
+  await signedIn(page, { pull_requests: [pr] }, { pr_detail: detailView(pr) });
+  await goToPrs(page);
+  // Open it from the list, then filter it away.
+  await page.keyboard.press("Enter");
+  await expect(prDetail(page, 63)).toBeVisible();
+  await page.getByRole("searchbox", { name: "Filter pull requests" }).fill("nothing matches this");
+  await expect(prDetail(page, 63)).toHaveCount(0);
+  const empty = page.locator(".pr-detail-pane").getByRole("region", { name: "No matching pull requests" });
+  await expect(empty).toBeVisible();
+  // Said once, centered in the right pane, never across the divider.
+  await expect(page.getByRole("region", { name: "No matching pull requests" })).toHaveCount(1);
+  const emptyBox = await box(page, ".pr-detail-pane .empty-state");
+  const paneBox = await box(page, ".pr-detail-pane");
+  expect(inside(emptyBox, paneBox)).toBe(true);
+  expect(Math.abs(emptyBox.x + emptyBox.width / 2 - (paneBox.x + paneBox.width / 2))).toBeLessThan(2);
+  await shot(page, "pr-empty-filtered");
+});
+
+test("merged pull requests are purple and closed ones red, in the list and the badge", async ({ page }) => {
+  const merged = prView(64, { state: "merged", group: null, merged_at: "2026-12-12T12:00:00Z", title: "Merged one" });
+  const closed = prView(65, { state: "closed", group: null, closed_at: "2026-12-12T12:00:00Z", title: "Closed one" });
+  await signedIn(page, { pull_requests: [merged, closed] }, { pr_detail: detailView(merged) });
+  await goToPrs(page);
+  const purple = await tokenRgb(page, "--pr-merged");
+  const red = await tokenRgb(page, "--danger");
+  expect(purple).not.toBe(await tokenRgb(page, "--accent"));
+  await prList(page).getByRole("button", { name: /^Merged/ }).click();
+  await prList(page).getByRole("button", { name: /^Closed/ }).click();
+  const color = (selector: string) => page.locator(selector).first().evaluate((el) => getComputedStyle(el).color);
+  expect(await color('[data-key="kuxyy/pard#64"] .pr-state-icon')).toBe(purple);
+  expect(await color('[data-key="kuxyy/pard#65"] .pr-state-icon')).toBe(red);
+  await prList(page).getByRole("option", { name: /Merged one/ }).click();
+  const badge = prDetail(page, 64).locator(".state-badge");
+  await expect(badge).toHaveText("Merged");
+  expect(await badge.locator(".pr-state-icon").evaluate((el) => getComputedStyle(el).color)).toBe(purple);
+  expect(await badge.evaluate((el) => getComputedStyle(el).borderTopColor)).toBe(purple);
+});
+
+test("the checks rollup opens a searchable popover: re-run failing, groups, provider / name and duration, Esc and outside click", async ({ page }) => {
+  const pr = prView(66, { check_rollup: "failure", group: "FailingChecks" });
+  const failed = { ...failedCheck(pr.head_oid), started_at: "2026-12-12T11:21:35Z", completed_at: "2026-12-12T11:30:00Z" };
+  const lint = {
+    ...failedCheck(pr.head_oid),
+    context_key: "check_run:556",
+    name: "CI / lint",
+    conclusion: "success",
+    step_info: { kind: "MissingSteps" },
+    started_at: "2026-12-12T11:20:00Z",
+    completed_at: "2026-12-12T11:20:08Z",
+  };
+  const preview = {
+    ...failedCheck(pr.head_oid),
+    context_key: "status:vercel",
+    kind: "status_context",
+    name: "Preview",
+    provider: "Vercel",
+    conclusion: "",
+    status: "in_progress",
+    actions_job: null,
+    step_info: { kind: "NotApplicableExternal" },
+    retry_capability: { kind: "Unsupported" },
+    started_at: null,
+    completed_at: null,
+  };
+  await signedIn(page, { pull_requests: [pr] }, { pr_detail: detailView(pr, { checks: [lint, preview, failed] }) });
+  await openPr(page, 66);
+  const detail = prDetail(page, 66);
+  const trigger = detail.locator(".pr-meta").getByRole("button", { name: "Checks failed" });
+  await expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
+  await trigger.click();
+  const popover = page.getByRole("dialog", { name: "Checks" });
+  await expect(popover).toBeVisible();
+  const search = popover.getByRole("combobox", { name: "Open pull request checks" });
+  await expect(search).toBeFocused();
+  await expect(search).toHaveAttribute("placeholder", "Open pull request checks...");
+  const popBox = await popover.boundingBox();
+  expect(popBox?.width).toBe(300);
+  await expect(popover.locator(".pr-popover-heading")).toHaveText(["1 failed check", "1 running check", "1 successful check"]);
+  await expect(popover.getByRole("option")).toHaveText([
+    "Re-run all failing checks · 1 check",
+    /GitHub Actions \/ CI \/ test\s*8m 25s/,
+    /Vercel \/ Preview/,
+    /GitHub Actions \/ CI \/ lint\s*8s/,
+  ]);
+  await expect(popover.locator(".pr-popover-row .check-icon.running")).toHaveCount(1);
+  await shot(page, "pr-checks-popover");
+
+  // Search hides the headings and the re-run; nothing found says so.
+  await search.fill("lint");
+  await expect(popover.locator(".pr-popover-heading")).toHaveCount(0);
+  await expect(popover.getByRole("option")).toHaveText([/CI \/ lint\s*8s/]);
+  await search.fill("nope");
+  await expect(popover).toContainText("No matching checks");
+
+  // Esc closes and gives the focus back to the trigger.
+  await page.keyboard.press("Escape");
+  await expect(popover).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await expect(detail).toBeVisible();
+
+  // A click outside closes it.
+  await trigger.click();
+  await expect(popover).toBeVisible();
+  await detail.getByRole("heading", { name: "PR 66", level: 1 }).click();
+  await expect(popover).toHaveCount(0);
+
+  // The re-run row re-runs the failing checks.
+  await trigger.click();
+  await page.keyboard.press("Enter");
+  await expect(popover).toHaveCount(0);
+  expect((await calls(page, "retry_failed_check")).map((c) => c.args)).toEqual([
+    { prId: "PR_66", headOid: pr.head_oid, target: { kind: "ActionsRun", run_id: "20123456789" } },
+  ]);
+
+  // Asked once: the row says so and the arrows skip it. ↓ then Enter on a check shows it in the
+  // Checks section, highlighted.
+  await trigger.click();
+  await expect(popover.getByRole("option").first()).toHaveText("Re-run requested");
+  await expect(popover.getByRole("option").first()).toHaveAttribute("aria-disabled", "true");
+  await page.keyboard.press("ArrowDown");
+  await expect(popover.getByRole("option", { name: "Vercel / Preview" })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Enter");
+  await expect(popover).toHaveCount(0);
+  await expect(detail.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+  await expect(detail.locator('.check-row[data-check="status:vercel"]')).toHaveClass(/\bhighlighted\b/);
+  await expect(detail.locator('.check-row[data-check="status:vercel"]')).toBeInViewport();
+});
+
+test("Add reviewer offers the repository's people and any typed login, and the requested reviewer shows", async ({ page }) => {
+  const pr = prView(67, { author: ME, requested_reviewers: [{ login: "bea", avatar_url: "", is_team: false }] });
+  const other = prView(68, { author: SOMEONE });
+  await signedIn(page, { pull_requests: [pr, other] }, { pr_detail: detailView(pr) });
+  await goToPrs(page);
+  await prList(page).getByRole("option", { name: /#67/ }).click();
+  const detail = prDetail(page, 67);
+  const trigger = detail.locator(".pr-meta").getByRole("button", { name: "Add reviewer" });
+  await trigger.click();
+  const popover = page.getByRole("dialog", { name: "Add reviewer" });
+  const search = popover.getByRole("combobox", { name: "Select people" });
+  await expect(search).toBeFocused();
+  expect((await popover.boundingBox())?.width).toBe(300);
+  // The one already requested is checked and cannot be picked; the author is not offered.
+  await expect(popover.getByRole("option")).toHaveText([/bea$/, /alex$/]);
+  await expect(popover.getByRole("option", { name: "bea, requested" })).toHaveAttribute("aria-disabled", "true");
+  await shot(page, "pr-add-reviewer-popover");
+
+  // Picking a suggested person requests them and closes, focus back on the trigger.
+  await search.fill("al");
+  await page.keyboard.press("Enter");
+  await expect(popover).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  expect((await calls(page, "request_pr_reviewer")).map((c) => c.args)).toEqual([{ prId: "PR_67", reviewerLogin: "alex" }]);
+  await answer(page, "fetch", {
+    issues: [],
+    project_items: [],
+    projects: [],
+    comments: [],
+    pull_requests: [{ ...pr, requested_reviewers: [...pr.requested_reviewers, { login: "alex", avatar_url: "", is_team: false }] }],
+  });
+  await emit(page, "changed", { entity: "PullRequests", ids: ["PR_67"] });
+  await expect(detail.getByRole("region", { name: "Reviews" })).toContainText("Requested: bea, alex");
+
+  // Any GitHub login can be typed; a name that is no login offers nothing.
+  await trigger.click();
+  await search.fill("not a login");
+  await expect(popover).toContainText("No matching reviewers");
+  await search.fill("@new-dev");
+  await expect(popover.getByRole("option")).toHaveText(["Request @new-dev"]);
+  await popover.getByRole("option", { name: "Request @new-dev" }).click();
+  await expect(popover).toHaveCount(0);
+  expect((await calls(page, "request_pr_reviewer")).at(-1)?.args).toEqual({ prId: "PR_67", reviewerLogin: "new-dev" });
 });

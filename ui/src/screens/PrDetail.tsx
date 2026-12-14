@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
 import Markdown, { type Components } from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
@@ -12,7 +23,7 @@ import {
 } from "../ipc/bindings.ts";
 import { problemText, useEvent } from "../ipc/use-event.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
-import { BranchIcon, IssueStateIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
+import { BranchIcon, CheckMarkIcon, IssueStateIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
 import type { PullRequest } from "../store/store.ts";
 import { isTyping } from "../shortcuts/go.ts";
 import { longDate } from "./issue-detail.ts";
@@ -20,6 +31,7 @@ import { Avatar } from "./Avatar.tsx";
 import { checkSummary, diffStats, prIconState, reviewSummary } from "./pr-list.ts";
 import {
   branchStatusText,
+  checkGroups,
   checksSignature,
   checkTone,
   deleteBranchProblem,
@@ -27,7 +39,9 @@ import {
   mergeMethodText,
   mergeProblem,
   refusedReview,
+  rerunAllText,
   retryTargets,
+  reviewerMatches,
   reviewProblem,
   reviewStateText,
   sentOutcome,
@@ -36,9 +50,12 @@ import {
   sortChecks,
   type Check,
   type ClosingIssue,
+  type ReviewerChoice,
   type SentWrite,
   type WriteItem,
 } from "./pr-detail.ts";
+import { formatStepDuration } from "./relative-time.ts";
+import { placeBox } from "./select-menu.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { useFocusHints, useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
@@ -90,7 +107,12 @@ interface Props {
   keysOff: boolean;
   /** Opens on the checks section (an Inbox check alert), with the keys still on the page. */
   focusChecks?: boolean;
+  /** The people the reviewer popover offers (`suggestedReviewers`). */
+  reviewerChoices?: readonly ReviewerChoice[];
 }
+
+/** How long a check picked in the checks popover stays highlighted. */
+const HIGHLIGHT_MS = 2000;
 
 /**
  * The detail of one pull request, from the cache: the engine reads its collections on the next
@@ -107,6 +129,7 @@ export function PrDetail({
   onOpenIssue,
   keysOff,
   focusChecks = false,
+  reviewerChoices = [],
 }: Props) {
   const { detail, error: loadError, reload } = usePrDetail(pr.node_id, active);
   const main = useRef<HTMLDivElement>(null);
@@ -125,6 +148,12 @@ export function PrDetail({
   const [retried, setRetried] = useState<string | null>(null);
   const deleteButton = useRef<HTMLButtonElement>(null);
   const merging = useRef(false);
+  // The checks and reviewer popovers, each under its trigger in the metadata strip.
+  const [popover, setPopover] = useState<{ kind: "checks" | "reviewers"; anchor: DOMRect } | null>(null);
+  const checksTrigger = useRef<HTMLButtonElement>(null);
+  const reviewersTrigger = useRef<HTMLButtonElement>(null);
+  // The check picked in the checks popover, highlighted in the Checks section for a moment.
+  const [highlight, setHighlight] = useState<string | null>(null);
 
   // The comment and review sent from here, followed by `local_id` until GitHub answers. A sent
   // comment's text is kept until GitHub takes it and comes back into the box if it is refused; a
@@ -212,6 +241,40 @@ export function PrDetail({
       }
     });
   };
+  const togglePopover = (kind: "checks" | "reviewers", trigger: RefObject<HTMLButtonElement | null>) => {
+    if (popover?.kind === kind) {
+      setPopover(null);
+      return;
+    }
+    const anchor = trigger.current?.getBoundingClientRect();
+    if (anchor) setPopover({ kind, anchor });
+  };
+  /** Closes the popover and gives the focus back to its trigger. */
+  const closePopover = () => {
+    const trigger = popover?.kind === "reviewers" ? reviewersTrigger : checksTrigger;
+    setPopover(null);
+    trigger.current?.focus({ preventScroll: true });
+  };
+  const showCheck = (contextKey: string) => {
+    setPopover(null);
+    setTab("overview");
+    setHighlight(contextKey);
+    checksTrigger.current?.focus({ preventScroll: true });
+  };
+  useLayoutEffect(() => {
+    if (highlight === null) return;
+    checksSection.current
+      ?.querySelector(`[data-check="${CSS.escape(highlight)}"]`)
+      ?.scrollIntoView({ block: "center" });
+    const timer = setTimeout(() => setHighlight(null), HIGHLIGHT_MS);
+    return () => clearTimeout(timer);
+  }, [highlight]);
+  const requestReviewer = (login: string) => {
+    closePopover();
+    setProblem(null);
+    commands.requestPrReviewer(pr.node_id, login).catch((e: unknown) => setProblem(problemText(e)));
+  };
+
   const merge = () => {
     setConfirming(false);
     setProblem(null);
@@ -240,7 +303,7 @@ export function PrDetail({
       : [],
   );
   const onKey = (e: KeyboardEvent) => {
-    if (!active || keysOff || confirming || isTyping(e.target)) return;
+    if (!active || keysOff || confirming || popover !== null || isTyping(e.target)) return;
     if (pressed(e, "pr.back")) onBack();
     else if (pressed(e, "pr.comment")) setBox("comment");
     else if (pressed(e, "pr.review")) setBox("review");
@@ -454,13 +517,35 @@ export function PrDetail({
                     </span>
                   )}
                   <span className="pr-meta-text">{reviewSummary(pr)}</span>
+                  {pr.state === "open" && (
+                    <button
+                      ref={reviewersTrigger}
+                      type="button"
+                      className="pr-meta-trigger pr-add-reviewer"
+                      aria-haspopup="dialog"
+                      aria-expanded={popover?.kind === "reviewers"}
+                      onClick={() => togglePopover("reviewers", reviewersTrigger)}
+                    >
+                      <PlusIcon size={12} />
+                      Add reviewer
+                    </button>
+                  )}
                 </dd>
               </div>
               <div className="pr-meta-item">
                 <dt>Checks</dt>
                 <dd>
-                  <CheckIcon tone={rollup.tone} />
-                  <span className="pr-meta-text">{rollup.text}</span>
+                  <button
+                    ref={checksTrigger}
+                    type="button"
+                    className="pr-meta-trigger pr-checks-trigger"
+                    aria-haspopup="dialog"
+                    aria-expanded={popover?.kind === "checks"}
+                    onClick={() => togglePopover("checks", checksTrigger)}
+                  >
+                    <CheckIcon tone={rollup.tone} />
+                    <span className="pr-meta-text">{rollup.text}</span>
+                  </button>
                   {targets.length > 0 && retryButton("button tertiary pr-meta-action")}
                 </dd>
               </div>
@@ -528,7 +613,7 @@ export function PrDetail({
               <LoadNote detail={detail} collection="checks" />
               <ul className="check-list">
                 {checks.map((c) => (
-                  <CheckRow key={c.context_key} check={c} />
+                  <CheckRow key={c.context_key} check={c} highlighted={c.context_key === highlight} />
                 ))}
               </ul>
             </section>
@@ -636,16 +721,361 @@ export function PrDetail({
           </div>
         )}
       </div>
+      {popover?.kind === "checks" && (
+        <ChecksPopover
+          anchor={popover.anchor}
+          trigger={checksTrigger}
+          checks={checks}
+          rerun={targets.length > 0 ? { asked: retryAsked, run: retry } : null}
+          onShow={showCheck}
+          onClose={closePopover}
+        />
+      )}
+      {popover?.kind === "reviewers" && (
+        <ReviewerPopover
+          anchor={popover.anchor}
+          trigger={reviewersTrigger}
+          choices={reviewerChoices}
+          requested={pr.requested_reviewers}
+          author={pr.author.login}
+          onPick={requestReviewer}
+          onClose={closePopover}
+        />
+      )}
     </section>
   );
 }
 
+/** docs/design.md › Menu with search, after Linear's checks and people menus: 300 px wide. */
+const POPOVER_WIDTH = 300;
+const POPOVER_SEARCH = 36;
+const POPOVER_ROW = 32;
+const POPOVER_HEADING = 28;
+/** Rows shown before the list scrolls. */
+const POPOVER_VISIBLE = 10;
+
+/** One row of a popover: what it reads as, how it looks, and what picking it does. */
+interface PopoverRow {
+  id: string;
+  label: string;
+  content: ReactNode;
+  /** Shown, never picked (a reviewer already requested). */
+  disabled?: boolean;
+  onPick: () => void;
+}
+
+/** Rows under an optional heading; a thin line parts one section from the next. */
+interface PopoverSection {
+  id: string;
+  heading: string | null;
+  rows: PopoverRow[];
+}
+
+/**
+ * A searchable popover under its trigger, in a portal so the page's containers never clip it: a
+ * 36 px search that keeps the focus, then sections of 32 px rows. `↑`/`↓` move over the rows that
+ * can be picked, `Enter` picks, `Esc` (or Tab, or a click outside) closes.
+ */
+function PrPopover({
+  label,
+  placeholder,
+  anchor,
+  trigger,
+  query,
+  onQuery,
+  sections,
+  empty,
+  onClose,
+}: {
+  label: string;
+  placeholder: string;
+  anchor: DOMRect;
+  trigger: RefObject<HTMLButtonElement | null>;
+  query: string;
+  onQuery: (query: string) => void;
+  sections: readonly PopoverSection[];
+  empty: string;
+  onClose: () => void;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const [at, setAt] = useState(0);
+  const pickable = sections.flatMap((s) => s.rows).filter((r) => !r.disabled);
+  const active = pickable.length === 0 ? -1 : Math.min(at, pickable.length - 1);
+  const activeId = active < 0 ? null : (pickable[active]?.id ?? null);
+  const listId = `pr-popover-${label.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}`;
+
+  const rows = sections.reduce((n, s) => n + s.rows.length, 0);
+  const headings = sections.filter((s) => s.heading !== null).length;
+  const height = POPOVER_SEARCH + 8 + POPOVER_ROW * Math.min(Math.max(rows, 1), POPOVER_VISIBLE) + POPOVER_HEADING * headings;
+  const place = placeBox(anchor, { width: POPOVER_WIDTH, height }, { width: window.innerWidth, height: window.innerHeight });
+
+  useLayoutEffect(() => {
+    if (activeId === null) return;
+    list.current?.querySelector(`[data-row="${CSS.escape(activeId)}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [activeId]);
+
+  // A click anywhere else closes it; a click on its trigger is the trigger's own toggle.
+  useLayoutEffect(() => {
+    const onDown = (e: globalThis.MouseEvent) => {
+      if (!(e.target instanceof Node)) return;
+      if (root.current?.contains(e.target) || trigger.current?.contains(e.target)) return;
+      onClose();
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [onClose, trigger]);
+
+  const onKey = (e: KeyboardEvent) => {
+    if (pressed(e, "menu.down", "menu.up")) {
+      e.preventDefault();
+      if (pickable.length > 0) setAt((active + (pressed(e, "menu.down") ? 1 : -1) + pickable.length) % pickable.length);
+    } else if (pressed(e, "menu.choose")) {
+      e.preventDefault();
+      pickable[active]?.onPick();
+    } else if (pressed(e, "menu.close")) {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    }
+  };
+
+  return createPortal(
+    <div
+      ref={root}
+      className="menu field-menu pr-popover"
+      role="dialog"
+      aria-label={label}
+      style={{ top: place.top, left: place.left }}
+      onKeyDown={onKey}
+      onMouseDown={(e) => {
+        if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+      }}
+    >
+      <input
+        className="field-menu-search pr-popover-search"
+        role="combobox"
+        aria-label={placeholder.replace(/\.+$/, "")}
+        aria-expanded="true"
+        aria-controls={listId}
+        aria-activedescendant={activeId === null ? undefined : `${listId}-${activeId}`}
+        placeholder={placeholder}
+        autoFocus
+        value={query}
+        onChange={(e) => {
+          onQuery(e.target.value);
+          setAt(0);
+        }}
+      />
+      <div ref={list} id={listId} className="pr-popover-list" role="listbox" aria-label={label}>
+        {rows === 0 ? (
+          <div className="field-menu-empty secondary">{empty}</div>
+        ) : (
+          sections.map((section, i) => (
+            <div key={section.id} role="group" aria-label={section.heading ?? undefined} className={i > 0 ? "pr-popover-section parted" : "pr-popover-section"}>
+              {section.heading !== null && (
+                <div className="pr-popover-heading secondary" aria-hidden="true">
+                  {section.heading}
+                </div>
+              )}
+              {section.rows.map((row) => (
+                <div
+                  key={row.id}
+                  id={`${listId}-${row.id}`}
+                  data-row={row.id}
+                  role="option"
+                  aria-selected={row.id === activeId}
+                  aria-disabled={row.disabled ? true : undefined}
+                  aria-label={row.label}
+                  className={`option pr-popover-row${row.id === activeId ? " active" : ""}${row.disabled ? " disabled" : ""}`}
+                  onMouseEnter={() => {
+                    const index = pickable.indexOf(row);
+                    if (index >= 0) setAt(index);
+                  }}
+                  onClick={() => {
+                    if (!row.disabled) row.onPick();
+                  }}
+                >
+                  {row.content}
+                </div>
+              ))}
+            </div>
+          ))
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/**
+ * The checks of the head, grouped (failed, running, successful, skipped) under a search, with
+ * the re-run of every failing check on top. Picking a check shows it in the Checks section.
+ */
+function ChecksPopover({
+  anchor,
+  trigger,
+  checks,
+  rerun,
+  onShow,
+  onClose,
+}: {
+  anchor: DOMRect;
+  trigger: RefObject<HTMLButtonElement | null>;
+  checks: readonly Check[];
+  /** The failing checks that can be re-run, and whether that was asked already. */
+  rerun: { asked: boolean; run: () => void } | null;
+  onShow: (contextKey: string) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  // A running check's duration counts to when the popover opened.
+  const [now] = useState(() => Date.now());
+  const groups = checkGroups(checks, query);
+  const failing = checks.filter((c) => checkTone(c) === "failure").length;
+  const searching = query.trim() !== "";
+  const sections: PopoverSection[] = [];
+  if (rerun !== null && failing > 0 && !searching) {
+    sections.push({
+      id: "actions",
+      heading: null,
+      rows: [
+        {
+          id: "rerun",
+          label: rerun.asked ? "Re-run requested" : rerunAllText(failing),
+          disabled: rerun.asked,
+          content: (
+            <span className="option-label pr-popover-action">{rerun.asked ? "Re-run requested" : rerunAllText(failing)}</span>
+          ),
+          onPick: () => {
+            rerun.run();
+            onClose();
+          },
+        },
+      ],
+    });
+  }
+  for (const group of groups) {
+    sections.push({
+      id: group.kind,
+      heading: searching ? null : group.title,
+      rows: group.checks.map((c) => {
+        const tone = checkTone(c);
+        const duration = formatStepDuration(c.started_at, c.completed_at, now);
+        return {
+          id: c.context_key,
+          label: c.provider === "" ? c.name : `${c.provider} / ${c.name}`,
+          content: (
+            <>
+              <CheckIcon tone={tone} size={14} />
+              <span className="option-label pr-popover-check">
+                {c.provider !== "" && <span className="secondary">{c.provider} / </span>}
+                <span className="pr-popover-check-name">{c.name}</span>
+              </span>
+              <span className="spacer" />
+              {duration !== "" && <span className="mono secondary pr-popover-duration">{duration}</span>}
+            </>
+          ),
+          onPick: () => onShow(c.context_key),
+        };
+      }),
+    });
+  }
+  return (
+    <PrPopover
+      label="Checks"
+      placeholder="Open pull request checks..."
+      anchor={anchor}
+      trigger={trigger}
+      query={query}
+      onQuery={setQuery}
+      sections={sections}
+      empty={checks.length === 0 ? "No checks" : "No matching checks"}
+      onClose={onClose}
+    />
+  );
+}
+
+/**
+ * The people who can be asked to review, under a search: the ones seen in the repository, and
+ * any GitHub login typed. The ones already requested show checked and cannot be picked again.
+ */
+function ReviewerPopover({
+  anchor,
+  trigger,
+  choices,
+  requested,
+  author,
+  onPick,
+  onClose,
+}: {
+  anchor: DOMRect;
+  trigger: RefObject<HTMLButtonElement | null>;
+  choices: readonly ReviewerChoice[];
+  requested: PullRequest["requested_reviewers"];
+  author: string;
+  onPick: (login: string) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  // The PR's own requested reviewers count even when the store saw them nowhere else.
+  const asked = new Set(requested.filter((r) => !r.is_team).map((r) => r.login.toLowerCase()));
+  const all: ReviewerChoice[] = [
+    ...choices.map((c) => ({ ...c, requested: c.requested || asked.has(c.login.toLowerCase()) })),
+    ...requested
+      .filter((r) => !r.is_team && !choices.some((c) => c.login.toLowerCase() === r.login.toLowerCase()))
+      .map((r) => ({ login: r.login, avatar_url: r.avatar_url, requested: true })),
+  ];
+  const { people, typed } = reviewerMatches(all, query, author);
+  const rows: PopoverRow[] = people.map((p) => ({
+    id: `user:${p.login}`,
+    label: p.requested ? `${p.login}, requested` : p.login,
+    disabled: p.requested,
+    content: (
+      <>
+        <span className={p.requested ? "pr-popover-box checked" : "pr-popover-box"} aria-hidden="true">
+          {p.requested && <CheckMarkIcon size={10} />}
+        </span>
+        <Avatar assignee={p} size={16} />
+        <span className="option-label">{p.login}</span>
+      </>
+    ),
+    onPick: () => onPick(p.login),
+  }));
+  if (typed !== null) {
+    rows.push({
+      id: `typed:${typed}`,
+      label: `Request @${typed}`,
+      content: (
+        <>
+          <PlusIcon size={12} className="pr-popover-plus" />
+          <span className="option-label">Request @{typed}</span>
+        </>
+      ),
+      onPick: () => onPick(typed),
+    });
+  }
+  return (
+    <PrPopover
+      label="Add reviewer"
+      placeholder="Select people..."
+      anchor={anchor}
+      trigger={trigger}
+      query={query}
+      onQuery={setQuery}
+      sections={rows.length === 0 ? [] : [{ id: "people", heading: null, rows }]}
+      empty="No matching reviewers"
+      onClose={onClose}
+    />
+  );
+}
+
 /** One check, with the failed step or why there is none. */
-export function CheckRow({ check }: { check: Check }) {
+export function CheckRow({ check, highlighted = false }: { check: Check; highlighted?: boolean }) {
   const tone = checkTone(check);
   const { steps, note } = failedStepText(check);
   return (
-    <li className={`check-row ${tone}`}>
+    <li className={`check-row ${tone}${highlighted ? " highlighted" : ""}`} data-check={check.context_key}>
       <CheckIcon tone={tone} />
       <span className="check-name">{check.name}</span>
       <span className="secondary check-provider">{check.provider}</span>

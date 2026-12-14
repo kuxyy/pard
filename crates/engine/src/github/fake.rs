@@ -238,6 +238,14 @@ impl FakeGithub {
             .insert(ref_id.to_string(), reason.to_string());
     }
 
+    /// Scripts a refusal of review requests for `login` (any pull request), as GitHub's `422`.
+    pub fn set_pr_reviewer_refusal(&self, login: &str, reason: &str) {
+        self.lock()
+            .prs
+            .reviewer_refusals
+            .insert(login.to_ascii_lowercase(), reason.to_string());
+    }
+
     /// Clears a scripted branch deletion refusal for `ref_id`.
     pub fn clear_pr_branch_delete_refusal(&self, ref_id: &str) {
         self.lock().prs.branch_delete_refusals.remove(ref_id);
@@ -2066,6 +2074,31 @@ impl Github for FakeGithub {
             let _ = s.begin_write("delete_pr_branch")?;
             s.prs.delete_pr_branch(req)?;
             s.answer(())
+        })
+    }
+
+    fn request_pr_reviewer(
+        &self,
+        repo: RepoRef,
+        number: u64,
+        reviewer_login: String,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RequestedReviewer>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            let mut s = self.lock();
+            let now = s.begin_write("request_pr_reviewer")?;
+            // A REST write: one request, no GraphQL points.
+            if let Some(last) = s.calls.last_mut() {
+                last.1 = Usage::rest(1);
+            }
+            let res = s
+                .prs
+                .request_pr_reviewer(&repo, number, &reviewer_login, now)?;
+            let answered = s.answer(res.value)?;
+            Ok(Metered {
+                value: answered.value,
+                usage: res.usage,
+            })
         })
     }
 }

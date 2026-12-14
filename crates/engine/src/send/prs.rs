@@ -74,6 +74,14 @@ pub(crate) struct DeletePrBranch {
     pub(crate) expected_head_oid: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RequestPrReviewer {
+    pub(crate) pr_id: String,
+    pub(crate) repo: RepoRef,
+    pub(crate) pr_number: u64,
+    pub(crate) reviewer_login: String,
+}
+
 fn load_pr(storage: &Storage, pr_id: &str) -> Result<crate::prs::PullRequestSummary, ActionError> {
     let mut prs =
         replica::prs::read_pull_requests_by_ids(&storage.cache_reader, &[pr_id.to_string()])?;
@@ -311,6 +319,60 @@ pub(crate) fn propose_delete_branch(
         expected_head_oid,
     });
     enqueue_pr_mutation(storage, &mutation, &pr.node_id)
+}
+
+/// Queues a review request for `reviewer_login` (a GitHub user login; a leading `@` and spaces
+/// are dropped). Refused here, without a call, for a closed PR, its author, an invalid login or
+/// one already requested.
+pub(crate) fn propose_request_reviewer(
+    storage: &Storage,
+    pr_id: String,
+    reviewer_login: String,
+) -> Result<Changed, ActionError> {
+    let login = reviewer_login.trim().trim_start_matches('@').trim();
+    if !is_github_login(login) {
+        return Err(ActionError::Invalid(format!(
+            "\"{login}\" is not a GitHub username."
+        )));
+    }
+    let pr = load_pr(storage, &pr_id)?;
+    if pr.state != PrState::Open {
+        return Err(ActionError::Invalid(
+            "Reviewers can only be requested on open pull requests.".into(),
+        ));
+    }
+    if pr.author.login.eq_ignore_ascii_case(login) {
+        return Err(ActionError::Invalid(
+            "Review cannot be requested from the pull request author.".into(),
+        ));
+    }
+    if pr
+        .requested_reviewers
+        .iter()
+        .any(|r| !r.is_team && r.login.eq_ignore_ascii_case(login))
+    {
+        return Ok(Changed::default());
+    }
+    let mutation = Mutation::RequestPrReviewer(RequestPrReviewer {
+        pr_id: pr.node_id.clone(),
+        repo: pr.repo,
+        pr_number: pr.number,
+        reviewer_login: login.to_string(),
+    });
+    enqueue_pr_mutation(storage, &mutation, &pr.node_id)
+}
+
+/// GitHub's username rule: 1 to 39 ASCII letters, digits or single hyphens, not starting or
+/// ending with a hyphen.
+pub(crate) fn is_github_login(login: &str) -> bool {
+    !login.is_empty()
+        && login.len() <= 39
+        && login
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !login.starts_with('-')
+        && !login.ends_with('-')
+        && !login.contains("--")
 }
 
 pub(crate) async fn send(
@@ -551,6 +613,40 @@ pub(crate) async fn send(
                 }
             }
         }
+        Mutation::RequestPrReviewer(req) => {
+            match github
+                .request_pr_reviewer(req.repo.clone(), req.pr_number, req.reviewer_login.clone())
+                .await
+            {
+                Ok(metered) => {
+                    crate::send::after_write(github, budget, entry.now, sent);
+                    crate::send::spend(budget, entry.now, sent, metered.usage);
+                    let response = Response::PrReviewerRequested {
+                        reviewer_requested_pr_id: req.pr_id.clone(),
+                        requested_reviewer: metered.value,
+                    };
+                    sent.changed.extend(response.changed());
+                    forget_older_summary_refusals(storage, entry.id, &req.pr_id)?;
+                    write_queue::confirm(storage, entry.id, response)?;
+                    Ok(Flow::Next)
+                }
+                Err(err) => {
+                    let pr_id = req.pr_id.clone();
+                    handle_pr_error(
+                        github,
+                        storage,
+                        budget,
+                        sent,
+                        entry,
+                        FailedWrite {
+                            pr_id: &pr_id,
+                            resend_safe: true,
+                        },
+                        err,
+                    )
+                }
+            }
+        }
         _ => Ok(Flow::Next),
     }
 }
@@ -743,6 +839,7 @@ pub(crate) fn is_summary_write(m: &Mutation) -> bool {
             | Mutation::MergePr(_)
             | Mutation::DeletePrBranch(_)
             | Mutation::RetryFailedCheck(_)
+            | Mutation::RequestPrReviewer(_)
     )
 }
 

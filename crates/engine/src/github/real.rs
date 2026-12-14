@@ -3255,6 +3255,15 @@ impl Github for RealGithub {
     ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
         Box::pin(self.delete_pr_branch_impl(req))
     }
+
+    fn request_pr_reviewer(
+        &self,
+        repo: RepoRef,
+        number: u64,
+        reviewer_login: String,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RequestedReviewer>, GithubError>> {
+        Box::pin(self.request_pr_reviewer_impl(repo, number, reviewer_login))
+    }
 }
 
 #[cfg(test)]

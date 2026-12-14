@@ -495,6 +495,8 @@ mod tests {
             step_info: CheckStepInfo::Pending,
             retry_capability: CheckRetryCapability::ActionsRun { run_id: 30 },
             updated_at: "2026-12-12T10:00:00Z".into(),
+            started_at: None,
+            completed_at: None,
         }
     }
 

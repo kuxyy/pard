@@ -1622,7 +1622,8 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             prs::set_pr_draft,
             prs::retry_failed_check,
             prs::merge_pr,
-            prs::delete_pr_branch
+            prs::delete_pr_branch,
+            prs::request_pr_reviewer
         ])
         .events(tauri_specta::collect_events![
             AuthChanged,

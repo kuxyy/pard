@@ -384,7 +384,41 @@ impl RealGithub {
     }
 
     async fn rest_post_empty(&self, url: &str) -> Result<Metered<()>, GithubError> {
-        let request = self
+        self.rest_post(url, None).await?;
+        Ok(Metered {
+            value: (),
+            usage: Usage::rest(1),
+        })
+    }
+
+    /// `POST /repos/{o}/{r}/pulls/{n}/requested_reviewers` with one user login: one REST
+    /// request. GitHub answers the pull request, whose requested reviewers give the avatar.
+    pub(super) async fn request_pr_reviewer_impl(
+        &self,
+        repo: RepoRef,
+        number: u64,
+        reviewer_login: String,
+    ) -> Result<Metered<RequestedReviewer>, GithubError> {
+        let url = format!(
+            "{API}/repos/{}/{}/pulls/{number}/requested_reviewers",
+            repo.owner, repo.name
+        );
+        let body = serde_json::json!({ "reviewers": [reviewer_login] });
+        let answer = self.rest_post(&url, Some(&body)).await?;
+        Ok(Metered {
+            value: parse_requested_reviewer(&answer.body, &reviewer_login),
+            usage: Usage::rest(1),
+        })
+    }
+
+    /// A REST `POST` (with a JSON body when given) whose answer is a success: a lost answer or a
+    /// gateway error is `NoAnswer`, other failures are classified by [`check_rest_status`].
+    async fn rest_post(
+        &self,
+        url: &str,
+        json: Option<&serde_json::Value>,
+    ) -> Result<Answer, GithubError> {
+        let mut request = self
             .http
             .post(url)
             .bearer_auth(self.token())
@@ -394,6 +428,9 @@ impl RealGithub {
             .timeout(std::time::Duration::from_secs(
                 comment_writes::WRITE_TIMEOUT_SECS,
             ));
+        if let Some(json) = json {
+            request = request.json(json);
+        }
         let response = request
             .send()
             .await
@@ -420,11 +457,44 @@ impl RealGithub {
             )));
         }
         check_rest_status(&answer, url)?;
-        Ok(Metered {
-            value: (),
-            usage: Usage::rest(1),
-        })
+        Ok(answer)
     }
+}
+
+/// The requested reviewer `login` as GitHub's answer to `POST .../requested_reviewers` lists it
+/// (the pull request, with `requested_reviewers`). An answer that does not list it still means
+/// the request was taken: the login stands alone, without an avatar.
+pub(crate) fn parse_requested_reviewer(body: &str, login: &str) -> RequestedReviewer {
+    #[derive(Deserialize)]
+    struct Pull {
+        #[serde(default)]
+        requested_reviewers: Vec<User>,
+    }
+    #[derive(Deserialize)]
+    struct User {
+        login: String,
+        #[serde(default)]
+        avatar_url: String,
+    }
+    serde_json::from_str::<Pull>(body)
+        .ok()
+        .and_then(|p| {
+            p.requested_reviewers
+                .into_iter()
+                .find(|u| u.login.eq_ignore_ascii_case(login))
+        })
+        .map_or_else(
+            || RequestedReviewer {
+                login: login.to_string(),
+                avatar_url: String::new(),
+                is_team: false,
+            },
+            |u| RequestedReviewer {
+                login: u.login,
+                avatar_url: u.avatar_url,
+                is_team: false,
+            },
+        )
 }
 
 fn check_rest_status(answer: &Answer, what: &str) -> Result<(), GithubError> {
@@ -459,11 +529,43 @@ fn check_rest_status(answer: &Answer, what: &str) -> Result<(), GithubError> {
                 )))
             }
         }
+        StatusCode::UNPROCESSABLE_ENTITY => Err(GithubError::Unexpected(
+            rest_refusal_message(&answer.body)
+                .unwrap_or_else(|| format!("HTTP 422: {}", answer.body)),
+        )),
         _ => Err(GithubError::Unexpected(format!(
             "HTTP {}: {}",
             answer.status.as_u16(),
             answer.body
         ))),
+    }
+}
+
+/// GitHub's reason for a `422`: its `message`, then each error's `message` when there is one
+/// (`Reviews may only be requested from collaborators...`).
+fn rest_refusal_message(body: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Refusal {
+        message: String,
+        #[serde(default)]
+        errors: Vec<serde_json::Value>,
+    }
+    let refusal: Refusal = serde_json::from_str(body).ok()?;
+    let details: Vec<String> = refusal
+        .errors
+        .iter()
+        .filter_map(|e| match e {
+            serde_json::Value::String(s) => Some(s.clone()),
+            other => other
+                .get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string),
+        })
+        .collect();
+    if details.is_empty() {
+        Some(refusal.message)
+    } else {
+        Some(format!("{}: {}", refusal.message, details.join("; ")))
     }
 }
 
@@ -1015,6 +1117,8 @@ fn convert_check_node(node: GqlCheckNode, repo: &RepoRef, head_oid: &str) -> Opt
             step_info: CheckStepInfo::NotApplicableExternal,
             retry_capability: CheckRetryCapability::Unsupported,
             updated_at: node.created_at.unwrap_or_default(),
+            started_at: None,
+            completed_at: None,
         });
     }
 
@@ -1097,7 +1201,13 @@ fn convert_check_node(node: GqlCheckNode, repo: &RepoRef, head_oid: &str) -> Opt
         actions_job,
         step_info,
         retry_capability,
-        updated_at: node.completed_at.or(node.started_at).unwrap_or_default(),
+        updated_at: node
+            .completed_at
+            .clone()
+            .or_else(|| node.started_at.clone())
+            .unwrap_or_default(),
+        started_at: node.started_at,
+        completed_at: node.completed_at,
     })
 }
 
@@ -1784,6 +1894,7 @@ mod tests {
                                                     "status": "COMPLETED",
                                                     "conclusion": "FAILURE",
                                                     "detailsUrl": "https://github.com/kuxyy/pard/actions/runs/777/job/555",
+                                                    "startedAt": "2026-12-12T09:51:35Z",
                                                     "completedAt": "2026-12-12T10:00:00Z",
                                                     "checkSuite": {
                                                         "databaseId": 888,
@@ -1830,7 +1941,17 @@ mod tests {
             CheckRetryCapability::ActionsRun { run_id: 777 }
         );
         assert_eq!(head.checks[0].step_info, CheckStepInfo::Pending);
+        assert_eq!(
+            head.checks[0].started_at.as_deref(),
+            Some("2026-12-12T09:51:35Z")
+        );
+        assert_eq!(
+            head.checks[0].completed_at.as_deref(),
+            Some("2026-12-12T10:00:00Z")
+        );
+        assert_eq!(head.checks[0].updated_at, "2026-12-12T10:00:00Z");
         assert_eq!(head.checks[1].kind, CheckKind::StatusContext);
+        assert_eq!(head.checks[1].started_at, None);
         assert_eq!(
             head.checks[1].step_info,
             CheckStepInfo::NotApplicableExternal
@@ -1839,5 +1960,62 @@ mod tests {
             head.checks[1].retry_capability,
             CheckRetryCapability::Unsupported
         );
+    }
+
+    #[test]
+    fn a_review_request_answer_gives_the_reviewer_with_its_avatar() {
+        let body = r#"{
+            "number": 7,
+            "requested_reviewers": [
+                { "login": "bob", "avatar_url": "https://avatars.example/bob" },
+                { "login": "Alice", "avatar_url": "https://avatars.example/alice" }
+            ],
+            "requested_teams": [{ "slug": "core" }]
+        }"#;
+        assert_eq!(
+            parse_requested_reviewer(body, "alice"),
+            RequestedReviewer {
+                login: "Alice".into(),
+                avatar_url: "https://avatars.example/alice".into(),
+                is_team: false,
+            }
+        );
+        // Not listed (or not JSON): the request still went through, without an avatar.
+        assert_eq!(
+            parse_requested_reviewer("{}", "carol"),
+            RequestedReviewer {
+                login: "carol".into(),
+                avatar_url: String::new(),
+                is_team: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_refused_review_request_says_github_s_reason() {
+        let answer = Answer {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            headers: header::HeaderMap::new(),
+            body: r#"{"message":"Reviews may only be requested from collaborators. One or more of the users or teams you specified is not a collaborator of the kuxyy/pard repository.","documentation_url":"https://docs.github.com"}"#.into(),
+        };
+        match check_rest_status(&answer, "requested_reviewers") {
+            Err(GithubError::Unexpected(reason)) => {
+                assert!(
+                    reason.starts_with("Reviews may only be requested"),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        let with_errors = Answer {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            headers: header::HeaderMap::new(),
+            body: r#"{"message":"Validation Failed","errors":["Review cannot be requested from pull request author."]}"#.into(),
+        };
+        assert!(matches!(
+            check_rest_status(&with_errors, "requested_reviewers"),
+            Err(GithubError::Unexpected(reason))
+                if reason == "Validation Failed: Review cannot be requested from pull request author."
+        ));
     }
 }

@@ -338,6 +338,8 @@ pub struct CheckContextView {
     pub step_info: CheckStepInfoView,
     pub retry_capability: CheckRetryCapabilityView,
     pub updated_at: String,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
 }
 
 impl From<engine::prs::CheckContext> for CheckContextView {
@@ -356,6 +358,8 @@ impl From<engine::prs::CheckContext> for CheckContextView {
             step_info: c.step_info.into(),
             retry_capability: c.retry_capability.into(),
             updated_at: c.updated_at,
+            started_at: c.started_at,
+            completed_at: c.completed_at,
         }
     }
 }
@@ -768,6 +772,30 @@ pub(crate) async fn delete_pr_branch(
             head_ref_id,
             head_ref_name,
             expected_head_oid,
+        })
+        .map_err(|e| e.to_string())?;
+    if changed.is_empty() {
+        return Ok(false);
+    }
+    emit_changed(&app, &changed);
+    state.wake.notify_one();
+    Ok(true)
+}
+
+/// Requests a review from one GitHub user on an open pull request. `false` when nothing was
+/// queued (already requested).
+#[tauri::command]
+pub(crate) async fn request_pr_reviewer(
+    app: AppHandle,
+    state: State<'_, App>,
+    pr_id: String,
+    reviewer_login: String,
+) -> Result<bool, String> {
+    let changed = state
+        .engine
+        .execute(engine::Action::RequestPrReviewer {
+            pr_id,
+            reviewer_login,
         })
         .map_err(|e| e.to_string())?;
     if changed.is_empty() {

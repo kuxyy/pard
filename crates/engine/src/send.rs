@@ -229,6 +229,8 @@ pub(crate) enum Mutation {
     MergePr(prs::MergePr),
     /// Deletes a merged PR's head branch (`send::prs`).
     DeletePrBranch(prs::DeletePrBranch),
+    /// Requests a review from one user on a pull request (`send::prs`).
+    RequestPrReviewer(prs::RequestPrReviewer),
 }
 
 impl Mutation {
@@ -275,6 +277,7 @@ impl Mutation {
             Mutation::RetryFailedCheck(m) => Some(&m.pr_id),
             Mutation::MergePr(m) => Some(&m.pr_id),
             Mutation::DeletePrBranch(m) => Some(&m.pr_id),
+            Mutation::RequestPrReviewer(m) => Some(&m.pr_id),
             _ => None,
         }
     }
@@ -512,7 +515,8 @@ impl Mutation {
             | Mutation::SetPrDraft(_)
             | Mutation::RetryFailedCheck(_)
             | Mutation::MergePr(_)
-            | Mutation::DeletePrBranch(_) => {}
+            | Mutation::DeletePrBranch(_)
+            | Mutation::RequestPrReviewer(_) => {}
         }
         Some(renamed)
     }
@@ -730,6 +734,11 @@ pub enum Action {
         head_ref_id: String,
         head_ref_name: String,
         expected_head_oid: String,
+    },
+    /// Requests a review from one GitHub user on an open pull request.
+    RequestPrReviewer {
+        pr_id: String,
+        reviewer_login: String,
     },
 }
 
@@ -1895,7 +1904,8 @@ pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Ans
         | Mutation::SetPrDraft(_)
         | Mutation::RetryFailedCheck(_)
         | Mutation::MergePr(_)
-        | Mutation::DeletePrBranch(_) => Err(GithubError::Unexpected(
+        | Mutation::DeletePrBranch(_)
+        | Mutation::RequestPrReviewer(_) => Err(GithubError::Unexpected(
             "a PR write is sent by send::prs".into(),
         )),
     }
@@ -2094,7 +2104,8 @@ async fn send_each(
             | Mutation::SetPrDraft(_)
             | Mutation::RetryFailedCheck(_)
             | Mutation::MergePr(_)
-            | Mutation::DeletePrBranch(_)) => {
+            | Mutation::DeletePrBranch(_)
+            | Mutation::RequestPrReviewer(_)) => {
                 prs::send(github, storage, budget, sent, entry, pr).await?
             }
             other if batch::is_batchable(&other) => {
@@ -2715,7 +2726,8 @@ pub(super) fn settled_without_sending(
         | Mutation::SetPrDraft(_)
         | Mutation::RetryFailedCheck(_)
         | Mutation::MergePr(_)
-        | Mutation::DeletePrBranch(_) => return Ok(false),
+        | Mutation::DeletePrBranch(_)
+        | Mutation::RequestPrReviewer(_) => return Ok(false),
     };
     if remote == mutation.target_text() {
         write_queue::remove(&storage.state, id)?;

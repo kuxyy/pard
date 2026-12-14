@@ -82,6 +82,7 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   retry_failed_check: true,
   merge_pr: true,
   delete_pr_branch: true,
+  request_pr_reviewer: true,
 };
 
 /** One command call the page made, with its arguments. */
