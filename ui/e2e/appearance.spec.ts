@@ -99,3 +99,15 @@ test("imported colors and a renamed copy survive a round trip through the prefer
   await page.getByRole("button", { name: "Appearance" }).click();
   await expect(page.getByRole("button", { name: "Edit Moonrise" })).toBeVisible();
 });
+
+test("the editor keeps the overlay's alpha when its color changes", async ({ page }) => {
+  await start(page);
+  await page.getByRole("button", { name: "Appearance" }).click();
+  await page.getByRole("button", { name: `Duplicate ${dark.name}` }).click();
+  const hex = page.getByLabel("overlay hex value", { exact: true });
+  await hex.fill("#11223344");
+  await expect(hex).toHaveValue("#11223344");
+  await page.getByLabel("overlay color picker", { exact: true }).fill("#aabbcc");
+  await expect(hex).toHaveValue("#AABBCC44");
+  await expect.poll(() => token(page, "--overlay")).toBe("#AABBCC44");
+});
