@@ -136,6 +136,14 @@
   --size-icon-lg: 16px;
   --size-avatar: 18px;
   --layout-panel-inset: 8px;
+
+  /* Wave 2 additions */
+  --size-field: 32px; /* a text field that stands on its own, one step above a control */
+  --type-glyph-line: 1; /* a single glyph centered in its box: an avatar's initial */
+  --type-device-code-tracking: 0.08em; /* the sign-in code, read and typed letter by letter */
+  --duration-spin: 1.2s; /* one turn of a spinner */
+  --duration-pulse: 1.8s; /* one breath of a waiting icon */
+  --ease-pulse: cubic-bezier(0.42, 0, 0.58, 1); /* there and back, for the pulse */
 }
 
 /* Wave 2 additions */

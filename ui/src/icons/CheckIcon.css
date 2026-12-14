@@ -26,11 +26,11 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .check-icon.running {
-    animation: check-icon-spin 1.1s linear infinite;
+    animation: check-icon-spin var(--duration-spin) linear infinite;
   }
 
   .check-icon.queued {
-    animation: check-icon-pulse 1.8s ease-in-out infinite;
+    animation: check-icon-pulse var(--duration-pulse) var(--ease-pulse) infinite;
   }
 }
 
