@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { AVATAR, calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, projectView, snap } from "./tauri-mock.ts";
 import { expectOptions, pickOption } from "./select.ts";
 
@@ -481,6 +481,112 @@ test("a row shows priority, key, status, title, labels, linked PR, Project, assi
   await expect(row).toContainText("Dec 9");
   expect((await row.boundingBox())?.height).toBe(44);
   await snap(page, "test-results/issue-list-columns.png");
+});
+
+/** The text of the pill painted at a point. */
+const pillAt = (page: Page, x: number, y: number) =>
+  page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest(".row-pill")?.textContent, [x, y] as const);
+
+const boxOf = async (locator: Locator) => {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error("not on screen");
+  return box;
+};
+
+test("a merged linked PR is drawn in the purple token, a closed one in the danger token", async ({ page }) => {
+  await withSnapshot(page, {
+    ...COLUMNS,
+    pull_requests: [
+      prView(33, { state: "merged", group: null, closing_issue_ids: ["I_1"], merged_at: "2026-12-09T00:00:00Z" }),
+      prView(34, { state: "closed", group: null, closing_issue_ids: ["I_3"], closed_at: "2026-12-09T00:00:00Z" }),
+    ],
+  });
+  await page.goto("/");
+  const icon = (number: number) => issues(page).locator(`[data-key="kuxyy/pard#${number}"] .row-pr .pr-state-icon`);
+  const token = (name: string) =>
+    page.evaluate((name) => {
+      const probe = document.body.appendChild(document.createElement("span"));
+      probe.style.color = `var(${name})`;
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    }, name);
+  expect(await token("--pr-merged")).not.toBe(await token("--accent"));
+  await expect(icon(1)).toHaveCSS("color", await token("--pr-merged"));
+  await expect(icon(3)).toHaveCSS("color", await token("--danger"));
+});
+
+test("stacked labels spread over the title while hovered, without moving it, and close again", async ({ page }) => {
+  await withSnapshot(page, COLUMNS);
+  await page.goto("/");
+  const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
+  const group = row.locator(".row-labels");
+  const pills = group.locator(".row-label-stack .row-pill");
+  const stack = group.locator(".row-label-stack");
+  const title = row.locator(".issue-title");
+  await expect(pills).toHaveText(["Hub", "Improvement", "Bug", "+1"]);
+  const width = async () => (await boxOf(stack)).width;
+
+  // At rest: narrow pills, each over the one before, in exactly the room the row keeps for them.
+  const rest = await width();
+  expect(rest).toBeCloseTo((await boxOf(group)).width, 0);
+  const [first, second] = [await boxOf(pills.nth(0)), await boxOf(pills.nth(1))];
+  expect(second.width).toBeLessThanOrEqual(56);
+  expect(second.x).toBeCloseTo(first.x + first.width - 6, 0);
+  // The later pill is the one painted where they overlap.
+  expect(await pillAt(page, second.x + 2, second.y + second.height / 2)).toBe("Improvement");
+  const titleAtRest = await boxOf(title);
+  await snap(page, "test-results/issue-list-labels-stacked.png");
+
+  await group.hover();
+  // Spread: apart, whole, and right-anchored over the end of the title, which stays where it was.
+  await expect.poll(async () => (await boxOf(pills.nth(1))).x - (await boxOf(pills.nth(0))).x - (await boxOf(pills.nth(0))).width).toBeCloseTo(4, 0);
+  await expect
+    .poll(() => pills.nth(1).locator(".row-pill-text").evaluate((e) => e.scrollWidth - e.clientWidth))
+    .toBe(0);
+  const spread = await boxOf(stack);
+  expect(spread.width).toBeGreaterThan(rest + 40);
+  expect(spread.x + spread.width).toBeCloseTo((await boxOf(group)).x + rest, 0);
+  expect(spread.x).toBeLessThan(titleAtRest.x + titleAtRest.width);
+  expect(await boxOf(title)).toEqual(titleAtRest);
+  // Nothing clips the pill that left the group's own room.
+  const spreadFirst = await boxOf(pills.nth(0));
+  expect(await pillAt(page, spreadFirst.x + spreadFirst.width / 2, spreadFirst.y + spreadFirst.height / 2)).toBe("Hub");
+  await snap(page, "test-results/issue-list-labels-spread.png");
+
+  await page.mouse.move(0, 0);
+  await expect.poll(width).toBeCloseTo(rest, 0);
+  expect(await boxOf(title)).toEqual(titleAtRest);
+});
+
+test("only the labels themselves spread them: not the title, not the rest of the row", async ({ page }) => {
+  // No motion: what a hover changes is there at once, so "nothing changed" means it.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await withSnapshot(page, COLUMNS);
+  await page.goto("/");
+  const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
+  const stack = row.locator(".row-label-stack");
+  const rest = (await boxOf(stack)).width;
+  for (const part of [".issue-title", ".row-project", ".issue-date"]) {
+    await row.locator(part).hover();
+    expect((await boxOf(stack)).width, part).toBe(rest);
+  }
+  await row.locator(".row-labels").hover();
+  expect((await boxOf(stack)).width).toBeGreaterThan(rest + 40);
+});
+
+test("a single label keeps its natural width, unstacked", async ({ page }) => {
+  const name = "waiting for the upstream release";
+  await withSnapshot(page, {
+    ...COLUMNS,
+    issues: [{ ...issueView(1, "One label"), labels: [{ name, color: "0075ca" }] }],
+  });
+  await page.goto("/");
+  const pill = issues(page).locator(".row-label");
+  await expect(pill).toHaveText(name);
+  await expect(issues(page).locator(".row-labels.stacked")).toHaveCount(0);
+  expect((await boxOf(pill)).width).toBeGreaterThan(150);
+  expect((await boxOf(pill)).height).toBe(24);
 });
 
 test("a group header folds its issues away and back, and the keys skip the folded ones", async ({ page }) => {

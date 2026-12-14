@@ -1114,7 +1114,6 @@ function IssueRow({
   const { issue, priority } = item;
   const assignees = issue.assignees.map((a) => a.login).join(", ");
   const note = writeNote(item.write);
-  const labels = rowLabels(issue.labels, ROW_LABELS);
   return (
     <div
       id={id}
@@ -1180,33 +1179,7 @@ function IssueRow({
         )}
       </Tooltip>
       <span className="row-meta">
-        {labels.shown.length > 0 && (
-          <span className="row-labels">
-            {labels.shown.map((l) => (
-              <span key={l.name} className="row-pill row-label">
-                <span
-                  className="label-dot"
-                  aria-hidden="true"
-                  style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }}
-                />
-                <Tooltip label={l.name} truncated>
-                  {(trigger) => (
-                    <span className="row-pill-text" {...trigger}>{l.name}</span>
-                  )}
-                </Tooltip>
-              </span>
-            ))}
-            {labels.more > 0 && (
-              <Tooltip label={issue.labels.map((l) => l.name).join(", ")}>
-                {(trigger) => (
-                  <span className="row-pill row-label-more" {...trigger}>
-                    +{labels.more}
-                  </span>
-                )}
-              </Tooltip>
-            )}
-          </span>
-        )}
+        <RowLabels labels={issue.labels} />
         {prs[0] !== undefined && <PrBadge prs={prs} />}
         {item.projectTitle !== null && (
           <Tooltip label={`Project: ${item.projectTitle}`}>
@@ -1238,6 +1211,55 @@ function IssueRow({
         <span className="issue-date">{date}</span>
       </span>
     </div>
+  );
+}
+
+/**
+ * The row's label pills. Two or more are stacked, each over the one before, and spread leftwards
+ * over the title while the group is hovered: `row-labels-sizer` keeps the stacked width in the
+ * row's layout, so nothing moves under the pills that spread out of it.
+ */
+function RowLabels({ labels }: { labels: ListIssue["issue"]["labels"] }) {
+  const { shown, more } = rowLabels(labels, ROW_LABELS);
+  if (shown.length === 0) return null;
+  const pills = (
+    <>
+      {shown.map((l) => (
+        <span key={l.name} className="row-pill row-label">
+          <span
+            className="label-dot"
+            aria-hidden="true"
+            style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }}
+          />
+          <Tooltip label={l.name} truncated>
+            {(trigger) => (
+              <span className="row-pill-text" {...trigger}>{l.name}</span>
+            )}
+          </Tooltip>
+        </span>
+      ))}
+      {more > 0 && (
+        <Tooltip label={labels.map((l) => l.name).join(", ")}>
+          {(trigger) => (
+            <span className="row-pill row-label-more" {...trigger}>
+              +{more}
+            </span>
+          )}
+        </Tooltip>
+      )}
+    </>
+  );
+  if (labels.length === 1) return <span className="row-labels">{pills}</span>;
+  return (
+    <span className="row-labels stacked">
+      <span className="row-labels-sizer" aria-hidden="true">
+        {shown.map((l) => (
+          <span key={l.name} className="row-pill row-label-size" data-text={l.name} />
+        ))}
+        {more > 0 && <span className="row-pill row-label-size-more" data-text={`+${more}`} />}
+      </span>
+      <span className="row-label-stack">{pills}</span>
+    </span>
   );
 }
 
