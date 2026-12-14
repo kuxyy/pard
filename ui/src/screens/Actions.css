@@ -1,268 +1,283 @@
-/* Actions screen (milestone 9). All colors and fonts use semantic tokens only. */
+/* Actions screen (milestone 9). All colors and fonts use semantic tokens only. The run list follows
+   GitHub's (status, title over its origin, branch, when and how long, a menu); an opened run is two
+   panes: its jobs, and the chosen job's steps in one bordered card. */
 
+/* The shell's page (AppShell.css) gives the padding and the full height. */
 .actions-screen {
+  gap: 12px;
+  min-height: 0;
+  color: var(--text-primary);
+}
+
+/* Read by a screen reader, never drawn: a check icon's state in words. */
+.actions-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.actions-list-mode {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  height: 100%;
-  padding: 16px 24px;
-  box-sizing: border-box;
-  background: var(--bg-app);
-  color: var(--text-primary);
-}
-
-.actions-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border-bottom: 1px solid var(--border-default);
-  padding-bottom: 12px;
-}
-
-.actions-header-left,
-.actions-header-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
-/* title3 (docs/design.md › Typography): the page title outranks the pane headings. */
-.actions-title {
-  margin: 0;
-  font-size: 20px;
-  line-height: 1.3;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.actions-header .actions-field {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-
-/* Key hints, as in the issue detail's breadcrumb line. */
-.actions-hint {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 3px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.actions-layout {
-  display: grid;
-  grid-template-columns: 220px minmax(280px, 1fr) minmax(360px, 1.3fr);
-  gap: 16px;
   flex: 1;
   min-height: 0;
 }
 
-/* Narrow windows: workflows and runs side by side, the run detail under them. */
-@media (max-width: 1023px) {
-  .actions-screen {
-    padding: 12px 16px;
-  }
-
-  .actions-header {
-    flex-wrap: wrap;
-  }
-
-  .actions-layout {
-    grid-template-columns: minmax(150px, 190px) minmax(0, 1fr);
-    grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
-    gap: 12px;
-  }
-
-  .actions-layout > .actions-pane:last-child {
-    grid-column: 1 / -1;
-  }
+.actions-list-mode:focus {
+  outline: none;
 }
 
-.actions-pane {
+/* The bar over the runs: count, repository and Run workflow left, the filters right. */
+.actions-toolbar {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-bottom: 12px;
+  border-bottom: 0.5px solid var(--border-default);
+}
+
+.actions-toolbar-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
-  background: var(--bg-panel);
-  border: 1px solid var(--border-default);
-  border-radius: 8px;
-  padding: 12px;
-  min-height: 0;
   min-width: 0;
-  overflow: auto;
+}
+
+.actions-count {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+/* Quiet filter triggers, as GitHub's run list draws them: text and chevron until hovered. */
+.select.actions-filter {
+  height: 28px;
+  max-width: 200px;
+  padding: 0 8px;
+  gap: 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.select.actions-filter:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.select.actions-filter:focus,
+.select.actions-filter[aria-expanded="true"] {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.button.actions-small-button {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.actions-runs-area {
+  flex: 1;
+  min-height: 0;
   /* EmptyState centers itself in the nearest positioned box. */
   position: relative;
 }
 
-/* In the list panes the list scrolls, not the pane: the heading and the focus ring stay in view. */
-.actions-list-pane {
-  overflow: hidden;
-}
-
-.actions-list-pane > .actions-list {
-  flex: 0 1 auto;
-  min-height: 0;
+.actions-runs {
+  list-style: none;
+  margin: 0;
+  padding: 2px;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  box-sizing: border-box;
   overflow: auto;
 }
 
-.actions-list-pane > .button {
-  flex: none;
-  align-self: flex-start;
-}
-
-.actions-pane:focus-visible,
-.actions-list:focus-visible,
-.actions-log-pre:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.actions-pane:focus {
+.actions-runs:focus {
   outline: none;
 }
 
-.actions-pane:focus-visible {
+.actions-runs:focus-visible {
+  outline: 1px solid var(--accent);
   outline-offset: -1px;
-}
-
-.actions-pane-title {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.actions-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.actions-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  text-align: left;
-  background: transparent;
-  color: var(--text-primary);
-  border: 1px solid transparent;
   border-radius: 6px;
-  padding: 8px 10px;
+}
+
+/* A soft row: no divider, a 6 px corner on hover and on the active one. */
+.actions-run-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) minmax(0, 220px) 170px 28px;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 6px;
   cursor: pointer;
-  font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: 13px;
 }
 
-.actions-row > span:first-child {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.actions-row:hover {
+.actions-run-row:hover {
   background: var(--bg-hover);
 }
 
-.actions-run-text {
+.actions-run-row.selected {
+  background: var(--bg-selected);
+}
+
+.actions-run-icon {
+  display: inline-flex;
+  align-self: start;
+  padding-top: 2px;
+}
+
+.actions-run-main {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
-.actions-row .actions-run-meta {
-  flex-wrap: nowrap;
+.actions-run-title {
   overflow: hidden;
-}
-
-.actions-row .actions-run-meta > span {
-  flex: none;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
 }
 
-/* A long branch from an agent session shrinks with an ellipsis; its full name is the tooltip. */
-.actions-run-meta > .actions-branch,
-.actions-row .actions-run-meta > .actions-branch {
-  flex: 0 1 auto;
+.actions-run-subtitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.actions-run-lead {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.actions-run-branch {
+  display: flex;
+  min-width: 0;
+}
+
+/* A branch as a mono pill; a long one from an agent session ends in an ellipsis, its name in the tooltip. */
+.actions-branch {
+  display: inline-block;
   min-width: 0;
   max-width: 100%;
+  box-sizing: border-box;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-selected);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.actions-row.selected {
-  background: var(--bg-selected);
-  border-color: var(--border-strong);
+.actions-run-row.selected .actions-branch {
+  background: var(--bg-elevated);
 }
 
-.actions-run-meta {
+.actions-run-timing {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
   font-size: 12px;
   color: var(--text-secondary);
 }
 
-.actions-badge {
+.actions-run-when,
+.actions-run-duration {
   display: inline-flex;
-  flex: none;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  min-width: 0;
   white-space: nowrap;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
-  background: var(--bg-elevated);
+}
+
+.actions-run-when > span,
+.actions-run-duration > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.actions-run-duration > span {
+  font-family: var(--font-mono);
+}
+
+.actions-run-duration.running > span {
+  font-family: var(--font-ui);
+  font-style: italic;
+}
+
+.actions-run-menu {
+  display: inline-flex;
+  justify-content: flex-end;
+}
+
+/* A quiet 28 px icon button: the row's menu and the pane's close. */
+.actions-icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
   color: var(--text-secondary);
+  cursor: pointer;
 }
 
-/* The check/* tokens are icon colors (below AA as text in the light themes): the tone is a dot,
-   the word stays in text/secondary, and a failure reads in danger, which passes AA as text. */
-.actions-badge[class*="tone-"]::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
+.actions-icon-button:hover,
+.actions-icon-button[aria-expanded="true"] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
-.actions-badge.tone-success::before {
-  background: var(--check-success);
+.actions-icon-button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
 }
 
-.actions-badge.tone-failure {
-  color: var(--danger);
+/* The row menu lives in <body>, placed by Actions.tsx. */
+.menu.actions-menu {
+  position: fixed;
+  right: auto;
+  width: 180px;
 }
 
-.actions-badge.tone-failure::before {
-  background: var(--check-failure);
-}
-
-.actions-badge.tone-running::before {
-  background: var(--check-running);
-}
-
-.actions-badge.tone-queued::before {
-  background: var(--check-queued);
-}
-
-.actions-badge.tone-skipped::before {
-  background: var(--check-skipped);
+/* Narrow windows: the timing column shrinks first, then the branch. */
+@media (max-width: 960px) {
+  .actions-run-row {
+    grid-template-columns: 16px minmax(0, 1fr) minmax(0, 140px) 128px 28px;
+    gap: 8px;
+  }
 }
 
 .actions-command-banner {
@@ -273,7 +288,7 @@
   padding: 8px 12px;
   border-radius: 6px;
   background: var(--bg-elevated);
-  border: 1px solid var(--border-default);
+  border: 0.5px solid var(--border-default);
   font-size: 13px;
 }
 
@@ -290,7 +305,305 @@
 .actions-controls {
   display: flex;
   flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* The opened run: jobs on the left, the chosen job's steps on the right. */
+.actions-detail {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  border: 0.5px solid var(--border-default);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.actions-detail:focus {
+  outline: none;
+}
+
+.actions-detail:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.actions-jobs-pane {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
+  min-height: 0;
+  min-width: 0;
+  padding: 12px;
+  overflow: auto;
+  background: var(--bg-panel);
+  border-right: 0.5px solid var(--border-default);
+}
+
+.actions-run-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 0.5px solid var(--border-default);
+}
+
+.button.actions-back {
+  height: 24px;
+  padding: 0 8px 0 4px;
+  margin-left: -4px;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.actions-back-icon {
+  transform: rotate(180deg);
+}
+
+.actions-detail-title {
+  margin: 0;
+  max-width: 100%;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions-run-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.actions-pane-title {
+  margin: 4px 0 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.actions-jobs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.actions-job {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.actions-job:hover {
+  background: var(--bg-hover);
+}
+
+.actions-job.selected {
+  background: var(--bg-selected);
+}
+
+.actions-job:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.actions-job-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions-duration {
+  flex: none;
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.actions-steps-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  min-width: 0;
+  padding: 12px 16px 16px;
+  overflow: auto;
+  background: var(--bg-app);
+  /* EmptyState centers itself in the nearest positioned box. */
+  position: relative;
+}
+
+.actions-job-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.actions-job-title {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.actions-job-workflow {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.actions-spacer {
+  flex: 1;
+}
+
+/* The steps card. */
+.actions-steps {
+  list-style: none;
+  margin: 0;
+  padding: 6px 0;
+  border: 0.5px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-panel);
+}
+
+.actions-step-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 4px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: left;
+}
+
+button.actions-step-row {
+  cursor: pointer;
+}
+
+button.actions-step-row:hover {
+  background: var(--bg-hover);
+}
+
+button.actions-step-row:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.actions-step-row.quiet .actions-step-name {
+  color: var(--text-secondary);
+}
+
+.actions-step-chevron {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--text-secondary);
+}
+
+.actions-step-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.actions-step .actions-log-panel {
+  margin: 4px 16px 8px 46px;
+}
+
+.actions-job-tail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.actions-job-tail .actions-log-panel {
+  align-self: stretch;
+}
+
+.actions-log-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--bg-app);
+  border: 0.5px solid var(--border-default);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.actions-log-pre {
+  align-self: stretch;
+  margin: 0;
+  padding: 10px;
+  border-radius: 4px;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  overflow: auto;
+  max-height: 260px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.actions-log-pre:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Narrow windows: the jobs over the steps. */
+@media (max-width: 760px) {
+  .actions-detail {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .actions-jobs-pane {
+    max-height: 45vh;
+    border-right: 0;
+    border-bottom: 0.5px solid var(--border-default);
+  }
 }
 
 .actions-dispatch-form {
@@ -300,7 +613,7 @@
   padding: 12px;
   border-radius: 8px;
   background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
+  border: 0.5px solid var(--border-strong);
 }
 
 .actions-field {
@@ -342,6 +655,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .actions-field .select,
@@ -368,97 +683,7 @@
 }
 
 .actions-field-error {
+  margin: 0;
   font-size: 12px;
   color: var(--danger);
-}
-
-.actions-job-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px;
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-default);
-}
-
-.actions-step-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.actions-step-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 13px;
-  padding: 4px 6px;
-  border-radius: 4px;
-}
-
-.actions-step-row > span:first-child {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.actions-step-row > span:last-child {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-}
-
-.actions-job-head {
-  font-weight: 500;
-}
-
-.actions-step-button {
-  height: 24px;
-  background: transparent;
-  border: 1px solid var(--border-strong);
-  color: var(--text-primary);
-  border-radius: 4px;
-  padding: 0 8px;
-  font-family: var(--font-ui);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.actions-step-button:hover {
-  background: var(--bg-hover);
-}
-
-.actions-step-button:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.actions-log-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 6px;
-  background: var(--bg-app);
-  border: 1px solid var(--border-default);
-}
-
-.actions-log-pre {
-  margin: 0;
-  padding: 10px;
-  border-radius: 4px;
-  background: var(--bg-panel);
-  color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 18px;
-  overflow: auto;
-  max-height: 260px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
