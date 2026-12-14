@@ -1,36 +1,88 @@
 /*
- * PR list and detail (milestone 7). The list follows the issue list's measurements (44 px rows,
- * 36 px group headers); the detail uses the issue detail's column. Semantic tokens only.
+ * PR list and detail (milestone 7), two panes after Linear's Reviews: the list on the left in
+ * compact rows under collapsible group headers, the open (or focused) PR on the right with a top
+ * bar, Overview and Files tabs, and the actions. Below a 760 px workspace only one pane shows: the
+ * list, or the open PR. Semantic tokens only.
  */
 
 .pr-screen {
+  container-type: inline-size;
   position: relative;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(280px, 320px) minmax(0, 1fr);
   flex: 1;
-  flex-direction: column;
   min-height: 0;
 }
 
 .pr-list {
   display: flex;
-  flex: 1;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  padding-right: 12px;
+  border-right: 0.5px solid var(--border-default);
+}
+
+.pr-pane {
+  display: flex;
+  min-width: 0;
   min-height: 0;
 }
 
-.pr-list.covered {
-  visibility: hidden;
+@container (max-width: 760px) {
+  .pr-screen {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pr-list {
+    padding-right: 0;
+    border-right: none;
+  }
+
+  .pr-screen:not(.has-open) .pr-pane,
+  .pr-screen.has-open .pr-list {
+    display: none;
+  }
 }
 
-/*
- * The issue list's narrow filter grid gives every control an equal share; the author switch
- * needs its whole width, or Agents and Others hide under the repository menu.
- */
-@media (max-width: 960px) {
-  .filters.pr-filters {
-    grid-template-columns: minmax(150px, 1.5fr) auto repeat(2, minmax(0, 1fr));
-  }
+.pr-list-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+}
+
+.pr-list-title {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+
+/* The filters stack in the narrow pane: text, author switch, then the two menus side by side. */
+.filters.pr-filters {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.pr-filters .filter-text {
+  flex: none;
+  min-width: 0;
+  max-width: none;
+}
+
+.pr-filter-menus {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.filters.pr-filters .filter-menu {
+  width: 100%;
+  max-width: none;
 }
 
 .segmented {
@@ -43,6 +95,14 @@
   border: 1px solid var(--border-strong);
   border-radius: 4px;
   background: var(--bg-panel);
+}
+
+.pr-authors {
+  display: flex;
+}
+
+.pr-authors .segment {
+  flex: 1;
 }
 
 .segment {
@@ -78,24 +138,49 @@
   outline: none;
 }
 
+.pr-group + .pr-group {
+  margin-top: 6px;
+}
+
+/* A group header is a toggle: title, count and the chevron, like Linear's Reviews. */
 .pr-group-header {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 12px;
+  gap: 6px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: none;
   border-radius: 6px;
-  background: var(--bg-panel);
-  font-size: 13px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 12px;
   font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pr-group-header:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.pr-group-header:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.pr-group-chevron {
+  color: var(--text-muted);
 }
 
 .pr-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 44px;
-  padding: 0 12px;
+  gap: 8px;
+  height: 34px;
+  padding: 0 8px;
   border-radius: 6px;
   font-size: 13px;
   line-height: 1.4;
@@ -106,7 +191,8 @@
   background: var(--bg-hover);
 }
 
-.pr-row.active {
+.pr-row.active,
+.pr-row.shown {
   background: var(--bg-selected);
 }
 
@@ -114,14 +200,19 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: var(--text-primary);
+  color: var(--text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.pr-repo,
-.pr-author,
-.pr-reviews {
+.pr-row.open .pr-title,
+.pr-row.draft .pr-title {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.pr-age {
+  flex: none;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -130,25 +221,22 @@
   display: inline-flex;
 }
 
-.check-icon.success {
-  color: var(--check-success);
+/* Octicons' PR states (ui/src/icons/GitHubIcons.tsx), colored from the tokens. */
+.pr-state-icon {
+  flex: none;
 }
 
-.check-icon.failure {
-  color: var(--check-failure);
+.pr-state-open {
+  color: var(--status-done);
 }
 
-.check-icon.running {
-  color: var(--check-running);
+.pr-state-draft,
+.pr-state-closed {
+  color: var(--text-secondary);
 }
 
-.check-icon.skipped,
-.check-icon.none {
-  color: var(--check-skipped);
-}
-
-.check-icon.queued {
-  color: var(--check-queued);
+.pr-state-merged {
+  color: var(--accent);
 }
 
 .sr-only {
@@ -160,24 +248,297 @@
   white-space: nowrap;
 }
 
-/* The detail covers the list, which keeps its state. */
+/* The detail: top bar, sub-bar with tabs and actions, then the scrolling page. */
 .pr-detail {
-  position: absolute;
-  inset: 0;
   display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
   background: var(--bg-app);
+}
+
+.pr-topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  padding: 0 0 0 20px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.pr-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pr-crumbs > .crumb {
+  flex: none;
+}
+
+.pr-crumb-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-diffstat,
+.pr-files-summary {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.pr-topbar-number {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+/*
+ * Added and removed lines in the bar and the Files summary: `status/done` as text is already the
+ * open badge's color; `danger` passes AA as text on `bg/app`.
+ */
+.diff-added {
+  color: var(--status-done);
+}
+
+.diff-removed {
+  color: var(--danger);
+}
+
+.pr-subbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0 10px 20px;
+}
+
+.pr-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.pr-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pr-tab:hover {
+  color: var(--text-primary);
+}
+
+.pr-tab.on {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+.pr-tab:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.pr-tab-count {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
 }
 
 .pr-detail .detail-main {
   flex: 1;
+  padding: 4px 8px 32px 20px;
 }
 
-.pr-actions {
+.pr-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 20px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.pr-author-login {
+  font-weight: 500;
+}
+
+.pr-branches {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+/* The metadata strip: four labeled columns under the title, wrapping when the pane is narrow. */
+.pr-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+  margin: 0 0 20px;
+}
+
+.pr-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pr-meta dt {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.pr-meta dd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.pr-meta-text {
+  white-space: nowrap;
+}
+
+.pr-state-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px 1px 6px;
+  border-radius: 11px;
+}
+
+.pr-state-badge.open {
+  border-color: var(--status-done);
+  color: var(--status-done);
+}
+
+.pr-state-badge.draft,
+.pr-state-badge.closed {
+  color: var(--text-secondary);
+}
+
+.pr-state-badge.merged {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.pr-reviewers {
+  display: inline-flex;
+}
+
+.pr-reviewers .avatar + .avatar {
+  margin-left: -4px;
+  box-shadow: 0 0 0 1px var(--bg-app);
+}
+
+.pr-branch-icon {
+  color: var(--text-secondary);
+}
+
+.pr-branch-icon.mergeable {
+  color: var(--check-success);
+}
+
+.pr-branch-icon.conflicting {
+  color: var(--check-failure);
+}
+
+/* Resolves: the issues the PR closes, in a bordered card. */
+.pr-resolves {
+  margin: 0 0 24px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--border-default);
+  border-radius: 6px;
+  background: var(--bg-panel);
+}
+
+.pr-card-heading {
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 500;
+}
+
+.pr-resolves-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pr-resolves-item {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 12px 0;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
 }
+
+button.pr-resolves-item {
+  cursor: pointer;
+}
+
+button.pr-resolves-item:hover {
+  background: var(--bg-hover);
+}
+
+button.pr-resolves-item:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.pr-resolves-item > .gh-icon {
+  flex: none;
+  color: var(--status-in-progress);
+}
+
+.pr-resolves-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-files-summary {
+  margin: 4px 0 12px;
+  font-size: 13px;
+}
+
 
 .pr-confirm {
   display: flex;
@@ -194,20 +555,17 @@
   margin: 0;
 }
 
-.pr-closes {
+
+.pr-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 6px;
-  margin-bottom: 20px;
-  font-size: 13px;
-  line-height: 1.4;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
-.side-link.inline {
-  width: auto;
-  max-width: 100%;
-  margin: 0;
+.pr-confirm {
+  margin-bottom: 16px;
 }
 
 /* The secondary lines under a section heading, in the list's 13 px text. */
@@ -220,9 +578,6 @@
   margin: 0 0 12px;
 }
 
-.pr-body-text {
-  white-space: pre-wrap;
-}
 
 .pr-comment-text {
   white-space: pre-wrap;
@@ -246,9 +601,6 @@
   white-space: nowrap;
 }
 
-.pr-actions {
-  flex-wrap: wrap;
-}
 
 .pr-section {
   margin-top: 28px;

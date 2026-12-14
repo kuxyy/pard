@@ -131,6 +131,21 @@ export function deleteBranchProblem(pr: PullRequest): string | null {
   return null;
 }
 
+/** The source branch in a few words, for the detail's Branch column. GitHub decides the rest. */
+export function branchStatusText(
+  pr: Pick<PullRequest, "state" | "merge_eligibility" | "head_branch_deleted">,
+): string {
+  if (pr.state !== "open") return pr.head_branch_deleted ? "Branch deleted" : pr.state === "merged" ? "Merged" : "Closed";
+  switch (pr.merge_eligibility) {
+    case "mergeable":
+      return "No conflicts";
+    case "conflicting":
+      return "Has conflicts";
+    default:
+      return "Checking for conflicts";
+  }
+}
+
 /** The merge method's name, for the merge button. */
 export function mergeMethodText(pr: Pick<PullRequest, "default_merge_method">): string {
   switch (pr.default_merge_method) {

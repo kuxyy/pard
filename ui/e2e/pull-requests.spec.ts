@@ -1,8 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { answer, calls, emit, failure, issueView, mockIpc } from "./tauri-mock.ts";
 
-// The PR list and detail (milestone 7): filter and open by keyboard, the failed step from a
-// linked issue, a refused review that opens again with its text, and the focus after a merge.
+// The PR list and detail (milestone 7), side by side: filter and open by keyboard, collapsible
+// groups, the Overview and Files tabs, the failed step from a linked issue, a refused review that
+// opens again with its text, and the focus after a merge.
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 const AGENT = { login: "octo-agent[bot]", avatar_url: "", is_bot: true };
@@ -93,6 +94,11 @@ function signedIn(page: Page, snapshot: Record<string, unknown>, extra: Record<s
   });
 }
 
+/** A screenshot for a person to look at, in the test's output folder. */
+async function shot(page: Page, name: string) {
+  await page.screenshot({ path: test.info().outputPath(`${name}.png`) });
+}
+
 /** The modifier chip: Ctrl, or the command key on macOS. */
 const MOD = /^(Ctrl|⌘)$/;
 
@@ -108,7 +114,7 @@ async function goToPrs(page: Page) {
   await expect(prList(page)).toBeFocused();
 }
 
-test("G P lists PRs by group, filters by keyboard and opens and closes one with Enter and Esc", async ({ page }) => {
+test("G P lists PRs by group, filters by keyboard and opens and leaves one with Enter and Esc", async ({ page }) => {
   await signedIn(page, {
     issues: [issueView(1)],
     pull_requests: [
@@ -119,9 +125,15 @@ test("G P lists PRs by group, filters by keyboard and opens and closes one with 
     ],
   });
   await goToPrs(page);
-  await expect(prList(page).getByRole("group")).toHaveText([/Draft\s*1/, /Waiting for review\s*1/, /Failing checks\s*1/]);
+  await expect(prList(page).getByRole("group")).toHaveText([
+    /Failing checks\s*1/,
+    /Waiting for review\s*1/,
+    /Draft\s*1/,
+    /Merged\s*1/,
+  ]);
+  // The merged PR waits in its collapsed group: only the open ones are rows.
   await expect(prList(page).getByRole("option")).toHaveCount(3);
-  await expect(focusedRow(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  await expect(focusedRow(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
   await page.keyboard.press("j");
   await expect(focusedRow(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
 
@@ -138,14 +150,16 @@ test("G P lists PRs by group, filters by keyboard and opens and closes one with 
   await expect(prDetail(page, 3)).toBeVisible();
   await expect(prDetail(page, 3).locator(".detail-main")).toBeFocused();
   await page.keyboard.press("Escape");
-  await expect(prDetail(page, 3)).toHaveCount(0);
   await expect(prList(page)).toBeFocused();
   await expect(focusedRow(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
+  // The list has the keys again; the right pane keeps showing the focused row.
+  await expect(prDetail(page, 3)).toBeVisible();
 
   // The author filter: an agent's PR (a bot account) under "Agents".
   await page.getByRole("searchbox", { name: "Filter pull requests" }).fill("");
   await page.getByRole("radio", { name: "Agents" }).click();
-  await expect(prList(page).getByRole("option")).toHaveText([/#2/]);
+  await expect(prList(page).getByRole("option")).toHaveCount(1);
+  await expect(prList(page).getByRole("option")).toHaveAttribute("data-key", "kuxyy/pard#2");
   const visible = (await calls(page, "set_visible_prs")).at(-1)?.args as { prIds: string[] };
   expect(visible.prIds).toEqual(["PR_2"]);
 });
@@ -175,8 +189,8 @@ test("a failed step shows from the linked issue, for the PR's current head", asy
   await expect(prDetail(page, 7)).toBeVisible();
 
   // The PR names the issue it closes by number and title, never by GitHub's node id.
-  const closes = prDetail(page, 7).locator(".pr-closes");
-  await expect(closes).toHaveText(/Closes\s*#1\s*Fix the sync loop/);
+  const closes = prDetail(page, 7).getByRole("group", { name: "Resolves" });
+  await expect(closes).toHaveText(/Resolves\s*#1\s*Fix the sync loop/);
   await expect(closes).not.toContainText("I_1");
   await expect(closes.getByRole("button", { name: "Open kuxyy/pard#1 Fix the sync loop" })).toBeVisible();
 });
@@ -217,10 +231,13 @@ test("the comment and review boxes show their keys in the footer while focused, 
   await expect(hints.locator(".hint")).toHaveText(["R comment", "V review", "M merge", "Esc back"]);
 });
 
-test("at the narrowest window the author filter shows all four choices beside the menus", async ({ page }) => {
+test("at the narrowest window one pane shows, and the author filter shows all four choices above the menus", async ({ page }) => {
   await page.setViewportSize({ width: 720, height: 480 });
-  await signedIn(page, { pull_requests: [prView(1)] });
+  const pr = prView(1);
+  await signedIn(page, { pull_requests: [pr] }, { pr_detail: detailView(pr) });
   await goToPrs(page);
+  // Too narrow for two panes: the list alone, then the open PR alone.
+  await expect(prDetail(page, 1)).toBeHidden();
   const others = await page.getByRole("radio", { name: "Others" }).boundingBox();
   const repo = await page.getByRole("combobox", { name: "Repository" }).boundingBox();
   const group = await page.getByRole("radiogroup", { name: "Author" }).boundingBox();
@@ -230,7 +247,13 @@ test("at the narrowest window the author filter shows all four choices beside th
   if (others === null || repo === null || group === null) return;
   // Inside its own frame, and clear of the repository menu.
   expect(others.x + others.width).toBeLessThanOrEqual(group.x + group.width);
-  expect(group.x + group.width).toBeLessThanOrEqual(repo.x);
+  expect(group.y + group.height).toBeLessThanOrEqual(repo.y);
+  await page.keyboard.press("Enter");
+  await expect(prDetail(page, 1)).toBeVisible();
+  await expect(prList(page)).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(prList(page)).toBeFocused();
+  await expect(prDetail(page, 1)).toBeHidden();
 });
 
 test("a review GitHub refused opens again with its text", async ({ page }) => {
@@ -350,7 +373,7 @@ test("D makes a draft ready and back; back in the list the focus stays on that P
 
   await page.keyboard.press("Escape");
   await expect(prList(page)).toBeFocused();
-  await expect(prList(page).getByRole("group")).toHaveText([/Draft\s*1/, /Waiting for review\s*1/]);
+  await expect(prList(page).getByRole("group")).toHaveText([/Waiting for review\s*1/, /Draft\s*1/]);
   await expect(focusedRow(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
 
   await page.keyboard.press("Enter");
@@ -587,4 +610,110 @@ test("a detail that could not be read says so and reads again on request", async
   await description.getByRole("button", { name: "Try again" }).click();
   await expect(description).toContainText("Adds the thing.");
   await expect(description.getByRole("alert")).toHaveCount(0);
+});
+
+test("the list sits on the left and shows its first open PR on the right without taking the keys", async ({ page }) => {
+  const ready = prView(21, { review_decision: "approved", group: "ReadyToMerge", title: "Ship the inbox" });
+  const waiting = prView(22, { title: "Tune the budget" });
+  await signedIn(page, { pull_requests: [ready, waiting] }, { pr_detail: detailView(ready) });
+  await goToPrs(page);
+  await expect(prDetail(page, 21)).toBeVisible();
+  await expect(prList(page)).toBeFocused();
+  const list = await prList(page).boundingBox();
+  const detail = await prDetail(page, 21).boundingBox();
+  expect(list).not.toBeNull();
+  expect(detail).not.toBeNull();
+  if (list === null || detail === null) return;
+  expect(list.x + list.width).toBeLessThanOrEqual(detail.x);
+  expect(list.width).toBeLessThanOrEqual(340);
+  // The right pane follows J; nothing is open until Enter or a click.
+  await page.keyboard.press("j");
+  await expect(prDetail(page, 22)).toBeVisible();
+  await expect(prList(page)).toBeFocused();
+  await expect(page.locator(".hint-bar .hint")).not.toContainText(["M merge"]);
+  await prList(page).getByRole("option", { name: "kuxyy/pard#21 Ship the inbox" }).click();
+  await expect(prDetail(page, 21).locator(".detail-main")).toBeFocused();
+  await shot(page, "pr-two-panes");
+});
+
+test("open groups start expanded; Merged and Closed start collapsed and open on a click", async ({ page }) => {
+  await signedIn(page, {
+    pull_requests: [
+      prView(31, { review_decision: "approved", group: "ReadyToMerge" }),
+      prView(32),
+      prView(33, { state: "merged", group: null, merged_at: "2026-12-12T12:00:00Z", title: "Merged one" }),
+      prView(34, { state: "merged", group: null, merged_at: "2026-12-12T12:00:00Z" }),
+      prView(35, { state: "closed", group: null, closed_at: "2026-12-12T12:00:00Z", title: "Closed one" }),
+    ],
+  });
+  await goToPrs(page);
+  const header = (name: RegExp) => prList(page).getByRole("button", { name });
+  await expect(prList(page).getByRole("group")).toHaveText([
+    /Ready to merge\s*1/,
+    /Waiting for review\s*1/,
+    /Merged\s*2/,
+    /Closed\s*1/,
+  ]);
+  await expect(header(/^Ready to merge/)).toHaveAttribute("aria-expanded", "true");
+  await expect(header(/^Waiting for review/)).toHaveAttribute("aria-expanded", "true");
+  await expect(header(/^Merged/)).toHaveAttribute("aria-expanded", "false");
+  await expect(header(/^Closed/)).toHaveAttribute("aria-expanded", "false");
+  await expect(prList(page).getByRole("option")).toHaveCount(2);
+
+  await header(/^Merged/).click();
+  await expect(header(/^Merged/)).toHaveAttribute("aria-expanded", "true");
+  await expect(prList(page).getByRole("group", { name: "Merged" }).getByRole("option")).toHaveCount(2);
+  await header(/^Closed/).click();
+  await expect(prList(page).getByRole("group", { name: "Closed" }).getByRole("option")).toHaveText([/Closed one/]);
+  await expect(prList(page).getByRole("option")).toHaveCount(5);
+  await header(/^Ready to merge/).click();
+  await expect(header(/^Ready to merge/)).toHaveAttribute("aria-expanded", "false");
+  await expect(prList(page).getByRole("option")).toHaveCount(4);
+});
+
+test("the Files tab lists the changed files with their lines, and Overview comes back", async ({ page }) => {
+  const pr = prView(41);
+  const files = [
+    { path: "src/lib.rs", additions: 12, deletions: 3, status: "modified" },
+    { path: "ui/src/App.tsx", additions: 244, deletions: 55, status: "modified" },
+  ];
+  await signedIn(page, { pull_requests: [pr] }, { pr_detail: detailView(pr, { body: "## What\n\n- **Adds** the thing", files }) });
+  await openPr(page, 41);
+  const detail = prDetail(page, 41);
+  // The description is Markdown, and the bar adds up the lines.
+  await expect(detail.getByLabel("Description").getByRole("heading", { name: "What" })).toBeVisible();
+  await expect(detail.getByLabel("Description").locator("strong")).toHaveText("Adds");
+  await expect(detail.locator(".pr-diffstat")).toHaveText("+256−58");
+  const filesTab = detail.getByRole("tab", { name: /Files/ });
+  await expect(filesTab).toHaveText("Files 2");
+  await filesTab.click();
+  await expect(filesTab).toHaveAttribute("aria-selected", "true");
+  const list = detail.getByRole("region", { name: "Files" });
+  await expect(list.locator(".pr-files-summary")).toHaveText(/2 files changed\s*\+256\s*−58/);
+  await expect(list.locator(".file-item")).toHaveText([/src\/lib.rs\s*\+12\s*−3/, /ui\/src\/App.tsx\s*\+244\s*−55/]);
+  await expect(detail.getByRole("region", { name: "Checks" })).toHaveCount(0);
+  await shot(page, "pr-files-tab");
+  await detail.getByRole("tab", { name: "Overview" }).click();
+  await expect(detail.getByRole("region", { name: "Checks" })).toBeVisible();
+  // R opens the comment box on the Overview, from the Files tab too.
+  await filesTab.click();
+  await detail.locator(".detail-main").focus();
+  await page.keyboard.press("r");
+  await expect(page.getByRole("textbox", { name: "Comment" })).toBeFocused();
+  await expect(detail.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+});
+
+test("running checks spin in the row, the metadata strip and the check list", async ({ page }) => {
+  const pr = prView(51, { check_rollup: "pending" });
+  const running = { ...failedCheck(pr.head_oid), conclusion: "", status: "in_progress", step_info: { kind: "Pending" } };
+  await signedIn(page, { pull_requests: [pr] }, { pr_detail: detailView(pr, { checks: [running] }) });
+  await goToPrs(page);
+  await expect(focusedRow(page).locator(".check-icon")).toHaveClass(/\brunning\b/);
+  const detail = prDetail(page, 51);
+  await expect(detail.locator(".pr-meta .check-icon")).toHaveClass(/\brunning\b/);
+  await page.keyboard.press("Enter");
+  await expect(detail.getByRole("region", { name: "Checks" }).locator(".check-row .check-icon")).toHaveClass(/\brunning\b/);
+  // Animated unless reduced motion is asked for.
+  const animation = await focusedRow(page).locator(".check-icon").evaluate((el) => getComputedStyle(el).animationName);
+  expect(animation).toBe("check-icon-spin");
 });
