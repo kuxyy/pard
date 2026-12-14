@@ -25,6 +25,7 @@ import {
   dropDisposition,
   type BoardColumn,
 } from "./board.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 /** Cards rendered above and below each column's viewport, so scrolling shows no gap. */
 const CARD_OVERSCAN = 4;
@@ -414,34 +415,58 @@ function BoardCard({
     >
       <div className="board-card-top">
         <span aria-hidden="true" className={`board-card-check checkbox${checked ? " checked" : ""}`} />
-        <span
-          className="priority-marker"
-          title={priority ?? "No priority"}
-          aria-label={priority ?? "No priority"}
-        >
-          <PriorityIcon level={item.level} style={priorityIcons} />
-        </span>
-        <span className="board-card-number" title={item.key}>
-          {numberLabel(issue, disambiguateRepo)}
-        </span>
-        {note !== null && <span className={`write-mark ${note.kind}`} title={note.text} aria-hidden="true" />}
+        <Tooltip label={priority ?? "No priority"}>
+          {(trigger) => (
+            <span
+              className="priority-marker"
+              aria-label={priority ?? "No priority"}
+              {...trigger}
+            >
+              <PriorityIcon level={item.level} style={priorityIcons} />
+            </span>
+          )}
+        </Tooltip>
+        <Tooltip label={item.key}>
+          {(trigger) => (
+            <span className="board-card-number" {...trigger}>
+              {numberLabel(issue, disambiguateRepo)}
+            </span>
+          )}
+        </Tooltip>
+        {note !== null && <Tooltip label={note.text}>
+          {(trigger) => (
+            <span className={`write-mark ${note.kind}`} aria-hidden="true" {...trigger} />
+          )}
+        </Tooltip>}
         <span className="spacer" />
         {issue.assignees.length > 0 && (
-          <span className="row-assignees" title={assignees} aria-label={`Assigned to ${assignees}`}>
-            {issue.assignees.slice(0, CARD_AVATARS).map((a) => (
-              <Avatar key={a.login} assignee={a} size={14} />
-            ))}
-          </span>
+          <Tooltip label={assignees}>
+            {(trigger) => (
+              <span className="row-assignees" aria-label={`Assigned to ${assignees}`} {...trigger}>
+                {issue.assignees.slice(0, CARD_AVATARS).map((a) => (
+                  <Avatar key={a.login} assignee={a} size={14} />
+                ))}
+              </span>
+            )}
+          </Tooltip>
         )}
       </div>
 
-      <div className="board-card-title">{issue.title}</div>
+      <Tooltip label={issue.title} truncated>
+        {(trigger) => (
+          <div className="board-card-title" {...trigger}>{issue.title}</div>
+        )}
+      </Tooltip>
 
       <div className="board-card-foot">
         {showProjectOrigin && item.projectTitle !== null && (
-          <span className="origin-project" title={`Project: ${item.projectTitle}`}>
-            {item.projectTitle}
-          </span>
+          <Tooltip label={`Project: ${item.projectTitle}`}>
+            {(trigger) => (
+              <span className="origin-project" {...trigger}>
+                {item.projectTitle}
+              </span>
+            )}
+          </Tooltip>
         )}
         {labelNames.length > 0 && (
           <span className="board-card-labels">

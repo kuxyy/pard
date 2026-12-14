@@ -31,6 +31,10 @@ import {
 } from "./new-project.ts";
 import { ProjectMapping } from "./ProjectMapping.tsx";
 import { EmptyState } from "./EmptyState.tsx";
+import { Tooltip } from "./Tooltip.tsx";
+import { HintBar, useHints } from "../shortcuts/Keys.tsx";
+import { hint } from "../shortcuts/hint-store.ts";
+import { ariaKeys, chips, pressed } from "../shortcuts/registry.ts";
 
 type Load =
   | { name: "loading" }
@@ -100,6 +104,16 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
     // Unknown, the first-setup rule alone decides.
     commands.createProjectChecked().then(setCreateChecked, () => undefined);
   }, []);
+
+  // GitHub's workflows move no ETag (Issue #35): read them once when Sources opens, so "Initial
+  // status" says what GitHub does today. Best effort: the periodic read catches up anyway. Once
+  // per opening, even when an effect runs twice, since each read spends a GraphQL point.
+  const workflowsAsked = useRef(false);
+  useEffect(() => {
+    if (workflowsAsked.current || initial.projects.length === 0) return;
+    workflowsAsked.current = true;
+    commands.refreshProjectWorkflows(null).catch(() => undefined);
+  }, [initial]);
 
   const retry = () => {
     setLoad({ name: "loading" });
@@ -219,9 +233,14 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
     });
   };
 
-  const openWorkflows = (url: string) => {
+  const openWorkflows = (project: Project, url: string) => {
     setMappingProblem(null);
-    commands.openWorkflows(workflowsUrl(url)).catch((e: unknown) => setMappingProblem(problemText(e)));
+    commands.openWorkflows(project.id, workflowsUrl(url)).catch((e: unknown) => setMappingProblem(problemText(e)));
+  };
+
+  const refreshWorkflows = (project: Project) => {
+    setMappingProblem(null);
+    commands.refreshProjectWorkflows(project.id).catch((e: unknown) => setMappingProblem(problemText(e)));
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -229,45 +248,46 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
     // The new Project's fields keep their own keys; Esc gives the keys back to the list and
     // Enter still saves.
     if (e.target instanceof Element && e.target.closest(".create-project") !== null) {
-      if (e.key === "Escape") {
+      if (pressed(e, "dialog.cancel")) {
         e.preventDefault();
         list.current?.focus();
         return;
       }
-      if (e.key !== "Enter") return;
+      if (!pressed(e, "sources.save")) return;
     }
     // Esc on a field of the mapping line gives the keys back to the list.
-    if (e.key === "Escape" && e.target instanceof Element && e.target.closest(".mapping") !== null) {
+    if (pressed(e, "dialog.cancel") && e.target instanceof Element && e.target.closest(".mapping") !== null) {
       e.preventDefault();
       list.current?.focus();
       return;
     }
     // A focused button keeps its own Enter and Space.
-    if (e.target instanceof HTMLButtonElement && (e.key === "Enter" || e.key === " ")) return;
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if (e.target instanceof HTMLButtonElement && pressed(e, "sources.save", "sources.toggle")) return;
+    if (pressed(e, "menu.down", "menu.up")) {
       e.preventDefault();
-      const step = e.key === "ArrowDown" ? 1 : -1;
+      const step = pressed(e, "menu.down") ? 1 : -1;
       setActive(Math.min(Math.max(current + step, 0), Math.max(shown.length - 1, 0)));
-    } else if (e.key === " " && !inSearch) {
+    } else if (pressed(e, "sources.toggle") && !inSearch) {
       e.preventDefault();
       toggle(shown[current]);
-    } else if (e.key === "Enter") {
+    } else if (pressed(e, "sources.save")) {
       e.preventDefault();
       void save();
-    } else if (e.key === "/" && !inSearch) {
+    } else if (pressed(e, "sources.search") && !inSearch) {
       e.preventDefault();
       search.current?.focus();
-    } else if (e.key === "Escape") {
+    } else if (pressed(e, "sources.back")) {
       e.preventDefault();
       if (inSearch) list.current?.focus();
       else onBack?.();
     }
   };
 
+  useHints("page", [hint("search", "sources.search")]);
   const count = chosen.size;
 
-  return (
-    <main className="screen sources" onKeyDown={onKeyDown}>
+  const body = (
+    <>
       <header className="bar">
         <h1 className="title2">Sources</h1>
         <p className="secondary">Choose what to sync. Nothing is chosen until you check it.</p>
@@ -280,16 +300,13 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
           type="search"
           placeholder="Search repositories and Projects"
           aria-label="Search sources" data-command="Search sources"
-          aria-keyshortcuts="/"
+          aria-keyshortcuts={ariaKeys("sources.search")}
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
             setActive(0);
           }}
         />
-        <kbd className="key search-key" aria-hidden="true">
-          /
-        </kbd>
       </span>
 
       {load.name === "loading" && (
@@ -378,15 +395,35 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
         )}
         <span className="spacer" />
         {onBack && (
-          <button type="button" className="button secondary" onClick={onBack}>
-            Back <kbd className="key">Esc</kbd>
-          </button>
+          <Tooltip label="Back" keys={chips("sources.back")}>
+            {(trigger) => (
+              <button type="button" className="button secondary" onClick={onBack} {...trigger}>
+                Back
+              </button>
+            )}
+          </Tooltip>
         )}
-        <button type="button" className="button primary" onClick={() => void save()} data-command="Save sources">
-          Save <kbd className="key">↵</kbd>
-        </button>
+        <Tooltip label="Save" keys={chips("sources.save")}>
+          {(trigger) => (
+            <button type="button" className="button primary" onClick={() => void save()} data-command="Save sources" {...trigger}>
+              Save
+            </button>
+          )}
+        </Tooltip>
       </footer>
+    </>
+  );
+
+  // The first setup has the whole window; later, Sources is a page inside the app shell.
+  return onBack === null ? (
+    <main className="screen sources" onKeyDown={onKeyDown}>
+      {body}
+      <HintBar />
     </main>
+  ) : (
+    <div className="page sources" onKeyDown={onKeyDown}>
+      {body}
+    </div>
   );
 
   function mappingLine(item: SourceItem) {
@@ -404,6 +441,7 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
       initialPick !== undefined && initialPick.base === project ? initialPick.optionId : (project?.initial_status ?? null),
       pickInitialStatus,
       openWorkflows,
+      refreshWorkflows,
       `${item.key}:mapping`,
     );
   }
@@ -459,7 +497,8 @@ function mappingLineFor(
   chosenRepos: readonly string[],
   initialStatus: string | null,
   onInitialStatus: (project: Project, optionId: string | null) => void,
-  onOpenWorkflows: (url: string) => void,
+  onOpenWorkflows: (project: Project, url: string) => void,
+  onRefreshWorkflows: (project: Project) => void,
   key: string,
 ) {
   if (project === undefined || !project.fields_loaded) {
@@ -482,7 +521,8 @@ function mappingLineFor(
       chosenRepos={chosenRepos}
       initialStatus={initialStatus}
       onInitialStatus={(optionId) => onInitialStatus(project, optionId)}
-      onOpenWorkflows={onOpenWorkflows}
+      onOpenWorkflows={(url) => onOpenWorkflows(project, url)}
+      onRefreshWorkflows={() => onRefreshWorkflows(project)}
     />
   );
 }

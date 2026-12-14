@@ -6,6 +6,7 @@ import { prKey, type PullRequest } from "../store/store.ts";
 import { CheckRow } from "./PrDetail.tsx";
 import { sortChecks, type Check } from "./pr-detail.ts";
 import { checkSummary } from "./pr-list.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 /**
  * The pull requests that close the open issue, each with its current state and checks. A PR's
@@ -36,7 +37,11 @@ function LinkedPr({ pr, onOpen }: { pr: PullRequest; onOpen: (key: string) => vo
         <CheckIcon tone={summary.tone} />
         <button type="button" className="side-link" aria-label={`Open ${key} ${pr.title}`} onClick={() => onOpen(key)}>
           <span className="mono secondary">#{pr.number}</span>
-          <span className={pr.state === "open" ? "side-link-title" : "side-link-title closed"}>{pr.title}</span>
+          <Tooltip label={pr.title} truncated>
+            {(trigger) => (
+              <span className={pr.state === "open" ? "side-link-title" : "side-link-title closed"} {...trigger}>{pr.title}</span>
+            )}
+          </Tooltip>
         </button>
       </div>
       <button

@@ -3,6 +3,7 @@ import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { filterChoices, type BulkEditTarget, type FieldChoice } from "./field-edit.ts";
+import { pressed } from "../shortcuts/registry.ts";
 
 /** Where the menu or the note opens: under this box, or above it when there is no room below. */
 export interface Anchor {
@@ -108,26 +109,17 @@ export function ChoiceMenu<T extends { name: string; id: string | null }>({
 
   // The focus stays in the search field, where the list's and the detail's keys do nothing.
   const onKey = (e: KeyboardEvent) => {
-    switch (e.key) {
-      case "ArrowDown":
-        e.preventDefault();
-        if (shown.length > 0) setAt((active + 1) % shown.length);
-        break;
-      case "ArrowUp":
-        e.preventDefault();
-        if (shown.length > 0) setAt((active - 1 + shown.length) % shown.length);
-        break;
-      case "Enter": {
-        e.preventDefault();
-        const choice = shown[active];
-        if (choice) onPick(choice);
-        break;
-      }
-      case "Escape":
-      case "Tab":
-        e.preventDefault();
-        onClose();
-        break;
+    if (pressed(e, "menu.down", "menu.up")) {
+      e.preventDefault();
+      const step = pressed(e, "menu.down") ? 1 : -1;
+      if (shown.length > 0) setAt((active + step + shown.length) % shown.length);
+    } else if (pressed(e, "menu.choose")) {
+      e.preventDefault();
+      const choice = shown[active];
+      if (choice) onPick(choice);
+    } else if (pressed(e, "menu.close")) {
+      e.preventDefault();
+      onClose();
     }
   };
 

@@ -1,14 +1,16 @@
 import { Appearance } from "./screens/Appearance.tsx";
 import { applyAppearance, DEFAULT_APPEARANCE, type AppearanceView } from "./themes/appearance.ts";
 import { CommandPalette } from "./screens/CommandPalette.tsx";
-import { isPaletteShortcut } from "./screens/command-palette.ts";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { commands, events, type AppInfo, type PriorityIconsView, type SourcesView } from "./ipc/bindings.ts";
 import { problemText, useEvent } from "./ipc/use-event.ts";
 import { SignIn } from "./screens/SignIn.tsx";
 import { EmptyState } from "./screens/EmptyState.tsx";
 import { Sources } from "./screens/Sources.tsx";
 import { Main, type SyncFeed } from "./screens/Main.tsx";
+import { AppShell, type Notice } from "./screens/AppShell.tsx";
+import { activePage } from "./screens/app-shell.ts";
+import { unreadCount } from "./screens/inbox.ts";
 import { Inbox } from "./screens/Inbox.tsx";
 import type { ReleaseFocus } from "./screens/releases.ts";
 import { Actions } from "./screens/Actions.tsx";
@@ -19,7 +21,9 @@ import { ProjectHint } from "./screens/ProjectHint.tsx";
 import { useStore } from "./store/use-store.ts";
 import { followKey, issueById, issueKey } from "./store/store.ts";
 import { PullRequests } from "./screens/PullRequests.tsx";
-import { GO_TIMEOUT_MS, goKey, isTyping, type Jump } from "./keys.ts";
+import { GO_TIMEOUT_MS, goKey, isTyping, type Jump } from "./shortcuts/go.ts";
+import { pressed } from "./shortcuts/registry.ts";
+import { syncNow } from "./screens/SyncNowButton.tsx";
 
 type Screen =
   | { name: "starting" }
@@ -183,7 +187,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     [store.store],
   );
 
-  // G followed by a letter jumps between screens (src/keys.ts).
+  // G followed by a letter jumps between screens (src/shortcuts/go.ts).
   const [board, setBoard] = useState(false);
   // The Inbox in place of the issue list (`G N`).
   const [inbox, setInbox] = useState(false);
@@ -191,10 +195,15 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   // The release an Inbox row opened; a new object each time so opening it again selects it again.
   const [releaseFocus, setReleaseFocus] = useState<ReleaseFocus | null>(null);
   const [sourcePalette, setSourcePalette] = useState(false);
+  // The issue list's palette, kept here so the sidebar opens it too.
+  const [palette, setPalette] = useState(false);
+  // A dialog or a menu of the main screen holds the keys.
+  const [busy, setBusy] = useState(false);
+  const unread = useMemo(() => unreadCount(store.store), [store.store]);
   useLayoutEffect(() => {
     if (screen.name !== "sources" || appearanceOpen) return;
     const shortcut = (event: KeyboardEvent) => {
-      if (!isPaletteShortcut(event) || event.defaultPrevented) return;
+      if (!pressed(event, "app.commands") || event.defaultPrevented) return;
       event.preventDefault();
       setSourcePalette(true);
     };
@@ -206,6 +215,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     setReleaseFocus(null);
     setRunFocus(null);
     setPrChecks(false);
+    setPalette(false);
     if (to === "inbox") {
       setInbox(true);
       setPrs(false);
@@ -232,65 +242,126 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     !appearanceOpen && (screen.name === "main" || screen.name === "sources" || screen.name === "actions"),
     jump,
   );
+  useRefreshKey(screen.name === "main" || screen.name === "sources" || screen.name === "actions");
 
   const signOut = async () => {
     await commands.signOut().catch(() => {});
+    setPalette(false);
     setAttempt((n) => n + 1);
     setFeed(EMPTY_FEED);
     setScreen({ name: "signed-out", problem: null });
   };
 
+  if (screen.name === "starting") {
+    return (
+      <main className="screen" aria-busy="true">
+        <EmptyState title="Starting pard" text="Checking your account." />
+      </main>
+    );
+  }
+  if (screen.name === "signed-out") return <SignIn key={attempt} info={info} problem={screen.problem} />;
+
+  const current = activePage({ screen: screen.name, inbox, prs, releasesOpen });
+  // Commands, from the sidebar: the palette of this page, or the issue list's when it has none.
+  const openCommands = () => {
+    if (screen.name === "sources") {
+      setSourcePalette(true);
+      return;
+    }
+    if (current === "issues") {
+      setPalette(true);
+      return;
+    }
+    jump("issues");
+    // Once the list is up and has the keys, so closing the palette gives them back to it.
+    requestAnimationFrame(() => setPalette(true));
+  };
+  let notice: Notice | null = null;
+  if (createdProject !== null) {
+    const hint = projectHint(createdProject, store.store.projects.get(createdProject.id));
+    const settled = hint.kind === "created" || hint.kind === "refused";
+    notice = {
+      key: `${createdProject.title}:${hint.kind}`,
+      content: (
+        <ProjectHint
+          hint={hint}
+          onDismiss={() => setCreatedProject(null)}
+          onOpenSources={() => {
+            setCreatedProject(null);
+            jump("sources");
+          }}
+        />
+      ),
+      // While GitHub still creates it, closing only hides this state: its outcome shows.
+      onClose: settled ? () => setCreatedProject(null) : undefined,
+    };
+  }
+  const shell = (page: ReactNode) => (
+    <AppShell
+      current={current}
+      appearanceOpen={appearanceOpen}
+      unread={unread}
+      busy={screen.name === "main" && busy}
+      sources={screen.current}
+      store={store}
+      feed={feed}
+      notice={notice}
+      onJump={jump}
+      onCommands={openCommands}
+      onAppearance={openAppearance}
+      onSignOut={signOut}
+    >
+      {page}
+    </AppShell>
+  );
+
   switch (screen.name) {
-    case "starting":
-      return (
-        <main className="screen" aria-busy="true">
-          <EmptyState title="Starting pard" text="Checking your account." />
-        </main>
-      );
-    case "signed-out":
-      return <SignIn key={attempt} info={info} problem={screen.problem} />;
-    case "sources":
-      return (
+    case "sources": {
+      const sources = (
         <>
-        <Sources
-          initial={screen.current}
-          store={store.store}
-          reads={feed.initial}
-          onSaved={(current, created) => {
-            if (created !== null) setCreatedProject(created);
-            setScreen({ name: "main", current });
-          }}
-          onBack={isEmpty(screen.current) ? null : () => setScreen({ name: "main", current: screen.current })}
-        />
-        <CommandPalette
-          open={sourcePalette}
-          onClose={() => setSourcePalette(false)}
-          context={{ screen: "sources", activeIssueKey: null, selectedCount: 0, priorityIcons, themeName }}
-          actions={{
-            onGoToIssues: isEmpty(screen.current) ? undefined : () => jump("issues"),
-            onGoToBoard: isEmpty(screen.current) ? undefined : () => jump("board"),
-            onGoToReleases: isEmpty(screen.current) ? undefined : () => jump("releases"),
-            onSetPriorityIcons: changePriorityIcons,
-            onChangeTheme: openAppearance,
-            onOpenAppearance: openAppearance,
-            onSignOut: signOut,
-          }}
-        />
+          <Sources
+            initial={screen.current}
+            store={store.store}
+            reads={feed.initial}
+            onSaved={(current, created) => {
+              if (created !== null) setCreatedProject(created);
+              setScreen({ name: "main", current });
+            }}
+            onBack={isEmpty(screen.current) ? null : () => setScreen({ name: "main", current: screen.current })}
+          />
+          <CommandPalette
+            open={sourcePalette}
+            onClose={() => setSourcePalette(false)}
+            context={{ screen: "sources", activeIssueKey: null, selectedCount: 0, priorityIcons, themeName }}
+            actions={{
+              onGoToIssues: isEmpty(screen.current) ? undefined : () => jump("issues"),
+              onGoToBoard: isEmpty(screen.current) ? undefined : () => jump("board"),
+              onGoToReleases: isEmpty(screen.current) ? undefined : () => jump("releases"),
+              onSyncNow: isEmpty(screen.current) ? undefined : () => void syncNow.run(),
+              onSetPriorityIcons: changePriorityIcons,
+              onChangeTheme: openAppearance,
+              onOpenAppearance: openAppearance,
+              onSignOut: signOut,
+            }}
+          />
         </>
       );
+      // The first setup, with nothing chosen yet, has the whole window.
+      return isEmpty(screen.current) ? sources : shell(sources);
+    }
     case "actions":
-      return (
+      return shell(
         <Actions
           sources={screen.current}
           store={store.store}
           lastSync={feed.last}
           focus={runFocus}
           onBack={() => setScreen({ name: "main", current: screen.current })}
-        />
+        />,
       );
     case "main":
       if (inbox) {
-        return (
+        return shell(
           <Inbox
             store={store}
             keysOff={appearanceOpen}
@@ -317,24 +388,12 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
               setReleaseFocus({ repo, releaseId });
               setReleasesOpen(true);
             }}
-          />
+          />,
         );
       }
       if (prs) {
-        return (
-          <main className="screen main">
-            <header className="bar">
-              <h1 className="title2">pard</h1>
-              <span className="spacer" />
-              <button type="button" className="button secondary" onClick={() => jump("issues")}>
-                Issues <kbd className="key">G</kbd>
-                <kbd className="key">I</kbd>
-              </button>
-              <button type="button" className="button secondary" onClick={() => setScreen({ name: "sources", current: screen.current })}>
-                Sources <kbd className="key">Ctrl</kbd>
-                <kbd className="key">,</kbd>
-              </button>
-            </header>
+        return shell(
+          <div className="page">
             <div className="workspace">
               <PullRequests
                 store={store.store}
@@ -351,15 +410,11 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
                 keysOff={appearanceOpen}
               />
             </div>
-          </main>
+          </div>,
         );
       }
-      return (
+      return shell(
         <Main
-          onOpenInbox={() => {
-            setInbox(true);
-            setOpenKey(null);
-          }}
           onOpenPr={openPrFromIssue}
           themeName={themeName}
           appearanceOpen={appearanceOpen}
@@ -368,11 +423,13 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           onBoardChange={setBoard}
           releasesOpen={releasesOpen}
           releaseFocus={releaseFocus}
-          onReleasesChange={setReleasesOpen}
+          palette={palette}
+          onPaletteChange={setPalette}
+          onBusyChange={setBusy}
           sources={screen.current}
           feed={feed}
           store={store}
-          onOpenSources={() => setScreen({ name: "sources", current: screen.current })}
+          onOpenSources={() => jump("sources")}
           onSignOut={signOut}
           openIssue={openKey}
           onOpenIssue={setOpenKey}
@@ -380,21 +437,25 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           priorityIcons={priorityIcons}
           onPriorityIcons={changePriorityIcons}
           follow={follow}
-          notice={
-            createdProject && (
-              <ProjectHint
-                hint={projectHint(createdProject, store.store.projects.get(createdProject.id))}
-                onDismiss={() => setCreatedProject(null)}
-                onOpenSources={() => {
-                  setCreatedProject(null);
-                  setScreen({ name: "sources", current: screen.current });
-                }}
-              />
-            )
-          }
-        />
+        />,
       );
   }
+}
+
+/**
+ * `Ctrl+R` / `Cmd+R` syncs now while `active` (signed in, Issue #33). The webview's reload is
+ * always prevented: it would drop the open screen and the drafts in memory.
+ */
+function useRefreshKey(active: boolean) {
+  useLayoutEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!pressed(e, "app.sync")) return;
+      e.preventDefault();
+      if (active && !e.repeat) void syncNow.run();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [active]);
 }
 
 /** Listens for `G` + letter while `active`; a `G` waits `GO_TIMEOUT_MS` for its letter. */
@@ -413,7 +474,11 @@ function useGoKeys(active: boolean, onJump: (to: Jump) => void) {
       pending.current = step.pending;
       clearTimeout(timer);
       if (step.pending) timer = setTimeout(() => (pending.current = false), GO_TIMEOUT_MS);
-      if (step.consumed) e.preventDefault();
+      // The screen must not act on it too: `L` alone opens the labels.
+      if (step.consumed) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
       if (step.jump !== null) latest.current(step.jump);
     };
     // Capture: the sequence is read before a screen's own keys.

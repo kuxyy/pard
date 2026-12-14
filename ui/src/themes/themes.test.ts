@@ -1,8 +1,40 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { BUILT_IN_THEMES, COLOR_TOKENS, type ThemeFile } from "./tokens.ts";
+import { BUILT_IN_THEMES, COLOR_TOKENS, SHADOW_TOKENS, SHADOWS, applyTheme, cssVar, type ThemeFile } from "./tokens.ts";
 import { contrast, validateTheme } from "./contrast.ts";
+import { applyAppearance, applyLiveThemePreview } from "./appearance.ts";
+
+/** The CSS variables `apply` sets. */
+function varsSetBy(apply: (root: HTMLElement) => void): Map<string, string> {
+  const vars = new Map<string, string>();
+  apply({ style: { setProperty: (name: string, value: string) => vars.set(name, value), colorScheme: "" } } as unknown as HTMLElement);
+  return vars;
+}
+
+for (const theme of BUILT_IN_THEMES) {
+  test(`${theme.name} has every shadow token, however it is applied`, () => {
+    for (const vars of [
+      varsSetBy((root) => applyTheme(theme, root)),
+      varsSetBy((root) => applyAppearance({ theme: theme.name, ui_font: null, mono_font: null, themes: [] }, root)),
+      varsSetBy((root) => applyLiveThemePreview(theme, { ui_font: null, mono_font: null }, theme, root)),
+    ]) {
+      for (const token of SHADOW_TOKENS) {
+        assert.ok(SHADOWS[theme.kind][token], token);
+        assert.equal(vars.get(cssVar(token)), SHADOWS[theme.kind][token], token);
+      }
+    }
+  });
+}
+
+test("a custom theme takes the shadows of its family, light or dark", () => {
+  for (const base of BUILT_IN_THEMES) {
+    const mine = { name: "Mine", kind: base.kind, colors: base.colors };
+    const vars = varsSetBy((root) => applyLiveThemePreview(mine, { ui_font: null, mono_font: null }, undefined, root));
+    assert.equal(vars.get("--shadow-menu"), SHADOWS[base.kind]["shadow/menu"]);
+  }
+  assert.notEqual(SHADOWS.dark["shadow/menu"], SHADOWS.light["shadow/menu"]);
+});
 
 for (const theme of BUILT_IN_THEMES) {
   test(`${theme.name} has exact tokens and passes AA`, () => {

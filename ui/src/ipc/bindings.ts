@@ -104,6 +104,12 @@ export const commands = {
 	/** The repository the last issue created in pard went to (`owner/name`), if any. */
 	lastIssueRepo: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("last_issue_repo", undefined, options),
 	/**
+	 * "Sync now" (Issue #33): makes the free `304`-probed reads due and wakes the `advance` loop,
+	 * so what an agent just opened shows in about a second. Rate-limit holds still apply, and a
+	 * refresh that finds nothing new spends nothing, so no `SyncStatus` follows it.
+	 */
+	refreshNow: (options?: InvokeOptions) => __TAURI_INVOKE<null>("refresh_now", undefined, options),
+	/**
 	 * The signed-in user's login: asked of GitHub once, then kept. The UI marks the viewer's own
 	 * comments with it.
 	 */
@@ -139,10 +145,18 @@ export const commands = {
 	 */
 	addProjectField: (projectId: string, field: MissingFieldView, options?: InvokeOptions) => __TAURI_INVOKE<null>("add_project_field", { projectId, field }, options),
 	/**
-	 * Opens a Project's Workflows page on github.com in the browser, where GitHub's auto-add is
-	 * turned on (ADR-0011 decision 8). Only such a page: anything else is refused.
+	 * Opens the Workflows page of the Project `project_id` on github.com in the browser, where
+	 * GitHub's auto-add is turned on (ADR-0011 decision 8). Only such a page: anything else is
+	 * refused. The Project's workflows are read again when the window is focused next (Issue #35):
+	 * whatever was changed there shows at once.
 	 */
-	openWorkflows: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_workflows", { url }, options),
+	openWorkflows: (projectId: string, url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_workflows", { projectId, url }, options),
+	/**
+	 * Reads the chosen Projects' workflows now (Issue #35): `project_id`'s, or every chosen
+	 * Project's with `null`. One batched read covers them all for 1 GraphQL point, and still
+	 * waits while the Budget holds GraphQL.
+	 */
+	refreshProjectWorkflows: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("refresh_project_workflows", { projectId }, options),
 	/**
 	 * Turns pard's auto-add on or off for the chosen Project `project_id` (ADR-0011 decision 6):
 	 * the UI hears it as a `changed` of that Project. Turned on, the next `advance` adds what the

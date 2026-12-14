@@ -1074,6 +1074,34 @@ impl Github for FakeGithub {
         self.lock().forgotten.insert(project_id.to_string());
     }
 
+    fn read_project_workflows(
+        &self,
+        project_ids: Vec<String>,
+    ) -> BoxFuture<'_, Result<Metered<super::ProjectWorkflowsRead>, GithubError>> {
+        Box::pin(async move {
+            let usage = Usage::graphql(1);
+            self.charge("read_project_workflows", usage);
+            let mut state = self.lock();
+            let mut found = Vec::new();
+            for id in project_ids {
+                // `nodes(ids:)` answers `null` for a Project GitHub no longer shows.
+                let Some(workflows) = state.project_meta.get(&id).map(|p| p.workflows.clone())
+                else {
+                    continue;
+                };
+                // As the real adapter: the layout it remembers takes the workflows just read.
+                if let Some(known) = state.known_layouts.get_mut(&id) {
+                    known.workflows.clone_from(&workflows);
+                }
+                found.push((id, workflows));
+            }
+            Ok(Metered {
+                value: found,
+                usage,
+            })
+        })
+    }
+
     fn rate_limits(&self) -> Vec<RateReading> {
         self.lock().rates.values().copied().collect()
     }

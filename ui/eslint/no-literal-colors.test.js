@@ -21,6 +21,7 @@ cssTester.run("no-literal-colors-css", noLiteralColorsCss, {
     "a { color: currentColor; }",
     "a { background: transparent; }",
     "a { font-family: var(--font-ui); }",
+    "a { box-shadow: var(--shadow-menu); }",
     "code { font: 12px var(--font-mono); }",
     // Non-token layout custom properties remain allowed.
     ".issue-number { min-width: var(--number-width); }",
@@ -28,6 +29,9 @@ cssTester.run("no-literal-colors-css", noLiteralColorsCss, {
     ".box { --local-tint: var(--bg-hover); background: var(--local-tint); }",
   ],
   invalid: [
+    { code: "a { color: var(--shadow-menu); }", errors: [{ message: /Unknown semantic token --shadow-menu/ }] },
+    { code: "a { box-shadow: var(--shadow-huge); }", errors: [{ message: /Unknown semantic token --shadow-huge/ }] },
+    { code: "a { box-shadow: 0 4px 24px #00000033; }", errors: 1 },
     { code: "a { color: #fff; }", errors: 1 },
     { code: "a { color: #123456; }", errors: 1 },
     { code: "a { color: red; }", errors: 1 },

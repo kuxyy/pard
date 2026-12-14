@@ -6,6 +6,7 @@ import ayuMirage from "./ayu-mirage.json" with { type: "json" };
 import ayuLight from "./ayu-light.json" with { type: "json" };
 import gruvboxDark from "./gruvbox-dark.json" with { type: "json" };
 import gruvboxLight from "./gruvbox-light.json" with { type: "json" };
+import shadows from "./shadows.json" with { type: "json" };
 
 export const COLOR_TOKENS = [
   "bg/app",
@@ -40,6 +41,16 @@ export const COLOR_TOKENS = [
 
 export type ColorToken = (typeof COLOR_TOKENS)[number];
 
+/**
+ * Elevation (docs/design.md › Shadows). A shadow is not part of a theme file and not editable: a
+ * theme takes its family's, light or dark, so imported and custom themes always have one.
+ */
+export const SHADOW_TOKENS = ["shadow/raised", "shadow/tooltip", "shadow/menu", "shadow/dialog"] as const;
+
+export type ShadowToken = (typeof SHADOW_TOKENS)[number];
+
+export const SHADOWS: Record<ThemeFile["kind"], Record<ShadowToken, string>> = shadows;
+
 /** A theme as stored on disk or imported by the user: unchecked until `validateTheme` passes. */
 export interface ThemeFile {
   name: string;
@@ -68,12 +79,21 @@ export function cssVar(token: string): string {
   return `--${token.replaceAll("/", "-")}`;
 }
 
+/** Sets the shadows of the theme's family as CSS variables. */
+export function applyShadows(
+  kind: ThemeFile["kind"],
+  root: { style: { setProperty(name: string, value: string): void } },
+): void {
+  for (const token of SHADOW_TOKENS) root.style.setProperty(cssVar(token), SHADOWS[kind][token]);
+}
+
 /** Sets every token as a CSS variable on `root`. Call only with a theme that passed `validateTheme`. */
 export function applyTheme(theme: ThemeFile, root: HTMLElement = document.documentElement): void {
   for (const token of COLOR_TOKENS) {
     const value = theme.colors[token];
     if (value !== undefined) root.style.setProperty(cssVar(token), value);
   }
+  applyShadows(theme.kind, root);
   for (const [token, value] of Object.entries(DEFAULT_FONTS)) {
     root.style.setProperty(cssVar(token), value);
   }

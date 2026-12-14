@@ -1,6 +1,7 @@
 import type { CommentWriteView, IssueView } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import type { Comment, Store } from "../store/store.ts";
+import { pressed, type KeyPress } from "../shortcuts/registry.ts";
 
 // Writing comments in the issue detail (milestone 3): post, edit and delete, optimistic like
 // every write (ADR-0005). Pure: the comment box and the comments only render what these return.
@@ -123,16 +124,12 @@ export function commentNote(write: CommentWriteView | null | undefined): Comment
 export type BoxAction = "post" | "leave";
 
 /** `Ctrl+Enter` (`Cmd+Enter` on macOS) posts; `Esc` leaves. Any other key types. */
-export function boxAction(e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean }): BoxAction | null {
-  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.altKey) return "post";
-  if (e.key === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey) return "leave";
+export function boxAction(e: KeyPress): BoxAction | null {
+  if (pressed(e, "box.post")) return "post";
+  if (pressed(e, "box.leave")) return "leave";
   return null;
 }
 
-/** The modifier people press with Enter: `⌘` on macOS, `Ctrl` elsewhere. */
-export function modifierLabel(platform: string): string {
-  return /mac|iphone|ipad/i.test(platform) ? "⌘" : "Ctrl";
-}
 
 /**
  * The refused posts the box has not taken back yet: their text goes back in front of the box's

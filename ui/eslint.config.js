@@ -9,6 +9,11 @@ import { keyboardAccessible } from "./eslint/keyboard-accessible.js";
 import { noUiNetwork } from "./eslint/no-ui-network.js";
 import { placeholderKeys } from "./eslint/placeholder-keys.js";
 import { keyChip } from "./eslint/key-chip.js";
+import { scrollbarStyles } from "./eslint/scrollbar-styles.js";
+import { oneShell } from "./eslint/one-shell.js";
+import { shortcutsModule } from "./eslint/shortcuts-module.js";
+import { shortcutInTooltip } from "./eslint/shortcut-in-tooltip.js";
+import { noNativeTitle } from "./eslint/no-native-title.js";
 
 const pard = {
   rules: {
@@ -19,6 +24,11 @@ const pard = {
     "no-ui-network": noUiNetwork,
     "placeholder-keys": placeholderKeys,
     "key-chip": keyChip,
+    "scrollbar-styles": scrollbarStyles,
+    "one-shell": oneShell,
+    "shortcuts-module": shortcutsModule,
+    "shortcut-in-tooltip": shortcutInTooltip,
+    "no-native-title": noNativeTitle,
   },
 };
 
@@ -70,10 +80,22 @@ export default tseslint.config(
       "pard/no-literal-colors-css": "error",
     },
   },
+  // Design rule: scrollbars are styled once, in base.css (docs/design.md › Scrollbars).
+  {
+    files: ["**/*.css"],
+    ignores: ["src/base.css"],
+    rules: { "pard/scrollbar-styles": "error" },
+  },
   // Architecture rule 5 & offline tests: UI source and unit tests never call the network or Node I/O.
   {
     files: ["src/**/*.{ts,tsx}"],
     rules: { "pard/no-ui-network": "error" },
+  },
+  // Keyboard shortcuts are declared, read and drawn in src/shortcuts/ only (docs/design.md › Shortcuts).
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/**/*.test.ts"],
+    rules: { "pard/shortcuts-module": "error" },
   },
   // The tokens live here; the window background in tauri.conf.json mirrors bg/app of the default theme.
   {
@@ -111,6 +133,11 @@ export default tseslint.config(
       "pard/keyboard-accessible": "error",
       "pard/placeholder-keys": "error",
       "pard/key-chip": "error",
+      // Buttons show their shortcut in a <Tooltip>, which also replaces the native `title`.
+      "pard/shortcut-in-tooltip": "error",
+      "pard/no-native-title": "error",
+      // One app shell: pages render inside <AppShell> (the rule names the full-window screens).
+      "pard/one-shell": "error",
     },
   },
   {

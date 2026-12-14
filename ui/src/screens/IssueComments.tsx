@@ -9,12 +9,15 @@ import {
   commentNote,
   isRefusedPost,
   mergeRefused,
-  modifierLabel,
   newRefusals,
   shownComments,
 } from "./comment-write.ts";
 import { longDate } from "./issue-detail.ts";
 import type { CommentWrites } from "./use-comment-writes.ts";
+import { Tooltip } from "./Tooltip.tsx";
+import { useFocusHints } from "../shortcuts/Keys.tsx";
+import { hint } from "../shortcuts/hint-store.ts";
+import { ariaKeys, pressed } from "../shortcuts/registry.ts";
 
 /** How Markdown renders here: the description's pipeline (`IssueDetail.tsx`). */
 export type MarkdownSetup = Pick<Options, "remarkPlugins" | "rehypePlugins" | "components">;
@@ -31,7 +34,6 @@ interface Props {
 
 const NO_COMMENTS: readonly Comment[] = [];
 const DRAFT_SAVE_MS = 400;
-const MODIFIER = modifierLabel(typeof navigator === "undefined" ? "" : navigator.platform);
 
 /**
  * The issue's comments, oldest first, below the description, and the comment box under them
@@ -127,11 +129,19 @@ const CommentItem = memo(function CommentItem({
       <div className="comment-head">
         <Avatar assignee={{ login: c.author_login, avatar_url: c.author_avatar_url }} size={18} />
         <span className="comment-author">{c.author_login}</span>
-        <time className="secondary" dateTime={c.created_at} title={c.created_at}>
-          {longDate(c.created_at)}
-        </time>
+        <Tooltip label={c.created_at}>
+          {(trigger) => (
+            <time className="secondary" dateTime={c.created_at} {...trigger}>
+              {longDate(c.created_at)}
+            </time>
+          )}
+        </Tooltip>
         {note !== null && (
-          <span className={`write-mark ${note.kind}`} role="img" aria-label={note.text} title={note.text} />
+          <Tooltip label={note.text}>
+            {(trigger) => (
+              <span className={`write-mark ${note.kind}`} role="img" aria-label={note.text} {...trigger} />
+            )}
+          </Tooltip>
         )}
         {own && mode === "view" && (
           <span className="comment-actions">
@@ -180,6 +190,7 @@ function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (body
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
+  const editHints = useFocusHints([hint("save", "box.post"), hint("cancel", "box.leave")]);
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     const action = boxAction(e);
     if (action === null) return;
@@ -194,12 +205,12 @@ function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (body
         ref={input}
         className="comment-input"
         aria-label="Edit comment"
+        {...editHints}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={onKeyDown}
       />
       <div className="comment-compose-foot">
-        <Keys action="save" />
         <button type="button" className="button tertiary" onClick={onCancel}>
           Cancel
         </button>
@@ -221,7 +232,7 @@ function ConfirmDelete({ onDelete, onCancel }: { onDelete: () => void; onCancel:
       role="group"
       aria-label="Delete this comment?"
       onKeyDown={(e) => {
-        if (e.key !== "Escape") return;
+        if (!pressed(e, "dialog.cancel")) return;
         e.preventDefault();
         e.stopPropagation();
         onCancel();
@@ -328,6 +339,7 @@ function CommentBox({
       save();
     });
   };
+  const boxHints = useFocusHints([hint("comment", "box.post"), hint("leave", "box.leave")]);
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     const action = boxAction(e);
     if (action === null) return;
@@ -348,7 +360,8 @@ function CommentBox({
           <textarea
             className="comment-input"
             aria-label="Comment"
-            aria-keyshortcuts="R"
+            aria-keyshortcuts={ariaKeys("detail.comment")}
+            {...boxHints}
             placeholder="Leave a comment..."
             value={text}
             onChange={(e) => {
@@ -358,7 +371,6 @@ function CommentBox({
             onKeyDown={onKeyDown}
           />
           <div className="comment-compose-foot">
-            <Keys action="comment" />
             <button type="button" className="button secondary" disabled={text.trim() === ""} onClick={post}>
               Comment
             </button>
@@ -371,15 +383,6 @@ function CommentBox({
         )}
       </div>
     </div>
-  );
-}
-
-function Keys({ action }: { action: string }) {
-  return (
-    <span className="comment-keys secondary">
-      <kbd className="key">{MODIFIER}</kbd>
-      <kbd className="key">Enter</kbd> {action} <kbd className="key">Esc</kbd> {action === "comment" ? "leave" : "cancel"}
-    </span>
   );
 }
 

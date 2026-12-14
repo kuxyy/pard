@@ -54,11 +54,6 @@
   color: var(--text-secondary);
 }
 
-.actions-header .button .key + .key,
-.actions-dispatch-form .button .key + .key {
-  margin-left: -3px;
-}
-
 .actions-layout {
   display: grid;
   grid-template-columns: 220px minmax(280px, 1fr) minmax(360px, 1.3fr);
@@ -75,10 +70,6 @@
 
   .actions-header {
     flex-wrap: wrap;
-  }
-
-  .actions-hint {
-    display: none;
   }
 
   .actions-layout {

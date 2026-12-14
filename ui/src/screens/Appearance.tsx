@@ -27,6 +27,9 @@ import {
   type UserThemeView,
 } from "../themes/appearance.ts";
 import "./Appearance.css";
+import { KeyHints } from "../shortcuts/Keys.tsx";
+import { hint } from "../shortcuts/hint-store.ts";
+import { pressed } from "../shortcuts/registry.ts";
 
 export interface AppearanceProps {
   /** Whether the modal is currently open. When `false`, nothing is rendered. */
@@ -333,7 +336,7 @@ function OpenAppearance({
   const onKeyDown = (e: KeyboardEvent) => {
     e.stopPropagation();
 
-    if (e.key === "Escape") {
+    if (pressed(e, "dialog.cancel")) {
       e.preventDefault();
       if (mode.kind === "main") {
         cancelModal();
@@ -343,23 +346,24 @@ function OpenAppearance({
       return;
     }
 
-    if (e.key === "Tab") {
+    if (pressed(e, "dialog.next", "dialog.previous")) {
+      const backwards = pressed(e, "dialog.previous");
       const focusables = getFocusableElements(dialogRef.current);
       if (focusables.length === 0) return;
       const first = focusables[0] as HTMLElement;
       const last = focusables[focusables.length - 1] as HTMLElement;
       const active = document.activeElement;
-      if (e.shiftKey && (active === first || !dialogRef.current?.contains(active))) {
+      if (backwards && (active === first || !dialogRef.current?.contains(active))) {
         e.preventDefault();
         last.focus();
-      } else if (!e.shiftKey && active === last) {
+      } else if (!backwards && active === last) {
         e.preventDefault();
         first.focus();
       }
       return;
     }
 
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    if (pressed(e, "appearance.save")) {
       e.preventDefault();
       if (mode.kind === "main") {
         void handleSave();
@@ -399,9 +403,6 @@ function OpenAppearance({
       ),
     })).filter((g) => g.tokens.length > 0);
   }, [tokenFilter]);
-
-  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform);
-  const modKey = isMac ? "⌘" : "Ctrl";
 
   return (
     <div className="appearance-backdrop">
@@ -973,14 +974,14 @@ function OpenAppearance({
 
         <footer className="appearance-footer">
           <div className="appearance-footer-hints" aria-hidden="true">
-            <span className="appearance-footer-hint">
-              <kbd className="appearance-key">Esc</kbd> {mode.kind === "main" ? "cancel" : "back"}
-            </span>
-            <span className="appearance-footer-hint">
-              <kbd className="appearance-key">{modKey}</kbd>
-              <kbd className="appearance-key">Enter</kbd>{" "}
-              {mode.kind === "main" ? "save" : mode.kind === "edit" ? "apply" : "import"}
-            </span>
+            <KeyHints
+              hints={[
+                hint(mode.kind === "main" ? "cancel" : "back", "dialog.cancel"),
+                hint(mode.kind === "main" ? "save" : mode.kind === "edit" ? "apply" : "import", "appearance.save"),
+              ]}
+              className="appearance-footer-hint"
+              chipClassName="appearance-key"
+            />
           </div>
 
           <div className="appearance-footer-buttons">

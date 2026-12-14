@@ -18,5 +18,7 @@ export default defineConfig({
     // parallel browser workers never contend for CPU or Vite during measurements (issue #25).
     { name: "perf", testMatch: "perf.spec.ts", dependencies: ["ui"], fullyParallel: false },
   ],
-  webServer: { command: `npm run dev -- --port ${port}`, url, reuseExistingServer: false },
+  // `--bypass-lock` lets Playwright start its own Vite on `port` even while `tauri dev` runs on
+  // 1420 in the same worktree (Vite 8 `vite:command-lock`).
+  webServer: { command: `npm run dev -- --port ${port} --bypass-lock`, url, reuseExistingServer: false },
 });

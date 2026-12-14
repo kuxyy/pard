@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { editorAction } from "./issue-edit.ts";
+import { Tooltip } from "./Tooltip.tsx";
+import { chips } from "../shortcuts/registry.ts";
 
 interface Props {
   /** The texts the editor starts with. */
@@ -119,24 +121,39 @@ export function IssueEditor({
         <div className="editor-ask" role="alertdialog" aria-label={discardText}>
           <span>{discardText}</span>
           <span className="spacer" />
-          <button type="button" className="button tertiary" onClick={keepEditing}>
-            Keep editing <kbd className="key">Esc</kbd>
-          </button>
-          <button ref={discard} type="button" className="button secondary" onClick={onCancel}>
-            Discard <kbd className="key">Enter</kbd>
-          </button>
+          <Tooltip label="Keep editing" keys={chips("editor.cancel")}>
+            {(trigger) => (
+              <button type="button" className="button tertiary" onClick={keepEditing} {...trigger}>
+                Keep editing
+              </button>
+            )}
+          </Tooltip>
+          <Tooltip label="Discard" keys={chips("dialog.confirm")}>
+            {(trigger) => (
+              <button ref={discard} type="button" className="button secondary" onClick={onCancel} {...trigger}>
+                Discard
+              </button>
+            )}
+          </Tooltip>
         </div>
       ) : (
         <div className="editor-actions">
           {footer}
           <span className="spacer" />
-          <button type="button" className="button tertiary" onClick={() => (changed(title, body) ? setAsking(true) : onCancel())}>
-            Cancel <kbd className="key">Esc</kbd>
-          </button>
-          <button type="button" className="button primary" onClick={save}>
-            {saveText} <kbd className="key">Ctrl</kbd>
-            <kbd className="key">Enter</kbd>
-          </button>
+          <Tooltip label="Cancel" keys={chips("editor.cancel")}>
+            {(trigger) => (
+              <button type="button" className="button tertiary" onClick={() => (changed(title, body) ? setAsking(true) : onCancel())} {...trigger}>
+                Cancel
+              </button>
+            )}
+          </Tooltip>
+          <Tooltip label={saveText} keys={chips("editor.save")}>
+            {(trigger) => (
+              <button type="button" className="button primary" onClick={save} {...trigger}>
+                {saveText}
+              </button>
+            )}
+          </Tooltip>
         </div>
       )}
     </div>

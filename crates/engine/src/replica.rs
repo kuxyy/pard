@@ -897,6 +897,41 @@ pub(crate) fn apply_project(cache: &Writer, project: RemoteProject) -> Result<Ch
     })
 }
 
+/// Replaces only the workflows of each Project already in the cache (Issue #35). A Project whose
+/// workflows are the same, or that was never read, is left alone; only those that differ come
+/// back as changed.
+pub(crate) fn apply_project_workflows(
+    cache: &Writer,
+    read: Vec<(String, Vec<ProjectWorkflow>)>,
+) -> Result<Changed, DbError> {
+    cache.call(move |c| {
+        let tx = c.transaction()?;
+        let mut changed = Changed::default();
+        for (id, workflows) in read {
+            let stored: Option<String> = tx
+                .query_row("SELECT workflows FROM project WHERE id = ?1", [&id], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            let Some(stored) = stored else {
+                continue;
+            };
+            let same = serde_json::from_str::<Vec<ProjectWorkflow>>(&stored)
+                .is_ok_and(|stored| stored == workflows);
+            if same {
+                continue;
+            }
+            tx.execute(
+                "UPDATE project SET workflows = ?2 WHERE id = ?1",
+                params![id, to_json(&workflows)?],
+            )?;
+            changed.projects.push(id);
+        }
+        tx.commit()?;
+        Ok(changed)
+    })
+}
+
 /// A Project's title and fields as last read, or `None` if they were never read.
 pub(crate) fn read_project(conn: &Connection, id: &str) -> rusqlite::Result<Option<RemoteProject>> {
     let row: Option<(String, String, String, String)> = conn

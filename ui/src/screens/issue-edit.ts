@@ -1,5 +1,6 @@
 import type { IssueStateView } from "../ipc/bindings.ts";
 import { isNew, issueByKey, type Issue, type Store } from "../store/store.ts";
+import { pressed, type KeyPress } from "../shortcuts/registry.ts";
 
 // Editing an issue's title and body, and closing or reopening it (docs/prd.md › Keyboard: E).
 // Pure: the editor only renders what these functions return. Plain Markdown text for now; the
@@ -9,15 +10,9 @@ import { isNew, issueByKey, type Issue, type Store } from "../store/store.ts";
 export type EditorAction = "save" | "cancel";
 
 /** `Ctrl+Enter` (`Cmd+Enter` on macOS) saves; `Esc` cancels. */
-export function editorAction(e: {
-  key: string;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  altKey: boolean;
-  shiftKey: boolean;
-}): EditorAction | null {
-  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) return "save";
-  if (e.key === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey) return "cancel";
+export function editorAction(e: KeyPress): EditorAction | null {
+  if (pressed(e, "editor.save")) return "save";
+  if (pressed(e, "editor.cancel")) return "cancel";
   return null;
 }
 

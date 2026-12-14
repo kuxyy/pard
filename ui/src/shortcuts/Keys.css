@@ -1,0 +1,31 @@
+/* The footer's hint bar (docs/design.md › Hint bar): one line under the page, cut when narrow. */
+.hint-bar {
+  display: flex;
+  flex: none;
+  gap: 16px;
+  align-items: center;
+  height: 28px;
+  padding: 0 32px;
+  overflow: hidden;
+  border-top: 0.5px solid var(--border-default);
+  background: var(--bg-app);
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.hint-bar .key + .key {
+  margin-left: 4px;
+}
+
+/* The first setup of the sources has no shell: the screen's own padding is around the bar. */
+.screen > .hint-bar {
+  padding: 0;
+  border-top: 0;
+}
+
+@media (max-width: 960px) {
+  .hint-bar {
+    padding: 0 16px;
+  }
+}

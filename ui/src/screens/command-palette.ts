@@ -2,6 +2,7 @@
 // Pure logic with no DOM or Tauri dependencies; wired to the app via typed callbacks.
 
 import type { PriorityIconsView } from "../ipc/bindings.ts";
+import { chips, keyText } from "../shortcuts/registry.ts";
 
 /** Which screen is currently visible behind the palette. */
 export type PaletteScreen = "list" | "detail" | "sources" | "board";
@@ -72,6 +73,7 @@ export interface CommandPaletteActions {
   onGoToBoard?: () => void;
   onGoToReleases?: () => void;
   onGoToSources?: () => void;
+  onSyncNow?: () => void;
   onBackToList?: () => void;
   onNextIssue?: () => void;
   onPreviousIssue?: () => void;
@@ -162,20 +164,6 @@ function pluralIssues(n: number): string {
   return `${n} ${n === 1 ? "issue" : "issues"}`;
 }
 
-/**
- * Returns true when a keyboard event is the global palette shortcut (`Ctrl+K` or `Cmd+K`).
- * Ignores events with `Alt` pressed so OS/layout chords are left alone.
- */
-export function isPaletteShortcut(e: {
-  key: string;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  altKey: boolean;
-  shiftKey?: boolean;
-}): boolean {
-  return (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k";
-}
-
 /** Formats shortcut key chips for search matching and screen-reader announcements. */
 export function formatShortcut(keys: readonly string[] | undefined): string {
   if (!keys || keys.length === 0) return "";
@@ -218,7 +206,7 @@ export function buildCommands(
         id: "bulk-status",
         group: "bulk",
         label: `Change status for ${scope}`,
-        shortcut: ["S"],
+        shortcut: chips("list.status"),
         keywords: ["bulk", "status", "state", "workflow", "set", "column"],
         icon: "status",
         disabled: actions.onChangeStatus === undefined,
@@ -228,7 +216,7 @@ export function buildCommands(
         id: "bulk-priority",
         group: "bulk",
         label: `Change priority for ${scope}`,
-        shortcut: ["P"],
+        shortcut: chips("list.priority"),
         keywords: ["bulk", "priority", "urgent", "high", "medium", "low"],
         icon: "priority",
         disabled: actions.onChangePriority === undefined,
@@ -238,7 +226,7 @@ export function buildCommands(
         id: "bulk-labels",
         group: "bulk",
         label: `Change labels for ${scope}`,
-        shortcut: ["L"],
+        shortcut: chips("list.labels"),
         keywords: ["bulk", "label", "labels", "tag", "tags"],
         icon: "label",
         disabled: actions.onChangeLabels === undefined,
@@ -249,7 +237,7 @@ export function buildCommands(
         id: "bulk-assignees",
         group: "bulk",
         label: `Assign ${scope}`,
-        shortcut: ["A"],
+        shortcut: chips("list.assignees"),
         keywords: ["bulk", "assign", "assignee", "assignees", "owner"],
         icon: "assignee",
         disabled: actions.onChangeAssignees === undefined,
@@ -260,7 +248,7 @@ export function buildCommands(
         id: "bulk-close",
         group: "bulk",
         label: `Close ${scope}`,
-        shortcut: ["Shift", "C"],
+        shortcut: chips("list.toggleState"),
         keywords: ["bulk", "close", "done", "complete"],
         icon: "close-issue",
         disabled: actions.onBulkCloseIssues === undefined,
@@ -280,7 +268,7 @@ export function buildCommands(
         group: "bulk",
         label: "Clear selection",
         subtitle: scope,
-        shortcut: ["Esc"],
+        shortcut: chips("list.clearSelection"),
         keywords: ["bulk", "clear", "deselect", "unselect", "selection"],
         icon: "clear-selection",
         disabled: actions.onClearSelection === undefined,
@@ -294,7 +282,7 @@ export function buildCommands(
     id: "issue-create",
     group: "issue",
     label: "Create new issue",
-    shortcut: ["C"],
+    shortcut: chips("list.create"),
     keywords: ["new", "add", "issue", "create", "task"],
     icon: "plus",
     disabled: actions.onCreateIssue === undefined,
@@ -308,7 +296,7 @@ export function buildCommands(
         id: "issue-status",
         group: "issue",
         label: "Change status",
-        shortcut: ["S"],
+        shortcut: chips("list.status"),
         keywords: ["status", "workflow", "backlog", "todo", "progress", "done"],
         icon: "status",
         disabled: issueTarget === null || actions.onChangeStatus === undefined,
@@ -320,7 +308,7 @@ export function buildCommands(
         id: "issue-priority",
         group: "issue",
         label: "Change priority",
-        shortcut: ["P"],
+        shortcut: chips("list.priority"),
         keywords: ["priority", "urgent", "high", "medium", "low"],
         icon: "priority",
         disabled: issueTarget === null || actions.onChangePriority === undefined,
@@ -332,7 +320,7 @@ export function buildCommands(
         id: "issue-labels",
         group: "issue",
         label: "Change labels",
-        shortcut: ["L"],
+        shortcut: chips("list.labels"),
         keywords: ["label", "labels", "tag", "tags"],
         icon: "label",
         disabled: issueTarget === null || actions.onChangeLabels === undefined,
@@ -345,7 +333,7 @@ export function buildCommands(
         id: "issue-assignees",
         group: "issue",
         label: "Assign issue",
-        shortcut: ["A"],
+        shortcut: chips("list.assignees"),
         keywords: ["assign", "assignee", "assignees", "person", "owner"],
         icon: "assignee",
         disabled: issueTarget === null || actions.onChangeAssignees === undefined,
@@ -362,7 +350,7 @@ export function buildCommands(
       id: "issue-open",
       group: "issue",
       label: "Open issue",
-      shortcut: ["Enter"],
+      shortcut: chips("list.open"),
       keywords: ["open", "view", "detail", "inspect"],
       icon: "open",
       disabled: !hasIssue || actions.onOpenIssue === undefined,
@@ -377,7 +365,7 @@ export function buildCommands(
       id: "issue-edit",
       group: "issue",
       label: "Edit issue",
-      shortcut: ["E"],
+      shortcut: chips("list.edit"),
       keywords: ["edit", "title", "description", "markdown", "rename"],
       icon: "edit",
       disabled: !hasIssue || actions.onEditIssue === undefined,
@@ -389,7 +377,7 @@ export function buildCommands(
       id: "issue-toggle-state",
       group: "issue",
       label: activeIssueState === "CLOSED" ? "Reopen issue" : "Close issue",
-      shortcut: ["Shift", "C"],
+      shortcut: chips("list.toggleState"),
       keywords: activeIssueState === "CLOSED" ? ["reopen", "open", "state"] : ["close", "done", "state"],
       icon: activeIssueState === "CLOSED" ? "reopen-issue" : "close-issue",
       disabled: !hasIssue || actions.onToggleIssueState === undefined,
@@ -401,7 +389,7 @@ export function buildCommands(
       id: "issue-comment",
       group: "issue",
       label: "Add comment",
-      shortcut: ["R"],
+      shortcut: chips("detail.comment"),
       keywords: ["comment", "reply", "note", "write"],
       icon: "comment",
       disabled: !hasIssue || actions.onCommentIssue === undefined,
@@ -417,7 +405,7 @@ export function buildCommands(
         id: "issue-select",
         group: "issue",
         label: "Toggle issue selection",
-        shortcut: ["X"],
+        shortcut: chips("list.toggleSelect"),
         keywords: ["select", "check", "bulk", "toggle", "mark"],
         icon: "select",
         disabled: !hasIssue || actions.onToggleSelectIssue === undefined,
@@ -445,7 +433,7 @@ export function buildCommands(
         group: "issue",
         label: "Retry refused issue",
         subtitle: activeIssueKey,
-        shortcut: ["Enter"],
+        shortcut: chips("detail.reopen"),
         keywords: ["refused", "retry", "reopen", "form", "fix"],
         icon: "retry",
         disabled: actions.onReopenRefusedIssue === undefined,
@@ -456,7 +444,7 @@ export function buildCommands(
         group: "issue",
         label: "Discard refused issue",
         subtitle: activeIssueKey,
-        shortcut: ["Delete"],
+        shortcut: chips("list.discard"),
         keywords: ["refused", "discard", "delete", "remove", "drop"],
         icon: "discard",
         disabled: actions.onDiscardRefusedIssue === undefined,
@@ -471,7 +459,7 @@ export function buildCommands(
       id: "nav-back",
       group: "navigation",
       label: "Back to issue list",
-      shortcut: ["Esc"],
+      shortcut: chips("detail.back"),
       keywords: ["back", "list", "close detail", "return"],
       icon: "back",
       disabled: actions.onBackToList === undefined,
@@ -484,8 +472,8 @@ export function buildCommands(
       id: "nav-issues",
       group: "navigation",
       label: "Go to issues",
-      shortcut: ["G", "I"],
-      keywords: ["issues", "list", "home", "go"],
+      shortcut: chips("go.issues"),
+      keywords: ["issues", "list", "home", "go", chips("go.list").join(" ").toLowerCase()],
       icon: "issues",
       disabled: actions.onGoToIssues === undefined,
       run: () => actions.onGoToIssues?.(),
@@ -494,7 +482,7 @@ export function buildCommands(
       id: "nav-board",
       group: "navigation",
       label: "Go to board",
-      shortcut: ["G", "B"],
+      shortcut: chips("go.board"),
       keywords: ["board", "kanban", "columns", "view", "go"],
       icon: "board",
       disabled: actions.onGoToBoard === undefined,
@@ -505,7 +493,7 @@ export function buildCommands(
       id: "nav-releases",
       group: "navigation",
       label: "Go to releases",
-      shortcut: ["G", "R"],
+      shortcut: chips("go.releases"),
       keywords: ["releases", "tags", "changelog", "draft", "publish", "version", "go"],
       icon: "sources",
       disabled: actions.onGoToReleases === undefined,
@@ -515,11 +503,21 @@ export function buildCommands(
       id: "nav-sources",
       group: "navigation",
       label: "Go to sources",
-      shortcut: ["G", "S"],
-      keywords: ["sources", "repositories", "projects", "settings", "sync", "ctrl+,"],
+      shortcut: chips("go.sources"),
+      keywords: ["sources", "repositories", "projects", "settings", "sync", keyText("app.sources").toLowerCase()],
       icon: "sources",
       disabled: actions.onGoToSources === undefined,
       run: () => actions.onGoToSources?.(),
+    },
+    {
+      id: "nav-sync-now",
+      group: "navigation",
+      label: "Sync now",
+      shortcut: chips("app.sync"),
+      keywords: ["sync", "refresh", "reload", "fetch", "update", "github", keyText("app.sync").toLowerCase()],
+      icon: "retry",
+      disabled: actions.onSyncNow === undefined,
+      run: () => actions.onSyncNow?.(),
     },
   );
 
@@ -529,7 +527,7 @@ export function buildCommands(
         id: "nav-next",
         group: "navigation",
         label: "Next issue",
-        shortcut: ["J"],
+        shortcut: chips("list.down"),
         keywords: ["next", "down", "move", "navigate"],
         icon: "arrow-down",
         disabled: actions.onNextIssue === undefined,
@@ -539,7 +537,7 @@ export function buildCommands(
         id: "nav-previous",
         group: "navigation",
         label: "Previous issue",
-        shortcut: ["K"],
+        shortcut: chips("list.up"),
         keywords: ["previous", "prev", "up", "move", "navigate"],
         icon: "arrow-up",
         disabled: actions.onPreviousIssue === undefined,
@@ -553,7 +551,7 @@ export function buildCommands(
       id: "nav-search",
       group: "navigation",
       label: "Search issues",
-      shortcut: ["/"],
+      shortcut: chips("list.search"),
       keywords: ["search", "find", "filter", "text", "query"],
       icon: "search",
       disabled: actions.onFocusSearch === undefined,
@@ -575,7 +573,7 @@ export function buildCommands(
         cmds.push({
           id: `board-move-${side}`, group: isBulk ? "bulk" : "issue", icon: "board",
           label: `Move ${isBulk ? pluralIssues(selectedCount) : "card"} ${side}`,
-          keywords: ["move", side, "column"], shortcut: [step === 1 ? "]" : "["],
+          keywords: ["move", side, "column"], shortcut: chips(step === 1 ? "list.moveRight" : "list.moveLeft"),
           disabled: !hasIssue, run: () => actions.onMoveCard?.(step),
         });
       }

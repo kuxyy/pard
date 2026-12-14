@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, PENDING, projectView, tokenRgb, snap } from "./tauri-mock.ts";
+import { expectHint } from "./tooltip.ts";
+import { expectSyncInfo } from "./sync-info.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -157,7 +159,7 @@ test("sources already chosen start checked", async ({ page }) => {
   await signedIn(page, { repos: ["kuxyy/notes"], projects: [{ id: "PVT_roadmap", title: "Roadmap" }] });
   await page.goto("/");
   // Sources exist, so the app opens on the main screen; Ctrl+, opens the picker.
-  await expect(page.getByText("Syncing 1 repository and 1 Project.")).toBeVisible();
+  await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
   await page.keyboard.press("Control+Comma");
   await expect(option(page, "kuxyy/notes")).toHaveAttribute("aria-selected", "true");
   await expect(option(page, "Roadmap")).toHaveAttribute("aria-selected", "true");
@@ -165,7 +167,7 @@ test("sources already chosen start checked", async ({ page }) => {
   await expect(page.getByText("2 chosen")).toBeVisible();
 
   await page.keyboard.press("Escape");
-  await expect(page.getByText("Syncing 1 repository and 1 Project.")).toBeVisible();
+  await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
   expect(await calls(page, "set_sources")).toHaveLength(0);
 });
 
@@ -205,7 +207,7 @@ test("Space toggles with the keyboard and Enter saves exactly what was checked",
   await snap(page, "test-results/sources-chosen.png");
 
   await page.keyboard.press("Enter");
-  await expect(page.getByText("Syncing 1 repository and 1 Project.")).toBeVisible();
+  await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
   expect(await calls(page, "set_sources")).toEqual([
     {
       cmd: "set_sources",
@@ -229,7 +231,7 @@ test("a failed list shows the problem and retry loads it", async ({ page }) => {
 test("the main screen shows the sync spend, failures and changed ids", async ({ page }) => {
   await signedIn(page, { repos: ["kuxyy/pard", "kuxyy/notes"], projects: [] });
   await page.goto("/");
-  await expect(page.getByText("Waiting for the first read.")).toBeVisible();
+  await expectSyncInfo(page, "Waiting for the first read.");
 
   await emit(page, "sync-status", {
     rest_requests: 3,
@@ -239,10 +241,15 @@ test("the main screen shows the sync spend, failures and changed ids", async ({ 
   await emit(page, "changed", { entity: "Issues", ids: ["I_1", "I_2"] });
   await emit(page, "changed", { entity: "Links", ids: ["I_3"] });
 
-  await expect(page.getByText("Syncing 2 repositories and 0 Projects.")).toBeVisible();
-  await expect(page.getByText("Last read: 3 REST requests, 2 GraphQL points.")).toBeVisible();
+  await expectSyncInfo(page, "Syncing 2 repositories and 0 Projects.");
+  await expectSyncInfo(page, "Last read: 3 REST requests, 2 GraphQL points.");
+  // The failure is told in the sidebar's card, and listed in the sync info.
+  const card = page.getByRole("alert");
+  await expect(card).toContainText("1 read failed");
+  await expect(card).toContainText("issues of kuxyy/notes: not found");
+  await page.getByRole("button", { name: "Sync status" }).hover();
   await expect(page.getByRole("list", { name: "Failed reads" })).toHaveText("issues of kuxyy/notes: not found");
-  await expect(page.getByText("3 ids changed since start.")).toBeVisible();
+  await expectSyncInfo(page, "3 ids changed since start.");
   await snap(page, "test-results/main.png");
 
   await page.getByRole("button", { name: "Sign out" }).click();
@@ -253,7 +260,7 @@ test("the main screen shows the sync spend, failures and changed ids", async ({ 
 test("the main screen shows the initial read of each source, then the normal status", async ({ page }) => {
   await signedIn(page, { repos: ["kuxyy/pard"], projects: [{ id: "PVT_roadmap", title: "Roadmap" }] });
   await page.goto("/");
-  await expect(page.getByText("Waiting for the first read.")).toBeVisible();
+  await expectSyncInfo(page, "Waiting for the first read.");
 
   const reading = [
     { what: "issues of kuxyy/pard", phase: "Done", pages: 3, pages_total: 3, items: 250 },
@@ -292,7 +299,7 @@ test("the main screen shows the initial read of each source, then the normal sta
   });
   await emit(page, "sync-status", { rest_requests: 6, graphql_points: 8, failures: [] });
   await expect(list).toHaveCount(0);
-  await expect(page.getByText("Last read: 6 REST requests, 8 GraphQL points.")).toBeVisible();
+  await expectSyncInfo(page, "Last read: 6 REST requests, 8 GraphQL points.");
 });
 
 test("with no issue after the read, the list says so in the middle and opens the sources", async ({ page }) => {
@@ -314,23 +321,23 @@ test("the store loads after sign-in and follows changed events", async ({ page }
   await signedIn(page, { repos: ["kuxyy/pard"], projects: [] });
   await answerBeforeLoad(page, "snapshot", { issues: [issueView(1), issueView(2)], project_items: [], projects: [] });
   await page.goto("/");
-  await expect(page.getByText("2 issues loaded.")).toBeVisible();
+  await expectSyncInfo(page, "2 issues loaded.");
   expect(await calls(page, "snapshot")).toHaveLength(1);
 
   await answer(page, "fetch", { issues: [issueView(3)], project_items: [], projects: [] });
   await emit(page, "changed", { entity: "Issues", ids: ["I_3"] });
-  await expect(page.getByText("3 issues loaded.")).toBeVisible();
+  await expectSyncInfo(page, "3 issues loaded.");
   expect(await calls(page, "fetch")).toEqual([{ cmd: "fetch", args: { entity: "Issues", ids: ["I_3"] } }]);
 
   // An id the engine no longer returns is dropped.
   await answer(page, "fetch", EMPTY_SNAPSHOT);
   await emit(page, "changed", { entity: "Issues", ids: ["I_1"] });
-  await expect(page.getByText("2 issues loaded.")).toBeVisible();
+  await expectSyncInfo(page, "2 issues loaded.");
 
   // A visit to the sources that changes nothing keeps the store; new sources load it again.
   await page.keyboard.press("Control+Comma");
   await page.keyboard.press("Escape");
-  await expect(page.getByText("2 issues loaded.")).toBeVisible();
+  await expectSyncInfo(page, "2 issues loaded.");
   expect(await calls(page, "snapshot")).toHaveLength(1);
   await page.keyboard.press("Control+Comma");
   await page.getByRole("listbox", { name: "Sources" }).focus();
@@ -339,8 +346,8 @@ test("the store loads after sign-in and follows changed events", async ({ page }
   // The default path also creates a Project for the chosen repositories; not this time.
   await page.getByRole("checkbox", { name: "Create a Project for these repositories" }).uncheck();
   await page.keyboard.press("Enter");
-  await expect(page.getByText("Syncing 2 repositories and 0 Projects.")).toBeVisible();
-  await expect(page.getByText("2 issues loaded.")).toBeVisible();
+  await expectSyncInfo(page, "Syncing 2 repositories and 0 Projects.");
+  await expectSyncInfo(page, "2 issues loaded.");
   expect(await calls(page, "snapshot")).toHaveLength(2);
 });
 
@@ -349,7 +356,7 @@ test("a failed snapshot is shown on the main screen", async ({ page }) => {
   await answerBeforeLoad(page, "snapshot", failure("cache.db is unreadable"));
   await page.goto("/");
   await expect(page.getByRole("alert")).toHaveText("cache.db is unreadable");
-  await expect(page.getByText("Loading issues…")).toBeVisible();
+  await expectSyncInfo(page, "Loading issues…");
 });
 
 const PT = projectView("PVT_pt", "teste marco 0", {
@@ -396,7 +403,7 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
     fetch: EMPTY_SNAPSHOT,
   });
   await page.goto("/");
-  await expect(page.getByText("Syncing 1 repository and 2 Projects.")).toBeVisible();
+  await expectSyncInfo(page, "Syncing 1 repository and 2 Projects.");
   await page.keyboard.press("Control+Comma");
   const list = page.getByRole("listbox", { name: "Sources" });
   await expect(list).toBeFocused();
@@ -408,7 +415,7 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
     "Status: Status · Priority: not found Add it · Cycle: not found Add it · Estimate: not found Add it · Auto-add: on · Initial status: Project default",
   );
   const missing = plain.getByRole("button", { name: "Priority: not found" });
-  await expect(missing).toHaveAttribute("title", /No field plays priority in this Project\..*saving works without it/);
+  await expectHint(page, missing, /No field plays priority in this Project\..*saving works without it/);
   // A Project checked now has no fields read yet: a quiet note, no line.
   await option(page, "Roadmap").click();
   await expect(option(page, "Roadmap")).toHaveAttribute("aria-selected", "true");
@@ -476,7 +483,7 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
 
   // The list keeps its keys, and Enter saves with every chosen Project's title.
   await page.keyboard.press("Enter");
-  await expect(page.getByText("Syncing 1 repository and 3 Projects.")).toBeVisible();
+  await expectSyncInfo(page, "Syncing 1 repository and 3 Projects.");
   expect((await calls(page, "set_sources")).map((c) => c.args)).toEqual([
     {
       sources: {
@@ -505,7 +512,7 @@ test("a mapping the engine refuses is shown and the line goes back to what it wa
     set_project_mapping: failure("state.db is locked"),
   });
   await page.goto("/");
-  await expect(page.getByText("Syncing 0 repositories and 1 Project.")).toBeVisible();
+  await expectSyncInfo(page, "Syncing 0 repositories and 1 Project.");
   await page.keyboard.press("Control+Comma");
   const pt = page.getByRole("group", { name: "Fields of teste marco 0" });
   await pt.getByRole("button", { name: "Priority: Prioridade" }).click();

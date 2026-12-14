@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { goKey } from "./keys.ts";
+import { goKey } from "./go.ts";
 
 const press = (key: string, extra: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean }> = {}) => ({
   key,
@@ -19,6 +19,8 @@ test("G then I jumps to the issue list, G then P to the pull requests, G then S 
   assert.deepEqual(goKey(true, press("p"), false), { pending: false, jump: "prs", consumed: true });
   assert.deepEqual(goKey(true, press("S"), false), { pending: false, jump: "sources", consumed: true });
   assert.deepEqual(goKey(true, press("n"), false), { pending: false, jump: "inbox", consumed: true });
+  // G L is the list too: the same as G I.
+  assert.deepEqual(goKey(true, press("l"), false), { pending: false, jump: "issues", consumed: true });
   // Shift on its way to a capital letter keeps the G waiting.
   assert.deepEqual(goKey(true, press("Shift"), false), { pending: true, jump: null, consumed: false });
 });

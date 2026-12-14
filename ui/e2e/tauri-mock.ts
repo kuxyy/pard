@@ -33,10 +33,12 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   post_comment: null,
   edit_comment: true,
   delete_comment: true,
-  // A new Project and a field added to one: queued; the workflows page opened.
+  // A new Project and a field added to one: queued; the workflows page opened, and the
+  // Projects' workflows asked to be read again.
   create_project: null,
   add_project_field: null,
   open_workflows: null,
+  refresh_project_workflows: null,
   // pard's auto-add per Project, and the first-setup default of "Create a Project".
   set_auto_add: null,
   set_initial_status: null,
@@ -63,6 +65,8 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   // Pull requests: the engine told what is on screen and who the agents are; no detail read yet;
   // empty drafts; writes queued.
   set_visible_prs: null,
+  // "Sync now": the engine's probes made due; nothing comes back.
+  refresh_now: null,
   set_known_agents: null,
   pr_detail: null,
   request_pr_detail: null,

@@ -65,7 +65,7 @@ ui/src/
   components/  shared pieces (follow docs/design.md)
   themes/      semantic tokens and built-in themes (JSON)
   icons/       SVG icons (see docs/design.md#icons)
-  keys.ts      every key binding in one place
+  shortcuts/   every key binding, and the only code that reads or draws keys
 scripts/proof/ proofs against the real API
 ```
 

@@ -9,8 +9,7 @@ import {
 import { problemText, useEvent } from "../ipc/use-event.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
 import type { PullRequest } from "../store/store.ts";
-import { isTyping } from "../keys.ts";
-import { modifierLabel } from "./comment-write.ts";
+import { isTyping } from "../shortcuts/go.ts";
 import { longDate } from "./issue-detail.ts";
 import { checkSummary, reviewSummary } from "./pr-list.ts";
 import {
@@ -33,12 +32,15 @@ import {
   type SentWrite,
   type WriteItem,
 } from "./pr-detail.ts";
+import { Tooltip } from "./Tooltip.tsx";
+import { useFocusHints, useHints } from "../shortcuts/Keys.tsx";
+import { hint } from "../shortcuts/hint-store.ts";
+import { ariaKeys, chips, pressed } from "../shortcuts/registry.ts";
 
 type Detail = PullRequestDetailView_Serialize;
 
 const COLLECTIONS: readonly PrDetailCollectionView[] = ["Checks", "Reviews", "Comments", "Files", "Timeline"];
 const DRAFT_SAVE_MS = 400;
-const MODIFIER = modifierLabel(typeof navigator === "undefined" ? "" : navigator.platform);
 
 interface Props {
   pr: PullRequest;
@@ -176,15 +178,20 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
       .catch((e: unknown) => setProblem(problemText(e)));
   };
 
+  useHints("over", [
+    hint("comment", "pr.comment"),
+    hint("review", "pr.review"),
+    hint("merge", "pr.merge"),
+    hint("back", "pr.back"),
+  ]);
   const onKey = (e: KeyboardEvent) => {
-    if (keysOff || confirming || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
-    const key = e.key.toLowerCase();
-    if (e.key === "Escape") onBack();
-    else if (key === "r" && !e.shiftKey) setBox("comment");
-    else if (key === "v") setBox("review");
-    else if (key === "d") toggleDraft();
-    else if (key === "t") retry();
-    else if (key === "m") {
+    if (keysOff || confirming || isTyping(e.target)) return;
+    if (pressed(e, "pr.back")) onBack();
+    else if (pressed(e, "pr.comment")) setBox("comment");
+    else if (pressed(e, "pr.review")) setBox("review");
+    else if (pressed(e, "pr.draft")) toggleDraft();
+    else if (pressed(e, "pr.retry")) retry();
+    else if (pressed(e, "pr.merge")) {
       const why = mergeProblem(pr);
       if (why === null) setConfirming(true);
       else setProblem(why);
@@ -210,10 +217,6 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
             {pr.repo}#{pr.number}
           </span>
           <span className="spacer" />
-          <span className="detail-hint">
-            <kbd className="key">R</kbd> comment <kbd className="key">V</kbd> review <kbd className="key">M</kbd> merge{" "}
-            <kbd className="key">Esc</kbd> back
-          </span>
         </nav>
         <h1 className="detail-title">{pr.title}</h1>
         <p className="detail-meta">
@@ -228,19 +231,27 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
         <div className="pr-actions" role="toolbar" aria-label="Pull request actions">
           {pr.state === "open" && (
             <>
-              <button type="button" className="button secondary" onClick={toggleDraft} aria-keyshortcuts="D">
-                {pr.is_draft ? "Ready for review" : "Convert to draft"} <kbd className="key">D</kbd>
-              </button>
-              <button
-                type="button"
-                className="button primary"
-                disabled={mergeWhy !== null}
-                title={mergeWhy ?? undefined}
-                onClick={() => setConfirming(true)}
-                aria-keyshortcuts="M"
-              >
-                {mergeMethodText(pr)} <kbd className="key">M</kbd>
-              </button>
+              <Tooltip label={pr.is_draft ? "Ready for review" : "Convert to draft"} keys={chips("pr.draft")}>
+                {(trigger) => (
+                  <button type="button" className="button secondary" onClick={toggleDraft} aria-keyshortcuts={ariaKeys("pr.draft")} {...trigger}>
+                    {pr.is_draft ? "Ready for review" : "Convert to draft"}
+                  </button>
+                )}
+              </Tooltip>
+              <Tooltip label={mergeMethodText(pr)} keys={chips("pr.merge")}>
+                {(trigger) => (
+                  <button
+                    type="button"
+                    className="button primary"
+                    disabled={mergeWhy !== null}
+                    onClick={() => setConfirming(true)}
+                    aria-keyshortcuts={ariaKeys("pr.merge")}
+                    {...trigger}
+                  >
+                    {mergeMethodText(pr)}
+                  </button>
+                )}
+              </Tooltip>
               {mergeWhy !== null && <span className="secondary pr-note">{mergeWhy}</span>}
             </>
           )}
@@ -319,15 +330,20 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
           <h2 className="detail-section-heading">
             Checks <span className="secondary">{rollup.text}</span>
             {targets.length > 0 && (
-              <button
-                type="button"
-                className="button tertiary"
-                disabled={retryAsked}
-                onClick={retry}
-                aria-keyshortcuts="T"
-              >
-                {retryAsked ? "Re-run requested" : "Re-run failed"} <kbd className="key">T</kbd>
-              </button>
+              <Tooltip label={retryAsked ? "Re-run requested" : "Re-run failed"} keys={chips("pr.retry")}>
+                {(trigger) => (
+                  <button
+                    type="button"
+                    className="button tertiary"
+                    disabled={retryAsked}
+                    onClick={retry}
+                    aria-keyshortcuts={ariaKeys("pr.retry")}
+                    {...trigger}
+                  >
+                    {retryAsked ? "Re-run requested" : "Re-run failed"}
+                  </button>
+                )}
+              </Tooltip>
             )}
           </h2>
           <LoadNote detail={detail} collection="checks" />
@@ -363,9 +379,13 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
             ))}
           </ul>
           {refused && box !== "review" && (
-            <button type="button" className="button secondary" onClick={() => setBox("review")} aria-keyshortcuts="V">
-              Edit the refused review <kbd className="key">V</kbd>
-            </button>
+            <Tooltip label="Edit the refused review" keys={chips("pr.review")}>
+              {(trigger) => (
+                <button type="button" className="button secondary" onClick={() => setBox("review")} aria-keyshortcuts={ariaKeys("pr.review")} {...trigger}>
+                  Edit the refused review
+                </button>
+              )}
+            </Tooltip>
           )}
           {box === "review" && (
             <ReviewBox
@@ -441,9 +461,13 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
               }}
             />
           ) : (
-            <button type="button" className="button secondary" onClick={() => setBox("comment")} aria-keyshortcuts="R">
-              Comment <kbd className="key">R</kbd>
-            </button>
+            <Tooltip label="Comment" keys={chips("pr.comment")}>
+              {(trigger) => (
+                <button type="button" className="button secondary" onClick={() => setBox("comment")} aria-keyshortcuts={ariaKeys("pr.comment")} {...trigger}>
+                  Comment
+                </button>
+              )}
+            </Tooltip>
           )}
         </section>
       </div>
@@ -512,7 +536,7 @@ function ConfirmMerge({ text, onConfirm, onCancel }: { text: string; onConfirm: 
       role="alertdialog"
       aria-label="Merge"
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        if (pressed(e, "dialog.cancel")) {
           e.preventDefault();
           e.stopPropagation();
           onCancel();
@@ -652,6 +676,7 @@ function CommentBox({
       (e: unknown) => setProblem(problemText(e)),
     );
   };
+  const hints = useFocusHints([hint("comment", "box.post"), hint("leave", "box.leave")]);
   return (
     <div className="comment-box pr-compose-box">
       {restored !== null && <p className="secondary pr-note">GitHub refused your comment. Edit it and send it again.</p>}
@@ -663,11 +688,12 @@ function CommentBox({
           placeholder="Leave a comment..."
           value={text}
           onChange={(e) => change(e.target.value)}
+          {...hints}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+            if (pressed(e, "box.post")) {
               e.preventDefault();
               send();
-            } else if (e.key === "Escape") {
+            } else if (pressed(e, "box.leave")) {
               e.preventDefault();
               e.stopPropagation();
               void flush(text).catch(() => {});
@@ -676,10 +702,6 @@ function CommentBox({
           }}
         />
         <div className="comment-compose-foot">
-          <span className="comment-keys secondary">
-            <kbd className="key">{MODIFIER}</kbd>
-            <kbd className="key">Enter</kbd> comment <kbd className="key">Esc</kbd> leave
-          </span>
           <button type="button" className="button secondary" disabled={text.trim() === ""} onClick={send}>
             Comment
           </button>
@@ -737,6 +759,11 @@ function ReviewBox({
       (e: unknown) => setProblem(`Could not save the review draft, so it was not sent: ${problemText(e)}`),
     );
   };
+  const hints = useFocusHints([
+    hint("approve", "review.approve"),
+    hint("request changes", "review.requestChanges"),
+    hint("leave", "box.leave"),
+  ]);
   return (
     <div className="comment-box pr-compose-box review-box" role="group" aria-label="Review">
       {refused && <p className="secondary pr-note">Your review was refused. Edit it and send it again.</p>}
@@ -748,11 +775,12 @@ function ReviewBox({
           placeholder={`Review of ${shortOid(pr.head_oid)}`}
           value={text}
           onChange={(e) => change(e.target.value)}
+          {...hints}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+            if (pressed(e, "review.approve", "review.requestChanges")) {
               e.preventDefault();
-              send(e.shiftKey ? "RequestChanges" : "Approve");
-            } else if (e.key === "Escape") {
+              send(pressed(e, "review.requestChanges") ? "RequestChanges" : "Approve");
+            } else if (pressed(e, "box.leave")) {
               e.preventDefault();
               e.stopPropagation();
               void flush(text).catch(() => {});
@@ -761,12 +789,6 @@ function ReviewBox({
           }}
         />
         <div className="comment-compose-foot review-actions">
-          <span className="comment-keys secondary">
-            <kbd className="key">{MODIFIER}</kbd>
-            <kbd className="key">Enter</kbd> approve <kbd className="key">{MODIFIER}</kbd>
-            <kbd className="key">Shift</kbd>
-            <kbd className="key">Enter</kbd> request changes <kbd className="key">Esc</kbd> leave
-          </span>
           <button type="button" className="button secondary" onClick={() => send("RequestChanges")}>
             Request changes
           </button>

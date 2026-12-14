@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
+import { pressed } from "../shortcuts/registry.ts";
 
 interface Props {
   priorityIcons: PriorityIconsView;
@@ -54,27 +55,17 @@ export function DisplayMenu({ priorityIcons, onPriorityIcons }: Props) {
 
   const onMenuKey = (e: KeyboardEvent) => {
     e.stopPropagation();
-    switch (e.key) {
-      case "ArrowDown":
-        e.preventDefault();
-        setAt((n) => (n + 1) % STYLES.length);
-        break;
-      case "ArrowUp":
-        e.preventDefault();
-        setAt((n) => (n - 1 + STYLES.length) % STYLES.length);
-        break;
-      case "Enter":
-      case " ": {
-        e.preventDefault();
-        const style = STYLES[at];
-        if (style) pick(style.value);
-        break;
-      }
-      case "Escape":
-      case "Tab":
-        e.preventDefault();
-        close();
-        break;
+    if (pressed(e, "menu.down", "menu.up")) {
+      e.preventDefault();
+      const step = pressed(e, "menu.down") ? 1 : -1;
+      setAt((n) => (n + step + STYLES.length) % STYLES.length);
+    } else if (pressed(e, "menu.choose", "menu.toggle")) {
+      e.preventDefault();
+      const style = STYLES[at];
+      if (style) pick(style.value);
+    } else if (pressed(e, "menu.close")) {
+      e.preventDefault();
+      close();
     }
   };
 
@@ -88,7 +79,7 @@ export function DisplayMenu({ priorityIcons, onPriorityIcons }: Props) {
         aria-expanded={open}
         onClick={() => (open ? setOpen(false) : show())}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown" && !open) {
+          if (pressed(e, "menu.down") && !open) {
             e.preventDefault();
             e.stopPropagation();
             show();

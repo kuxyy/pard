@@ -890,6 +890,9 @@ pub struct App {
     focused: AtomicBool,
     /// Wakes the loop early: a focus change, a sign-in, new sources.
     wake: Notify,
+    /// Projects whose Workflows page on github.com was opened: read when the window is focused
+    /// again (Issue #35).
+    workflows_opened: projects::WorkflowsOpened,
 }
 
 impl App {
@@ -1116,6 +1119,16 @@ async fn system_fonts() -> Result<Vec<String>, String> {
     tokio::task::spawn_blocking(engine::system_fonts)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// "Sync now" (Issue #33): makes the free `304`-probed reads due and wakes the `advance` loop,
+/// so what an agent just opened shows in about a second. Rate-limit holds still apply, and a
+/// refresh that finds nothing new spends nothing, so no `SyncStatus` follows it.
+#[tauri::command]
+async fn refresh_now(state: State<'_, App>) -> Result<(), String> {
+    state.engine.refresh_now().await;
+    state.wake.notify_one();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1555,6 +1568,7 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             refused_create,
             discard_issue,
             last_issue_repo,
+            refresh_now,
             comments::viewer,
             comments::comment_draft,
             comments::set_comment_draft,
@@ -1564,6 +1578,7 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             projects::create_project,
             projects::add_project_field,
             projects::open_workflows,
+            projects::refresh_project_workflows,
             projects::set_auto_add,
             projects::set_initial_status,
             projects::create_project_checked,
@@ -1642,7 +1657,19 @@ pub fn run() -> Result<(), tauri::Error> {
                 state.focused.store(*focused, Ordering::Relaxed);
                 // Focusing makes stale sources due at once (ADR-0004 point 2).
                 if *focused {
-                    state.wake.notify_one();
+                    // Back from a Project's Workflows page: register the workflows refresh before
+                    // waking the loop so one `advance` runs stale probes and workflows together
+                    // (Issue #35).
+                    if let Some(ids) = state.workflows_opened.drain() {
+                        let app = window.app_handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            let state = app.state::<App>();
+                            state.engine.refresh_project_workflows(Some(ids)).await;
+                            state.wake.notify_one();
+                        });
+                    } else {
+                        state.wake.notify_one();
+                    }
                 }
             }
         })
@@ -1669,6 +1696,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 token: Mutex::new(token),
                 focused: AtomicBool::new(true),
                 wake: Notify::new(),
+                workflows_opened: projects::WorkflowsOpened::default(),
             });
             tauri::async_runtime::spawn(run_loop(app.handle().clone()));
             Ok(())
@@ -1710,6 +1738,8 @@ mod tests {
             "issueCreated",
             "refusedCreate",
             "discardIssue",
+            "refreshNow",
+            "refreshProjectWorkflows",
         ] {
             assert!(text.contains(name), "{name} is in the bindings");
         }

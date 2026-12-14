@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { commands, type AppInfo, type DeviceCodeView } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
+import { pressed } from "../shortcuts/registry.ts";
 
 type Phase = { name: "idle" } | { name: "starting" } | { name: "waiting"; code: DeviceCodeView };
 
@@ -38,7 +39,7 @@ export function SignIn({ info, problem }: Props) {
   useLayoutEffect(() => {
     if (phase.name !== "idle") return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && !e.repeat && document.activeElement !== button.current) {
+      if (pressed(e, "signIn.submit") && !e.repeat && document.activeElement !== button.current) {
         e.preventDefault();
         void signIn();
       }

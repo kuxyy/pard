@@ -1,5 +1,6 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { answer, byArg, calls, deferred, emit, failure, mockIpc, settle, waiting } from "./tauri-mock.ts";
+import { expectHint } from "./tooltip.ts";
 
 const SOURCES = { repos: ["kuxyy/pard"], projects: [] };
 
@@ -370,14 +371,17 @@ test("release rows read short dates, actions keep their gap, Esc is hinted where
 
   // Esc dismisses the preview first: the hint sits on Dismiss, then back on Close.
   const close = page.getByRole("button", { name: /^Close/ });
-  await expect(close).toContainText("Esc");
+  await expectHint(page, close, "CloseEsc");
   await page.keyboard.press("n");
   const dismiss = page.getByRole("button", { name: /^Dismiss/ });
-  await expect(dismiss).toContainText("Esc");
-  await expect(close).not.toContainText("Esc");
+  await expectHint(page, dismiss, "DismissEsc");
+  // While the preview is open, Close has no key and so no tooltip, even focused from the keyboard.
+  await close.focus();
+  await expect(close).toBeFocused();
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(page.getByLabel("Generated notes preview")).toBeHidden();
-  await expect(close).toContainText("Esc");
+  await expectHint(page, close, "CloseEsc");
 });
 
 const DRAFT = {

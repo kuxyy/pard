@@ -16,7 +16,7 @@ Measured over **10 active repositories + 1 Project + 1 stuck Actions run** (focu
 | **Comments** | Per repo | 25 s | 5 min | REST `since` + last-page `ETag` (`304`) | 0 / 0 | [Sync](architecture.md#sync) |
 | **Project items & title** | Per Project | 25 s | 5 min | REST Project probe `…/projectsV2/{n}` (`304`); `200` refreshes `title` (0 GQL) and checks items | 0 / 0 | [Project probe](api-proof.md#project-probe), [Proof B](api-proof.md#idle-probe-proofs-issue-31) |
 | **Project fields probe** | Per Project | 25 s | 5 min | REST `…/projectsV2/{n}/fields` `ETag` (`304`) | 0 / 0 | [Proof B](api-proof.md#idle-probe-proofs-issue-31) |
-| **Project workflows fallback** | Per Project | 60 min | 6 h | GraphQL layout refresh (`workflows`) | 1 / 0 GQL | Workflows move no `ETag` ([Proof B](api-proof.md#idle-probe-proofs-issue-31)) |
+| **Project workflows** | Global (all chosen Projects) | 10 min | 60 min | Batched GraphQL `nodes(ids:)` workflows-only query (1 pt for all Projects); also read at once on focus return from a Project's Workflows page, when Sources opens and from "Refresh workflows" | 6 / 1 GQL | Workflows move no `ETag` ([Proof B](api-proof.md#idle-probe-proofs-issue-31), issue #35) |
 | **Actions runs (active)** | Per repo | 10 s | 5 min | REST `ETag` (`all`, `in_progress`, `queued`) | 0 / 0 | Active while any run is in progress/queued ([Part 2](api-proof.md#part-2)) |
 | **Actions runs (idle)** | Per repo | 25 s | 5 min | REST `ETag` (`all`, `in_progress`, `queued`) | 0 / 0 | [Part 2](api-proof.md#part-2) |
 | **Stuck run jobs** | Per stuck run | 5 min | 5 min | REST `…/attempts/{n}/jobs` page-1 `ETag` (`304`) | 0 / 0 | After 30 min without transition ([Proof A](api-proof.md#idle-probe-proofs-issue-31)) |
@@ -30,7 +30,7 @@ Measured over **10 active repositories + 1 Project + 1 stuck Actions run** (focu
 
 ## Totals (10 repos + 1 Project + 1 stuck run)
 
-- **Idle focused (`idle_reader_budget`):** `0` REST / `97` GraphQL pts/h (`1.9%` of 5,000).
-- **Idle background (`idle_reader_budget`):** `0` REST / `10` GraphQL pts/h (`0.2%` of 5,000).
-- **Simulated 24h peak (`simulated_day`):** `135` REST (`2.7%`) / `109` GraphQL pts/h (`2.2%`); peak minute `115` REST / `16` GraphQL.
+- **Idle focused (`idle_reader_budget`):** `0` REST / `102` GraphQL pts/h (`2.0%` of 5,000).
+- **Idle background (`idle_reader_budget`):** `0` REST / `11` GraphQL pts/h (`0.2%` of 5,000).
+- **Simulated 24h peak (`simulated_day`):** `135` REST (`2.7%`) / `114` GraphQL pts/h (`2.3%`); peak minute `115` REST / `16` GraphQL.
 - **Secondary-limit note:** Focused idle Readers make ~166 conditional REST requests/min across 10 repos (83 from `Runs`, 24 each from `Issues`, `Comments`, and `PR list`, plus 5 from `Project` probes), well under GitHub's 900/min secondary cap even if `304`s count toward it.

@@ -26,6 +26,7 @@
   background: var(--bg-elevated);
   color: var(--text-primary);
   font-family: var(--font-ui);
+  box-shadow: var(--shadow-dialog);
 }
 
 .appearance-header {
