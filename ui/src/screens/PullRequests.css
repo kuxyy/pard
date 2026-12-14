@@ -21,7 +21,7 @@
   min-width: 0;
   min-height: 0;
   padding-right: 12px;
-  border-right: 0.5px solid var(--border-default);
+  border-right: 1px solid var(--border-subtle);
 }
 
 /* Each pane holds its own empty state: `.empty-state` fills its nearest positioned box. */
@@ -66,9 +66,9 @@
 
 .pr-list-title {
   margin: 0;
-  font-size: 14px;
-  line-height: 1.4;
-  font-weight: 600;
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
 }
 
 /* The filters stack in the narrow pane: text, author switch, then the two menus side by side. */
@@ -103,8 +103,8 @@
   height: 32px;
   padding: 2px;
   gap: 2px;
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-row);
   background: var(--bg-panel);
 }
 
@@ -120,23 +120,19 @@
   height: 26px;
   padding: 0 9px;
   border: none;
-  border-radius: 3px;
+  border-radius: var(--radius-code);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-family: var(--font-ui);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
   cursor: pointer;
 }
 
 .segment.on {
-  background: var(--bg-selected);
+  background: var(--bg-active);
   color: var(--text-primary);
-}
-
-.segment:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 .pr-rows {
@@ -160,26 +156,30 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  height: 32px;
+  height: var(--size-menu-item);
   padding: 0 8px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-row);
   background: transparent;
   color: var(--text-secondary);
   font-family: var(--font-ui);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
   text-align: left;
   cursor: pointer;
 }
 
-.pr-group-header:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+/* Over base.css's mono `.group-count`: a count is not code. */
+.pr-group-header .group-count {
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
 }
 
 .pr-group-header:focus-visible {
-  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -187,24 +187,27 @@
   color: var(--text-muted);
 }
 
+/* The list rows' rules (design.md › List row): no divider, an inset highlight, 2 px between two. */
 .pr-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 34px;
+  height: var(--size-row);
   padding: 0 8px;
-  border-radius: 6px;
-  font-size: 13px;
-  line-height: 1.4;
+  border-radius: var(--radius-row);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
   cursor: default;
 }
 
-.pr-row:hover {
-  background: var(--bg-hover);
+.pr-row + .pr-row {
+  margin-top: 2px;
 }
 
-.pr-row.active,
-.pr-row.shown {
+/* `.hoverable` in the selector so the selection stays tinted under the pointer. */
+.pr-row.hoverable.active,
+.pr-row.hoverable.shown {
   background: var(--bg-selected);
 }
 
@@ -213,6 +216,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--text-secondary);
+  font-weight: var(--type-ui-strong-weight);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -220,12 +224,14 @@
 .pr-row.open .pr-title,
 .pr-row.draft .pr-title {
   color: var(--text-primary);
-  font-weight: 500;
 }
 
 .pr-age {
   flex: none;
-  font-size: 12px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
   white-space: nowrap;
 }
 
@@ -278,10 +284,11 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 28px;
+  min-height: var(--size-control);
   padding: 0 0 0 20px;
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .pr-crumbs {
@@ -299,7 +306,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -310,7 +317,7 @@
   flex: none;
   align-items: center;
   gap: 6px;
-  font-weight: 500;
+  font-weight: var(--weight-medium);
 }
 
 .pr-topbar-number {
@@ -349,15 +356,16 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
+  height: var(--size-control);
   padding: 0 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-row);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-family: var(--font-ui);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
   cursor: pointer;
 }
 
@@ -366,19 +374,16 @@
 }
 
 .pr-tab.on {
-  background: var(--bg-selected);
+  background: var(--bg-active);
   color: var(--text-primary);
 }
 
-.pr-tab:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
-}
 
 .pr-tab-count {
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 12px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .pr-detail .detail-main {
@@ -392,12 +397,15 @@
   align-items: center;
   gap: 6px;
   margin: 8px 0 20px;
-  font-size: 12px;
-  line-height: 1.4;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .pr-author-login {
-  font-weight: 500;
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
 }
 
 .pr-branches {
@@ -423,63 +431,42 @@
 }
 
 .pr-meta dt {
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.4;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .pr-meta dd {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 22px;
+  min-height: var(--size-pill);
   margin: 0;
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .pr-meta-text {
   white-space: nowrap;
 }
 
-.pr-state-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 1px 8px 1px 6px;
-  border-radius: 11px;
-}
 
-.pr-state-badge.open {
-  border-color: var(--status-done);
-  color: var(--status-done);
-}
 
-.pr-state-badge.draft {
-  color: var(--text-secondary);
-}
 
-/* `pr/merged` and `danger` reach 3:1 as icon and border colors; the word stays in text colors. */
-.pr-state-badge.closed {
-  border-color: var(--danger);
-  color: var(--text-secondary);
-}
 
-.pr-state-badge.merged {
-  border-color: var(--pr-merged);
-  color: var(--text-primary);
-}
 
 /* A value of the strip that opens a popover: the checks rollup, "Add reviewer". */
 .pr-meta-trigger {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 22px;
+  min-height: var(--size-pill);
   margin: 0 -6px;
   padding: 0 6px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-row);
   background: transparent;
   color: inherit;
   font-family: var(--font-ui);
@@ -488,19 +475,17 @@
   cursor: pointer;
 }
 
-.pr-meta-trigger:hover,
-.pr-meta-trigger[aria-expanded="true"] {
-  background: var(--bg-hover);
+.pr-meta-trigger.hoverable[aria-expanded="true"] {
+  background: var(--bg-active);
 }
 
 .pr-meta-trigger:focus-visible {
-  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
 .pr-add-reviewer {
   margin-left: 0;
-  color: var(--text-secondary);
+  color: var(--text-muted);
 }
 
 .pr-add-reviewer:hover {
@@ -513,7 +498,7 @@
 
 .pr-reviewers .avatar + .avatar {
   margin-left: -4px;
-  box-shadow: 0 0 0 1px var(--bg-app);
+  outline: 1px solid var(--bg-app);
 }
 
 .pr-branch-icon {
@@ -532,16 +517,17 @@
 .pr-resolves {
   margin: 0 0 24px;
   padding: 10px 12px;
-  border: 0.5px solid var(--border-default);
-  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-card);
   background: var(--bg-panel);
 }
 
 .pr-card-heading {
   margin: 0 0 6px;
-  font-size: 12px;
-  line-height: 1.4;
-  font-weight: 500;
+  color: var(--text-muted);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
 }
 
 .pr-resolves-list {
@@ -555,15 +541,16 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 28px;
+  min-height: var(--size-control);
   padding: 0 6px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-row);
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
   text-align: left;
 }
 
@@ -571,12 +558,8 @@ button.pr-resolves-item {
   cursor: pointer;
 }
 
-button.pr-resolves-item:hover {
-  background: var(--bg-hover);
-}
 
 button.pr-resolves-item:focus-visible {
-  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -594,7 +577,9 @@ button.pr-resolves-item:focus-visible {
 
 .pr-files-summary {
   margin: 4px 0 12px;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
 }
 
 
@@ -603,8 +588,8 @@ button.pr-resolves-item:focus-visible {
   align-items: center;
   gap: 8px;
   padding: 12px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-card);
   background: var(--bg-elevated);
 }
 
@@ -626,10 +611,11 @@ button.pr-resolves-item:focus-visible {
   margin-bottom: 16px;
 }
 
-/* The secondary lines under a section heading, in the list's 13 px text. */
+/* The secondary lines under a section heading. */
 .pr-note {
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--type-ui-multiline-size);
+  line-height: var(--type-ui-multiline-line);
+  font-weight: var(--type-ui-multiline-weight);
 }
 
 .pr-detail .write-note {
@@ -686,20 +672,25 @@ button.pr-resolves-item:focus-visible {
   align-items: center;
   gap: 8px;
   padding: 6px 0;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
 }
 
 /* A check picked in the checks popover, for a moment. */
 .check-row.highlighted {
   margin: 0 -8px;
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-row);
   background: var(--bg-selected);
 }
 
 .check-provider,
 .check-note {
-  font-size: 12px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .check-name {
@@ -708,9 +699,8 @@ button.pr-resolves-item:focus-visible {
 }
 
 /*
- * The failed steps under the check's name, each in its own chip: two step names in mono side by
- * side read as one. The label stays secondary; `check/*` is an icon color, below AA as text in
- * the light themes.
+ * The failed steps under the check's name, each in its own chip: two step names side by side read
+ * as one. The label stays quiet; `check/*` is an icon color, below AA as text in the light themes.
  */
 .check-steps {
   display: flex;
@@ -719,16 +709,23 @@ button.pr-resolves-item:focus-visible {
   align-items: center;
   gap: 4px 6px;
   padding-left: 22px;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .check-step {
   padding: 0 5px;
-  border-radius: 3px;
+  border-radius: var(--radius-key);
   background: var(--bg-hover);
   color: var(--text-primary);
   overflow-wrap: anywhere;
+}
+
+/* The number beside a linked PR's title, in the issue's side panel. */
+.linked-pr .side-link .id {
+  flex: none;
+  color: var(--text-muted);
 }
 
 /* In the issue's side panel: the icon in its own column, everything else wrapping beside it. */
@@ -763,11 +760,13 @@ button.pr-resolves-item:focus-visible {
   align-items: baseline;
   gap: 8px;
   padding: 6px 0;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
 }
 
 .review-author {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
 }
 
 .review-body {
@@ -790,7 +789,9 @@ button.pr-resolves-item:focus-visible {
   display: flex;
   gap: 10px;
   padding: 3px 0;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .file-path {
@@ -808,7 +809,10 @@ button.pr-resolves-item:focus-visible {
 
 .timeline-list {
   margin: 12px 0;
-  font-size: 12px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 /* Linked pull requests in the issue detail's side panel. */
@@ -830,15 +834,21 @@ button.pr-resolves-item:focus-visible {
 }
 
 /*
- * The checks and reviewer popovers (Linear's checks and people menus): 300 px wide, 8 px corners,
- * a 36 px search, 32 px rows, sections parted by a thin line. Fixed in a portal under the trigger.
+ * The checks and reviewer popovers: 300 px wide, a 36 px search, 32 px rows, sections parted by a
+ * thin line. Fixed in a portal under the trigger; border, corners, background, shadow and motion
+ * are `.surface` (base.css).
  */
 .menu.field-menu.pr-popover {
   width: 300px;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-menu);
+}
+
+.pr-popover .option:hover,
+.pr-popover .option.active {
+  background: var(--bg-hover-menu);
+}
+
+.pr-popover .option.disabled:hover {
+  background: transparent;
 }
 
 .pr-popover-list {
@@ -850,7 +860,7 @@ button.pr-resolves-item:focus-visible {
 .pr-popover-section.parted {
   margin-top: 4px;
   padding-top: 4px;
-  border-top: 0.5px solid var(--border-default);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .pr-popover-heading {
@@ -858,8 +868,10 @@ button.pr-resolves-item:focus-visible {
   align-items: center;
   height: 28px;
   padding: 0 6px;
-  font-size: 12px;
-  font-weight: 500;
+  color: var(--text-muted);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
 }
 
 .option.pr-popover-row {
@@ -876,17 +888,20 @@ button.pr-resolves-item:focus-visible {
 
 .pr-popover-check-name {
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: var(--weight-medium);
 }
 
 .pr-popover-duration {
   flex: none;
-  font-size: 12px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .pr-popover-action {
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: var(--weight-medium);
 }
 
 /* The 12 px checkbox before a person; checked for one already requested. */
@@ -899,7 +914,7 @@ button.pr-resolves-item:focus-visible {
   width: 12px;
   height: 12px;
   border: 1px solid var(--border-strong);
-  border-radius: 3px;
+  border-radius: var(--radius-key);
 }
 
 .pr-popover-box.checked {

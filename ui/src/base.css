@@ -2378,3 +2378,39 @@ input.checkbox:focus-visible {
     }
   }
 }
+
+/*
+ * Pills (docs/design.md › Pill): outlined and neutral; color only in an icon or in the dot that
+ * `.dotted` draws, colored by setting `color` on the pill's `::before`.
+ */
+.pill {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: var(--size-pill);
+  padding: 0 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  white-space: nowrap;
+}
+
+.pill.dotted::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* `:where` keeps a screen's own dot color stronger than this default. */
+:where(.pill.dotted)::before {
+  color: var(--text-muted);
+}

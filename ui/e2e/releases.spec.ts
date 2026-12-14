@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
-import { answer, byArg, calls, deferred, emit, failure, mockIpc, settle, waiting } from "./tauri-mock.ts";
+import { answer, byArg, calls, deferred, emit, failure, mockIpc, settle, tokenRgb, waiting } from "./tauri-mock.ts";
 import { pickOption } from "./select.ts";
 import { expectHint } from "./tooltip.ts";
 
@@ -49,6 +49,12 @@ const SNAPSHOT = {
     },
   ],
 };
+
+/** `E2E_SCREENSHOTS=1` keeps a picture of the screen in ui/test-results/. */
+async function shot(page: import("@playwright/test").Page, name: string) {
+  if (!process.env.E2E_SCREENSHOTS) return;
+  await page.screenshot({ path: test.info().outputPath(`${name}.png`) });
+}
 
 test("both starting paths by keyboard, preview/dismiss notes without losing edits, and distinct states", async ({
   page,
@@ -352,6 +358,14 @@ test("release rows read short dates, actions keep their gap, Esc is hinted where
   await expect(row).toContainText(/Dec 5/);
   await expect(row).not.toContainText("T12:00:00Z");
 
+  // The badge is a neutral pill: its state is the dot's color alone.
+  const badge = row.locator(".release-badge");
+  await expect(badge).toHaveCSS("border-top-color", await tokenRgb(page, "--border-default"));
+  await expect(badge).toHaveCSS("color", await tokenRgb(page, "--text-secondary"));
+  const dot = await badge.evaluate((el) => getComputedStyle(el, "::before").backgroundColor);
+  expect(dot).toBe(await tokenRgb(page, "--status-in-progress"));
+  await shot(page, "releases-draft");
+
   // Before: the badge, Edit draft and Publish release touched (their row had no layout rule).
   const edit = await boxOf(page.getByRole("button", { name: /Edit draft/ }));
   const publish = await boxOf(page.getByRole("button", { name: "Publish release" }));
@@ -500,6 +514,7 @@ test("a conflict shows both versions and blocks Publish; Publishing, Reconciling
   const conflict = page.getByRole("alert", { name: "Release edit conflict" });
   await expect(conflict).toContainText("Body edited on GitHub");
   await expect(conflict).toContainText("Edited in pard");
+  await shot(page, "releases-conflict");
   await expect(page.getByRole("button", { name: "Publish release" })).toBeDisabled();
 
   await showDraft(page, { state: "Publishing" });

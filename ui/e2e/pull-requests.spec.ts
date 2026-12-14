@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { answer, calls, emit, failure, issueView, mockIpc, tokenRgb } from "./tauri-mock.ts";
-import { settled } from "./motion.ts";
+import { recordedExits, recordMotion, settled } from "./motion.ts";
 
 // The PR list and detail (milestone 7), side by side: filter and open by keyboard, collapsible
 // groups, the Overview and Files tabs, the failed step from a linked issue, a refused review that
@@ -320,7 +320,7 @@ test("M merges after a question, then the branch delete has the focus and the li
   const merged = (await calls(page, "merge_pr")).at(-1)?.args;
   expect(merged).toEqual({ prId: "PR_9", expectedHeadOid: ready.head_oid, method: "Squash" });
   // Queued, not confirmed: still open until the engine says it merged.
-  await expect(prDetail(page, 9).locator(".state-badge")).toHaveText("Open");
+  await expect(prDetail(page, 9).locator(".pr-state-badge")).toHaveText("Open");
 
   await answer(page, "fetch", {
     issues: [],
@@ -330,7 +330,7 @@ test("M merges after a question, then the branch delete has the focus and the li
     pull_requests: [{ ...ready, state: "merged", group: null, merged_at: "2026-12-12T12:00:00Z" }],
   });
   await emit(page, "changed", { entity: "PullRequests", ids: ["PR_9"] });
-  await expect(prDetail(page, 9).locator(".state-badge")).toHaveText("Merged");
+  await expect(prDetail(page, 9).locator(".pr-state-badge")).toHaveText("Merged");
   const del = page.getByRole("button", { name: "Delete branch agent/pr-9" });
   await expect(del).toBeFocused();
   await page.keyboard.press("Enter");
@@ -519,7 +519,7 @@ test("a merge GitHub refused shows the reason and leaves the PR open", async ({ 
   await answer(page, "pr_detail", detailView(refused));
   await emit(page, "changed", { entity: "PullRequests", ids: ["PR_14"] });
   await expect(prDetail(page, 14).getByRole("alert")).toContainText("GitHub refused: Head branch was modified");
-  await expect(prDetail(page, 14).locator(".state-badge")).toHaveText("Open");
+  await expect(prDetail(page, 14).locator(".pr-state-badge")).toHaveText("Open");
   await expect(prDetail(page, 14).getByRole("button", { name: /Squash and merge/ })).toBeEnabled();
   await expect(page.getByRole("button", { name: /Delete branch/ })).toHaveCount(0);
 });
@@ -544,7 +544,7 @@ test("a branch delete GitHub refused shows the reason and the PR stays merged", 
   await answer(page, "fetch", prFetch(refused));
   await emit(page, "changed", { entity: "PullRequests", ids: ["PR_15"] });
   await expect(prDetail(page, 15).getByRole("alert")).toContainText("GitHub refused: Reference is protected");
-  await expect(prDetail(page, 15).locator(".state-badge")).toHaveText("Merged");
+  await expect(prDetail(page, 15).locator(".pr-state-badge")).toHaveText("Merged");
   await expect(page.getByRole("button", { name: "Delete branch agent/pr-15" })).toBeVisible();
   expect(await calls(page, "merge_pr")).toHaveLength(1);
 });
@@ -635,6 +635,23 @@ test("the list sits on the left and shows its first open PR on the right without
   await prList(page).getByRole("option", { name: "kuxyy/pard#21 Ship the inbox" }).click();
   await expect(prDetail(page, 21).locator(".detail-main")).toBeFocused();
   await shot(page, "pr-two-panes");
+});
+
+test("rows follow the list rules: 44 px, the selection stays tinted under the pointer, a neutral hover elsewhere", async ({ page }) => {
+  const ready = prView(21, { review_decision: "approved", group: "ReadyToMerge", title: "Ship the inbox" });
+  const waiting = prView(22, { title: "Tune the budget" });
+  await signedIn(page, { pull_requests: [ready, waiting] }, { pr_detail: detailView(ready) });
+  await goToPrs(page);
+  const selected = prList(page).getByRole("option", { name: /Ship the inbox/ });
+  const other = prList(page).getByRole("option", { name: /Tune the budget/ });
+  await expect(selected).toHaveCSS("height", "44px");
+  await expect(selected).toHaveCSS("border-radius", "8px");
+  const tinted = await tokenRgb(page, "--bg-selected");
+  await selected.hover();
+  await expect(selected).toHaveCSS("background-color", tinted);
+  await other.hover();
+  await expect(other).toHaveCSS("background-color", await tokenRgb(page, "--bg-hover"));
+  await expect(selected).toHaveCSS("background-color", tinted);
 });
 
 test("open groups start expanded; Merged and Closed start collapsed and open on a click", async ({ page }) => {
@@ -788,10 +805,11 @@ test("merged pull requests are purple and closed ones red, in the list and the b
   expect(await color('[data-key="kuxyy/pard#64"] .pr-state-icon')).toBe(purple);
   expect(await color('[data-key="kuxyy/pard#65"] .pr-state-icon')).toBe(red);
   await prList(page).getByRole("option", { name: /Merged one/ }).click();
-  const badge = prDetail(page, 64).locator(".state-badge");
+  const badge = prDetail(page, 64).locator(".pr-state-badge");
   await expect(badge).toHaveText("Merged");
   expect(await badge.locator(".pr-state-icon").evaluate((el) => getComputedStyle(el).color)).toBe(purple);
-  expect(await badge.evaluate((el) => getComputedStyle(el).borderTopColor)).toBe(purple);
+  // The pill is neutral: the state's color is the icon's alone.
+  expect(await badge.evaluate((el) => getComputedStyle(el).borderTopColor)).toBe(await tokenRgb(page, "--border-default"));
 });
 
 test("the checks rollup opens a searchable popover: re-run failing, groups, provider / name and duration, Esc and outside click", async ({ page }) => {
@@ -851,8 +869,10 @@ test("the checks rollup opens a searchable popover: re-run failing, groups, prov
   await search.fill("nope");
   await expect(popover).toContainText("No matching checks");
 
-  // Esc closes and gives the focus back to the trigger.
+  // Esc closes, with the surface's exit motion, and gives the focus back to the trigger.
+  await recordMotion(page, ".pr-popover");
   await page.keyboard.press("Escape");
+  await expect.poll(() => recordedExits(page)).toEqual(["closed opacity to 0", "closed scale to 0.98"]);
   await expect(popover).toHaveCount(0);
   await expect(trigger).toBeFocused();
   await expect(detail).toBeVisible();

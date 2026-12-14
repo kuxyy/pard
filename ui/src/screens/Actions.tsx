@@ -20,6 +20,7 @@ import type { ActionsRun, ActionsWorkflow, Store } from "../store/store.ts";
 import { isTyping } from "../shortcuts/go.ts";
 import { Select } from "./Select.tsx";
 import { placeBox } from "./select-menu.ts";
+import { usePresence } from "./use-presence.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
 import { CalendarIcon, ChevronIcon, ClockIcon, CrossMarkIcon, EllipsisIcon } from "../icons/GitHubIcons.tsx";
@@ -341,13 +342,15 @@ function StatusMark({ status, conclusion, size }: { status: string; conclusion: 
 
 function BranchPill({ branch }: { branch: string }) {
   return (
-    <Tooltip label={branch} truncated>
-      {(trigger) => (
-        <span className="actions-branch" {...trigger}>
-          {branch}
-        </span>
-      )}
-    </Tooltip>
+    <span className="pill actions-branch-pill">
+      <Tooltip label={branch} truncated>
+        {(trigger) => (
+          <span className="branch actions-branch" {...trigger}>
+            {branch}
+          </span>
+        )}
+      </Tooltip>
+    </span>
   );
 }
 
@@ -379,7 +382,7 @@ function RunRow({ run, store, now, active, onOpen, onCommand }: {
       id={`run-${run.id}`}
       role="option"
       aria-selected={active}
-      className={active ? "actions-run-row selected" : "actions-run-row"}
+      className={active ? "actions-run-row hoverable selected" : "actions-run-row hoverable"}
       onClick={onOpen}
     >
       <span className="actions-run-icon">
@@ -431,6 +434,7 @@ function ActionMenu({ label, items }: { label: string; items: readonly MenuItem[
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const open = at !== null;
+  const present = usePresence(open, menu);
 
   const close = () => {
     setAt(null);
@@ -488,7 +492,7 @@ function ActionMenu({ label, items }: { label: string; items: readonly MenuItem[
           <button
             ref={button}
             type="button"
-            className="actions-icon-button"
+            className="actions-icon-button hoverable"
             aria-label={label}
             aria-haspopup="menu"
             aria-expanded={open}
@@ -502,10 +506,11 @@ function ActionMenu({ label, items }: { label: string; items: readonly MenuItem[
           </button>
         )}
       </Tooltip>
-      {open &&
+      {present &&
         createPortal(
           <div
             ref={menu}
+            data-state={open ? "open" : "closed"}
             className="menu actions-menu surface"
             role="menu"
             aria-label={label}
@@ -682,7 +687,7 @@ function RunDetail({
             <StatusMark status={run.status} conclusion={run.conclusion} size={14} />
             <BranchPill branch={run.head_branch} />
             <span>{run.actor_login}</span>
-            <span className="mono">{formatElapsed(run, now)}</span>
+            <span className="num">{formatElapsed(run, now)}</span>
           </div>
           {run.attempt > 1 && (
             <label className="actions-attempt">
@@ -732,7 +737,7 @@ function RunDetail({
             <li key={j.id}>
               <button
                 type="button"
-                className={j.id === jobId ? "actions-job selected" : "actions-job"}
+                className={j.id === jobId ? "actions-job hoverable selected" : "actions-job hoverable"}
                 aria-current={j.id === jobId ? "true" : undefined}
                 onClick={() => setChosenJobId(j.id)}
               >
@@ -759,7 +764,7 @@ function RunDetail({
           <span className="actions-spacer" />
           <Tooltip label="Close run" keys={chips("row.back")}>
             {(trigger) => (
-              <button type="button" className="actions-icon-button" aria-label="Close run" onClick={onClose} {...trigger}>
+              <button type="button" className="actions-icon-button hoverable" aria-label="Close run" onClick={onClose} {...trigger}>
                 <CrossMarkIcon size={16} />
               </button>
             )}
@@ -818,7 +823,7 @@ function JobSteps({ job, now, openTail, tail, onToggle, onRetry }: {
           return (
             <li key={step.number} className="actions-step">
               {hasLog ? (
-                <button type="button" className="actions-step-row" aria-expanded={open} onClick={() => onToggle(step.number)}>
+                <button type="button" className="actions-step-row hoverable" aria-expanded={open} onClick={() => onToggle(step.number)}>
                   {content}
                 </button>
               ) : (
@@ -848,7 +853,7 @@ function LogTail({ tail: read, onRetry }: { tail: ReturnType<typeof describeLogT
     <section className="actions-log-panel" aria-label="Log tail">
       <strong>{tail.heading}</strong>
       {tail.meta && <span className="secondary">{tail.meta}</span>}
-      {tail.text !== null && <pre className="actions-log-pre" tabIndex={0} aria-label="Log text">{tail.text}</pre>}
+      {tail.text !== null && <pre className="code-block actions-log-pre" tabIndex={0} aria-label="Log text">{tail.text}</pre>}
       {tail.canRetry && (
         <button type="button" className="button secondary actions-small-button" onClick={onRetry}>Retry</button>
       )}

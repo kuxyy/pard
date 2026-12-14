@@ -56,6 +56,7 @@ import {
 } from "./pr-detail.ts";
 import { formatStepDuration } from "./relative-time.ts";
 import { placeBox } from "./select-menu.ts";
+import { usePresence } from "./use-presence.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { useFocusHints, useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
@@ -149,7 +150,8 @@ export function PrDetail({
   const deleteButton = useRef<HTMLButtonElement>(null);
   const merging = useRef(false);
   // The checks and reviewer popovers, each under its trigger in the metadata strip.
-  const [popover, setPopover] = useState<{ kind: "checks" | "reviewers"; anchor: DOMRect } | null>(null);
+  // Closed, it stays until its exit motion ends; `id` makes the next opening a fresh one.
+  const [popover, setPopover] = useState<PopoverState | null>(null);
   const checksTrigger = useRef<HTMLButtonElement>(null);
   const reviewersTrigger = useRef<HTMLButtonElement>(null);
   // The check picked in the checks popover, highlighted in the Checks section for a moment.
@@ -242,21 +244,22 @@ export function PrDetail({
     });
   };
   const togglePopover = (kind: "checks" | "reviewers", trigger: RefObject<HTMLButtonElement | null>) => {
-    if (popover?.kind === kind) {
-      setPopover(null);
+    if (popover?.open && popover.kind === kind) {
+      hidePopover();
       return;
     }
     const anchor = trigger.current?.getBoundingClientRect();
-    if (anchor) setPopover({ kind, anchor });
+    if (anchor) setPopover({ kind, anchor, open: true, id: (popover?.id ?? 0) + 1 });
   };
+  const hidePopover = () => setPopover((p) => (p === null ? null : { ...p, open: false }));
   /** Closes the popover and gives the focus back to its trigger. */
   const closePopover = () => {
     const trigger = popover?.kind === "reviewers" ? reviewersTrigger : checksTrigger;
-    setPopover(null);
+    hidePopover();
     trigger.current?.focus({ preventScroll: true });
   };
   const showCheck = (contextKey: string) => {
-    setPopover(null);
+    hidePopover();
     setTab("overview");
     setHighlight(contextKey);
     checksTrigger.current?.focus({ preventScroll: true });
@@ -303,7 +306,7 @@ export function PrDetail({
       : [],
   );
   const onKey = (e: KeyboardEvent) => {
-    if (!active || keysOff || confirming || popover !== null || isTyping(e.target)) return;
+    if (!active || keysOff || confirming || popover?.open || isTyping(e.target)) return;
     if (pressed(e, "pr.back")) onBack();
     else if (pressed(e, "pr.comment")) setBox("comment");
     else if (pressed(e, "pr.review")) setBox("review");
@@ -370,13 +373,13 @@ export function PrDetail({
           </Tooltip>
         </nav>
         {stats.files > 0 && (
-          <span className="mono pr-diffstat" aria-label={`${stats.additions} lines added, ${stats.deletions} removed`}>
+          <span className="num pr-diffstat" aria-label={`${stats.additions} lines added, ${stats.deletions} removed`}>
             <span className="diff-added">+{stats.additions}</span>
             <span className="diff-removed">−{stats.deletions}</span>
           </span>
         )}
         <span className="spacer" />
-        <span className="mono secondary pr-topbar-number">
+        <span className="id secondary pr-topbar-number">
           <PrStateIcon state={state} />#{pr.number}
         </span>
       </header>
@@ -398,7 +401,7 @@ export function PrDetail({
             className={tab === "files" ? "pr-tab on" : "pr-tab"}
             onClick={() => setTab("files")}
           >
-            Files <span className="pr-tab-count">{stats.files}</span>
+            Files <span className="pr-tab-count num">{stats.files}</span>
           </button>
         </div>
         <span className="spacer" />
@@ -470,16 +473,16 @@ export function PrDetail({
               <span>
                 {stats.files} {stats.files === 1 ? "file" : "files"} changed
               </span>
-              <span className="mono diff-added">+{stats.additions}</span>
-              <span className="mono diff-removed">−{stats.deletions}</span>
+              <span className="num diff-added">+{stats.additions}</span>
+              <span className="num diff-removed">−{stats.deletions}</span>
             </p>
             <LoadNote detail={detail} collection="files" />
             <ul className="file-list">
               {files.map((f) => (
                 <li key={f.path} className="file-item">
-                  <span className="mono file-path">{f.path}</span>
-                  <span className="mono file-added">+{f.additions}</span>
-                  <span className="mono file-removed">−{f.deletions}</span>
+                  <span className="file-path">{f.path}</span>
+                  <span className="num file-added">+{f.additions}</span>
+                  <span className="num file-removed">−{f.deletions}</span>
                 </li>
               ))}
             </ul>
@@ -490,7 +493,7 @@ export function PrDetail({
             <p className="pr-byline">
               <Avatar assignee={pr.author} size={16} />
               <span className="pr-author-login">{pr.author.login}</span>
-              <span className="mono secondary pr-branches">
+              <span className="branch secondary pr-branches">
                 <BranchIcon size={12} />
                 {pr.base_ref_name} ← {pr.head_ref_name}
               </span>
@@ -500,7 +503,7 @@ export function PrDetail({
               <div className="pr-meta-item">
                 <dt>Status</dt>
                 <dd>
-                  <span className={`state-badge pr-state-badge ${state}`}>
+                  <span className={`pill pr-state-badge ${state}`}>
                     <PrStateIcon state={state} />
                     {stateText}
                   </span>
@@ -521,9 +524,9 @@ export function PrDetail({
                     <button
                       ref={reviewersTrigger}
                       type="button"
-                      className="pr-meta-trigger pr-add-reviewer"
+                      className="pr-meta-trigger hoverable pr-add-reviewer"
                       aria-haspopup="dialog"
-                      aria-expanded={popover?.kind === "reviewers"}
+                      aria-expanded={popover?.open === true && popover.kind === "reviewers"}
                       onClick={() => togglePopover("reviewers", reviewersTrigger)}
                     >
                       <PlusIcon size={12} />
@@ -538,9 +541,9 @@ export function PrDetail({
                   <button
                     ref={checksTrigger}
                     type="button"
-                    className="pr-meta-trigger pr-checks-trigger"
+                    className="pr-meta-trigger hoverable pr-checks-trigger"
                     aria-haspopup="dialog"
-                    aria-expanded={popover?.kind === "checks"}
+                    aria-expanded={popover?.open === true && popover.kind === "checks"}
                     onClick={() => togglePopover("checks", checksTrigger)}
                   >
                     <CheckIcon tone={rollup.tone} />
@@ -560,7 +563,7 @@ export function PrDetail({
 
             {closes.length > 0 && (
               <div className="pr-resolves" role="group" aria-label="Resolves">
-                <h2 className="pr-card-heading secondary">Resolves</h2>
+                <h2 className="pr-card-heading">Resolves</h2>
                 <ul className="pr-resolves-list">
                   {closes.map((issue) => (
                     <li key={issue.id}>
@@ -572,12 +575,12 @@ export function PrDetail({
                       ) : (
                         <button
                           type="button"
-                          className="pr-resolves-item"
+                          className="pr-resolves-item hoverable"
                           aria-label={`Open ${issue.key} ${issue.title}`}
                           onClick={() => onOpenIssue(issue.id)}
                         >
                           <IssueStateIcon state="open" />
-                          <span className="mono secondary">{issue.label}</span>
+                          <span className="id secondary">{issue.label}</span>
                           <span className="pr-resolves-title">{issue.title}</span>
                         </button>
                       )}
@@ -630,7 +633,7 @@ export function PrDetail({
                   <li key={r.node_id} className="review-item">
                     <span className="review-author">{r.author.login}</span>
                     <span className="secondary">
-                      {reviewStateText(r.state)} at <span className="mono">{shortOid(r.commit_oid)}</span>
+                      {reviewStateText(r.state)} at <span className="sha">{shortOid(r.commit_oid)}</span>
                     </span>
                     {r.write?.state === "Rejected" && (
                       <span className="write-note inline refused" role="alert">
@@ -686,7 +689,7 @@ export function PrDetail({
                 ))}
               </ol>
               {(detail?.timeline.length ?? 0) > 0 && (
-                <ul className="timeline-list secondary" aria-label="Timeline">
+                <ul className="timeline-list" aria-label="Timeline">
                   {(detail?.timeline ?? []).map((t) => (
                     <li key={t.node_id}>
                       {t.actor_login ?? "Someone"} {t.detail || t.kind.toLowerCase()} · {longDate(t.created_at)}
@@ -723,6 +726,8 @@ export function PrDetail({
       </div>
       {popover?.kind === "checks" && (
         <ChecksPopover
+          key={popover.id}
+          open={popover.open}
           anchor={popover.anchor}
           trigger={checksTrigger}
           checks={checks}
@@ -733,6 +738,8 @@ export function PrDetail({
       )}
       {popover?.kind === "reviewers" && (
         <ReviewerPopover
+          key={popover.id}
+          open={popover.open}
           anchor={popover.anchor}
           trigger={reviewersTrigger}
           choices={reviewerChoices}
@@ -744,6 +751,13 @@ export function PrDetail({
       )}
     </section>
   );
+}
+
+interface PopoverState {
+  kind: "checks" | "reviewers";
+  anchor: DOMRect;
+  open: boolean;
+  id: number;
 }
 
 /** docs/design.md › Menu with search, after Linear's checks and people menus: 300 px wide. */
@@ -777,6 +791,7 @@ interface PopoverSection {
  * can be picked, `Enter` picks, `Esc` (or Tab, or a click outside) closes.
  */
 function PrPopover({
+  open,
   label,
   placeholder,
   anchor,
@@ -787,6 +802,8 @@ function PrPopover({
   empty,
   onClose,
 }: {
+  /** `false` while it leaves: it takes no click and is gone once its motion ends. */
+  open: boolean;
   label: string;
   placeholder: string;
   anchor: DOMRect;
@@ -799,6 +816,7 @@ function PrPopover({
 }) {
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const present = usePresence(open, root);
   const [at, setAt] = useState(0);
   const pickable = sections.flatMap((s) => s.rows).filter((r) => !r.disabled);
   const active = pickable.length === 0 ? -1 : Math.min(at, pickable.length - 1);
@@ -817,6 +835,7 @@ function PrPopover({
 
   // A click anywhere else closes it; a click on its trigger is the trigger's own toggle.
   useLayoutEffect(() => {
+    if (!open) return;
     const onDown = (e: globalThis.MouseEvent) => {
       if (!(e.target instanceof Node)) return;
       if (root.current?.contains(e.target) || trigger.current?.contains(e.target)) return;
@@ -824,7 +843,7 @@ function PrPopover({
     };
     window.addEventListener("mousedown", onDown);
     return () => window.removeEventListener("mousedown", onDown);
-  }, [onClose, trigger]);
+  }, [open, onClose, trigger]);
 
   const onKey = (e: KeyboardEvent) => {
     if (pressed(e, "menu.down", "menu.up")) {
@@ -840,9 +859,11 @@ function PrPopover({
     }
   };
 
+  if (!present) return null;
   return createPortal(
     <div
       ref={root}
+      data-state={open ? "open" : "closed"}
       className="menu field-menu pr-popover surface"
       role="dialog"
       aria-label={label}
@@ -874,7 +895,7 @@ function PrPopover({
           sections.map((section, i) => (
             <div key={section.id} role="group" aria-label={section.heading ?? undefined} className={i > 0 ? "pr-popover-section parted" : "pr-popover-section"}>
               {section.heading !== null && (
-                <div className="pr-popover-heading secondary" aria-hidden="true">
+                <div className="pr-popover-heading" aria-hidden="true">
                   {section.heading}
                 </div>
               )}
@@ -913,6 +934,7 @@ function PrPopover({
  * the re-run of every failing check on top. Picking a check shows it in the Checks section.
  */
 function ChecksPopover({
+  open,
   anchor,
   trigger,
   checks,
@@ -920,6 +942,7 @@ function ChecksPopover({
   onShow,
   onClose,
 }: {
+  open: boolean;
   anchor: DOMRect;
   trigger: RefObject<HTMLButtonElement | null>;
   checks: readonly Check[];
@@ -973,7 +996,7 @@ function ChecksPopover({
                 <span className="pr-popover-check-name">{c.name}</span>
               </span>
               <span className="spacer" />
-              {duration !== "" && <span className="mono secondary pr-popover-duration">{duration}</span>}
+              {duration !== "" && <span className="num pr-popover-duration">{duration}</span>}
             </>
           ),
           onPick: () => onShow(c.context_key),
@@ -983,6 +1006,7 @@ function ChecksPopover({
   }
   return (
     <PrPopover
+      open={open}
       label="Checks"
       placeholder="Open pull request checks..."
       anchor={anchor}
@@ -1001,6 +1025,7 @@ function ChecksPopover({
  * any GitHub login typed. The ones already requested show checked and cannot be picked again.
  */
 function ReviewerPopover({
+  open,
   anchor,
   trigger,
   choices,
@@ -1009,6 +1034,7 @@ function ReviewerPopover({
   onPick,
   onClose,
 }: {
+  open: boolean;
   anchor: DOMRect;
   trigger: RefObject<HTMLButtonElement | null>;
   choices: readonly ReviewerChoice[];
@@ -1057,6 +1083,7 @@ function ReviewerPopover({
   }
   return (
     <PrPopover
+      open={open}
       label="Add reviewer"
       placeholder="Select people..."
       anchor={anchor}
@@ -1083,7 +1110,7 @@ export function CheckRow({ check, highlighted = false }: { check: Check; highlig
         <span className="check-steps">
           <span className="secondary">Failed at</span>
           {steps.map((s) => (
-            <span key={s} className="mono check-step">
+            <span key={s} className="check-step">
               {s}
             </span>
           ))}
