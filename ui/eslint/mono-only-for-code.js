@@ -1,5 +1,6 @@
 // Design rule: monospace means "this is literally code or git". Issue ids, numbers, dates and keys
-// stay in the UI font. eslint.config.js leaves out src/base.css, where the classes live.
+// stay in the UI font. The classes live in src/base.css, where each use says why next to it.
+import { styleVisitors } from "./style-adapter.js";
 
 const MONO = /var\(\s*--font-mono\b/i;
 
@@ -14,10 +15,14 @@ export const monoOnlyForCode = {
     schema: [],
   },
   create(context) {
+    const check = (node, _property, value) => {
+      if (MONO.test(value)) context.report({ node, message: MESSAGE });
+    };
     return {
       Declaration(node) {
-        if (MONO.test(context.sourceCode.getText(node.value))) context.report({ node, message: MESSAGE });
+        check(node, node.property, context.sourceCode.getText(node.value));
       },
+      ...styleVisitors(context, check),
     };
   },
 };

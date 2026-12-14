@@ -9,6 +9,7 @@ import { initial } from "./issue-detail.ts";
 export function Avatar({ assignee, size }: { assignee: AssigneeView; size?: number }) {
   const [failed, setFailed] = useState(false);
   const side = size ?? "var(--size-avatar)";
+  // eslint-disable-next-line pard/no-literal-type -- the initial scales with the circle it fills, not with a text style
   const style = { width: side, height: side, fontSize: `calc(${size === undefined ? side : `${size}px`} * 0.62)` };
   if (assignee.avatar_url === "" || failed) {
     return (

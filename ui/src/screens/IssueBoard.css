@@ -197,7 +197,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 18px;
+  min-height: var(--size-avatar);
 }
 
 .board-card-check {

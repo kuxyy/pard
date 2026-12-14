@@ -1,10 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ESLint } from "eslint";
-import cssPlugin from "@eslint/css";
 import { SCALE_RULES } from "../eslint.config.js";
 
 const UI_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -102,34 +100,25 @@ describe("eslint.config.js integration", () => {
   it("enforces the scale tokens on any screen CSS file", async () => {
     const msgs = await lint(
       "src/screens/Example.css",
-      "a { font-size: 13px; border-radius: 6px; transition: color 100ms ease; font-family: var(--font-mono); }\n",
+      "a { font-size: 13px; height: 44px; border-radius: 6px; transition: color 100ms ease; font-family: var(--font-mono); }\n",
     );
     const rules = new Set(msgs.map((m) => m.ruleId));
     for (const rule of SCALE_RULES) assert.ok(rules.has(rule), `${rule}: ${JSON.stringify(msgs)}`);
   });
 
-  it("keeps the type utilities of base.css within the scale rules", async () => {
-    const css = readFileSync(resolve(UI_ROOT, "src/base.css"), "utf8");
-    const section = css.slice(css.indexOf(" * Type utilities."), css.indexOf("/* End of type utilities. */"));
-    assert.match(section, /\.num/, "the Type utilities section of src/base.css was not found");
-    const clean = new ESLint({
-      cwd: UI_ROOT,
-      overrideConfigFile: true,
-      overrideConfig: [
-        {
-          files: ["**/*.css"],
-          language: "css/css",
-          plugins: { css: cssPlugin, pard: (await eslint.calculateConfigForFile("src/screens/Tooltip.css")).plugins.pard },
-          rules: {
-            "pard/no-literal-type": ["error", { relativeSizes: true }],
-            "pard/no-literal-shape": "error",
-            "pard/no-literal-motion": "error",
-          },
-        },
-      ],
-    });
-    const [result] = await clean.lintText(`/*${section}`, { filePath: resolve(UI_ROOT, "src/base.css") });
-    assert.deepEqual(result.messages, []);
+  it("enforces the scale tokens on the inline styles of TSX", async () => {
+    const msgs = await lint(
+      "src/screens/Example.tsx",
+      'export function Example() { return <div style={{ fontSize: 13, height: 44, borderRadius: 6, transition: "color 100ms ease", fontFamily: "var(--font-mono)" }} />; }\n',
+    );
+    const rules = new Set(msgs.map((m) => m.ruleId));
+    for (const rule of SCALE_RULES) assert.ok(rules.has(rule), `${rule}: ${JSON.stringify(msgs)}`);
   });
 
+  it("lints base.css like any other file for monospace and relative sizes", async () => {
+    const msgs = await lint("src/base.css", "a { font-family: var(--font-mono); font-size: 0.9em; }\n");
+    const rules = msgs.map((m) => m.ruleId);
+    assert.ok(rules.includes("pard/mono-only-for-code"), JSON.stringify(msgs));
+    assert.ok(rules.includes("pard/no-literal-type"), JSON.stringify(msgs));
+  });
 });

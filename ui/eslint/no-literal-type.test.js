@@ -15,14 +15,12 @@ tester.run("no-literal-type", noLiteralType, {
     "a { font-weight: var(--weight-medium); letter-spacing: var(--type-id-tracking); }",
     "a { font-weight: var(--type-ui-strong-weight) !important; }",
     "a { font-size: inherit; line-height: normal; letter-spacing: normal; font: inherit; }",
-    { code: "a { font-size: 0.875em; }", options: [{ relativeSizes: true }] },
     // Other properties are none of this rule's business.
     "a { width: 13px; }",
   ],
   invalid: [
     { code: "a { font-size: 13px; }", errors: [{ message: /`13px` in font-size: Use var\(--type-/ }] },
     { code: "a { font-size: 0.875em; }", errors: 1 },
-    { code: "a { font-size: 13px; }", options: [{ relativeSizes: true }], errors: 1 },
     { code: "a { font-weight: 600; }", errors: 1 },
     { code: "a { font-weight: normal; }", errors: 1 },
     { code: "a { line-height: 1.4; }", errors: 1 },

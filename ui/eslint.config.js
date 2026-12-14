@@ -18,6 +18,7 @@ import { noNativeSelect } from "./eslint/no-native-select.js";
 import { noLiteralType } from "./eslint/no-literal-type.js";
 import { noLiteralShape } from "./eslint/no-literal-shape.js";
 import { noLiteralMotion } from "./eslint/no-literal-motion.js";
+import { noLiteralSize } from "./eslint/no-literal-size.js";
 import { monoOnlyForCode } from "./eslint/mono-only-for-code.js";
 
 const pard = {
@@ -38,15 +39,18 @@ const pard = {
     "no-literal-type": noLiteralType,
     "no-literal-shape": noLiteralShape,
     "no-literal-motion": noLiteralMotion,
+    "no-literal-size": noLiteralSize,
     "mono-only-for-code": monoOnlyForCode,
   },
 };
 
-// The scale lints: every CSS file outside src/themes/ uses the tokens of src/themes/scale.css.
+// The scale lints: every CSS file and inline style outside src/themes/ uses the tokens of
+// src/themes/scale.css.
 export const SCALE_RULES = [
   "pard/no-literal-type",
   "pard/no-literal-shape",
   "pard/no-literal-motion",
+  "pard/no-literal-size",
   "pard/mono-only-for-code",
 ];
 
@@ -104,16 +108,13 @@ export default tseslint.config(
     ignores: ["src/base.css"],
     rules: { "pard/scrollbar-styles": "error" },
   },
-  // Design rule: type, corners, elevation, motion and monospace only through src/themes/scale.css
-  // and the utilities of src/base.css, the one place for monospace and relative sizes.
-  ...SCALE_RULES.map((rule) => ({
-    files: ["**/*.css"],
-    ignores: ["src/themes/**", ...(rule === "pard/mono-only-for-code" ? ["src/base.css"] : [])],
-    rules: { [rule]: "error" },
-  })),
+  // Design rule: type, corners, elevation, motion, sizes and monospace only through
+  // src/themes/scale.css and the utilities of src/base.css, in CSS and in inline styles.
   {
-    files: ["src/base.css"],
-    rules: { "pard/no-literal-type": ["error", { relativeSizes: true }] },
+    files: ["**/*.css", "src/**/*.{ts,tsx}"],
+    ignores: ["src/themes/**"],
+    plugins: { pard },
+    rules: Object.fromEntries(SCALE_RULES.map((rule) => [rule, "error"])),
   },
   // Architecture rule 5 & offline tests: UI source and unit tests never call the network or Node I/O.
   {

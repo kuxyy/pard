@@ -17,6 +17,8 @@ tester.run("no-literal-shape", noLiteralShape, {
     "a { border-radius: 50%; }",
     "a { border-radius: inherit; box-shadow: none; }",
     "a { box-shadow: var(--shadow-menu), var(--shadow-raised); }",
+    "a { filter: brightness(1.1) blur(2px); }",
+    "a { filter: none; }",
   ],
   invalid: [
     { code: "a { border-radius: 6px; }", errors: [{ message: /`6px` in border-radius: Use var\(--radius-/ }] },
@@ -25,6 +27,9 @@ tester.run("no-literal-shape", noLiteralShape, {
     { code: "a { border-radius: calc(var(--radius-row) - 2px); }", errors: 1 },
     { code: "a { box-shadow: 0 0 0 1px var(--bg-app); }", errors: 1 },
     { code: "a { box-shadow: var(--radius-row); }", errors: 1 },
+    { code: "a { filter: drop-shadow(0 2px 4px var(--overlay)); }", errors: [{ message: /never filter: drop-shadow/ }] },
+    { code: "a { filter: blur(1px) drop-shadow(0 0 2px var(--overlay)); }", errors: 1 },
+    { code: "a { border-radius: 5px; }", errors: [{ message: /shadow-raised\|tooltip\|menu\|dialog\|ring\)/ }] },
     { code: "a { border-radius: var(--radius-foo); }", errors: [{ message: /Unknown token --radius-foo/ }] },
     { code: "a { box-shadow: var(--shadow-huge); }", errors: [{ message: /Unknown token --shadow-huge/ }] },
   ],

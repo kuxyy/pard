@@ -39,7 +39,7 @@ cssTester.run("no-literal-colors-css", noLiteralColorsCss, {
     { code: "a { color: red; }", errors: 1 },
     { code: "a { color: rgb(1, 2, 3); }", errors: 1 },
     { code: "a { background: oklch(0.5 0.1 200); }", errors: 1 },
-    { code: "a { font-family: Inter, sans-serif; }", errors: 1 },
+    { code: "a { font-family: Inter, sans-serif; }", errors: [{ message: /var\(--font-ui\), or a monospace class/ }] },
     { code: "a { font: 12px monospace; }", errors: 1 },
     { code: "a { background: var(--bg-surface); }", errors: [{ message: /Unknown semantic token --bg-surface/ }] },
     { code: "a { color: var(--text-primry); }", errors: [{ message: /Unknown semantic token --text-primry/ }] },

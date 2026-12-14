@@ -61,7 +61,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 28px;
+  height: var(--size-control);
 }
 
 .pr-list-title {
@@ -100,7 +100,7 @@
   display: inline-flex;
   align-items: center;
   box-sizing: border-box;
-  height: 32px;
+  height: var(--size-field);
   padding: 2px;
   gap: 2px;
   border: 1px solid var(--border-default);
@@ -852,7 +852,7 @@ button.pr-resolves-item:focus-visible {
 }
 
 .pr-popover-list {
-  max-height: calc(10 * 32px + 2 * 28px);
+  max-height: calc(10 * var(--size-menu-item) + 2 * var(--size-control));
   padding: 4px;
   overflow-y: auto;
 }
@@ -866,7 +866,7 @@ button.pr-resolves-item:focus-visible {
 .pr-popover-heading {
   display: flex;
   align-items: center;
-  height: 28px;
+  height: var(--size-control);
   padding: 0 6px;
   color: var(--text-muted);
   font-size: var(--type-control-size);
