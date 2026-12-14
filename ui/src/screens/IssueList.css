@@ -1,0 +1,189 @@
+/*
+ * The issue list's columns and group headers (docs/design.md › List row), beside the shared row
+ * rules in base.css. Semantic tokens only.
+ */
+
+/* Group header: a toggle (chevron, status, name, count) and a quiet `+` on the right. */
+.group-row {
+  padding: 0 6px 0 8px;
+}
+
+.group-toggle {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-family: var(--font-ui);
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.group-chevron {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.group-toggle:hover .group-chevron {
+  color: var(--text-primary);
+}
+
+.group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-add {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.group-add:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.group-add .gh-icon {
+  display: block;
+}
+
+/* The status of each issue, before its title. */
+.row-status {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+
+/* The title keeps some room: on a narrow window the pills give way first. */
+.issue-row .issue-title {
+  min-width: 120px;
+}
+
+/* Labels, linked PR, Project, write state, assignees and date, right-aligned. */
+.row-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.row-labels {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.row-pill {
+  flex: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  max-width: 120px;
+  padding: 0 8px;
+  border: 0.5px solid var(--border-default);
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.row-label {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 108px;
+}
+
+.row-pill-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row-pill .label-dot {
+  width: 7px;
+  height: 7px;
+}
+
+.row-label-more {
+  padding: 0 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/* The `origin-project` pill rules (IssueBoard.css) give way to the row's pill here. */
+.issue-row .row-project {
+  max-width: 140px;
+  padding: 0 8px;
+  border: 0.5px solid var(--border-default);
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1;
+}
+
+.row-project-icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.row-pr .mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.row-pr-more {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.row-pr .pr-state-open {
+  color: var(--status-done);
+}
+
+.row-pr .pr-state-merged {
+  color: var(--accent);
+}
+
+.row-pr .pr-state-draft,
+.row-pr .pr-state-closed {
+  color: var(--text-muted);
+}
+
+.issue-row .issue-date {
+  min-width: 46px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

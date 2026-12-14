@@ -324,12 +324,12 @@ test("a Project's mapping drives the list: its Status order, Prioridade icons, t
   await expect(row("acme/elsewhere#9")).toHaveAttribute("aria-setsize", "5");
   await expect(row("acme/elsewhere#9").locator(".priority-icon")).toHaveClass(/medium/);
 
-  // Assignees: 14 px avatars after the date, the initial without a picture; the row stays 44 px.
+  // Assignees: 16 px avatars before the date, the initial without a picture; the row stays 44 px.
   const avatars = row("kuxyy/pard#1").getByLabel("Assigned to octocat, kuxyy");
   await expect(avatars.locator("img.avatar")).toHaveAttribute("src", AVATAR);
   await expect(avatars.locator(".avatar-initial")).toHaveText("K");
-  expect((await avatars.locator(".avatar").first().boundingBox())?.width).toBe(14);
-  expect((await avatars.locator(".avatar").first().boundingBox())?.height).toBe(14);
+  expect((await avatars.locator(".avatar").first().boundingBox())?.width).toBe(16);
+  expect((await avatars.locator(".avatar").first().boundingBox())?.height).toBe(16);
   expect((await row("kuxyy/pard#1").boundingBox())?.height).toBe(44);
   await expect(row("kuxyy/pard#3").getByLabel("Assigned to hubot")).toHaveText("H");
   await expect(row("kuxyy/pard#2").locator(".row-assignees")).toHaveCount(0);
@@ -357,4 +357,163 @@ test("a Project's mapping drives the list: its Status order, Prioridade icons, t
     "Média",
     "Baixa",
   ]);
+});
+
+/** A pull request of kuxyy/pard as `snapshot` returns it. */
+function prView(number: number, extra: Record<string, unknown> = {}) {
+  return {
+    node_id: `PR_${number}`,
+    repo: "kuxyy/pard",
+    repo_id: "R_pard",
+    number,
+    title: `PR ${number}`,
+    author: { login: "octo-agent[bot]", avatar_url: "", is_bot: true },
+    labels: [],
+    state: "open",
+    is_draft: false,
+    head_oid: `sha${number}0000000`,
+    head_ref_name: `agent/pr-${number}`,
+    head_ref_id: `REF_${number}`,
+    head_repo: "kuxyy/pard",
+    head_repo_id: "R_pard",
+    base_ref_name: "main",
+    is_head_default_branch: false,
+    head_branch_deleted: false,
+    default_merge_method: "Squash",
+    review_decision: "review_required",
+    requested_reviewers: [],
+    check_rollup: "success",
+    merge_eligibility: "mergeable",
+    group: "WaitingForReview",
+    closing_issue_ids: [] as string[],
+    url: `https://github.com/kuxyy/pard/pull/${number}`,
+    created_at: "2026-12-08T10:00:00Z",
+    updated_at: "2026-12-08T11:00:00Z",
+    merged_at: null,
+    closed_at: null,
+    write: null,
+    ...extra,
+  };
+}
+
+const COLUMNS = {
+  issues: [
+    {
+      ...issueView(1, "Bots: one owner for the staging push, without a shared worktree"),
+      labels: [
+        { name: "Hub", color: "8b949e" },
+        { name: "Improvement", color: "3b82f6" },
+        { name: "Bug", color: "not-a-color" },
+        { name: "Docs", color: "0075ca" },
+      ],
+      assignees: [{ login: "octocat", avatar_url: AVATAR }],
+      updated_at: "2026-12-09T12:00:00Z",
+    },
+    { ...issueView(2, "Agents: one place for delivery status"), updated_at: "2026-12-08T12:00:00Z" },
+    { ...issueView(3, "Hub: rebuild the screen when the build is stale"), updated_at: "2026-12-07T12:00:00Z" },
+  ],
+  project_items: [
+    itemView(1, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
+    itemView(2, "PVT_roadmap", { Status: "Todo" }),
+    itemView(3, "PVT_roadmap", { Status: "In progress", Priority: "P0" }),
+  ],
+  projects: [
+    projectView("PVT_roadmap", "Roadmap", {
+      status: [
+        ["Todo", "Todo"],
+        ["In progress", "InProgress"],
+      ],
+    }),
+  ],
+  pull_requests: [
+    prView(31, { title: "Move the staging push to one owner", closing_issue_ids: ["I_1"] }),
+    prView(33, { state: "merged", group: null, closing_issue_ids: ["I_1"], merged_at: "2026-12-09T00:00:00Z" }),
+    prView(14, { is_draft: true, closing_issue_ids: ["I_3"] }),
+  ],
+};
+
+test("a row shows priority, key, status, title, labels, linked PR, Project, assignee and date, in that order", async ({
+  page,
+}) => {
+  await withSnapshot(page, COLUMNS);
+  await page.goto("/");
+  const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
+  await expect(row).toBeVisible();
+
+  const columns = [
+    ".priority-marker",
+    ".issue-number",
+    ".row-status",
+    ".issue-title",
+    ".row-label",
+    ".row-pr",
+    ".row-project",
+    ".row-assignees",
+    ".issue-date",
+  ];
+  const lefts: number[] = [];
+  for (const column of columns) {
+    const box = await row.locator(column).first().boundingBox();
+    expect(box, column).not.toBeNull();
+    lefts.push(box?.x ?? 0);
+  }
+  expect(lefts).toEqual([...lefts].sort((a, b) => a - b));
+  // The date ends the row, at its right edge.
+  const rowBox = await row.boundingBox();
+  const dateBox = await row.locator(".issue-date").boundingBox();
+  expect((rowBox?.x ?? 0) + (rowBox?.width ?? 0) - ((dateBox?.x ?? 0) + (dateBox?.width ?? 0))).toBeLessThanOrEqual(13);
+
+  // Every row has its status icon, in its group's tone.
+  await expect(row.locator(".row-status .status-icon")).toHaveClass(/todo/);
+  await expect(issues(page).locator('[data-key="kuxyy/pard#3"] .row-status .status-icon')).toHaveClass(/in-progress/);
+  // Three label pills, the rest counted; a color that is not a hex code falls back to a token.
+  await expect(row.locator(".row-label")).toHaveText(["Hub", "Improvement", "Bug"]);
+  await expect(row.locator(".row-label-more")).toHaveText("+1");
+  await expect(row.locator(".row-label .label-dot").nth(2)).toHaveAttribute("style", /var\(--text-muted\)/);
+  // The open PR first, the merged one counted; a draft PR shows as a draft.
+  await expect(row.locator(".row-pr")).toContainText("#31");
+  await expect(row.locator(".row-pr")).toContainText("+1");
+  await expect(row.locator(".row-pr .pr-state-icon")).toHaveClass(/pr-state-open/);
+  await expect(issues(page).locator('[data-key="kuxyy/pard#3"] .row-pr .pr-state-icon')).toHaveClass(/pr-state-draft/);
+  await expect(issues(page).locator('[data-key="kuxyy/pard#2"] .row-pr')).toHaveCount(0);
+  // The Project shows even with a single Project chosen.
+  await expect(row.locator(".row-project")).toHaveText("Roadmap");
+  await expect(row).toContainText("Dec 9");
+  expect((await row.boundingBox())?.height).toBe(44);
+  await snap(page, "test-results/issue-list-columns.png");
+});
+
+test("a group header folds its issues away and back, and the keys skip the folded ones", async ({ page }) => {
+  await withSnapshot(page, COLUMNS);
+  await page.goto("/");
+  await expect.poll(() => rowTexts(page)).toEqual([
+    "[Todo2]",
+    "kuxyy/pard#1",
+    "kuxyy/pard#2",
+    "[In progress1]",
+    "kuxyy/pard#3",
+  ]);
+  const header = (name: string) => issues(page).locator(".group-row", { hasText: name });
+  await expect(header("Todo").locator(".group-toggle")).toHaveAttribute("aria-expanded", "true");
+
+  await header("Todo").locator(".group-toggle").click();
+  await expect.poll(() => rowTexts(page)).toEqual(["[Todo2]", "[In progress1]", "kuxyy/pard#3"]);
+  await expect(header("Todo").locator(".group-toggle")).toHaveAttribute("aria-expanded", "false");
+  // The list keeps the keys, and the focus moves to an issue still shown.
+  await expect(issues(page)).toBeFocused();
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
+  await page.keyboard.press("k");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
+  await snap(page, "test-results/issue-list-collapsed.png");
+
+  await header("Todo").locator(".group-toggle").click();
+  await expect.poll(() => rowTexts(page)).toEqual([
+    "[Todo2]",
+    "kuxyy/pard#1",
+    "kuxyy/pard#2",
+    "[In progress1]",
+    "kuxyy/pard#3",
+  ]);
+  await page.keyboard.press("k");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
 });

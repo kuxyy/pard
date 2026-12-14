@@ -1,5 +1,17 @@
 import type { ItemWriteView, PriorityLevelView, StatusMeaningView } from "../ipc/bindings.ts";
-import { allIssues, issueKey, itemsOfIssue, projectById, type Issue, type Project, type ProjectItem, type Store } from "../store/store.ts";
+import type { LabelView } from "../ipc/bindings.ts";
+import type { PrIconState } from "../icons/GitHubIcons.tsx";
+import {
+  allIssues,
+  issueKey,
+  itemsOfIssue,
+  projectById,
+  type Issue,
+  type Project,
+  type ProjectItem,
+  type PullRequest,
+  type Store,
+} from "../store/store.ts";
 import { pressed, type KeyPress, type ShortcutId } from "../shortcuts/registry.ts";
 
 // The issue list (docs/prd.md › Screens): grouped by Project status, filtered by label, priority,
@@ -77,7 +89,7 @@ export function scopedProjectOrder(projectOrder: readonly string[], projectFilte
  */
 export type Row =
   | { kind: "group"; name: string; count: number; tone: StatusTone }
-  | { kind: "issue"; item: ListIssue; group: string; position: number };
+  | { kind: "issue"; item: ListIssue; group: string; position: number; tone: StatusTone };
 
 /** Height of each row kind, in px (docs/design.md › Component measurements). */
 export const GROUP_HEIGHT = 36;
@@ -304,9 +316,15 @@ export function priorityLevel(value: string | null): PriorityLevel {
 /**
  * The rows to show: a header per non-empty group, in the chosen Projects' status order (`projects`
  * in source order), then its issues, most recently updated first. Statuses no Project lists come
- * after, then `No status` and `Closed`. Empty groups are not shown.
+ * after, then `No status` and `Closed`. Empty groups are not shown. A group named in
+ * `collapsedGroups` keeps its header, with the full count, but not its issues; the others keep
+ * the places they have with every group open, so a screen reader's count does not change.
  */
-export function buildRows(issues: readonly ListIssue[], projects: readonly Project[] = []): Row[] {
+export function buildRows(
+  issues: readonly ListIssue[],
+  projects: readonly Project[] = [],
+  collapsedGroups: ReadonlySet<string> = NO_GROUPS,
+): Row[] {
   const groups = new Map<string, ListIssue[]>();
   for (const i of issues) {
     const name = groupOf(i);
@@ -340,13 +358,62 @@ export function buildRows(issues: readonly ListIssue[], projects: readonly Proje
         (a.issue.updated_at < b.issue.updated_at ? 1 : a.issue.updated_at > b.issue.updated_at ? -1 : 0) ||
         KEY_ORDER.compare(a.key, b.key),
     );
-    rows.push({ kind: "group", name, count: members.length, tone: tone(name) });
-    for (const item of members) rows.push({ kind: "issue", item, group: name, position: ++position });
+    const groupTone = tone(name);
+    rows.push({ kind: "group", name, count: members.length, tone: groupTone });
+    if (collapsedGroups.has(name)) {
+      position += members.length;
+      continue;
+    }
+    for (const item of members) rows.push({ kind: "issue", item, group: name, position: ++position, tone: groupTone });
   }
   return rows;
 }
 
 const KEY_ORDER = new Intl.Collator("en", { numeric: true });
+const NO_GROUPS: ReadonlySet<string> = new Set();
+
+/** A pull request that closes an issue, as the issue's row shows it. */
+export interface LinkedPr {
+  /** `owner/name#12`. */
+  key: string;
+  number: number;
+  title: string;
+  state: PrIconState;
+}
+
+/** The icon a pull request takes: open, draft (open but a draft), merged or closed. */
+export function prIconState(pr: Pick<PullRequest, "state" | "is_draft">): PrIconState {
+  if (pr.state === "merged") return "merged";
+  if (pr.state === "open") return pr.is_draft ? "draft" : "open";
+  return "closed";
+}
+
+const PR_STATE_RANK: Record<PrIconState, number> = { open: 0, draft: 1, merged: 2, closed: 3 };
+
+/**
+ * The pull requests that close each issue (its `closing_issue_ids`), by the issue's node id:
+ * open first, then drafts, merged and closed, each by number.
+ */
+export function linkedPrsByIssue(prs: ReadonlyMap<string, PullRequest>): ReadonlyMap<string, readonly LinkedPr[]> {
+  const byIssue = new Map<string, LinkedPr[]>();
+  for (const pr of prs.values()) {
+    const linked: LinkedPr = { key: `${pr.repo}#${pr.number}`, number: pr.number, title: pr.title, state: prIconState(pr) };
+    for (const issueId of pr.closing_issue_ids) {
+      const list = byIssue.get(issueId);
+      if (list) list.push(linked);
+      else byIssue.set(issueId, [linked]);
+    }
+  }
+  for (const list of byIssue.values()) {
+    list.sort((a, b) => PR_STATE_RANK[a.state] - PR_STATE_RANK[b.state] || a.number - b.number);
+  }
+  return byIssue;
+}
+
+/** The labels a row shows as pills (at most `max`), and how many more there are. */
+export function rowLabels(labels: readonly LabelView[], max: number): { shown: readonly LabelView[]; more: number } {
+  return { shown: labels.slice(0, max), more: Math.max(0, labels.length - max) };
+}
 
 /** Full `owner/name` repos whose short `name` appears under more than one owner. */
 export function ambiguousRepos(issues: readonly ListIssue[]): ReadonlySet<string> {

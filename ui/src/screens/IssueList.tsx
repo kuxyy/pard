@@ -19,6 +19,7 @@ import {
   facets,
   filterIssues,
   focusIndex,
+  linkedPrsByIssue,
   listAction,
   listIssues,
   moveFocus,
@@ -30,11 +31,14 @@ import {
   numberLabel,
   numberWidth,
   rowHeight,
+  rowLabels,
   scopedProjectOrder,
   shortDate,
   type Filters,
+  type LinkedPr,
   type ListIssue,
   type Row,
+  type StatusTone,
 } from "./issue-list.ts";
 import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import { detailAction, stepOpen } from "./issue-detail.ts";
@@ -46,6 +50,8 @@ import { Avatar } from "./Avatar.tsx";
 import { FieldNote, type Anchor } from "./FieldMenu.tsx";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
+import { ChevronIcon, PlusIcon, PrStateIcon, ProjectCubeIcon } from "../icons/GitHubIcons.tsx";
+import { labelColor } from "./issue-detail.ts";
 import { writeNote, type FieldRole, type ResolvedBulkChange } from "./field-edit.ts";
 import { isRefusedNew } from "./new-issue.ts";
 import {
@@ -67,6 +73,7 @@ import {
 import { boardCardId, IssueBoard } from "./IssueBoard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import "./IssueBoard.css";
+import "./IssueList.css";
 import { useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
 import { ariaKeys, chips, pressed } from "../shortcuts/registry.ts";
@@ -152,6 +159,10 @@ const NO_COMMENTS: Store["comments"] = new Map();
 
 /** Avatars shown in a row at most; the rest are named in the row's tooltip. */
 const ROW_AVATARS = 3;
+/** Label pills shown in a row at most; a `+N` pill names the rest in its tooltip. */
+const ROW_LABELS = 3;
+const NO_COLLAPSED: ReadonlySet<string> = new Set();
+const NO_PRS: readonly LinkedPr[] = [];
 /** The filter menus' "no filter" value: a label, priority or cycle can be any text, but not this. */
 const ANY = "\u0000any";
 
@@ -206,6 +217,8 @@ export function IssueList({
   const [focused, setFocused] = useState<string | null>(open);
   const [selection, setSelection] = useState<SelectionState>(NO_SELECTION);
   const [boardNote, setBoardNote] = useState<{ text: string; anchor: Anchor } | null>(null);
+  // Status groups folded in the list; all open at first.
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(NO_COLLAPSED);
   // The focus follows the open issue, also one opened from a link, so going back lands on it.
   const [followed, setFollowed] = useState(open);
   if (open !== followed) {
@@ -228,7 +241,8 @@ export function IssueList({
     (isBoard ? boardRef.current : scroller.current)?.focus();
   }, [isBoard]);
 
-  // The list does not show comments or Actions: a change to them leaves it as it is.
+  // The list does not show comments or Actions: a change to them leaves it as it is. Pull
+  // requests only feed the rows' PR badges, below, never the rows themselves.
   const { issues: issueMap, items, projects: projectMap } = store;
   const listed = useMemo(
     (): Store => ({ ...EMPTY_STORE, issues: issueMap, items, projects: projectMap, comments: NO_COMMENTS }),
@@ -260,7 +274,15 @@ export function IssueList({
   const ambiguous = useMemo(() => ambiguousRepos(issues), [issues]);
   const showProjectOrigin = projects.length > 1 && filters.project === null;
   const numberChars = useMemo(() => numberWidth(issues), [issues]);
-  const rows = useMemo(() => buildRows(shown, scopedProjects), [shown, scopedProjects]);
+  const rows = useMemo(() => buildRows(shown, scopedProjects, collapsed), [shown, scopedProjects, collapsed]);
+  const linkedPrs = useMemo(() => linkedPrsByIssue(store.pullRequests), [store.pullRequests]);
+  const toggleGroup = useCallback((name: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(name)) next.add(name);
+      return next;
+    });
+  }, []);
   const columns = useMemo(() => (isBoard ? buildColumns(shown, scopedProjects) : []), [isBoard, shown, scopedProjects]);
   const offsets = useMemo(() => rowOffsets(rows.map(rowHeight)), [rows]);
   const active = focusIndex(rows, focused);
@@ -921,18 +943,27 @@ export function IssueList({
           >
             {rendered.map(({ row, index }) =>
               row.kind === "group" ? (
-                // Hidden from screen readers: each option says its group (see `Row`).
-                <div key={`g:${row.name}`} className="group-row" aria-hidden="true" style={{ top: offsets[index] }}>
-                  <StatusIcon tone={row.tone} />
-                  <span className="group-name">{row.name}</span>
-                  <span className="group-count">{row.count}</span>
-                </div>
+                <GroupRow
+                  key={`g:${row.name}`}
+                  name={row.name}
+                  count={row.count}
+                  tone={row.tone}
+                  top={offsets[index] ?? 0}
+                  collapsed={collapsed.has(row.name)}
+                  onToggle={() => {
+                    toggleGroup(row.name);
+                    scroller.current?.focus();
+                  }}
+                  onCreate={onCreate}
+                />
               ) : (
                 <IssueRow
                   key={row.item.key}
                   id={rowId(index)}
                   item={row.item}
                   group={row.group}
+                  tone={row.tone}
+                  prs={linkedPrs.get(row.item.issue.node_id) ?? NO_PRS}
                   position={row.position}
                   total={shown.length}
                   top={offsets[index] ?? 0}
@@ -980,10 +1011,69 @@ function rowId(index: number): string {
   return `issue-row-${index}`;
 }
 
+/**
+ * A status group's header: a toggle that folds its issues away, and a quiet `+` for a new issue.
+ * Hidden from screen readers, as each option says its group (see `Row`); its buttons stay out of
+ * the tab order and never take the focus from the list, which keeps the keys.
+ */
+function GroupRow({
+  name,
+  count,
+  tone,
+  top,
+  collapsed,
+  onToggle,
+  onCreate,
+}: {
+  name: string;
+  count: number;
+  tone: StatusTone;
+  top: number;
+  collapsed: boolean;
+  onToggle: () => void;
+  onCreate: () => void;
+}) {
+  return (
+    <div className={`group-row${collapsed ? " collapsed" : ""}`} aria-hidden="true" style={{ top }}>
+      <button
+        type="button"
+        className="group-toggle"
+        tabIndex={-1}
+        aria-expanded={!collapsed}
+        aria-label={`${collapsed ? "Expand" : "Collapse"} ${name}`}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onToggle}
+      >
+        <ChevronIcon direction={collapsed ? "right" : "down"} size={12} className="group-chevron" />
+        <StatusIcon tone={tone} />
+        <span className="group-name">{name}</span>
+        <span className="group-count">{count}</span>
+      </button>
+      <Tooltip label="New issue" keys={chips("list.create")}>
+        {(trigger) => (
+          <button
+            type="button"
+            className="group-add"
+            tabIndex={-1}
+            aria-label="New issue"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onCreate}
+            {...trigger}
+          >
+            <PlusIcon size={14} />
+          </button>
+        )}
+      </Tooltip>
+    </div>
+  );
+}
+
 interface RowProps {
   id: string;
   item: ListIssue;
   group: string;
+  tone: StatusTone;
+  prs: readonly LinkedPr[];
   position: number;
   total: number;
   top: number;
@@ -1004,6 +1094,8 @@ function IssueRow({
   id,
   item,
   group,
+  tone,
+  prs,
   position,
   total,
   top,
@@ -1022,6 +1114,7 @@ function IssueRow({
   const { issue, priority } = item;
   const assignees = issue.assignees.map((a) => a.login).join(", ");
   const note = writeNote(item.write);
+  const labels = rowLabels(issue.labels, ROW_LABELS);
   return (
     <div
       id={id}
@@ -1074,37 +1167,95 @@ function IssueRow({
           </span>
         )}
       </Tooltip>
+      <Tooltip label={item.status ?? group}>
+        {(trigger) => (
+          <span className="row-status" {...trigger}>
+            <StatusIcon tone={tone} />
+          </span>
+        )}
+      </Tooltip>
       <Tooltip label={issue.title} truncated>
         {(trigger) => (
           <span className="issue-title" {...trigger}>{issue.title}</span>
         )}
       </Tooltip>
-      {showProjectOrigin && item.projectTitle !== null && (
-        <Tooltip label={`Project: ${item.projectTitle}`}>
-          {(trigger) => (
-            <span className="origin-project" {...trigger}>
-              {item.projectTitle}
-            </span>
-          )}
-        </Tooltip>
-      )}
-      {note !== null && <Tooltip label={note.text}>
-        {(trigger) => (
-          <span className={`write-mark ${note.kind}`} aria-hidden="true" {...trigger} />
+      <span className="row-meta">
+        {labels.shown.length > 0 && (
+          <span className="row-labels">
+            {labels.shown.map((l) => (
+              <span key={l.name} className="row-pill row-label">
+                <span
+                  className="label-dot"
+                  aria-hidden="true"
+                  style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }}
+                />
+                <Tooltip label={l.name} truncated>
+                  {(trigger) => (
+                    <span className="row-pill-text" {...trigger}>{l.name}</span>
+                  )}
+                </Tooltip>
+              </span>
+            ))}
+            {labels.more > 0 && (
+              <Tooltip label={issue.labels.map((l) => l.name).join(", ")}>
+                {(trigger) => (
+                  <span className="row-pill row-label-more" {...trigger}>
+                    +{labels.more}
+                  </span>
+                )}
+              </Tooltip>
+            )}
+          </span>
         )}
-      </Tooltip>}
-      <span className="issue-date">{date}</span>
-      {issue.assignees.length > 0 && (
-        <Tooltip label={assignees}>
+        {prs[0] !== undefined && <PrBadge prs={prs} />}
+        {item.projectTitle !== null && (
+          <Tooltip label={`Project: ${item.projectTitle}`}>
+            {(trigger) => (
+              // `origin-project` marks the pill where it tells Projects apart (cross-Project view).
+              <span className={`row-pill row-project${showProjectOrigin ? " origin-project" : ""}`} {...trigger}>
+                <ProjectCubeIcon size={12} className="row-project-icon" />
+                <span className="row-pill-text">{item.projectTitle}</span>
+              </span>
+            )}
+          </Tooltip>
+        )}
+        {note !== null && <Tooltip label={note.text}>
           {(trigger) => (
-            <span className="row-assignees" aria-label={`Assigned to ${assignees}`} {...trigger}>
-              {issue.assignees.slice(0, ROW_AVATARS).map((a) => (
-                <Avatar key={a.login} assignee={a} size={14} />
-              ))}
-            </span>
+            <span className={`write-mark ${note.kind}`} aria-hidden="true" {...trigger} />
           )}
-        </Tooltip>
-      )}
+        </Tooltip>}
+        {issue.assignees.length > 0 && (
+          <Tooltip label={assignees}>
+            {(trigger) => (
+              <span className="row-assignees" aria-label={`Assigned to ${assignees}`} {...trigger}>
+                {issue.assignees.slice(0, ROW_AVATARS).map((a) => (
+                  <Avatar key={a.login} assignee={a} size={16} />
+                ))}
+              </span>
+            )}
+          </Tooltip>
+        )}
+        <span className="issue-date">{date}</span>
+      </span>
     </div>
+  );
+}
+
+const PR_STATE_NAME = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed" } as const;
+
+/** The pull requests that close the issue: the first one's state and number, `+N` for the rest. */
+function PrBadge({ prs }: { prs: readonly LinkedPr[] }) {
+  const [first] = prs;
+  if (first === undefined) return null;
+  return (
+    <Tooltip lines={prs.map((pr) => ({ label: `#${pr.number} ${pr.title} (${PR_STATE_NAME[pr.state]})` }))}>
+      {(trigger) => (
+        <span className="row-pill row-pr" {...trigger}>
+          <PrStateIcon state={first.state} size={12} />
+          <span className="mono">#{first.number}</span>
+          {prs.length > 1 && <span className="row-pr-more">+{prs.length - 1}</span>}
+        </span>
+      )}
+    </Tooltip>
   );
 }
