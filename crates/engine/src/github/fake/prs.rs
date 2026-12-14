@@ -10,7 +10,8 @@ use crate::github::{
 use crate::model::{Comment, RepoRef};
 use crate::prs::{
     ActionsJobRef, CheckContext, FailedStep, PrAuthor, PrComment, PrDetailCollection, PrFile,
-    PrReview, PrState, PrTimelineEvent, RemotePullRequest, ReviewDecision, ReviewEvent,
+    PrReview, PrState, PrTimelineEvent, RemotePullRequest, RequestedReviewer, ReviewDecision,
+    ReviewEvent,
 };
 
 #[derive(Debug, Default)]
@@ -37,6 +38,8 @@ pub(super) struct PrStateStore {
     pub(super) merge_refusals: BTreeMap<String, String>,
     /// Scripted branch delete refusals per ref ID.
     pub(super) branch_delete_refusals: BTreeMap<String, String>,
+    /// Scripted review-request refusals per reviewer login (lowercase).
+    pub(super) reviewer_refusals: BTreeMap<String, String>,
     /// One-shot stale `head_oid` override for `read_pr_detail_collection(Checks)` per PR ID,
     /// simulating a late old-head response arriving after the PR moved to a newer head.
     pub(super) stale_checks_head_once: BTreeMap<String, String>,
@@ -450,6 +453,47 @@ impl PrStateStore {
         Ok(Metered {
             value: (),
             usage: Usage::graphql(MUTATION_POINTS),
+        })
+    }
+
+    /// Adds `login` to the PR's requested reviewers, as GitHub does: the author cannot be asked
+    /// (`422`), asking twice keeps one entry, and a scripted refusal answers its reason.
+    pub(super) fn request_pr_reviewer(
+        &mut self,
+        repo: &RepoRef,
+        number: u64,
+        login: &str,
+        now_iso: String,
+    ) -> Result<Metered<RequestedReviewer>, GithubError> {
+        if let Some(reason) = self.reviewer_refusals.get(&login.to_ascii_lowercase()) {
+            return Err(GithubError::Unexpected(reason.clone()));
+        }
+        let pr = self
+            .prs
+            .values_mut()
+            .find(|p| &p.repo == repo && p.number == number)
+            .ok_or_else(|| GithubError::NotFound(format!("{}#{number}", repo.full_name())))?;
+        if pr.author.login.eq_ignore_ascii_case(login) {
+            return Err(GithubError::Unexpected(
+                "Review cannot be requested from pull request author.".into(),
+            ));
+        }
+        let reviewer = RequestedReviewer {
+            login: login.to_string(),
+            avatar_url: format!("https://avatars.example/{login}"),
+            is_team: false,
+        };
+        if !pr
+            .requested_reviewers
+            .iter()
+            .any(|r| !r.is_team && r.login.eq_ignore_ascii_case(login))
+        {
+            pr.requested_reviewers.push(reviewer.clone());
+            pr.updated_at = now_iso;
+        }
+        Ok(Metered {
+            value: reviewer,
+            usage: Usage::rest(1),
         })
     }
 }

@@ -1078,6 +1078,16 @@ pub trait Github: Send + Sync {
         &self,
         req: DeleteRefRequest,
     ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    /// Requests a review from one user
+    /// (`POST /repos/{o}/{r}/pulls/{n}/requested_reviewers`, one REST request). Answers the
+    /// reviewer as GitHub lists it, with its avatar when GitHub gives one.
+    fn request_pr_reviewer(
+        &self,
+        repo: RepoRef,
+        number: u64,
+        reviewer_login: String,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RequestedReviewer>, GithubError>>;
 }
 
 /// Notifications per page of `GET /notifications`.

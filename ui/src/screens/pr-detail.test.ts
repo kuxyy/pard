@@ -1,8 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { failedCheck, pullRequest } from "../test/fixtures.ts";
+import { failedCheck, issue, pullRequest } from "../test/fixtures.ts";
 import {
   branchStatusText,
+  checkGroups,
+  isGithubLogin,
+  rerunAllText,
+  reviewerMatches,
+  suggestedReviewers,
   checksSignature,
   checkTone,
   closingIssues,
@@ -137,4 +142,69 @@ test("the branch column says whether the source merges cleanly, and what became 
   assert.equal(branchStatusText(pullRequest(4, { state: "merged" })), "Merged");
   assert.equal(branchStatusText(pullRequest(5, { state: "merged", head_branch_deleted: true })), "Branch deleted");
   assert.equal(branchStatusText(pullRequest(6, { state: "closed" })), "Closed");
+});
+
+test("the checks popover groups failed, running, successful and skipped checks, and search keeps provider or name", () => {
+  const failed = failedCheck("h", { context_key: "a", name: "CI / test" });
+  const running = failedCheck("h", { context_key: "b", name: "CI / lint", status: "in_progress", conclusion: "" });
+  const queued = failedCheck("h", { context_key: "c", name: "Deploy", status: "queued", conclusion: "" });
+  const passed = failedCheck("h", { context_key: "d", name: "Build", provider: "Vercel", conclusion: "success" });
+  const skipped = failedCheck("h", { context_key: "e", name: "Docs", conclusion: "skipped" });
+  const groups = checkGroups([passed, skipped, queued, failed, running]);
+  assert.deepEqual(
+    groups.map((g) => [g.title, g.checks.map((c) => c.context_key)]),
+    [
+      ["1 failed check", ["a"]],
+      ["2 running checks", ["b", "c"]],
+      ["1 successful check", ["d"]],
+      ["1 skipped check", ["e"]],
+    ],
+  );
+  assert.deepEqual(
+    checkGroups([passed, failed], "vercel").map((g) => g.checks.map((c) => c.name)),
+    [["Build"]],
+  );
+  assert.deepEqual(checkGroups([passed, failed], "nothing like it"), []);
+  assert.equal(rerunAllText(1), "Re-run all failing checks · 1 check");
+  assert.equal(rerunAllText(3), "Re-run all failing checks · 3 checks");
+});
+
+test("reviewer suggestions are the repository's people without bots, teams or the PR's author; requested ones first", () => {
+  const person = (login: string) => ({ login, avatar_url: "", is_bot: false });
+  const pr = pullRequest(1, {
+    author: person("kuxyy"),
+    requested_reviewers: [{ login: "zed", avatar_url: "z.png", is_team: false }, { login: "core", avatar_url: "", is_team: true }],
+  });
+  const others = [
+    pr,
+    pullRequest(2, { author: person("alex") }),
+    pullRequest(3, { author: { login: "octo-agent[bot]", avatar_url: "", is_bot: true } }),
+    pullRequest(4, { repo: "kuxyy/other", author: person("stranger") }),
+    pullRequest(5, { author: person("Alex"), requested_reviewers: [{ login: "kuxyy", avatar_url: "", is_team: false }] }),
+  ];
+  const issues = [issue(1, { assignees: [{ login: "bea", avatar_url: "b.png" }] })];
+  assert.deepEqual(suggestedReviewers(pr, others, issues), [
+    { login: "zed", avatar_url: "z.png", requested: true },
+    { login: "alex", avatar_url: "", requested: false },
+    { login: "bea", avatar_url: "b.png", requested: false },
+  ]);
+});
+
+test("a typed GitHub login is offered when no one matches it, never the author or an invalid name", () => {
+  const choices = [
+    { login: "alex", avatar_url: "", requested: false },
+    { login: "bea", avatar_url: "", requested: true },
+  ];
+  assert.deepEqual(reviewerMatches(choices, "", "kuxyy"), { people: choices, typed: null });
+  assert.deepEqual(reviewerMatches(choices, "AL", "kuxyy"), { people: [choices[0]], typed: "AL" });
+  assert.deepEqual(reviewerMatches(choices, " @alex ", "kuxyy"), { people: [choices[0]], typed: null });
+  assert.deepEqual(reviewerMatches(choices, "@new-dev", "kuxyy"), { people: [], typed: "new-dev" });
+  assert.equal(reviewerMatches(choices, "kuxyy", "kuxyy").typed, null);
+  assert.equal(reviewerMatches(choices, "not a login", "kuxyy").typed, null);
+  assert.ok(isGithubLogin("a"));
+  assert.ok(isGithubLogin("new-dev-2"));
+  assert.ok(!isGithubLogin("-dev"));
+  assert.ok(!isGithubLogin("dev-"));
+  assert.ok(!isGithubLogin("de--v"));
+  assert.ok(!isGithubLogin("x".repeat(40)));
 });

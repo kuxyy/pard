@@ -90,6 +90,8 @@ fn failed_check(head_oid: &str, job_id: u64, run_id: u64) -> CheckContext {
         step_info: CheckStepInfo::Pending,
         retry_capability: CheckRetryCapability::ActionsRun { run_id },
         updated_at: "2026-12-12T12:00:40Z".into(),
+        started_at: None,
+        completed_at: None,
     }
 }
 

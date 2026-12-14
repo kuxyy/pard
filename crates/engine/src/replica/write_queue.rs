@@ -35,7 +35,7 @@ use super::Newer;
 use crate::clock::Timestamp;
 use crate::db::{DbError, Storage, Writer};
 use crate::model::{Comment, ProjectField, RemoteIssue, RemoteProject, RemoteProjectItem, RepoRef};
-use crate::prs::{PrComment, PrReview, RemotePullRequest, ReviewDecision};
+use crate::prs::{PrComment, PrReview, RemotePullRequest, RequestedReviewer, ReviewDecision};
 use crate::replica::Changed;
 
 /// The id of a write queue entry.
@@ -120,6 +120,11 @@ pub(crate) enum Response {
     PrCheckRetried {
         retried_check_pr_id: String,
     },
+    /// A reviewer GitHub now lists as requested on the PR, avatar included when it gave one.
+    PrReviewerRequested {
+        reviewer_requested_pr_id: String,
+        requested_reviewer: RequestedReviewer,
+    },
 }
 
 impl Response {
@@ -150,6 +155,10 @@ impl Response {
             Response::PrCheckRetried {
                 retried_check_pr_id,
             } => retried_check_pr_id,
+            Response::PrReviewerRequested {
+                reviewer_requested_pr_id,
+                ..
+            } => reviewer_requested_pr_id,
         }
     }
 
@@ -168,7 +177,8 @@ impl Response {
             | Response::FieldWritten { .. }
             | Response::RepositoryLinked { .. }
             | Response::PrBranchDeleted { .. }
-            | Response::PrCheckRetried { .. } => "",
+            | Response::PrCheckRetried { .. }
+            | Response::PrReviewerRequested { .. } => "",
             Response::PullRequestUpdated { pull_request } => &pull_request.updated_at,
             Response::PrCommentPosted { pr_comment, .. } => &pr_comment.updated_at,
             Response::PrReviewSubmitted { pr_review, .. } => &pr_review.submitted_at,
@@ -275,6 +285,12 @@ impl Response {
                 deleted_branch_pr_id,
             } => {
                 changed.pull_requests.push(deleted_branch_pr_id.clone());
+            }
+            Response::PrReviewerRequested {
+                reviewer_requested_pr_id,
+                ..
+            } => {
+                changed.pull_requests.push(reviewer_requested_pr_id.clone());
             }
             Response::PrCheckRetried {
                 retried_check_pr_id,
@@ -1045,6 +1061,12 @@ pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool,
             pull_requests: vec![retried_check_pr_id],
             ..Changed::default()
         },
+        Response::PrReviewerRequested {
+            reviewer_requested_pr_id,
+            requested_reviewer,
+        } => {
+            super::prs::add_requested_reviewer(cache, reviewer_requested_pr_id, requested_reviewer)?
+        }
     };
     Ok(!changed.is_empty())
 }

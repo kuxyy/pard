@@ -583,6 +583,10 @@ impl Engine {
                 head_ref_name,
                 expected_head_oid,
             ),
+            Action::RequestPrReviewer {
+                pr_id,
+                reviewer_login,
+            } => send::prs::propose_request_reviewer(&self.storage, pr_id, reviewer_login),
         }
     }
 

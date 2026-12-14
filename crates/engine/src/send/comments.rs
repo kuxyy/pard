@@ -227,7 +227,8 @@ pub(crate) fn propose(
         | Action::SetPrDraft { .. }
         | Action::RetryFailedCheck { .. }
         | Action::MergePr { .. }
-        | Action::DeletePrBranch { .. } => Ok(Changed::default()),
+        | Action::DeletePrBranch { .. }
+        | Action::RequestPrReviewer { .. } => Ok(Changed::default()),
     }
 }
 

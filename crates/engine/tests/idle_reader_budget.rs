@@ -48,7 +48,7 @@ use engine::model::{
 };
 use engine::prs::{
     ActionsJobRef, CheckRollupState, FailedStep, MergeEligibility, MergeMethod, PrAuthor,
-    PrComment, PrState, RemotePullRequest, ReviewDecision,
+    PrComment, PrState, RemotePullRequest, RequestedReviewer, ReviewDecision,
 };
 use engine::releases::{MilestoneCandidate, RemoteRelease, RepoMilestone, Tag};
 use engine::{Attention, Config, Deps, Engine, Sources};
@@ -308,6 +308,7 @@ impl Github for Recording {
         rerequest_check_suite(repo: RepoRef, check_suite_id: u64) -> ();
         merge_pr(req: MergePrRequest) -> RemotePullRequest;
         delete_pr_branch(req: DeleteRefRequest) -> ();
+        request_pr_reviewer(repo: RepoRef, number: u64, reviewer_login: String) -> RequestedReviewer;
     }
 
     fn mark_notification_read(

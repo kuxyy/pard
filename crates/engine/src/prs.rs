@@ -595,6 +595,12 @@ pub struct CheckContext {
     pub step_info: CheckStepInfo,
     pub retry_capability: CheckRetryCapability,
     pub updated_at: String,
+    /// When the check run started (ISO 8601), if GitHub said; status contexts have none.
+    #[serde(default)]
+    pub started_at: Option<String>,
+    /// When the check run completed (ISO 8601), if it has.
+    #[serde(default)]
+    pub completed_at: Option<String>,
 }
 
 impl CheckContext {

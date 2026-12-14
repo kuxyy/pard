@@ -86,6 +86,8 @@ fn put_status(github: &FakeGithub, pr: &RemotePullRequest, conclusion: &str) {
             step_info: CheckStepInfo::NotApplicableExternal,
             retry_capability: CheckRetryCapability::Unsupported,
             updated_at: "2026-12-12T12:00:00Z".into(),
+            started_at: None,
+            completed_at: None,
         }],
     );
 }
@@ -336,6 +338,8 @@ async fn a_failed_step_lookup_in_a_later_batch_keeps_the_earlier_work() {
             step_info: CheckStepInfo::Pending,
             retry_capability: CheckRetryCapability::ActionsRun { run_id: 777 },
             updated_at: "2026-12-12T12:00:40Z".into(),
+            started_at: None,
+            completed_at: None,
         }],
     );
     github.put_actions_job_steps(
