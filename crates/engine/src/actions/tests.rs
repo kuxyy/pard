@@ -1923,3 +1923,77 @@ async fn an_active_run_on_page_two_is_never_hidden_behind_a_page_one_304() {
         "a two-page active list keeps no ETag, so page 2 is always read"
     );
 }
+
+#[tokio::test]
+async fn an_old_failed_run_read_for_the_first_time_keeps_its_completed_at_in_the_inbox() {
+    // A fresh cache reads a dependabot run that failed 14 days ago. Stamping it with the clock
+    // brought weeks of old failures to the top of the Inbox as "just now".
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    let now = Timestamp::from_iso("2026-12-13T12:00:00Z").unwrap();
+    let completed_at = "2026-11-29T12:00:00Z";
+    let mut run = sample_run(
+        950,
+        1,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        "2026-11-29T11:50:00Z",
+        // GitHub moves `updated_at` after completion (logs expire, artifacts are deleted).
+        "2026-12-01T08:00:00Z",
+    );
+    run.head_branch = "dependabot/cargo/serde-1.0.230".into();
+    run.completed_at = Some(completed_at.into());
+    github.put_run(run.clone());
+    // An old failed run without `completed_at` falls back to its `updated_at`.
+    let mut no_completed = sample_run(
+        951,
+        1,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        "2026-11-20T09:00:00Z",
+        "2026-11-20T09:10:00Z",
+    );
+    no_completed.completed_at = None;
+    github.put_run(no_completed);
+    let clock = Arc::new(FakeClock::at(now));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    engine.advance(Attention::Focused).await;
+
+    let failed_at = |run_id: u64| {
+        engine
+            .actions_transitions()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.run_id == run_id && t.kind == RunTransitionKind::Failed)
+            .map(|t| t.occurred_at)
+    };
+    assert_eq!(
+        failed_at(950),
+        Some(Timestamp::from_iso(completed_at).unwrap().0),
+        "occurred_at is the run's completed_at, not the clock"
+    );
+    assert_eq!(
+        failed_at(951),
+        Some(Timestamp::from_iso("2026-11-20T09:10:00Z").unwrap().0),
+        "without completed_at, occurred_at is the run's updated_at"
+    );
+
+    let alert = |run_id: &str| {
+        engine
+            .snapshot()
+            .unwrap()
+            .inbox
+            .into_iter()
+            .find(|i| {
+                i.reason == crate::inbox::InboxReason::RunFailed
+                    && matches!(&i.target, Some(crate::inbox::InboxTarget::RunAttempt { run_id: id, .. }) if id == run_id)
+            })
+            .map(|i| i.event_time)
+    };
+    assert_eq!(alert("950").as_deref(), Some(completed_at));
+    assert_eq!(alert("951").as_deref(), Some("2026-11-20T09:10:00Z"));
+    assert_ne!(alert("950"), Some(now.to_iso()));
+}

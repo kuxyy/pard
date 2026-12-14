@@ -316,6 +316,15 @@ fn evaluate_run_transitions_tx(
         changed_transitions.extend(cleared);
 
         if run.conclusion.is_some_and(RunConclusion::is_failure) {
+            // A run is failed when GitHub finished it, not when pard first saw it: a fresh
+            // cache reads weeks of old failures at once, and stamping them with `observed_at`
+            // would bring each one to the top of the Inbox as "just now".
+            let failed_at = run
+                .completed_at
+                .as_deref()
+                .and_then(Timestamp::from_iso)
+                .or_else(|| Timestamp::from_iso(&run.updated_at))
+                .map_or(observed_at.0, |at| at.0);
             let failed_key =
                 RunTransition::key_for(&run.repo, run.id, run.attempt, RunTransitionKind::Failed);
             let inserted = tx.execute(
@@ -331,7 +340,7 @@ fn evaluate_run_transitions_tx(
                     run.workflow_name,
                     run.name,
                     i64::from(run.attempt),
-                    observed_at.0,
+                    failed_at,
                     run.head_sha,
                     run.head_branch,
                 ],
