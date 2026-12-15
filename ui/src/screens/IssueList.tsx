@@ -47,7 +47,9 @@ import { Select } from "./Select.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { DisplayMenu } from "./DisplayMenu.tsx";
 import { Avatar } from "./Avatar.tsx";
-import { FieldNote, fieldMarker, noteAnchor, type Anchor } from "./FieldMenu.tsx";
+import { FieldMenu, FieldNote, fieldMarker, noteAnchor, type Anchor } from "./FieldMenu.tsx";
+import type { MembershipTarget } from "./MembershipMenu.tsx";
+import { cannotWrite } from "./issue-edit.ts";
 import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.tsx";
 import { issueMenu } from "./issue-menu.ts";
 import { menuAt } from "./context-menu.ts";
@@ -58,6 +60,7 @@ import { StatusIcon } from "../icons/StatusIcon.tsx";
 import { ChevronIcon, PlusIcon, PrStateIcon, ProjectCubeIcon } from "../icons/GitHubIcons.tsx";
 import { labelColor } from "./issue-detail.ts";
 import {
+  bulkEditPlan,
   writeNote,
   type BulkEditTarget,
   type FieldChoice,
@@ -82,8 +85,8 @@ import {
   type BoardColumn,
 } from "./board.ts";
 import { boardCardId, IssueBoard } from "./IssueBoard.tsx";
-import { Tooltip, type TooltipLine } from "./Tooltip.tsx";
-import { SelectionHint } from "./SelectionHint.tsx";
+import { Tooltip } from "./Tooltip.tsx";
+import { SelectionHint, type SelectionLine } from "./SelectionHint.tsx";
 import { usePresence } from "./use-presence.ts";
 import "./IssueBoard.css";
 import "./IssueList.css";
@@ -125,6 +128,8 @@ interface Props {
   onEditLabels: (keys: string[], anchor: Element | null) => void;
   /** `A` on the selected issues (or the focused/open issue): opens the assignees menu. */
   onEditAssignees: (keys: string[], anchor: Element | null) => void;
+  /** The labels or assignees menu, for a checked row's hint to draw beside itself. */
+  renderMembership: (props: { target: MembershipTarget; onClose: () => void; onPicked: () => void }) => ReactNode;
   /**
    * The issue open in the detail, or `null`. While one is open the list is covered but kept,
    * with its filters, focus and scroll, and it turns `J`/`K` into the next or previous issue in
@@ -201,6 +206,7 @@ export function IssueList({
   onMoveStatus,
   onEditLabels,
   onEditAssignees,
+  renderMembership,
   open,
   onClose,
   onEditIssue,
@@ -311,17 +317,56 @@ export function IssueList({
     () => selectedKeys.some((k) => issueByKey(store, k)?.state === "Open"),
     [selectedKeys, store],
   );
-  // The keys that act on the selection, shown by a checked row or card.
-  const selectionLines = useMemo(
-    () => [
-      { label: "Status", keys: chips("list.status") },
-      { label: "Priority", keys: chips("list.priority") },
-      { label: "Labels", keys: chips("list.labels") },
-      { label: "Assignees", keys: chips("list.assignees") },
-      { label: anySelectedOpen ? "Close" : "Reopen", keys: chips("list.toggleState") },
-    ],
-    [anySelectedOpen],
-  );
+  // What acts on the selection, in the hint of a checked row or card: the same menus and writes
+  // as the keys.
+  const fieldLine = (role: FieldRole, shortcut: "list.status" | "list.priority"): SelectionLine => ({
+    label: role,
+    shortcut,
+    run: (row) => onEditField(selectedKeys, role, row, effectiveProjectOrder),
+    menu: (row) => {
+      const plan = bulkEditPlan(store, selectedKeys, role, effectiveProjectOrder);
+      if (plan.kind === "note") return null;
+      return ({ anchor, onClose, onDone }) => (
+        <FieldMenu
+          target={plan.target}
+          anchor={anchor}
+          priorityIcons={priorityIcons}
+          onClose={onClose}
+          onPick={(choice) => {
+            onDone();
+            onSetField(plan.target, choice, row);
+          }}
+        />
+      );
+    },
+  });
+  const membershipLine = (
+    field: MembershipTarget["field"],
+    label: string,
+    shortcut: "list.labels" | "list.assignees",
+    edit: Props["onEditLabels"],
+  ): SelectionLine => ({
+    label,
+    shortcut,
+    run: (row) => edit(selectedKeys, row),
+    menu: () => {
+      const issues = selectedKeys.flatMap((k) => issueByKey(store, k) ?? []);
+      if (issues.length === 0 || issues.some((issue) => cannotWrite(issue) !== null)) return null;
+      return ({ anchor, onClose, onDone }) =>
+        renderMembership({ target: { field, issues, anchor }, onClose, onPicked: onDone });
+    },
+  });
+  const selectionLines: readonly SelectionLine[] = [
+    fieldLine("Status", "list.status"),
+    fieldLine("Priority", "list.priority"),
+    membershipLine("labels", "Labels", "list.labels", onEditLabels),
+    membershipLine("assignees", "Assignees", "list.assignees", onEditAssignees),
+    {
+      label: anySelectedOpen ? "Close" : "Reopen",
+      shortcut: "list.toggleState",
+      run: (row) => onToggleState(selectedKeys, row),
+    },
+  ];
   const now = useMemo(() => new Date(), []);
   const refusedNew = useCallback(
     (key: string) => {
@@ -1128,7 +1173,7 @@ function GroupRow({
 }
 
 interface RowProps {
-  selectionLines: readonly TooltipLine[];
+  selectionLines: readonly SelectionLine[];
   id: string;
   item: ListIssue;
   group: string;

@@ -5,12 +5,15 @@ import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { filterChoices, type BulkEditTarget, type FieldChoice } from "./field-edit.ts";
 import { pressed } from "../shortcuts/registry.ts";
 import { placeBox } from "./select-menu.ts";
+import { placeAt } from "./context-menu.ts";
 
 /** Where the menu or the note opens: under this box, or above it when there is no room below. */
 export interface Anchor {
   left: number;
   top: number;
   bottom: number;
+  /** Opens as a submenu of a box with these sides, its first option level with `top`. */
+  beside?: { left: number; right: number };
 }
 
 /** docs/design.md › Menu with search: 210 px wide, 36 px search, 32 px options, 4 px padding. */
@@ -21,8 +24,17 @@ const PADDING = 4;
 /** Options shown before the list scrolls. */
 const VISIBLE = 8;
 
-/** The menu's top-left corner: under the anchor, or above it when it would leave the window. */
+/**
+ * The menu's top-left corner: under the anchor, or above it when it would leave the window.
+ * Beside a box, as a context menu's submenu: to its right, else to its left, inside the window.
+ */
 export function placeMenu(anchor: Anchor, height: number, view: { width: number; height: number }) {
+  if (anchor.beside !== undefined) {
+    const { left, right } = anchor.beside;
+    // Too low, it moves up only as far as it must, so it stays next to the item that opened it.
+    const at = { x: right, y: anchor.top - SEARCH - PADDING - 1 };
+    return placeAt(at, { width: WIDTH, height }, view, left, view.height);
+  }
   return placeBox(anchor, { width: WIDTH, height }, view);
 }
 

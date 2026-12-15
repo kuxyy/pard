@@ -25,8 +25,8 @@ import {
   dropDisposition,
   type BoardColumn,
 } from "./board.ts";
-import { Tooltip, type TooltipLine } from "./Tooltip.tsx";
-import { SelectionHint } from "./SelectionHint.tsx";
+import { Tooltip } from "./Tooltip.tsx";
+import { SelectionHint, type SelectionLine } from "./SelectionHint.tsx";
 
 /** Cards rendered above and below each column's viewport, so scrolling shows no gap. */
 const CARD_OVERSCAN = 4;
@@ -41,7 +41,7 @@ interface BoardProps {
   activeKey: string | null;
   selectedKeys: readonly string[];
   selectedSet: ReadonlySet<string>;
-  selectionLines: readonly TooltipLine[];
+  selectionLines: readonly SelectionLine[];
   ambiguous: ReadonlySet<string>;
   showProjectOrigin: boolean;
   hasAnyIssues: boolean;
@@ -198,7 +198,7 @@ export function IssueBoard({
 }
 
 interface ColumnViewProps {
-  selectionLines: readonly TooltipLine[];
+  selectionLines: readonly SelectionLine[];
   column: BoardColumn;
   activeKey: string | null;
   selectedSet: ReadonlySet<string>;
@@ -359,7 +359,7 @@ function BoardColumnView({
 }
 
 interface CardProps {
-  selectionLines: readonly TooltipLine[];
+  selectionLines: readonly SelectionLine[];
   item: ListIssue;
   columnName: string;
   top: number;

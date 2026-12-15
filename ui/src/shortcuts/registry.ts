@@ -178,6 +178,11 @@ export function pressed(e: KeyPress, ...ids: ShortcutId[]): boolean {
   return ids.some((id) => SHORTCUTS[id].chords.some((chord) => matches(e, chord)));
 }
 
+/** Whether the key is a modifier on its own: what is pressed on the way to a chord. */
+export function isModifier(e: KeyPress): boolean {
+  return ["Shift", "Control", "Alt", "Meta"].includes(e.key);
+}
+
 /** The modifier people hold with Enter or a letter: `⌘` on macOS, `Ctrl` elsewhere. */
 export function modifierLabel(platform: string): string {
   return /mac|iphone|ipad/i.test(platform) ? "⌘" : "Ctrl";

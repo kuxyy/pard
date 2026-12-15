@@ -447,6 +447,7 @@ export function Main({
           onSetField={(target, choice, element) => setField(target, choice, anchorOf(element))}
           onEditLabels={(keys, el) => editMembership("labels", keys, el)}
           onEditAssignees={(keys, el) => editMembership("assignees", keys, el)}
+          renderMembership={(props) => <MembershipMenu {...props} store={store} onProblem={say} />}
           open={detail === null ? null : openIssue}
           onClose={onCloseIssue}
           onEditIssue={editIssue}
