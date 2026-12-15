@@ -7,7 +7,7 @@ import { pressed } from "../shortcuts/registry.ts";
 import { parseDuration, tooltipStreak } from "./tooltip-streak.ts";
 
 /** The one source of the tooltip's times is their token in src/themes/scale.css. */
-function time(token: "--delay-tooltip" | "--delay-tooltip-streak"): number {
+export function time(token: "--delay-tooltip" | "--delay-tooltip-streak" | "--delay-tooltip-rest"): number {
   return parseDuration(getComputedStyle(document.documentElement).getPropertyValue(token));
 }
 

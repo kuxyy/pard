@@ -5,8 +5,17 @@ import { usePresence } from "./use-presence.ts";
 import { useTooltip } from "./use-tooltip.ts";
 import { KeyChips } from "../shortcuts/KeyChips.tsx";
 
-/** Where the surface goes: beside a sidebar item, or above (below when there is no room). */
-export type Side = "right" | "top";
+/**
+ * Where the surface goes: beside a sidebar item, above (below when there is no room), or below and
+ * right of the pointer (on the other side of it near an edge).
+ */
+export type Side = "right" | "top" | "pointer";
+
+/** What the surface hangs from: an element, or the spot the pointer rests on. */
+export type Anchor = Pick<Element, "getBoundingClientRect">;
+
+/** How far from the pointer its near corner is: clear of the text the pointer is on. */
+const POINTER = { x: 12, y: 16 };
 
 /** The room kept between the surface and the window's edge. */
 const EDGE = 4;
@@ -19,13 +28,16 @@ export function Floating({
   className,
   open = true,
   instant = false,
+  quiet = false,
   ...props
 }: {
   /** False while it leaves: it stays, with its exit motion, then renders nothing. */
   open?: boolean;
   /** Shown without the enter motion. */
   instant?: boolean;
-  anchor: HTMLElement;
+  /** Lighter labels, for a hint nobody asked for. */
+  quiet?: boolean;
+  anchor: Anchor;
   side: Side;
   id: string;
   className: "tooltip" | "popover";
@@ -42,12 +54,25 @@ export function Floating({
     if (element === null || !open) return;
     const from = anchor.getBoundingClientRect();
     const { offsetWidth: width, offsetHeight: height } = element;
+    const place = (left: number, top: number) => {
+      element.style.left = `${Math.max(EDGE, Math.min(left, window.innerWidth - width - EDGE))}px`;
+      element.style.top = `${Math.max(EDGE, Math.min(top, window.innerHeight - height - EDGE))}px`;
+    };
+    if (side === "pointer") {
+      const flipX = from.left + POINTER.x + width > window.innerWidth - EDGE;
+      const flipY = from.top + POINTER.y + height > window.innerHeight - EDGE;
+      place(
+        flipX ? from.left - POINTER.x - width : from.left + POINTER.x,
+        flipY ? from.top - POINTER.y - height : from.top + POINTER.y,
+      );
+      element.style.setProperty("--surface-origin", `${flipX ? "right" : "left"} ${flipY ? "bottom" : "top"}`);
+      return;
+    }
     const left = side === "right" ? from.right + 8 : from.left;
     const above = from.top - height - 8;
     const top =
       side === "right" ? from.top + (from.height - height) / 2 : above < EDGE ? from.bottom + 8 : above;
-    element.style.left = `${Math.max(EDGE, Math.min(left, window.innerWidth - width - EDGE))}px`;
-    element.style.top = `${Math.max(EDGE, Math.min(top, window.innerHeight - height - EDGE))}px`;
+    place(left, top);
     // It grows from the edge that faces the anchor.
     const origin = side === "right" ? "left center" : above < EDGE ? "center top" : "center bottom";
     element.style.setProperty("--surface-origin", origin);
@@ -60,6 +85,7 @@ export function Floating({
       className={`${className} surface`}
       data-state={open ? "open" : "closed"}
       data-instant={instant || undefined}
+      data-quiet={quiet || undefined}
       aria-hidden={!open || undefined}
     >
       {children}
