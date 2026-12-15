@@ -150,5 +150,5 @@
   --size-context-menu: 190px; /* width of a row's context menu */
   --size-palette-input: 40px; /* the command palette's search row */
   --size-palette-option: 46px; /* a command palette option */
-  --layout-panel-inset: 8px;
+  --layout-panel-inset: 12px;
 }

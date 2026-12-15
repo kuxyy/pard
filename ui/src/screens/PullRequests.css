@@ -57,20 +57,6 @@
   }
 }
 
-.pr-list-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: var(--size-control);
-}
-
-.pr-list-title {
-  margin: 0;
-  font-size: var(--type-ui-strong-size);
-  line-height: var(--type-ui-strong-line);
-  font-weight: var(--type-ui-strong-weight);
-}
-
 /* The filters stack in the narrow pane: text, author switch, then the two menus side by side. */
 .filters.pr-filters {
   display: flex;
@@ -277,7 +263,6 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--bg-app);
 }
 
 .pr-topbar {
@@ -329,7 +314,7 @@
 
 /*
  * Added and removed lines in the bar and the Files summary: `status/done` as text is already the
- * open badge's color; `danger` passes AA as text on `bg/app`.
+ * open badge's color; `danger` passes AA as text on `bg/panel`.
  */
 .diff-added {
   color: var(--status-done);
@@ -498,7 +483,7 @@
 
 .pr-reviewers .avatar + .avatar {
   margin-left: -4px;
-  outline: 1px solid var(--bg-app);
+  outline: 1px solid var(--bg-panel);
 }
 
 .pr-branch-icon {

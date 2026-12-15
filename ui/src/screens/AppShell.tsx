@@ -20,7 +20,7 @@ import type { Jump } from "../shortcuts/go.ts";
 import { HintBar } from "../shortcuts/Keys.tsx";
 import { chips, pressed } from "../shortcuts/registry.ts";
 import type { StoreHandle } from "../store/use-store.ts";
-import { hasNewFailure, type NavPage } from "./app-shell.ts";
+import { hasNewFailure, PAGE_TITLES, type NavPage } from "./app-shell.ts";
 import { initialReadRunning } from "./initial-read.ts";
 import type { SyncFeed } from "./Main.tsx";
 import { ReadProgressButton, SyncInfoButton } from "./SidebarFooter.tsx";
@@ -50,16 +50,18 @@ interface Props {
   onCommands: () => void;
   onAppearance: () => void;
   onSignOut: () => void;
+  /** The current page's actions, at the right of the title row. */
+  titleActions?: ReactNode;
   children: ReactNode;
 }
 
 /**
  * The frame of every signed-in page: a sidebar with the navigation, the utilities and the sync
- * status, and the page beside it, scrolling on its own.
+ * status, and beside it the page's title row, its card (scrolling on its own) and the hint bar.
  */
 export function AppShell({
   current, appearanceOpen, unread, busy, sources, store, feed, notice,
-  onJump, onCommands, onAppearance, onSignOut, children,
+  onJump, onCommands, onAppearance, onSignOut, titleActions, children,
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
@@ -197,9 +199,17 @@ export function AppShell({
           </div>
         </div>
       </aside>
-      <div className="app-main">
-        <main className="app-content">{children}</main>
-        <HintBar />
+      <div className="app-page">
+        <header className="app-title">
+          <h1>{PAGE_TITLES[current]}</h1>
+          <div className="app-title-actions">{titleActions}</div>
+        </header>
+        <div className="app-main">
+          <main className="app-content">{children}</main>
+        </div>
+        <div className="app-footer">
+          <HintBar />
+        </div>
       </div>
     </div>
   );

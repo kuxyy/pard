@@ -1,6 +1,7 @@
 /*
- * The app shell (docs/design.md › App shell): a 220 px sidebar on the window's `bg/app` and the
- * page in a card on `bg/panel`, inset from the window, each scrolling on its own.
+ * The app shell (docs/design.md › App shell): a 220 px sidebar on the window's `bg/app` and, beside
+ * it, the page's title row, its card on `bg/panel` and the hint bar; the sidebar and the card each
+ * scroll on their own.
  */
 .app-shell {
   display: grid;
@@ -16,13 +17,53 @@
   overflow-y: auto;
 }
 
-/* The content card: the page and, under it, the hint bar. */
-.app-main {
+/* Beside the sidebar: the title row, the card and the footer row, the rows outside the card. */
+.app-page {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  margin: var(--layout-panel-inset) var(--layout-panel-inset) var(--layout-panel-inset) 0;
+}
+
+/* As tall as the sidebar's brand row, so the page's title lines up with "pard". */
+.app-title {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--size-row);
+  margin-right: var(--layout-panel-inset);
+  padding: 0 32px;
+}
+
+.app-title h1 {
+  overflow: hidden;
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
+  font-weight: var(--type-section-weight);
+  letter-spacing: var(--type-section-tracking);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-title-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The content card. */
+.app-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin-right: var(--layout-panel-inset);
   overflow: hidden;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-surface);
@@ -30,10 +71,11 @@
   box-shadow: var(--shadow-raised);
 }
 
-/* The hint bar is part of the card. Two classes: they win over shortcuts/Keys.css. */
-.app-main > .hint-bar {
-  border-top: 0;
-  background: transparent;
+/* Keeps its height with nothing to hint, so the card does not move. */
+.app-footer {
+  flex: none;
+  height: var(--size-hint-bar);
+  margin-right: var(--layout-panel-inset);
 }
 
 .app-content {
@@ -275,5 +317,9 @@
 @media (max-width: 960px) {
   .page {
     padding: 16px;
+  }
+
+  .app-title {
+    padding: 0 16px;
   }
 }

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   answer,
   calls,
@@ -8,6 +8,7 @@ import {
   issueView,
   itemView,
   mockIpc,
+  snap,
   ROADMAP,
   tokenRgb,
 } from "./tauri-mock.ts";
@@ -38,6 +39,18 @@ async function start(page: Page, given: Record<string, unknown> = {}) {
   });
   await page.goto("/");
   await expect(page.locator(".issue-row.active")).toBeVisible();
+}
+
+async function boxOf(locator: Locator) {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error("not on screen");
+  return box;
+}
+
+function viewportOf(page: Page) {
+  const size = page.viewportSize();
+  if (size === null) throw new Error("no viewport");
+  return size;
 }
 
 const sidebar = (page: Page) => page.locator(".sidebar");
@@ -75,7 +88,8 @@ test("every page opens from the sidebar, which marks it as current", async ({ pa
   await expect(current(page)).toHaveText("Actions");
 
   await item(page, "Sources").click();
-  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sources" })).toHaveCount(1);
+  await expect(page.getByText("Choose what to sync.")).toBeVisible();
   await expect(current(page)).toHaveText("Sources");
 
   await item(page, "Issues").click();
@@ -118,19 +132,64 @@ async function computedFor(page: Page, property: string, token: string): Promise
 test("the content is a card inset in the window, and the sidebar has no divider", async ({ page }) => {
   await start(page);
   const card = page.locator(".app-main");
-  const inset = await computedFor(page, "margin-top", "--layout-panel-inset");
-  for (const side of ["top", "right", "bottom"]) await expect(card).toHaveCSS(`margin-${side}`, inset);
-  await expect(card).toHaveCSS("margin-left", "0px");
+  // The frame: the inset token on the right, the title and footer rows above and below.
+  const inset = await computedFor(page, "margin-right", "--layout-panel-inset");
+  expect(inset).toBe("12px");
+  await expect(card).toHaveCSS("margin-right", inset);
+  for (const side of ["top", "bottom", "left"]) await expect(card).toHaveCSS(`margin-${side}`, "0px");
+  const box = await boxOf(card);
+  expect(viewportOf(page).width - (box.x + box.width)).toBe(parseFloat(inset));
+  expect(box.x).toBe((await boxOf(sidebar(page))).width);
   await expect(card).toHaveCSS("border-radius", await computedFor(page, "border-radius", "--radius-surface"));
   await expect(card).toHaveCSS("border-top-width", "1px");
   await expect(card).toHaveCSS("border-top-color", await tokenRgb(page, "--border-subtle"));
   await expect(card).toHaveCSS("background-color", await tokenRgb(page, "--bg-panel"));
   await expect(card).toHaveCSS("box-shadow", await computedFor(page, "box-shadow", "--shadow-raised"));
-  // The window shows behind the sidebar, with nothing between them; the hint bar is in the card.
+  // The window shows behind the sidebar, with nothing between them.
   await expect(sidebar(page)).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(sidebar(page)).toHaveCSS("border-right-width", "0px");
-  await expect(card.locator(".hint-bar")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await expect(card.locator(".hint-bar")).toHaveCSS("border-top-width", "0px");
+});
+
+test("the page's title sits above the card, level with the brand", async ({ page }) => {
+  await start(page);
+  const row = page.locator(".app-title");
+  const title = page.getByRole("heading", { level: 1 });
+  const brand = sidebar(page).locator(".brand");
+  const rowBox = await boxOf(row);
+  const brandBox = await boxOf(brand);
+  expect(rowBox.y).toBe(brandBox.y);
+  expect(rowBox.height).toBe(brandBox.height);
+  const card = await boxOf(page.locator(".app-main"));
+  expect(card.y).toBe(rowBox.y + rowBox.height);
+  const middle = async (locator: Locator) => {
+    const box = await boxOf(locator);
+    return box.y + box.height / 2;
+  };
+  expect(await middle(title)).toBe(await middle(brand.getByText("pard")));
+  for (const property of ["font-size", "line-height", "font-weight"]) {
+    const expected = await brand.evaluate((el, name) => getComputedStyle(el).getPropertyValue(name), property);
+    await expect(title).toHaveCSS(property, expected);
+  }
+
+  for (const name of ["Inbox", "Pull requests", "Releases", "Actions", "Sources", "Issues"]) {
+    await item(page, name).click();
+    // One h1: the page brings no title of its own.
+    await expect(title).toHaveText([name]);
+    await snap(page, `test-results/shell-${name.toLowerCase().replace(" ", "-")}.png`);
+  }
+});
+
+test("the hint bar is below the card, outside it, on the window", async ({ page }) => {
+  await start(page);
+  const bar = page.locator(".hint-bar");
+  await expect(bar).toBeVisible();
+  await expect(page.locator(".app-main .hint-bar")).toHaveCount(0);
+  const card = await boxOf(page.locator(".app-main"));
+  const box = await boxOf(bar);
+  expect(box.y).toBe(card.y + card.height);
+  expect(box.y + box.height).toBe(viewportOf(page).height);
+  await expect(bar).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(bar).toHaveCSS("border-top-width", "0px");
 });
 
 test("sidebar items are muted, the current one neutral and primary, and hover is neutral", async ({ page }) => {
