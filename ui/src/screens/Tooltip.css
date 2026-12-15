@@ -40,11 +40,6 @@ body:has(> .tooltip[data-instant][data-state="open"]) > .tooltip[data-state="clo
   display: none;
 }
 
-/* A hint nobody asked for (a checked row's): lighter words, the same key chips. */
-.tooltip[data-quiet] .tooltip-label {
-  color: var(--text-secondary);
-}
-
 .tooltip-line {
   display: flex;
   align-items: center;
