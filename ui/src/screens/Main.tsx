@@ -453,6 +453,7 @@ export function Main({
           onCreate={startCreate}
           onToggleState={toggleState}
           palette={palette}
+          onOpenPalette={() => onPaletteChange(true)}
           onClosePalette={() => onPaletteChange(false)}
           onOpenSources={onOpenSources}
           onSignOut={onSignOut}

@@ -47,6 +47,8 @@ interface BoardProps {
   empty: ReactNode;
   now: Date;
   priorityIcons: PriorityIconsView;
+  /** Height covered at the bottom of each column by the selection pill, or 0. */
+  bottomRoom: number;
   onFocus: (key: string) => void;
   onToggle: (key: string, shift: boolean) => void;
   onRangeSelect: (key: string) => void;
@@ -85,6 +87,7 @@ export function IssueBoard({
   onOpen,
   onMenu,
   onDropColumn,
+  bottomRoom,
 }: BoardProps) {
   const [dragging, setDragging] = useState<{ keys: string[]; primaryKey: string } | null>(null);
   const [over, setOver] = useState<{ column: string; state: "valid" | "invalid" } | null>(null);
@@ -147,6 +150,7 @@ export function IssueBoard({
             ambiguous={ambiguous}
             showProjectOrigin={showProjectOrigin}
             now={now}
+            bottomRoom={bottomRoom}
             priorityIcons={priorityIcons}
             onFocus={onFocus}
             onToggle={onToggle}
@@ -199,6 +203,7 @@ interface ColumnViewProps {
   showProjectOrigin: boolean;
   now: Date;
   priorityIcons: PriorityIconsView;
+  bottomRoom: number;
   onFocus: (key: string) => void;
   onToggle: (key: string, shift: boolean) => void;
   onRangeSelect: (key: string) => void;
@@ -231,6 +236,7 @@ function BoardColumnView({
   onDragOverCol,
   onDragLeaveCol,
   onDropCol,
+  bottomRoom,
 }: ColumnViewProps) {
   const colRef = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -255,13 +261,14 @@ function BoardColumnView({
   const activeIndex = activeKey === null ? -1 : column.items.findIndex((i) => i.key === activeKey);
 
   // Keep the focused card visible vertically in its column and horizontally in the board.
-  const [revealed, setRevealed] = useState<string | null>(null);
-  if (viewport > 0 && activeIndex >= 0 && activeKey !== revealed) {
-    setRevealed(activeKey);
-    const top = revealScroll(offsets, activeIndex, activeIndex, scrollTop, viewport);
+  // The pill appearing over it counts as well as a focus change.
+  const [revealed, setRevealed] = useState<{ key: string | null; room: number }>({ key: null, room: 0 });
+  if (viewport > 0 && activeIndex >= 0 && (activeKey !== revealed.key || bottomRoom !== revealed.room)) {
+    setRevealed({ key: activeKey, room: bottomRoom });
+    const top = revealScroll(offsets, activeIndex, activeIndex, scrollTop, viewport - bottomRoom);
     if (top !== scrollTop) setScrollTop(top);
-  } else if (activeIndex === -1 && revealed !== null) {
-    setRevealed(null);
+  } else if (activeIndex === -1 && revealed.key !== null) {
+    setRevealed({ key: null, room: bottomRoom });
   }
 
   useLayoutEffect(() => {

@@ -790,45 +790,6 @@ input.checkbox:focus-visible {
   }
 }
 
-/* Bulk selection toolbar: appears under the filters while issues are selected (milestone 4). */
-.selection-bar {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 4px 12px;
-  box-sizing: border-box;
-  border-radius: var(--radius-row);
-  background: var(--bg-elevated);
-  font-size: var(--type-ui-size);
-  line-height: var(--type-ui-line);
-}
-
-.selection-count {
-  flex: none;
-  color: var(--text-primary);
-  font-size: var(--type-control-size);
-  line-height: var(--type-control-line);
-  font-weight: var(--type-control-weight);
-  letter-spacing: var(--type-control-tracking);
-  font-variant-numeric: tabular-nums;
-}
-
-.selection-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
-}
-
-.button.selection-action {
-  height: var(--size-pill);
-  padding: 0 8px;
-  gap: 5px;
-  color: var(--text-primary);
-}
-
 .issue-scroller {
   position: relative;
   flex: 1;
