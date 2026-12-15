@@ -4,8 +4,12 @@
 //! - Uses `If-None-Match` (`ETag`), never `If-Modified-Since`.
 //! - On `304 Not Modified`, preserves all cached rows, costs 0 REST requests, and still reports
 //!   the advertised `X-Poll-Interval` so the Scheduler honors it.
-//! - On `200 OK`, reads all pages, applies them to `cache.db`, and updates the durable ETag
-//!   cursor only after every page succeeds.
+//! - On `200 OK`, reads the newest pages, applies them to `cache.db`, and updates the durable
+//!   ETag cursor only after every page read succeeds.
+//! - Paging is bounded: `all=true` brings the account's whole read history, often 15–30 pages
+//!   on a real account, and reading it all held the first Inbox for seconds. Page 1 is always
+//!   read; paging stops after [`RECENT_NOTIFICATION_PAGES`] once a page has no unread thread,
+//!   and never goes past [`MAX_NOTIFICATION_PAGES`]. Rows read before stay in the cache.
 //! - A page that fails after earlier pages were read returns [`SyncError::Partial`] with what
 //!   those pages spent, changed and advertised; the cursor stays where it was.
 
@@ -18,6 +22,11 @@ use super::{OnPage, PartialRead, Read, SoFar, SyncError};
 
 pub(crate) const READER: &str = "notifications";
 pub(crate) const SCOPE_KEY: &str = "account";
+
+/// Pages always read when they exist (150 most recent threads at 50 per page).
+pub(crate) const RECENT_NOTIFICATION_PAGES: u32 = 3;
+/// Pages never read past, unread or not (250 threads at 50 per page).
+pub(crate) const MAX_NOTIFICATION_PAGES: u32 = 5;
 
 /// Outcome of one notifications read, including the server-advertised `X-Poll-Interval`.
 #[derive(Debug, Default)]
@@ -77,9 +86,12 @@ pub(crate) async fn read(
         }
 
         let has_next = notifications_page.has_next;
+        let any_unread = notifications_page.threads.iter().any(|t| t.unread);
         so_far.page(
             notifications_page.threads.len(),
-            notifications_page.last_page,
+            notifications_page
+                .last_page
+                .map(|last| last.min(MAX_NOTIFICATION_PAGES)),
             has_next,
         );
         out.read.changed.extend(store::apply_notifications(
@@ -88,7 +100,10 @@ pub(crate) async fn read(
         )?);
         on_page(so_far);
 
-        if !has_next {
+        if !has_next
+            || page >= MAX_NOTIFICATION_PAGES
+            || (page >= RECENT_NOTIFICATION_PAGES && !any_unread)
+        {
             break;
         }
         page += 1;

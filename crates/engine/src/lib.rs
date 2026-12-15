@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 pub use db::DbError;
 pub use fonts::{system_fonts, system_fonts_in_dirs};
-pub use local::appearance::{Appearance, DEFAULT_THEME_NAME, UserTheme};
+pub use local::appearance::{Appearance, DEFAULT_THEME_NAME, ThemeGenerator, UserTheme};
 pub use replica::{Changed, Created, Entity};
 pub use send::projects::{MissingField, ProjectCreated};
 pub use send::{Action, ActionError, FieldRole, NewIssueProject, RefusedCreate};
@@ -454,6 +454,10 @@ impl Engine {
                 key,
                 observed_revision,
             } => inbox::propose_mark_read(&self.storage, key, observed_revision),
+            Action::MarkInboxDone {
+                key,
+                observed_revision,
+            } => inbox::propose_mark_done(&self.storage, key, observed_revision),
             Action::SnoozeInbox {
                 state_key,
                 until_ms,
@@ -579,6 +583,10 @@ impl Engine {
                 head_ref_name,
                 expected_head_oid,
             ),
+            Action::RequestPrReviewer {
+                pr_id,
+                reviewer_login,
+            } => send::prs::propose_request_reviewer(&self.storage, pr_id, reviewer_login),
         }
     }
 
@@ -2097,6 +2105,7 @@ mod tests {
                 name: "Custom Night".into(),
                 kind: "dark".into(),
                 colors: custom_colors,
+                generator: None,
             }],
         };
         {

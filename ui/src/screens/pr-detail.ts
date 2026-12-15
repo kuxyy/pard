@@ -1,10 +1,11 @@
 import type {
+  AssigneeView,
   CheckContextView_Serialize,
   PrReviewView_Serialize,
   RetryCheckTargetView,
   ReviewEventView,
 } from "../ipc/bindings.ts";
-import type { PullRequest } from "../store/store.ts";
+import type { Issue, PullRequest } from "../store/store.ts";
 import type { CheckTone } from "./pr-list.ts";
 
 export type Check = CheckContextView_Serialize;
@@ -129,6 +130,21 @@ export function deleteBranchProblem(pr: PullRequest): string | null {
   if (pr.is_head_default_branch) return "The source is the default branch.";
   if (pr.head_ref_id === null || pr.head_repo === null) return "The source branch is unknown.";
   return null;
+}
+
+/** The source branch in a few words, for the detail's Branch column. GitHub decides the rest. */
+export function branchStatusText(
+  pr: Pick<PullRequest, "state" | "merge_eligibility" | "head_branch_deleted">,
+): string {
+  if (pr.state !== "open") return pr.head_branch_deleted ? "Branch deleted" : pr.state === "merged" ? "Merged" : "Closed";
+  switch (pr.merge_eligibility) {
+    case "mergeable":
+      return "No conflicts";
+    case "conflicting":
+      return "Has conflicts";
+    default:
+      return "Checking for conflicts";
+  }
 }
 
 /** The merge method's name, for the merge button. */
@@ -260,4 +276,115 @@ export function sentOutcome(
 export function checksSignature(headOid: string, checks: readonly Check[]): string {
   const parts = checks.map((c) => `${c.context_key}:${c.status}:${c.conclusion}:${c.updated_at}`).sort();
   return `${headOid}|${parts.join(",")}`;
+}
+
+/** A group of the checks popover: its kind, its heading and its checks, failed ones first. */
+export interface CheckGroup {
+  kind: "failed" | "running" | "successful" | "skipped";
+  title: string;
+  checks: Check[];
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * The checks popover's groups (Linear's checks menu): failed, then running or queued, then
+ * successful, then skipped, each in `sortChecks` order. `query` keeps the checks whose provider
+ * or name holds it, ignoring case; empty groups are left out.
+ */
+export function checkGroups(checks: readonly Check[], query = ""): CheckGroup[] {
+  const q = query.trim().toLowerCase();
+  const shown = sortChecks(checks).filter((c) => q === "" || `${c.provider} / ${c.name}`.toLowerCase().includes(q));
+  const of = (kind: CheckGroup["kind"]) =>
+    shown.filter((c) => {
+      const tone = checkTone(c);
+      if (kind === "failed") return tone === "failure";
+      if (kind === "running") return tone === "running" || tone === "queued";
+      if (kind === "successful") return tone === "success";
+      return tone === "skipped" || tone === "none";
+    });
+  const groups: CheckGroup[] = [
+    { kind: "failed", title: "", checks: of("failed") },
+    { kind: "running", title: "", checks: of("running") },
+    { kind: "successful", title: "", checks: of("successful") },
+    { kind: "skipped", title: "", checks: of("skipped") },
+  ];
+  return groups
+    .filter((g) => g.checks.length > 0)
+    .map((g) => ({
+      ...g,
+      title:
+        g.kind === "failed"
+          ? plural(g.checks.length, "failed check", "failed checks")
+          : g.kind === "running"
+            ? plural(g.checks.length, "running check", "running checks")
+            : g.kind === "successful"
+              ? plural(g.checks.length, "successful check", "successful checks")
+              : plural(g.checks.length, "skipped check", "skipped checks"),
+    }));
+}
+
+/** The quick action on top of the checks popover. */
+export function rerunAllText(failing: number): string {
+  return `Re-run all failing checks · ${plural(failing, "check", "checks")}`;
+}
+
+/** A person the reviewer popover offers. */
+export interface ReviewerChoice {
+  login: string;
+  avatar_url: string;
+  /** Already requested: shown checked, not offered again. */
+  requested: boolean;
+}
+
+/**
+ * The people the reviewer popover offers for `pr`: everyone pard has seen in its repository (pull
+ * request authors, requested reviewers, issue assignees), without bots, teams or the PR's author.
+ * The ones already requested come first, then by login.
+ */
+export function suggestedReviewers(
+  pr: Pick<PullRequest, "repo" | "author" | "requested_reviewers">,
+  prs: Iterable<PullRequest>,
+  issues: Iterable<Issue>,
+): ReviewerChoice[] {
+  const people = new Map<string, AssigneeView>();
+  const see = (person: AssigneeView) => {
+    const key = person.login.toLowerCase();
+    const known = people.get(key);
+    if (known === undefined || (known.avatar_url === "" && person.avatar_url !== "")) people.set(key, person);
+  };
+  for (const other of prs) {
+    if (other.repo !== pr.repo) continue;
+    if (!other.author.is_bot) see(other.author);
+    for (const r of other.requested_reviewers) if (!r.is_team) see(r);
+  }
+  for (const issue of issues) {
+    if (issue.repo !== pr.repo) continue;
+    for (const a of issue.assignees) see(a);
+  }
+  const requested = new Set(pr.requested_reviewers.filter((r) => !r.is_team).map((r) => r.login.toLowerCase()));
+  for (const r of pr.requested_reviewers) if (!r.is_team) see(r);
+  people.delete(pr.author.login.toLowerCase());
+  return [...people.values()]
+    .map((p) => ({ login: p.login, avatar_url: p.avatar_url, requested: requested.has(p.login.toLowerCase()) }))
+    .sort((a, b) => Number(b.requested) - Number(a.requested) || a.login.localeCompare(b.login));
+}
+
+/** GitHub's username rule: 1 to 39 letters, digits or single hyphens, no hyphen at either end. */
+export function isGithubLogin(login: string): boolean {
+  return /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/.test(login);
+}
+
+/** What the reviewer popover's search asks: the matching people and, for a login not among them, the one typed. */
+export function reviewerMatches(
+  choices: readonly ReviewerChoice[],
+  query: string,
+  author: string,
+): { people: ReviewerChoice[]; typed: string | null } {
+  const login = query.trim().replace(/^@/, "").trim();
+  const q = login.toLowerCase();
+  const people = q === "" ? [...choices] : choices.filter((c) => c.login.toLowerCase().includes(q));
+  const known = choices.some((c) => c.login.toLowerCase() === q);
+  const typed = q !== "" && !known && isGithubLogin(login) && q !== author.toLowerCase() ? login : null;
+  return { people, typed };
 }

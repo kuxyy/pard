@@ -1,9 +1,10 @@
 // Theme validation (docs/design.md › Themes): every token present and AA contrast on the
 // pairs the UI depends on. Used for built-in themes in tests and for imported/stored themes in the app.
 
-import { BUILT_IN_THEMES, COLOR_TOKENS, type ColorToken, type ThemeFile } from "./tokens.ts";
+import { ALPHA_TOKENS, BUILT_IN_THEMES, COLOR_TOKENS, type ColorToken, type ThemeFile } from "./tokens.ts";
 
 const HEX = /^#[0-9A-Fa-f]{6}$/;
+const HEX_ALPHA = /^#[0-9A-Fa-f]{8}$/;
 
 /** Text needs 4.5:1; non-text indicators (focus ring) need 3:1. */
 interface Pair {
@@ -13,16 +14,51 @@ interface Pair {
   use: string;
 }
 
+/**
+ * `text/muted` is quiet text people read (counts, dates, navigation), so it passes AA on every
+ * surface it sits on. Decoration (placeholders, disabled, separators) is `text/faint`, which has
+ * no pair. The generator and the upgrade of older themes (derive.ts) read this list too.
+ */
+export const MUTED_BACKGROUNDS = [
+  "bg/app",
+  "bg/panel",
+  "bg/hover",
+  "bg/selected",
+  "bg/menu",
+  "bg/hover-menu",
+] as const satisfies readonly ColorToken[];
+
 export const REQUIRED_PAIRS: readonly Pair[] = [
   { fg: "text/primary", bg: "bg/app", min: 4.5, use: "main text" },
   { fg: "text/primary", bg: "bg/elevated", min: 4.5, use: "main text in menus" },
   { fg: "text/secondary", bg: "bg/app", min: 4.5, use: "supporting text" },
   { fg: "text/secondary", bg: "bg/elevated", min: 4.5, use: "supporting text in menus" },
+  { fg: "text/primary", bg: "bg/menu", min: 4.5, use: "menu item" },
+  { fg: "text/secondary", bg: "bg/menu", min: 4.5, use: "supporting text in a menu" },
+  ...MUTED_BACKGROUNDS.map((bg): Pair => ({ fg: "text/muted", bg, min: 4.5, use: "quiet text" })),
+  { fg: "text/link", bg: "bg/app", min: 4.5, use: "link" },
+  { fg: "text/link", bg: "bg/panel", min: 4.5, use: "link in the content panel" },
   { fg: "accent/text", bg: "accent", min: 4.5, use: "primary button label" },
   { fg: "danger/text", bg: "danger", min: 4.5, use: "destructive button label" },
   { fg: "danger", bg: "bg/app", min: 4.5, use: "error text" },
   { fg: "accent", bg: "bg/app", min: 3, use: "focus ring" },
 ];
+
+/**
+ * Check icons carry meaning (passed, failed, running, queued, merged), so they need 3:1 against
+ * every background they sit on (WCAG 1.4.11): pull request rows and detail, linked checks in the
+ * issue side panel (bg/app, bg/hover, bg/selected for the active row) and the actions badge dot
+ * (bg/elevated). Built-in and generated themes only (a test): imported themes keep validating
+ * against REQUIRED_PAIRS, so this adds no rule to the import policy.
+ * `check/skipped` is left out on purpose: it is the quiet "nothing ran" sign.
+ */
+export const CHECK_ICON_TOKENS = ["check/success", "check/failure", "check/running", "check/queued", "pr/merged"] as const;
+export const CHECK_ICON_BACKGROUNDS = [
+  { bg: "bg/app", where: "list, detail and side panel" },
+  { bg: "bg/hover", where: "hovered pull request row" },
+  { bg: "bg/selected", where: "active pull request row" },
+  { bg: "bg/elevated", where: "actions badge" },
+] as const;
 
 /**
  * Exceptions decided by the owner, each with its reason (AGENTS.md: exceptions go in place).
@@ -61,6 +97,11 @@ export function isValidHex(value: unknown): value is string {
   return typeof value === "string" && HEX.test(value);
 }
 
+/** Whether `value` is how `token` is written (see ALPHA_TOKENS). */
+export function isValidColor(token: ColorToken, value: unknown): value is string {
+  return ALPHA_TOKENS.has(token) ? typeof value === "string" && HEX_ALPHA.test(value) : isValidHex(value);
+}
+
 function channel(c: number): number {
   const s = c / 255;
   return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
@@ -90,7 +131,7 @@ export function auditTheme(theme: Pick<ThemeFile, "name" | "colors"> & { kind: s
 
   const colors = theme.colors && typeof theme.colors === "object" && !Array.isArray(theme.colors) ? theme.colors : null;
   if (!colors) {
-    problems.push({ kind: "meta", message: "colors: must be an object mapping every color token to a #RRGGBB hex value" });
+    problems.push({ kind: "meta", message: "colors: must be an object mapping every color token to a hex color" });
     return { valid: false, problems };
   }
 
@@ -98,8 +139,9 @@ export function auditTheme(theme: Pick<ThemeFile, "name" | "colors"> & { kind: s
     const value = Object.prototype.hasOwnProperty.call(colors, token) ? colors[token] : undefined;
     if (value === undefined) {
       problems.push({ kind: "token", token, message: `${token}: missing` });
-    } else if (!isValidHex(value)) {
-      problems.push({ kind: "token", token, message: `${token}: "${String(value)}" is not a #RRGGBB color` });
+    } else if (!isValidColor(token, value)) {
+      const format = ALPHA_TOKENS.has(token) ? "#RRGGBBAA" : "#RRGGBB";
+      problems.push({ kind: "token", token, message: `${token}: "${String(value)}" is not a ${format} color` });
     }
   }
 

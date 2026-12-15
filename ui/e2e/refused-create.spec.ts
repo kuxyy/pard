@@ -77,9 +77,9 @@ test("Enter on a refused new issue opens the form with what it was made with and
   await expect(title).toBeFocused();
   await expect(title).toHaveValue("Crash on start");
   await expect(form(page).getByRole("textbox", { name: "Description" })).toHaveValue("Steps");
-  await expect(form(page).getByRole("combobox", { name: "Repository" })).toHaveValue("kuxyy/pard");
-  await expect(form(page).getByRole("combobox", { name: "Status" }).locator("option:checked")).toHaveText("Backlog");
-  await expect(form(page).getByRole("combobox", { name: "Priority" }).locator("option:checked")).toHaveText("P1");
+  await expect(form(page).getByRole("combobox", { name: "Repository" })).toHaveAttribute("data-value", "kuxyy/pard");
+  await expect(form(page).getByRole("combobox", { name: "Status" })).toHaveText("Backlog");
+  await expect(form(page).getByRole("combobox", { name: "Priority" })).toHaveText("P1");
   await expect(form(page).getByRole("alert")).toHaveText(`GitHub refused this issue: ${REASON}`);
   expect((await calls(page, "refused_create"))[0]?.args).toEqual({ issueId: "new-refused" });
   await snap(page, "test-results/refused-create-form.png");

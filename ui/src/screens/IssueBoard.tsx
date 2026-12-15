@@ -26,6 +26,7 @@ import {
   type BoardColumn,
 } from "./board.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { SelectionHint, type SelectionLine } from "./SelectionHint.tsx";
 
 /** Cards rendered above and below each column's viewport, so scrolling shows no gap. */
 const CARD_OVERSCAN = 4;
@@ -40,6 +41,7 @@ interface BoardProps {
   activeKey: string | null;
   selectedKeys: readonly string[];
   selectedSet: ReadonlySet<string>;
+  selectionLines: readonly SelectionLine[];
   ambiguous: ReadonlySet<string>;
   showProjectOrigin: boolean;
   hasAnyIssues: boolean;
@@ -47,10 +49,13 @@ interface BoardProps {
   empty: ReactNode;
   now: Date;
   priorityIcons: PriorityIconsView;
+  /** Height covered at the bottom of each column by the selection pill, or 0. */
+  bottomRoom: number;
   onFocus: (key: string) => void;
   onToggle: (key: string, shift: boolean) => void;
   onRangeSelect: (key: string) => void;
   onOpen: (key: string) => void;
+  onMenu: (key: string, pointer: { x: number; y: number }) => void;
   onDropColumn: (keys: string[], column: BoardColumn, primaryKey: string, anchor: Element | null) => void;
 }
 
@@ -71,6 +76,7 @@ export function IssueBoard({
   activeKey,
   selectedKeys,
   selectedSet,
+  selectionLines,
   ambiguous,
   showProjectOrigin,
   hasAnyIssues,
@@ -82,7 +88,9 @@ export function IssueBoard({
   onToggle,
   onRangeSelect,
   onOpen,
+  onMenu,
   onDropColumn,
+  bottomRoom,
 }: BoardProps) {
   const [dragging, setDragging] = useState<{ keys: string[]; primaryKey: string } | null>(null);
   const [over, setOver] = useState<{ column: string; state: "valid" | "invalid" } | null>(null);
@@ -140,16 +148,19 @@ export function IssueBoard({
             column={col}
             activeKey={activeKey}
             selectedSet={selectedSet}
+            selectionLines={selectionLines}
             draggingKeys={dragging ? new Set(dragging.keys) : null}
             dropState={dropState}
             ambiguous={ambiguous}
             showProjectOrigin={showProjectOrigin}
             now={now}
+            bottomRoom={bottomRoom}
             priorityIcons={priorityIcons}
             onFocus={onFocus}
             onToggle={onToggle}
             onRangeSelect={onRangeSelect}
             onOpen={onOpen}
+            onMenu={onMenu}
             onDragStartCard={startDrag}
             onDragEndCard={endDrag}
             onDragOverCol={(e) => {
@@ -187,6 +198,7 @@ export function IssueBoard({
 }
 
 interface ColumnViewProps {
+  selectionLines: readonly SelectionLine[];
   column: BoardColumn;
   activeKey: string | null;
   selectedSet: ReadonlySet<string>;
@@ -196,10 +208,12 @@ interface ColumnViewProps {
   showProjectOrigin: boolean;
   now: Date;
   priorityIcons: PriorityIconsView;
+  bottomRoom: number;
   onFocus: (key: string) => void;
   onToggle: (key: string, shift: boolean) => void;
   onRangeSelect: (key: string) => void;
   onOpen: (key: string) => void;
+  onMenu: (key: string, pointer: { x: number; y: number }) => void;
   onDragStartCard: (key: string, e: DragEvent<HTMLDivElement>) => void;
   onDragEndCard: () => void;
   onDragOverCol: (e: DragEvent<HTMLElement>) => void;
@@ -208,6 +222,7 @@ interface ColumnViewProps {
 }
 
 function BoardColumnView({
+  selectionLines,
   column,
   activeKey,
   selectedSet,
@@ -221,11 +236,13 @@ function BoardColumnView({
   onToggle,
   onRangeSelect,
   onOpen,
+  onMenu,
   onDragStartCard,
   onDragEndCard,
   onDragOverCol,
   onDragLeaveCol,
   onDropCol,
+  bottomRoom,
 }: ColumnViewProps) {
   const colRef = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -250,13 +267,14 @@ function BoardColumnView({
   const activeIndex = activeKey === null ? -1 : column.items.findIndex((i) => i.key === activeKey);
 
   // Keep the focused card visible vertically in its column and horizontally in the board.
-  const [revealed, setRevealed] = useState<string | null>(null);
-  if (viewport > 0 && activeIndex >= 0 && activeKey !== revealed) {
-    setRevealed(activeKey);
-    const top = revealScroll(offsets, activeIndex, activeIndex, scrollTop, viewport);
+  // The pill appearing over it counts as well as a focus change.
+  const [revealed, setRevealed] = useState<{ key: string | null; room: number }>({ key: null, room: 0 });
+  if (viewport > 0 && activeIndex >= 0 && (activeKey !== revealed.key || bottomRoom !== revealed.room)) {
+    setRevealed({ key: activeKey, room: bottomRoom });
+    const top = revealScroll(offsets, activeIndex, activeIndex, scrollTop, viewport - bottomRoom);
     if (top !== scrollTop) setScrollTop(top);
-  } else if (activeIndex === -1 && revealed !== null) {
-    setRevealed(null);
+  } else if (activeIndex === -1 && revealed.key !== null) {
+    setRevealed({ key: null, room: bottomRoom });
   }
 
   useLayoutEffect(() => {
@@ -317,6 +335,7 @@ function BoardColumnView({
                 top={offsets[index] ?? 0}
                 active={item.key === activeKey}
                 checked={selectedSet.has(item.key)}
+                selectionLines={selectionLines}
                 selecting={selectedSet.size > 0}
                 dragging={draggingKeys?.has(item.key) ?? false}
                 disambiguateRepo={ambiguous.has(item.issue.repo)}
@@ -327,6 +346,7 @@ function BoardColumnView({
                 onToggle={(shift) => onToggle(item.key, shift)}
                 onRangeSelect={() => onRangeSelect(item.key)}
                 onOpen={() => onOpen(item.key)}
+                onMenu={(pointer) => onMenu(item.key, pointer)}
                 onDragStart={(e) => onDragStartCard(item.key, e)}
                 onDragEnd={onDragEndCard}
               />
@@ -339,6 +359,7 @@ function BoardColumnView({
 }
 
 interface CardProps {
+  selectionLines: readonly SelectionLine[];
   item: ListIssue;
   columnName: string;
   top: number;
@@ -354,11 +375,13 @@ interface CardProps {
   onToggle: (shift: boolean) => void;
   onRangeSelect: () => void;
   onOpen: () => void;
+  onMenu: (pointer: { x: number; y: number }) => void;
   onDragStart: (e: DragEvent<HTMLDivElement>) => void;
   onDragEnd: () => void;
 }
 
 function BoardCard({
+  selectionLines,
   item,
   columnName,
   top,
@@ -374,6 +397,7 @@ function BoardCard({
   onToggle,
   onRangeSelect,
   onOpen,
+  onMenu,
   onDragStart,
   onDragEnd,
 }: CardProps) {
@@ -383,104 +407,114 @@ function BoardCard({
   const labelNames = issue.labels.slice(0, CARD_LABELS);
 
   return (
-    <div
-      id={boardCardId(item.key)}
-      className={`board-card${active ? " active" : ""}${checked ? " checked" : ""}${dragging ? " dragging" : ""}`}
-      role="option"
-      aria-selected={selecting ? checked : active}
-      aria-label={`${item.key} ${issue.title}`}
-      aria-description={note === null ? columnName : `${columnName}. ${note.text}`}
-      data-key={item.key}
-      data-checked={checked ? "true" : undefined}
-      style={{ top, height: BOARD_CARD_HEIGHT }}
-      draggable
-      onDragStart={onDragStart}
-      onDragEnd={onDragEnd}
-      onMouseDown={(e) => {
-        if (e.shiftKey) e.preventDefault();
-      }}
-      onClick={(e) => {
-        if (e.target instanceof Element && e.target.closest(".board-card-check")) {
-          onToggle(e.shiftKey);
-        } else if (e.shiftKey) {
-          e.preventDefault();
-          onRangeSelect();
-        } else {
-          onFocus();
-        }
-      }}
-      onDoubleClick={(e) => {
-        if (!(e.target instanceof Element && e.target.closest(".board-card-check"))) onOpen();
-      }}
-    >
-      <div className="board-card-top">
-        <span aria-hidden="true" className={`board-card-check checkbox${checked ? " checked" : ""}`} />
-        <Tooltip label={priority ?? "No priority"}>
-          {(trigger) => (
-            <span
-              className="priority-marker"
-              aria-label={priority ?? "No priority"}
-              {...trigger}
-            >
-              <PriorityIcon level={item.level} style={priorityIcons} />
-            </span>
-          )}
-        </Tooltip>
-        <Tooltip label={item.key}>
-          {(trigger) => (
-            <span className="board-card-number" {...trigger}>
-              {numberLabel(issue, disambiguateRepo)}
-            </span>
-          )}
-        </Tooltip>
-        {note !== null && <Tooltip label={note.text}>
-          {(trigger) => (
-            <span className={`write-mark ${note.kind}`} aria-hidden="true" {...trigger} />
-          )}
-        </Tooltip>}
-        <span className="spacer" />
-        {issue.assignees.length > 0 && (
-          <Tooltip label={assignees}>
+    <SelectionHint lines={selectionLines} checked={checked}>
+      {(hint) => (
+        <div
+          id={boardCardId(item.key)}
+          className={`board-card${active ? " active" : ""}${checked ? " checked" : ""}${dragging ? " dragging" : ""}`}
+          role="option"
+          aria-selected={selecting ? checked : active}
+          aria-label={`${item.key} ${issue.title}`}
+          aria-description={note === null ? columnName : `${columnName}. ${note.text}`}
+          data-key={item.key}
+          data-checked={checked ? "true" : undefined}
+          style={{ top, height: BOARD_CARD_HEIGHT }}
+          draggable
+          {...hint}
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
+          onMouseDown={(e) => {
+            if (e.shiftKey) e.preventDefault();
+          }}
+          onClick={(e) => {
+            if (e.target instanceof Element && e.target.closest(".board-card-check")) {
+              onToggle(e.shiftKey);
+            } else if (e.shiftKey) {
+              e.preventDefault();
+              onRangeSelect();
+            } else {
+              onFocus();
+            }
+          }}
+          onDoubleClick={(e) => {
+            if (!(e.target instanceof Element && e.target.closest(".board-card-check"))) onOpen();
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onMenu({ x: e.clientX, y: e.clientY });
+          }}
+        >
+          <div className="board-card-top">
+            <span aria-hidden="true" className={`board-card-check checkbox${checked ? " checked" : ""}`} />
+            <Tooltip label={priority ?? "No priority"}>
+              {(trigger) => (
+                <span
+                  className="priority-marker"
+                  data-own-hint
+                  aria-label={priority ?? "No priority"}
+                  {...trigger}
+                >
+                  <PriorityIcon level={item.level} style={priorityIcons} />
+                </span>
+              )}
+            </Tooltip>
+            <Tooltip label={item.key}>
+              {(trigger) => (
+                <span className="board-card-number id" data-own-hint {...trigger}>
+                  {numberLabel(issue, disambiguateRepo)}
+                </span>
+              )}
+            </Tooltip>
+            {note !== null && <Tooltip label={note.text}>
+              {(trigger) => (
+                <span className={`write-mark ${note.kind}`} aria-hidden="true" data-own-hint {...trigger} />
+              )}
+            </Tooltip>}
+            <span className="spacer" />
+            {issue.assignees.length > 0 && (
+              <Tooltip label={assignees}>
+                {(trigger) => (
+                  <span className="row-assignees" aria-label={`Assigned to ${assignees}`} data-own-hint {...trigger}>
+                    {issue.assignees.slice(0, CARD_AVATARS).map((a) => (
+                      <Avatar key={a.login} assignee={a} />
+                    ))}
+                  </span>
+                )}
+              </Tooltip>
+            )}
+          </div>
+
+          <Tooltip label={issue.title} truncated>
             {(trigger) => (
-              <span className="row-assignees" aria-label={`Assigned to ${assignees}`} {...trigger}>
-                {issue.assignees.slice(0, CARD_AVATARS).map((a) => (
-                  <Avatar key={a.login} assignee={a} size={14} />
+              <div className="board-card-title" data-own-hint="truncated" {...trigger}>{issue.title}</div>
+            )}
+          </Tooltip>
+
+          <div className="board-card-foot">
+            {showProjectOrigin && item.projectTitle !== null && (
+              <Tooltip label={`Project: ${item.projectTitle}`}>
+                {(trigger) => (
+                  <span className="pill origin-project" data-own-hint {...trigger}>
+                    <span className="pill-text">{item.projectTitle}</span>
+                  </span>
+                )}
+              </Tooltip>
+            )}
+            {labelNames.length > 0 && (
+              <span className="board-card-labels">
+                {labelNames.map((l) => (
+                  <span key={l.name} className="pill board-card-label">
+                    <span className="label-dot" aria-hidden="true"
+                      style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }} />
+                    <span className="pill-text">{l.name}</span>
+                  </span>
                 ))}
               </span>
             )}
-          </Tooltip>
-        )}
-      </div>
-
-      <Tooltip label={issue.title} truncated>
-        {(trigger) => (
-          <div className="board-card-title" {...trigger}>{issue.title}</div>
-        )}
-      </Tooltip>
-
-      <div className="board-card-foot">
-        {showProjectOrigin && item.projectTitle !== null && (
-          <Tooltip label={`Project: ${item.projectTitle}`}>
-            {(trigger) => (
-              <span className="origin-project" {...trigger}>
-                {item.projectTitle}
-              </span>
-            )}
-          </Tooltip>
-        )}
-        {labelNames.length > 0 && (
-          <span className="board-card-labels">
-            {labelNames.map((l) => (
-              <span key={l.name} className="board-card-label">
-                <span className="label-dot" aria-hidden="true"
-                  style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }} />
-                {l.name}
-              </span>
-            ))}
-          </span>
-        )}
-        <span className="board-card-date">{date}</span>
-      </div>
-    </div>
+            <span className="board-card-date">{date}</span>
+          </div>
+        </div>
+      )}
+    </SelectionHint>
   );
 }

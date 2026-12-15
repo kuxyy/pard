@@ -35,7 +35,7 @@ use super::Newer;
 use crate::clock::Timestamp;
 use crate::db::{DbError, Storage, Writer};
 use crate::model::{Comment, ProjectField, RemoteIssue, RemoteProject, RemoteProjectItem, RepoRef};
-use crate::prs::{PrComment, PrReview, RemotePullRequest, ReviewDecision};
+use crate::prs::{PrComment, PrReview, RemotePullRequest, RequestedReviewer, ReviewDecision};
 use crate::replica::Changed;
 
 /// The id of a write queue entry.
@@ -84,6 +84,11 @@ pub(crate) enum Response {
         marked_thread_id: String,
         observed_revision: String,
     },
+    /// `DELETE /notifications/threads/{id}` answered `204 No Content` (empty body).
+    ThreadMarkedDone {
+        done_thread_id: String,
+        observed_revision: String,
+    },
     /// A release draft created in pard and confirmed by GitHub (M10).
     ReleaseDraftCreated {
         temporary_id: String,
@@ -115,6 +120,11 @@ pub(crate) enum Response {
     PrCheckRetried {
         retried_check_pr_id: String,
     },
+    /// A reviewer GitHub now lists as requested on the PR, avatar included when it gave one.
+    PrReviewerRequested {
+        reviewer_requested_pr_id: String,
+        requested_reviewer: RequestedReviewer,
+    },
 }
 
 impl Response {
@@ -131,6 +141,7 @@ impl Response {
             Response::ThreadMarkedRead {
                 marked_thread_id, ..
             } => marked_thread_id,
+            Response::ThreadMarkedDone { done_thread_id, .. } => done_thread_id,
             Response::ReleaseDraftCreated {
                 created_release, ..
             } => &created_release.node_id,
@@ -144,6 +155,10 @@ impl Response {
             Response::PrCheckRetried {
                 retried_check_pr_id,
             } => retried_check_pr_id,
+            Response::PrReviewerRequested {
+                reviewer_requested_pr_id,
+                ..
+            } => reviewer_requested_pr_id,
         }
     }
 
@@ -162,11 +177,15 @@ impl Response {
             | Response::FieldWritten { .. }
             | Response::RepositoryLinked { .. }
             | Response::PrBranchDeleted { .. }
-            | Response::PrCheckRetried { .. } => "",
+            | Response::PrCheckRetried { .. }
+            | Response::PrReviewerRequested { .. } => "",
             Response::PullRequestUpdated { pull_request } => &pull_request.updated_at,
             Response::PrCommentPosted { pr_comment, .. } => &pr_comment.updated_at,
             Response::PrReviewSubmitted { pr_review, .. } => &pr_review.submitted_at,
             Response::ThreadMarkedRead {
+                observed_revision, ..
+            }
+            | Response::ThreadMarkedDone {
                 observed_revision, ..
             } => observed_revision,
         }
@@ -200,6 +219,9 @@ impl Response {
                 marked_thread_id, ..
             } => {
                 changed.inbox.push(marked_thread_id.clone());
+            }
+            Response::ThreadMarkedDone { done_thread_id, .. } => {
+                changed.inbox.push(done_thread_id.clone());
             }
             Response::ReleaseDraftCreated {
                 temporary_id,
@@ -263,6 +285,12 @@ impl Response {
                 deleted_branch_pr_id,
             } => {
                 changed.pull_requests.push(deleted_branch_pr_id.clone());
+            }
+            Response::PrReviewerRequested {
+                reviewer_requested_pr_id,
+                ..
+            } => {
+                changed.pull_requests.push(reviewer_requested_pr_id.clone());
             }
             Response::PrCheckRetried {
                 retried_check_pr_id,
@@ -958,6 +986,24 @@ pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool,
                 Changed::default()
             }
         }
+        Response::ThreadMarkedDone {
+            done_thread_id,
+            observed_revision,
+        } => {
+            let updated = crate::inbox::store::settle_thread_done(
+                cache,
+                done_thread_id.clone(),
+                observed_revision,
+            )?;
+            if updated {
+                Changed {
+                    inbox: vec![done_thread_id],
+                    ..Changed::default()
+                }
+            } else {
+                Changed::default()
+            }
+        }
         Response::ReleaseDraftCreated {
             created_release, ..
         } => {
@@ -1015,6 +1061,12 @@ pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool,
             pull_requests: vec![retried_check_pr_id],
             ..Changed::default()
         },
+        Response::PrReviewerRequested {
+            reviewer_requested_pr_id,
+            requested_reviewer,
+        } => {
+            super::prs::add_requested_reviewer(cache, reviewer_requested_pr_id, requested_reviewer)?
+        }
     };
     Ok(!changed.is_empty())
 }

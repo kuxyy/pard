@@ -14,6 +14,12 @@ import { oneShell } from "./eslint/one-shell.js";
 import { shortcutsModule } from "./eslint/shortcuts-module.js";
 import { shortcutInTooltip } from "./eslint/shortcut-in-tooltip.js";
 import { noNativeTitle } from "./eslint/no-native-title.js";
+import { noNativeSelect } from "./eslint/no-native-select.js";
+import { noLiteralType } from "./eslint/no-literal-type.js";
+import { noLiteralShape } from "./eslint/no-literal-shape.js";
+import { noLiteralMotion } from "./eslint/no-literal-motion.js";
+import { noLiteralSize } from "./eslint/no-literal-size.js";
+import { monoOnlyForCode } from "./eslint/mono-only-for-code.js";
 
 const pard = {
   rules: {
@@ -29,8 +35,24 @@ const pard = {
     "shortcuts-module": shortcutsModule,
     "shortcut-in-tooltip": shortcutInTooltip,
     "no-native-title": noNativeTitle,
+    "no-native-select": noNativeSelect,
+    "no-literal-type": noLiteralType,
+    "no-literal-shape": noLiteralShape,
+    "no-literal-motion": noLiteralMotion,
+    "no-literal-size": noLiteralSize,
+    "mono-only-for-code": monoOnlyForCode,
   },
 };
+
+// The scale lints: every CSS file and inline style outside src/themes/ uses the tokens of
+// src/themes/scale.css.
+export const SCALE_RULES = [
+  "pard/no-literal-type",
+  "pard/no-literal-shape",
+  "pard/no-literal-motion",
+  "pard/no-literal-size",
+  "pard/mono-only-for-code",
+];
 
 const IPC_MESSAGE =
   "Call the engine and listen to events through the generated bindings in src/ipc/ (architecture rule 4).";
@@ -86,6 +108,14 @@ export default tseslint.config(
     ignores: ["src/base.css"],
     rules: { "pard/scrollbar-styles": "error" },
   },
+  // Design rule: type, corners, elevation, motion, sizes and monospace only through
+  // src/themes/scale.css and the utilities of src/base.css, in CSS and in inline styles.
+  {
+    files: ["**/*.css", "src/**/*.{ts,tsx}"],
+    ignores: ["src/themes/**"],
+    plugins: { pard },
+    rules: Object.fromEntries(SCALE_RULES.map((rule) => [rule, "error"])),
+  },
   // Architecture rule 5 & offline tests: UI source and unit tests never call the network or Node I/O.
   {
     files: ["src/**/*.{ts,tsx}"],
@@ -136,6 +166,8 @@ export default tseslint.config(
       // Buttons show their shortcut in a <Tooltip>, which also replaces the native `title`.
       "pard/shortcut-in-tooltip": "error",
       "pard/no-native-title": "error",
+      // Drop-downs are <Select>: the OS draws a native one's list, ignoring the theme.
+      "pard/no-native-select": "error",
       // One app shell: pages render inside <AppShell> (the rule names the full-window screens).
       "pard/one-shell": "error",
     },

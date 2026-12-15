@@ -1,0 +1,293 @@
+/*
+ * Inbox (docs/roadmap/08-inbox.md): rows in GitHub Notifications' columns, newest first: unread
+ * dot, checkbox, subject icon, repository and title on two lines, reason, people, age. No dividers;
+ * the highlight is inset. Under the cursor `bg/hover`, the keyboard's row `bg/active`, a checked
+ * row `bg/selected`. On hover or focus the row's quick actions take the age's place.
+ */
+
+.inbox-bar {
+  min-height: var(--size-field);
+}
+
+/* Checked rows: Select all, the count and the bulk actions, beside the unread count. */
+.inbox-selection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 8px;
+  font-size: var(--type-ui-size);
+}
+
+.inbox-selection .button {
+  height: var(--size-pill);
+  padding: 0 10px;
+  font-size: var(--type-control-size);
+}
+
+.inbox-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.inbox-list {
+  /* EmptyState centers itself in the nearest positioned box. */
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.inbox-list:focus {
+  outline: none;
+}
+
+.inbox-row {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 8px 16px 8px 12px;
+  box-sizing: border-box;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  cursor: default;
+}
+
+/* Inset 2 px from the top and bottom, so two highlighted rows never touch. */
+.inbox-row::before {
+  content: "";
+  position: absolute;
+  inset: 2px 0;
+  z-index: -1;
+  border-radius: var(--radius-row);
+}
+
+.inbox-row:hover::before {
+  background: var(--bg-hover);
+}
+
+.inbox-row.active::before {
+  background: var(--bg-active);
+}
+
+.inbox-row.checked::before {
+  background: var(--bg-selected);
+}
+
+/* The unread dot keeps its place on read rows, so every column lines up. */
+.inbox-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.inbox-row.unread .inbox-dot {
+  background: var(--check-running);
+}
+
+.inbox-check {
+  flex: none;
+}
+
+.inbox-icon {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: var(--size-icon-lg);
+  height: var(--size-icon-lg);
+  color: var(--text-secondary);
+}
+
+.inbox-icon .pr-state-open,
+.inbox-icon .issue-state-open,
+.inbox-icon .issue-state-closed {
+  color: var(--status-done);
+}
+
+.inbox-icon .pr-state-merged {
+  color: var(--pr-merged);
+}
+
+.inbox-icon .pr-state-draft {
+  color: var(--text-muted);
+}
+
+.inbox-icon .pr-state-closed {
+  color: var(--danger);
+}
+
+.inbox-icon .check-failed {
+  color: var(--check-failure);
+}
+
+.inbox-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.inbox-subject,
+.inbox-title,
+.inbox-title-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Metadata: the repository line, the reason and the age. */
+.inbox-subject,
+.inbox-reason,
+.inbox-when,
+.inbox-note {
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+/* The number takes the `.id` figures at the line's own size. */
+.inbox-subject .id {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.inbox-title-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* The title is what one scans for: only an unread one is in the primary color. */
+.inbox-title {
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.inbox-row.unread .inbox-title {
+  color: var(--text-primary);
+  font-weight: var(--type-ui-strong-weight);
+}
+
+.inbox-note {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inbox-note.problem {
+  color: var(--danger);
+}
+
+.inbox-reason {
+  flex: none;
+  width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+
+/* Up to 3 people, overlapping like GitHub's. */
+.inbox-people {
+  flex: none;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: 64px;
+}
+
+.inbox-people .avatar {
+  box-shadow: var(--shadow-ring);
+}
+
+.inbox-people .avatar + .avatar {
+  margin-left: -6px;
+}
+
+.inbox-when {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  justify-content: flex-end;
+  align-items: center;
+  width: 108px;
+}
+
+.inbox-age {
+  white-space: nowrap;
+}
+
+.inbox-actions {
+  position: absolute;
+  inset: 0;
+  display: none;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 2px;
+}
+
+.inbox-row:hover .inbox-actions,
+.inbox-list:focus .inbox-row.active .inbox-actions {
+  display: flex;
+}
+
+.inbox-row:hover .inbox-age,
+.inbox-list:focus .inbox-row.active .inbox-age {
+  visibility: hidden;
+}
+
+.inbox-action {
+  display: inline-grid;
+  place-items: center;
+  width: var(--size-control);
+  height: var(--size-control);
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+/* The highlight is `.hoverable` (base.css); here only the icon brightens with it. */
+.inbox-action:hover {
+  color: var(--text-primary);
+}
+
+/* On the keyboard's row `bg/hover` would sink into the row's own highlight. */
+.inbox-row.active .inbox-action:hover {
+  background: var(--bg-app);
+}
+
+.inbox-action .check-icon {
+  color: currentColor;
+}
+
+/* Mark read: the unread dot as a ring. */
+.inbox-read-glyph {
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+
+@media (max-width: 960px) {
+  .inbox-reason {
+    width: 96px;
+  }
+
+  .inbox-people {
+    display: none;
+  }
+}

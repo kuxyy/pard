@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, EMPTY_SNAPSHOT, emit, failure, issueView, itemView, mockIpc, ROADMAP, snap } from "./tauri-mock.ts";
+import { answer, calls, EMPTY_SNAPSHOT, emit, failure, issueView, itemView, mockIpc, ROADMAP, snap, tokenRgb } from "./tauri-mock.ts";
+import { settled } from "./motion.ts";
+import { pickOption } from "./select.ts";
 
 // E edits an issue's title and description, Shift+C closes or reopens it, and C creates one
 // (docs/prd.md › Keyboard; ADR-0011 decision 5). Everything shows at once and the engine sends
@@ -193,16 +195,20 @@ test("C opens the new-issue form on the Project's repository with its first stat
 
   await expect(form(page)).toBeVisible();
   await expect(form(page).getByRole("textbox", { name: "Title" })).toBeFocused();
-  await expect(form(page).getByRole("combobox", { name: "Repository" })).toHaveValue("kuxyy/pard");
-  await expect(form(page).getByRole("combobox", { name: "Status" }).locator("option:checked")).toHaveText("Backlog");
-  await expect(form(page).getByRole("combobox", { name: "Priority" }).locator("option:checked")).toHaveText("No priority");
+  await expect(form(page).getByRole("combobox", { name: "Repository" })).toHaveAttribute("data-value", "kuxyy/pard");
+  await expect(form(page).getByRole("combobox", { name: "Status" })).toHaveText("Backlog");
+  await expect(form(page).getByRole("combobox", { name: "Priority" })).toHaveText("No priority");
   await expect(form(page)).toContainText("Goes into Roadmap.");
+  // A dialog over the dimmed page, entering with the shared dialog motion.
+  await expect(page.locator(".dialog-backdrop > .scrim")).toHaveCSS("background-color", await tokenRgb(page, "--overlay"));
+  await expect(form(page)).toHaveClass(/(^| )dialog( |$)/);
+  await settled(form(page));
   await snap(page, "test-results/new-issue.png");
 
   await page.keyboard.type("Crash on start");
   await page.keyboard.press("Tab");
   await page.keyboard.type("Steps");
-  await form(page).getByRole("combobox", { name: "Priority" }).selectOption({ label: "P0" });
+  await pickOption(form(page).getByRole("combobox", { name: "Priority" }), "P0");
   await form(page).getByRole("textbox", { name: "Description" }).focus();
   await page.keyboard.press("Control+Enter");
 
@@ -245,14 +251,14 @@ test("while GitHub's Item added to project is on, an untouched status is left to
   await expect(issues(page)).toBeVisible();
 
   await page.keyboard.press("c");
-  await expect(form(page).getByRole("combobox", { name: "Status" }).locator("option:checked")).toHaveText("Todo");
+  await expect(form(page).getByRole("combobox", { name: "Status" })).toHaveText("Todo");
   await page.keyboard.type("Left to GitHub");
   await page.keyboard.press("Control+Enter");
   await expect(form(page)).toHaveCount(0);
 
   await page.keyboard.press("c");
   await page.keyboard.type("Picked by hand");
-  await form(page).getByRole("combobox", { name: "Status" }).selectOption({ label: "In progress" });
+  await pickOption(form(page).getByRole("combobox", { name: "Status" }), "In progress");
   await form(page).getByRole("textbox", { name: "Title" }).focus();
   await page.keyboard.press("Control+Enter");
   await expect(form(page)).toHaveCount(0);
@@ -305,7 +311,7 @@ test("the form asks before dropping typed text, needs a title, and says when no 
   await expect(form(page).getByRole("textbox", { name: "Description" })).toBeFocused();
 
   // A repository no chosen Project links: no status or priority, and the form says so.
-  await form(page).getByRole("combobox", { name: "Repository" }).selectOption("kuxyy/notes");
+  await pickOption(form(page).getByRole("combobox", { name: "Repository" }), "kuxyy/notes");
   await expect(form(page).getByRole("combobox", { name: "Status" })).toHaveCount(0);
   await expect(form(page)).toContainText("kuxyy/notes is in no chosen Project: the issue is created without one.");
   await snap(page, "test-results/new-issue-no-project.png");
@@ -322,7 +328,7 @@ test("the form starts on the last repository used when the Project links several
   await page.goto("/");
   await expect(issues(page)).toBeVisible();
   await page.keyboard.press("c");
-  await expect(form(page).getByRole("combobox", { name: "Repository" })).toHaveValue("kuxyy/notes");
+  await expect(form(page).getByRole("combobox", { name: "Repository" })).toHaveAttribute("data-value", "kuxyy/notes");
   await expect(form(page)).toContainText("Goes into Roadmap.");
 });
 

@@ -95,9 +95,11 @@ async function expectThemedScrollbar(
   list: Locator,
   axis: "vertical" | "horizontal",
   colors: Record<string, string>,
+  /** The token painted behind the bar. */
+  behind: string,
 ) {
   const token = (name: string) => (colors[name] ?? "").toUpperCase();
-  const background = token("bg/app");
+  const background = token(behind);
   const read = async () => parts(await scrollbarPixels(page, list, axis), background);
 
   await page.mouse.move(0, 0);
@@ -142,7 +144,8 @@ for (const theme of [ayuDark, ayuLight, gruvboxDark]) {
     // The standard properties would switch the pseudo-element rules off.
     expect(await list.evaluate((el) => getComputedStyle(el).scrollbarColor)).toBe("auto");
     expect(await list.evaluate((el: HTMLElement) => el.offsetWidth - el.clientWidth)).toBe(SIZE);
-    await expectThemedScrollbar(page, list, "vertical", theme.colors);
+    // The list sits on the content card.
+    await expectThemedScrollbar(page, list, "vertical", theme.colors, "bg/panel");
     await snap(page, `test-results/scrollbars-${slug}.png`);
   });
 }
@@ -160,7 +163,7 @@ test("a sideways scrollbar has one arrow at each end too", async ({ page }) => {
   });
   const box = page.locator("#sideways");
   await scrollToMiddle(box);
-  await expectThemedScrollbar(page, box, "horizontal", ayuDark.colors);
+  await expectThemedScrollbar(page, box, "horizontal", ayuDark.colors, "bg/app");
 });
 
 // Zoomed crops for the review: a short window keeps both arrows and the thumb in one picture.

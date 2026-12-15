@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   buildCommands,
   filterCommands,
@@ -12,6 +12,7 @@ import {
   type PaletteContext,
   type PaletteIconName,
 } from "./command-palette.ts";
+import { useDialogPresence } from "./use-dialog-presence.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import "./CommandPalette.css";
 import { KeyChips } from "../shortcuts/KeyChips.tsx";
@@ -20,7 +21,7 @@ import { hint } from "../shortcuts/hint-store.ts";
 import { keyText, pressed } from "../shortcuts/registry.ts";
 
 export interface CommandPaletteProps {
-  /** Whether the palette is currently open. When `false`, nothing is rendered. */
+  /** Whether the palette is currently open. Closed, it leaves with motion and is then gone. */
   open: boolean;
   /** Current screen, active issue, selection count and preferences. */
   context: PaletteContext;
@@ -40,16 +41,11 @@ export interface CommandPaletteProps {
  * Traps Tab focus while open, restores focus on close, navigates enabled commands with
  * `ArrowUp`/`ArrowDown` and `Enter`, and invokes typed callbacks directly.
  */
-export function CommandPalette({ open, context, actions, onClose, returnFocusTo }: CommandPaletteProps) {
-  if (!open) return null;
-  return (
-    <OpenCommandPalette
-      context={context}
-      actions={actions}
-      onClose={onClose}
-      returnFocusTo={returnFocusTo}
-    />
-  );
+export function CommandPalette({ open, ...props }: CommandPaletteProps) {
+  const dialogRef = useRef<HTMLElement>(null);
+  const { present, opening } = useDialogPresence(open, dialogRef);
+  if (!present) return null;
+  return <OpenCommandPalette key={opening} open={open} dialogRef={dialogRef} {...props} />;
 }
 
 /** Reuse the actual source and comment controls so permissions and confirmations stay in
@@ -79,16 +75,17 @@ function contextualCommands(screen: PaletteContext["screen"]): PaletteCommand[] 
 }
 
 function OpenCommandPalette({
+  open,
+  dialogRef,
   context,
   actions,
   onClose,
   returnFocusTo,
-}: Omit<CommandPaletteProps, "open">) {
+}: CommandPaletteProps & { dialogRef: RefObject<HTMLElement | null> }) {
   const [query, setQuery] = useState("");
   const [activeId, setActiveId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const dialogRef = useRef<HTMLElement>(null);
   const capturedFocusRef = useRef<HTMLElement | null>(null);
   const baseId = useId();
   const listId = `${baseId}-list`;
@@ -106,7 +103,7 @@ function OpenCommandPalette({
       capturedFocusRef.current = document.activeElement;
     }
     inputRef.current?.focus();
-  }, [returnFocusTo]);
+  }, [dialogRef, returnFocusTo]);
 
   const restoreFocus = useCallback(() => {
     const target = returnFocusTo !== undefined ? returnFocusTo : capturedFocusRef.current;
@@ -122,6 +119,7 @@ function OpenCommandPalette({
 
   // Close when clicking outside the dialog.
   useLayoutEffect(() => {
+    if (!open) return;
     const onMouseDown = (e: MouseEvent) => {
       if (e.target instanceof Node && !dialogRef.current?.contains(e.target)) {
         closeAndRestore();
@@ -129,7 +127,7 @@ function OpenCommandPalette({
     };
     window.addEventListener("mousedown", onMouseDown);
     return () => window.removeEventListener("mousedown", onMouseDown);
-  }, [closeAndRestore]);
+  }, [closeAndRestore, dialogRef, open]);
 
   // The underlying screen is mounted before the shortcut opens this dialog.
   const [controls] = useState(() => contextualCommands(context.screen));
@@ -207,10 +205,13 @@ function OpenCommandPalette({
       : context.activeIssueKey;
 
   return (
-    <div className="palette-backdrop">
+    <div className="palette-backdrop" data-state={open ? "open" : "closed"}>
       <section
         ref={dialogRef}
-        className="palette-dialog"
+        className="palette-dialog surface palette"
+        data-state={open ? "open" : "closed"}
+        inert={!open}
+        aria-hidden={!open || undefined}
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
@@ -301,7 +302,7 @@ function OpenCommandPalette({
                           {cmd.badge && <span className="palette-badge">{cmd.badge}</span>}
                           {cmd.shortcut && cmd.shortcut.length > 0 && (
                             <span className="palette-keys" aria-hidden="true">
-                              <KeyChips keys={cmd.shortcut} className="palette-key" />
+                              <KeyChips keys={cmd.shortcut} />
                             </span>
                           )}
                         </span>
@@ -319,10 +320,10 @@ function OpenCommandPalette({
             <KeyHints
               hints={[hint("move", "menu.up", "menu.down"), hint("run", "menu.choose"), hint("close", "menu.close")]}
               className="palette-footer-hint"
-              chipClassName="palette-key"
+              chipClassName="key"
             />
           </div>
-          <span className="palette-footer-count">
+          <span className="palette-footer-count num">
             {enabledCount} {enabledCount === 1 ? "command" : "commands"}
           </span>
         </footer>

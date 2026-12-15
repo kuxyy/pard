@@ -3007,6 +3007,14 @@ impl Github for RealGithub {
         Box::pin(async move { self.mark_notification_read_impl(&thread_id).await })
     }
 
+    fn mark_notification_done(
+        &self,
+        thread_id: &str,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        let thread_id = thread_id.to_string();
+        Box::pin(async move { self.mark_notification_done_impl(&thread_id).await })
+    }
+
     fn list_releases(
         &self,
         query: super::ReleasesQuery,
@@ -3246,6 +3254,15 @@ impl Github for RealGithub {
         req: DeleteRefRequest,
     ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
         Box::pin(self.delete_pr_branch_impl(req))
+    }
+
+    fn request_pr_reviewer(
+        &self,
+        repo: RepoRef,
+        number: u64,
+        reviewer_login: String,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RequestedReviewer>, GithubError>> {
+        Box::pin(self.request_pr_reviewer_impl(repo, number, reviewer_login))
     }
 }
 

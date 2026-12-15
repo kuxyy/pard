@@ -216,6 +216,8 @@ export function failedCheck(head_oid: string, overrides: Partial<CheckContextVie
     step_info: { kind: "Available", failed_steps: [{ name: "Run cargo test", number: 4, conclusion: "failure" }] },
     retry_capability: { kind: "ActionsRun", run_id: "20123456789" },
     updated_at: "2026-12-12T11:30:00Z",
+    started_at: "2026-12-12T11:21:35Z",
+    completed_at: "2026-12-12T11:30:00Z",
     ...overrides,
   };
 }

@@ -77,6 +77,8 @@ export const SHORTCUTS = {
   "list.create": key("c", "C", plain),
   "list.toggleState": key("c", "Shift C", shifted),
   "list.discard": key("Delete", "Delete"),
+  // The row's context menu, as the system opens one.
+  "list.menu": any("Shift F10", { key: "F10", ...shifted }, { key: "ContextMenu" }),
 
   "detail.back": key("Escape", "Esc"),
   "detail.next": key("j", "J"),
@@ -110,6 +112,10 @@ export const SHORTCUTS = {
   "menu.choose": key("Enter", "Enter"),
   "menu.toggle": key(" ", "Space"),
   "menu.close": any("Esc", { key: "Escape" }, { key: "Tab" }),
+  "menu.first": key("Home", "Home"),
+  "menu.last": key("End", "End"),
+  "menu.into": key("ArrowRight", "→"),
+  "menu.outOf": key("ArrowLeft", "←"),
 
   "dialog.cancel": key("Escape", "Esc"),
   "dialog.confirm": key("Enter", "Enter"),
@@ -132,6 +138,8 @@ export const SHORTCUTS = {
   "inbox.read": key("u", "U", plain),
   "inbox.snooze": key("h", "H", plain),
   "inbox.mute": key("m", "M", plain),
+  "inbox.done": key("e", "E", plain),
+  "inbox.toggleSelect": key("x", "X", plain),
 
   "prs.search": key("/", "/"),
 
@@ -168,6 +176,11 @@ function matches(e: KeyPress, chord: Chord): boolean {
 /** Whether a key press is one of these shortcuts. */
 export function pressed(e: KeyPress, ...ids: ShortcutId[]): boolean {
   return ids.some((id) => SHORTCUTS[id].chords.some((chord) => matches(e, chord)));
+}
+
+/** Whether the key is a modifier on its own: what is pressed on the way to a chord. */
+export function isModifier(e: KeyPress): boolean {
+  return ["Shift", "Control", "Alt", "Meta"].includes(e.key);
 }
 
 /** The modifier people hold with Enter or a letter: `⌘` on macOS, `Ctrl` elsewhere. */

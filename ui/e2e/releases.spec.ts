@@ -1,5 +1,6 @@
 import { expect, test, type Locator } from "@playwright/test";
-import { answer, byArg, calls, deferred, emit, failure, mockIpc, settle, waiting } from "./tauri-mock.ts";
+import { answer, byArg, calls, deferred, emit, failure, mockIpc, settle, tokenRgb, waiting } from "./tauri-mock.ts";
+import { pickOption } from "./select.ts";
 import { expectHint } from "./tooltip.ts";
 
 const SOURCES = { repos: ["kuxyy/pard"], projects: [] };
@@ -48,6 +49,12 @@ const SNAPSHOT = {
     },
   ],
 };
+
+/** `E2E_SCREENSHOTS=1` keeps a picture of the screen in ui/test-results/. */
+async function shot(page: import("@playwright/test").Page, name: string) {
+  if (!process.env.E2E_SCREENSHOTS) return;
+  await page.screenshot({ path: test.info().outputPath(`${name}.png`) });
+}
 
 test("both starting paths by keyboard, preview/dismiss notes without losing edits, and distinct states", async ({
   page,
@@ -132,6 +139,9 @@ test("both starting paths by keyboard, preview/dismiss notes without losing edit
   await expect(page.getByRole("region", { name: "Releases" })).toBeVisible();
   await expect(page.getByRole("option", { name: /Release v1\.0\.0/ })).toBeVisible();
   await expect(page.getByRole("option", { name: /v1\.1\.0 Tag only/ })).toBeVisible();
+  // The shell's title row is the only title: the page does not repeat it inside the card.
+  await expect(page.getByRole("heading", { name: "Releases", exact: true })).toHaveCount(1);
+  await shot(page, "releases-list");
 
   // Starting path 1 by keyboard: M -> draft from milestone (requires explicit tag & target).
   await page.keyboard.press("m");
@@ -238,6 +248,59 @@ async function boxOf(locator: Locator) {
   if (box === null) throw new Error("the element is not laid out");
   return box;
 }
+
+/**
+ * The boxes drawn between `target` and the page card: every ancestor up to the card that has a
+ * border or a background of its own.
+ */
+async function boxesUnderCard(target: Locator) {
+  return target.evaluate((element) => {
+    const boxes: string[] = [];
+    let node = element.parentElement;
+    for (; node !== null && !node.classList.contains("app-content"); node = node.parentElement) {
+      const style = getComputedStyle(node);
+      // A left edge alone is a divider between two panes, not a box.
+      const bordered = [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth]
+        .some((width) => parseFloat(width) > 0);
+      if (bordered || style.backgroundColor !== "rgba(0, 0, 0, 0)") boxes.push(node.className);
+    }
+    // Failing to reach the card would pass the check for nothing.
+    if (node === null) throw new Error("the page card was not found");
+    return boxes;
+  });
+}
+
+test("the release list and its empty state sit straight on the page card", async ({ page }) => {
+  await mockIpc(page, { auth_state: true, sources: SOURCES, snapshot: SNAPSHOT });
+  await page.goto("/");
+  await expect(page.getByRole("region", { name: "Issue list" })).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("r");
+  const rows = page.getByRole("listbox", { name: "Releases and tags" }).getByRole("option");
+  await expect(rows.first()).toBeVisible();
+  expect(await boxesUnderCard(rows.first())).toEqual([]);
+  // The open release too: only a divider parts it from the list.
+  const title = page.getByRole("heading", { name: "Release v1.0.0" });
+  await expect(title).toBeVisible();
+  expect(await boxesUnderCard(title)).toEqual([]);
+  const pane = page.locator(".release-detail-pane");
+  await expect(pane).toHaveCSS("border-left-width", "1px");
+  await expect(pane).toHaveCSS("border-left-color", await tokenRgb(page, "--border-subtle"));
+  await shot(page, "releases-with-releases");
+
+  await answer(page, "fetch", { ...SNAPSHOT, releases: [], tags: [] });
+  await emit(page, "changed", { entity: "Releases", ids: ["RE_1"] });
+  await emit(page, "changed", { entity: "Tags", ids: SNAPSHOT.tags.map((t) => t.key) });
+  const empty = page.getByRole("region", { name: "No releases or tags yet" });
+  await expect(empty).toBeVisible();
+  expect(await boxesUnderCard(empty)).toEqual([]);
+  // Still centered in the list area, under the header's buttons.
+  const area = await boxOf(page.locator(".releases-layout"));
+  const box = await boxOf(empty);
+  expect(Math.abs(box.x + box.width / 2 - (area.x + area.width / 2))).toBeLessThanOrEqual(1);
+  expect(Math.abs(box.y + box.height / 2 - (area.y + area.height / 2))).toBeLessThanOrEqual(1);
+  await shot(page, "releases-empty");
+});
 
 test("with no releases or tags one empty state shows, and a loading comparison stays in the detail", async ({
   page,
@@ -350,6 +413,14 @@ test("release rows read short dates, actions keep their gap, Esc is hinted where
   // Before: the raw timestamp, 2026-12-05T12:00:00Z.
   await expect(row).toContainText(/Dec 5/);
   await expect(row).not.toContainText("T12:00:00Z");
+
+  // The badge is a neutral pill: its state is the dot's color alone.
+  const badge = row.locator(".release-badge");
+  await expect(badge).toHaveCSS("border-top-color", await tokenRgb(page, "--border-default"));
+  await expect(badge).toHaveCSS("color", await tokenRgb(page, "--text-secondary"));
+  const dot = await badge.evaluate((el) => getComputedStyle(el, "::before").backgroundColor);
+  expect(dot).toBe(await tokenRgb(page, "--status-in-progress"));
+  await shot(page, "releases-draft");
 
   // Before: the badge, Edit draft and Publish release touched (their row had no layout rule).
   const edit = await boxOf(page.getByRole("button", { name: /Edit draft/ }));
@@ -499,6 +570,7 @@ test("a conflict shows both versions and blocks Publish; Publishing, Reconciling
   const conflict = page.getByRole("alert", { name: "Release edit conflict" });
   await expect(conflict).toContainText("Body edited on GitHub");
   await expect(conflict).toContainText("Edited in pard");
+  await shot(page, "releases-conflict");
   await expect(page.getByRole("button", { name: "Publish release" })).toBeDisabled();
 
   await showDraft(page, { state: "Publishing" });
@@ -643,8 +715,27 @@ test("a notes request that fails after the selection changed leaves the new form
   await page.keyboard.press("n");
   await expect.poll(() => waiting(page, "notes")).toBe(1);
   // Another previous tag: a new selection, so the request in flight no longer belongs to the form.
-  await page.getByLabel("Previous tag (for comparison & notes)").selectOption("");
+  await pickOption(page.getByLabel("Previous tag (for comparison & notes)"), "None (first release)");
   await settle(page, "notes", failure("GitHub could not generate notes"));
   await page.getByLabel("Release title").fill("Still mine");
   await expect(page.getByRole("alert").filter({ hasText: "GitHub could not generate notes" })).toHaveCount(0);
+});
+
+test("words standing in for a missing tag stay in the UI font; code and git keep the mono one", async ({ page }) => {
+  const draft = { ...SNAPSHOT.releases[0], tag_name: "", name: "Untagged draft", draft: true, published_at: null };
+  await mockIpc(page, {
+    auth_state: true,
+    sources: SOURCES,
+    snapshot: { ...SNAPSHOT, releases: [draft], tags: [] },
+  });
+  await page.goto("/");
+  await expect(page.getByRole("region", { name: "Issue list" })).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("r");
+  const screen = page.getByRole("region", { name: "Releases", exact: true });
+  const words = screen.getByText("No tag", { exact: true });
+  // The list row and the detail.
+  await expect(words).toHaveCount(2);
+  for (const text of await words.all()) await expect(text).not.toHaveCSS("font-family", /Mono/);
+  await expect(screen.getByText("main", { exact: true }).first()).toHaveCSS("font-family", /Mono/);
 });

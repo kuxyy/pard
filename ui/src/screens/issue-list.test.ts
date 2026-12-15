@@ -2,13 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { loadStore, type Issue } from "../store/store.ts";
-import { issue, item, project, unreadProject } from "../test/fixtures.ts";
+import { issue, item, project, pullRequest, unreadProject } from "../test/fixtures.ts";
 import {
   ambiguousRepos,
   buildRows,
   facets,
   filterIssues,
   focusIndex,
+  linkedPrsByIssue,
   listAction,
   listIssues,
   moveFocus,
@@ -20,6 +21,7 @@ import {
   numberLabel,
   numberWidth,
   priorityLevel,
+  rowLabels,
   scopedProjectOrder,
   shortDate,
   statusTone,
@@ -86,6 +88,77 @@ test("each issue row knows its group and its place among all issues, for screen 
       ["kuxyy/pard#1", "Done", 3],
     ],
   );
+});
+
+test("each issue row carries its group's status tone, for the status icon before its title", () => {
+  const rows = buildRows([listed(issue(1), "In progress"), listed(issue(2), "Todo"), listed(issue(3, { state: "Closed" }))]);
+  assert.deepEqual(
+    rows.map((r) => (r.kind === "issue" ? [r.item.key, r.tone] : [`[${r.name}]`, r.tone])),
+    [
+      ["[Todo]", "todo"],
+      ["kuxyy/pard#2", "todo"],
+      ["[In progress]", "in-progress"],
+      ["kuxyy/pard#1", "in-progress"],
+      ["[Closed]", "done"],
+      ["kuxyy/pard#3", "done"],
+    ],
+  );
+});
+
+test("a collapsed group keeps its header with the full count but hides its issues", () => {
+  const issues = [listed(issue(1), "Done"), listed(issue(2), "Todo"), listed(issue(3), "Todo"), listed(issue(4))];
+  const rows = buildRows(issues, [], new Set(["Todo"]));
+  assert.deepEqual(shape(rows), ["[Todo 2]", "[Done 1]", "kuxyy/pard#1", "[No status 1]", "kuxyy/pard#4"]);
+  // The open groups keep the places they have with every group open.
+  assert.deepEqual(
+    rows.flatMap((r) => (r.kind === "issue" ? [[r.item.key, r.position]] : [])),
+    [
+      ["kuxyy/pard#1", 3],
+      ["kuxyy/pard#4", 4],
+    ],
+  );
+  // Focus and J/K only reach the issues still shown.
+  assert.equal(focusIndex(rows, "kuxyy/pard#2"), 2);
+  assert.equal(moveFocus(rows, "kuxyy/pard#1", -1), "kuxyy/pard#1");
+  // No collapsed group, or one that is not there: every issue shows.
+  assert.deepEqual(shape(buildRows(issues, [], new Set(["Gone"]))), shape(buildRows(issues)));
+});
+
+test("an issue's linked pull requests are those whose closing issues name it, open ones first", () => {
+  const prs = new Map(
+    [
+      pullRequest(7, { closing_issue_ids: ["I_1"], state: "merged" }),
+      pullRequest(9, { closing_issue_ids: ["I_1", "I_2"] }),
+      pullRequest(3, { closing_issue_ids: ["I_1"], is_draft: true }),
+      pullRequest(4, { closing_issue_ids: ["I_2"], state: "closed" }),
+      pullRequest(5, { closing_issue_ids: [] }),
+    ].map((pr) => [pr.node_id, pr]),
+  );
+  const linked = linkedPrsByIssue(prs);
+  assert.deepEqual(
+    linked.get("I_1")?.map((pr) => [pr.key, pr.state]),
+    [
+      ["kuxyy/pard#9", "open"],
+      ["kuxyy/pard#3", "draft"],
+      ["kuxyy/pard#7", "merged"],
+    ],
+  );
+  assert.deepEqual(
+    linked.get("I_2")?.map((pr) => [pr.number, pr.state, pr.title]),
+    [
+      [9, "open", "PR 9"],
+      [4, "closed", "PR 4"],
+    ],
+  );
+  assert.equal(linked.get("I_3"), undefined);
+  assert.equal(linkedPrsByIssue(new Map()).size, 0);
+});
+
+test("a row shows at most a few label pills and counts the rest", () => {
+  const labels = ["a", "b", "c", "d", "e"].map(label);
+  assert.deepEqual(rowLabels(labels, 3), { shown: labels.slice(0, 3), more: 2 });
+  assert.deepEqual(rowLabels(labels.slice(0, 2), 3), { shown: labels.slice(0, 2), more: 0 });
+  assert.deepEqual(rowLabels([], 3), { shown: [], more: 0 });
 });
 
 test("the number column fits the longest short key, without the owner", () => {

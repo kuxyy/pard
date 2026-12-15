@@ -850,6 +850,13 @@ pub trait Github: Send + Sync {
         thread_id: &str,
     ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
 
+    /// `DELETE /notifications/threads/{id}` ("Mark a thread as done") expecting `204 No Content`
+    /// (1 REST request). The thread leaves GitHub's inbox until new activity brings it back.
+    fn mark_notification_done(
+        &self,
+        thread_id: &str,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
     // --- Milestone 10: Releases, tags, milestones, comparison and notes ---
 
     /// One page of repository releases (drafts and published), with `If-None-Match` ETag support.
@@ -1071,6 +1078,16 @@ pub trait Github: Send + Sync {
         &self,
         req: DeleteRefRequest,
     ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
+    /// Requests a review from one user
+    /// (`POST /repos/{o}/{r}/pulls/{n}/requested_reviewers`, one REST request). Answers the
+    /// reviewer as GitHub lists it, with its avatar when GitHub gives one.
+    fn request_pr_reviewer(
+        &self,
+        repo: RepoRef,
+        number: u64,
+        reviewer_login: String,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::RequestedReviewer>, GithubError>>;
 }
 
 /// Notifications per page of `GET /notifications`.

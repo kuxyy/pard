@@ -5,6 +5,7 @@ import type {
   ActionsCommandStatus,
   ActionsRun,
   ActionsWorkflow,
+  PullRequest,
 } from "../store/store.ts";
 import type {
   ActionsJobView_Serialize,
@@ -32,7 +33,6 @@ export function workflowsForRepo(
   return list.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
-/** Filters runs by repository and optional workflow ID, sorted newest first. */
 /** A run an Inbox alert opens on the Actions screen: its repository, store key and attempt. */
 export interface RunFocus {
   repo: string;
@@ -41,6 +41,7 @@ export interface RunFocus {
   attempt: number;
 }
 
+/** Filters runs by repository and optional workflow ID, sorted newest first. */
 export function runsForFilter(
   runs: ReadonlyMap<string, ActionsRun>,
   repo: string | null,
@@ -53,6 +54,111 @@ export function runsForFilter(
     if (a.created_at !== b.created_at) return a.created_at < b.created_at ? 1 : -1;
     return b.id.localeCompare(a.id);
   });
+}
+
+/** The Status filter's choices, in the order the menu lists them. */
+export type RunStatusFilter = "in_progress" | "queued" | "success" | "failure" | "cancelled" | "skipped";
+
+export const RUN_STATUS_FILTERS: readonly { value: RunStatusFilter; label: string }[] = [
+  { value: "in_progress", label: "In progress" },
+  { value: "queued", label: "Queued" },
+  { value: "success", label: "Success" },
+  { value: "failure", label: "Failure" },
+  { value: "cancelled", label: "Cancelled" },
+  { value: "skipped", label: "Skipped" },
+];
+
+/** Which Status filter choice a run falls under. */
+export function runStatusFilter(run: Pick<ActionsRun, "status" | "conclusion">): RunStatusFilter {
+  switch (checkTone(run.status, run.conclusion)) {
+    case "running":
+      return "in_progress";
+    case "queued":
+      return "queued";
+    case "success":
+      return "success";
+    case "failure":
+      return "failure";
+    default:
+      return run.conclusion === "cancelled" ? "cancelled" : "skipped";
+  }
+}
+
+/** The run list's filter bar: `null` is "All …". */
+export interface RunFilters {
+  workflowId: string | null;
+  event: string | null;
+  status: RunStatusFilter | null;
+  branch: string | null;
+  actor: string | null;
+}
+
+export const NO_RUN_FILTERS: RunFilters = { workflowId: null, event: null, status: null, branch: null, actor: null };
+
+/** The runs every set filter lets through, order kept. */
+export function filterRuns(runs: readonly ActionsRun[], filters: RunFilters): ActionsRun[] {
+  return runs.filter(
+    (r) =>
+      (filters.workflowId === null || r.workflow_id === filters.workflowId) &&
+      (filters.event === null || r.event === filters.event) &&
+      (filters.status === null || runStatusFilter(r) === filters.status) &&
+      (filters.branch === null || r.head_branch === filters.branch) &&
+      (filters.actor === null || r.actor_login === filters.actor),
+  );
+}
+
+/** The distinct events, branches and actors of `runs`, sorted: the Event, Branch and Actor menus. */
+export interface RunFacets {
+  events: string[];
+  branches: string[];
+  actors: string[];
+}
+
+export function runFacets(runs: readonly ActionsRun[]): RunFacets {
+  const distinct = (pick: (r: ActionsRun) => string) =>
+    [...new Set(runs.map(pick).filter((v) => v !== ""))].sort((a, b) => a.localeCompare(b));
+  return {
+    events: distinct((r) => r.event),
+    branches: distinct((r) => r.head_branch),
+    actors: distinct((r) => r.actor_login),
+  };
+}
+
+const PULL_REQUEST_EVENTS = new Set(["pull_request", "pull_request_target"]);
+
+/**
+ * A run row's second line, as GitHub's run list writes it: `lead` is the workflow and run number
+ * (`CI #24`), `detail` what started it (`Pull request #38 by kuxyy`, `Commit d5d0fb4 pushed by
+ * kuxyy`). A pull request run names the PR of its repository whose head is the run's commit, else
+ * whose head branch is the run's branch.
+ */
+export function runSubtitle(
+  run: Pick<ActionsRun, "repo" | "workflow_name" | "run_number" | "id" | "event" | "head_sha" | "head_branch" | "actor_login" | "attempt">,
+  pullRequests: Iterable<Pick<PullRequest, "repo" | "number" | "head_oid" | "head_ref_name">>,
+): { lead: string; detail: string } {
+  const lead = `${run.workflow_name} #${run.run_number ?? run.id}`;
+  let detail: string;
+  if (PULL_REQUEST_EVENTS.has(run.event)) {
+    const same = [...pullRequests].filter((p) => p.repo === run.repo);
+    const pr = same.find((p) => p.head_oid === run.head_sha) ?? same.find((p) => p.head_ref_name === run.head_branch);
+    detail = pr ? `Pull request #${pr.number} by ${run.actor_login}` : `Pull request by ${run.actor_login}`;
+  } else if (run.event === "push") {
+    detail = `Commit ${run.head_sha.slice(0, 7)} pushed by ${run.actor_login}`;
+  } else if (run.event === "workflow_dispatch") {
+    detail = `Manually run by ${run.actor_login}`;
+  } else if (run.event === "schedule") {
+    detail = "Scheduled";
+  } else {
+    const words = run.event.replace(/_/g, " ");
+    detail = `${words.charAt(0).toUpperCase()}${words.slice(1)} by ${run.actor_login}`;
+  }
+  if (run.attempt > 1) detail += `, attempt ${run.attempt}`;
+  return { lead, detail };
+}
+
+/** The job a run opens on: its first failed job, else its first job. */
+export function defaultJobId(jobs: readonly Pick<ActionsJobView_Serialize, "id" | "conclusion">[]): string | null {
+  return (jobs.find((j) => isFailureConclusion(j.conclusion)) ?? jobs[0])?.id ?? null;
 }
 
 /** Returns recent commands for a repository or run, newest first. */
@@ -102,6 +208,11 @@ export function checkTone(status: string, conclusion: string | null | undefined)
   if (conclusion === "success") return "success";
   if (isFailureConclusion(conclusion)) return "failure";
   return "skipped";
+}
+
+/** A run, job or step state in words, for the reader behind its icon (`failure`, `in progress`). */
+export function statusLabel(status: string, conclusion: string | null | undefined): string {
+  return status === "completed" ? (conclusion ?? "completed") : status.replace(/_/g, " ");
 }
 
 /** Eligibility for re-run all, re-run failed jobs, and cancel commands. */

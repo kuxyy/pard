@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+// eslint-disable-next-line pard/no-ui-network -- a test that reads the app's own style sheets; nothing here ships
+import { readdirSync, readFileSync } from "node:fs";
 
 import { BUILT_IN_THEMES, COLOR_TOKENS, SHADOW_TOKENS, SHADOWS, applyTheme, cssVar, type ThemeFile } from "./tokens.ts";
-import { contrast, validateTheme } from "./contrast.ts";
+import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, MUTED_BACKGROUNDS, contrast, validateTheme } from "./contrast.ts";
+import { DERIVED_TOKENS, deriveMissingTokens } from "./derive.ts";
 import { applyAppearance, applyLiveThemePreview } from "./appearance.ts";
 
 /** The CSS variables `apply` sets. */
@@ -98,39 +101,93 @@ test("missing token does not hide AA contrast failures on other valid pairs", ()
   assert.ok(problems.some((p) => p.startsWith("text/secondary on bg/app")), problems.join("\n"));
 });
 
-/**
- * Check icons carry meaning (passed, failed, running, queued), so they need 3:1 against every
- * background they sit on (WCAG 1.4.11). Built-in themes only: imported themes keep validating
- * against REQUIRED_PAIRS, so this adds no rule to the import policy.
- * Where the icons sit: pull request rows and detail, linked checks in the issue side panel (bg/app,
- * bg/hover, bg/selected for the active row) and the actions badge dot (bg/elevated).
- * `check/skipped` is left out on purpose: it is the muted "nothing ran" sign, like text/muted.
- */
-const MEANINGFUL_CHECK_TOKENS = ["check/success", "check/failure", "check/running", "check/queued"] as const;
-const CHECK_ICON_BACKGROUNDS = [
-  { bg: "bg/app", where: "list, detail and side panel" },
-  { bg: "bg/hover", where: "hovered pull request row" },
-  { bg: "bg/selected", where: "active pull request row" },
-  { bg: "bg/elevated", where: "actions badge" },
-] as const;
-
 for (const theme of BUILT_IN_THEMES) {
   test(`${theme.name} check icons reach 3:1 on every background they sit on`, () => {
     const file = `ui/src/themes/${theme.name.toLowerCase().replaceAll(" ", "-")}.json`;
     const way = theme.kind === "light" ? "Darken" : "Lighten";
     const failures: string[] = [];
-    for (const token of MEANINGFUL_CHECK_TOKENS) {
+    for (const token of CHECK_ICON_TOKENS) {
       for (const { bg, where } of CHECK_ICON_BACKGROUNDS) {
         const fg = theme.colors[token] as string;
         const ratio = contrast(fg, theme.colors[bg] as string);
         if (ratio < 3) {
           failures.push(
             `${token} ${fg} on ${bg} (${where}): ${ratio.toFixed(2)}:1, needs 3:1. ` +
-              `${way} ${token} in ${file}, keeping its hue.`,
+              `${way} ${token} in ${file}, keeping its hue (Pard files are generated: fix generate.ts).`,
           );
         }
       }
     }
     assert.deepEqual(failures, []);
+  });
+}
+
+/** The tokens derive.ts adds are written into the hand-made files by its rule, not by taste. */
+for (const theme of BUILT_IN_THEMES.filter((t) => !t.name.startsWith("Pard "))) {
+  test(`${theme.name} holds the derived values of the newer tokens`, () => {
+    const older = Object.fromEntries(Object.entries(theme.colors).filter(([t]) => !(DERIVED_TOKENS as string[]).includes(t)));
+    const { colors, derived } = deriveMissingTokens(older, theme.kind);
+    assert.deepEqual([...derived], DERIVED_TOKENS);
+    assert.deepEqual(theme.colors, colors, `Write the values derive.ts gives into ${theme.name}'s JSON file.`);
+  });
+}
+
+test("quiet text below AA on any surface it sits on is rejected, naming the pair", () => {
+  const base = BUILT_IN_THEMES[0] as ThemeFile;
+  for (const bg of ["bg/app", "bg/panel", "bg/hover", "bg/selected", "bg/menu", "bg/hover-menu"]) {
+    // That one surface takes the muted text's own color.
+    const colors = { ...base.colors, [bg]: base.colors["text/muted"] as string };
+    const problems = validateTheme({ name: "Mine", kind: "dark", colors });
+    assert.ok(problems.some((p) => p.startsWith(`text/muted on ${bg} `)), `${bg}: ${problems.join("\n")}`);
+  }
+});
+
+/** Every `{selector, color}` of the app's style sheets. */
+function textColors(): { where: string; selector: string; color: string }[] {
+  const src = new URL("../", import.meta.url);
+  const sheets = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".css"));
+  return sheets.flatMap((file) => {
+    const css = readFileSync(new URL(file.replaceAll("\\", "/"), src), "utf8").replaceAll(/\/\*[\s\S]*?\*\//g, "");
+    return [...css.matchAll(/([^{};]+)\{([^{}]*)\}/g)].flatMap(([, selector, body]) => {
+      const color = /(?:^|;)\s*color:\s*([^;]+)/.exec(body as string)?.[1]?.trim();
+      return color === undefined ? [] : [{ where: file, selector: (selector as string).trim(), color }];
+    });
+  });
+}
+
+test("placeholders, disabled items and separators are drawn in text/faint", () => {
+  const decoration = textColors().filter(({ selector }) => /::placeholder|-separator|\[aria-disabled/.test(selector));
+  assert.ok(decoration.length >= 6, "the scan no longer finds the app's placeholders");
+  assert.deepEqual(
+    decoration.filter(({ color }) => color !== "var(--text-faint)"),
+    [],
+    "Decoration is not text to read: use color: var(--text-faint) (docs/design.md › Semantic tokens).",
+  );
+});
+
+// Key chips are text/muted, also in the Appearance dialog's footer, on bg/elevated. Built-in (here)
+// and generated (generate.test.ts) themes only, so no stored or imported theme starts being rejected.
+for (const theme of BUILT_IN_THEMES) {
+  test(`${theme.name} keeps key chips readable on bg/elevated`, () => {
+    const ratio = contrast(theme.colors["text/muted"] ?? "", theme.colors["bg/elevated"] ?? "");
+    assert.ok(ratio >= 4.5, `${theme.name}: text/muted on bg/elevated is ${ratio.toFixed(2)}:1, move the lightness of text/muted`);
+  });
+}
+
+// Hierarchy comes from the text levels: supporting text never reads quieter than quiet text.
+// text/muted was raised for AA on every row surface (2026-12-14), so text/secondary (and, in Ayu
+// Light, text/primary) rose with it. Built-in themes only: imported ones keep REQUIRED_PAIRS.
+for (const theme of BUILT_IN_THEMES) {
+  test(`${theme.name} keeps its text levels in order on every row surface`, () => {
+    for (const bg of MUTED_BACKGROUNDS) {
+      const level = (token: string) => contrast(theme.colors[token] ?? "", theme.colors[bg] ?? "");
+      const [primary, secondary, muted, faint] = ["text/primary", "text/secondary", "text/muted", "text/faint"].map(level);
+      const shown = [primary, secondary, muted, faint].map((n) => n?.toFixed(2)).join(" > ");
+      assert.ok((secondary ?? 0) >= 4.5, `${theme.name}: text/secondary on ${bg} is below AA (${shown})`);
+      assert.ok(
+        (primary ?? 0) >= (secondary ?? 0) && (secondary ?? 0) > (muted ?? 0) && (muted ?? 0) > (faint ?? 0),
+        `${theme.name} on ${bg}: primary > secondary > muted > faint must hold, got ${shown}; move the lightness of the level out of order`,
+      );
+    }
   });
 }

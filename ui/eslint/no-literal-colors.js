@@ -10,13 +10,13 @@ const COLOR_FUNCTIONS = new Set([
   "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix",
 ]);
 
-// Read the canonical color token list from the default theme JSON (verified against COLOR_TOKENS
-// by src/themes/themes.test.ts) so new tokens work without duplicating the list here.
+// Read the canonical color token list from a built-in theme JSON (every one is verified against
+// COLOR_TOKENS by src/themes/themes.test.ts) so new tokens work without duplicating the list here.
 const THEME_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "../src/themes/ayu-dark.json");
-const defaultTheme = JSON.parse(readFileSync(THEME_PATH, "utf8"));
+const tokenTheme = JSON.parse(readFileSync(THEME_PATH, "utf8"));
 
 export const COLOR_TOKEN_VARS = new Set(
-  Object.keys(defaultTheme.colors).map((token) => `--${token.replaceAll("/", "-")}`),
+  Object.keys(tokenTheme.colors).map((token) => `--${token.replaceAll("/", "-")}`),
 );
 export const FONT_TOKEN_VARS = new Set(["--font-ui", "--font-mono"]);
 // Whole `box-shadow` values, not colors: they go in no other color property.
@@ -31,6 +31,7 @@ const TOKEN_PREFIXES = [
   "--text-",
   "--border-",
   "--accent",
+  "--overlay",
   "--danger",
   "--status-",
   "--priority-",
@@ -114,7 +115,7 @@ const MESSAGE =
   "Use a semantic token, such as var(--text-primary), instead of a literal color. New colors go in src/themes/*.json (docs/design.md).";
 
 const FONT_MESSAGE =
-  "Use var(--font-ui) or var(--font-mono) instead of a literal font family (docs/design.md › Typography).";
+  "Use var(--font-ui), or a monospace class from src/base.css for code and git, instead of a literal font family (docs/design.md › Typography).";
 
 const unknownTokenMessage = (name) =>
   `Unknown semantic token ${name}. Use a token defined in src/themes/tokens.ts (docs/design.md › Semantic tokens).`;

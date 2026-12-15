@@ -1,29 +1,49 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { CheckIcon } from "../icons/CheckIcon.tsx";
+import {
+  CheckMarkIcon,
+  ClockIcon,
+  CrossMarkIcon,
+  IssueStateIcon,
+  PrStateIcon,
+  ReleaseTagIcon,
+} from "../icons/GitHubIcons.tsx";
 import { commands, type InboxVisibilityView } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import type { InboxItem } from "../store/store.ts";
 import type { StoreHandle } from "../store/use-store.ts";
+import { Avatar } from "./Avatar.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { FieldNote, type Anchor } from "./FieldMenu.tsx";
 import {
+  actedOn,
   focusAfter,
+  keptSelection,
   openTarget,
+  participants,
   reasonLabel,
   rowsOfStateKey,
   shownRows,
   snoozeChoices,
+  subjectIcon,
+  subjectLine,
+  toggled,
   unreadCount,
   visibilityText,
+  withDone,
   withRead,
   withVisibility,
   writeText,
+  type Participant,
   type SnoozeChoice,
+  type SubjectIcon,
 } from "./inbox.ts";
-import { shortDate } from "./issue-list.ts";
+import { verboseRelativeTime } from "./relative-time.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
-import { chips, keyText, pressed } from "../shortcuts/registry.ts";
+import { chips, keyText, pressed, type ShortcutId } from "../shortcuts/registry.ts";
+import "./Inbox.css";
 
 interface Props {
   store: StoreHandle;
@@ -50,9 +70,11 @@ interface Undo {
 }
 
 /**
- * GitHub notifications and the app's own alerts, newest first (docs/roadmap/08-inbox.md).
- * `J`/`K` move, `Enter` opens, `U` marks read, `H` snoozes, `M` mutes, `Z` undoes the last
- * snooze or mute and `Shift+H` shows what is hidden, where `H` and `M` take a snooze or a mute back.
+ * GitHub notifications and the app's own alerts, newest first, in GitHub Notifications' columns
+ * (docs/roadmap/08-inbox.md). `J`/`K` move, `Enter` opens, `X` checks a row, `E` marks the
+ * checked rows (or the focused one) done, `U` marks them read, `H` snoozes, `M` mutes, `Z` undoes
+ * the last snooze or mute and `Shift+H` shows what is hidden, where `H` and `M` take a snooze or a
+ * mute back.
  */
 export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, onBack, keysOff }: Props) {
   const { store: current, edit, refresh, loaded } = store;
@@ -64,9 +86,13 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
   // The focused row; when it leaves without an action of ours (a fetch dropped it), the next
   // row takes the focus, then the previous one.
   const [focused, setFocused] = useState<string | null>(null);
+  // The checked rows, for bulk Done and Mark read; a row that leaves the list is unchecked.
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [lastRows, setLastRows] = useState(rows);
   if (lastRows !== rows) {
     setLastRows(rows);
+    const kept = keptSelection(selected, rows);
+    if (kept !== selected) setSelected(kept);
     if (focused !== null && !rows.some((r) => r.key === focused)) {
       const kept = new Set(rows.map((r) => r.key));
       const leaving = new Set(lastRows.filter((r) => !kept.has(r.key)).map((r) => r.key));
@@ -111,6 +137,27 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
       },
     );
   };
+
+  // Done: the rows leave at once (GitHub threads are sent as `DELETE`, local alerts stay done in
+  // pard); the focus goes to the next row that stays, then the previous one.
+  const markDone = (done: readonly InboxItem[]) => {
+    if (done.length === 0) return;
+    const keys = done.map((row) => row.key);
+    const leaving = new Set(keys);
+    const engineHasIt = edit((s) => withDone(s, keys));
+    const current = item?.key ?? null;
+    if (current !== null) setFocused(leaving.has(current) ? focusAfter(rows, current, leaving) : current);
+    setSelected(new Set());
+    void Promise.allSettled(done.map((row) => commands.markInboxDone(row.key, row.revision))).then((answers) => {
+      engineHasIt();
+      const again = keys.filter((_, i) => answers[i]?.status !== "fulfilled" || answers[i].value === false);
+      if (again.length > 0) refresh("Inbox", again);
+      const refused = answers.find((a): a is PromiseRejectedResult => a.status === "rejected");
+      if (refused !== undefined) say(problemText(refused.reason), null);
+    });
+  };
+  const toggleChecked = (key: string) => setSelected((current) => toggled(current, key));
+  const allChecked = rows.length > 0 && rows.every((row) => selected.has(row.key));
 
   // Snooze, mute and their undo change every row of the state key; the rows that leave the
   // list hand the focus to the next row, then the previous one.
@@ -192,12 +239,16 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
     else if (pressed(e, "inbox.hidden")) setHidden((h) => !h);
     else if (pressed(e, "inbox.undo")) takeBack();
     else if (pressed(e, "row.back")) {
-      // The first Esc only closes a note (it closes on any key).
-      if (note === null) onBack();
+      // The first Esc only closes a note (it closes on any key), then it clears the checks.
+      if (note !== null) return;
+      if (selected.size > 0) setSelected(new Set());
+      else onBack();
     }
+    else if (pressed(e, "inbox.done")) markDone(actedOn(rows, selected, item));
     else if (item === undefined) handled = false;
     else if (pressed(e, "row.open")) open(item);
-    else if (pressed(e, "inbox.read")) markRead(item);
+    else if (pressed(e, "inbox.toggleSelect")) toggleChecked(item.key);
+    else if (pressed(e, "inbox.read")) actedOn(rows, selected, item).forEach(markRead);
     else if (pressed(e, "inbox.snooze")) {
       if (item.visibility.kind === "Snoozed") reveal(item, "snooze", leavingFocus(item));
       else if (item.visibility.kind === "Muted") say(`Muted. Press ${keyText("inbox.mute")} to unmute.`, item.key);
@@ -210,6 +261,7 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
   };
 
   useHints("page", [
+    hint("done", "inbox.done"),
     hint("read", "inbox.read"),
     hint("snooze", "inbox.snooze"),
     hint("mute", "inbox.mute"),
@@ -218,9 +270,56 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
   const now = new Date();
   return (
     <div className="page main inbox-screen">
-      <header className="bar">
-        <h1 className="title2">Inbox</h1>
+      <header className="bar inbox-bar">
         <span className="secondary">{unread === 1 ? "1 unread" : `${unread} unread`}</span>
+        {selected.size > 0 && (
+          <div className="inbox-selection" role="toolbar" aria-label="Checked rows">
+            <label className="inbox-select-all">
+              <input
+                type="checkbox"
+                className="checkbox"
+                checked={allChecked}
+                ref={(box) => {
+                  if (box !== null) box.indeterminate = !allChecked;
+                }}
+                onChange={() => setSelected(allChecked ? new Set() : new Set(rows.map((row) => row.key)))}
+              />
+              <span>Select all</span>
+            </label>
+            <span className="secondary">{selected.size} selected</span>
+            <Tooltip label="Done" keys={chips("inbox.done")}>
+              {(trigger) => (
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() => markDone(actedOn(rows, selected, undefined))}
+                  {...trigger}
+                >
+                  Done
+                </button>
+              )}
+            </Tooltip>
+            <Tooltip label="Mark read" keys={chips("inbox.read")}>
+              {(trigger) => (
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() => actedOn(rows, selected, undefined).forEach(markRead)}
+                  {...trigger}
+                >
+                  Mark read
+                </button>
+              )}
+            </Tooltip>
+            <Tooltip label="Clear" keys={chips("row.back")}>
+              {(trigger) => (
+                <button type="button" className="button tertiary" onClick={() => setSelected(new Set())} {...trigger}>
+                  Clear
+                </button>
+              )}
+            </Tooltip>
+          </div>
+        )}
         <span className="spacer" />
         <Tooltip label={hidden ? "Show Inbox" : "Show hidden"} keys={chips("inbox.hidden")}>
           {(trigger) => (
@@ -253,13 +352,32 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
               key={row.key}
               item={row}
               active={row === item}
-              date={shortDate(row.event_time, now)}
+              checked={selected.has(row.key)}
+              icon={subjectIcon(current, row)}
+              subject={subjectLine(current, row)}
+              people={participants(current, row)}
+              age={verboseRelativeTime(row.event_time, now)}
               hiddenText={visibilityText(row.visibility, now)}
               onFocus={() => {
                 setFocused(row.key);
                 list.current?.focus();
               }}
               onOpen={() => open(row)}
+              onCheck={() => {
+                toggleChecked(row.key);
+                list.current?.focus();
+              }}
+              onDone={() => markDone([row])}
+              onRead={() => markRead(row)}
+              onSnooze={() => {
+                setFocused(row.key);
+                setSnoozing({ item: row, anchor: anchorOfRow(row.key), choices: snoozeChoices() });
+              }}
+              onMute={() => {
+                setFocused(row.key);
+                if (row.visibility.kind === "Muted") reveal(row, "mute", leavingFocus(row));
+                else mute(row);
+              }}
             />
           ))}
         </div>
@@ -304,25 +422,45 @@ function anchorOfList(element: HTMLElement | null): Anchor {
 function InboxRow({
   item,
   active,
-  date,
+  checked,
+  icon,
+  subject,
+  people,
+  age,
   hiddenText,
   onFocus,
   onOpen,
+  onCheck,
+  onDone,
+  onRead,
+  onSnooze,
+  onMute,
 }: {
   item: InboxItem;
   active: boolean;
-  date: string;
+  checked: boolean;
+  icon: SubjectIcon;
+  subject: string;
+  people: Participant[];
+  age: string;
   hiddenText: string | null;
   onFocus: () => void;
   onOpen: () => void;
+  onCheck: () => void;
+  onDone: () => void;
+  onRead: () => void;
+  onSnooze: () => void;
+  onMute: () => void;
 }) {
   const write = writeText(item);
   const reason = reasonLabel(item.reason);
   const secondLine = [reason, item.repo, item.detail, hiddenText, write].filter((part) => part != null).join(" · ");
+  const note = [hiddenText, write].filter((part) => part != null).join(" · ");
+  const refused = item.write?.state === "Rejected" || item.write?.state === "DoneRejected";
   return (
     <div
       id={rowId(item.key)}
-      className={`inbox-row${active ? " active" : ""}${item.unread ? " unread" : ""}`}
+      className={`inbox-row${active ? " active" : ""}${item.unread ? " unread" : ""}${checked ? " checked" : ""}`}
       role="option"
       aria-selected={active}
       aria-label={`${item.unread ? "Unread. " : ""}${item.title}`}
@@ -332,21 +470,133 @@ function InboxRow({
       onDoubleClick={onOpen}
     >
       <span className="inbox-dot" aria-hidden="true" />
+      <input
+        type="checkbox"
+        className="checkbox inbox-check"
+        tabIndex={-1}
+        aria-label={`Select “${item.title}”`}
+        checked={checked}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => e.stopPropagation()}
+        onChange={onCheck}
+      />
+      <span className={`inbox-icon inbox-icon-${icon.kind}`} aria-hidden="true">
+        <SubjectGlyph icon={icon} />
+      </span>
       <span className="inbox-text">
-        <Tooltip label={item.title} truncated>
+        <span className="inbox-subject">
+          <span className="inbox-repo">{item.repo}</span>
+          {subject !== "" && <span className="inbox-number id"> {subject}</span>}
+        </span>
+        <span className="inbox-title-line">
+          <Tooltip label={item.title} truncated>
+            {(trigger) => (
+              <span className="inbox-title" {...trigger}>
+                {item.title}
+              </span>
+            )}
+          </Tooltip>
+          {note !== "" && <span className={`inbox-note${refused ? " problem" : ""}`}>{note}</span>}
+        </span>
+      </span>
+      <span className="inbox-reason">{reason}</span>
+      <Tooltip label={people.map((p) => p.login).join(", ")}>
+        {(trigger) => (
+          <span className="inbox-people" {...trigger}>
+            {people.map((person) => (
+              <Avatar key={person.login} assignee={person} size={18} />
+            ))}
+          </span>
+        )}
+      </Tooltip>
+      <span className="inbox-when">
+        <Tooltip label={fullTime(item.event_time)}>
           {(trigger) => (
-            <span className="inbox-title" {...trigger}>
-              {item.title}
+            <span className="inbox-age num" {...trigger}>
+              {age}
             </span>
           )}
         </Tooltip>
-        <span className={`inbox-detail secondary${item.write?.state === "Rejected" ? " problem" : ""}`}>
-          {secondLine}
+        <span className="inbox-actions">
+          <RowAction label="Done" shortcut="inbox.done" onClick={onDone}>
+            <CheckMarkIcon size={16} />
+          </RowAction>
+          {item.unread && (
+            <RowAction label="Mark read" shortcut="inbox.read" onClick={onRead}>
+              <span className="inbox-read-glyph" />
+            </RowAction>
+          )}
+          <RowAction
+            label={item.visibility.kind === "Snoozed" ? "Unsnooze" : "Snooze"}
+            shortcut="inbox.snooze"
+            onClick={onSnooze}
+          >
+            <ClockIcon size={16} />
+          </RowAction>
+          <RowAction label={item.visibility.kind === "Muted" ? "Unmute" : "Mute"} shortcut="inbox.mute" onClick={onMute}>
+            <CheckIcon tone="skipped" size={16} />
+          </RowAction>
         </span>
       </span>
-      <span className="inbox-date secondary mono">{date}</span>
     </div>
   );
+}
+
+/** One of a row's quick actions, shown on hover or focus; the list keeps the keyboard. */
+function RowAction({
+  label,
+  shortcut,
+  onClick,
+  children,
+}: {
+  label: string;
+  shortcut: ShortcutId;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Tooltip label={label} keys={chips(shortcut)}>
+      {(trigger) => (
+        <button
+          type="button"
+          className="inbox-action hoverable"
+          tabIndex={-1}
+          aria-label={label}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClick();
+          }}
+          {...trigger}
+        >
+          {children}
+        </button>
+      )}
+    </Tooltip>
+  );
+}
+
+/** A row's 16 px subject icon, colored by its state in Inbox.css. */
+function SubjectGlyph({ icon }: { icon: SubjectIcon }) {
+  switch (icon.kind) {
+    case "pr":
+      return <PrStateIcon state={icon.state} size={16} />;
+    case "issue":
+      return <IssueStateIcon state={icon.state} size={16} className={`issue-state-${icon.state}`} />;
+    case "check":
+      return icon.tone === "failure" ? <CrossMarkIcon size={16} className="check-failed" /> : <CheckIcon tone={icon.tone} size={16} />;
+    case "release":
+      return <ReleaseTagIcon size={16} />;
+    case "other":
+      return null;
+  }
+}
+
+/** The full local time behind a row's age, for its tooltip. */
+function fullTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString("en", { dateStyle: "medium", timeStyle: "short" });
 }
 
 /** The snooze choice the menu's `aria-activedescendant` names; one menu is open at a time. */
@@ -386,7 +636,7 @@ function SnoozeMenu({
   return (
     <div
       ref={menu}
-      className="menu inbox-snooze options"
+      className="menu inbox-snooze options surface"
       role="menu"
       aria-label="Snooze until"
       tabIndex={-1}

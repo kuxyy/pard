@@ -14,7 +14,7 @@ On top of that, developers who work with coding agents spend the day following w
 
 A desktop client for the whole GitHub work cycle (Issues, Projects, Pull Requests, Actions, Releases and documents). Fast, good-looking and keyboard-first, for a solo developer who works with agents. Runs on Windows, macOS and Linux.
 
-Ayu Dark is the default theme, with more built-in themes and custom themes ([ADR-0009](adr/0009-visual-identity-and-themes.md)).
+Pard Dark is the default theme, with more built-in themes and custom themes ([ADR-0009](adr/0009-visual-identity-and-themes.md)).
 
 At any moment, the app answers two questions: **what is left to do** (issues and Projects) and **what needs my attention now** (a PR to review, a failed check, a stuck run, a pending release).
 
@@ -76,13 +76,13 @@ For people coming from Linear: where each concept lives on GitHub. A Linear team
 4. **Command palette** (`Ctrl+K`). Every action in the app is reachable from it.
 5. **Create issue** (`C`). A quick modal with title, description and fields.
 6. **Cross-project view.** One list with issues from several repositories and Projects.
-7. **Inbox.** GitHub notifications and the app's own alerts in one place: a PR asking for your review, a review received, a failed check on your PR, a run that failed or got stuck, a mention, a draft release. Mark as read, snooze, mute the thread and open the item, all by keyboard.
-8. **PR list.** PRs from the chosen repositories, grouped by state: draft, waiting for review, changes requested, approved, failing checks, ready to merge. Filter by author (you, agents, others), repository and label. Each row shows the summary of checks and reviews.
-9. **PR detail.** Description, the issues it closes, reviewers and their state, checks with the failed step, changed files with line counts, comments and timeline. Actions: comment, approve, request changes, mark ready, convert to draft, re-run failed checks, merge (with the repository's default method) and delete the branch.
-10. **Actions.** Recent runs per repository and per workflow, with state, duration, branch and who triggered them. Run detail with jobs and the tail of the failed step's log. Actions: re-run (all or only the failed jobs), cancel and trigger a workflow with `workflow_dispatch`, filling in its inputs.
+7. **Inbox.** GitHub notifications and the app's own alerts in one GitHub-style columned list (unread dot, selection checkbox, subject icon, repo/title, reason, avatars, relative time): a PR asking for your review, a review received, a failed check on your PR, a run that failed or got stuck, a mention, a draft release. Mark as done (syncing `DELETE /notifications/threads/{id}` to GitHub, individually or in bulk), mark as read, snooze, mute the thread and open the item, all by keyboard.
+8. **PR list.** Two-pane Reviews layout (list on the left, detail on the right). Open PR groups (`Ready to merge` first, then draft, waiting for review, changes requested, approved, failing checks) are expanded by default; `Merged` and `Closed` groups are collapsed by default. Filter by author (you, agents, others), repository and label. Active check icons animate continuously.
+9. **PR detail.** Top bar with diff stats (`+N -M`), `Overview` and `Files` tabs, metadata strip (Status with purple `Merged` and red `Closed`, Reviewers with `+ Add reviewer` searchable picker, Checks with searchable popover showing groups, durations and re-run failing, Branch), `Resolves` card for closing issues, Markdown description, checks with the failed step, changed files with line counts, comments and timeline. Actions: comment, approve, request changes, request reviewer, mark ready, convert to draft, re-run failed checks, merge (with the repository's default method) and delete the branch.
+10. **Actions.** Filtered runs list (`Workflow`, `Event`, `Status`, `Branch`, `Actor`) with animated active icons, PR-matched subtitles, branch pills, timestamps and durations. Opening a run switches to a two-pane view: jobs on the left, and the selected job's bordered steps card with durations and expandable failed-step log tail on the right. Actions: re-run (all or only the failed jobs), cancel and trigger a workflow with `workflow_dispatch`, filling in its inputs.
 11. **Releases.** Releases and tags per repository, with what went in since the last one (PRs and closed issues). Actions: create a draft from a tag or a milestone, generate notes with GitHub, edit and publish.
 12. **Documents.** The tree of Markdown files in a chosen folder of each repository (default `docs/`). Opens straight into the rich editor: the Markdown is rendered and edited in place, with headings, lists, tables, code, links and issue mentions (`#123`). The draft is saved to disk on every keystroke; sending it to GitHub makes a commit. Full-text search across all documents.
-13. **Settings.** Sign-in, chosen repositories and Projects, theme (pick, duplicate, edit, import), UI font and mono font, sync status and rate-limit usage.
+13. **Settings.** Sign-in, chosen repositories and Projects, theme (pick, create, duplicate, edit, import), UI font and mono font, sync status and rate-limit usage.
 
 Sources are picked from a list of the repositories and Projects the account can reach, with nothing chosen by default.
 
@@ -107,17 +107,18 @@ Single-letter keys, following the conventions keyboard-driven issue trackers alr
 - `C` creates, `E` edits, `Enter` opens, `Esc` goes back. `Shift+C` closes the open issue, or reopens a closed one.
 - `J`/`K` or arrows move the focus.
 - `S` changes status, `P` changes priority, `L` changes labels, `A` assigns.
+- A right click, `Shift+F10` or the menu key opens the context menu of an issue in the list or on the board: status, priority, open on GitHub, copy the link or the number, for the row or the selection. On a pull request row it offers request reviewer (open pull requests only), open on GitHub, copy the link or the branch name.
 - On a new issue GitHub refused, `Enter` opens it in the new-issue form again, with GitHub's reason, to correct and create; `Delete` discards it, after asking.
 - `R` writes a comment on the open issue. In a text box, `Ctrl+Enter` (`Cmd+Enter` on macOS) sends and `Esc` leaves, keeping the draft.
 - `G I` or `G L` opens the list, `G B` the board, `G P` pull requests, `G R` Releases, `G A` Actions, `G S` Sources and `G N` the Inbox. Switching between list and board keeps filters, selection and focus.
-- In the Inbox, `U` marks read, `H` snoozes (in 1 hour, tomorrow or next Monday), `M` mutes, `Z` undoes the last snooze or mute and `Shift+H` shows what is hidden, where `H` and `M` bring it back. `Enter` opens the row's target: an issue, a PR (a check alert lands on its checks), a run on the Actions screen at the attempt the alert names, or a release. When the target is not in pard, focus stays on the row and the app says why.
+- In the Inbox, `E` marks done (sending `DELETE` to GitHub for remote threads, or dismissing local alerts), `X` toggles selection for bulk actions, `U` marks read, `H` snoozes (in 1 hour, tomorrow or next Monday), `M` mutes, `Z` undoes the last snooze or mute and `Shift+H` shows what is hidden, where `H` and `M` bring it back. `Enter` opens the row's target: an issue, a PR (a check alert lands on its checks), a run on the Actions screen at the attempt the alert names, or a release. When the target is not in pard, focus stays on the row and the app says why.
 - On the board, left and right arrows navigate columns. `[` and `]` or Shift with a horizontal arrow move a card to an adjacent status. Dragging a selected card moves the selection.
 - `/` focuses search, `Ctrl+K` opens the palette.
 - `Ctrl+R` (`Cmd+R` on macOS) or Sync now in the sidebar or the palette checks GitHub at once instead of waiting for the next poll. Unchanged sources answer free `304`s, so it costs nothing when nothing changed, and rate-limit pauses still apply.
 - `X` toggles the focused issue. Shift with up/down, J/K or a click extends a range. Esc clears the selection. The palette can select every filtered issue, including rows outside the viewport.
 - Bulk status and priority changes match each Project's own option by name, then by meaning when unambiguous. The app reports skipped issues. Shift+C closes open issues in a mixed selection and reopens an all-closed selection.
 - Label and assignee menus show shared options. Picking an option present on every selected issue removes it. Otherwise only issues missing the value receive it. Unrelated values are preserved.
-- Appearance previews changes immediately. Save persists the theme and fonts locally. Escape backs out of the editor or discards the preview. Imported themes must supply all 28 color tokens and pass the contrast checks.
+- Appearance previews changes immediately. Save persists the theme and fonts locally. Escape backs out of the editor or discards the preview. Imported themes must supply every color token and pass the contrast checks. A new theme is made from a base color, an accent, a contrast and a light or dark mode; those inputs are kept and shown again, until a color is edited by hand, which detaches the theme from them.
 
 ## Agents
 

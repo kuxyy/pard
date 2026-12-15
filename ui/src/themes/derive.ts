@@ -1,0 +1,87 @@
+// Tokens added after themes could already be written by hand: bg/menu, bg/active, bg/hover-menu,
+// border/subtle, text/faint, text/link, accent/hover and overlay. A theme without them gets them
+// from the tokens it has, by the rule below. The same rule wrote them into the Ayu and Gruvbox
+// files (a test compares), and upgrades a stored or imported user theme (appearance.ts).
+//
+// A theme that old also predates the AA rule for text/muted: where its muted text does not read on
+// MUTED_BACKGROUNDS, only its lightness moves, to the nearest value that does.
+//
+//   bg/menu        bg/elevated
+//   bg/active      halfway from bg/hover to bg/selected
+//   bg/hover-menu  bg/hover
+//   border/subtle  halfway from bg/panel to border/default
+//   text/faint     text/muted, a quarter of the way to bg/app (decoration, never text to read)
+//   text/link      accent, lightness moved until 4.5:1 on bg/app and bg/panel
+//   accent/hover   accent, lighter in dark themes and darker in light ones
+//   overlay        black behind dialogs, weaker in light themes
+
+import { MUTED_BACKGROUNDS, contrast, isValidHex } from "./contrast.ts";
+import { hexToLch, lchToHex, mixHex, nearestLightness, type Lch } from "./color-space.ts";
+import type { ColorToken, ThemeFile } from "./tokens.ts";
+
+type Kind = ThemeFile["kind"];
+
+export const OVERLAY: Record<Kind, string> = { dark: "#00000066", light: "#00000040" };
+
+export function accentHover([l, c, h]: Lch, kind: Kind): string {
+  return lchToHex(kind === "dark" ? [l + 4.5, c + 1.8, h] : [l - 6, c - 2, h]);
+}
+
+/** `color` as text: the nearest lightness that reads at 4.5:1 on every background, if any does. */
+export function readableText(color: Lch, backgrounds: readonly string[]): string {
+  const found = nearestLightness(color, (hex) => backgrounds.every((bg) => contrast(hex, bg) >= 4.5));
+  return found ? found.hex : lchToHex(color);
+}
+
+interface Derivation {
+  from: readonly ColorToken[];
+  to: (sources: string[], kind: Kind) => string;
+}
+
+const DERIVATIONS = {
+  "bg/menu": { from: ["bg/elevated"], to: ([elevated]) => elevated as string },
+  "bg/active": { from: ["bg/hover", "bg/selected"], to: ([hover, selected]) => mixHex(hover as string, selected as string, 0.5) },
+  "bg/hover-menu": { from: ["bg/hover"], to: ([hover]) => hover as string },
+  "border/subtle": { from: ["bg/panel", "border/default"], to: ([panel, border]) => mixHex(panel as string, border as string, 0.5) },
+  "text/faint": { from: ["text/muted", "bg/app"], to: ([muted, app]) => mixHex(muted as string, app as string, 0.25) },
+  "text/link": { from: ["accent", "bg/app", "bg/panel"], to: ([accent, app, panel]) => readableText(hexToLch(accent as string), [app as string, panel as string]) },
+  "accent/hover": { from: ["accent"], to: ([accent], kind) => accentHover(hexToLch(accent as string), kind) },
+  overlay: { from: [], to: (_, kind) => OVERLAY[kind] },
+} satisfies Partial<Record<ColorToken, Derivation>>;
+
+export const DERIVED_TOKENS = Object.keys(DERIVATIONS) as ColorToken[];
+
+interface Upgrade {
+  colors: Record<string, string>;
+  /** The tokens whose value comes from here, not from the theme. */
+  derived: ReadonlySet<ColorToken>;
+}
+
+function addMissing(colors: Record<string, string>, kind: Kind): Upgrade {
+  const result = { ...colors };
+  const derived = new Set<ColorToken>();
+  for (const [token, rule] of Object.entries(DERIVATIONS) as [ColorToken, Derivation][]) {
+    if (Object.prototype.hasOwnProperty.call(colors, token)) continue;
+    const sources = rule.from.map((source) => colors[source]);
+    if (!sources.every(isValidHex)) continue;
+    result[token] = rule.to(sources as string[], kind);
+    derived.add(token);
+  }
+  return { colors: result, derived };
+}
+
+/**
+ * `colors` with every derivable token it lacks and, for a theme that lacked any, its muted text
+ * made readable. A token whose sources are missing or not hex is left out, so validation reports
+ * the theme's real problem.
+ */
+export function deriveMissingTokens(colors: Record<string, string>, kind: Kind): Upgrade {
+  const added = addMissing(colors, kind);
+  const muted = colors["text/muted"];
+  const backgrounds = MUTED_BACKGROUNDS.map((token) => added.colors[token]);
+  if (added.derived.size === 0 || !isValidHex(muted) || !backgrounds.every(isValidHex)) return added;
+  if (backgrounds.every((bg) => contrast(muted, bg as string) >= 4.5)) return added;
+  // text/faint is derived from the muted text, so derive again from the readable one.
+  const lifted = addMissing({ ...colors, "text/muted": readableText(hexToLch(muted), backgrounds as string[]) }, kind);
+  return { colors: lifted.colors, derived: new Set<ColorToken>([...lifted.derived, "text/muted"]) };
+}

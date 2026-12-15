@@ -203,6 +203,12 @@ pub(crate) enum Mutation {
         thread_id: String,
         observed_revision: String,
     },
+    /// Marks a GitHub notification thread done (`DELETE /notifications/threads/{id}`).
+    MarkThreadDone {
+        key: String,
+        thread_id: String,
+        observed_revision: String,
+    },
     /// Creates a remote release draft (`draft=true`, M10).
     CreateReleaseDraft(releases::CreateDraft),
     /// Edits changed fields of a release draft (M10).
@@ -223,6 +229,8 @@ pub(crate) enum Mutation {
     MergePr(prs::MergePr),
     /// Deletes a merged PR's head branch (`send::prs`).
     DeletePrBranch(prs::DeletePrBranch),
+    /// Requests a review from one user on a pull request (`send::prs`).
+    RequestPrReviewer(prs::RequestPrReviewer),
 }
 
 impl Mutation {
@@ -269,6 +277,7 @@ impl Mutation {
             Mutation::RetryFailedCheck(m) => Some(&m.pr_id),
             Mutation::MergePr(m) => Some(&m.pr_id),
             Mutation::DeletePrBranch(m) => Some(&m.pr_id),
+            Mutation::RequestPrReviewer(m) => Some(&m.pr_id),
             _ => None,
         }
     }
@@ -496,6 +505,7 @@ impl Mutation {
             | Mutation::CreateField(_)
             | Mutation::LinkRepository(_)
             | Mutation::MarkThreadRead { .. }
+            | Mutation::MarkThreadDone { .. }
             | Mutation::CreateReleaseDraft(_)
             | Mutation::EditReleaseDraft(_)
             | Mutation::PublishRelease(_)
@@ -505,7 +515,8 @@ impl Mutation {
             | Mutation::SetPrDraft(_)
             | Mutation::RetryFailedCheck(_)
             | Mutation::MergePr(_)
-            | Mutation::DeletePrBranch(_) => {}
+            | Mutation::DeletePrBranch(_)
+            | Mutation::RequestPrReviewer(_) => {}
         }
         Some(renamed)
     }
@@ -646,6 +657,13 @@ pub enum Action {
         key: String,
         observed_revision: String,
     },
+    /// Marks an inbox row done: queues `DELETE /notifications/threads/{id}` for a GitHub thread,
+    /// or stores the observed done revision in `state.db` for a local-only alert. The row leaves
+    /// the Inbox at once.
+    MarkInboxDone {
+        key: String,
+        observed_revision: String,
+    },
     /// Snoozes a thread or local subject/reason `state_key` until a future UTC deadline (`until_ms`).
     SnoozeInbox { state_key: String, until_ms: i64 },
     /// Clears a snooze on `state_key` (undo snooze).
@@ -716,6 +734,11 @@ pub enum Action {
         head_ref_id: String,
         head_ref_name: String,
         expected_head_oid: String,
+    },
+    /// Requests a review from one GitHub user on an open pull request.
+    RequestPrReviewer {
+        pr_id: String,
+        reviewer_login: String,
     },
 }
 
@@ -1865,9 +1888,9 @@ pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Ans
         | Mutation::LinkRepository(_) => Err(GithubError::Unexpected(
             "a Project write is sent by send::projects".into(),
         )),
-        Mutation::MarkThreadRead { .. } => Err(GithubError::Unexpected(
-            "a notification write is sent by send::notifications".into(),
-        )),
+        Mutation::MarkThreadRead { .. } | Mutation::MarkThreadDone { .. } => Err(
+            GithubError::Unexpected("a notification write is sent by send::notifications".into()),
+        ),
         Mutation::CreateReleaseDraft(_)
         | Mutation::EditReleaseDraft(_)
         | Mutation::PublishRelease(_) => Err(GithubError::Unexpected(
@@ -1881,7 +1904,8 @@ pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Ans
         | Mutation::SetPrDraft(_)
         | Mutation::RetryFailedCheck(_)
         | Mutation::MergePr(_)
-        | Mutation::DeletePrBranch(_) => Err(GithubError::Unexpected(
+        | Mutation::DeletePrBranch(_)
+        | Mutation::RequestPrReviewer(_) => Err(GithubError::Unexpected(
             "a PR write is sent by send::prs".into(),
         )),
     }
@@ -2008,6 +2032,18 @@ async fn send_each(
                 };
                 notifications::send_mark_read(github, storage, budget, sent, entry, mark).await?
             }
+            Mutation::MarkThreadDone {
+                key,
+                thread_id,
+                observed_revision,
+            } => {
+                let done = notifications::MarkRead {
+                    key,
+                    thread_id,
+                    observed_revision,
+                };
+                notifications::send_mark_done(github, storage, budget, sent, entry, done).await?
+            }
             rel @ (Mutation::CreateReleaseDraft(_)
             | Mutation::EditReleaseDraft(_)
             | Mutation::PublishRelease(_)) => {
@@ -2068,7 +2104,8 @@ async fn send_each(
             | Mutation::SetPrDraft(_)
             | Mutation::RetryFailedCheck(_)
             | Mutation::MergePr(_)
-            | Mutation::DeletePrBranch(_)) => {
+            | Mutation::DeletePrBranch(_)
+            | Mutation::RequestPrReviewer(_)) => {
                 prs::send(github, storage, budget, sent, entry, pr).await?
             }
             other if batch::is_batchable(&other) => {
@@ -2679,6 +2716,7 @@ pub(super) fn settled_without_sending(
         | Mutation::CreateField(_)
         | Mutation::LinkRepository(_)
         | Mutation::MarkThreadRead { .. }
+        | Mutation::MarkThreadDone { .. }
         | Mutation::CreateReleaseDraft(_)
         | Mutation::EditReleaseDraft(_)
         | Mutation::PublishRelease(_)
@@ -2688,7 +2726,8 @@ pub(super) fn settled_without_sending(
         | Mutation::SetPrDraft(_)
         | Mutation::RetryFailedCheck(_)
         | Mutation::MergePr(_)
-        | Mutation::DeletePrBranch(_) => return Ok(false),
+        | Mutation::DeletePrBranch(_)
+        | Mutation::RequestPrReviewer(_) => return Ok(false),
     };
     if remote == mutation.target_text() {
         write_queue::remove(&storage.state, id)?;

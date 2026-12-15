@@ -1263,3 +1263,356 @@ async fn check_episodes_live_in_state_and_survive_a_cache_rebuild() {
         .unwrap();
     assert!(row.unread, "the new failure is unread");
 }
+
+#[tokio::test]
+async fn mark_done_hides_the_thread_at_once_sends_one_delete_and_never_reads_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "401",
+        "author",
+        "PullRequest",
+        "Done thread",
+        true,
+        "2026-12-13T04:00:00Z",
+    ));
+    github.put_notification(thread(
+        "402",
+        "mention",
+        "Issue",
+        "Stays in the Inbox",
+        true,
+        "2026-12-13T03:50:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    let queued = engine
+        .execute(Action::MarkInboxDone {
+            key: "401".to_string(),
+            observed_revision: "2026-12-13T04:00:00Z".to_string(),
+        })
+        .unwrap();
+    assert_eq!(queued.inbox, vec!["401"]);
+    // Optimistic: gone from the snapshot and from a fetch of its key before GitHub answers.
+    let pending = engine.snapshot().unwrap();
+    assert!(pending.inbox.iter().all(|r| r.key != "401"));
+    assert!(pending.inbox.iter().any(|r| r.key == "402"));
+    let fetched = engine.fetch(Entity::Inbox, &["401".to_string()]).unwrap();
+    assert!(fetched.inbox.is_empty(), "a pending done drops the row");
+
+    let before_send = github.calls_len();
+    let adv = engine.advance(Attention::Focused).await;
+    assert!(adv.failed.is_empty());
+    assert_eq!(
+        github.count_calls_since(before_send, |c| c == "mark_notification_done"),
+        1,
+        "DELETE /notifications/threads/:id must be sent once"
+    );
+    assert_eq!(
+        github.count_calls_since(before_send, |c| c == "mark_notification_read"),
+        0
+    );
+    assert_eq!(
+        github.count_calls_since(before_send, |c| c == "list_notifications"),
+        0,
+        "a confirmed done must not trigger a confirmation GET"
+    );
+    assert!(github.notification("401").is_none(), "GitHub has it done");
+
+    // Confirmed in cache.db, never read again: later polls cost nothing for it and it stays out.
+    let after_confirm = github.calls_len();
+    clock.advance(10 * 60_000);
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.count_calls_since(after_confirm, |c| c == "mark_notification_done"),
+        0,
+        "a confirmed done is never sent again"
+    );
+    let settled = engine.snapshot().unwrap();
+    assert!(settled.inbox.iter().all(|r| r.key != "401"));
+    assert!(settled.inbox.iter().all(|r| r.write.is_none()));
+
+    // Persists across a reopen, from cache.db, with the queue empty.
+    drop(engine);
+    let reopened = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let after_reopen = reopened.snapshot().unwrap();
+    assert!(after_reopen.inbox.iter().all(|r| r.key != "401"));
+    assert!(after_reopen.inbox.iter().any(|r| r.key == "402"));
+}
+
+#[tokio::test]
+async fn a_done_thread_comes_back_only_with_newer_activity() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "411",
+        "mention",
+        "Issue",
+        "Done, then active again",
+        true,
+        "2026-12-13T04:10:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+    engine
+        .execute(Action::MarkInboxDone {
+            key: "411".to_string(),
+            observed_revision: "2026-12-13T04:10:00Z".to_string(),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert!(engine.snapshot().unwrap().inbox.is_empty());
+
+    // The same revision listed again stays done; a newer one is back in the Inbox.
+    let same = thread(
+        "411",
+        "mention",
+        "Issue",
+        "Done, then active again",
+        false,
+        "2026-12-13T04:10:00Z",
+    );
+    crate::inbox::store::apply_notifications(&engine.storage.cache, vec![same]).unwrap();
+    assert!(engine.snapshot().unwrap().inbox.is_empty());
+    let newer = thread(
+        "411",
+        "mention",
+        "Issue",
+        "Done, then active again",
+        true,
+        "2026-12-13T04:20:00Z",
+    );
+    crate::inbox::store::apply_notifications(&engine.storage.cache, vec![newer]).unwrap();
+    let back = engine.snapshot().unwrap();
+    assert_eq!(back.inbox.len(), 1);
+    assert!(back.inbox[0].unread);
+}
+
+#[tokio::test]
+async fn a_refused_done_puts_the_thread_back_with_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.put_notification(thread(
+        "421",
+        "mention",
+        "Issue",
+        "Refused done",
+        true,
+        "2026-12-13T04:30:00Z",
+    ));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+
+    github.fail_mark_notification_done(GithubError::NotFound("thread 421".to_string()));
+    engine
+        .execute(Action::MarkInboxDone {
+            key: "421".to_string(),
+            observed_revision: "2026-12-13T04:30:00Z".to_string(),
+        })
+        .unwrap();
+    assert!(engine.snapshot().unwrap().inbox.is_empty());
+    let adv = engine.advance(Attention::Focused).await;
+    assert!(adv.changed.inbox.contains(&"421".to_string()));
+
+    let back = engine.snapshot().unwrap();
+    let row = back.inbox.iter().find(|r| r.key == "421").unwrap();
+    assert!(row.unread, "a refused done leaves the read state as it was");
+    assert!(
+        matches!(&row.write, Some(InboxWrite::DoneRejected { reason }) if reason.contains("421")),
+        "{:?}",
+        row.write
+    );
+
+    // Done again, confirmed: the refusal leaves the queue with the row.
+    engine
+        .execute(Action::MarkInboxDone {
+            key: "421".to_string(),
+            observed_revision: "2026-12-13T04:30:00Z".to_string(),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert!(engine.snapshot().unwrap().inbox.is_empty());
+    assert_eq!(
+        github.count_calls_since(0, |c| c == "mark_notification_done"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn mark_done_on_a_local_alert_hides_it_with_no_github_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine
+        .ingest_inbox_inputs(vec![
+            InboxInput::Run(RunAlertInput {
+                repo: repo(),
+                repo_id: Some("R_pard".to_string()),
+                run_id: "RUN_600".to_string(),
+                attempt: 1,
+                workflow_name: "CI".to_string(),
+                title: "CI / test".to_string(),
+                branch: Some("main".to_string()),
+                kind: RunAlertKind::Failed,
+                observed_at: "2026-12-13T06:00:00Z".to_string(),
+            }),
+            InboxInput::ReleaseDraft(ReleaseDraftAlertInput {
+                repo: repo(),
+                repo_id: Some("R_pard".to_string()),
+                release_id: "REL_6".to_string(),
+                tag_name: "v0.9.0".to_string(),
+                title: "v0.9.0 draft".to_string(),
+                observed_at: "2026-12-13T06:01:00Z".to_string(),
+            }),
+        ])
+        .unwrap();
+    let snap = engine.snapshot().unwrap();
+    let run = snap
+        .inbox
+        .iter()
+        .find(|r| r.source == InboxSource::ActionsRun)
+        .unwrap()
+        .clone();
+    let before = github.calls_len();
+
+    let changed = engine
+        .execute(Action::MarkInboxDone {
+            key: run.key.clone(),
+            observed_revision: run.revision.clone(),
+        })
+        .unwrap();
+    assert_eq!(changed.inbox, vec![run.key.clone()]);
+    let fetched = engine
+        .fetch(Entity::Inbox, std::slice::from_ref(&run.key))
+        .unwrap();
+    assert!(fetched.inbox.is_empty(), "a done alert leaves the Inbox");
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.count_calls_since(before, |c| c.starts_with("mark_notification")),
+        0,
+        "a local alert is done with no GitHub request"
+    );
+
+    // Kept in state.db: survives a reopen; the other alert stays.
+    drop(engine);
+    let reopened = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    let after = reopened.snapshot().unwrap();
+    assert!(after.inbox.iter().all(|r| r.key != run.key));
+    assert!(
+        after
+            .inbox
+            .iter()
+            .any(|r| r.source == InboxSource::ReleaseDraft)
+    );
+
+    let missing = reopened.execute(Action::MarkInboxDone {
+        key: "alert:nope".to_string(),
+        observed_revision: "2026-12-13T06:00:00Z".to_string(),
+    });
+    assert!(matches!(missing, Err(ActionError::Invalid(_))));
+}
+
+/// Puts `count` notification threads a minute apart, newest first; `unread(i)` says which.
+fn notification_history(github: &FakeGithub, count: usize, unread: impl Fn(usize) -> bool) {
+    for i in 0..count {
+        let minutes_ago = u32::try_from(i).unwrap();
+        github.put_notification(thread(
+            &format!("{}", 5000 + i),
+            "subscribed",
+            "Issue",
+            &format!("Thread {i}"),
+            unread(i),
+            &format!(
+                "2026-12-12T{:02}:{:02}:00Z",
+                23 - minutes_ago / 60,
+                59 - minutes_ago % 60
+            ),
+        ));
+    }
+}
+
+/// `list_notifications` calls of one first read, and what they spent.
+async fn first_notifications_read(
+    count: usize,
+    unread: impl Fn(usize) -> bool,
+) -> (usize, crate::github::Usage) {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.set_notifications_page_size(2);
+    notification_history(&github, count, unread);
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock).await;
+    let adv = engine.advance(Attention::Focused).await;
+    assert_eq!(adv.failed, []);
+    let is_list = |c: &str| c == "list_notifications";
+    (
+        github.count_calls_since(0, is_list),
+        github.spent_since(0, is_list),
+    )
+}
+
+#[tokio::test]
+async fn notifications_paging_stops_after_the_recent_pages_once_a_page_has_nothing_unread() {
+    // `all=true` brings the whole read history (15–30 pages on a real account), and reading it
+    // all held the first Inbox for seconds. 10 pages of 2: only the newest thread is unread.
+    let (calls, spent) = first_notifications_read(20, |i| i == 0).await;
+    assert_eq!(
+        calls, 3,
+        "pages 1–3 are always read, then a read-only page ends it"
+    );
+    assert_eq!(spent.rest_requests, 3);
+
+    // Unread threads on pages 1–3: page 4 is read too, and ends it with nothing unread.
+    let (calls, _) = first_notifications_read(20, |i| i < 6).await;
+    assert_eq!(calls, 4, "a page with unread threads asks for the next one");
+
+    // Every thread unread: never past the hard cap.
+    let (calls, _) = first_notifications_read(20, |_| true).await;
+    assert_eq!(
+        calls,
+        usize::try_from(crate::sync::notifications::MAX_NOTIFICATION_PAGES).unwrap()
+    );
+
+    // A short history still ends at its last page.
+    let (calls, _) = first_notifications_read(3, |_| false).await;
+    assert_eq!(calls, 2);
+}
+
+#[tokio::test]
+async fn a_bounded_notifications_read_keeps_its_etag_so_the_idle_poll_is_a_free_304() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    github.set_notifications_page_size(2);
+    notification_history(&github, 20, |i| i == 0);
+    let clock = Arc::new(FakeClock::at(START));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+    let inbox = engine.snapshot().unwrap().inbox;
+    assert_eq!(inbox.len(), 6, "the 3 pages read are in the Inbox");
+
+    clock.advance(60_000);
+    let before = github.calls_len();
+    let idle = engine.advance(Attention::Focused).await;
+    assert_eq!(idle.failed, []);
+    let is_list = |c: &str| c == "list_notifications";
+    assert_eq!(
+        github.count_calls_since(before, is_list),
+        1,
+        "only page 1 is probed"
+    );
+    assert_eq!(
+        github.spent_since(before, is_list).rest_requests,
+        0,
+        "the probe is a free 304"
+    );
+    assert_eq!(
+        engine.snapshot().unwrap().inbox,
+        inbox,
+        "a 304 keeps every row"
+    );
+}

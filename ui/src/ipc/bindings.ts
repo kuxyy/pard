@@ -176,10 +176,23 @@ export const commands = {
 	/** Remembers that repositories were saved without creating a Project. */
 	declineProject: (options?: InvokeOptions) => __TAURI_INVOKE<null>("decline_project", undefined, options),
 	/**
+	 * Opens an issue's or pull request's page on github.com in the browser. Only such a page:
+	 * anything else is refused.
+	 */
+	openOnGithub: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_on_github", { url }, options),
+	/** Puts `text` on the clipboard. */
+	copyText: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("copy_text", { text }, options),
+	/**
 	 * Marks an Inbox item read. For a GitHub thread, queues `PATCH /notifications/threads/{id}`
 	 * with `observed_revision`; for a local-only alert, persists the read revision in `state.db`.
 	 */
 	markInboxRead: (key: string, observedRevision: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("mark_inbox_read", { key, observedRevision }, options),
+	/**
+	 * Marks an Inbox item done: it leaves the Inbox at once. For a GitHub thread, queues
+	 * `DELETE /notifications/threads/{id}` with `observed_revision`; for a local-only alert, persists
+	 * the done revision in `state.db`.
+	 */
+	markInboxDone: (key: string, observedRevision: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("mark_inbox_done", { key, observedRevision }, options),
 	/** Snoozes a thread or local subject/reason `state_key` until a future UTC timestamp (`until_ms`). */
 	snoozeInbox: (stateKey: string, untilMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("snooze_inbox", { stateKey, untilMs }, options),
 	/** Clears a snooze on `state_key` (undo snooze). */
@@ -241,6 +254,11 @@ export const commands = {
 	retryFailedCheck: (prId: string, headOid: string, target: RetryCheckTargetView, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("retry_failed_check", { prId, headOid, target }, options),
 	mergePr: (prId: string, expectedHeadOid: string, method: MergeMethodView | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("merge_pr", { prId, expectedHeadOid, method }, options),
 	deletePrBranch: (prId: string, headRepo: string, headRefId: string, headRefName: string, expectedHeadOid: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_pr_branch", { prId, headRepo, headRefId, headRefName, expectedHeadOid }, options),
+	/**
+	 * Requests a review from one GitHub user on an open pull request. `false` when nothing was
+	 * queued (already requested).
+	 */
+	requestPrReviewer: (prId: string, reviewerLogin: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("request_pr_reviewer", { prId, reviewerLogin }, options),
 };
 
 /** Events */
@@ -510,7 +528,7 @@ export type AppearanceView_Deserialize = {
 	theme: string,
 	ui_font?: string | null,
 	mono_font?: string | null,
-	themes: UserThemeView[],
+	themes: UserThemeView_Deserialize[],
 };
 
 /**
@@ -521,7 +539,7 @@ export type AppearanceView_Serialize = {
 	theme: string,
 	ui_font: string | null,
 	mono_font: string | null,
-	themes: UserThemeView[],
+	themes: UserThemeView_Serialize[],
 };
 
 /**  A user assigned to an issue. */
@@ -591,6 +609,8 @@ export type CheckContextView_Deserialize = {
 	step_info: CheckStepInfoView,
 	retry_capability: CheckRetryCapabilityView,
 	updated_at: string,
+	started_at?: string | null,
+	completed_at?: string | null,
 };
 
 export type CheckContextView_Serialize = {
@@ -607,6 +627,8 @@ export type CheckContextView_Serialize = {
 	step_info: CheckStepInfoView,
 	retry_capability: CheckRetryCapabilityView,
 	updated_at: string,
+	started_at: string | null,
+	completed_at: string | null,
 };
 
 export type CheckRetryCapabilityView = { kind: "ActionsRun"; run_id: string } | { kind: "CheckSuite"; check_suite_id: string } | { kind: "Unsupported" };
@@ -882,8 +904,11 @@ export type InboxVisibilityView = { kind: "Visible" } |
 /**  Hidden until `until`, GitHub-style ISO 8601 UTC text. */
 { kind: "Snoozed"; until: string } | { kind: "Muted" };
 
-/**  Write status for a queued GitHub thread mark-read PATCH. */
-export type InboxWriteView = { state: "Pending" } | { state: "Retrying"; error: string } | { state: "Rejected"; reason: string };
+/**
+ *  Write status for a queued GitHub thread mark-read PATCH, or a refused mark-done DELETE (a
+ *  pending one hides its row).
+ */
+export type InboxWriteView = { state: "Pending" } | { state: "Retrying"; error: string } | { state: "Rejected"; reason: string } | { state: "DoneRejected"; reason: string };
 
 export type IncludedIssueView = {
 	node_id: string,
@@ -1813,11 +1838,32 @@ export type TagView = {
 	commit_oid: string,
 };
 
+/**  What the theme generator was given (`themes/generate.ts`); the engine only keeps it. */
+export type ThemeGeneratorView = {
+	base: string,
+	accent: string,
+	contrast: number,
+};
+
 /**  A theme created, duplicated or imported by the user, kept in `state.db` (ADR-0009). */
-export type UserThemeView = {
+export type UserThemeView = UserThemeView_Serialize | UserThemeView_Deserialize;
+
+/**  A theme created, duplicated or imported by the user, kept in `state.db` (ADR-0009). */
+export type UserThemeView_Deserialize = {
 	name: string,
 	kind: string,
 	colors: { [key in string]: string },
+	/**  The inputs the theme generator made `colors` from; absent once a color is edited by hand. */
+	generator?: ThemeGeneratorView | null,
+};
+
+/**  A theme created, duplicated or imported by the user, kept in `state.db` (ADR-0009). */
+export type UserThemeView_Serialize = {
+	name: string,
+	kind: string,
+	colors: { [key in string]: string },
+	/**  The inputs the theme generator made `colors` from; absent once a color is edited by hand. */
+	generator?: ThemeGeneratorView,
 };
 
 export type WorkflowDispatchSchemaView = WorkflowDispatchSchemaView_Serialize | WorkflowDispatchSchemaView_Deserialize;

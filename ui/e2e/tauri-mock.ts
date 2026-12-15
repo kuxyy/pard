@@ -11,7 +11,7 @@ export function failure(message: string): Failure {
 
 /** What the preference, mapping, field and comment commands answer when a test does not say. */
 const PREFERENCE_DEFAULTS: Record<string, unknown> = {
-  appearance: { theme: "Ayu Dark", ui_font: null, mono_font: null, themes: [] },
+  appearance: { theme: "Pard Dark", ui_font: null, mono_font: null, themes: [] },
   system_fonts: [],
   set_appearance: null,
   priority_icons: "Lines",
@@ -38,14 +38,18 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   create_project: null,
   add_project_field: null,
   open_workflows: null,
+  // A row's context menu: a page opened in the browser and text put on the clipboard.
+  open_on_github: null,
+  copy_text: null,
   refresh_project_workflows: null,
   // pard's auto-add per Project, and the first-setup default of "Create a Project".
   set_auto_add: null,
   set_initial_status: null,
   create_project_checked: true,
   decline_project: null,
-  // The Inbox: a read queued, a snooze or a mute stored and taken back.
+  // The Inbox: a read or a done queued, a snooze or a mute stored and taken back.
   mark_inbox_read: true,
+  mark_inbox_done: true,
   snooze_inbox: true,
   unsnooze_inbox: true,
   mute_inbox: true,
@@ -81,6 +85,7 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   retry_failed_check: true,
   merge_pr: true,
   delete_pr_branch: true,
+  request_pr_reviewer: true,
 };
 
 /** One command call the page made, with its arguments. */

@@ -1,6 +1,9 @@
 /* Colors and fonts come only from the token variables set by applyTheme (src/themes/tokens.ts). */
+@import "@fontsource-variable/inter/opsz.css";
+@import "@fontsource-variable/inter/opsz-italic.css";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
+@import "./themes/scale.css";
 
 html,
 body,
@@ -13,29 +16,65 @@ body {
   background: var(--bg-app);
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 15px;
-  line-height: 22px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
+  letter-spacing: var(--type-ui-tracking);
+  font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
-/* Type scale (docs/design.md › Typography). */
-.title1 {
-  margin: 0;
-  font-size: 36px;
-  line-height: 1.1;
-  font-weight: 600;
-}
-
+/* Page titles (docs/design.md › Typography). */
 .title2 {
   margin: 0;
-  font-size: 24px;
-  line-height: 1.2;
-  font-weight: 600;
+  font-size: var(--type-title-size);
+  line-height: var(--type-title-line);
+  font-weight: var(--type-title-weight);
+  letter-spacing: var(--type-title-tracking);
 }
 
-.mono {
+/*
+ * Type utilities. Monospace means code or git, and only these classes use it
+ * (ESLint `pard/mono-only-for-code`; each use here says why). Ids and aligned numbers stay in the UI
+ * font.
+ */
+.code {
+  /* eslint-disable-next-line pard/mono-only-for-code -- this utility is how code gets monospace */
   font-family: var(--font-mono);
+  /* eslint-disable-next-line pard/no-literal-type -- code scales with the text around it */
+  font-size: 0.9375em;
 }
+
+.code-block {
+  /* eslint-disable-next-line pard/mono-only-for-code -- this utility is how code gets monospace */
+  font-family: var(--font-mono);
+  /* eslint-disable-next-line pard/no-literal-type -- code scales with the text around it */
+  font-size: 0.875em;
+}
+
+.sha,
+.branch,
+.diff {
+  /* eslint-disable-next-line pard/mono-only-for-code -- these utilities are how git names and diffs get monospace */
+  font-family: var(--font-mono);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-ui-multiline-line);
+}
+
+.id {
+  font-family: var(--font-ui);
+  font-feature-settings: var(--features-id);
+  font-size: var(--type-id-size);
+  line-height: var(--type-id-line);
+  font-weight: var(--type-id-weight);
+  letter-spacing: var(--type-id-tracking);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+/* End of type utilities. */
 
 .secondary {
   color: var(--text-secondary);
@@ -56,8 +95,8 @@ p {
  * apart from the thumb or change on hover, so they are only the fallback at the end.
  */
 ::-webkit-scrollbar {
-  width: 14px;
-  height: 14px;
+  width: var(--size-scrollbar);
+  height: var(--size-scrollbar);
   background: transparent;
 }
 
@@ -68,10 +107,10 @@ p {
 
 /* 8 px drawn, 14 px to grab: the border is see-through. */
 ::-webkit-scrollbar-thumb {
-  min-width: 32px;
-  min-height: 32px;
+  min-width: var(--size-scrollbar-thumb-min);
+  min-height: var(--size-scrollbar-thumb-min);
   border: 3px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--radius-full);
   background-color: var(--border-strong);
   background-clip: padding-box;
 }
@@ -92,8 +131,8 @@ p {
  */
 ::-webkit-scrollbar-button:single-button {
   display: block;
-  width: 14px;
-  height: 14px;
+  width: var(--size-scrollbar);
+  height: var(--size-scrollbar);
   background-color: transparent;
   background-repeat: no-repeat;
 }
@@ -203,8 +242,10 @@ p {
 .header {
   margin-top: -8px;
   color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
+  letter-spacing: var(--type-ui-tracking);
 }
 
 .bar {
@@ -215,7 +256,8 @@ p {
 }
 
 .bar .secondary {
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
 }
 
 .spacer {
@@ -228,43 +270,42 @@ p {
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--type-ui-multiline-size);
+  line-height: var(--type-ui-multiline-line);
 }
 
 .user-code {
   margin-bottom: 8px;
+  /* eslint-disable-next-line pard/mono-only-for-code -- the sign-in code is a literal code, typed letter by letter */
   font-family: var(--font-mono);
-  font-size: 36px;
-  line-height: 1.1;
-  font-weight: 500;
-  letter-spacing: 0.08em;
+  font-size: var(--type-title-size);
+  line-height: var(--type-title-line);
+  font-weight: var(--weight-medium);
+  letter-spacing: var(--type-device-code-tracking);
   color: var(--text-primary);
 }
 
 .link {
-  color: var(--accent);
+  color: var(--text-link);
 }
 
 /* Button (docs/design.md: 4 px corners, 14 px side padding, M = 32 px with small text). */
 .button {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 14px;
+  box-sizing: border-box;
+  height: var(--size-control);
+  padding: 0 12px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: var(--radius-row);
   font-family: var(--font-ui);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1.4;
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+  letter-spacing: var(--type-control-tracking);
   cursor: pointer;
-}
-
-.button:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
 }
 
 .button:disabled {
@@ -273,12 +314,18 @@ p {
 }
 
 .button.primary {
+  border-radius: var(--radius-full);
   background: var(--accent);
   color: var(--accent-text);
   box-shadow: var(--shadow-raised);
 }
 
+.button.primary:not(:disabled):hover {
+  background: var(--accent-hover);
+}
+
 .button.secondary {
+  border-radius: var(--radius-full);
   background: var(--bg-elevated);
   border-color: var(--border-strong);
   color: var(--text-primary);
@@ -294,44 +341,35 @@ p {
   background: var(--bg-hover);
 }
 
-/* Key (docs/design.md: 3 px corners, micro text in the mono font, 17 px square). */
-.key {
-  display: inline-grid;
-  place-items: center;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 3px;
-  box-sizing: border-box;
-  border-radius: 3px;
-  background: var(--bg-hover);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.3;
-}
-
 /* Text field (docs/design.md: 6 px corners, 13 px padding, normal text). */
 .field {
   box-sizing: border-box;
   width: 100%;
-  height: 36px;
-  padding: 0 13px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--bg-panel);
+  height: var(--size-field);
+  padding: 0 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-row);
+  background: var(--bg-elevated);
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 15px;
-  line-height: 22px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
+  letter-spacing: var(--type-ui-tracking);
 }
 
 .field::placeholder {
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
-.field:focus {
-  outline: none;
+/* A select's trigger, while its list is open. */
+.field[aria-expanded="true"] {
   border-color: var(--accent);
+}
+
+/* The one focus ring, drawn over the field's own border. */
+.field:focus-visible {
+  outline-offset: -1px;
 }
 
 /* Sources list: menu option rows (32 px, 8 px vertical and 6 px left padding, 6 px corners). */
@@ -339,8 +377,7 @@ p {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  border: 1px solid var(--border-default);
-  border-radius: 6px;
+  border-radius: var(--radius-row);
   padding: 4px;
 }
 
@@ -351,10 +388,6 @@ p {
   min-height: 0;
 }
 
-.options:focus-visible {
-  outline: 1px solid var(--accent);
-}
-
 .group + .group {
   margin-top: 8px;
 }
@@ -362,14 +395,16 @@ p {
 .group-header {
   padding: 8px 6px 4px;
   color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.4;
-  font-weight: 500;
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+  letter-spacing: var(--type-control-tracking);
 }
 
 .row-note {
   padding: 4px 6px 8px;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
 }
 
 .option {
@@ -377,16 +412,21 @@ p {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 32px;
+  height: var(--size-menu-item);
   padding: 8px 8px 8px 6px;
-  border-radius: 6px;
-  font-size: 13px;
-  line-height: 1.4;
+  border-radius: var(--radius-row);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
   cursor: pointer;
 }
 
 .option:hover {
   background: var(--bg-hover);
+}
+
+/* Inside a floating menu the highlight takes the menu's own hover. */
+.menu .option:hover {
+  background: var(--bg-hover-menu);
 }
 
 .options:focus .option.active,
@@ -402,7 +442,8 @@ p {
 
 .note {
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 /*
@@ -415,8 +456,8 @@ p {
   align-items: center;
   padding: 0 8px 6px 30px;
   color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .mapping-role {
@@ -431,13 +472,13 @@ p {
 /* A flex item drops its leading space, so the dot gets its room from padding. */
 .mapping-separator {
   padding: 0 4px;
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .mapping-button {
   padding: 1px 3px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-key);
   background: none;
   color: var(--text-secondary);
   font-family: var(--font-ui);
@@ -449,10 +490,6 @@ p {
 .mapping-button:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
-}
-
-.mapping-button:focus-visible {
-  outline: 1px solid var(--accent);
 }
 
 .mapping-button.missing {
@@ -467,15 +504,15 @@ p {
   color: var(--text-primary);
 }
 
-/* Checkbox (docs/design.md: 14 x 14 px, 3 px corners). */
+/* Checkbox (docs/design.md › Component measurements). */
 .checkbox {
   flex: none;
   box-sizing: border-box;
   position: relative;
-  width: 14px;
-  height: 14px;
+  width: var(--size-icon);
+  height: var(--size-icon);
   border: 1px solid var(--border-strong);
-  border-radius: 3px;
+  border-radius: var(--radius-key);
 }
 
 .checkbox.checked {
@@ -507,8 +544,8 @@ p {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
 }
 
 .check-row {
@@ -518,7 +555,7 @@ p {
   cursor: pointer;
 }
 
-/* A native checkbox drawn as the list's (14 x 14 px, 3 px corners). */
+/* A native checkbox drawn as the list's. */
 input.checkbox {
   appearance: none;
   margin: 0;
@@ -544,7 +581,6 @@ input.checkbox:checked::after {
 }
 
 input.checkbox:focus-visible {
-  outline: 1px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -563,12 +599,12 @@ input.checkbox:focus-visible {
 }
 
 .create-title .field {
-  height: 32px;
-  font-size: 13px;
+  height: var(--size-field);
 }
 
 .create-note {
-  font-size: 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 /* The line about a Project just created in pard, in the sidebar's card. */
@@ -578,11 +614,12 @@ input.checkbox:focus-visible {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
 }
 
 .project-hint .button {
-  height: 24px;
+  height: var(--size-pill);
   padding: 0 8px;
 }
 
@@ -592,18 +629,18 @@ input.checkbox:focus-visible {
   margin: -2px 0 0;
   padding: 0 8px 8px 30px;
   color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .mapping-button.mapping-link {
-  color: var(--accent);
+  color: var(--text-link);
 }
 
-/* "Add it" after a role no field plays: the same quiet button, in the accent color. */
+/* "Add it" after a role no field plays: the same quiet button, in the link color. */
 .mapping-button.mapping-add {
   margin-left: 4px;
-  color: var(--accent);
+  color: var(--text-link);
 }
 
 .mapping-problem {
@@ -618,16 +655,12 @@ input.checkbox:focus-visible {
   gap: 6px;
 }
 
-.status .mono {
-  font-size: 13px;
-}
-
 .failures {
   margin: 4px 0 0;
   padding: 0;
   list-style: none;
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
 }
 
 /* Initial read: one row per scope, with a 4 px meter when the number of pages is known. */
@@ -639,8 +672,8 @@ input.checkbox:focus-visible {
   margin: 4px 0 0;
   padding: 0;
   list-style: none;
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
 }
 
 .initial-read-row {
@@ -659,7 +692,7 @@ input.checkbox:focus-visible {
   grid-column: 1 / -1;
   height: 4px;
   overflow: hidden;
-  border-radius: 2px;
+  border-radius: var(--radius-full);
   background: var(--bg-hover);
 }
 
@@ -691,9 +724,7 @@ input.checkbox:focus-visible {
 }
 
 .filters .field {
-  height: 32px;
-  font-size: 13px;
-  line-height: 1.4;
+  height: var(--size-control);
 }
 
 .filter-text {
@@ -711,20 +742,9 @@ input.checkbox:focus-visible {
   width: auto;
   max-width: 160px;
   text-overflow: ellipsis;
-  padding: 0 28px 0 12px;
-  border-radius: 4px;
-  appearance: none;
-  background-color: var(--bg-elevated);
-  /* A 4 px chevron drawn from two half-squares, in the token color. */
-  background-image:
-    linear-gradient(45deg, transparent 50%, var(--text-secondary) 50%),
-    linear-gradient(135deg, var(--text-secondary) 50%, transparent 50%);
-  background-position:
-    calc(100% - 16px) 55%,
-    calc(100% - 12px) 55%;
-  background-size: 4px 4px;
-  background-repeat: no-repeat;
-  font-weight: 500;
+  padding: 0 12px;
+  border-radius: var(--radius-full);
+  font-weight: var(--type-control-weight);
   cursor: pointer;
 }
 
@@ -734,8 +754,10 @@ input.checkbox:focus-visible {
 
 .filter-count {
   margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 @media (max-width: 960px) {
@@ -744,7 +766,7 @@ input.checkbox:focus-visible {
     grid-template-columns: minmax(150px, 2fr) repeat(3, minmax(0, 1.2fr));
   }
 
-  .filters:has(select[aria-label="Filter by project"]) {
+  .filters:has([aria-label="Filter by project"]) {
     grid-template-columns: minmax(150px, 1.5fr) repeat(4, minmax(0, 1fr));
   }
 
@@ -766,45 +788,6 @@ input.checkbox:focus-visible {
   .filter-count {
     grid-column-end: -1;
   }
-}
-
-/* Bulk selection toolbar: appears under the filters while issues are selected (milestone 4). */
-.selection-bar {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 4px 12px;
-  box-sizing: border-box;
-  border: 0.5px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--bg-panel);
-  font-size: 13px;
-  line-height: 1.4;
-}
-
-.selection-count {
-  flex: none;
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.selection-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
-}
-
-.button.selection-action {
-  height: 24px;
-  padding: 0 8px;
-  gap: 5px;
-  color: var(--text-primary);
-  font-size: 12px;
 }
 
 .issue-scroller {
@@ -832,35 +815,37 @@ input.checkbox:focus-visible {
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
 }
 
 /*
- * Softer than the kit (owner's request, 2026-12-10): no divider between rows, 6 px corners on
+ * Softer than the kit (owner's request, 2026-12-10): no divider between rows, rounded corners on
  * the group headers and on the hovered or focused row, and no accent bar on the focused one.
- * A row keeps its 44 px but draws its background 2 px in from the top and bottom, so two
- * highlighted rows never touch.
+ * A row keeps its height but draws its background 2 px in from the top and bottom, so two
+ * highlighted rows never touch. Hover is neutral and only a selected row is tinted: the focused
+ * one, and those checked. With rows checked, a ring says which of them the keys are on.
  */
 .group-row {
   gap: 8px;
   height: 36px;
   padding: 0 12px;
-  border-radius: 6px;
-  background: var(--bg-panel);
+  border-radius: var(--radius-row);
+  background: var(--bg-elevated);
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: var(--type-ui-strong-weight);
 }
 
 .group-count {
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .issue-row {
   gap: 9px;
-  height: 44px;
+  height: var(--size-row);
   padding: 11px 12px;
   cursor: default;
 }
@@ -870,26 +855,21 @@ input.checkbox:focus-visible {
   position: absolute;
   inset: 2px 0;
   z-index: -1;
-  border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--radius-row);
 }
 
 .issue-row:hover::before {
   background: var(--bg-hover);
 }
 
-.issue-row.checked::before {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
-}
-
+.issue-row.checked::before,
 .issue-row.active::before {
   background: var(--bg-selected);
 }
 
-.issue-row.active.checked::before {
-  background: var(--bg-selected);
-  border-color: var(--border-strong);
+.issue-list.selecting .issue-row.active::before {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .row-check {
@@ -908,9 +888,7 @@ input.checkbox:focus-visible {
 .issue-number {
   flex: none;
   min-width: var(--number-width);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .issue-title {
@@ -919,15 +897,17 @@ input.checkbox:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: var(--type-ui-strong-weight);
 }
 
 .issue-date {
   flex: none;
-  color: var(--text-secondary);
-  font-size: 12px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
-/* The row's 14 px avatars (docs/design.md › List row), slightly overlapped past the first. */
+/* The row's small avatars (docs/design.md › List row), slightly overlapped past the first. */
 .row-assignees {
   flex: none;
   display: inline-flex;
@@ -939,7 +919,7 @@ input.checkbox:focus-visible {
 }
 
 .row-assignees .avatar {
-  box-shadow: 0 0 0 1px var(--bg-app);
+  box-shadow: var(--shadow-ring);
 }
 
 /* An assignee's avatar, round; the login's first letter when there is no picture. */
@@ -953,10 +933,10 @@ input.checkbox:focus-visible {
 }
 
 .avatar-initial {
-  background: var(--bg-selected);
+  background: var(--bg-active);
   color: var(--text-secondary);
-  font-weight: 500;
-  line-height: 1;
+  font-weight: var(--weight-medium);
+  line-height: var(--type-glyph-line);
 }
 
 /* Icons (docs/design.md › Icons): drawn in currentColor, colored here from the tokens. */
@@ -964,8 +944,8 @@ input.checkbox:focus-visible {
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: var(--size-icon-lg);
+  height: var(--size-icon-lg);
 }
 
 .priority-icon,
@@ -1021,7 +1001,7 @@ input.checkbox:focus-visible {
 
 /* The check or cross cut out of a filled disc. */
 .status-icon .cut {
-  stroke: var(--bg-app);
+  stroke: var(--bg-panel);
 }
 
 /* Display menu: a button in the filter bar and a menu under it (menu options: docs/design.md). */
@@ -1030,7 +1010,7 @@ input.checkbox:focus-visible {
 }
 
 .display-button {
-  height: 32px;
+  height: var(--size-control);
 }
 
 .menu {
@@ -1041,18 +1021,15 @@ input.checkbox:focus-visible {
   box-sizing: border-box;
   width: 210px;
   padding: 4px;
-  border: 0.5px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-menu);
 }
 
 .menu-heading {
   padding: 6px 6px 4px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.4;
-  font-weight: 500;
+  color: var(--text-muted);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+  letter-spacing: var(--type-control-tracking);
 }
 
 .menu .option:focus {
@@ -1067,8 +1044,8 @@ input.checkbox:focus-visible {
 /* The 16 px check on the right of the chosen option. */
 .menu-check {
   position: relative;
-  width: 16px;
-  height: 16px;
+  width: var(--size-icon-lg);
+  height: var(--size-icon-lg);
 }
 
 .menu-check::after {
@@ -1090,8 +1067,8 @@ input.checkbox:focus-visible {
   flex-wrap: wrap;
   gap: 2px 16px;
   color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .main .status > .problem {
@@ -1111,14 +1088,14 @@ input.checkbox:focus-visible {
   visibility: hidden;
 }
 
-/* Issue detail: the description on the left, the fields in a 260 px side panel. */
+/* Issue detail: the description on the left, the fields in a side column. */
 .issue-detail {
   position: absolute;
   inset: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 280px;
   column-gap: 48px;
-  background: var(--bg-app);
+  background: var(--bg-panel);
 }
 
 .detail-main {
@@ -1140,8 +1117,8 @@ input.checkbox:focus-visible {
   align-items: center;
   gap: 6px;
   margin-bottom: 16px;
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .crumb {
@@ -1159,18 +1136,13 @@ input.checkbox:focus-visible {
   color: var(--text-primary);
 }
 
-.crumb:focus-visible,
-.side-link:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
-}
-
-/* issue-title style (docs/design.md › Typography): 22 px, 1.3, weight 600. */
+/* The issue's title (docs/design.md › Typography). */
 .detail-title {
   margin: 0;
-  font-size: 22px;
-  line-height: 1.3;
-  font-weight: 600;
+  font-size: var(--type-title-size);
+  line-height: var(--type-title-line);
+  font-weight: var(--type-title-weight);
+  letter-spacing: var(--type-title-tracking);
 }
 
 .detail-meta {
@@ -1178,24 +1150,41 @@ input.checkbox:focus-visible {
   align-items: center;
   gap: 9px;
   margin: 8px 0 24px;
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .state-badge {
-  padding: 1px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: var(--size-pill);
+  padding: 0 8px;
   border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  font-weight: 500;
+  border-radius: var(--radius-full);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+  letter-spacing: var(--type-control-tracking);
 }
 
-.state-badge.open {
-  border-color: var(--status-done);
-  color: var(--status-done);
-}
 
 .state-badge.closed {
   color: var(--text-secondary);
+}
+
+/* A neutral pill: the state's color is only in its dot. The PR badge has its own icon instead. */
+.state-badge:not(.pr-state-badge)::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--status-canceled);
+}
+
+.state-badge.open:not(.pr-state-badge)::before {
+  background: var(--status-done);
 }
 
 /* Comments below the description (docs/design.md › Component measurements, Comments). */
@@ -1206,9 +1195,10 @@ input.checkbox:focus-visible {
 .detail-section-heading {
   margin: 0 0 12px;
   color: var(--text-primary);
-  font-size: 13px;
-  line-height: 1.4;
-  font-weight: 500;
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
+  font-weight: var(--type-section-weight);
+  letter-spacing: var(--type-section-tracking);
 }
 
 .comment-list {
@@ -1222,33 +1212,39 @@ input.checkbox:focus-visible {
 
 .comment {
   padding: 12px 16px;
-  border: 0.5px solid var(--border-default);
-  border-radius: 6px;
-  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-elevated);
 }
 
 .comment-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .comment-author {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
 }
 
-/* The normal style (15 px, 22 px), lined up with the login. */
+/* The reading style, lined up with the login. */
 .markdown.comment-body {
   margin-top: 6px;
   padding-left: 26px;
-  font-size: 15px;
-  line-height: 22px;
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line);
 }
 
 .markdown.comment-body > :last-child {
   margin-bottom: 0;
+}
+
+/* Code inside a comment's card takes the panel color, to stand off the card. */
+.comment .markdown pre,
+.comment .markdown :not(pre) > code {
+  background: var(--bg-panel);
 }
 
 /* The viewer's own comments: Edit and Delete at the end of the head, quiet until hovered. */
@@ -1259,25 +1255,21 @@ input.checkbox:focus-visible {
 }
 
 .comment-action {
-  height: 18px;
+  height: var(--size-avatar);
   padding: 0 6px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-key);
   background: none;
   color: var(--text-secondary);
   font-family: var(--font-ui);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
   cursor: pointer;
 }
 
 .comment-action:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
-}
-
-.comment-action:focus-visible {
-  outline: 1px solid var(--accent);
 }
 
 /* A comment's write state: the mark after the date, a mini line under the body. */
@@ -1288,8 +1280,8 @@ input.checkbox:focus-visible {
 .comment-note {
   margin: 6px 0 0 26px;
   color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
   overflow-wrap: anywhere;
 }
 
@@ -1302,7 +1294,8 @@ input.checkbox:focus-visible {
   align-items: center;
   gap: 8px;
   margin: 8px 0 0 26px;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
 }
 
 .comment-confirm > span {
@@ -1315,7 +1308,7 @@ input.checkbox:focus-visible {
 
 /*
  * The comment box (the kit's comment subsection, 113:6259): a 24 px avatar, 24 px from a box on
- * `bg/panel` with the button in its bottom right corner.
+ * `bg/elevated` with the button in its bottom right corner.
  */
 .comment-box {
   display: flex;
@@ -1332,9 +1325,9 @@ input.checkbox:focus-visible {
 .comment-compose {
   display: flex;
   flex-direction: column;
-  border: 0.5px solid var(--border-default);
-  border-radius: 6px;
-  background: var(--bg-panel);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-card);
+  background: var(--bg-elevated);
 }
 
 .comment-compose:focus-within {
@@ -1354,12 +1347,14 @@ input.checkbox:focus-visible {
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 15px;
-  line-height: 22px;
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line);
+  font-weight: var(--type-body-weight);
+  letter-spacing: var(--type-body-tracking);
 }
 
 .comment-input::placeholder {
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .comment-input:focus {
@@ -1378,11 +1373,13 @@ input.checkbox:focus-visible {
   margin-left: 0;
 }
 
-/* Rendered Markdown: the large style for long descriptions (docs/design.md › Typography). */
+/* Rendered Markdown, in the reading style (docs/design.md › Typography). */
 .markdown {
   max-width: 760px;
-  font-size: 18px;
-  line-height: 1.6;
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line);
+  font-weight: var(--type-body-weight);
+  letter-spacing: var(--type-body-tracking);
   overflow-wrap: anywhere;
 }
 
@@ -1404,23 +1401,28 @@ input.checkbox:focus-visible {
 .markdown h3,
 .markdown h4 {
   margin: 24px 0 8px;
-  font-weight: 600;
 }
 
 .markdown h1 {
-  font-size: 24px;
-  line-height: 1.2;
+  font-size: var(--type-h1-size);
+  line-height: var(--type-h1-line);
+  font-weight: var(--type-h1-weight);
+  letter-spacing: var(--type-h1-tracking);
 }
 
 .markdown h2 {
-  font-size: 20px;
-  line-height: 1.3;
+  font-size: var(--type-h2-size);
+  line-height: var(--type-h2-line);
+  font-weight: var(--type-h2-weight);
+  letter-spacing: var(--type-h2-tracking);
 }
 
 .markdown h3,
 .markdown h4 {
-  font-size: 18px;
-  line-height: 1.6;
+  font-size: var(--type-h3-size);
+  line-height: var(--type-h3-line);
+  font-weight: var(--type-h3-weight);
+  letter-spacing: var(--type-h3-tracking);
 }
 
 .markdown ul,
@@ -1443,31 +1445,33 @@ input.checkbox:focus-visible {
 }
 
 .markdown a {
-  color: var(--accent);
+  color: var(--text-link);
 }
 
 .markdown code {
   padding: 1px 4px;
-  border-radius: 3px;
-  background: var(--bg-panel);
+  border-radius: var(--radius-key);
+  background: var(--bg-elevated);
+  /* eslint-disable-next-line pard/mono-only-for-code -- Markdown code is code, and takes no class */
   font-family: var(--font-mono);
-  font-size: 0.85em;
+  /* eslint-disable-next-line pard/no-literal-type -- code scales with the text around it */
+  font-size: 0.9375em;
 }
 
 .markdown pre {
   overflow-x: auto;
   padding: 12px 14px;
-  border: 0.5px solid var(--border-default);
-  border-radius: 6px;
-  background: var(--bg-panel);
-  font-size: 15px;
-  line-height: 22px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-code);
+  background: var(--bg-elevated);
+  font-size: var(--type-ui-multiline-size);
+  line-height: var(--type-ui-multiline-line);
 }
 
 .markdown pre code {
   padding: 0;
   background: none;
-  font-size: 13px;
+  font-size: inherit;
 }
 
 .markdown blockquote {
@@ -1478,25 +1482,25 @@ input.checkbox:focus-visible {
 
 .markdown table {
   border-collapse: collapse;
-  font-size: 15px;
-  line-height: 22px;
+  font-size: var(--type-ui-multiline-size);
+  line-height: var(--type-ui-multiline-line);
 }
 
 .markdown th,
 .markdown td {
   padding: 6px 12px;
-  border: 0.5px solid var(--border-strong);
+  border: 1px solid var(--border-default);
   text-align: left;
 }
 
 .markdown th {
-  background: var(--bg-panel);
-  font-weight: 500;
+  background: var(--bg-elevated);
+  font-weight: var(--weight-medium);
 }
 
 .markdown hr {
   border: none;
-  border-top: 0.5px solid var(--border-default);
+  border-top: 1px solid var(--border-default);
 }
 
 .markdown img {
@@ -1507,26 +1511,21 @@ input.checkbox:focus-visible {
 .markdown details {
   margin: 0 0 16px;
   padding: 8px 12px;
-  border: 0.5px solid var(--border-default);
-  border-radius: 6px;
-  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-code);
+  background: var(--bg-elevated);
 }
 
 .markdown summary {
-  border-radius: 3px;
+  border-radius: var(--radius-key);
   color: var(--text-secondary);
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   cursor: pointer;
 }
 
 .markdown summary:hover,
 .markdown details[open] > summary {
   color: var(--text-primary);
-}
-
-.markdown summary:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
 }
 
 .markdown details[open] > summary {
@@ -1544,9 +1543,10 @@ input.checkbox:focus-visible {
 
 .markdown kbd {
   padding: 1px 4px;
-  border: 0.5px solid var(--border-strong);
-  border-radius: 3px;
-  font-family: var(--font-mono);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-key);
+  font-family: var(--font-ui);
+  /* eslint-disable-next-line pard/no-literal-type -- a key in Markdown scales with the text around it */
   font-size: 0.85em;
 }
 
@@ -1558,8 +1558,8 @@ input.checkbox:focus-visible {
   min-height: 0;
   overflow-y: auto;
   padding: 52px 16px 32px 0;
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
 }
 
 .side-group {
@@ -1570,10 +1570,11 @@ input.checkbox:focus-visible {
 
 .side-heading {
   margin: 0 0 2px;
-  color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.4;
-  font-weight: 500;
+  color: var(--text-muted);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+  letter-spacing: var(--type-control-tracking);
 }
 
 .side-field {
@@ -1584,15 +1585,15 @@ input.checkbox:focus-visible {
 }
 
 .side-name {
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 18px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
   overflow-wrap: anywhere;
 }
 
 .side-value {
   display: flex;
-  min-height: 18px;
+  min-height: var(--size-avatar);
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
@@ -1618,11 +1619,14 @@ input.checkbox:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 0 6px;
-  border: 0.5px solid var(--border-strong);
-  border-radius: 4px;
+  box-sizing: border-box;
+  min-height: var(--size-pill);
+  padding: 0 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 /* A dot in the label's GitHub color (docs/design.md › Icons): the color is data, not theme. */
@@ -1655,7 +1659,7 @@ input.checkbox:focus-visible {
   margin: 0 -4px;
   padding: 2px 4px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-row);
   background: none;
   color: var(--text-primary);
   font-family: var(--font-ui);
@@ -1669,9 +1673,10 @@ input.checkbox:focus-visible {
   background: var(--bg-hover);
 }
 
-.side-link .mono {
+.side-link .id {
   flex: none;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .side-link-title {
@@ -1686,19 +1691,24 @@ input.checkbox:focus-visible {
   text-decoration: line-through;
 }
 
-/* Empty state: a drawing, a title and a line of text in the middle of the list area. */
+/*
+ * Empty state: a drawing, a title and a line of text, centered both ways in the section its
+ * content will fill. It fills its nearest positioned box, so that box is the area below the
+ * section's toolbar.
+ */
 .empty-state {
   position: absolute;
   inset: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
   gap: 12px;
   box-sizing: border-box;
   width: min(440px, 100%);
   margin: 0 auto;
   padding: 24px;
+  text-align: center;
 }
 
 .empty-drawing {
@@ -1756,19 +1766,26 @@ input.checkbox:focus-visible {
 
 .empty-title {
   margin: 0;
-  font-size: 20px;
-  line-height: 1.3;
-  font-weight: 600;
+  color: var(--text-secondary);
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
+  font-weight: var(--type-section-weight);
+  letter-spacing: var(--type-section-tracking);
 }
 
 .empty-text {
-  font-size: 15px;
-  line-height: 22px;
+  color: var(--text-muted);
+  font-size: var(--type-ui-multiline-size);
+  line-height: var(--type-ui-multiline-line);
+  font-weight: var(--type-ui-multiline-weight);
+  letter-spacing: var(--type-ui-multiline-tracking);
 }
 
+/* The progress spans the measure; its rows keep their name and count at the two ends. */
 .empty-state .initial-read {
   align-self: stretch;
   margin-top: 8px;
+  text-align: left;
 }
 
 .empty-state .button {
@@ -1786,6 +1803,13 @@ input.checkbox:focus-visible {
   overflow: hidden;
 }
 
+/* The menus of the issue screens highlight with the menu's own hover, keyboard or pointer. */
+.field-menu .option.active,
+.display .option.active,
+.mapping-menu .option.active {
+  background: var(--bg-hover-menu);
+}
+
 .field-menu-search {
   box-sizing: border-box;
   display: block;
@@ -1793,15 +1817,16 @@ input.checkbox:focus-visible {
   height: 36px;
   padding: 0 10px;
   border: none;
-  border-bottom: 0.5px solid var(--border-default);
+  border-bottom: 1px solid var(--border-default);
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
 }
 
 .field-menu-search::placeholder {
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .field-menu-search:focus {
@@ -1809,14 +1834,15 @@ input.checkbox:focus-visible {
 }
 
 .field-menu-list {
-  max-height: calc(8 * 32px);
+  max-height: calc(8 * var(--size-menu-item));
   padding: 4px;
   overflow-y: auto;
 }
 
 .field-menu-empty {
   padding: 8px 6px;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
 }
 
 /* Said instead of the menu when S or P cannot open it, in the same place. */
@@ -1827,13 +1853,13 @@ input.checkbox:focus-visible {
   max-width: 280px;
   margin: 0;
   padding: 8px 10px;
-  border: 0.5px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--bg-elevated);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+/* Both classes: `.surface` comes later and sets the menu's text color. */
+.field-note.surface {
   color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 18px;
-  box-shadow: var(--shadow-menu);
 }
 
 /* The detail's status and priority: the value itself opens the menu; its hover hangs outside. */
@@ -1841,11 +1867,11 @@ input.checkbox:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 18px;
+  min-height: var(--size-avatar);
   margin: -2px -6px;
   padding: 2px 6px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-row);
   background: none;
   color: inherit;
   font-family: var(--font-ui);
@@ -1857,10 +1883,6 @@ input.checkbox:focus-visible {
 
 .side-edit:hover {
   background: var(--bg-hover);
-}
-
-.side-edit:focus-visible {
-  outline: 1px solid var(--accent);
 }
 
 /*
@@ -1892,8 +1914,8 @@ input.checkbox:focus-visible {
   gap: 6px;
   margin: 0 0 0 84px;
   color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
   overflow-wrap: anywhere;
 }
 
@@ -1907,9 +1929,8 @@ input.checkbox:focus-visible {
 
 /* The close or reopen button beside the state, and the issue's own write note on that line. */
 .state-toggle {
-  height: 24px;
+  height: var(--size-pill);
   padding: 0 8px;
-  font-size: 12px;
 }
 
 .write-note.inline {
@@ -1936,37 +1957,38 @@ input.checkbox:focus-visible {
 .editor-body {
   box-sizing: border-box;
   width: 100%;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--bg-panel);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-row);
+  background: var(--bg-elevated);
   color: var(--text-primary);
   font-family: var(--font-ui);
 }
 
 .editor-title {
-  height: 44px;
+  height: var(--size-title-field);
   padding: 0 12px;
-  font-size: 22px;
-  line-height: 1.3;
-  font-weight: 600;
+  font-size: var(--type-title-size);
+  line-height: var(--type-title-line);
+  font-weight: var(--type-title-weight);
+  letter-spacing: var(--type-title-tracking);
 }
 
 .editor-body {
   min-height: 280px;
   padding: 10px 12px;
-  font-size: 15px;
-  line-height: 22px;
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line);
 }
 
 .editor-title::placeholder,
 .editor-body::placeholder {
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
-.editor-title:focus,
-.editor-body:focus {
-  outline: none;
-  border-color: var(--accent);
+/* The one focus ring, drawn over the field's own border. */
+.editor-title:focus-visible,
+.editor-body:focus-visible {
+  outline-offset: -1px;
 }
 
 .editor-actions,
@@ -1974,21 +1996,22 @@ input.checkbox:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .editor-ask {
   padding: 8px 10px;
-  border: 0.5px solid var(--border-strong);
-  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-row);
   background: var(--bg-elevated);
   color: var(--text-primary);
 }
 
 .issue-editor .problem {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 /*
@@ -2005,13 +2028,22 @@ input.checkbox:focus-visible {
   padding-top: 13vh;
 }
 
+.dialog-backdrop > .scrim {
+  position: absolute;
+  inset: 0;
+}
+
+.dialog-backdrop > .dialog {
+  position: relative;
+}
+
 .new-issue {
   box-sizing: border-box;
   width: min(750px, calc(100vw - 48px));
   padding: 12px 16px 14px;
-  border: 0.5px solid var(--border-strong);
-  border-radius: 8px;
-  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-surface);
+  background: var(--bg-menu);
   box-shadow: var(--shadow-dialog);
 }
 
@@ -2020,8 +2052,8 @@ input.checkbox:focus-visible {
   align-items: center;
   gap: 6px;
   margin-bottom: 8px;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .new-issue .editor-title,
@@ -2032,15 +2064,22 @@ input.checkbox:focus-visible {
   padding-right: 0;
 }
 
+/* The dialog's borderless fields show the caret, not a ring. */
+.new-issue .editor-title:focus-visible,
+.new-issue .editor-body:focus-visible {
+  outline: none;
+}
+
 .new-issue .editor-title {
-  height: 32px;
-  font-size: 18px;
+  height: var(--size-field);
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
 }
 
 .new-issue .editor-body {
   min-height: 110px;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--type-ui-multiline-size);
+  line-height: var(--type-ui-multiline-line);
   padding-top: 0;
 }
 
@@ -2052,8 +2091,8 @@ input.checkbox:focus-visible {
 /* GitHub's reason, on a refused new issue opened again. */
 .new-issue-refused {
   margin-bottom: 4px;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 /* Delete on a refused new issue: the question, over the list or the detail. */
@@ -2064,23 +2103,26 @@ input.checkbox:focus-visible {
   gap: 8px;
   width: min(560px, calc(100vw - 48px));
   padding: 12px 16px;
-  border: 0.5px solid var(--border-strong);
-  border-radius: 8px;
-  background: var(--bg-elevated);
-  font-size: 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-surface);
+  background: var(--bg-menu);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
   box-shadow: var(--shadow-dialog);
 }
 
-/* A 24 px property chip (design.md › Property chips) holding a native menu. */
+/* A property chip (design.md › Property chips) holding a menu. */
 .chip-select {
-  height: 24px;
+  height: var(--size-pill);
   padding: 0 8px;
-  border: 0.5px solid var(--border-strong);
-  border-radius: 4px;
-  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-full);
+  background: transparent;
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
   cursor: pointer;
 }
 
@@ -2088,14 +2130,9 @@ input.checkbox:focus-visible {
   background: var(--bg-hover);
 }
 
-.chip-select:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .new-issue .editor-actions {
   padding-top: 12px;
-  border-top: 0.5px solid var(--border-default);
+  border-top: 1px solid var(--border-default);
 }
 
 .new-issue-note {
@@ -2103,88 +2140,184 @@ input.checkbox:focus-visible {
 }
 
 /*
- * Inbox (docs/roadmap/08-inbox.md): one row per notification or alert, two lines high, newest
- * first. Same soft highlight as the issue rows; an unread row has an accent dot and a stronger title.
+ * Surfaces and motion (docs/design.md). The shared recipes for floating surfaces; a component takes
+ * a class and, to leave with motion, `data-state` with use-presence.ts. Everything that moves sits
+ * under `prefers-reduced-motion: no-preference`; with reduced motion, states change at once.
  */
-.inbox-list {
-  flex: 1;
+
+/* One focus ring. */
+:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 0;
+}
+
+/* Menus, popovers, select lists, tooltips, context menus. Positioning code sets `--surface-origin`. */
+.surface {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-surface);
+  background: var(--bg-menu);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-menu);
+  transform-origin: var(--surface-origin, center);
+}
+
+.surface[data-state="closed"] {
+  pointer-events: none;
+}
+
+/* The menus of base.css and the screens open away from their trigger's edge. */
+.menu.surface {
+  --surface-origin: top left;
+}
+
+/*
+ * A dialog and the scrim behind it, both driven by `data-state`. The scrim is a sibling of the
+ * dialog, not its parent, so the dialog itself stays opaque.
+ */
+.scrim {
+  background: var(--overlay);
+}
+
+.scrim:not([data-state="open"]),
+.dialog:not([data-state="open"]) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* A region that opens and closes in height: the class on the wrapper, one child inside. */
+.collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.collapse > * {
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
-.inbox-list:focus {
-  outline: none;
+.collapse:not([data-state="open"]) {
+  grid-template-rows: 0fr;
 }
 
-.inbox-row {
-  position: relative;
-  isolation: isolate;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 52px;
-  padding: 8px 12px;
-  box-sizing: border-box;
-  font-size: 13px;
-  line-height: 1.4;
-  cursor: default;
+.collapse:not([data-state="open"]) > * {
+  visibility: hidden;
 }
 
-.inbox-row::before {
-  content: "";
-  position: absolute;
-  inset: 2px 0;
-  z-index: -1;
-  border-radius: 6px;
-}
-
-.inbox-row:hover::before {
+/* The hover highlight comes at once and fades out. */
+.hoverable:hover {
   background: var(--bg-hover);
 }
 
-.inbox-row.active::before {
-  background: var(--bg-selected);
+@media (prefers-reduced-motion: no-preference) {
+  .surface {
+    transition:
+      opacity var(--duration-surface-enter-fade) linear,
+      scale var(--duration-surface-enter) var(--ease-spring-enter);
+  }
+
+  /* eslint-disable-next-line css/use-baseline -- WebView2 has it; an engine without it just skips the enter motion */
+  @starting-style {
+    .surface {
+      opacity: 0;
+      scale: var(--scale-from-surface);
+    }
+  }
+
+  .surface[data-state="closed"] {
+    opacity: 0;
+    scale: var(--scale-from-surface);
+    transition:
+      opacity var(--duration-surface-exit) var(--ease-spring-exit),
+      scale var(--duration-surface-exit) var(--ease-spring-exit);
+  }
+
+  .dialog {
+    transition:
+      opacity var(--duration-dialog) var(--ease-spring-dialog),
+      scale var(--duration-dialog) var(--ease-spring-dialog);
+  }
+
+  .dialog:not([data-state="open"]) {
+    scale: var(--scale-from-dialog);
+  }
+
+  .scrim {
+    transition: opacity var(--duration-scrim-enter) var(--ease-out-quad);
+  }
+
+  .scrim:not([data-state="open"]) {
+    transition-duration: var(--duration-scrim-exit);
+  }
+
+  /* eslint-disable-next-line css/use-baseline -- WebView2 has it; an engine without it just skips the enter motion */
+  @starting-style {
+    .dialog[data-state="open"] {
+      opacity: 0;
+      scale: var(--scale-from-dialog);
+    }
+
+    .scrim[data-state="open"] {
+      opacity: 0;
+    }
+  }
+
+  .collapse {
+    transition: grid-template-rows var(--duration-collapse) var(--ease-spring-collapse);
+  }
+
+  /* Visibility flips at the end of the way closed, and at the start of the way open. */
+  .collapse > * {
+    transition: visibility var(--duration-collapse);
+  }
+
+  .hoverable:not(:hover) {
+    transition: background-color var(--speed-fade-out) var(--ease-out-quad);
+  }
+
+  /* An engine without `linear()` takes the nearest cubic-bezier for the springs. */
+  /* eslint-disable-next-line pard/no-literal-motion -- a feature query names the function; it times nothing */
+  @supports not (transition-timing-function: linear(0, 1)) {
+    .surface,
+    .surface[data-state="closed"],
+    .dialog,
+    .collapse {
+      transition-timing-function: var(--ease-out-cubic);
+    }
+  }
 }
 
-.inbox-dot {
+/*
+ * Pills (docs/design.md › Pill): outlined and neutral; color only in an icon or in the dot that
+ * `.dotted` draws, colored by setting `color` on the pill's `::before`.
+ */
+.pill {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: var(--size-pill);
+  padding: 0 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  white-space: nowrap;
+}
+
+.pill.dotted::before {
+  content: "";
   flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;
+  background: currentColor;
 }
 
-.inbox-row.unread .inbox-dot {
-  background: var(--accent);
-}
-
-.inbox-text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.inbox-title,
-.inbox-detail {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.inbox-title {
-  color: var(--text-secondary);
-}
-
-.inbox-row.unread .inbox-title {
-  color: var(--text-primary);
-  font-weight: 500;
-}
-
-.inbox-detail {
-  font-size: 12px;
-}
-
-.inbox-date {
-  flex: none;
-  font-size: 12px;
+/* `:where` keeps a screen's own dot color stronger than this default. */
+:where(.pill.dotted)::before {
+  color: var(--text-muted);
 }

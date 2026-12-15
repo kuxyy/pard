@@ -5,11 +5,16 @@ import { applyFetched, loadStore, type ActionsRun } from "../store/store.ts";
 import type { ActionsJobView_Serialize, WorkflowDispatchSchemaView_Serialize } from "../ipc/bindings.ts";
 import {
   commandText,
+  defaultJobId,
   describeLogTail,
   dispatchSchemaFor,
+  filterRuns,
   formatElapsed,
+  NO_RUN_FILTERS,
   runControls,
+  runFacets,
   runsForFilter,
+  runSubtitle,
   validateDispatchInputs,
 } from "./actions.ts";
 
@@ -41,9 +46,9 @@ function run(id: number, fields: Partial<ActionsRun> = {}): ActionsRun {
   };
 }
 
-function job(conclusion: string | null): ActionsJobView_Serialize {
+function job(conclusion: string | null, id = "1"): ActionsJobView_Serialize {
   return {
-    id: "1",
+    id,
     run_id: "1",
     run_attempt: 1,
     repo: "kuxyy/pard",
@@ -158,4 +163,57 @@ test("a dispatch schema counts only for the exact repository, workflow and ref i
   assert.equal(dispatchSchemaFor(SCHEMA, repo, "other-workflow", gitRef), null);
   assert.equal(dispatchSchemaFor(SCHEMA, "kuxyy/other", workflowId, gitRef), null);
   assert.equal(dispatchSchemaFor(null, repo, workflowId, gitRef), null);
+});
+
+test("each filter of the bar narrows the runs, and they combine", () => {
+  const runs = [
+    run(1),
+    run(2, { workflow_id: "11", event: "pull_request", head_branch: "feat/a", actor_login: "ana" }),
+    run(3, { status: "in_progress", conclusion: null, event: "workflow_dispatch" }),
+    run(4, { conclusion: "failure", head_branch: "feat/a" }),
+    run(5, { conclusion: "cancelled", actor_login: "ana" }),
+    run(6, { status: "queued", conclusion: null }),
+    run(7, { conclusion: "skipped" }),
+  ];
+  const ids = (f: Partial<typeof NO_RUN_FILTERS>) => filterRuns(runs, { ...NO_RUN_FILTERS, ...f }).map((r) => r.id);
+  assert.deepEqual(ids({}), ["1", "2", "3", "4", "5", "6", "7"]);
+  assert.deepEqual(ids({ workflowId: "11" }), ["2"]);
+  assert.deepEqual(ids({ event: "pull_request" }), ["2"]);
+  assert.deepEqual(ids({ event: "workflow_dispatch" }), ["3"]);
+  assert.deepEqual(ids({ status: "in_progress" }), ["3"]);
+  assert.deepEqual(ids({ status: "queued" }), ["6"]);
+  assert.deepEqual(ids({ status: "success" }), ["1", "2"]);
+  assert.deepEqual(ids({ status: "failure" }), ["4"]);
+  assert.deepEqual(ids({ status: "cancelled" }), ["5"]);
+  assert.deepEqual(ids({ status: "skipped" }), ["7"]);
+  assert.deepEqual(ids({ branch: "feat/a" }), ["2", "4"]);
+  assert.deepEqual(ids({ actor: "ana" }), ["2", "5"]);
+  assert.deepEqual(ids({ branch: "feat/a", actor: "ana" }), ["2"]);
+  assert.deepEqual(runFacets(runs), {
+    events: ["pull_request", "push", "workflow_dispatch"],
+    branches: ["feat/a", "main"],
+    actors: ["ana", "kuxyy"],
+  });
+});
+
+test("a run's subtitle names the PR by head commit, then by branch, the pushed commit, or the event", () => {
+  const prs = [
+    { repo: "kuxyy/other", number: 1, head_oid: "abcdef1234567", head_ref_name: "main" },
+    { repo: "kuxyy/pard", number: 38, head_oid: "1111111", head_ref_name: "kuxyy/app-shell" },
+    { repo: "kuxyy/pard", number: 34, head_oid: "abcdef1234567", head_ref_name: "kuxyy/fast-idle-probes" },
+  ];
+  const pr = run(24, { event: "pull_request", head_branch: "kuxyy/app-shell" });
+  assert.deepEqual(runSubtitle(pr, prs), { lead: "CI #24", detail: "Pull request #34 by kuxyy" });
+  assert.deepEqual(runSubtitle({ ...pr, head_sha: "9999999" }, prs), { lead: "CI #24", detail: "Pull request #38 by kuxyy" });
+  assert.equal(runSubtitle({ ...pr, head_sha: "9999999", head_branch: "gone" }, prs).detail, "Pull request by kuxyy");
+  assert.deepEqual(runSubtitle(run(17, { head_sha: "d5d0fb4aaaa" }), prs), { lead: "CI #17", detail: "Commit d5d0fb4 pushed by kuxyy" });
+  assert.equal(runSubtitle(run(3, { event: "workflow_dispatch", attempt: 2 }), []).detail, "Manually run by kuxyy, attempt 2");
+  assert.equal(runSubtitle(run(3, { event: "release" }), []).detail, "Release by kuxyy");
+  assert.equal(runSubtitle(run(3, { run_number: null }), []).lead, "CI #3");
+});
+
+test("a run opens on its first failed job, else its first job", () => {
+  assert.equal(defaultJobId([job("success", "a"), job("failure", "b"), job("timed_out", "c")]), "b");
+  assert.equal(defaultJobId([job("success", "a"), job(null, "b")]), "a");
+  assert.equal(defaultJobId([]), null);
 });

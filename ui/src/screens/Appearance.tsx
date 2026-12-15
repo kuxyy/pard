@@ -9,24 +9,42 @@ import {
   type ChangeEvent,
   type CSSProperties,
   type KeyboardEvent,
+  type RefObject,
 } from "react";
-import { BUILT_IN_THEMES, COLOR_TOKENS, DEFAULT_THEME, type ColorToken, type ThemeFile } from "../themes/tokens.ts";
-import { isValidHex } from "../themes/contrast.ts";
+import { flushSync } from "react-dom";
+import { ALPHA_TOKENS, BUILT_IN_THEMES, COLOR_TOKENS, DEFAULT_THEME, type ColorToken, type ThemeFile } from "../themes/tokens.ts";
+import { isValidColor } from "../themes/contrast.ts";
 import {
   TOKEN_GROUPS,
   applyAppearance,
   applyLiveThemePreview,
   auditUserTheme,
-  duplicateTheme,
   formatFontStack,
   normalizeSystemFonts,
   parseThemeJson,
   resolveAppearance,
   themeToCssVars,
+  uniqueThemeName,
   type AppearanceView,
+  type CustomTheme,
   type UserThemeView,
 } from "../themes/appearance.ts";
+import {
+  colorAsHex,
+  duplicateDraft,
+  editDraft,
+  newDraft,
+  reattach,
+  savedTheme,
+  setColor,
+  setInputs,
+  setKind,
+  type ThemeDraft,
+} from "../themes/generator-editor.ts";
+import { useDialogPresence } from "./use-dialog-presence.ts";
 import "./Appearance.css";
+import { Select } from "./Select.tsx";
+import type { SelectGroup } from "./select-menu.ts";
 import { KeyHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
 import { pressed } from "../shortcuts/registry.ts";
@@ -48,52 +66,57 @@ export interface AppearanceProps {
 
 type ModalMode =
   | { kind: "main" }
-  | { kind: "edit"; originalName: string | null; fallback: ThemeFile; theme: UserThemeView }
+  | { kind: "edit"; originalName: string | null; fallback: ThemeFile; draft: ThemeDraft; advanced: boolean }
   | { kind: "import" };
 
 const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** The bundled choices of each font menu; the empty value is the default. */
+const BUNDLED_UI_FONTS = [
+  { value: "", label: "Inter (bundled default)" },
+  { value: "Geist Variable", label: "Geist" },
+];
+const BUNDLED_MONO_FONTS = [{ value: "", label: "Geist Mono (bundled default)" }];
+
+/** A font menu: the bundled fonts, then the installed ones. */
+function fontChoices(bundled: SelectGroup["options"], systemFonts: readonly string[]): SelectGroup[] {
+  const installed = systemFonts.filter((font) => !bundled.some((option) => option.value === font));
+  const groups = [{ label: "Bundled", options: bundled }];
+  if (installed.length === 0) return groups;
+  return [...groups, { label: "Installed system fonts", options: installed.map((font) => ({ value: font, label: font })) }];
+}
 
 function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
   if (!container) return [];
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (el) => el.offsetParent !== null || el === document.activeElement,
+    // A closed Advanced section is `inert`: its fields take no focus.
+    (el) => (el.offsetParent !== null || el === document.activeElement) && !el.closest("[inert]"),
   );
 }
 
 /**
  * Appearance settings modal (ADR-0009, docs/design.md).
- * Lets users pick among five built-in Ayu/Gruvbox themes, duplicate and edit all 28 semantic
- * tokens with live preview and safe cancel, import validated theme JSON, and choose UI and
- * mono fonts independently from bundled Geist or installed system fonts.
+ * Lets users pick among the built-in themes, make a theme with the generator or edit every
+ * semantic token with live preview and safe cancel, import validated theme JSON, and choose UI
+ * and mono fonts independently from the bundled fonts or installed system fonts.
  */
-export function Appearance({
-  open,
-  appearance,
-  systemFonts,
-  onSave,
-  onClose,
-  returnFocusTo,
-}: AppearanceProps) {
-  if (!open) return null;
-  return (
-    <OpenAppearance
-      appearance={appearance}
-      systemFonts={systemFonts}
-      onSave={onSave}
-      onClose={onClose}
-      returnFocusTo={returnFocusTo}
-    />
-  );
+export function Appearance({ open, ...props }: AppearanceProps) {
+  const dialogRef = useRef<HTMLElement>(null);
+  const { present, opening } = useDialogPresence(open, dialogRef);
+  if (!present) return null;
+  return <OpenAppearance key={opening} open={open} dialogRef={dialogRef} {...props} />;
 }
 
 function OpenAppearance({
+  open,
+  dialogRef,
   appearance,
   systemFonts,
   onSave,
   onClose,
   returnFocusTo,
-}: Omit<AppearanceProps, "open">) {
+}: AppearanceProps & { dialogRef: RefObject<HTMLElement | null> }) {
   // Snapshot the persisted appearance at open so Cancel/Esc/unmount always reverts cleanly.
   const [initialAppearance] = useState<AppearanceView>(() => appearance);
   const committedRef = useRef(false);
@@ -103,11 +126,7 @@ function OpenAppearance({
     theme: initialResolved.theme.name,
     ui_font: initialAppearance.ui_font,
     mono_font: initialAppearance.mono_font,
-    themes: initialResolved.validUserThemes.map((t) => ({
-      name: t.name,
-      kind: t.kind,
-      colors: { ...t.colors },
-    })),
+    themes: initialResolved.validUserThemes.map((t) => ({ ...t, colors: { ...t.colors } })),
   }));
 
   const [mode, setMode] = useState<ModalMode>({ kind: "main" });
@@ -116,7 +135,6 @@ function OpenAppearance({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const dialogRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const capturedFocusRef = useRef<HTMLElement | null>(null);
@@ -139,7 +157,7 @@ function OpenAppearance({
     );
     const focusables = getFocusableElements(dialogRef.current);
     (selectedThemeBtn ?? focusables[0] ?? closeButtonRef.current)?.focus();
-  }, [returnFocusTo]);
+  }, [dialogRef, returnFocusTo]);
 
   const restoreFocus = useCallback(() => {
     const target = returnFocusTo !== undefined ? returnFocusTo : capturedFocusRef.current;
@@ -151,7 +169,7 @@ function OpenAppearance({
   // Live preview: reflect draft or in-progress theme edits immediately on documentElement.
   useEffect(() => {
     if (mode.kind === "edit") {
-      applyLiveThemePreview(mode.theme, { ui_font: draft.ui_font, mono_font: draft.mono_font }, mode.fallback);
+      applyLiveThemePreview(mode.draft, { ui_font: draft.ui_font, mono_font: draft.mono_font }, mode.fallback);
     } else {
       applyAppearance(draft);
     }
@@ -175,6 +193,7 @@ function OpenAppearance({
 
   // Close on outside click.
   useLayoutEffect(() => {
+    if (!open) return;
     const onMouseDown = (e: MouseEvent) => {
       if (e.target instanceof Node && !dialogRef.current?.contains(e.target)) {
         cancelModal();
@@ -182,7 +201,7 @@ function OpenAppearance({
     };
     window.addEventListener("mousedown", onMouseDown);
     return () => window.removeEventListener("mousedown", onMouseDown);
-  }, [cancelModal]);
+  }, [cancelModal, dialogRef, open]);
 
   const handleSave = useCallback(async () => {
     if (saving) return;
@@ -203,28 +222,33 @@ function OpenAppearance({
 
   const existingCustomNames = useMemo(() => new Set(draft.themes.map((t) => t.name)), [draft.themes]);
 
+  const openEditor = useCallback((originalName: string | null, fallback: CustomTheme, themeDraft: ThemeDraft) => {
+    setTokenFilter("");
+    setMode({ kind: "edit", originalName, fallback, draft: themeDraft, advanced: false });
+  }, []);
+
   const openDuplicate = useCallback(
-    (source: ThemeFile) => {
-      const copy = duplicateTheme(source, existingCustomNames);
-      setTokenFilter("");
-      setMode({
-        kind: "edit",
-        originalName: null,
-        fallback: source,
-        theme: { name: copy.name, kind: copy.kind, colors: { ...copy.colors } },
-      });
+    (source: CustomTheme) => {
+      const name = uniqueThemeName(`${source.name} Copy`, existingCustomNames);
+      openEditor(null, source, duplicateDraft(source, name));
     },
-    [existingCustomNames],
+    [existingCustomNames, openEditor],
   );
 
-  const openEdit = useCallback((theme: ThemeFile) => {
-    setTokenFilter("");
-    setMode({
-      kind: "edit",
-      originalName: theme.name,
-      fallback: theme,
-      theme: { name: theme.name, kind: theme.kind, colors: { ...theme.colors } },
-    });
+  const openNew = () => {
+    const current = initialResolved.theme;
+    const kind = [...BUILT_IN_THEMES, ...draft.themes].find((t) => t.name === draft.theme)?.kind ?? current.kind;
+    openEditor(null, current, newDraft(uniqueThemeName("New theme", existingCustomNames), kind === "light" ? "light" : "dark"));
+  };
+
+  const openEdit = useCallback(
+    (theme: CustomTheme) => openEditor(theme.name, theme, editDraft(theme)),
+    [openEditor],
+  );
+
+  /** Applies one of generator-editor.ts's changes to the theme being edited. */
+  const change = useCallback((edit: (themeDraft: ThemeDraft) => ThemeDraft) => {
+    setMode((prev) => (prev.kind === "edit" ? { ...prev, draft: edit(prev.draft) } : prev));
   }, []);
 
   const deleteCustomTheme = useCallback((name: string) => {
@@ -241,8 +265,9 @@ function OpenAppearance({
   // Validate the currently edited theme (including duplicate custom name check).
   const editAudit = useMemo(() => {
     if (mode.kind !== "edit") return null;
-    const base = auditUserTheme(mode.theme);
-    const trimmed = mode.theme.name.trim();
+    const { name, kind, colors } = mode.draft;
+    const base = auditUserTheme({ name, kind, colors });
+    const trimmed = mode.draft.name.trim();
     const collidesOtherCustom = draft.themes.some(
       (t) => t.name.toLowerCase() === trimmed.toLowerCase() && t.name !== mode.originalName,
     );
@@ -271,15 +296,7 @@ function OpenAppearance({
 
   const applyEditedTheme = useCallback(() => {
     if (mode.kind !== "edit" || !editAudit?.valid) return;
-    const cleanedColors: Record<string, string> = {};
-    for (const token of COLOR_TOKENS) {
-      cleanedColors[token] = (mode.theme.colors[token] as string).toUpperCase();
-    }
-    const nextTheme: UserThemeView = {
-      name: mode.theme.name.trim(),
-      kind: mode.theme.kind,
-      colors: cleanedColors,
-    };
+    const nextTheme = savedTheme(mode.draft);
 
     setDraft((prev) => {
       const filtered = prev.themes.filter((t) => t.name !== mode.originalName && t.name !== nextTheme.name);
@@ -324,14 +341,19 @@ function OpenAppearance({
     e.target.value = "";
   }, []);
 
-  const focusTokenInput = useCallback((token: ColorToken) => {
-    const el = dialogRef.current?.querySelector<HTMLInputElement>(`[data-token-input="${CSS.escape(token)}"]`);
-    if (el) {
-      el.scrollIntoView({ block: "nearest" });
-      el.focus();
-      el.select();
-    }
-  }, []);
+  const focusTokenInput = useCallback(
+    (token: ColorToken) => {
+      // The field may be inside a closed Advanced section: open it before focusing.
+      flushSync(() => setMode((prev) => (prev.kind === "edit" ? { ...prev, advanced: true } : prev)));
+      const el = dialogRef.current?.querySelector<HTMLInputElement>(`[data-token-input="${CSS.escape(token)}"]`);
+      if (el) {
+        el.scrollIntoView({ block: "nearest" });
+        el.focus();
+        el.select();
+      }
+    },
+    [dialogRef],
+  );
 
   const onKeyDown = (e: KeyboardEvent) => {
     e.stopPropagation();
@@ -393,22 +415,15 @@ function OpenAppearance({
     [draft.ui_font, draft.mono_font],
   );
 
-  const filteredGroups = useMemo(() => {
-    const q = tokenFilter.trim().toLowerCase();
-    if (!q) return TOKEN_GROUPS;
-    return TOKEN_GROUPS.map((group) => ({
-      ...group,
-      tokens: group.tokens.filter(
-        (t) => t.token.toLowerCase().includes(q) || t.role.toLowerCase().includes(q) || group.label.toLowerCase().includes(q),
-      ),
-    })).filter((g) => g.tokens.length > 0);
-  }, [tokenFilter]);
-
   return (
-    <div className="appearance-backdrop">
+    <div className="appearance-layer" data-state={open ? "open" : "closed"}>
+      <div className="appearance-scrim scrim" data-state={open ? "open" : "closed"} />
       <section
         ref={dialogRef}
-        className="appearance-dialog"
+        className="appearance-dialog dialog"
+        data-state={open ? "open" : "closed"}
+        inert={!open}
+        aria-hidden={!open || undefined}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -419,7 +434,7 @@ function OpenAppearance({
             {mode.kind !== "main" && (
               <button
                 type="button"
-                className="appearance-icon-button"
+                className="appearance-icon-button hoverable"
                 aria-label="Back to appearance"
                 onClick={() => setMode({ kind: "main" })}
               >
@@ -444,7 +459,7 @@ function OpenAppearance({
           <button
             ref={closeButtonRef}
             type="button"
-            className="appearance-icon-button"
+            className="appearance-icon-button hoverable"
             aria-label="Close appearance settings"
             onClick={cancelModal}
           >
@@ -477,19 +492,24 @@ function OpenAppearance({
                   <div>
                     <h3 className="appearance-section-title">Theme</h3>
                     <span className="appearance-section-meta">
-                      Select a theme to preview live, or duplicate one to customize all 28 tokens.
+                      Select a theme to preview live, make a new one, or duplicate one to customize it.
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className="button secondary"
-                    onClick={() => {
-                      setImportText("");
-                      setMode({ kind: "import" });
-                    }}
-                  >
-                    Import JSON
-                  </button>
+                  <div className="appearance-section-actions">
+                    <button type="button" className="button secondary" onClick={openNew}>
+                      New theme
+                    </button>
+                    <button
+                      type="button"
+                      className="button secondary"
+                      onClick={() => {
+                        setImportText("");
+                        setMode({ kind: "import" });
+                      }}
+                    >
+                      Import JSON
+                    </button>
+                  </div>
                 </div>
 
                 <h4 className="appearance-subsection-title">Built-in themes</h4>
@@ -504,7 +524,7 @@ function OpenAppearance({
                       >
                         <button
                           type="button"
-                          className="appearance-theme-select"
+                          className="appearance-theme-select hoverable"
                           aria-pressed={selected}
                           onClick={() => setDraft((prev) => ({ ...prev, theme: theme.name }))}
                         >
@@ -520,7 +540,7 @@ function OpenAppearance({
                         <div className="appearance-theme-actions">
                           <button
                             type="button"
-                            className="appearance-card-action"
+                            className="appearance-card-action hoverable"
                             aria-label={`Duplicate ${theme.name}`}
                             onClick={() => openDuplicate(theme)}
                           >
@@ -538,10 +558,10 @@ function OpenAppearance({
                     <div className="appearance-theme-grid">
                       {draft.themes.map((theme) => {
                         const selected = draft.theme === theme.name;
-                        const asThemeFile: ThemeFile = {
-                          name: theme.name,
+                        const asThemeFile: CustomTheme = {
+                          ...theme,
                           kind: theme.kind === "light" ? "light" : "dark",
-                          colors: theme.colors,
+                          generator: theme.generator ?? undefined,
                         };
                         return (
                           <div
@@ -551,7 +571,7 @@ function OpenAppearance({
                           >
                             <button
                               type="button"
-                              className="appearance-theme-select"
+                              className="appearance-theme-select hoverable"
                               aria-pressed={selected}
                               onClick={() => setDraft((prev) => ({ ...prev, theme: theme.name }))}
                             >
@@ -567,7 +587,7 @@ function OpenAppearance({
                             <div className="appearance-theme-actions">
                               <button
                                 type="button"
-                                className="appearance-card-action"
+                                className="appearance-card-action hoverable"
                                 aria-label={`Duplicate ${theme.name}`}
                                 onClick={() => openDuplicate(asThemeFile)}
                               >
@@ -575,7 +595,7 @@ function OpenAppearance({
                               </button>
                               <button
                                 type="button"
-                                className="appearance-card-action"
+                                className="appearance-card-action hoverable"
                                 aria-label={`Edit ${theme.name}`}
                                 onClick={() => openEdit(asThemeFile)}
                               >
@@ -583,7 +603,7 @@ function OpenAppearance({
                               </button>
                               <button
                                 type="button"
-                                className="appearance-card-action danger"
+                                className="appearance-card-action danger hoverable"
                                 aria-label={`Delete ${theme.name}`}
                                 onClick={() => deleteCustomTheme(theme.name)}
                               >
@@ -603,7 +623,7 @@ function OpenAppearance({
                   <div>
                     <h3 className="appearance-section-title">Typography</h3>
                     <span className="appearance-section-meta">
-                      Choose UI and monospace fonts independently from bundled Geist or installed system fonts.
+                      Choose UI and monospace fonts independently from bundled or installed system fonts.
                     </span>
                   </div>
                 </div>
@@ -617,37 +637,20 @@ function OpenAppearance({
                       {draft.ui_font !== null && (
                         <button
                           type="button"
-                          className="appearance-card-action"
+                          className="appearance-card-action hoverable"
                           onClick={() => setDraft((prev) => ({ ...prev, ui_font: null }))}
                         >
-                          Reset to Geist
+                          Reset to Inter
                         </button>
                       )}
                     </div>
-                    <select
+                    <Select
                       id={`${baseId}-ui-font`}
                       className="appearance-select"
                       value={draft.ui_font ?? ""}
-                      onChange={(e) =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          ui_font: e.target.value === "" ? null : e.target.value,
-                        }))
-                      }
-                    >
-                      <optgroup label="Bundled">
-                        <option value="">Geist (bundled default)</option>
-                      </optgroup>
-                      {uiFontOptions.length > 0 && (
-                        <optgroup label="Installed system fonts">
-                          {uiFontOptions.map((font) => (
-                            <option key={font} value={font}>
-                              {font}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
+                      onChange={(value) => setDraft((prev) => ({ ...prev, ui_font: value === "" ? null : value }))}
+                      options={fontChoices(BUNDLED_UI_FONTS, uiFontOptions)}
+                    />
                   </div>
 
                   <div className="appearance-font-field">
@@ -658,48 +661,33 @@ function OpenAppearance({
                       {draft.mono_font !== null && (
                         <button
                           type="button"
-                          className="appearance-card-action"
+                          className="appearance-card-action hoverable"
                           onClick={() => setDraft((prev) => ({ ...prev, mono_font: null }))}
                         >
                           Reset to Geist Mono
                         </button>
                       )}
                     </div>
-                    <select
+                    <Select
                       id={`${baseId}-mono-font`}
                       className="appearance-select"
                       value={draft.mono_font ?? ""}
-                      onChange={(e) =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          mono_font: e.target.value === "" ? null : e.target.value,
-                        }))
-                      }
-                    >
-                      <optgroup label="Bundled">
-                        <option value="">Geist Mono (bundled default)</option>
-                      </optgroup>
-                      {monoFontOptions.length > 0 && (
-                        <optgroup label="Installed system fonts">
-                          {monoFontOptions.map((font) => (
-                            <option key={font} value={font}>
-                              {font}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
+                      onChange={(value) => setDraft((prev) => ({ ...prev, mono_font: value === "" ? null : value }))}
+                      options={fontChoices(BUNDLED_MONO_FONTS, monoFontOptions)}
+                    />
                   </div>
                 </div>
 
                 <div className="appearance-specimen" style={specimenStyle} aria-label="Font specimen">
                   <div className="appearance-specimen-row">
-                    <span className="appearance-specimen-key">pard#142</span>
+                    <span className="appearance-specimen-key id">pard#142</span>
                     <span className="appearance-specimen-title">
                       Fix rate-limit backoff in sync scheduler
                     </span>
                   </div>
-                  <span className="appearance-specimen-meta">14ms · a8f3c1e</span>
+                  <span className="appearance-specimen-meta">
+                    14ms · <span className="sha">a8f3c1e</span>
+                  </span>
                 </div>
               </section>
             </>
@@ -720,14 +708,11 @@ function OpenAppearance({
                         ? "appearance-text-input invalid"
                         : "appearance-text-input"
                     }
-                    value={mode.theme.name}
-                    onChange={(e) =>
-                      setMode((prev) =>
-                        prev.kind === "edit"
-                          ? { ...prev, theme: { ...prev.theme, name: e.target.value } }
-                          : prev,
-                      )
-                    }
+                    value={mode.draft.name}
+                    onChange={(e) => {
+                      const name = e.target.value;
+                      change((themeDraft) => ({ ...themeDraft, name }));
+                    }}
                   />
                 </div>
 
@@ -736,34 +721,21 @@ function OpenAppearance({
                     Mode
                   </span>
                   <div className="appearance-segmented" role="group" aria-labelledby={`${baseId}-kind-label`}>
-                    <button
-                      type="button"
-                      className={mode.theme.kind === "dark" ? "appearance-segment active" : "appearance-segment"}
-                      aria-pressed={mode.theme.kind === "dark"}
-                      onClick={() =>
-                        setMode((prev) =>
-                          prev.kind === "edit" ? { ...prev, theme: { ...prev.theme, kind: "dark" } } : prev,
-                        )
-                      }
-                    >
-                      Dark
-                    </button>
-                    <button
-                      type="button"
-                      className={mode.theme.kind === "light" ? "appearance-segment active" : "appearance-segment"}
-                      aria-pressed={mode.theme.kind === "light"}
-                      onClick={() =>
-                        setMode((prev) =>
-                          prev.kind === "edit" ? { ...prev, theme: { ...prev.theme, kind: "light" } } : prev,
-                        )
-                      }
-                    >
-                      Light
-                    </button>
+                    {(["dark", "light"] as const).map((kind) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        className={mode.draft.kind === kind ? "appearance-segment active" : "appearance-segment"}
+                        aria-pressed={mode.draft.kind === kind}
+                        onClick={() => change((themeDraft) => setKind(themeDraft, kind))}
+                      >
+                        {kind === "dark" ? "Dark" : "Light"}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                <ThemeMiniPreview theme={mode.theme} fallback={mode.fallback} />
+                <ThemeMiniPreview theme={mode.draft} fallback={mode.fallback} />
               </div>
 
               <div
@@ -774,7 +746,7 @@ function OpenAppearance({
                   {editAudit.valid ? (
                     <>
                       <CheckIcon />
-                      <span>All 28 tokens valid and WCAG AA contrast checks pass.</span>
+                      <span>All {COLOR_TOKENS.length} tokens valid and WCAG AA contrast checks pass.</span>
                     </>
                   ) : (
                     <span>
@@ -805,93 +777,81 @@ function OpenAppearance({
                 )}
               </div>
 
-              <div className="appearance-token-toolbar">
-                <span className="appearance-section-meta">
-                  Editing all {COLOR_TOKENS.length} semantic color tokens
-                </span>
-                <input
-                  type="text"
-                  className="appearance-text-input appearance-token-filter"
-                  aria-label="Filter tokens"
-                  placeholder="Filter tokens…"
-                  value={tokenFilter}
-                  onChange={(e) => setTokenFilter(e.target.value)}
-                />
-              </div>
-
-              <div className="appearance-token-groups">
-                {filteredGroups.map((group) => (
-                  <div key={group.id} className="appearance-token-group">
-                    <h3 className="appearance-section-title">{group.label}</h3>
-                    <div className="appearance-token-grid">
-                      {group.tokens.map(({ token, role }) => {
-                        const rawVal = mode.theme.colors[token] ?? "";
-                        const validHex = isValidHex(rawVal);
-                        const swatchVal = validHex ? rawVal : (mode.fallback.colors[token] ?? DEFAULT_THEME.colors[token] ?? "");
-                        const isInvalid = !validHex || invalidEditTokens.has(token);
-                        return (
-                          <div
-                            key={token}
-                            className={isInvalid ? "appearance-token-row invalid" : "appearance-token-row"}
-                          >
-                            <input
-                              type="color"
-                              className="appearance-swatch"
-                              aria-label={`${token} color picker`}
-                              value={swatchVal}
-                              onChange={(e) => {
-                                const nextHex = e.target.value.toUpperCase();
-                                setMode((prev) =>
-                                  prev.kind === "edit"
-                                    ? {
-                                        ...prev,
-                                        theme: {
-                                          ...prev.theme,
-                                          colors: { ...prev.theme.colors, [token]: nextHex },
-                                        },
-                                      }
-                                    : prev,
-                                );
-                              }}
-                            />
-                            <div className="appearance-token-info">
-                              <span className="appearance-token-name">{token}</span>
-                              <span className="appearance-token-role">{role}</span>
-                            </div>
-                            <input
-                              type="text"
-                              data-token-input={token}
-                              className={isInvalid ? "appearance-hex-input invalid" : "appearance-hex-input"}
-                              aria-label={`${token} hex value`}
-                              aria-invalid={isInvalid || undefined}
-                              value={rawVal}
-                              maxLength={7}
-                              onChange={(e) => {
-                                const nextHex = e.target.value;
-                                setMode((prev) =>
-                                  prev.kind === "edit"
-                                    ? {
-                                        ...prev,
-                                        theme: {
-                                          ...prev.theme,
-                                          colors: { ...prev.theme.colors, [token]: nextHex },
-                                        },
-                                      }
-                                    : prev,
-                                );
-                              }}
-                            />
-                          </div>
-                        );
-                      })}
+              {mode.draft.generator && (
+                <>
+                  <section className="appearance-section" aria-label="Generator">
+                    <div className="appearance-generator-grid">
+                      <ColorInputField
+                        label="Base color"
+                        value={colorAsHex(mode.draft.generator.base)}
+                        disabled={mode.draft.detached}
+                        onPick={(base) => change((themeDraft) => setInputs(themeDraft, { base }))}
+                      />
+                      <ColorInputField
+                        label="Accent color"
+                        value={colorAsHex(mode.draft.generator.accent)}
+                        disabled={mode.draft.detached}
+                        onPick={(accent) => change((themeDraft) => setInputs(themeDraft, { accent }))}
+                      />
+                      <div className="appearance-input-group">
+                        <label htmlFor={`${baseId}-contrast`} className="appearance-label">
+                          Contrast <span className="appearance-contrast-value num">{mode.draft.generator.contrast}</span>
+                        </label>
+                        <input
+                          id={`${baseId}-contrast`}
+                          type="range"
+                          className="appearance-range"
+                          min={0}
+                          max={100}
+                          step={1}
+                          disabled={mode.draft.detached}
+                          value={mode.draft.generator.contrast}
+                          onChange={(e) => {
+                            const contrast = Number(e.target.value);
+                            change((themeDraft) => setInputs(themeDraft, { contrast }));
+                          }}
+                        />
+                      </div>
                     </div>
-                  </div>
-                ))}
-                {filteredGroups.length === 0 && (
-                  <span className="appearance-section-meta">
-                    No tokens match “{tokenFilter.trim()}”. Clear the filter to see all 28 tokens.
-                  </span>
-                )}
+                    {mode.draft.detached ? (
+                      <div className="appearance-detached" role="status">
+                        <span>
+                          You edited a color by hand, so this theme is detached from the generator: saving drops its
+                          base, accent and contrast.
+                        </span>
+                        <button type="button" className="button secondary" onClick={() => change(reattach)}>
+                          Use the generator again
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="appearance-section-meta">
+                        The base is kept very dark or very light and near neutral, so text stays readable.
+                      </span>
+                    )}
+                  </section>
+
+                  <button
+                    type="button"
+                    className="appearance-card-action appearance-advanced hoverable"
+                    aria-expanded={mode.advanced}
+                    onClick={() => setMode({ ...mode, advanced: !mode.advanced })}
+                  >
+                    Advanced
+                  </button>
+                </>
+              )}
+
+              <div className="collapse" data-state={mode.draft.generator === null || mode.advanced ? "open" : "closed"}>
+                <div className="appearance-tokens" inert={mode.draft.generator !== null && !mode.advanced}>
+                  <TokenEditor
+                    draft={mode.draft}
+                    fallback={mode.fallback}
+                    invalid={invalidEditTokens}
+                    filter={tokenFilter}
+                    onFilter={setTokenFilter}
+                    onColor={(token, value) => change((themeDraft) => setColor(themeDraft, token, value))}
+                  />
+                </div>
               </div>
             </>
           )}
@@ -917,7 +877,7 @@ function OpenAppearance({
                   Choose JSON file…
                 </button>
                 <span className="appearance-section-meta">
-                  Requires name, kind (&quot;light&quot; or &quot;dark&quot;), all 28 #RRGGBB tokens, and WCAG AA contrast.
+                  Requires name, kind (&quot;light&quot; or &quot;dark&quot;), all {COLOR_TOKENS.length} hex color tokens, and WCAG AA contrast.
                 </span>
               </div>
 
@@ -927,7 +887,7 @@ function OpenAppearance({
                 </label>
                 <textarea
                   id={`${baseId}-import-json`}
-                  className="appearance-json-area"
+                  className="appearance-json-area code-block"
                   placeholder='{"name": "My Theme", "kind": "dark", "colors": { "bg/app": "...", ... }}'
                   value={importText}
                   onChange={(e) => setImportText(e.target.value)}
@@ -963,7 +923,7 @@ function OpenAppearance({
                     <span className="appearance-section-meta">
                       {draft.themes.some((t) => t.name.toLowerCase() === importResult.theme.name.toLowerCase())
                         ? "Valid theme. Importing will replace your existing custom theme with this name."
-                        : "Valid theme. All 28 tokens present and WCAG AA contrast checks pass."}
+                        : `Valid theme. All ${COLOR_TOKENS.length} tokens present and WCAG AA contrast checks pass.`}
                     </span>
                   </div>
                 </div>
@@ -980,7 +940,7 @@ function OpenAppearance({
                 hint(mode.kind === "main" ? "save" : mode.kind === "edit" ? "apply" : "import", "appearance.save"),
               ]}
               className="appearance-footer-hint"
-              chipClassName="appearance-key"
+              chipClassName="key"
             />
           </div>
 
@@ -1044,6 +1004,148 @@ function OpenAppearance({
   );
 }
 
+/** One generator color: the OS picker and the same value as `#RRGGBB`, typed. */
+function ColorInputField({
+  label,
+  value,
+  disabled,
+  onPick,
+}: {
+  label: string;
+  value: string;
+  disabled: boolean;
+  onPick: (hex: string) => void;
+}) {
+  // The typed text may be half written; it follows the value when a control changes that.
+  const [typed, setTyped] = useState({ value, text: value });
+  if (typed.value !== value) setTyped({ value, text: value });
+  const valid = /^#[0-9a-f]{6}$/i.test(typed.text);
+  return (
+    <div className="appearance-input-group">
+      <span className="appearance-label">{label}</span>
+      <div className="appearance-color-field">
+        <input
+          type="color"
+          className="appearance-swatch"
+          aria-label={`${label} picker`}
+          disabled={disabled}
+          value={value}
+          onChange={(e) => onPick(e.target.value.toUpperCase())}
+        />
+        <input
+          type="text"
+          className={valid ? "appearance-hex-input code" : "appearance-hex-input code invalid"}
+          aria-label={`${label} hex value`}
+          aria-invalid={!valid || undefined}
+          disabled={disabled}
+          maxLength={7}
+          value={typed.text}
+          onChange={(e) => {
+            const text = e.target.value;
+            setTyped({ value, text });
+            if (/^#[0-9a-f]{6}$/i.test(text)) onPick(text.toUpperCase());
+          }}
+          onBlur={() => setTyped({ value, text: value })}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** The color by color editor: every semantic token, grouped, with its picker and hex value. */
+function TokenEditor({
+  draft,
+  fallback,
+  invalid,
+  filter,
+  onFilter,
+  onColor,
+}: {
+  draft: ThemeDraft;
+  fallback: ThemeFile;
+  invalid: ReadonlySet<ColorToken>;
+  filter: string;
+  onFilter: (filter: string) => void;
+  onColor: (token: ColorToken, value: string) => void;
+}) {
+  const groups = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return TOKEN_GROUPS;
+    return TOKEN_GROUPS.map((group) => ({
+      ...group,
+      tokens: group.tokens.filter(
+        (t) => t.token.toLowerCase().includes(q) || t.role.toLowerCase().includes(q) || group.label.toLowerCase().includes(q),
+      ),
+    })).filter((g) => g.tokens.length > 0);
+  }, [filter]);
+
+  return (
+    <>
+      <div className="appearance-token-toolbar">
+        <span className="appearance-section-meta">Editing all {COLOR_TOKENS.length} semantic color tokens</span>
+        <input
+          type="text"
+          className="appearance-text-input appearance-token-filter"
+          aria-label="Filter tokens"
+          placeholder="Filter tokens…"
+          value={filter}
+          onChange={(e) => onFilter(e.target.value)}
+        />
+      </div>
+
+      <div className="appearance-token-groups">
+        {groups.map((group) => (
+          <div key={group.id} className="appearance-token-group">
+            <h3 className="appearance-section-title">{group.label}</h3>
+            <div className="appearance-token-grid">
+              {group.tokens.map(({ token, role }) => {
+                const rawVal = draft.colors[token] ?? "";
+                const validHex = isValidColor(token, rawVal);
+                const alpha = ALPHA_TOKENS.has(token);
+                const swatchVal = validHex ? rawVal : (fallback.colors[token] ?? DEFAULT_THEME.colors[token] ?? "");
+                const isInvalid = !validHex || invalid.has(token);
+                return (
+                  <div key={token} className="appearance-token-row">
+                    <input
+                      type="color"
+                      className="appearance-swatch"
+                      aria-label={`${token} color picker`}
+                      value={swatchVal.slice(0, 7)}
+                      // The OS picker has no alpha: keep the one the value had.
+                      onChange={(e) =>
+                        onColor(token, (e.target.value + (alpha ? swatchVal.slice(7) : "")).toUpperCase())
+                      }
+                    />
+                    <div className="appearance-token-info">
+                      <span className="appearance-token-name code">{token}</span>
+                      <span className="appearance-token-role">{role}</span>
+                    </div>
+                    <input
+                      type="text"
+                      data-token-input={token}
+                      className={isInvalid ? "appearance-hex-input code invalid" : "appearance-hex-input code"}
+                      aria-label={`${token} hex value`}
+                      aria-invalid={isInvalid || undefined}
+                      value={rawVal}
+                      maxLength={alpha ? 9 : 7}
+                      onChange={(e) => onColor(token, e.target.value)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+        {groups.length === 0 && (
+          <span className="appearance-section-meta">
+            No tokens match “{filter.trim()}”. Clear the filter to see all {COLOR_TOKENS.length} tokens.
+          </span>
+        )}
+      </div>
+    </>
+  );
+}
+
 /** Miniature app preview rendered purely from the theme's own semantic token variables. */
 function ThemeMiniPreview({ theme, fallback }: { theme: Pick<UserThemeView, "colors">; fallback?: ThemeFile }) {
   const vars = useMemo(() => themeToCssVars(theme, fallback) as CSSProperties, [theme, fallback]);
@@ -1058,7 +1160,7 @@ function ThemeMiniPreview({ theme, fallback }: { theme: Pick<UserThemeView, "col
       <div className="appearance-mini-main">
         <div className="appearance-mini-head">
           <span className="appearance-mini-title" />
-          <span className="appearance-mini-cta">New</span>
+          <span className="appearance-mini-cta" />
         </div>
         <div className="appearance-mini-row selected">
           <span className="appearance-mini-dot progress" />

@@ -21,7 +21,7 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 | [ADR-0006: The UI reads from an in-memory store, patched by engine events](0006-ui-reads-from-memory.md) | Accepted (2026-12-08) | 2026-12-10 |
 | [ADR-0007: Documents are Markdown files in the repository, edited in a rich editor](0007-documents-as-markdown-in-repo.md) | Accepted (2026-12-09) | 2026-12-09 |
 | [ADR-0008: A passive engine behind a small facade, and a Replica that overlays pending mutations](0008-engine-facade-and-replica.md) | Accepted (2026-12-09) | 2026-12-12 |
-| [ADR-0009: Our own visual identity, with themes, user-chosen fonts and the Geist typeface](0009-visual-identity-and-themes.md) | Accepted (2026-12-09) | — |
+| [ADR-0009: Our own visual identity, with generated themes, design tokens and user-chosen fonts](0009-visual-identity-and-themes.md) | Accepted (2026-12-09) | 2026-12-14 |
 | [ADR-0010: Open source under AGPL-3.0-only](0010-open-source-agpl.md) | Accepted (2026-12-09) | 2026-12-12 |
 | [ADR-0011: The Project is the home of the workflow, and pard adds open issues to it](0011-project-is-the-home-of-the-workflow.md) | Accepted (2026-12-10) | 2026-12-12 |
 
@@ -43,5 +43,7 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 | 2026-12-09 | The UI uses npm, and TypeScript stays on 6.0 until `typescript-eslint` supports TypeScript 7. | [AGENTS.md](../../AGENTS.md#commands) |
 | 2026-12-09 | The repository is named `kuxyy/pard` and written in English; agents talk to the owner in Brazilian Portuguese keeping technical terms in English. | [AGENTS.md](../../AGENTS.md) |
 | 2026-12-09 | The design has its own visual identity; the Figma Community kit is only a reference for structure and measurements. | [design.md](../design.md) |
+| 2026-12-14 | A custom theme keeps the theme generator's inputs (base, accent, contrast) next to its colors. The UI computes the colors and the engine only stores both; editing a color by hand drops the inputs. | [design.md](../design.md#themes) |
+| 2026-12-14 | Issue and pull request rows open one generic context menu (right click, `Shift+F10` or the menu key) whose entries are pure functions per row kind; its actions are the same writes as the keyboard's, plus open on GitHub and copy. | [design.md](../design.md#component-measurements) |
 | 2026-12-12 | A Project filter scopes workflow edits across the list, board and detail. Bulk changes match option names first and use semantic mappings only when unique. | [PRD](../prd.md#keyboard) |
 | 2026-12-12 | M7 owns shared check and job references. M8 consumes engine transitions for local alerts. M9 and M10 supply their own transitions without adding Inbox polls. | [Implementation contracts](../roadmap/README.md#implementation-contracts-for-milestones-710) |

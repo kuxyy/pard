@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { AVATAR, calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, projectView, snap } from "./tauri-mock.ts";
+import { expectOptions, pickOption } from "./select.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -164,11 +165,11 @@ test("/ focuses the text filter, letters type there, and Esc clears it, then lea
 test("the label and priority menus filter the list", async ({ page }) => {
   await withSnapshot(page, SMALL, ["PVT_roadmap", "PVT_other"]);
   await page.goto("/");
-  await page.getByRole("combobox", { name: "Filter by label" }).selectOption("bug");
+  await pickOption(page.getByRole("combobox", { name: "Filter by label" }), "bug");
   await expect.poll(() => rowTexts(page)).toEqual(["[In progress1]", "kuxyy/pard#1"]);
-  await page.getByRole("combobox", { name: "Filter by label" }).selectOption("Any label");
+  await pickOption(page.getByRole("combobox", { name: "Filter by label" }), "Any label");
   const priority = page.getByRole("combobox", { name: "Filter by priority" });
-  await priority.selectOption("No priority");
+  await pickOption(priority, "No priority");
   await expect.poll(() => rowTexts(page)).toEqual([
     "[Done1]",
     "kuxyy/pard#6",
@@ -205,6 +206,8 @@ test("the Display menu switches the priority icons between lines and bars and ke
   await page.getByRole("button", { name: "Display" }).focus();
   await page.keyboard.press("Enter");
   const menu = page.getByRole("menu", { name: "Display" });
+  // It hangs from the button's right edge, so it grows from that corner (screens/DisplayMenu.css).
+  await expect(menu).toHaveCSS("transform-origin", "210px 0px");
   await expect(menu.getByRole("menuitemradio", { name: "Bars" })).toHaveAttribute("aria-checked", "true");
   await expect(menu.getByRole("menuitemradio", { name: "Bars" })).toBeFocused();
   await snap(page, "test-results/display-menu.png");
@@ -323,12 +326,12 @@ test("a Project's mapping drives the list: its Status order, Prioridade icons, t
   await expect(row("acme/elsewhere#9")).toHaveAttribute("aria-setsize", "5");
   await expect(row("acme/elsewhere#9").locator(".priority-icon")).toHaveClass(/medium/);
 
-  // Assignees: 14 px avatars after the date, the initial without a picture; the row stays 44 px.
+  // Assignees: avatars of `--size-avatar` before the date, the initial without a picture; the row stays 44 px.
   const avatars = row("kuxyy/pard#1").getByLabel("Assigned to octocat, kuxyy");
   await expect(avatars.locator("img.avatar")).toHaveAttribute("src", AVATAR);
   await expect(avatars.locator(".avatar-initial")).toHaveText("K");
-  expect((await avatars.locator(".avatar").first().boundingBox())?.width).toBe(14);
-  expect((await avatars.locator(".avatar").first().boundingBox())?.height).toBe(14);
+  expect((await avatars.locator(".avatar").first().boundingBox())?.width).toBe(18);
+  expect((await avatars.locator(".avatar").first().boundingBox())?.height).toBe(18);
   expect((await row("kuxyy/pard#1").boundingBox())?.height).toBe(44);
   await expect(row("kuxyy/pard#3").getByLabel("Assigned to hubot")).toHaveText("H");
   await expect(row("kuxyy/pard#2").locator(".row-assignees")).toHaveCount(0);
@@ -336,19 +339,19 @@ test("a Project's mapping drives the list: its Status order, Prioridade icons, t
 
   // The cycle menu lists the Project's iterations in order, and filters.
   const cycle = page.getByRole("combobox", { name: "Filter by cycle" });
-  await expect(cycle.locator("option")).toHaveText(["Any cycle", "No cycle", "Ciclo 1", "Ciclo 2"]);
-  await cycle.selectOption("Ciclo 1");
+  await expectOptions(cycle, ["Any cycle", "No cycle", "Ciclo 1", "Ciclo 2"]);
+  await pickOption(cycle, "Ciclo 1");
   await expect.poll(() => rowTexts(page)).toEqual(["[Doing1]", "kuxyy/pard#2", "[Shipped1]", "kuxyy/pard#4"]);
-  await cycle.selectOption("No cycle");
+  await pickOption(cycle, "No cycle");
   await expect.poll(() => rowTexts(page)).toEqual(["[Doing1]", "acme/elsewhere#9", "[Backlog1]", "kuxyy/pard#3"]);
   // Esc gives the keys back to the list.
   await cycle.focus();
   await page.keyboard.press("Escape");
   await expect(issues(page)).toBeFocused();
-  await cycle.selectOption("Any cycle");
+  await pickOption(cycle, "Any cycle");
   await expect(page.getByText("5", { exact: true })).toBeVisible();
   // The priority menu offers the Portuguese values from urgent down.
-  await expect(page.getByRole("combobox", { name: "Filter by priority" }).locator("option")).toHaveText([
+  await expectOptions(page.getByRole("combobox", { name: "Filter by priority" }), [
     "Any priority",
     "No priority",
     "Urgente",
@@ -356,4 +359,276 @@ test("a Project's mapping drives the list: its Status order, Prioridade icons, t
     "Média",
     "Baixa",
   ]);
+});
+
+/** A pull request of kuxyy/pard as `snapshot` returns it. */
+function prView(number: number, extra: Record<string, unknown> = {}) {
+  return {
+    node_id: `PR_${number}`,
+    repo: "kuxyy/pard",
+    repo_id: "R_pard",
+    number,
+    title: `PR ${number}`,
+    author: { login: "octo-agent[bot]", avatar_url: "", is_bot: true },
+    labels: [],
+    state: "open",
+    is_draft: false,
+    head_oid: `sha${number}0000000`,
+    head_ref_name: `agent/pr-${number}`,
+    head_ref_id: `REF_${number}`,
+    head_repo: "kuxyy/pard",
+    head_repo_id: "R_pard",
+    base_ref_name: "main",
+    is_head_default_branch: false,
+    head_branch_deleted: false,
+    default_merge_method: "Squash",
+    review_decision: "review_required",
+    requested_reviewers: [],
+    check_rollup: "success",
+    merge_eligibility: "mergeable",
+    group: "WaitingForReview",
+    closing_issue_ids: [] as string[],
+    url: `https://github.com/kuxyy/pard/pull/${number}`,
+    created_at: "2026-12-08T10:00:00Z",
+    updated_at: "2026-12-08T11:00:00Z",
+    merged_at: null,
+    closed_at: null,
+    write: null,
+    ...extra,
+  };
+}
+
+const COLUMNS = {
+  issues: [
+    {
+      ...issueView(1, "Bots: one owner for the staging push, without a shared worktree"),
+      labels: [
+        { name: "Hub", color: "8b949e" },
+        { name: "Improvement", color: "3b82f6" },
+        { name: "Bug", color: "not-a-color" },
+        { name: "Docs", color: "0075ca" },
+      ],
+      assignees: [{ login: "octocat", avatar_url: AVATAR }],
+      updated_at: "2026-12-09T12:00:00Z",
+    },
+    { ...issueView(2, "Agents: one place for delivery status"), updated_at: "2026-12-08T12:00:00Z" },
+    { ...issueView(3, "Hub: rebuild the screen when the build is stale"), updated_at: "2026-12-07T12:00:00Z" },
+  ],
+  project_items: [
+    itemView(1, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
+    itemView(2, "PVT_roadmap", { Status: "Todo" }),
+    itemView(3, "PVT_roadmap", { Status: "In progress", Priority: "P0" }),
+  ],
+  projects: [
+    projectView("PVT_roadmap", "Roadmap", {
+      status: [
+        ["Todo", "Todo"],
+        ["In progress", "InProgress"],
+      ],
+    }),
+  ],
+  pull_requests: [
+    prView(31, { title: "Move the staging push to one owner", closing_issue_ids: ["I_1"] }),
+    prView(33, { state: "merged", group: null, closing_issue_ids: ["I_1"], merged_at: "2026-12-09T00:00:00Z" }),
+    prView(14, { is_draft: true, closing_issue_ids: ["I_3"] }),
+  ],
+};
+
+test("a row shows priority, key, status, title, labels, linked PR, Project, assignee and date, in that order", async ({
+  page,
+}) => {
+  await withSnapshot(page, COLUMNS);
+  await page.goto("/");
+  const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
+  await expect(row).toBeVisible();
+
+  const columns = [
+    ".priority-marker",
+    ".issue-number",
+    ".row-status",
+    ".issue-title",
+    ".row-label",
+    ".row-pr",
+    ".row-project",
+    ".row-assignees",
+    ".issue-date",
+  ];
+  const lefts: number[] = [];
+  for (const column of columns) {
+    const box = await row.locator(column).first().boundingBox();
+    expect(box, column).not.toBeNull();
+    lefts.push(box?.x ?? 0);
+  }
+  expect(lefts).toEqual([...lefts].sort((a, b) => a - b));
+  // The date ends the row, at its right edge.
+  const rowBox = await row.boundingBox();
+  const dateBox = await row.locator(".issue-date").boundingBox();
+  expect((rowBox?.x ?? 0) + (rowBox?.width ?? 0) - ((dateBox?.x ?? 0) + (dateBox?.width ?? 0))).toBeLessThanOrEqual(13);
+
+  // Every row has its status icon, in its group's tone.
+  await expect(row.locator(".row-status .status-icon")).toHaveClass(/todo/);
+  await expect(issues(page).locator('[data-key="kuxyy/pard#3"] .row-status .status-icon')).toHaveClass(/in-progress/);
+  // Three label pills, the rest counted; a color that is not a hex code falls back to a token.
+  await expect(row.locator(".row-label")).toHaveText(["Hub", "Improvement", "Bug"]);
+  await expect(row.locator(".row-label-more")).toHaveText("+1");
+  await expect(row.locator(".row-label .label-dot").nth(2)).toHaveAttribute("style", /var\(--text-muted\)/);
+  // The open PR first, the merged one counted; a draft PR shows as a draft.
+  await expect(row.locator(".row-pr")).toContainText("#31");
+  await expect(row.locator(".row-pr")).toContainText("+1");
+  await expect(row.locator(".row-pr .pr-state-icon")).toHaveClass(/pr-state-open/);
+  await expect(issues(page).locator('[data-key="kuxyy/pard#3"] .row-pr .pr-state-icon')).toHaveClass(/pr-state-draft/);
+  await expect(issues(page).locator('[data-key="kuxyy/pard#2"] .row-pr')).toHaveCount(0);
+  // The Project shows even with a single Project chosen.
+  await expect(row.locator(".row-project")).toHaveText("Roadmap");
+  await expect(row).toContainText("Dec 9");
+  expect((await row.boundingBox())?.height).toBe(44);
+  await snap(page, "test-results/issue-list-columns.png");
+});
+
+/** The text of the pill painted at a point. */
+const pillAt = (page: Page, x: number, y: number) =>
+  page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest(".row-pill")?.textContent, [x, y] as const);
+
+const boxOf = async (locator: Locator) => {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error("not on screen");
+  return box;
+};
+
+test("a merged linked PR is drawn in the purple token, a closed one in the danger token", async ({ page }) => {
+  await withSnapshot(page, {
+    ...COLUMNS,
+    pull_requests: [
+      prView(33, { state: "merged", group: null, closing_issue_ids: ["I_1"], merged_at: "2026-12-09T00:00:00Z" }),
+      prView(34, { state: "closed", group: null, closing_issue_ids: ["I_3"], closed_at: "2026-12-09T00:00:00Z" }),
+    ],
+  });
+  await page.goto("/");
+  const icon = (number: number) => issues(page).locator(`[data-key="kuxyy/pard#${number}"] .row-pr .pr-state-icon`);
+  const token = (name: string) =>
+    page.evaluate((name) => {
+      const probe = document.body.appendChild(document.createElement("span"));
+      probe.style.color = `var(${name})`;
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    }, name);
+  expect(await token("--pr-merged")).not.toBe(await token("--accent"));
+  await expect(icon(1)).toHaveCSS("color", await token("--pr-merged"));
+  await expect(icon(3)).toHaveCSS("color", await token("--danger"));
+});
+
+test("stacked labels spread over the title while hovered, without moving it, and close again", async ({ page }) => {
+  await withSnapshot(page, COLUMNS);
+  await page.goto("/");
+  const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
+  const group = row.locator(".row-labels");
+  const pills = group.locator(".row-label-stack .row-pill");
+  const stack = group.locator(".row-label-stack");
+  const title = row.locator(".issue-title");
+  await expect(pills).toHaveText(["Hub", "Improvement", "Bug", "+1", "#31+1", "Roadmap"]);
+  const width = async () => (await boxOf(stack)).width;
+
+  // At rest: narrow pills (including linked PR and Project), each over the one before.
+  const rest = await width();
+  expect(rest).toBeCloseTo((await boxOf(group)).width, 0);
+  const [first, second] = [await boxOf(pills.nth(0)), await boxOf(pills.nth(1))];
+  expect(second.width).toBeLessThanOrEqual(46);
+  expect(second.x).toBeCloseTo(first.x + first.width - 12, 0);
+  const [prPill, projectPill] = [await boxOf(pills.nth(4)), await boxOf(pills.nth(5))];
+  expect(prPill.width).toBeLessThanOrEqual(46);
+  expect(projectPill.width).toBeLessThanOrEqual(46);
+  expect(projectPill.x).toBeCloseTo(prPill.x + prPill.width - 12, 0);
+  // The later pill is the one painted where they overlap.
+  expect(await pillAt(page, second.x + 2, second.y + second.height / 2)).toBe("Improvement");
+  const titleAtRest = await boxOf(title);
+  await snap(page, "test-results/issue-list-labels-stacked.png");
+
+  await group.hover();
+  // Spread: apart, whole, and right-anchored over the end of the title, which stays where it was.
+  await expect.poll(async () => (await boxOf(pills.nth(1))).x - (await boxOf(pills.nth(0))).x - (await boxOf(pills.nth(0))).width).toBeCloseTo(4, 0);
+  await expect
+    .poll(() => pills.nth(1).locator(".row-pill-text").evaluate((e) => e.scrollWidth - e.clientWidth))
+    .toBe(0);
+  const spread = await boxOf(stack);
+  expect(spread.width).toBeGreaterThan(rest + 40);
+  expect(spread.x + spread.width).toBeCloseTo((await boxOf(group)).x + rest, 0);
+  expect(spread.x).toBeLessThan(titleAtRest.x + titleAtRest.width);
+  expect(await boxOf(title)).toEqual(titleAtRest);
+  // Nothing clips the pill that left the group's own room.
+  const spreadFirst = await boxOf(pills.nth(0));
+  expect(await pillAt(page, spreadFirst.x + spreadFirst.width / 2, spreadFirst.y + spreadFirst.height / 2)).toBe("Hub");
+  await snap(page, "test-results/issue-list-labels-spread.png");
+
+  await page.mouse.move(0, 0);
+  await expect.poll(width).toBeCloseTo(rest, 0);
+  expect(await boxOf(title)).toEqual(titleAtRest);
+});
+
+test("only the labels themselves spread them: not the title, not the rest of the row", async ({ page }) => {
+  // No motion: what a hover changes is there at once, so "nothing changed" means it.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await withSnapshot(page, COLUMNS);
+  await page.goto("/");
+  const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
+  const stack = row.locator(".row-label-stack");
+  const rest = (await boxOf(stack)).width;
+  for (const part of [".issue-title", ".issue-date"]) {
+    await row.locator(part).hover();
+    expect((await boxOf(stack)).width, part).toBe(rest);
+  }
+  await row.locator(".row-labels").hover();
+  expect((await boxOf(stack)).width).toBeGreaterThan(rest + 40);
+});
+
+test("a single pill keeps its natural width, unstacked", async ({ page }) => {
+  const name = "waiting for the upstream release";
+  await withSnapshot(page, {
+    ...COLUMNS,
+    issues: [{ ...issueView(1, "One label"), labels: [{ name, color: "0075ca" }] }],
+    project_items: [],
+    projects: [],
+    pull_requests: [],
+  });
+  await page.goto("/");
+  const pill = issues(page).locator(".row-label");
+  await expect(pill).toHaveText(name);
+  await expect(issues(page).locator(".row-labels.stacked")).toHaveCount(0);
+  expect((await boxOf(pill)).width).toBeGreaterThan(150);
+  expect((await boxOf(pill)).height).toBe(24);
+});
+
+test("a group header folds its issues away and back, and the keys skip the folded ones", async ({ page }) => {
+  await withSnapshot(page, COLUMNS);
+  await page.goto("/");
+  await expect.poll(() => rowTexts(page)).toEqual([
+    "[Todo2]",
+    "kuxyy/pard#1",
+    "kuxyy/pard#2",
+    "[In progress1]",
+    "kuxyy/pard#3",
+  ]);
+  const header = (name: string) => issues(page).locator(".group-row", { hasText: name });
+  await expect(header("Todo").locator(".group-toggle")).toHaveAttribute("aria-expanded", "true");
+
+  await header("Todo").locator(".group-toggle").click();
+  await expect.poll(() => rowTexts(page)).toEqual(["[Todo2]", "[In progress1]", "kuxyy/pard#3"]);
+  await expect(header("Todo").locator(".group-toggle")).toHaveAttribute("aria-expanded", "false");
+  // The list keeps the keys, and the focus moves to an issue still shown.
+  await expect(issues(page)).toBeFocused();
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
+  await page.keyboard.press("k");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
+  await snap(page, "test-results/issue-list-collapsed.png");
+
+  await header("Todo").locator(".group-toggle").click();
+  await expect.poll(() => rowTexts(page)).toEqual([
+    "[Todo2]",
+    "kuxyy/pard#1",
+    "kuxyy/pard#2",
+    "[In progress1]",
+    "kuxyy/pard#3",
+  ]);
+  await page.keyboard.press("k");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
 });

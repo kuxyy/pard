@@ -1,268 +1,276 @@
-/* Actions screen (milestone 9). All colors and fonts use semantic tokens only. */
+/* Actions screen (milestone 9). All colors and fonts use semantic tokens only. The run list follows
+   GitHub's (status, title over its origin, branch, when and how long, a menu); an opened run is two
+   columns on the card's own background: its jobs, a 1 px divider, and the chosen job's steps. */
 
+/* The shell's page (AppShell.css) gives the padding and the full height. */
 .actions-screen {
+  gap: 12px;
+  min-height: 0;
+  color: var(--text-primary);
+}
+
+/* Read by a screen reader, never drawn: a check icon's state in words. */
+.actions-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.actions-list-mode {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  height: 100%;
-  padding: 16px 24px;
-  box-sizing: border-box;
-  background: var(--bg-app);
-  color: var(--text-primary);
-}
-
-.actions-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border-bottom: 1px solid var(--border-default);
-  padding-bottom: 12px;
-}
-
-.actions-header-left,
-.actions-header-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
-/* title3 (docs/design.md › Typography): the page title outranks the pane headings. */
-.actions-title {
-  margin: 0;
-  font-size: 20px;
-  line-height: 1.3;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.actions-header .actions-field {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-
-/* Key hints, as in the issue detail's breadcrumb line. */
-.actions-hint {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 3px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.actions-layout {
-  display: grid;
-  grid-template-columns: 220px minmax(280px, 1fr) minmax(360px, 1.3fr);
-  gap: 16px;
   flex: 1;
   min-height: 0;
 }
 
-/* Narrow windows: workflows and runs side by side, the run detail under them. */
-@media (max-width: 1023px) {
-  .actions-screen {
-    padding: 12px 16px;
-  }
-
-  .actions-header {
-    flex-wrap: wrap;
-  }
-
-  .actions-layout {
-    grid-template-columns: minmax(150px, 190px) minmax(0, 1fr);
-    grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
-    gap: 12px;
-  }
-
-  .actions-layout > .actions-pane:last-child {
-    grid-column: 1 / -1;
-  }
+.actions-list-mode:focus {
+  outline: none;
 }
 
-.actions-pane {
+/* The bar over the runs: count, repository and Run workflow left, the filters right. */
+.actions-toolbar {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.actions-toolbar-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
-  background: var(--bg-panel);
-  border: 1px solid var(--border-default);
-  border-radius: 8px;
-  padding: 12px;
-  min-height: 0;
   min-width: 0;
-  overflow: auto;
+}
+
+.actions-count {
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+/* Quiet filter triggers, as GitHub's run list draws them: text and chevron until hovered. The
+   focus ring and the open state's accent border are Select.css's. */
+.select.actions-filter {
+  height: var(--size-control);
+  max-width: 200px;
+  padding: 0 8px;
+  gap: 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
+}
+
+.select.actions-filter:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.select.actions-filter[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+
+.button.actions-small-button {
+  height: var(--size-control);
+  padding: 0 10px;
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+}
+
+.actions-runs-area {
+  flex: 1;
+  min-height: 0;
   /* EmptyState centers itself in the nearest positioned box. */
   position: relative;
 }
 
-/* In the list panes the list scrolls, not the pane: the heading and the focus ring stay in view. */
-.actions-list-pane {
-  overflow: hidden;
-}
-
-.actions-list-pane > .actions-list {
-  flex: 0 1 auto;
-  min-height: 0;
-  overflow: auto;
-}
-
-.actions-list-pane > .button {
-  flex: none;
-  align-self: flex-start;
-}
-
-.actions-pane:focus-visible,
-.actions-list:focus-visible,
-.actions-log-pre:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.actions-pane:focus {
-  outline: none;
-}
-
-.actions-pane:focus-visible {
-  outline-offset: -1px;
-}
-
-.actions-pane-title {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.actions-list {
+.actions-runs {
   list-style: none;
   margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.actions-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  text-align: left;
-  background: transparent;
-  color: var(--text-primary);
-  border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 8px 10px;
-  cursor: pointer;
-  font-family: var(--font-ui);
-  font-size: 14px;
-}
-
-.actions-row > span:first-child {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.actions-row:hover {
-  background: var(--bg-hover);
-}
-
-.actions-run-text {
+  padding: 2px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  height: 100%;
+  box-sizing: border-box;
+  overflow: auto;
 }
 
-.actions-row .actions-run-meta {
-  flex-wrap: nowrap;
-  overflow: hidden;
+.actions-runs:focus-visible {
+  outline-offset: -1px;
+  border-radius: var(--radius-row);
 }
 
-.actions-row .actions-run-meta > span {
+/* A soft row (design.md › List row): no divider, an inset highlight on hover and on the active one. */
+.actions-run-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) minmax(0, 220px) 170px 28px;
+  align-items: center;
+  gap: 12px;
   flex: none;
-  white-space: nowrap;
+  min-height: var(--size-row);
+  padding: 4px 8px 4px 12px;
+  border-radius: var(--radius-row);
+  cursor: pointer;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
 }
 
-/* A long branch from an agent session shrinks with an ellipsis; its full name is the tooltip. */
-.actions-run-meta > .actions-branch,
-.actions-row .actions-run-meta > .actions-branch {
-  flex: 0 1 auto;
+/* `.hoverable` in the selector so the selection stays tinted under the pointer. */
+.actions-run-row.hoverable.selected {
+  background: var(--bg-selected);
+}
+
+.actions-run-icon {
+  display: inline-flex;
+  align-self: start;
+  padding-top: 2px;
+}
+
+.actions-run-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
-  max-width: 100%;
+}
+
+.actions-run-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
+  color: var(--text-primary);
+}
+
+.actions-run-subtitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  color: var(--text-muted);
+}
+
+.actions-run-lead {
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+
+.actions-run-branch {
+  display: flex;
+  min-width: 0;
+}
+
+/* A branch in a pill; a long one from an agent session ends in an ellipsis, its name in the tooltip. */
+.actions-branch-pill {
+  min-width: 0;
+}
+
+.actions-branch {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.actions-row.selected {
-  background: var(--bg-selected);
-  border-color: var(--border-strong);
-}
-
-.actions-run-meta {
+.actions-run-timing {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
-.actions-badge {
+.actions-run-when,
+.actions-run-duration {
   display: inline-flex;
-  flex: none;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  min-width: 0;
   white-space: nowrap;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
-  background: var(--bg-elevated);
-  color: var(--text-secondary);
 }
 
-/* The check/* tokens are icon colors (below AA as text in the light themes): the tone is a dot,
-   the word stays in text/secondary, and a failure reads in danger, which passes AA as text. */
-.actions-badge[class*="tone-"]::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
+.actions-run-when > span,
+.actions-run-duration > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.actions-badge.tone-success::before {
-  background: var(--check-success);
+.actions-run-duration.running > span {
+  font-style: italic;
 }
 
-.actions-badge.tone-failure {
-  color: var(--danger);
+.actions-run-menu {
+  display: inline-flex;
+  justify-content: flex-end;
 }
 
-.actions-badge.tone-failure::before {
-  background: var(--check-failure);
+/* A quiet icon button: the row's menu and the pane's close. */
+.actions-icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--size-control);
+  height: var(--size-control);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
 }
 
-.actions-badge.tone-running::before {
-  background: var(--check-running);
+.actions-icon-button:hover,
+.actions-icon-button[aria-expanded="true"] {
+  color: var(--text-primary);
 }
 
-.actions-badge.tone-queued::before {
-  background: var(--check-queued);
+.actions-icon-button.hoverable[aria-expanded="true"] {
+  background: var(--bg-active);
 }
 
-.actions-badge.tone-skipped::before {
-  background: var(--check-skipped);
+/* The row menu lives in <body>, placed by Actions.tsx. */
+.menu.actions-menu {
+  position: fixed;
+  right: auto;
+  width: 180px;
+}
+
+.actions-menu .option:hover,
+.actions-menu .option.active {
+  background: var(--bg-hover-menu);
+}
+
+/* Narrow windows: the timing column shrinks first, then the branch. */
+@media (max-width: 960px) {
+  .actions-run-row {
+    grid-template-columns: 16px minmax(0, 1fr) minmax(0, 140px) 128px 28px;
+    gap: 8px;
+  }
 }
 
 .actions-command-banner {
@@ -271,10 +279,12 @@
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-card);
   background: var(--bg-elevated);
   border: 1px solid var(--border-default);
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
 }
 
 .actions-command-banner.state-accepted {
@@ -290,7 +300,310 @@
 .actions-controls {
   display: flex;
   flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* The opened run: jobs on the left, the chosen job's steps on the right. */
+.actions-detail {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.actions-detail:focus {
+  outline: none;
+}
+
+.actions-detail:focus-visible {
+  outline-offset: -1px;
+}
+
+.actions-jobs-pane {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
+  min-height: 0;
+  min-width: 0;
+  padding-right: 12px;
+  overflow: auto;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.actions-run-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.button.actions-back {
+  height: var(--size-pill);
+  padding: 0 8px 0 4px;
+  margin-left: -4px;
+  gap: 4px;
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+}
+
+.actions-back-icon {
+  transform: rotate(180deg);
+}
+
+.actions-detail-title {
+  margin: 0;
+  max-width: 100%;
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
+  font-weight: var(--type-section-weight);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions-run-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  color: var(--text-muted);
+}
+
+.actions-pane-title {
+  margin: 4px 0 0;
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+  color: var(--text-muted);
+}
+
+.actions-jobs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.actions-job {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: var(--size-menu-item);
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
+  text-align: left;
+  cursor: pointer;
+}
+
+.actions-job.hoverable.selected {
+  background: var(--bg-selected);
+}
+
+.actions-job:focus-visible {
+  outline-offset: -1px;
+}
+
+.actions-job-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions-duration {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.actions-steps-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  min-width: 0;
+  padding-left: 16px;
+  overflow: auto;
+  /* EmptyState centers itself in the nearest positioned box. */
+  position: relative;
+}
+
+/* The area below the job bar, so the empty state is centered in it. */
+.actions-steps-empty {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.actions-job-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--size-control);
+}
+
+.actions-job-title {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
+  font-weight: var(--type-section-weight);
+  color: var(--text-primary);
+}
+
+.actions-job-workflow {
+  font-weight: var(--weight-regular);
+  color: var(--text-muted);
+}
+
+.actions-spacer {
+  flex: 1;
+}
+
+.actions-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.actions-step-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: var(--size-menu-item);
+  padding: 4px 12px;
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
+  text-align: left;
+}
+
+button.actions-step-row {
+  cursor: pointer;
+}
+
+button.actions-step-row:focus-visible {
+  outline-offset: -1px;
+}
+
+.actions-step-row.quiet .actions-step-name {
+  color: var(--text-secondary);
+}
+
+.actions-step-chevron {
+  flex: none;
+  width: var(--size-icon);
+  height: var(--size-icon);
+  color: var(--text-secondary);
+}
+
+.actions-step-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.actions-step .actions-log-panel {
+  margin: 4px 12px 8px 40px;
+}
+
+.actions-job-tail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.actions-job-tail .actions-log-panel {
+  align-self: stretch;
+}
+
+.actions-log-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-row);
+  background: var(--bg-app);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-ui);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+.actions-log-pre {
+  align-self: stretch;
+  margin: 0;
+  padding: 10px;
+  border-radius: var(--radius-code);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  overflow: auto;
+  max-height: 260px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* `.code-block`'s font (base.css), at the diff's fixed 12 px on 20 px: log output lines up. */
+.actions-log-panel .actions-log-pre {
+  font-size: var(--type-meta-size);
+  line-height: var(--type-ui-multiline-line);
+}
+
+/* Narrow windows: the jobs over the steps. */
+@media (max-width: 760px) {
+  .actions-detail {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .actions-jobs-pane {
+    max-height: 45vh;
+    padding: 0 0 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .actions-steps-pane {
+    padding: 12px 0 0;
+  }
 }
 
 .actions-dispatch-form {
@@ -298,9 +611,9 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-default);
 }
 
 .actions-field {
@@ -310,149 +623,76 @@
 }
 
 .actions-field label {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
   color: var(--text-primary);
 }
 
 .actions-field-note {
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  color: var(--text-muted);
 }
 
 .actions-dispatch-title {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
 }
 
 .actions-field input,
-.actions-field select,
-.actions-attempt select {
+.actions-field .select,
+.actions-attempt .select {
   background: var(--bg-app);
   color: var(--text-primary);
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius-row);
   padding: 6px 8px;
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
 }
 
 .actions-attempt {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+  color: var(--text-muted);
 }
 
-.actions-attempt select {
+.actions-field .select,
+.actions-attempt .select {
+  font-weight: var(--weight-regular);
+}
+
+.actions-attempt .select {
+  height: var(--size-pill);
   padding: 2px 6px;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .actions-field input:focus,
-.actions-field select:focus,
-.actions-attempt select:focus {
+.actions-field .select:focus,
+.actions-attempt .select:focus {
   outline: none;
   border-color: var(--accent);
 }
 
 .actions-field input[aria-invalid="true"],
-.actions-field select[aria-invalid="true"] {
+.actions-field .select[aria-invalid="true"] {
   border-color: var(--danger);
 }
 
 .actions-field-error {
-  font-size: 12px;
+  margin: 0;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
   color: var(--danger);
-}
-
-.actions-job-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px;
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-default);
-}
-
-.actions-step-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.actions-step-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 13px;
-  padding: 4px 6px;
-  border-radius: 4px;
-}
-
-.actions-step-row > span:first-child {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.actions-step-row > span:last-child {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-}
-
-.actions-job-head {
-  font-weight: 500;
-}
-
-.actions-step-button {
-  height: 24px;
-  background: transparent;
-  border: 1px solid var(--border-strong);
-  color: var(--text-primary);
-  border-radius: 4px;
-  padding: 0 8px;
-  font-family: var(--font-ui);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.actions-step-button:hover {
-  background: var(--bg-hover);
-}
-
-.actions-step-button:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.actions-log-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 6px;
-  background: var(--bg-app);
-  border: 1px solid var(--border-default);
-}
-
-.actions-log-pre {
-  margin: 0;
-  padding: 10px;
-  border-radius: 4px;
-  background: var(--bg-panel);
-  color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 18px;
-  overflow: auto;
-  max-height: 260px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }

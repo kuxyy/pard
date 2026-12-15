@@ -1,22 +1,32 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { commands } from "../ipc/bindings.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
+import { ChevronIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
 import { isTyping } from "../shortcuts/go.ts";
-import { issueById, prByKey, prKey, type Store } from "../store/store.ts";
+import { Select } from "./Select.tsx";
+import { issueById, prByKey, prKey, type PullRequest, type Store } from "../store/store.ts";
+import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.tsx";
+import { menuAt } from "./context-menu.ts";
+import { FieldNote, noteAnchor, type Anchor } from "./FieldMenu.tsx";
+import { prMenu } from "./pr-menu.ts";
+import { problemText } from "../ipc/use-event.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { PrDetail } from "./PrDetail.tsx";
-import { closingIssues } from "./pr-detail.ts";
+import { closingIssues, suggestedReviewers } from "./pr-detail.ts";
 import {
   agentLogins,
   checkSummary,
+  expandedByDefault,
   filterChoices,
   groupPullRequests,
   NO_PR_FILTERS,
-  reviewSummary,
+  prIconState,
   rowOrder,
   type AuthorClass,
   type PrFilters,
+  type PrListGroup,
 } from "./pr-list.ts";
+import { compactRelativeTime } from "./relative-time.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import "./PullRequests.css";
 import { useHints } from "../shortcuts/Keys.tsx";
@@ -28,7 +38,7 @@ interface Props {
   loaded: boolean;
   /** The signed-in login, for "Mine" and the review rules; `null` until known. */
   viewer: string | null;
-  /** The open PR, by key `owner/name#12`, or `null` for the list. */
+  /** The open PR, by key `owner/name#12`, or `null` when the list has the keys. */
   open: string | null;
   onOpen: (key: string) => void;
   onClose: () => void;
@@ -49,21 +59,43 @@ const AUTHORS: readonly { value: AuthorClass | null; label: string }[] = [
 
 /** How many of the visible open PRs get their head checks refreshed each minute while focused. */
 const VISIBLE_CHECKS = 40;
+/** How often the rows' ages move on. */
+const AGE_TICK_MS = 30_000;
 
 /**
- * The PR list, grouped by state (docs/prd.md › Screens), with the detail over it when a PR is
- * open. `J`/`K` and the arrows move the focus, `Enter` opens, `/` filters, `Esc` goes back.
+ * The PR list on the left, grouped by state (docs/prd.md › Screens), and the detail of the open
+ * PR on the right; while the list has the keys, the right pane shows the focused row. `J`/`K`
+ * and the arrows move the focus, `Enter` opens, `/` filters, `Esc` goes back to the list.
+ * Merged and closed PRs wait in collapsed groups at the end.
  */
-export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onOpenIssue, keysOff, focusChecks = false }: Props) {
+export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onClose, onOpenIssue, keysOff, focusChecks = false }: Props) {
+  // The PR this list opened last: any other open PR came from another screen (the Inbox, the
+  // palette, an issue) and stays shown whatever the filters keep.
+  const [openedHere, setOpenedHere] = useState<string | null>(null);
+  const onOpen = (key: string) => {
+    setOpenedHere(key);
+    openKey(key);
+  };
   const [filters, setFilters] = useState<PrFilters>(NO_PR_FILTERS);
+  // Groups the viewer opened or closed; the rest keep `expandedByDefault`.
+  const [toggled, setToggled] = useState<ReadonlyMap<PrListGroup, boolean>>(new Map());
+  const expanded = (group: PrListGroup) => toggled.get(group) ?? expandedByDefault(group);
   const prs = store.pullRequests;
   const agents = useMemo(() => agentLogins(prs.values()), [prs]);
   const groups = useMemo(() => groupPullRequests(prs.values(), filters, viewer, agents), [prs, filters, viewer, agents]);
-  const order = useMemo(() => rowOrder(groups), [groups]);
+  const order = useMemo(
+    () => rowOrder(groups, (g) => toggled.get(g) ?? expandedByDefault(g)),
+    [groups, toggled],
+  );
   const choices = useMemo(() => filterChoices(prs.values()), [prs]);
+  const now = useNow();
   // The focused row and where it was, so a row that leaves gives the focus to the one after it.
   const [focus, setFocus] = useState<{ key: string; index: number } | null>(null);
   const rows = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<ContextMenuRequest | null>(null);
+  const [note, setNote] = useState<{ text: string; anchor: Anchor } | null>(null);
+  // The pull request whose detail should open its reviewer popover, asked from its row's menu.
+  const [reviewerFor, setReviewerFor] = useState<string | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const openPr = open === null ? undefined : prByKey(store, open);
   // The open PR left the chosen sources: back to the list.
@@ -78,9 +110,34 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
       ? focus.key
       : (order[Math.min(focus?.index ?? 0, order.length - 1)] ?? null);
   const setFocused = (key: string) => setFocus({ key, index: order.indexOf(key) });
+  // The filters keep no pull request: the list says nothing and the right pane says so (Linear's
+  // Reviews), never showing a PR the list opened before the filters left it out.
+  const filteredOut = loaded && prs.size > 0 && groups.length === 0;
+  const openedElsewhere = open !== null && open !== openedHere;
+  // Why there is no row to show, or null.
+  const listEmpty =
+    groups.length > 0 ? null : !loaded ? (
+      <EmptyState title="Loading pull requests" text="Reading the local copy of your sources." />
+    ) : prs.size === 0 ? (
+      <EmptyState title="No pull requests" text="The chosen repositories have no pull requests read yet." />
+    ) : (
+      <EmptyState title="No matching pull requests" text="No pull request passes the filters." />
+    );
+  // The right pane: the open PR, or the focused row while the list has the keys.
+  const shownPr =
+    filteredOut && !openedElsewhere
+      ? undefined
+      : (openPr ?? (open === null && focusKey !== null ? prByKey(store, focusKey) : undefined));
+  const reviewerChoices = useMemo(
+    () => (shownPr === undefined ? [] : suggestedReviewers(shownPr, prs.values(), store.issues.values())),
+    [shownPr, prs, store.issues],
+  );
 
-  // The engine refreshes the head checks of what is on screen, and knows which authors are agents.
-  const visibleKey = order.slice(0, VISIBLE_CHECKS).join(" ");
+  // The engine refreshes the head checks of the open PRs on screen, and knows which authors are agents.
+  const visibleKey = order
+    .filter((k) => prByKey(store, k)?.state === "open")
+    .slice(0, VISIBLE_CHECKS)
+    .join(" ");
   useEffect(() => {
     const ids = visibleKey === "" ? [] : visibleKey.split(" ").flatMap((k) => prByKey(store, k)?.node_id ?? []);
     if (openPr !== undefined && !ids.includes(openPr.node_id)) ids.push(openPr.node_id);
@@ -114,12 +171,43 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
     if (order.length === 0) return;
     const at = focusKey === null ? -1 : order.indexOf(focusKey);
     const next = order[Math.max(0, Math.min(order.length - 1, at + step))];
-    if (next !== undefined) setFocused(next);
+    if (next === undefined) return;
+    setFocused(next);
+    // The list took the keys back from an open PR: the right pane follows the focus again.
+    if (open !== null) onClose();
   };
+  // The context menu of a row, at the pointer, or under the row when a key opened it.
+  const openMenu = (pr: PullRequest, pointer: { x: number; y: number } | null) => {
+    const key = prKey(pr);
+    const element = document.getElementById(rowId(key));
+    const failed = (e: unknown) => setNote({ text: problemText(e), anchor: noteAnchor(element) });
+    const view = { width: window.innerWidth, height: window.innerHeight };
+    setFocused(key);
+    rows.current?.focus();
+    setMenu({
+      label: key,
+      ...menuAt(pointer, element?.getBoundingClientRect(), view),
+      entries: prMenu(pr, {
+        requestReviewer: () => {
+          setReviewerFor(pr.node_id);
+          onOpen(key);
+        },
+        openOnGithub: (url) => void commands.openOnGithub(url).catch(failed),
+        copy: (text) => void commands.copyText(text).catch(failed),
+      }),
+    });
+  };
+  const closeMenu = useCallback(() => {
+    setMenu(null);
+    rows.current?.focus();
+  }, []);
+  const closeNote = useCallback(() => setNote(null), []);
+  const reviewerAsked = useCallback(() => setReviewerFor(null), []);
+  const toggle = (group: PrListGroup) => setToggled(new Map(toggled).set(group, !expanded(group)));
   // Under an open pull request, the detail has the keys.
   useHints("page", open === null ? [hint("search", "prs.search")] : []);
   const onKey = (e: KeyboardEvent) => {
-    if (keysOff || open !== null || isTyping(e.target)) return;
+    if (keysOff || isTyping(e.target)) return;
     if (pressed(e, "row.down")) move(1);
     else if (pressed(e, "row.up")) move(-1);
     else if (pressed(e, "row.open") && focusKey !== null) {
@@ -128,13 +216,17 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
       onOpen(focusKey);
     }
     else if (pressed(e, "prs.search")) search.current?.focus();
+    else if (pressed(e, "list.menu") && focusKey !== null) {
+      const focused = prByKey(store, focusKey);
+      if (focused !== undefined) openMenu(focused, null);
+    }
     else return;
     e.preventDefault();
   };
 
   return (
-    <div className="pr-screen">
-      <div className={open === null ? "pr-list" : "pr-list covered"}>
+    <div className={open === null ? "pr-screen" : "pr-screen has-open"}>
+      <div className="pr-list">
         <div className="filters pr-filters" role="search">
           <label className="search filter-text">
             <input
@@ -155,7 +247,7 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
               }}
             />
           </label>
-          <div className="segmented" role="radiogroup" aria-label="Author">
+          <div className="segmented pr-authors" role="radiogroup" aria-label="Author">
             {AUTHORS.map((a) => (
               <button
                 key={a.label}
@@ -169,32 +261,22 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
               </button>
             ))}
           </div>
-          <select
-            className="field filter-menu"
-            aria-label="Repository"
-            value={filters.repo ?? ""}
-            onChange={(e) => setFilters({ ...filters, repo: e.target.value === "" ? null : e.target.value })}
-          >
-            <option value="">All repositories</option>
-            {choices.repos.map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
-          </select>
-          <select
-            className="field filter-menu"
-            aria-label="Label"
-            value={filters.label ?? ""}
-            onChange={(e) => setFilters({ ...filters, label: e.target.value === "" ? null : e.target.value })}
-          >
-            <option value="">All labels</option>
-            {choices.labels.map((l) => (
-              <option key={l} value={l}>
-                {l}
-              </option>
-            ))}
-          </select>
+          <div className="pr-filter-menus">
+            <Select
+              className="field filter-menu"
+              aria-label="Repository"
+              value={filters.repo ?? ""}
+              onChange={(value) => setFilters({ ...filters, repo: value === "" ? null : value })}
+              options={[{ value: "", label: "All repositories" }, ...choices.repos.map((r) => ({ value: r, label: r }))]}
+            />
+            <Select
+              className="field filter-menu"
+              aria-label="Label"
+              value={filters.label ?? ""}
+              onChange={(value) => setFilters({ ...filters, label: value === "" ? null : value })}
+              options={[{ value: "", label: "All labels" }, ...choices.labels.map((l) => ({ value: l, label: l }))]}
+            />
+          </div>
         </div>
         <div
           className="pr-rows"
@@ -205,79 +287,113 @@ export function PullRequests({ store, loaded, viewer, open, onOpen, onClose, onO
           aria-activedescendant={focusKey === null ? undefined : rowId(focusKey)}
           onKeyDown={onKey}
         >
-          {order.length === 0 ? (
-            !loaded ? (
-              <EmptyState title="Loading pull requests" text="Reading the local copy of your sources." />
-            ) : prs.size === 0 ? (
-              <EmptyState title="No pull requests" text="The chosen repositories have no pull requests read yet." />
-            ) : (
-              <EmptyState title="No matching pull requests" text="No open pull request passes the filters." />
-            )
+          {listEmpty !== null ? (
+            // Said in the right pane; here only when the list is the one pane shown (narrow).
+            <div className="pr-rows-empty">{listEmpty}</div>
           ) : (
-            groups.map((g) => (
-              <div key={g.group} role="group" aria-label={g.title} className="pr-group">
-                <div className="group-header pr-group-header">
-                  <span className="group-name">{g.title}</span>
-                  <span className="group-count">{g.prs.length}</span>
+            groups.map((g) => {
+              const isOpen = expanded(g.group);
+              return (
+                <div key={g.group} role="group" aria-label={g.title} className="pr-group">
+                  <button
+                    type="button"
+                    className="pr-group-header hoverable"
+                    aria-expanded={isOpen}
+                    tabIndex={-1}
+                    onClick={() => toggle(g.group)}
+                  >
+                    <span className="group-name">{g.title}</span>
+                    <span className="group-count num">{g.prs.length}</span>
+                    <ChevronIcon direction={isOpen ? "down" : "right"} size={12} className="pr-group-chevron" />
+                  </button>
+                  {isOpen &&
+                    g.prs.map((pr) => {
+                      const key = prKey(pr);
+                      const checks = checkSummary(pr);
+                      const state = prIconState(pr);
+                      return (
+                        <div
+                          key={pr.node_id}
+                          id={rowId(key)}
+                          data-key={key}
+                          role="option"
+                          aria-selected={key === focusKey}
+                          aria-label={`${key} ${pr.title}`}
+                          className={`pr-row hoverable ${state}${key === focusKey ? " active" : ""}${shownPr?.node_id === pr.node_id ? " shown" : ""}`}
+                          onClick={() => {
+                            setFocused(key);
+                            onOpen(key);
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            openMenu(pr, { x: e.clientX, y: e.clientY });
+                          }}
+                        >
+                          <PrStateIcon state={state} />
+                          <Tooltip label={`${key} ${pr.title}`} truncated>
+                            {(trigger) => (
+                              <span className="pr-title" {...trigger}>
+                                {pr.title}
+                              </span>
+                            )}
+                          </Tooltip>
+                          {checks.tone !== "none" && (
+                            <Tooltip label={checks.text}>
+                              {(trigger) => (
+                                <span className={`pr-checks ${checks.tone}`} {...trigger}>
+                                  <CheckIcon tone={checks.tone} />
+                                  <span className="sr-only">{checks.text}</span>
+                                </span>
+                              )}
+                            </Tooltip>
+                          )}
+                          <span className="pr-age">{compactRelativeTime(pr.updated_at, now)}</span>
+                        </div>
+                      );
+                    })}
                 </div>
-                {g.prs.map((pr) => {
-                  const key = prKey(pr);
-                  const checks = checkSummary(pr);
-                  return (
-                    <div
-                      key={pr.node_id}
-                      id={rowId(key)}
-                      data-key={key}
-                      role="option"
-                      aria-selected={key === focusKey}
-                      aria-label={`${key} ${pr.title}`}
-                      className={key === focusKey ? "pr-row active" : "pr-row"}
-                      onClick={() => {
-                        setFocused(key);
-                        onOpen(key);
-                      }}
-                    >
-                      <span className="mono secondary pr-number">#{pr.number}</span>
-                      <Tooltip label={pr.title} truncated>
-                        {(trigger) => (
-                          <span className="pr-title" {...trigger}>{pr.title}</span>
-                        )}
-                      </Tooltip>
-                      <span className="secondary pr-repo">{pr.repo}</span>
-                      <span className="secondary pr-author">{pr.author.login}</span>
-                      <Tooltip label={checks.text}>
-                        {(trigger) => (
-                          <span className={`pr-checks ${checks.tone}`} {...trigger}>
-                            <CheckIcon tone={checks.tone} />
-                            <span className="sr-only">{checks.text}</span>
-                          </span>
-                        )}
-                      </Tooltip>
-                      <span className="secondary pr-reviews">{reviewSummary(pr)}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>
-      {openPr !== undefined && (
-        <PrDetail
-          key={openPr.node_id}
-          pr={openPr}
-          viewer={viewer}
-          closes={closingIssues(openPr, (id) => issueById(store, id))}
-          onBack={onClose}
-          onOpenIssue={onOpenIssue}
-          keysOff={keysOff}
-          focusChecks={focusChecks}
-        />
-      )}
+      <div className="pr-pane pr-detail-pane">
+        {shownPr !== undefined ? (
+          <PrDetail
+            key={shownPr.node_id}
+            pr={shownPr}
+            viewer={viewer}
+            closes={closingIssues(shownPr, (id) => issueById(store, id))}
+            active={openPr !== undefined}
+            onActivate={() => onOpen(prKey(shownPr))}
+            onBack={onClose}
+            onOpenIssue={onOpenIssue}
+            keysOff={keysOff}
+            focusChecks={openPr !== undefined && focusChecks}
+            reviewerChoices={reviewerChoices}
+            addReviewer={openPr !== undefined && reviewerFor === shownPr.node_id}
+            onAddingReviewer={reviewerAsked}
+          />
+        ) : (
+          (listEmpty ?? <EmptyState title="No pull request selected" text="Choose one in the list to see it here." />)
+        )}
+      </div>
+      {note !== null && <FieldNote text={note.text} anchor={note.anchor} onClose={closeNote} />}
+      <ContextMenu request={menu} onClose={closeMenu} />
     </div>
   );
 }
 
 function rowId(key: string): string {
   return `pr-row-${key.replace(/[^\w-]/g, "-")}`;
+}
+
+/** The time the rows' ages count from, moving on every `AGE_TICK_MS`. */
+function useNow(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), AGE_TICK_MS);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
 }

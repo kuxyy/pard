@@ -8,6 +8,7 @@ import {
 } from "../ipc/bindings.ts";
 import { problemText, useEvent } from "../ipc/use-event.ts";
 import { isTyping } from "../shortcuts/go.ts";
+import { Select } from "./Select.tsx";
 import {
   milestonesOfRepo,
   releasesOfRepo,
@@ -552,25 +553,19 @@ export function Releases({ repos, store, focus = null }: Props) {
     <section className="releases-screen" aria-label="Releases">
       <header className="releases-header">
         <div className="releases-header-left">
-          <h2 className="releases-title">Releases</h2>
           {repos.length > 1 && (
-            <select
+            <Select
               aria-label="Repository"
               className="release-select"
               value={activeRepo}
-              onChange={(e) => {
-                setSelectedRepo(e.target.value);
+              onChange={(value) => {
+                setSelectedRepo(value);
                 setFocusedIndex(0);
                 setForm(null);
                 setBaseOverride(undefined);
               }}
-            >
-              {repos.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
+              options={repos.map((r) => ({ value: r, label: r }))}
+            />
           )}
         </div>
         <div className="releases-header-actions">
@@ -603,7 +598,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                     type="button"
                     role="option"
                     aria-selected={active}
-                    className={active ? "release-row active" : "release-row"}
+                    className={active ? "release-row hoverable active" : "release-row hoverable"}
                     onClick={() => {
                       setFocusedIndex(index);
                       setForm(null);
@@ -613,13 +608,13 @@ export function Releases({ repos, store, focus = null }: Props) {
                     <div className="release-row-head">
                       <Tooltip label={row.tag.name} truncated>
                         {(trigger) => (
-                          <span className="release-row-title mono" {...trigger}>{row.tag.name}</span>
+                          <span className="release-row-title branch" {...trigger}>{row.tag.name}</span>
                         )}
                       </Tooltip>
-                      <span className="release-badge">Tag only</span>
+                      <span className="pill release-badge">Tag only</span>
                     </div>
-                    <div className="release-row-meta mono">
-                      <span>{row.tag.commit_oid.slice(0, 7)}</span>
+                    <div className="release-row-meta">
+                      <span className="sha">{row.tag.commit_oid.slice(0, 7)}</span>
                     </div>
                   </button>
                 );
@@ -631,7 +626,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                   type="button"
                   role="option"
                   aria-selected={active}
-                  className={active ? "release-row active" : "release-row"}
+                  className={active ? "release-row hoverable active" : "release-row hoverable"}
                   onClick={() => {
                     setFocusedIndex(index);
                     setForm(null);
@@ -646,10 +641,10 @@ export function Releases({ repos, store, focus = null }: Props) {
                         </span>
                       )}
                     </Tooltip>
-                    <span className={`release-badge ${badge.tone}`}>{badge.label}</span>
+                    <span className={`pill dotted release-badge ${badge.tone}`}>{badge.label}</span>
                   </div>
                   <div className="release-row-meta">
-                    <span className="mono">{row.release.tag_name || "No tag"}</span>
+                    <TagName tag={row.release.tag_name} />
                     <Tooltip label={row.release.published_at ?? row.release.created_at}>
                       {(trigger) => (
                         <span {...trigger}>
@@ -664,7 +659,8 @@ export function Releases({ repos, store, focus = null }: Props) {
         </div>
         )}
 
-        <div className="release-detail-pane">
+        {/* With nothing to list, its empty state stands in the list area: no pane around it. */}
+        <div className={rows.length === 0 && form === null ? "release-detail-pane bare" : "release-detail-pane"}>
           {form !== null ? (
             <div className="release-section" aria-label="Release draft composer">
               <div className="release-actions-row">
@@ -672,7 +668,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                   {form.releaseId === null ? "New release draft" : "Edit release draft"}
                 </h3>
                 {activeDraftRelease && (
-                  <span className={`release-badge ${releaseBadge(activeDraftRelease).tone}`}>
+                  <span className={`pill dotted release-badge ${releaseBadge(activeDraftRelease).tone}`}>
                     {releaseBadge(activeDraftRelease).label}
                   </span>
                 )}
@@ -704,12 +700,12 @@ export function Releases({ repos, store, focus = null }: Props) {
               {form.startKind === "tag" && form.releaseId === null && tags.length > 0 && (
                 <div className="release-field">
                   <label htmlFor="release-start-tag">Existing tag</label>
-                  <select
+                  <Select
                     id="release-start-tag"
                     className="release-select"
                     value={form.tagName}
-                    onChange={(e) => {
-                      const chosen = tags.find((t) => t.name === e.target.value);
+                    onChange={(value) => {
+                      const chosen = tags.find((t) => t.name === value);
                       if (chosen) {
                         updateForm(
                           {
@@ -721,25 +717,20 @@ export function Releases({ repos, store, focus = null }: Props) {
                         );
                       }
                     }}
-                  >
-                    {tags.map((t) => (
-                      <option key={t.key} value={t.name}>
-                        {t.name} ({t.commit_oid.slice(0, 7)})
-                      </option>
-                    ))}
-                  </select>
+                    options={tags.map((t) => ({ value: t.name, label: `${t.name} (${t.commit_oid.slice(0, 7)})` }))}
+                  />
                 </div>
               )}
 
               {form.startKind === "milestone" && form.releaseId === null && (
                 <div className="release-field">
                   <label htmlFor="release-start-milestone">GitHub milestone</label>
-                  <select
+                  <Select
                     id="release-start-milestone"
                     className="release-select"
                     value={form.milestoneId ?? ""}
-                    onChange={(e) => {
-                      const chosen = milestones.find((m) => m.node_id === e.target.value) ?? null;
+                    onChange={(value) => {
+                      const chosen = milestones.find((m) => m.node_id === value) ?? null;
                       updateForm(
                         {
                           milestoneId: chosen?.node_id ?? null,
@@ -749,14 +740,14 @@ export function Releases({ repos, store, focus = null }: Props) {
                         true,
                       );
                     }}
-                  >
-                    <option value="">Select a milestone…</option>
-                    {milestones.map((m) => (
-                      <option key={m.node_id} value={m.node_id}>
-                        {m.title} ({m.closed_issues} closed, {m.open_issues} open)
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: "", label: "Select a milestone…" },
+                      ...milestones.map((m) => ({
+                        value: m.node_id,
+                        label: `${m.title} (${m.closed_issues} closed, ${m.open_issues} open)`,
+                      })),
+                    ]}
+                  />
                 </div>
               )}
 
@@ -765,7 +756,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                   <label htmlFor="release-tag-input">Tag name</label>
                   <input
                     id="release-tag-input"
-                    className="release-input mono"
+                    className="release-input branch"
                     value={form.tagName}
                     placeholder="v1.0.0"
                     onChange={(e) => updateForm({ tagName: e.target.value }, true)}
@@ -775,7 +766,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                   <label htmlFor="release-target-input">Target commit or branch</label>
                   <input
                     id="release-target-input"
-                    className="release-input mono"
+                    className="release-input branch"
                     value={form.targetCommitish}
                     placeholder="main or commit SHA"
                     onChange={(e) => updateForm({ targetCommitish: e.target.value }, true)}
@@ -796,21 +787,16 @@ export function Releases({ repos, store, focus = null }: Props) {
                 </div>
                 <div className="release-field">
                   <label htmlFor="release-prev-tag">Previous tag (for comparison & notes)</label>
-                  <select
+                  <Select
                     id="release-prev-tag"
-                    className="release-select mono"
+                    className="release-select"
                     value={form.previousTag ?? ""}
-                    onChange={(e) =>
-                      updateForm({ previousTag: e.target.value === "" ? null : e.target.value }, true)
-                    }
-                  >
-                    <option value="">None (first release)</option>
-                    {tags.map((t) => (
-                      <option key={t.key} value={t.name}>
-                        {t.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(value) => updateForm({ previousTag: value === "" ? null : value }, true)}
+                    options={[
+                      { value: "", label: "None (first release)" },
+                      ...tags.map((t) => ({ value: t.name, label: t.name })),
+                    ]}
+                  />
                 </div>
               </div>
 
@@ -971,16 +957,16 @@ export function Releases({ repos, store, focus = null }: Props) {
                 <>
                   <div className="release-actions-row">
                     <div>
-                      <h3 className="release-section-title">
+                      <h3 className="release-title">
                         {selectedRow.release.name || selectedRow.release.tag_name || "Untitled draft"}
                       </h3>
                       <div className="release-row-meta">
-                        <span className="mono">{selectedRow.release.tag_name || "No tag"}</span>
-                        <span className="mono">{selectedRow.release.target_commitish}</span>
+                        <TagName tag={selectedRow.release.tag_name} />
+                        <span className="branch">{selectedRow.release.target_commitish}</span>
                       </div>
                     </div>
                     <div className="release-header-actions">
-                      <span className={`release-badge ${releaseBadge(selectedRow.release).tone}`}>
+                      <span className={`pill dotted release-badge ${releaseBadge(selectedRow.release).tone}`}>
                         {releaseBadge(selectedRow.release).label}
                       </span>
                       {selectedRow.release.draft && (
@@ -1039,8 +1025,12 @@ export function Releases({ repos, store, focus = null }: Props) {
               ) : (
                 <div className="release-actions-row">
                   <div>
-                    <h3 className="release-section-title mono">{selectedRow.tag.name}</h3>
-                    <div className="release-row-meta mono">Commit {selectedRow.tag.commit_oid}</div>
+                    <h3 className="release-title">{selectedRow.tag.name}</h3>
+                    <div className="release-row-meta">
+                      <span>
+                        Commit <span className="sha">{selectedRow.tag.commit_oid}</span>
+                      </span>
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -1065,31 +1055,28 @@ export function Releases({ repos, store, focus = null }: Props) {
             <div className="release-section" aria-label="Comparison preview">
               <div className="release-compare-bar">
                 <span>
-                  Base: <strong className="mono">{targetInfo.baseTag ?? "Repository root (first release)"}</strong>
+                  Base:{" "}
+                  <strong className={targetInfo.baseTag === null ? undefined : "branch"}>
+                    {targetInfo.baseTag ?? "Repository root (first release)"}
+                  </strong>
                 </span>
                 <span>→</span>
                 <span>
-                  Target: <strong className="mono">{targetInfo.targetRef}</strong>
+                  Target: <strong className="branch">{targetInfo.targetRef}</strong>
                   {targetInfo.targetOid ? ` (${targetInfo.targetOid.slice(0, 7)})` : ""}
                 </span>
                 {form === null && (
-                  <select
+                  <Select
                     aria-label="Compare base tag"
-                    className="release-select mono"
+                    className="release-select"
                     value={baseOverride === undefined ? "__default__" : baseOverride}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setBaseOverride(v === "__default__" ? undefined : v);
-                    }}
-                  >
-                    <option value="__default__">Default previous release</option>
-                    <option value="">None (first release)</option>
-                    {tags.map((t) => (
-                      <option key={t.key} value={t.name}>
-                        {t.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(v) => setBaseOverride(v === "__default__" ? undefined : v)}
+                    options={[
+                      { value: "__default__", label: "Default previous release" },
+                      { value: "", label: "None (first release)" },
+                      ...tags.map((t) => ({ value: t.name, label: t.name })),
+                    ]}
+                  />
                 )}
               </div>
 
@@ -1120,9 +1107,9 @@ export function Releases({ repos, store, focus = null }: Props) {
                     </h4>
                     <ul className="release-item-list">
                       {visibleComparison.merged_prs.map((pr) => (
-                        <li key={pr.node_id}>
+                        <li key={pr.node_id} className="hoverable">
                           <span>
-                            <span className="mono">#{pr.number}</span> {pr.title}
+                            <span className="id">#{pr.number}</span> {pr.title}
                           </span>
                           <span className="release-row-meta">{pr.author_login}</span>
                         </li>
@@ -1136,9 +1123,9 @@ export function Releases({ repos, store, focus = null }: Props) {
                     </h4>
                     <ul className="release-item-list">
                       {visibleComparison.closed_issues.map((issue) => (
-                        <li key={issue.node_id}>
+                        <li key={issue.node_id} className="hoverable">
                           <span>
-                            <span className="mono">#{issue.number}</span> {issue.title}
+                            <span className="id">#{issue.number}</span> {issue.title}
                           </span>
                           <span className="release-row-meta">{issue.state}</span>
                         </li>
@@ -1153,11 +1140,11 @@ export function Releases({ repos, store, focus = null }: Props) {
                       </h4>
                       <ul className="release-item-list">
                         {visibleComparison.milestone_candidates.map((cand) => (
-                          <li key={cand.node_id}>
+                          <li key={cand.node_id} className="hoverable">
                             <span>
-                              <span className="mono">#{cand.number}</span> {cand.title}
+                              <span className="id">#{cand.number}</span> {cand.title}
                             </span>
-                            <span className="release-badge">
+                            <span className="pill release-badge">
                               {cand.kind === "pull_request"
                                 ? cand.merged
                                   ? "Merged PR"
@@ -1179,6 +1166,11 @@ export function Releases({ repos, store, focus = null }: Props) {
   );
 }
 
+/** A release's tag in the monospace font, or words in the UI font while it has none. */
+function TagName({ tag }: { tag: string | null | undefined }) {
+  return tag ? <span className="branch">{tag}</span> : <span>No tag</span>;
+}
+
 /**
  * The draft's tag moved since its comparison was reviewed: Publish waits until the person has
  * looked at the updated comparison below and says so.
@@ -1196,8 +1188,8 @@ function TargetMoved({
   return (
     <div className="release-alert warning" role="alert" aria-label="Release target moved">
       <span>
-        {release.tag_name || "The target"} moved from <span className="mono">{moved.from.slice(0, 7)}</span> to{" "}
-        <span className="mono">{moved.to.slice(0, 7)}</span> since its comparison was reviewed. Review the updated
+        {release.tag_name || "The target"} moved from <span className="sha">{moved.from.slice(0, 7)}</span> to{" "}
+        <span className="sha">{moved.to.slice(0, 7)}</span> since its comparison was reviewed. Review the updated
         comparison below before publishing.
       </span>{" "}
       <button type="button" className="button secondary" onClick={() => onReview(release)}>

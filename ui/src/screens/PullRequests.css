@@ -1,74 +1,128 @@
 /*
- * PR list and detail (milestone 7). The list follows the issue list's measurements (44 px rows,
- * 36 px group headers); the detail uses the issue detail's column. Semantic tokens only.
+ * PR list and detail (milestone 7), two panes after Linear's Reviews: the list on the left in
+ * compact rows under collapsible group headers, the open (or focused) PR on the right with a top
+ * bar, Overview and Files tabs, and the actions. Below a 760 px workspace only one pane shows: the
+ * list, or the open PR. Semantic tokens only.
  */
 
 .pr-screen {
+  container-type: inline-size;
   position: relative;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(280px, 320px) minmax(0, 1fr);
   flex: 1;
-  flex-direction: column;
   min-height: 0;
 }
 
 .pr-list {
   display: flex;
-  flex: 1;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  padding-right: 12px;
+  border-right: 1px solid var(--border-subtle);
+}
+
+/* Each pane holds its own empty state: `.empty-state` fills its nearest positioned box. */
+.pr-pane {
+  position: relative;
+  display: flex;
+  min-width: 0;
   min-height: 0;
 }
 
-.pr-list.covered {
-  visibility: hidden;
+/* With both panes shown, the right one holds the list's empty states and the list stays empty. */
+.pr-rows-empty {
+  display: none;
 }
 
-/*
- * The issue list's narrow filter grid gives every control an equal share; the author switch
- * needs its whole width, or Agents and Others hide under the repository menu.
- */
-@media (max-width: 960px) {
-  .filters.pr-filters {
-    grid-template-columns: minmax(150px, 1.5fr) auto repeat(2, minmax(0, 1fr));
+@container (max-width: 760px) {
+  .pr-screen {
+    grid-template-columns: minmax(0, 1fr);
   }
+
+  .pr-list {
+    padding-right: 0;
+    border-right: none;
+  }
+
+  .pr-screen:not(.has-open) .pr-pane,
+  .pr-screen.has-open .pr-list {
+    display: none;
+  }
+
+  .pr-rows-empty {
+    display: contents;
+  }
+}
+
+/* The filters stack in the narrow pane: text, author switch, then the two menus side by side. */
+.filters.pr-filters {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.pr-filters .filter-text {
+  flex: none;
+  min-width: 0;
+  max-width: none;
+}
+
+.pr-filter-menus {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.filters.pr-filters .filter-menu {
+  width: 100%;
+  max-width: none;
 }
 
 .segmented {
   display: inline-flex;
   align-items: center;
   box-sizing: border-box;
-  height: 32px;
+  height: var(--size-field);
   padding: 2px;
   gap: 2px;
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-row);
   background: var(--bg-panel);
+}
+
+.pr-authors {
+  display: flex;
+}
+
+.pr-authors .segment {
+  flex: 1;
 }
 
 .segment {
   height: 26px;
   padding: 0 9px;
   border: none;
-  border-radius: 3px;
+  border-radius: var(--radius-code);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-family: var(--font-ui);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
   cursor: pointer;
 }
 
 .segment.on {
-  background: var(--bg-selected);
+  background: var(--bg-active);
   color: var(--text-primary);
 }
 
-.segment:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .pr-rows {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -78,35 +132,68 @@
   outline: none;
 }
 
+.pr-group + .pr-group {
+  margin-top: 6px;
+}
+
+/* A group header is a toggle: title, count and the chevron, like Linear's Reviews. */
 .pr-group-header {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 12px;
-  border-radius: 6px;
-  background: var(--bg-panel);
-  font-size: 13px;
-  font-weight: 500;
+  gap: 6px;
+  width: 100%;
+  height: var(--size-menu-item);
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
+  text-align: left;
+  cursor: pointer;
 }
 
+/* Over base.css's mono `.group-count`: a count is not code. */
+.pr-group-header .group-count {
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
+}
+
+.pr-group-header:focus-visible {
+  outline-offset: -1px;
+}
+
+.pr-group-chevron {
+  color: var(--text-muted);
+}
+
+/* The list rows' rules (design.md › List row): no divider, an inset highlight, 2 px between two. */
 .pr-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 44px;
-  padding: 0 12px;
-  border-radius: 6px;
-  font-size: 13px;
-  line-height: 1.4;
+  gap: 8px;
+  height: var(--size-row);
+  padding: 0 8px;
+  border-radius: var(--radius-row);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
   cursor: default;
 }
 
-.pr-row:hover {
-  background: var(--bg-hover);
+.pr-row + .pr-row {
+  margin-top: 2px;
 }
 
-.pr-row.active {
+/* `.hoverable` in the selector so the selection stays tinted under the pointer. */
+.pr-row.hoverable.active,
+.pr-row.hoverable.shown {
   background: var(--bg-selected);
 }
 
@@ -114,15 +201,23 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: var(--text-primary);
+  color: var(--text-secondary);
+  font-weight: var(--type-ui-strong-weight);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.pr-repo,
-.pr-author,
-.pr-reviews {
-  font-size: 12px;
+.pr-row.open .pr-title,
+.pr-row.draft .pr-title {
+  color: var(--text-primary);
+}
+
+.pr-age {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
   white-space: nowrap;
 }
 
@@ -130,25 +225,26 @@
   display: inline-flex;
 }
 
-.check-icon.success {
-  color: var(--check-success);
+/* Octicons' PR states (ui/src/icons/GitHubIcons.tsx), colored from the tokens. */
+.pr-state-icon {
+  flex: none;
 }
 
-.check-icon.failure {
-  color: var(--check-failure);
+.pr-state-open {
+  color: var(--status-done);
 }
 
-.check-icon.running {
-  color: var(--check-running);
+.pr-state-draft {
+  color: var(--text-secondary);
 }
 
-.check-icon.skipped,
-.check-icon.none {
-  color: var(--check-skipped);
+/* Closed in red and merged in purple, as on GitHub and in Linear. */
+.pr-state-closed {
+  color: var(--danger);
 }
 
-.check-icon.queued {
-  color: var(--check-queued);
+.pr-state-merged {
+  color: var(--pr-merged);
 }
 
 .sr-only {
@@ -160,32 +256,325 @@
   white-space: nowrap;
 }
 
-/* The detail covers the list, which keeps its state. */
+/* The detail: top bar, sub-bar with tabs and actions, then the scrolling page. */
 .pr-detail {
-  position: absolute;
-  inset: 0;
   display: flex;
-  background: var(--bg-app);
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pr-topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--size-control);
+  padding: 0 0 0 20px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+.pr-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pr-crumbs > .crumb {
+  flex: none;
+}
+
+.pr-crumb-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-diffstat,
+.pr-files-summary {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  font-weight: var(--weight-medium);
+}
+
+.pr-topbar-number {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+/*
+ * Added and removed lines in the bar and the Files summary: `status/done` as text is already the
+ * open badge's color; `danger` passes AA as text on `bg/panel`.
+ */
+.diff-added {
+  color: var(--status-done);
+}
+
+.diff-removed {
+  color: var(--danger);
+}
+
+.pr-subbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0 10px 20px;
+}
+
+.pr-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.pr-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--size-control);
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
+  cursor: pointer;
+}
+
+.pr-tab:hover {
+  color: var(--text-primary);
+}
+
+.pr-tab.on {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+
+.pr-tab-count {
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .pr-detail .detail-main {
   flex: 1;
+  padding: 4px 8px 32px 20px;
 }
 
-.pr-actions {
+.pr-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 20px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+.pr-author-login {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+
+.pr-branches {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+/* The metadata strip: four labeled columns under the title, wrapping when the pane is narrow. */
+.pr-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+  margin: 0 0 20px;
+}
+
+.pr-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pr-meta dt {
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+.pr-meta dd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--size-pill);
+  margin: 0;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+.pr-meta-text {
+  white-space: nowrap;
+}
+
+
+
+
+
+
+/* A value of the strip that opens a popover: the checks rollup, "Add reviewer". */
+.pr-meta-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--size-pill);
+  margin: 0 -6px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-ui);
+  font-size: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
+
+.pr-meta-trigger.hoverable[aria-expanded="true"] {
+  background: var(--bg-active);
+}
+
+.pr-meta-trigger:focus-visible {
+  outline-offset: -1px;
+}
+
+.pr-add-reviewer {
+  margin-left: 0;
+  color: var(--text-muted);
+}
+
+.pr-add-reviewer:hover {
+  color: var(--text-primary);
+}
+
+.pr-reviewers {
+  display: inline-flex;
+}
+
+.pr-reviewers .avatar + .avatar {
+  margin-left: -4px;
+  outline: 1px solid var(--bg-panel);
+}
+
+.pr-branch-icon {
+  color: var(--text-secondary);
+}
+
+.pr-branch-icon.mergeable {
+  color: var(--check-success);
+}
+
+.pr-branch-icon.conflicting {
+  color: var(--check-failure);
+}
+
+/* Resolves: the issues the PR closes, in a bordered card. */
+.pr-resolves {
+  margin: 0 0 24px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-card);
+  background: var(--bg-panel);
+}
+
+.pr-card-heading {
+  margin: 0 0 6px;
+  color: var(--text-muted);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+}
+
+.pr-resolves-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pr-resolves-item {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 12px 0;
+  width: 100%;
+  min-height: var(--size-control);
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
+  text-align: left;
 }
+
+button.pr-resolves-item {
+  cursor: pointer;
+}
+
+
+button.pr-resolves-item:focus-visible {
+  outline-offset: -1px;
+}
+
+.pr-resolves-item > .gh-icon {
+  flex: none;
+  color: var(--status-in-progress);
+}
+
+.pr-resolves-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-files-summary {
+  margin: 4px 0 12px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
+}
+
 
 .pr-confirm {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 12px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-card);
   background: var(--bg-elevated);
 }
 
@@ -194,35 +583,30 @@
   margin: 0;
 }
 
-.pr-closes {
+
+.pr-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 6px;
-  margin-bottom: 20px;
-  font-size: 13px;
-  line-height: 1.4;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
-.side-link.inline {
-  width: auto;
-  max-width: 100%;
-  margin: 0;
+.pr-confirm {
+  margin-bottom: 16px;
 }
 
-/* The secondary lines under a section heading, in the list's 13 px text. */
+/* The secondary lines under a section heading. */
 .pr-note {
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--type-ui-multiline-size);
+  line-height: var(--type-ui-multiline-line);
+  font-weight: var(--type-ui-multiline-weight);
 }
 
 .pr-detail .write-note {
   margin: 0 0 12px;
 }
 
-.pr-body-text {
-  white-space: pre-wrap;
-}
 
 .pr-comment-text {
   white-space: pre-wrap;
@@ -246,9 +630,6 @@
   white-space: nowrap;
 }
 
-.pr-actions {
-  flex-wrap: wrap;
-}
 
 .pr-section {
   margin-top: 28px;
@@ -276,12 +657,25 @@
   align-items: center;
   gap: 8px;
   padding: 6px 0;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
+}
+
+/* A check picked in the checks popover, for a moment. */
+.check-row.highlighted {
+  margin: 0 -8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-row);
+  background: var(--bg-selected);
 }
 
 .check-provider,
 .check-note {
-  font-size: 12px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .check-name {
@@ -290,9 +684,8 @@
 }
 
 /*
- * The failed steps under the check's name, each in its own chip: two step names in mono side by
- * side read as one. The label stays secondary; `check/*` is an icon color, below AA as text in
- * the light themes.
+ * The failed steps under the check's name, each in its own chip: two step names side by side read
+ * as one. The label stays quiet; `check/*` is an icon color, below AA as text in the light themes.
  */
 .check-steps {
   display: flex;
@@ -301,16 +694,23 @@
   align-items: center;
   gap: 4px 6px;
   padding-left: 22px;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .check-step {
   padding: 0 5px;
-  border-radius: 3px;
+  border-radius: var(--radius-key);
   background: var(--bg-hover);
   color: var(--text-primary);
   overflow-wrap: anywhere;
+}
+
+/* The number beside a linked PR's title, in the issue's side panel. */
+.linked-pr .side-link .id {
+  flex: none;
+  color: var(--text-muted);
 }
 
 /* In the issue's side panel: the icon in its own column, everything else wrapping beside it. */
@@ -345,11 +745,13 @@
   align-items: baseline;
   gap: 8px;
   padding: 6px 0;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
 }
 
 .review-author {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
 }
 
 .review-body {
@@ -372,7 +774,9 @@
   display: flex;
   gap: 10px;
   padding: 3px 0;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 .file-path {
@@ -390,7 +794,10 @@
 
 .timeline-list {
   margin: 12px 0;
-  font-size: 12px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 /* Linked pull requests in the issue detail's side panel. */
@@ -409,4 +816,99 @@
 
 .linked-pr .check-list {
   padding-left: 4px;
+}
+
+/*
+ * The checks and reviewer popovers: 300 px wide, a 36 px search, 32 px rows, sections parted by a
+ * thin line. Fixed in a portal under the trigger; border, corners, background, shadow and motion
+ * are `.surface` (base.css).
+ */
+.menu.field-menu.pr-popover {
+  width: 300px;
+}
+
+.pr-popover .option:hover,
+.pr-popover .option.active {
+  background: var(--bg-hover-menu);
+}
+
+.pr-popover .option.disabled:hover {
+  background: transparent;
+}
+
+.pr-popover-list {
+  max-height: calc(10 * var(--size-menu-item) + 2 * var(--size-control));
+  padding: 4px;
+  overflow-y: auto;
+}
+
+.pr-popover-section.parted {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pr-popover-heading {
+  display: flex;
+  align-items: center;
+  height: var(--size-control);
+  padding: 0 6px;
+  color: var(--text-muted);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+}
+
+.option.pr-popover-row {
+  gap: 8px;
+}
+
+.option.pr-popover-row.disabled {
+  cursor: default;
+}
+
+.pr-popover-check {
+  min-width: 0;
+}
+
+.pr-popover-check-name {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+
+.pr-popover-duration {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+.pr-popover-action {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+
+/* The 12 px checkbox before a person; checked for one already requested. */
+.pr-popover-box {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-key);
+}
+
+.pr-popover-box.checked {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.pr-popover-plus {
+  flex: none;
+  color: var(--text-secondary);
 }

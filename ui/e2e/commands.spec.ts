@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
-import { calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, ROADMAP } from "./tauri-mock.ts";
+import { calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, ROADMAP, snap } from "./tauri-mock.ts";
+import { settled } from "./motion.ts";
 
 async function start(page: Page, answers: Record<string, unknown> = {}) {
   await mockIpc(page, {
@@ -67,6 +68,38 @@ test("palette follows the open detail and hands focus to the comment editor", as
   await expect(page.locator(".issue-detail")).toBeVisible();
   await command(page, "add comment");
   await expect(page.locator(".comment-box .comment-input")).toBeFocused();
+});
+
+test("the palette is a 12 px surface with a 40 px search and 46 px options, and leaves with motion", async ({ page }) => {
+  await start(page);
+  await page.keyboard.press("Control+k");
+  const dialog = page.locator(".palette-dialog");
+  await settled(dialog);
+  await expect(dialog).toHaveCSS("border-radius", "12px");
+  await expect(dialog.locator(".palette-search-row")).toHaveCSS("height", "40px");
+  await expect(dialog.locator(".palette-option").first()).toHaveCSS("height", "46px");
+  await expect(dialog.locator(".palette-search-input")).toHaveCSS("font-size", "13px");
+  await snap(page, test.info().outputPath("command-palette.png"));
+
+  // Watched from inside the page, one frame after it is told to close: nothing races the 140 ms exit.
+  await dialog.evaluate((element) => {
+    new MutationObserver(() => {
+      requestAnimationFrame(() => {
+        const exit = element.getAnimations().map((motion) => {
+          const frames = (motion.effect as KeyframeEffect).getKeyframes();
+          const property = (motion as CSSTransition).transitionProperty;
+          return `${property} to ${String(frames.at(-1)?.[property])}`;
+        });
+        Object.assign(window, { paletteExit: exit.sort() });
+      });
+    }).observe(element, { attributeFilter: ["data-state"] });
+  });
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { paletteExit?: string[] }).paletteExit))
+    .toEqual(["opacity to 0", "scale to 0.96"]);
+  await expect(page.locator(".palette-dialog")).toHaveCount(0);
+  await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
 });
 
 const options = [{

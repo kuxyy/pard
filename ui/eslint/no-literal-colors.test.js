@@ -17,6 +17,7 @@ cssTester.run("no-literal-colors-css", noLiteralColorsCss, {
   valid: [
     "a { color: var(--text-primary); }",
     "a { background: var(--bg-panel); }",
+    "a { background: var(--overlay); }",
     "a { border: 1px solid var(--border-strong); }",
     "a { color: currentColor; }",
     "a { background: transparent; }",
@@ -29,6 +30,7 @@ cssTester.run("no-literal-colors-css", noLiteralColorsCss, {
     ".box { --local-tint: var(--bg-hover); background: var(--local-tint); }",
   ],
   invalid: [
+    { code: "a { height: var(--overlay-scrim); }", errors: [{ message: /Unknown semantic token --overlay-scrim/ }] },
     { code: "a { color: var(--shadow-menu); }", errors: [{ message: /Unknown semantic token --shadow-menu/ }] },
     { code: "a { box-shadow: var(--shadow-huge); }", errors: [{ message: /Unknown semantic token --shadow-huge/ }] },
     { code: "a { box-shadow: 0 4px 24px #00000033; }", errors: 1 },
@@ -37,7 +39,7 @@ cssTester.run("no-literal-colors-css", noLiteralColorsCss, {
     { code: "a { color: red; }", errors: 1 },
     { code: "a { color: rgb(1, 2, 3); }", errors: 1 },
     { code: "a { background: oklch(0.5 0.1 200); }", errors: 1 },
-    { code: "a { font-family: Inter, sans-serif; }", errors: 1 },
+    { code: "a { font-family: Inter, sans-serif; }", errors: [{ message: /var\(--font-ui\), or a monospace class/ }] },
     { code: "a { font: 12px monospace; }", errors: 1 },
     { code: "a { background: var(--bg-surface); }", errors: [{ message: /Unknown semantic token --bg-surface/ }] },
     { code: "a { color: var(--text-primry); }", errors: [{ message: /Unknown semantic token --text-primry/ }] },

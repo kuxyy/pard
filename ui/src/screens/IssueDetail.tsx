@@ -125,7 +125,7 @@ export function IssueDetail({
             Issues
           </button>
           <span aria-hidden="true">›</span>
-          <span className="mono">{key}</span>
+          <span className="id">{key}</span>
           <span className="spacer" />
         </nav>
         {editing ? (
@@ -347,7 +347,7 @@ function Links({ name, links, onOpen }: { name: string; links: Related[]; onOpen
                 aria-label={`${l.key} ${l.title ?? ""}`}
                 onClick={() => l.key !== null && onOpen(l.key)}
               >
-                <span className="mono secondary">{l.key.slice(l.key.indexOf("/") + 1)}</span>
+                <span className="id secondary">{l.key.slice(l.key.indexOf("/") + 1)}</span>
                 <Tooltip label={l.title ?? undefined} truncated>
                   {(trigger) => (
                     <span className={l.state === "Closed" ? "side-link-title closed" : "side-link-title"} {...trigger}>{l.title}</span>

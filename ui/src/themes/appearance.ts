@@ -1,5 +1,5 @@
 // Appearance state, validation, JSON import, font stacks and live application (ADR-0009).
-import type { AppearanceView_Serialize, UserThemeView } from "../ipc/bindings.ts";
+import type { AppearanceView_Serialize, UserThemeView_Serialize } from "../ipc/bindings.ts";
 
 import {
   BUILT_IN_THEMES,
@@ -11,9 +11,12 @@ import {
   type ColorToken,
   type ThemeFile,
 } from "./tokens.ts";
-import { auditTheme, isValidHex, type ThemeAudit } from "./contrast.ts";
+import { auditTheme, isValidColor, type ThemeAudit } from "./contrast.ts";
+import { deriveMissingTokens } from "./derive.ts";
+import { readGenerator, type CustomTheme } from "./generator-editor.ts";
 
-export type { UserThemeView };
+export type { CustomTheme };
+export type UserThemeView = UserThemeView_Serialize;
 export type AppearanceView = AppearanceView_Serialize;
 
 export const DEFAULT_APPEARANCE: AppearanceView = {
@@ -41,7 +44,7 @@ export interface TokenGroup {
   tokens: readonly TokenDescriptor[];
 }
 
-/** All 28 semantic color tokens grouped for the Appearance theme editor (docs/design.md). */
+/** Every semantic color token, grouped for the Appearance theme editor (docs/design.md). */
 export const TOKEN_GROUPS: readonly TokenGroup[] = [
   {
     id: "surfaces",
@@ -49,9 +52,13 @@ export const TOKEN_GROUPS: readonly TokenGroup[] = [
     tokens: [
       { token: "bg/app", role: "Window background" },
       { token: "bg/panel", role: "Sidebar, panels" },
-      { token: "bg/elevated", role: "Menus, palette, modal" },
+      { token: "bg/elevated", role: "Palette, modal, group header" },
+      { token: "bg/menu", role: "Menus, popovers" },
       { token: "bg/hover", role: "Hovered row or control" },
+      { token: "bg/active", role: "Current sidebar item, pressed control" },
+      { token: "bg/hover-menu", role: "Highlighted menu item" },
       { token: "bg/selected", role: "Selected row or item" },
+      { token: "overlay", role: "Scrim behind a dialog" },
     ],
   },
   {
@@ -60,13 +67,16 @@ export const TOKEN_GROUPS: readonly TokenGroup[] = [
     tokens: [
       { token: "text/primary", role: "Main text" },
       { token: "text/secondary", role: "Supporting text, metadata" },
-      { token: "text/muted", role: "Placeholder, disabled" },
+      { token: "text/muted", role: "Quiet text: counts, dates, navigation" },
+      { token: "text/faint", role: "Placeholder, disabled, separators" },
+      { token: "text/link", role: "Links" },
     ],
   },
   {
     id: "borders",
     label: "Borders",
     tokens: [
+      { token: "border/subtle", role: "Panel edge, separators" },
       { token: "border/default", role: "Dividers, subtle outlines" },
       { token: "border/strong", role: "Field and dialog outlines" },
     ],
@@ -76,6 +86,7 @@ export const TOKEN_GROUPS: readonly TokenGroup[] = [
     label: "Actions",
     tokens: [
       { token: "accent", role: "Primary action, focus ring" },
+      { token: "accent/hover", role: "Hovered primary action" },
       { token: "accent/text", role: "Text on accent" },
       { token: "danger", role: "Destructive action, error" },
       { token: "danger/text", role: "Text on danger" },
@@ -90,6 +101,7 @@ export const TOKEN_GROUPS: readonly TokenGroup[] = [
       { token: "status/in-progress", role: "In progress" },
       { token: "status/done", role: "Done" },
       { token: "status/canceled", role: "Canceled" },
+      { token: "pr/merged", role: "Merged pull request" },
     ],
   },
   {
@@ -128,7 +140,7 @@ export function sanitizeFontName(font: string | null | undefined): string | null
   return cleaned.length > 0 ? cleaned : null;
 }
 
-/** Builds a CSS font-family value, falling back to the bundled Geist / Geist Mono stack. */
+/** Builds a CSS font-family value, falling back to the bundled Inter / Geist Mono stack. */
 export function formatFontStack(font: string | null | undefined, kind: "ui" | "mono"): string {
   const fallback = kind === "ui" ? DEFAULT_FONTS["font/ui"] : DEFAULT_FONTS["font/mono"];
   const cleaned = sanitizeFontName(font);
@@ -153,17 +165,37 @@ export function auditUserTheme(theme: UserThemeView): ThemeAudit {
   return { valid: problems.length === 0, problems };
 }
 
-/** Normalizes a validated theme into a clean `ThemeFile` containing only canonical tokens. */
-function normalizeTheme(theme: UserThemeView): ThemeFile {
+/** Normalizes a validated theme into a clean `CustomTheme` containing only canonical tokens. */
+function normalizeTheme(theme: UserThemeView): CustomTheme {
   const colors: Record<string, string> = {};
   for (const token of COLOR_TOKENS) {
     colors[token] = (theme.colors[token] as string).toUpperCase();
   }
+  const generator = readGenerator(theme.generator);
   return {
     name: theme.name.trim(),
     kind: theme.kind as "light" | "dark",
     colors,
+    ...(generator && { generator }),
   };
+}
+
+/** An older theme, stored or imported, with what it lacks (derive.ts). */
+function upgradeTheme(theme: UserThemeView): { theme: UserThemeView; derived: ReadonlySet<ColorToken> } {
+  if ((theme.kind !== "light" && theme.kind !== "dark") || !theme.colors || typeof theme.colors !== "object") {
+    return { theme, derived: new Set() };
+  }
+  const { colors, derived } = deriveMissingTokens(theme.colors as Record<string, string>, theme.kind);
+  return { theme: { ...theme, colors }, derived };
+}
+
+/** Upgrades an older theme and audits it: it is never rejected because of a value derived for it. */
+function auditUpgraded(candidate: UserThemeView): { theme: UserThemeView; problems: ThemeAudit["problems"] } {
+  const { theme, derived } = upgradeTheme(candidate);
+  const problems = auditUserTheme(theme).problems.filter(
+    (p) => !(p.kind === "contrast" && [p.token, p.bgToken].some((token) => token && derived.has(token))),
+  );
+  return { theme, problems };
 }
 
 export interface RejectedStoredTheme {
@@ -175,18 +207,18 @@ export interface ResolvedAppearance {
   theme: ThemeFile;
   uiFont: string;
   monoFont: string;
-  validUserThemes: ThemeFile[];
+  validUserThemes: CustomTheme[];
   rejectedThemes: RejectedStoredTheme[];
 }
 
 /**
- * Validates stored appearance data: rejects any invalid user themes (missing tokens, bad hex,
- * invalid kind, built-in name collision, or AA contrast failure) and falls back to Ayu Dark
+ * Validates stored appearance data: upgrades themes saved without the newer tokens, rejects any invalid user themes (missing tokens, bad hex,
+ * invalid kind, built-in name collision, or AA contrast failure) and falls back to the default theme
  * if the selected theme is missing or invalid.
  */
 export function resolveAppearance(appearance: AppearanceView | null | undefined): ResolvedAppearance {
   const raw = appearance ?? DEFAULT_APPEARANCE;
-  const validUserThemes: ThemeFile[] = [];
+  const validUserThemes: CustomTheme[] = [];
   const rejectedThemes: RejectedStoredTheme[] = [];
   const seenCustomNames = new Set<string>();
 
@@ -196,15 +228,15 @@ export function resolveAppearance(appearance: AppearanceView | null | undefined)
         rejectedThemes.push({ name: "(unnamed)", problems: ["theme entry is not an object"] });
         continue;
       }
-      const audit = auditUserTheme(candidate);
-      if (!audit.valid) {
+      const { theme: upgraded, problems } = auditUpgraded(candidate);
+      if (problems.length > 0) {
         rejectedThemes.push({
           name: typeof candidate.name === "string" && candidate.name.trim() ? candidate.name.trim() : "(unnamed)",
-          problems: audit.problems.map((p) => p.message),
+          problems: problems.map((p) => p.message),
         });
         continue;
       }
-      const normalized = normalizeTheme(candidate);
+      const normalized = normalizeTheme(upgraded);
       const key = normalized.name.toLowerCase();
       if (seenCustomNames.has(key)) {
         rejectedThemes.push({
@@ -234,7 +266,7 @@ export function resolveAppearance(appearance: AppearanceView | null | undefined)
 
 /**
  * Applies a persisted or draft `AppearanceView` to `root` (defaults to `document.documentElement`).
- * Invalid stored themes are rejected; missing or invalid active themes fall back to Ayu Dark.
+ * Invalid stored themes are rejected; missing or invalid active themes fall back to the default theme.
  */
 export function applyAppearance(
   appearance: AppearanceView | null | undefined,
@@ -264,7 +296,7 @@ export function applyLiveThemePreview(
 ): void {
   for (const token of COLOR_TOKENS) {
     const candidate = editing.colors[token];
-    const value = isValidHex(candidate) ? candidate : fallback.colors[token];
+    const value = isValidColor(token, candidate) ? candidate : fallback.colors[token];
     if (value !== undefined) root.style.setProperty(cssVar(token), value);
   }
   root.style.setProperty(cssVar("font/ui"), formatFontStack(fonts.ui_font, "ui"));
@@ -282,27 +314,22 @@ export function themeToCssVars(
   const vars: Record<string, string> = {};
   for (const token of COLOR_TOKENS) {
     const candidate = theme.colors[token];
-    const value = isValidHex(candidate) ? candidate : fallback.colors[token];
+    const value = isValidColor(token, candidate) ? candidate : fallback.colors[token];
     if (value !== undefined) vars[cssVar(token)] = value;
   }
   return vars;
 }
 
-/** Creates a unique copy of `source` suitable for opening directly in the theme editor. */
-export function duplicateTheme(source: ThemeFile, existingNames: ReadonlySet<string>): ThemeFile {
+/** `base`, numbered until no built-in or custom theme has the name. */
+export function uniqueThemeName(base: string, existingNames: ReadonlySet<string>): string {
   const taken = new Set([...BUILT_IN_NAMES_LOWER, ...Array.from(existingNames, (n) => n.trim().toLowerCase())]);
-  const base = `${source.name} Copy`;
   let name = base;
   let suffix = 2;
   while (taken.has(name.toLowerCase())) {
     name = `${base} ${suffix}`;
     suffix += 1;
   }
-  return {
-    name,
-    kind: source.kind,
-    colors: { ...source.colors },
-  };
+  return name;
 }
 
 export type ThemeImportResult =
@@ -342,12 +369,12 @@ export function parseThemeJson(raw: string): ThemeImportResult {
         : (null as unknown as Record<string, string>),
   };
 
-  const audit = auditUserTheme(candidate);
-  if (!audit.valid) {
-    return { ok: false, problems: audit.problems.map((p) => p.message) };
+  const { theme, problems } = auditUpgraded(candidate);
+  if (problems.length > 0) {
+    return { ok: false, problems: problems.map((p) => p.message) };
   }
 
-  return { ok: true, theme: normalizeTheme(candidate) };
+  return { ok: true, theme: normalizeTheme(theme) };
 }
 
 /** Deduplicates and sorts system font names, keeping an active font visible even if missing. */

@@ -50,7 +50,8 @@ export function isTyping(target: EventTarget | null): boolean {
   if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
   return (
     target instanceof HTMLInputElement ||
-    target instanceof HTMLSelectElement ||
+    // <Select>'s trigger, and any other combobox: it has its own keys.
+    target.getAttribute("role") === "combobox" ||
     target instanceof HTMLTextAreaElement ||
     target.isContentEditable
   );

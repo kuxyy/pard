@@ -2,7 +2,7 @@
 
 Session summary: current milestone, what is in progress, next step. The official status lives in the GitHub issues; milestones live in the [roadmap](docs/roadmap/README.md). Whoever closes the session updates this file.
 
-Updated on 2026-12-13.
+Updated on 2026-12-14.
 
 ## Current milestone
 
@@ -64,9 +64,16 @@ The integration branch `kuxyy/contracts-m7-m10` brings together PRs, checks, Inb
 - New lint rules: `pard/one-shell`, `pard/scrollbar-styles`, `pard/shortcut-in-tooltip`, `pard/no-native-title`, `pard/shortcuts-module`.
 - Owner check in the real window: sidebar, popovers, shadow strength and the scrollbar thumb in the Ayu themes.
 
+## Visual foundation (branch `kuxyy/visual-foundation`)
+
+- Generated Pard themes, Pard Dark the default in the UI, engine and window; eight new color tokens, derived for older stored themes.
+- Scale tokens (type, radius, motion, sizes), Inter as the default UI font, monospace only for code and git, each held by a new lint.
+- Shared surface and motion recipes, the content card in the shell, a context menu on issue and pull request rows, and the theme generator editor in Appearance.
+- Documented in [design.md](docs/design.md) and [ADR-0009](docs/adr/0009-visual-identity-and-themes.md).
+
 ## Next step
 
-Exercise the PR, Actions and Releases workflows in the app and use the Inbox and board for a week. See the user checks in each milestone file.
+The owner's visual check of the visual foundation in `tauri dev`, then fine-tuning the light themes. After that, exercise the PR, Actions and Releases workflows in the app and use the Inbox and board for a week. See the user checks in each milestone file.
 
 ## Notes for the next session
 

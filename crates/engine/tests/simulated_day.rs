@@ -135,6 +135,8 @@ fn failing_check(i: usize, at: i64) -> CheckContext {
         step_info: CheckStepInfo::Pending,
         retry_capability: CheckRetryCapability::Unsupported,
         updated_at: iso(at),
+        started_at: None,
+        completed_at: None,
     }
 }
 

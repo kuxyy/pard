@@ -14,27 +14,54 @@ export interface PrFilters {
 
 export const NO_PR_FILTERS: PrFilters = { author: null, repo: null, label: null, text: "" };
 
+/** A list group: one of the engine's groups for an open PR, or the merged and closed PRs. */
+export type PrListGroup = PrGroupView | "Merged" | "Closed";
+
 /**
- * The groups in the order the list shows them (docs/prd.md › Screens). Each open PR is in the
- * one group the engine assigned it, by its first-match order; the list never regroups.
+ * The groups in the order the list shows them: what needs the viewer first, the finished PRs
+ * last. Each open PR is in the one group the engine assigned it, by its first-match order; the
+ * list never regroups. Merged and closed PRs go by their state.
  */
-export const GROUP_ORDER: readonly PrGroupView[] = [
-  "Draft",
-  "WaitingForReview",
+export const GROUP_ORDER: readonly PrListGroup[] = [
+  "ReadyToMerge",
+  "FailingChecks",
   "ChangesRequested",
   "Approved",
-  "FailingChecks",
-  "ReadyToMerge",
+  "WaitingForReview",
+  "Draft",
+  "Merged",
+  "Closed",
 ];
 
-export const GROUP_TITLES: Readonly<Record<PrGroupView, string>> = {
+export const GROUP_TITLES: Readonly<Record<PrListGroup, string>> = {
   Draft: "Draft",
   WaitingForReview: "Waiting for review",
   ChangesRequested: "Changes requested",
   Approved: "Approved",
   FailingChecks: "Failing checks",
   ReadyToMerge: "Ready to merge",
+  Merged: "Merged",
+  Closed: "Closed",
 };
+
+/** Whether a group starts expanded: the open PRs' groups do, the merged and closed ones don't. */
+export function expandedByDefault(group: PrListGroup): boolean {
+  return group !== "Merged" && group !== "Closed";
+}
+
+/** The group a PR is listed in: its state when merged or closed, else the engine's group. */
+export function listGroup(pr: Pick<PullRequest, "state" | "group">): PrListGroup | null {
+  if (pr.state === "merged") return "Merged";
+  if (pr.state === "closed") return "Closed";
+  return pr.group;
+}
+
+/** The PR state an icon draws: open, draft, merged or closed. */
+export function prIconState(pr: Pick<PullRequest, "state" | "is_draft">): "open" | "draft" | "merged" | "closed" {
+  if (pr.state === "merged") return "merged";
+  if (pr.state === "closed") return "closed";
+  return pr.is_draft ? "draft" : "open";
+}
 
 /**
  * The author's class. The viewer wins even when an agent shares the account; then a login in
@@ -66,14 +93,14 @@ export function matchesPrFilters(
 }
 
 export interface PrGroupRows {
-  group: PrGroupView;
+  group: PrListGroup;
   title: string;
   prs: PullRequest[];
 }
 
 /**
- * The open pull requests that pass the filters, in `GROUP_ORDER`, most recently updated first in
- * each group. Empty groups are left out. Closed and merged PRs are in no group.
+ * The pull requests that pass the filters, in `GROUP_ORDER`, most recently updated first in each
+ * group. Empty groups are left out. Merged and closed PRs are in the `Merged` and `Closed` groups.
  */
 export function groupPullRequests(
   prs: Iterable<PullRequest>,
@@ -81,12 +108,13 @@ export function groupPullRequests(
   viewer: string | null,
   agents: readonly string[],
 ): PrGroupRows[] {
-  const byGroup = new Map<PrGroupView, PullRequest[]>();
+  const byGroup = new Map<PrListGroup, PullRequest[]>();
   for (const pr of prs) {
-    if (pr.group === null || !matchesPrFilters(pr, filters, viewer, agents)) continue;
-    const rows = byGroup.get(pr.group);
+    const group = listGroup(pr);
+    if (group === null || !matchesPrFilters(pr, filters, viewer, agents)) continue;
+    const rows = byGroup.get(group);
     if (rows) rows.push(pr);
-    else byGroup.set(pr.group, [pr]);
+    else byGroup.set(group, [pr]);
   }
   const newer = (a: PullRequest, b: PullRequest) =>
     a.updated_at === b.updated_at ? b.number - a.number : a.updated_at < b.updated_at ? 1 : -1;
@@ -96,9 +124,12 @@ export function groupPullRequests(
   });
 }
 
-/** The keys of every row, in the order `J`/`K` walk them. */
-export function rowOrder(groups: readonly PrGroupRows[]): string[] {
-  return groups.flatMap((g) => g.prs.map(prKey));
+/** The keys of every shown row, in the order `J`/`K` walk them: a collapsed group shows none. */
+export function rowOrder(
+  groups: readonly PrGroupRows[],
+  expanded: (group: PrListGroup) => boolean = () => true,
+): string[] {
+  return groups.flatMap((g) => (expanded(g.group) ? g.prs.map(prKey) : []));
 }
 
 /** The repositories and labels the open pull requests use, for the filter menus. */
@@ -155,4 +186,19 @@ export function agentLogins(prs: Iterable<PullRequest>, extra: readonly string[]
   const found = new Set(extra.map((a) => a.toLowerCase()));
   for (const pr of prs) if (pr.author.is_bot) found.add(pr.author.login.toLowerCase());
   return [...found].sort();
+}
+
+/** A PR's changed files in total: how many, and the lines added and removed. */
+export function diffStats(files: readonly { additions: number; deletions: number }[]): {
+  files: number;
+  additions: number;
+  deletions: number;
+} {
+  let additions = 0;
+  let deletions = 0;
+  for (const f of files) {
+    additions += f.additions;
+    deletions += f.deletions;
+  }
+  return { files: files.length, additions, deletions };
 }

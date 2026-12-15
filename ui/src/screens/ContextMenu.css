@@ -1,0 +1,99 @@
+/* The context menu (docs/design.md › Context menu). Border, background, shadow and motion are
+   `.surface` (base.css); every level is placed by ContextMenu.tsx. A submenu opens at once and leaves with the menu. */
+.context-menu-list {
+  position: fixed;
+  z-index: 38;
+  box-sizing: border-box;
+  width: var(--size-context-menu);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 4px 0;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+}
+
+.context-menu-list:focus,
+.context-menu-list:focus-visible {
+  outline: none;
+}
+
+.context-menu-list:not(:first-child)[data-state="open"] {
+  transition: none;
+  opacity: 1;
+  scale: 1;
+}
+
+.context-menu-item {
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--size-menu-item);
+  padding: 0 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* The highlight is inset 6 px from the menu's sides. */
+.context-menu-item::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 6px;
+  border-radius: var(--radius-row);
+}
+
+.context-menu-item.active::before {
+  background: var(--bg-hover-menu);
+}
+
+.context-menu-item[aria-disabled="true"] {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.context-menu-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--size-icon-lg);
+}
+
+.context-menu-label {
+  flex: 1;
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+/* An item with a reason takes a second line: the reason is text to read, the label is disabled. */
+.context-menu-item:has(.context-menu-reason) {
+  height: auto;
+  padding-block: 6px;
+}
+
+.context-menu-reason {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.context-menu-keys {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+
+.context-menu-chevron {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.context-menu-separator {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border-subtle);
+}

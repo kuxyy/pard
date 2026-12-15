@@ -28,10 +28,12 @@ function knownOptions(store: StoreHandle["store"], repos: string[]) {
   return options;
 }
 
-export function MembershipMenu({ target, store, onClose, onProblem }: {
+export function MembershipMenu({ target, store, onClose, onPicked, onProblem }: {
   target: MembershipTarget;
   store: StoreHandle;
   onClose: () => void;
+  /** An option was picked, rather than the menu left. */
+  onPicked?: () => void;
   onProblem: (message: string) => void;
 }) {
   const { field, issues, anchor } = target;
@@ -57,6 +59,7 @@ export function MembershipMenu({ target, store, onClose, onProblem }: {
 
   const choices = useMemo(() => membershipChoices(field, issues, options), [field, issues, options]);
   const pick = (choice: MembershipChoice) => {
+    onPicked?.();
     onClose();
     const ids = [...choice.changes.keys()];
     const release = store.edit((current) => withMembership(current, choice));

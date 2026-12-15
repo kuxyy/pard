@@ -1,0 +1,156 @@
+/*
+ * Every non-color design token (docs/design.md). This file is the single source: the scale lints
+ * (ui/eslint/scale-rule.js) read the allowed variable names from it. Colors and fonts are set at
+ * runtime by applyTheme (tokens.ts), and shadows come from shadows.json.
+ */
+:root {
+  /* Motion: CSS transitions */
+  --speed-quick: 100ms;
+  --speed-fade-out: 150ms;
+  --speed-regular: 250ms;
+  --speed-slow: 350ms;
+  --ease-out-quad: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  --ease-out-cubic: cubic-bezier(0.215, 0.61, 0.355, 1);
+
+  /* Motion: springs, sampled as linear() curves */
+  --ease-spring-enter: linear(
+    0, 0.103, 0.257, 0.412, 0.532, 0.636, 0.712, 0.776, 0.823, 0.863, 0.892, 0.916, 0.934, 0.948,
+    0.959, 0.968, 0.975, 0.981, 0.985, 0.988, 1
+  );
+  --ease-spring-exit: linear(
+    0, 0.057, 0.169, 0.298, 0.423, 0.535, 0.631, 0.71, 0.774, 0.825, 0.865, 0.897, 0.921, 0.94,
+    0.954, 0.965, 0.974, 0.98, 0.985, 0.989, 1
+  );
+  --ease-spring-collapse: linear(
+    0, 0.081, 0.212, 0.363, 0.485, 0.598, 0.681, 0.754, 0.806, 0.852, 0.883, 0.911, 0.93, 0.946,
+    0.958, 0.968, 0.975, 0.981, 0.985, 0.988, 1
+  );
+  --ease-spring-dialog: linear(
+    0, 0.0411, 0.1342, 0.2478, 0.3638, 0.4725, 0.5692, 0.6524, 0.7222, 0.7798, 0.8267, 0.8644,
+    0.8944, 0.9181, 0.9367, 0.9513, 0.9626, 0.9714, 0.9782, 0.9834, 0.9874, 0.9904, 0.9927, 0.9945,
+    0.9959, 0.9969, 0.9976, 0.9982, 0.9987, 1
+  );
+
+  /* Motion: surfaces */
+  --duration-surface-enter: 270ms;
+  --duration-surface-enter-fade: 50ms;
+  --duration-surface-exit: 140ms;
+  --duration-dialog: 300ms;
+  --duration-scrim-enter: 400ms;
+  --duration-scrim-exit: 280ms;
+  --duration-collapse: 190ms;
+  --duration-toast: 400ms;
+  --delay-tooltip: 500ms;
+  --delay-tooltip-streak: 300ms; /* after a tooltip, how long its neighbour still shows at once */
+  --delay-tooltip-rest: 1000ms; /* a resting pointer, before the hint of a checked row */
+  --delay-submenu-aim: 300ms; /* a pointer that stops on another line on its way to a submenu */
+  --scale-from-surface: 0.98;
+  --scale-from-command: 0.96;
+  --scale-from-dialog: 0.95;
+  --duration-spin: 1.2s; /* one turn of a spinner */
+  --duration-pulse: 1.8s; /* one breath of a waiting icon */
+  --ease-pulse: cubic-bezier(0.42, 0, 0.58, 1); /* there and back, for the pulse */
+
+  /* Radius: keys, code blocks, rows and controls, cards, surfaces (panel, menus, dialogs) */
+  --radius-key: 4px;
+  --radius-code: 6px;
+  --radius-row: 8px;
+  --radius-card: 10px;
+  --radius-surface: 12px;
+  --radius-full: 9999px;
+
+  /* Type */
+  --weight-regular: 450;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --features-numeric: "tnum", "calt";
+  --features-id: "tnum", "cpsp", "calt";
+
+  --type-micro-size: 11px;
+  --type-micro-line: 14px;
+  --type-micro-weight: var(--weight-medium);
+  --type-micro-tracking: 0;
+
+  --type-meta-size: 12px;
+  --type-meta-line: 16px;
+  --type-meta-weight: var(--weight-regular);
+  --type-meta-tracking: 0;
+
+  --type-control-size: 12px;
+  --type-control-line: 16px;
+  --type-control-weight: var(--weight-medium);
+  --type-control-tracking: 0;
+
+  --type-ui-size: 13px;
+  --type-ui-line: 16px;
+  --type-ui-weight: var(--weight-regular);
+  --type-ui-tracking: 0;
+
+  --type-ui-strong-size: 13px;
+  --type-ui-strong-line: 16px;
+  --type-ui-strong-weight: var(--weight-medium);
+  --type-ui-strong-tracking: 0;
+
+  --type-ui-multiline-size: 13px;
+  --type-ui-multiline-line: 20px;
+  --type-ui-multiline-weight: var(--weight-regular);
+  --type-ui-multiline-tracking: 0;
+
+  --type-id-size: 13px;
+  --type-id-line: 16px;
+  --type-id-weight: var(--weight-regular);
+  --type-id-tracking: -0.02em;
+
+  --type-body-size: 15px;
+  --type-body-line: 24px;
+  --type-body-weight: var(--weight-regular);
+  --type-body-tracking: -0.007em;
+
+  --type-section-size: 15px;
+  --type-section-line: 23px;
+  --type-section-weight: var(--weight-semibold);
+  --type-section-tracking: 0;
+
+  --type-title-size: 24px;
+  --type-title-line: 32px;
+  --type-title-weight: var(--weight-semibold);
+  --type-title-tracking: -0.007em;
+
+  /* Headings inside rendered Markdown only */
+  --type-h1-size: 22px;
+  --type-h1-line: 30px;
+  --type-h1-weight: var(--weight-semibold);
+  --type-h1-tracking: 0;
+
+  --type-h2-size: 19px;
+  --type-h2-line: 28px;
+  --type-h2-weight: var(--weight-semibold);
+  --type-h2-tracking: 0;
+
+  --type-h3-size: 17px;
+  --type-h3-line: 24px;
+  --type-h3-weight: var(--weight-semibold);
+  --type-h3-tracking: 0;
+
+  --type-glyph-line: 1; /* a single glyph centered in its box: an avatar's initial */
+  --type-device-code-tracking: 0.08em; /* the sign-in code, read and typed letter by letter */
+
+  /* Sizes */
+  --size-row: 44px;
+  --size-sidebar-item: 28px;
+  --size-menu-item: 32px;
+  --size-control: 28px;
+  --size-field: 32px; /* a text field that stands on its own, one step above a control */
+  --size-pill: 24px;
+  --size-icon: 14px;
+  --size-icon-lg: 16px;
+  --size-avatar: 18px;
+  --size-title-field: 44px; /* the issue title while it is edited */
+  --size-hint-bar: 28px;
+  --size-scrollbar: 14px; /* thickness, and the length of an arrow button */
+  --size-scrollbar-thumb-min: 32px;
+  --size-context-menu: 190px; /* width of a row's context menu */
+  --size-palette-input: 40px; /* the command palette's search row */
+  --size-palette-option: 46px; /* a command palette option */
+  --layout-panel-inset: 12px;
+}

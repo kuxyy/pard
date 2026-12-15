@@ -1,5 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
-import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc } from "./tauri-mock.ts";
+import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, snap, tokenRgb } from "./tauri-mock.ts";
+import { recordedExits, recordMotion, settled } from "./motion.ts";
+import { expectOptions, pickOption } from "./select.ts";
 import { expectHint } from "./tooltip.ts";
 
 const REPO = "kuxyy/pard";
@@ -52,6 +54,39 @@ const CI_RUN = run("101", CI.id, CI.name);
 const FAILED_RUN = run("102", CI.id, CI.name, { conclusion: "failure" });
 const DEPLOY_RUN = run("103", DEPLOY.id, DEPLOY.name);
 
+const PR = {
+  node_id: "PR_38",
+  repo: REPO,
+  repo_id: "R_pard",
+  number: 38,
+  title: "App shell",
+  author: { login: "kuxyy", avatar_url: "", is_bot: false },
+  labels: [],
+  state: "open",
+  is_draft: false,
+  head_oid: "fedcba7654321",
+  head_ref_name: "kuxyy/app-shell",
+  head_ref_id: "REF_38",
+  head_repo: REPO,
+  head_repo_id: "R_pard",
+  base_ref_name: "main",
+  is_head_default_branch: false,
+  head_branch_deleted: false,
+  default_merge_method: "Squash",
+  review_decision: "review_required",
+  requested_reviewers: [],
+  check_rollup: "pending",
+  merge_eligibility: "mergeable",
+  group: null,
+  closing_issue_ids: [],
+  url: "",
+  created_at: "2026-12-12T10:00:00Z",
+  updated_at: "2026-12-12T11:00:00Z",
+  merged_at: null,
+  closed_at: null,
+  write: null,
+};
+
 const SCHEMA = {
   phase: { state: "complete" },
   schema: {
@@ -66,6 +101,34 @@ const SCHEMA = {
   },
 };
 
+function step(number: number, name: string, conclusion: string | null, seconds: number) {
+  return {
+    number,
+    name,
+    status: conclusion === null ? "queued" : "completed",
+    conclusion,
+    started_at: conclusion === null ? null : "2026-12-12T10:02:00Z",
+    completed_at: conclusion === null ? null : `2026-12-12T10:02:${String(seconds).padStart(2, "0")}Z`,
+  };
+}
+
+function job(id: string, runId: string, name: string, conclusion: string, steps: unknown[]) {
+  return {
+    id,
+    run_id: runId,
+    run_attempt: 1,
+    repo: REPO,
+    name,
+    status: "completed",
+    conclusion,
+    started_at: "2026-12-12T10:02:00Z",
+    completed_at: "2026-12-12T10:02:40Z",
+    html_url: "",
+    steps,
+  };
+}
+
+/** Two jobs: `lint` passed, `test` failed at "Run tests" (35 s) after a skipped step. */
 function detail(runId: string, logTail: unknown = null, logJobId: string | null = null) {
   return {
     repo: REPO,
@@ -73,22 +136,12 @@ function detail(runId: string, logTail: unknown = null, logJobId: string | null 
     attempt: 1,
     run: null,
     jobs: [
-      {
-        id: "900",
-        run_id: runId,
-        run_attempt: 1,
-        repo: REPO,
-        name: "test",
-        status: "completed",
-        conclusion: "failure",
-        started_at: null,
-        completed_at: null,
-        html_url: "",
-        steps: [
-          { number: 1, name: "Checkout", status: "completed", conclusion: "success", started_at: null, completed_at: null },
-          { number: 2, name: "Run tests", status: "completed", conclusion: "failure", started_at: null, completed_at: null },
-        ],
-      },
+      job("899", runId, "lint", "success", [step(1, "Set up job", "success", 1)]),
+      job("900", runId, "test", "failure", [
+        step(1, "Set up job", "success", 1),
+        step(2, "Install the Tauri system libraries", "skipped", 0),
+        step(3, "Run tests", "failure", 35),
+      ]),
     ],
     jobs_read: { state: "complete" },
     log_job_id: logJobId,
@@ -96,7 +149,12 @@ function detail(runId: string, logTail: unknown = null, logJobId: string | null 
   };
 }
 
-async function start(page: Page, runs: unknown[] = [CI_RUN, FAILED_RUN, DEPLOY_RUN], runDetail: unknown = detail(FAILED_RUN.id)) {
+async function start(
+  page: Page,
+  runs: unknown[] = [CI_RUN, FAILED_RUN, DEPLOY_RUN],
+  runDetail: unknown = detail(FAILED_RUN.id),
+  pullRequests: unknown[] = [],
+) {
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
@@ -104,6 +162,7 @@ async function start(page: Page, runs: unknown[] = [CI_RUN, FAILED_RUN, DEPLOY_R
     snapshot: {
       ...EMPTY_SNAPSHOT,
       issues: [issueView(1, "First issue")],
+      pull_requests: pullRequests,
       actions_workflows: [CI, DEPLOY],
       actions_runs: runs,
     },
@@ -119,33 +178,94 @@ async function start(page: Page, runs: unknown[] = [CI_RUN, FAILED_RUN, DEPLOY_R
   await expect(page.locator(".issue-row.active")).toBeVisible();
   await page.keyboard.press("g");
   await page.keyboard.press("a");
-  await expect(page.getByRole("listbox", { name: "Workflows" })).toBeFocused();
+  await expect(runList(page)).toBeFocused();
 }
 
-test("a workflow is chosen by keyboard and filters the runs", async ({ page }) => {
-  await start(page);
-  const runs = page.getByRole("listbox", { name: "Runs" }).getByRole("option");
-  await expect(runs).toHaveCount(3);
-  // All workflows, CI, Deploy: two steps down is Deploy.
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("j");
+const runList = (page: Page) => page.getByRole("listbox", { name: "Runs" });
+const filter = (page: Page, name: string) => page.getByRole("group", { name: "Filters" }).getByRole("combobox", { name });
+
+/** From the focused run list: `downs` rows down, then open it. */
+async function openRun(page: Page, downs: number) {
+  for (let i = 0; i < downs; i++) await page.keyboard.press("j");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("listbox", { name: "Runs" })).toBeFocused();
-  await expect(runs).toHaveCount(1);
-  await expect(runs.first()).toContainText("Deploy");
-  await expect(page.getByRole("option", { name: /Deploy/, selected: true })).toBeVisible();
+  const pane = page.getByRole("region", { name: "Run detail" });
+  await expect(pane).toBeFocused();
+  return pane;
+}
+
+test("the run list reads like GitHub's: status, title, origin, branch, when and how long", async ({ page }) => {
+  const prRun = run("104", CI.id, CI.name, {
+    name: "feat(ui): app shell",
+    event: "pull_request",
+    head_branch: "kuxyy/app-shell",
+    head_sha: PR.head_oid,
+    status: "in_progress",
+    conclusion: null,
+    completed_at: null,
+    created_at: "2026-12-12T10:09:00Z",
+  });
+  await start(page, [CI_RUN, FAILED_RUN, DEPLOY_RUN, prRun], detail(FAILED_RUN.id), [PR]);
+  await expect(page.locator(".actions-count")).toHaveText("4 workflow runs");
+  const rows = runList(page).getByRole("option");
+  await expect(rows).toHaveCount(4);
+
+  const active = page.locator("#run-104");
+  // The in-progress icon spins (the CheckIcon animates while running).
+  await expect(active.locator(".check-icon.running")).toBeVisible();
+  await expect(active.locator(".actions-run-title")).toHaveText("feat(ui): app shell");
+  await expect(active.locator(".actions-run-subtitle")).toHaveText("CI #104: Pull request #38 by kuxyy");
+  await expect(active.locator(".actions-branch")).toHaveText("kuxyy/app-shell");
+  await expect(active.locator(".actions-run-when")).toHaveText(/\d/);
+  await expect(active.locator(".actions-run-duration")).toHaveText("In progress");
+
+  const done = page.locator(`#run-${CI_RUN.id}`);
+  await expect(done.locator(".check-icon.success")).toBeVisible();
+  await expect(done.locator(".actions-run-subtitle")).toHaveText("CI #101: Commit abcdef1 pushed by kuxyy");
+  await expect(done.locator(".actions-run-duration")).toHaveText("30s");
+  await snap(page, "test-results/actions-list.png");
+});
+
+test("each filter menu narrows the runs, and a filter that matches nothing says so", async ({ page }) => {
+  const prRun = run("104", CI.id, CI.name, { event: "pull_request", head_branch: "feat/x", actor_login: "ana", created_at: "2026-12-12T10:09:00Z" });
+  await start(page, [CI_RUN, FAILED_RUN, DEPLOY_RUN, prRun]);
+  const rows = runList(page).getByRole("option");
+  await expect(rows).toHaveCount(4);
+  const ids = async () => (await rows.evaluateAll((els) => els.map((e) => e.id)));
+
+  await expectOptions(filter(page, "Workflow"), ["All workflows", "CI", "Deploy · manual"]);
+  await pickOption(filter(page, "Workflow"), "Deploy · manual");
+  expect(await ids()).toEqual(["run-103"]);
+  await expect(page.locator(".actions-count")).toHaveText("1 workflow run");
+  await pickOption(filter(page, "Workflow"), "All workflows");
+
+  await expectOptions(filter(page, "Event"), ["All events", "pull_request", "push"]);
+  await pickOption(filter(page, "Event"), "pull_request");
+  expect(await ids()).toEqual(["run-104"]);
+  await pickOption(filter(page, "Event"), "All events");
+
+  await expectOptions(filter(page, "Status"), ["All statuses", "In progress", "Queued", "Success", "Failure", "Cancelled", "Skipped"]);
+  await pickOption(filter(page, "Status"), "Failure");
+  expect(await ids()).toEqual(["run-102"]);
+  await pickOption(filter(page, "Status"), "All statuses");
+
+  await pickOption(filter(page, "Branch"), "feat/x");
+  expect(await ids()).toEqual(["run-104"]);
+  await pickOption(filter(page, "Branch"), "All branches");
+
+  await pickOption(filter(page, "Actor"), "kuxyy");
+  expect(await ids()).toEqual(["run-103", "run-102", "run-101"]);
+  await pickOption(filter(page, "Status"), "In progress");
+  await expect(page.getByRole("region", { name: "No matching runs" })).toBeVisible();
 });
 
 test("an invalid dispatch input is corrected, then the request is accepted and the run shows running", async ({ page }) => {
   await start(page);
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("d");
   const form = page.getByRole("form", { name: "Run Deploy" });
   await expect(form).toBeVisible();
   await expect(form.getByLabel("Branch or tag")).toBeFocused();
   await expect(form.getByLabel("target (required)")).toBeVisible();
-  await expect(form.getByLabel("env (required)")).toHaveValue("staging");
+  await expect(form.getByLabel("env (required)")).toHaveAttribute("data-value", "staging");
 
   // Required input missing: nothing is sent, the field says why and takes the focus.
   await form.getByRole("button", { name: "Run workflow" }).click();
@@ -160,6 +280,7 @@ test("an invalid dispatch input is corrected, then the request is accepted and t
     { repo: REPO, workflowId: DEPLOY.id, gitRef: "main", inputs: { target: "web", env: "staging" } },
   ]);
   await expect(form).toHaveCount(0);
+  await expect(runList(page)).toBeFocused();
 
   // Acceptance first, shown apart from any run.
   const command = { action_id: "A_1", repo: REPO, workflow_id: DEPLOY.id, run_id: null, attempt: null, kind: "dispatch", updated_at: 1 };
@@ -171,33 +292,63 @@ test("an invalid dispatch input is corrected, then the request is accepted and t
   const started = run("104", DEPLOY.id, DEPLOY.name, { status: "in_progress", conclusion: null, completed_at: null, created_at: "2026-12-12T10:09:00Z" });
   await answer(page, "fetch", { ...EMPTY_SNAPSHOT, actions_runs: [started] });
   await emit(page, "changed", { entity: "ActionsRuns", ids: [`${REPO}:104`] });
-  await expect(page.locator("#run-104")).toContainText("in progress");
+  await expect(page.locator("#run-104")).toContainText("In progress");
+  await expect(page.locator("#run-104 .check-icon.running")).toBeVisible();
 });
 
-test("a failed step's log tail tells a missing tail from an empty one", async ({ page }) => {
+test("an opened run shows its jobs beside the failed job's steps, and a step's log tail opens under it", async ({ page }) => {
   await start(page);
-  await page.keyboard.press("Enter");
   // Newest first: 103 Deploy, 102 failed CI, 101 CI.
-  await page.keyboard.press("j");
-  await page.keyboard.press("Enter");
-  const detailPane = page.getByRole("region", { name: "Run detail" });
-  await expect(detailPane).toBeFocused();
+  const pane = await openRun(page, 1);
   await expect.poll(async () => (await calls(page, "actions_request_run_detail")).map((c) => c.args)).toContainEqual({
     repo: REPO,
     runId: FAILED_RUN.id,
     attempt: 1,
   });
-  await expect(detailPane.getByRole("button", { name: "Re-run failed jobs" })).toBeEnabled();
-  await expect(detailPane.getByRole("button", { name: "Cancel run" })).toBeDisabled();
+  await expect(runList(page)).toHaveCount(0);
 
-  const showLog = detailPane.getByRole("button", { name: "Show log" });
-  await showLog.focus();
+  // Left: every job, the failed one chosen. Right: its steps.
+  const jobs = pane.getByRole("list", { name: "Jobs" }).getByRole("button");
+  await expect(jobs).toHaveCount(2);
+  await expect(jobs.nth(0)).toContainText("lint");
+  await expect(jobs.nth(1)).toHaveAttribute("aria-current", "true");
+  await expect(jobs.nth(1).locator(".actions-duration")).toHaveText("40s");
+  const steps = pane.getByRole("region", { name: "Job steps" });
+  await expect(steps.locator(".actions-job-title")).toHaveText("CI/test");
+  const card = steps.getByRole("list", { name: "Steps of test" });
+  await expect(card.locator(".actions-step-name")).toHaveText(["Set up job", "Install the Tauri system libraries", "Run tests"]);
+  await expect(card.locator(".actions-duration")).toHaveText(["1s", "0s", "35s"]);
+  // The skipped step has nothing to open.
+  await expect(card.getByRole("button")).toHaveCount(2);
+  // The run view sits on the page card: no box of its own between the card and the steps.
+  const boxes = await card.evaluate((list) => {
+    const found: string[] = [];
+    for (let el: Element | null = list; el && !el.matches(".app-main"); el = el.parentElement) {
+      const style = getComputedStyle(el);
+      if (style.backgroundColor !== "rgba(0, 0, 0, 0)" || style.borderTopWidth !== "0px") found.push(el.className);
+    }
+    return found;
+  });
+  expect(boxes).toEqual([]);
+  await expect(pane.getByRole("button", { name: "Re-run failed jobs" })).toBeEnabled();
+  await expect(pane.getByRole("button", { name: "Cancel run" })).toBeDisabled();
+
+  // J and K move between jobs.
+  await page.keyboard.press("k");
+  await expect(jobs.nth(0)).toHaveAttribute("aria-current", "true");
+  await expect(steps.locator(".actions-job-title")).toHaveText("CI/lint");
+  await page.keyboard.press("j");
+  await expect(steps.locator(".actions-job-title")).toHaveText("CI/test");
+
+  const failed = card.getByRole("button", { name: /Run tests/ });
+  await failed.focus();
   await answer(page, "actions_run_detail", detail(FAILED_RUN.id, { state: "unavailable", reason: "expired", message: "The log link expired." }, "900"));
   await page.keyboard.press("Enter");
+  await expect(failed).toHaveAttribute("aria-expanded", "true");
   await expect.poll(async () => (await calls(page, "actions_request_log_tail")).map((c) => c.args)).toEqual([
     { repo: REPO, runId: FAILED_RUN.id, attempt: 1, jobId: "900", byteLimit: null },
   ]);
-  const tail = detailPane.getByRole("region", { name: "Log tail" });
+  const tail = card.getByRole("region", { name: "Log tail" });
   await expect(tail).toContainText("Log tail unavailable");
   await expect(tail).toContainText("The log link expired.");
   const retry = tail.getByRole("button", { name: "Retry" });
@@ -219,39 +370,78 @@ test("a failed step's log tail tells a missing tail from an empty one", async ({
   }, "900"));
   await emit(page, "sync-status", { rest_requests: 2, graphql_points: 0, failures: [] });
   await expect(tail).toContainText("Failed step: Run tests");
+  await snap(page, "test-results/actions-two-panes.png");
   await expect(tail).toContainText("error: assertion failed");
+
+  // Closing the step hides its tail; opening it again asks for nothing more.
+  await failed.click();
+  await expect(tail).toHaveCount(0);
+  await failed.click();
+  await expect(card.getByRole("region", { name: "Log tail" })).toContainText("error: assertion failed");
+  expect(await calls(page, "actions_request_log_tail")).toHaveLength(2);
 });
 
-test("the empty run detail stays inside its pane and a narrow window never scrolls sideways", async ({ page }) => {
-  await page.setViewportSize({ width: 760, height: 800 });
+test("a failed job without a failed step offers its own tail", async ({ page }) => {
+  const broken = {
+    ...detail(FAILED_RUN.id),
+    jobs: [job("901", FAILED_RUN.id, "setup", "failure", [step(1, "Set up job", "success", 1)])],
+  };
+  await start(page, undefined, broken);
+  const pane = await openRun(page, 1);
+  await pane.getByRole("button", { name: "Show job tail" }).click();
+  await expect.poll(async () => (await calls(page, "actions_request_log_tail")).map((c) => c.args)).toEqual([
+    { repo: REPO, runId: FAILED_RUN.id, attempt: 1, jobId: "901", byteLimit: null },
+  ]);
+  await expect(pane.getByRole("region", { name: "Log tail" })).toBeVisible();
+});
+
+test("the close button and Esc both go back to the runs, on the run that was open", async ({ page }) => {
   await start(page);
-  const pane = await page.getByRole("region", { name: "Run detail" }).boundingBox();
-  const empty = await page.getByRole("region", { name: "No run open" }).boundingBox();
-  expect(pane).not.toBeNull();
-  expect(empty).not.toBeNull();
-  if (pane === null || empty === null) return;
-  expect(empty.x).toBeGreaterThanOrEqual(pane.x);
-  expect(empty.y).toBeGreaterThanOrEqual(pane.y);
-  expect(empty.x + empty.width).toBeLessThanOrEqual(pane.x + pane.width + 0.5);
-  expect(empty.y + empty.height).toBeLessThanOrEqual(pane.y + pane.height + 0.5);
-  const overflow = await page.locator(".actions-screen").evaluate((el) => el.scrollWidth - el.clientWidth);
-  expect(overflow).toBeLessThanOrEqual(0);
-  // Rows keep their status badge inside the list.
-  const list = await page.getByRole("listbox", { name: "Runs" }).boundingBox();
-  const badge = await page.locator("#run-102 .actions-badge").boundingBox();
-  if (list === null || badge === null) throw new Error("missing box");
-  expect(badge.x + badge.width).toBeLessThanOrEqual(list.x + list.width + 0.5);
+  let pane = await openRun(page, 1);
+  await pane.getByRole("button", { name: "Close run" }).click();
+  await expect(pane).toHaveCount(0);
+  await expect(runList(page)).toBeFocused();
+  await expect(page.locator(`#run-${FAILED_RUN.id}`)).toHaveAttribute("aria-selected", "true");
+
+  pane = await openRun(page, 0);
+  await page.keyboard.press("Escape");
+  await expect(pane).toHaveCount(0);
+  await expect(runList(page)).toBeFocused();
+
+  pane = await openRun(page, 0);
+  await pane.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(runList(page)).toBeFocused();
+});
+
+test("a narrow window never scrolls sideways, in the list or in an opened run", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 800 });
+  const long = run("104", CI.id, CI.name, {
+    head_branch: "feature/a-really-long-branch-name-from-an-agent-session",
+    created_at: "2026-12-12T10:09:00Z",
+  });
+  await start(page, [CI_RUN, FAILED_RUN, DEPLOY_RUN, long]);
+  const overflow = () => page.locator(".actions-screen").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(await overflow()).toBeLessThanOrEqual(0);
+  // The long branch shrinks with an ellipsis inside its column; the menu stays inside the list.
+  const list = await runList(page).boundingBox();
+  const cell = await page.locator("#run-104 .actions-run-branch").boundingBox();
+  const pill = await page.locator("#run-104 .actions-branch").boundingBox();
+  const menu = await page.locator("#run-104 .actions-icon-button").boundingBox();
+  if (list === null || cell === null || pill === null || menu === null) throw new Error("missing box");
+  expect(pill.x + pill.width).toBeLessThanOrEqual(cell.x + cell.width + 0.5);
+  expect(menu.x + menu.width).toBeLessThanOrEqual(list.x + list.width + 0.5);
+  await expectHint(page, page.locator("#run-104 .actions-branch"), long.head_branch);
+
+  await openRun(page, 0);
+  expect(await overflow()).toBeLessThanOrEqual(0);
 });
 
 test("shortcut hints are key chips, in the footer and the buttons' tooltips, and a dispatch input is described by its note and error", async ({ page }) => {
   await start(page);
-  const header = page.locator(".actions-header");
-  await expect(page.locator(".hint-bar kbd.key")).toHaveText(["J", "K", "Enter", "Esc"]);
-  await expect(header.locator("kbd")).toHaveCount(0);
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".hint-bar kbd.key")).toHaveText(["J", "K", "Enter", "D", "Esc"]);
+  await expect(page.locator(".actions-toolbar kbd")).toHaveCount(0);
   await expectHint(page, page.getByRole("button", { name: "Run workflow" }), "Run workflowD");
-  await page.keyboard.press("d");
+  await page.getByRole("button", { name: "Run workflow" }).click();
   const form = page.getByRole("form", { name: "Run Deploy" });
   await expectHint(page, form.getByRole("button", { name: "Run workflow" }), "Run workflowEnter");
   await expectHint(page, form.getByRole("button", { name: "Cancel" }), "CancelEsc");
@@ -259,50 +449,32 @@ test("shortcut hints are key chips, in the footer and the buttons' tooltips, and
   await expect(target).toHaveAccessibleDescription("Where to deploy");
   await form.getByRole("button", { name: /Run workflow/ }).click();
   await expect(target).toHaveAccessibleDescription("Where to deploy Required input 'target' is missing.");
+  await form.getByRole("button", { name: "Cancel" }).click();
+
+  await runList(page).focus();
+  await openRun(page, 0);
+  await expect(page.locator(".hint-bar kbd.key")).toHaveText(["J", "K", "Esc"]);
+  await expectHint(page, page.getByRole("button", { name: "Close run" }), "Close runEsc");
 });
 
-test("in a narrow window the runs heading stays visible and the active run scrolls into view", async ({ page }) => {
-  await page.setViewportSize({ width: 760, height: 900 });
-  // Twenty runs: far taller than the runs pane in the stacked layout.
+test("with many runs the active one scrolls into view", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 600 });
   const many = Array.from({ length: 20 }, (_, i) => run(String(200 + i), CI.id, CI.name, {
     created_at: `2026-12-12T10:${String(10 + i).padStart(2, "0")}:00Z`,
-    head_branch: i === 7 ? "feature/a-really-long-branch-name-from-an-agent-session" : "main",
   }));
   await start(page, many);
-  await page.keyboard.press("Enter");
-  const list = page.getByRole("listbox", { name: "Runs" });
-  await expect(list).toBeFocused();
-  const heading = page.getByRole("region", { name: "Runs pane" }).getByRole("heading", { name: "Runs" });
-  const inside = async (locator: ReturnType<Page["locator"]>) => {
-    const pane = await page.getByRole("region", { name: "Runs pane" }).boundingBox();
-    const box = await locator.boundingBox();
-    if (pane === null || box === null) return false;
-    return box.y >= pane.y - 0.5 && box.y + box.height <= pane.y + pane.height + 0.5;
+  const inside = async () => {
+    const area = await page.locator(".actions-runs").boundingBox();
+    const box = await page.locator(".actions-run-row.selected").boundingBox();
+    if (area === null || box === null) return false;
+    return box.y >= area.y - 0.5 && box.y + box.height <= area.y + area.height + 0.5;
   };
-  for (let i = 0; i < 12; i++) await page.keyboard.press("j");
-  const active = page.locator(".actions-list .actions-row.selected").last();
-  await expect(active).toHaveId("run-207");
-  await expect.poll(() => inside(active)).toBe(true);
-  await expect.poll(() => inside(heading)).toBe(true);
-  // The focused list's ring is inside the pane, top and bottom.
-  await expect.poll(() => inside(list)).toBe(true);
-  // A long branch shrinks with an ellipsis: the duration after it stays inside the row.
-  const meta = await active.locator(".actions-run-meta").boundingBox();
-  const duration = await active.locator(".actions-run-meta > span").last().boundingBox();
-  if (meta === null || duration === null) throw new Error("missing box");
-  expect(duration.x + duration.width).toBeLessThanOrEqual(meta.x + meta.width + 0.5);
+  for (let i = 0; i < 15; i++) await page.keyboard.press("j");
+  await expect(page.locator(".actions-run-row.selected")).toHaveId("run-204");
+  await expect.poll(inside).toBe(true);
 });
 
-async function openRun(page: Page, downs: number) {
-  await page.keyboard.press("Enter");
-  for (let i = 0; i < downs; i++) await page.keyboard.press("j");
-  await page.keyboard.press("Enter");
-  const pane = page.getByRole("region", { name: "Run detail" });
-  await expect(pane).toBeFocused();
-  return pane;
-}
-
-test("a failed run is re-run, failed jobs or all, and acceptance shows apart from the run", async ({ page }) => {
+test("a failed run is re-run, failed jobs or all, from its pane or its row menu, and acceptance shows apart from the run", async ({ page }) => {
   await start(page);
   // Newest first: 103 Deploy, 102 failed CI, 101 CI.
   const pane = await openRun(page, 1);
@@ -321,8 +493,23 @@ test("a failed run is re-run, failed jobs or all, and acceptance shows apart fro
   await answer(page, "fetch", { ...EMPTY_SNAPSHOT, actions_commands: [accepted] });
   await emit(page, "changed", { entity: "ActionsCommands", ids: ["A_2"] });
   await expect(pane.getByRole("status", { name: "Command" })).toContainText("Re-run of failed jobs accepted by GitHub");
-  // Accepting the command does not make the run look restarted.
-  await expect(page.locator(`#run-${FAILED_RUN.id}`)).toContainText("failure");
+
+  // Back on the list, the row still reads failed: accepting the command does not restart it.
+  await page.keyboard.press("Escape");
+  const row = page.locator(`#run-${FAILED_RUN.id}`);
+  await expect(row.locator(".check-icon.failure")).toBeVisible();
+
+  // The row's menu re-runs without opening the run, and offers no cancel for a finished one.
+  await row.getByRole("button", { name: "Actions for run CI #102" }).click();
+  const menu = page.getByRole("menu", { name: "Actions for run CI #102" });
+  await expect(menu.getByRole("menuitem")).toHaveText(["Re-run all jobs", "Re-run failed jobs"]);
+  await menu.getByRole("menuitem", { name: "Re-run failed jobs" }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Run detail" })).toHaveCount(0);
+  await expect.poll(async () => (await calls(page, "actions_rerun_workflow_run")).length).toBe(3);
+  expect((await calls(page, "actions_rerun_workflow_run"))[2]?.args).toEqual(
+    { repo: REPO, runId: FAILED_RUN.id, observedAttempt: 1, failedOnly: true },
+  );
 });
 
 test("a running run is cancelled; a refused cancel says why; an older attempt has no controls", async ({ page }) => {
@@ -330,6 +517,19 @@ test("a running run is cancelled; a refused cancel says why; an older attempt ha
     status: "in_progress", conclusion: null, completed_at: null, attempt: 2, created_at: "2026-12-12T10:09:00Z",
   });
   await start(page, [running], { ...detail(running.id), attempt: 2, jobs: [] });
+
+  // Its row menu only cancels, by keyboard.
+  const menuButton = page.locator("#run-105").getByRole("button", { name: "Actions for run CI #105" });
+  await menuButton.focus();
+  await page.keyboard.press("Enter");
+  const menu = page.getByRole("menu", { name: "Actions for run CI #105" });
+  await expect(menu.getByRole("menuitem")).toHaveText(["Cancel run"]);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(menuButton).toBeFocused();
+  expect(await calls(page, "actions_cancel_workflow_run")).toHaveLength(0);
+
+  await runList(page).focus();
   const pane = await openRun(page, 0);
   await expect(pane.getByRole("button", { name: "Re-run all jobs" })).toBeDisabled();
   await expect(pane.getByRole("button", { name: "Re-run failed jobs" })).toBeDisabled();
@@ -341,8 +541,40 @@ test("a running run is cancelled; a refused cancel says why; an older attempt ha
   ]);
   await expect(pane.getByRole("alert").filter({ hasText: "The run already finished" })).toBeVisible();
 
-  await pane.getByLabel("Attempt").selectOption("1");
+  await pickOption(pane.getByRole("combobox", { name: "Attempt" }), "1");
   for (const name of ["Re-run all jobs", "Re-run failed jobs", "Cancel run"]) {
     await expect(pane.getByRole("button", { name })).toBeDisabled();
   }
+});
+
+test("a row menu leaves with the surface motion, and a branch is a neutral outlined pill", async ({ page }) => {
+  await start(page);
+  const pill = page.locator(".actions-branch-pill").first();
+  await expect(pill).toHaveCSS("height", "24px");
+  await expect(pill).toHaveCSS("border-top-color", await tokenRgb(page, "--border-default"));
+  await runList(page).getByRole("button", { name: /^Actions for run/ }).first().click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await settled(menu);
+  await recordMotion(page, ".actions-menu");
+  await page.keyboard.press("Escape");
+  await expect.poll(() => recordedExits(page)).toEqual(["closed opacity to 0", "closed scale to 0.98"]);
+  await expect(menu).toHaveCount(0);
+});
+
+test("a run with no job says so in the middle of the area below the job bar", async ({ page }) => {
+  await start(page, [FAILED_RUN], { ...detail(FAILED_RUN.id), jobs: [] });
+  const pane = await openRun(page, 0);
+  const empty = pane.getByRole("region", { name: "No jobs" });
+  const bar = await pane.locator(".actions-job-bar").boundingBox();
+  const area = await pane.getByRole("region", { name: "Job steps" }).boundingBox();
+  const drawing = await empty.locator(".empty-drawing").boundingBox();
+  const text = await empty.locator(".empty-text").boundingBox();
+  if (bar === null || area === null || drawing === null || text === null) throw new Error("no box");
+  // The area below the bar ends with the pane, spans the bar's width and starts 12 px under the bar.
+  const top = bar.y + bar.height + 12;
+  const bottom = area.y + area.height;
+  expect(Math.abs((drawing.y + text.y + text.height) / 2 - (top + bottom) / 2)).toBeLessThanOrEqual(2);
+  expect(Math.abs(drawing.x + drawing.width / 2 - (bar.x + bar.width / 2))).toBeLessThanOrEqual(2);
+  await snap(page, "test-results/actions-no-jobs.png");
 });

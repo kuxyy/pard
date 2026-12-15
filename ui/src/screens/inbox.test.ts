@@ -3,16 +3,24 @@ import test from "node:test";
 import { applyFetched, loadStore, type ActionsRun, type InboxItem, type PullRequest } from "../store/store.ts";
 import { issue } from "../test/fixtures.ts";
 import {
+  actedOn,
   focusAfter,
   inboxRows,
+  keptSelection,
   openTarget,
+  participants,
   reasonLabel,
   rowsOfStateKey,
   shownRows,
   snoozeChoices,
+  subjectIcon,
+  subjectLine,
+  toggled,
   unreadCount,
+  withDone,
   withRead,
   withVisibility,
+  writeText,
 } from "./inbox.ts";
 
 function row(key: string, time: string, extra: Partial<InboxItem> = {}): InboxItem {
@@ -222,7 +230,140 @@ test("a fetched Inbox row replaces its copy and an absent one is dropped", () =>
   assert.equal(after.issues, s.issues, "Inbox rows do not touch the issues");
 });
 
-test("reasons read as words", () => {
-  assert.equal(reasonLabel("review_requested"), "Review requested");
+test("reasons read as GitHub's lowercase words", () => {
+  assert.equal(reasonLabel("review_requested"), "review requested");
+  assert.equal(reasonLabel("ci_activity"), "ci activity");
+  assert.equal(reasonLabel("author"), "author");
+  assert.equal(reasonLabel("mention"), "mention");
+  assert.equal(reasonLabel("run_failed"), "run failed");
   assert.equal(reasonLabel("security_alert"), "security alert");
+});
+
+test("done rows leave the store at once; unknown keys leave it alone", () => {
+  const s = store([row("1", "2026-12-09T12:00:00Z"), row("2", "2026-12-09T11:00:00Z"), row("3", "2026-12-09T10:00:00Z")]);
+  const done = withDone(s, ["1", "3"]);
+  assert.deepEqual(inboxRows(done).map((r) => r.key), ["2"]);
+  assert.equal(s.inbox.size, 3, "the old store is not changed");
+  assert.equal(withDone(s, ["gone"]), s);
+  assert.equal(unreadCount(done), 1);
+});
+
+test("a refused done says so", () => {
+  assert.equal(writeText(row("1", "t", { write: { state: "DoneRejected", reason: "Not Found" } })), "Not marked done: Not Found");
+  assert.equal(writeText(row("1", "t", { write: { state: "Rejected", reason: "Not Found" } })), "Not marked read: Not Found");
+});
+
+test("actions apply to the checked rows in list order, else to the focused row", () => {
+  const rows = ["a", "b", "c"].map((k, i) => row(k, `2026-12-09T1${5 - i}:00:00Z`));
+  assert.deepEqual(actedOn(rows, new Set(["c", "a"]), rows[1]).map((r) => r.key), ["a", "c"]);
+  assert.deepEqual(actedOn(rows, new Set(), rows[1]).map((r) => r.key), ["b"]);
+  assert.deepEqual(actedOn(rows, new Set(), undefined), []);
+  const checked = toggled(toggled(new Set(), "a"), "b");
+  assert.deepEqual([...checked].sort(), ["a", "b"]);
+  assert.deepEqual([...toggled(checked, "a")], ["b"]);
+  // A checked row that left the list is unchecked; an unchanged selection keeps its identity.
+  assert.deepEqual([...keptSelection(checked, rows.slice(1))], ["b"]);
+  assert.equal(keptSelection(checked, rows), checked);
+});
+
+const prTarget = (number: number): InboxItem["target"] => ({
+  kind: "PullRequest",
+  repo: "kuxyy/pard",
+  repo_id: null,
+  pr_id: `PR_${number}`,
+  number,
+});
+
+function pr(number: number, extra: Partial<PullRequest> = {}): PullRequest {
+  return {
+    node_id: `PR_${number}`,
+    repo: "kuxyy/pard",
+    number,
+    author: { login: "kuxyy", avatar_url: "a.png", is_bot: false },
+    requested_reviewers: [],
+    state: "open",
+    is_draft: false,
+    merged_at: null,
+    ...extra,
+  } as unknown as PullRequest;
+}
+
+const withSubjects = (rows: InboxItem[], prs: PullRequest[], runs: ActionsRun[] = []) =>
+  loadStore({
+    issues: [{ ...issue(1), state: "Closed", assignees: [{ login: "ana", avatar_url: "" }] }],
+    project_items: [],
+    projects: [],
+    comments: [],
+    inbox: rows,
+    pull_requests: prs,
+    actions_runs: runs,
+  });
+
+test("the subject icon follows the pull request's or issue's state in the store", () => {
+  const s = withSubjects(
+    [],
+    [pr(1), pr(2, { is_draft: true }), pr(3, { state: "merged", merged_at: "2026-12-09T00:00:00Z" }), pr(4, { state: "closed" })],
+  );
+  const icon = (extra: Partial<InboxItem>) => subjectIcon(s, row("x", "t", extra));
+  assert.deepEqual(icon({ target: prTarget(1) }), { kind: "pr", state: "open" });
+  assert.deepEqual(icon({ target: prTarget(2) }), { kind: "pr", state: "draft" });
+  assert.deepEqual(icon({ target: prTarget(3) }), { kind: "pr", state: "merged" });
+  assert.deepEqual(icon({ target: prTarget(4) }), { kind: "pr", state: "closed" });
+  assert.deepEqual(icon({ target: prTarget(9) }), { kind: "pr", state: "open" }, "not in the store: open");
+  const issueTarget: InboxItem["target"] = { kind: "Issue", repo: "kuxyy/pard", repo_id: null, issue_id: null, number: 1 };
+  assert.deepEqual(icon({ target: issueTarget }), { kind: "issue", state: "closed" });
+  assert.deepEqual(icon({ reason: "ci_activity", title: "CI workflow run failed for staging branch" }), {
+    kind: "check",
+    tone: "failure",
+  });
+  assert.deepEqual(icon({ reason: "ci_activity", title: "CI workflow run succeeded for main" }), {
+    kind: "check",
+    tone: "success",
+  });
+  assert.deepEqual(icon({ source: "PullRequestCheck", reason: "check_failed" }), { kind: "check", tone: "failure" });
+  assert.deepEqual(icon({ source: "ActionsRun", reason: "run_failed" }), { kind: "check", tone: "failure" });
+  assert.deepEqual(icon({ source: "ActionsRun", reason: "run_stuck" }), { kind: "check", tone: "queued" });
+  assert.deepEqual(icon({ source: "ReleaseDraft", reason: "release_draft" }), { kind: "release" });
+  assert.deepEqual(icon({}), { kind: "other" });
+});
+
+test("the top line names the subject: a number, a run, a release, then the detail", () => {
+  const run = { id: "61", repo: "kuxyy/pard", workflow_name: "CI", run_number: 61, actor_login: "kuxyy", actor_avatar_url: "k.png" };
+  const s = withSubjects([], [], [run as unknown as ActionsRun]);
+  const line = (extra: Partial<InboxItem>) => subjectLine(s, row("x", "t", extra));
+  assert.equal(line({ target: prTarget(33) }), "#33");
+  assert.equal(line({ target: { kind: "RunAttempt", repo: "kuxyy/pard", repo_id: null, run_id: "61", attempt: 1 } }), "– CI #61");
+  assert.equal(line({ target: { kind: "RunAttempt", repo: "kuxyy/pard", repo_id: null, run_id: "70", attempt: 1 } }), "– Run #70");
+  assert.equal(
+    line({ target: { kind: "Release", repo: "kuxyy/pard", repo_id: null, release_id: "RE_1", tag_name: "v1.0.0" } }),
+    "– v1.0.0",
+  );
+  assert.equal(line({ reason: "ci_activity" }), "– CI");
+  assert.equal(line({ target: prTarget(7), detail: "test / unit" }), "#7 – test / unit");
+  assert.equal(line({}), "");
+});
+
+test("the people come from the store: author and reviewers, assignees, a run's actor", () => {
+  const run = { id: "61", repo: "kuxyy/pard", actor_login: "bot", actor_avatar_url: "b.png" };
+  const s = withSubjects(
+    [],
+    [
+      pr(5, {
+        requested_reviewers: [
+          { login: "ana", avatar_url: "ana.png", is_team: false },
+          { login: "core", avatar_url: "", is_team: true },
+          { login: "kuxyy", avatar_url: "a.png", is_team: false },
+          { login: "bia", avatar_url: "", is_team: false },
+          { login: "caio", avatar_url: "", is_team: false },
+        ],
+      }),
+    ],
+    [run as unknown as ActionsRun],
+  );
+  const people = (extra: Partial<InboxItem>) => participants(s, row("x", "t", extra)).map((p) => p.login);
+  assert.deepEqual(people({ target: prTarget(5) }), ["kuxyy", "ana", "bia"], "no team, no repeat, at most 3");
+  assert.deepEqual(people({ target: { kind: "Issue", repo: "kuxyy/pard", repo_id: null, issue_id: null, number: 1 } }), ["ana"]);
+  assert.deepEqual(people({ target: { kind: "RunAttempt", repo: "kuxyy/pard", repo_id: null, run_id: "61", attempt: 1 } }), ["bot"]);
+  assert.deepEqual(people({ target: prTarget(9) }), [], "not in the store: nobody");
+  assert.deepEqual(people({}), []);
 });

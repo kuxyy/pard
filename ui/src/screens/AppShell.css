@@ -1,6 +1,7 @@
 /*
- * The app shell (docs/design.md › App shell): a 220 px sidebar on `bg/panel` and the page on
- * `bg/app`, each scrolling on its own.
+ * The app shell (docs/design.md › App shell): a 220 px sidebar on the window's `bg/app` and, beside
+ * it, the page's title row, its card on `bg/panel` and the hint bar; the sidebar and the card each
+ * scroll on their own.
  */
 .app-shell {
   display: grid;
@@ -14,16 +15,67 @@
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
-  background: var(--bg-panel);
-  border-right: 0.5px solid var(--border-default);
 }
 
-/* The page and, under it, the hint bar. */
-.app-main {
+/* Beside the sidebar: the title row, the card and the footer row, the rows outside the card. */
+.app-page {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+
+/* As tall as the sidebar's brand row, so the page's title lines up with "pard". */
+.app-title {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--size-row);
+  margin-right: var(--layout-panel-inset);
+  padding: 0 32px;
+}
+
+.app-title h1 {
+  overflow: hidden;
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
+  font-weight: var(--type-section-weight);
+  letter-spacing: var(--type-section-tracking);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-title-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The content card. */
+.app-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin-right: var(--layout-panel-inset);
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-surface);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-raised);
+}
+
+/* Keeps its height with nothing to hint, so the card does not move. */
+.app-footer {
+  flex: none;
+  height: var(--size-hint-bar);
+  margin-right: var(--layout-panel-inset);
 }
 
 .app-content {
@@ -48,11 +100,13 @@
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 44px;
-  padding: 0 12px;
+  height: var(--size-row);
+  padding: 0 16px;
   color: var(--text-primary);
-  font-size: 15px;
-  font-weight: 600;
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
+  font-weight: var(--type-section-weight);
+  letter-spacing: var(--type-section-tracking);
 }
 
 .brand-mark {
@@ -65,44 +119,35 @@
   flex: none;
   flex-direction: column;
   gap: 1px;
-  padding: 0 5px;
+  padding: 0 8px;
 }
 
-/* Sidebar item (Figma 28:329): 27 px, 4 px corners, 16 px icon, 10 px gap, 13 px text. */
+/* Sidebar item: the hover is `.hoverable` (base.css); the current page is neutral, not tinted. */
 .sidebar-item {
   box-sizing: border-box;
   display: flex;
   flex: none;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  height: 27px;
-  padding: 5.5px 7px;
+  height: var(--size-sidebar-item);
+  padding: 0 8px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-row);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 16px;
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
+  letter-spacing: var(--type-ui-strong-tracking);
   text-align: left;
   cursor: pointer;
 }
 
-.sidebar-item:hover {
-  background: var(--bg-hover);
-}
-
-.sidebar-item[aria-current] {
-  background: var(--bg-selected);
+.sidebar-item.hoverable[aria-current] {
+  background: var(--bg-active);
   color: var(--text-primary);
-}
-
-.sidebar-item:focus-visible,
-.icon-button:focus-visible,
-.notice-close:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
 }
 
 .sidebar-item:disabled,
@@ -131,15 +176,12 @@
   white-space: nowrap;
 }
 
-.sidebar-count {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
+.sidebar-count,
 .sidebar-soon {
-  color: var(--text-secondary);
-  font-size: 11px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
 }
 
 /* The notices, the utilities and the sync icons stay at the bottom. */
@@ -156,25 +198,24 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 8px;
+  padding: 0 8px var(--layout-panel-inset);
 }
 
 .icon-button {
   display: inline-grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: var(--size-control);
+  height: var(--size-control);
   padding: 0;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-row);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   cursor: pointer;
 }
 
-.icon-button:hover,
-.icon-button[aria-expanded="true"] {
-  background: var(--bg-hover);
+.icon-button.hoverable[aria-expanded="true"] {
+  background: var(--bg-active);
 }
 
 .icon-button.failed {
@@ -198,7 +239,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .read-ring.unknown {
-    animation: read-ring-spin 1.2s linear infinite;
+    animation: read-ring-spin var(--duration-spin) linear infinite;
   }
 }
 
@@ -211,7 +252,8 @@
 .popover .initial-read {
   width: 338px;
   margin: 0;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 /* A scope's row holds a name and its counts: wider than a text popover, and a long name wraps
@@ -226,10 +268,11 @@
 
 .popover .failures {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
-/* Footer card (Figma 84:3815): 6 px corners, 10 px padding, a 16 px close at the top right. */
+/* Footer card: a card on the window, with a 16 px close at the top right. */
 .notice-card {
   position: relative;
   display: flex;
@@ -237,16 +280,17 @@
   gap: 4px;
   margin: 0 8px;
   padding: 10px 28px 10px 10px;
-  border: 0.5px solid var(--border-default);
-  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
   background: var(--bg-elevated);
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
   overflow-wrap: anywhere;
 }
 
 .notice-card .project-hint {
-  font-size: 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .notice-card .project-hint .spacer {
@@ -259,23 +303,23 @@
   right: 8px;
   display: inline-grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: var(--size-icon-lg);
+  height: var(--size-icon-lg);
   padding: 0;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-key);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   cursor: pointer;
-}
-
-.notice-close:hover {
-  background: var(--bg-hover);
 }
 
 /* Narrow windows: the sidebar stays, the page gives up side room. */
 @media (max-width: 960px) {
   .page {
     padding: 16px;
+  }
+
+  .app-title {
+    padding: 0 16px;
   }
 }

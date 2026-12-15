@@ -7,11 +7,12 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use crate::db::{DbError, Writer};
 
 /// The built-in theme used until the user picks another (ADR-0009).
-pub const DEFAULT_THEME_NAME: &str = "Ayu Dark";
+pub const DEFAULT_THEME_NAME: &str = "Pard Dark";
 
 const THEME_KEY: &str = "appearance_theme";
 const UI_FONT_KEY: &str = "appearance_ui_font";
@@ -23,14 +24,28 @@ pub struct UserTheme {
     pub name: String,
     pub kind: String,
     pub colors: BTreeMap<String, String>,
+    /// What the UI generated `colors` from, or `None` for a theme written color by color.
+    pub generator: Option<ThemeGenerator>,
+}
+
+/// The inputs of the UI's theme generator, kept so its controls can be restored. The engine only
+/// stores them: it never reads a color or computes one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeGenerator {
+    /// The panel color, as the UI writes it.
+    pub base: String,
+    /// The accent color, as the UI writes it.
+    pub accent: String,
+    /// 0 to 100.
+    pub contrast: u8,
 }
 
 /// The user's appearance preferences.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Appearance {
-    /// Active theme name; defaults to `"Ayu Dark"`.
+    /// Active theme name; defaults to `"Pard Dark"`.
     pub theme: String,
-    /// Selected UI font family, or `None` for the bundled default (Geist).
+    /// Selected UI font family, or `None` for the bundled default (Inter).
     pub ui_font: Option<String>,
     /// Selected monospace font family, or `None` for the bundled default (Geist Mono).
     pub mono_font: Option<String>,
@@ -86,22 +101,31 @@ pub(crate) fn load(state: &Writer) -> Result<Appearance, DbError> {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
-        let mut stmt =
-            c.prepare("SELECT name, kind, colors FROM theme ORDER BY position ASC, name ASC")?;
+        let mut stmt = c.prepare(
+            "SELECT name, kind, colors, generator FROM theme ORDER BY position ASC, name ASC",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
             ))
         })?;
         let mut themes = Vec::new();
         for row in rows {
-            let (name, kind, raw_colors) = row?;
+            let (name, kind, raw_colors, raw_generator) = row?;
             // Skip rows whose `colors` column is not a valid JSON object of strings (e.g. manual
             // corruption on disk) so startup still succeeds with the rest of the user's settings.
             if let Ok(colors) = serde_json::from_str::<BTreeMap<String, String>>(&raw_colors) {
-                themes.push(UserTheme { name, kind, colors });
+                // Unreadable inputs lose the generator, not the theme.
+                let generator = raw_generator.and_then(|raw| serde_json::from_str(&raw).ok());
+                themes.push(UserTheme {
+                    name,
+                    kind,
+                    colors,
+                    generator,
+                });
             }
         }
         Ok(Appearance {
@@ -115,14 +139,18 @@ pub(crate) fn load(state: &Writer) -> Result<Appearance, DbError> {
 
 /// Saves the user's appearance preferences atomically in `state.db`.
 pub(crate) fn save(state: &Writer, appearance: Appearance) -> Result<(), DbError> {
-    let serialized_themes: Vec<(i64, String, String, String)> = appearance
+    let serialized_themes: Vec<(i64, String, String, String, Option<String>)> = appearance
         .themes
         .into_iter()
         .enumerate()
         .filter_map(|(idx, theme)| {
             let pos = i64::try_from(idx).unwrap_or(i64::MAX);
             let colors = serde_json::to_string(&theme.colors).ok()?;
-            Some((pos, theme.name, theme.kind, colors))
+            let generator = match theme.generator {
+                Some(generator) => Some(serde_json::to_string(&generator).ok()?),
+                None => None,
+            };
+            Some((pos, theme.name, theme.kind, colors, generator))
         })
         .collect();
 
@@ -143,14 +171,16 @@ pub(crate) fn save(state: &Writer, appearance: Appearance) -> Result<(), DbError
         tx.execute("DELETE FROM theme", [])?;
         {
             let mut insert = tx.prepare(
-                "INSERT INTO theme (position, name, kind, colors) VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO theme (position, name, kind, colors, generator)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (name) DO UPDATE SET
                      position = excluded.position,
                      kind = excluded.kind,
-                     colors = excluded.colors",
+                     colors = excluded.colors,
+                     generator = excluded.generator",
             )?;
-            for (pos, name, kind, colors) in serialized_themes {
-                insert.execute(params![pos, name, kind, colors])?;
+            for (pos, name, kind, colors, generator) in serialized_themes {
+                insert.execute(params![pos, name, kind, colors, generator])?;
             }
         }
         tx.commit()?;
@@ -171,16 +201,17 @@ mod tests {
             name: name.into(),
             kind: kind.into(),
             colors,
+            generator: None,
         }
     }
 
     #[test]
-    fn defaults_are_ayu_dark_bundled_fonts_and_no_custom_themes() {
+    fn defaults_are_pard_dark_bundled_fonts_and_no_custom_themes() {
         let storage = Storage::open_in_memory().unwrap();
         assert_eq!(
             load(&storage.state).unwrap(),
             Appearance {
-                theme: "Ayu Dark".into(),
+                theme: "Pard Dark".into(),
                 ui_font: None,
                 mono_font: None,
                 themes: Vec::new(),
@@ -306,6 +337,52 @@ mod tests {
             loaded.themes[0].colors.get("bg/app").map(String::as_str),
             Some("#222222")
         );
+    }
+
+    #[test]
+    fn generator_inputs_round_trip_and_leave_when_the_theme_drops_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let generated = UserTheme {
+            generator: Some(ThemeGenerator {
+                base: "lch(5.52 0.4 272)".into(),
+                accent: "#6B57D6".into(),
+                contrast: 72,
+            }),
+            ..sample_theme("Night", "dark", "#10141C")
+        };
+        let mut saved = Appearance {
+            theme: "Night".into(),
+            themes: vec![generated, sample_theme("Paper", "light", "#FAF8F5")],
+            ..Appearance::default()
+        };
+        {
+            let storage = Storage::open(dir.path()).unwrap();
+            save(&storage.state, saved.clone()).unwrap();
+        }
+        let storage = Storage::open(dir.path()).unwrap();
+        assert_eq!(load(&storage.state).unwrap(), saved);
+
+        saved.themes[0].generator = None;
+        save(&storage.state, saved.clone()).unwrap();
+        assert_eq!(load(&storage.state).unwrap(), saved);
+    }
+
+    #[test]
+    fn unreadable_generator_inputs_keep_the_theme() {
+        let storage = Storage::open_in_memory().unwrap();
+        storage
+            .state
+            .call(|c| {
+                c.execute(
+                    "INSERT INTO theme (position, name, kind, colors, generator)
+                     VALUES (0, 'Night', 'dark', '{}', '{not json')",
+                    [],
+                )
+            })
+            .unwrap();
+        let loaded = load(&storage.state).unwrap();
+        assert_eq!(loaded.themes.len(), 1);
+        assert_eq!(loaded.themes[0].generator, None);
     }
 
     #[test]

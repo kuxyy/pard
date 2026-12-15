@@ -1,0 +1,374 @@
+/*
+ * The issue list's columns and group headers (docs/design.md › List row), beside the shared row
+ * rules in base.css. Semantic tokens only.
+ */
+
+/* Group header: a toggle (chevron, status, name, count) and a quiet `+` on the right. */
+.group-row {
+  padding: 0 6px 0 8px;
+}
+
+.group-toggle {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-family: var(--font-ui);
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.group-chevron {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.group-toggle:hover .group-chevron {
+  color: var(--text-primary);
+}
+
+.group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-add {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: var(--size-pill);
+  height: var(--size-pill);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-row);
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.group-add:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.group-add .gh-icon {
+  display: block;
+}
+
+/* The status of each issue, before its title. */
+.row-status {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: var(--size-icon-lg);
+  height: var(--size-icon-lg);
+}
+
+/* The title keeps some room: on a narrow window the pills give way first. */
+.issue-row .issue-title {
+  min-width: 120px;
+}
+
+/* The row's background (base.css › .issue-row), so a pill hides what it covers. */
+.issue-row {
+  --row-bg: var(--bg-panel);
+}
+
+.issue-row:hover {
+  --row-bg: var(--bg-hover);
+}
+
+.issue-row.checked,
+.issue-row.active {
+  --row-bg: var(--bg-selected);
+}
+
+/*
+ * Labels, linked PR, Project, write state, assignees and date, right-aligned. Clipped like
+ * `overflow: hidden`, except while the labels spread out to the left of it.
+ */
+.row-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  clip-path: inset(0);
+}
+
+.row-meta:has(.row-labels.stacked:hover, .row-labels.stacked:focus-within) {
+  clip-path: inset(0 0 0 -100vw);
+}
+
+.row-labels {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* The shape is `.pill` (base.css); here it hides the title it spreads over. */
+.row-pill {
+  max-width: 224px;
+  background: var(--row-bg);
+}
+
+.pill.row-label {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.row-labels .row-pill:hover {
+  color: var(--text-primary);
+}
+
+.row-pill-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row-pill .label-dot {
+  width: 8px;
+  height: 8px;
+}
+
+.row-label-more,
+.row-label-size-more {
+  padding: 0 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * Stacked labels (2 or more). The sizer is an unseen copy of the collapsed pills, drawn from
+ * `data-text` so the names are in the page only once; the real pills lie over it, anchored right.
+ */
+.row-labels.stacked {
+  position: relative;
+}
+
+.row-labels-sizer {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+.row-label-size::before {
+  content: "";
+  flex: none;
+  width: 8px;
+}
+
+.row-pill-size-icon::before {
+  content: "";
+  flex: none;
+  width: 12px;
+}
+
+.row-label-size::after,
+.row-label-size-more::after,
+.row-pill-size-icon::after {
+  content: attr(data-text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The later pill is painted over the one before. */
+.row-label-stack {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  display: flex;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 100%;
+  overflow: hidden;
+  background: linear-gradient(to right, transparent, var(--row-bg) 16px);
+}
+
+.issue-row .row-labels.stacked .row-pill {
+  position: relative;
+  flex: none;
+  /* eslint-disable-next-line pard/no-literal-size -- a stacked Project pill's own width, not a palette option's height */
+  max-width: 46px;
+}
+
+.issue-row .row-labels.stacked .row-pill + .row-pill {
+  margin-left: -12px;
+}
+
+/* Spread out: a soft left edge over the end of the title. */
+.row-labels.stacked:hover .row-label-stack,
+.row-labels.stacked:focus-within .row-label-stack {
+  max-width: 100vw;
+  padding-left: 16px;
+}
+
+.issue-row .row-labels.stacked:hover .row-label-stack .row-pill,
+.issue-row .row-labels.stacked:focus-within .row-label-stack .row-pill {
+  max-width: 200px;
+}
+
+.issue-row .row-labels.stacked:hover .row-label-stack .row-pill + .row-pill,
+.issue-row .row-labels.stacked:focus-within .row-label-stack .row-pill + .row-pill {
+  margin-left: 4px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .row-labels.stacked .row-pill {
+    transition:
+      max-width var(--speed-slow) var(--ease-out-quad),
+      margin-left var(--speed-slow) var(--ease-out-quad);
+  }
+
+  /* On the way back, the stack keeps its size until the pills have closed. */
+  .row-label-stack {
+    transition:
+      max-width 0s linear var(--speed-slow),
+      padding-left 0s linear var(--speed-slow);
+  }
+
+  .row-meta {
+    transition: clip-path 0s linear var(--speed-slow);
+  }
+
+  .row-labels.stacked:hover .row-label-stack,
+  .row-labels.stacked:focus-within .row-label-stack,
+  .row-meta:has(.row-labels.stacked:hover, .row-labels.stacked:focus-within) {
+    transition-delay: 0s;
+  }
+}
+
+/* Over the `origin-project` width (IssueBoard.css). */
+.issue-row .row-project {
+  max-width: 160px;
+}
+
+.row-project-icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.row-pr-more {
+  color: var(--text-muted);
+}
+
+.row-pr .pr-state-open {
+  color: var(--status-done);
+}
+
+.row-pr .pr-state-merged {
+  color: var(--pr-merged);
+}
+
+.row-pr .pr-state-draft {
+  color: var(--text-muted);
+}
+
+.row-pr .pr-state-closed {
+  color: var(--danger);
+}
+
+.issue-row .issue-date {
+  /* eslint-disable-next-line pard/no-literal-size -- the date column's own width, not a palette option's height */
+  min-width: 46px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The list or board, with the selection pill floating over its bottom. */
+.issue-view {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Room under the last row or card, so it scrolls out from under the pill (`--pill-room`). */
+.issue-list.selecting .issue-rows,
+.issue-list.selecting .board-col-cards {
+  margin-bottom: var(--pill-room);
+}
+
+/* Only the pill takes the pointer: the rows beside it stay clickable. */
+.selection-dock {
+  position: absolute;
+  z-index: 2;
+  right: 0;
+  bottom: 16px;
+  left: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.selection-pill.surface {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--size-menu-item);
+  box-sizing: border-box;
+  padding: 0 4px 0 6px;
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-raised);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.selection-pill[data-state="closed"] {
+  pointer-events: none;
+}
+
+.selection-count {
+  margin-right: 6px;
+  padding: 4px 6px;
+  color: var(--text-primary);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+  letter-spacing: var(--type-control-tracking);
+}
+
+.button.selection-action {
+  height: var(--size-pill);
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  color: var(--text-primary);
+}
+
+/* The menu of a checked row's hint (SelectionHint.tsx) is a context menu that opens on a resting
+   pointer; its lines' menus are the S, P, L and A menus, beside it and, like a submenu, without
+   motion. */
+.selection-hint .context-menu-item:hover::before {
+  background: var(--bg-hover-menu);
+}
+
+/* Lines with no menu keep their key chip in the column of the others. */
+.selection-hint-end {
+  flex: none;
+  width: 12px; /* the chevron's */
+}
+
+.selection-submenu .menu.surface {
+  z-index: 39;
+  transition: none;
+  opacity: 1;
+  scale: 1;
+}

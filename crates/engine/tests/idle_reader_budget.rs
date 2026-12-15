@@ -48,7 +48,7 @@ use engine::model::{
 };
 use engine::prs::{
     ActionsJobRef, CheckRollupState, FailedStep, MergeEligibility, MergeMethod, PrAuthor,
-    PrComment, PrState, RemotePullRequest, ReviewDecision,
+    PrComment, PrState, RemotePullRequest, RequestedReviewer, ReviewDecision,
 };
 use engine::releases::{MilestoneCandidate, RemoteRelease, RepoMilestone, Tag};
 use engine::{Attention, Config, Deps, Engine, Sources};
@@ -308,6 +308,7 @@ impl Github for Recording {
         rerequest_check_suite(repo: RepoRef, check_suite_id: u64) -> ();
         merge_pr(req: MergePrRequest) -> RemotePullRequest;
         delete_pr_branch(req: DeleteRefRequest) -> ();
+        request_pr_reviewer(repo: RepoRef, number: u64, reviewer_login: String) -> RequestedReviewer;
     }
 
     fn mark_notification_read(
@@ -318,6 +319,18 @@ impl Github for Recording {
         Box::pin(async move {
             let answer = self.inner.mark_notification_read(&thread_id).await;
             self.record("mark_notification_read", &answer);
+            answer
+        })
+    }
+
+    fn mark_notification_done(
+        &self,
+        thread_id: &str,
+    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        let thread_id = thread_id.to_string();
+        Box::pin(async move {
+            let answer = self.inner.mark_notification_done(&thread_id).await;
+            self.record("mark_notification_done", &answer);
             answer
         })
     }

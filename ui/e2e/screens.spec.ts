@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, PENDING, projectView, tokenRgb, snap } from "./tauri-mock.ts";
 import { expectHint } from "./tooltip.ts";
 import { expectSyncInfo } from "./sync-info.ts";
@@ -312,7 +312,29 @@ test("with no issue after the read, the list says so in the middle and opens the
   await emit(page, "sync-status", { rest_requests: 1, graphql_points: 0, failures: [] });
   const empty = page.getByRole("listbox", { name: "Issues" }).getByRole("region", { name: "No issues" });
   await expect(empty).toContainText("The chosen repositories and Projects have no issues yet.");
+  const title = empty.getByRole("heading");
+  await expect(title).toHaveCSS("font-size", "15px");
+  await expect(title).toHaveCSS("font-weight", "600");
+  const text = empty.getByText("The chosen repositories and Projects have no issues yet.");
+  await expect(text).toHaveCSS("line-height", "20px");
+  await expect(text).toHaveCSS("color", await tokenRgb(page, "--text-muted"));
   await snap(page, "test-results/main-empty.png");
+  // Drawing to button, centered in the list area below the filters, both ways.
+  const boxOf = async (locator: Locator) => {
+    const box = await locator.boundingBox();
+    if (box === null) throw new Error("no box");
+    return box;
+  };
+  const filters = await boxOf(page.locator(".issue-list .filters"));
+  const area = await boxOf(page.getByRole("listbox", { name: "Issues" }));
+  const drawing = await boxOf(empty.locator(".empty-drawing"));
+  const button = empty.getByRole("button", { name: /Choose sources/ });
+  const last = await boxOf(button);
+  expect(area.y).toBeGreaterThanOrEqual(filters.y + filters.height);
+  expect(Math.abs((drawing.y + last.y + last.height) / 2 - (area.y + area.height / 2))).toBeLessThanOrEqual(2);
+  for (const part of [drawing, last, await boxOf(title), await boxOf(text)]) {
+    expect(Math.abs(part.x + part.width / 2 - (area.x + area.width / 2))).toBeLessThanOrEqual(2);
+  }
   await empty.getByRole("button", { name: /Choose sources/ }).click();
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
 });

@@ -39,11 +39,18 @@ A rule goes into prose here only if nothing can enforce it. If something can, it
 | Dependencies point inward (`ui` → `app` → `engine`) | architecture test over `cargo metadata` |
 | IPC only through generated types | CI regenerates the types and fails on any diff; ESLint forbids `invoke(` outside `ui/src/ipc/` |
 | Colors and fonts only through semantic tokens | ESLint forbids literal colors outside the tokens file; a test checks that every theme has every token and passes WCAG AA contrast |
+| Type only through the scale tokens (`ui/src/themes/scale.css`), in CSS and inline styles | ESLint `pard/no-literal-type` |
+| Corners and shadows (no `drop-shadow()`) only through tokens, in CSS and inline styles | ESLint `pard/no-literal-shape` |
+| Durations and easings only through the scale tokens, in CSS and inline styles | ESLint `pard/no-literal-motion` |
+| A height or width equal to a `--size-*` token is written as the token, in CSS and inline styles | ESLint `pard/no-literal-size` |
+| Monospace only for code and git, through the utilities in `ui/src/base.css` | ESLint `pard/mono-only-for-code` |
+| Every generated theme passes AA | a grid over the generator's inputs in `ui/src/themes/generate.test.ts` |
 | Empty, loading and waiting screens use `<EmptyState>` | ESLint `pard/empty-state` flags such text written into a block element |
 | Scrollbars are styled once, in `ui/src/base.css` | ESLint `pard/scrollbar-styles` flags `scrollbar-color`, `scrollbar-width` and `::-webkit-scrollbar*` in any other CSS file |
 | Signed-in pages render inside one `<AppShell>`: no other `<main>` or `screen` layout | ESLint `pard/one-shell` (it names the full-window screens) |
 | A button never prints its shortcut: it goes in the button's `<Tooltip>` | ESLint `pard/shortcut-in-tooltip` |
 | Hover hints use `<Tooltip>`, never the native `title` attribute | ESLint `pard/no-native-title` (`<iframe>` is exempt: its `title` names it) |
+| Drop-downs use `<Select>`, never a native `<select>` | ESLint `pard/no-native-select` |
 | Keyboard shortcuts are declared, read and drawn only in `ui/src/shortcuts/`; screens name them by id | ESLint `pard/shortcuts-module` |
 | No `unwrap`, `expect` or direct clock reads outside tests | clippy `unwrap_used`, `expect_used`, `disallowed-methods` |
 | A confirmed write is never re-fetched | engine test with `FakeGithub` |
@@ -53,7 +60,7 @@ A rule goes into prose here only if nothing can enforce it. If something can, it
 
 Never disable or work around a rule. An exception goes in place, with the reason written next to it. If a rule looks wrong, say so.
 
-*Enforced today: lint and format, dependencies point inward, IPC only through generated types, colors and fonts only through semantic tokens, empty states through `<EmptyState>`, scrollbars styled only in `ui/src/base.css`, one app shell, shortcuts in tooltips, shortcuts only in `ui/src/shortcuts/`, no native `title`, no `unwrap`, `expect` or direct clock reads, a confirmed write is never re-fetched (`a_confirmed_write_lands_in_the_cache_and_is_never_read_again` in `crates/engine/src/send/tests.rs`), a simulated day with every Reader stays under 30% (`a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percent` in `crates/engine/tests/simulated_day.rs`), idle Readers spend nothing outside their allowlist (`idle_readers_spend_nothing_unless_allowlisted` in `crates/engine/tests/idle_reader_budget.rs`), and no tokens or private `.env` files in commits or tracked files (`.githooks/` + CI `secrets` job via `scripts/check-secrets.sh`).*
+*Enforced today: lint and format, dependencies point inward, IPC only through generated types, colors and fonts only through semantic tokens, type, shape, motion, sizes and monospace only through the scale, in CSS and inline styles, every generated theme passes AA (`the generator stays readable over the whole range of its inputs` in `ui/src/themes/generate.test.ts`), empty states through `<EmptyState>`, scrollbars styled only in `ui/src/base.css`, one app shell, shortcuts in tooltips, shortcuts only in `ui/src/shortcuts/`, no native `title`, no native `<select>`, no `unwrap`, `expect` or direct clock reads, a confirmed write is never re-fetched (`a_confirmed_write_lands_in_the_cache_and_is_never_read_again` in `crates/engine/src/send/tests.rs`), a simulated day with every Reader stays under 30% (`a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percent` in `crates/engine/tests/simulated_day.rs`), idle Readers spend nothing outside their allowlist (`idle_readers_spend_nothing_unless_allowlisted` in `crates/engine/tests/idle_reader_budget.rs`), and no tokens or private `.env` files in commits or tracked files (`.githooks/` + CI `secrets` job via `scripts/check-secrets.sh`).*
 
 ## Docs
 

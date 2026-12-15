@@ -18,6 +18,7 @@ pub(super) struct FakeNotifications {
     /// One-shot failures by page number, for a read that fails part way.
     page_failures: BTreeMap<u32, GithubError>,
     mark_read_failures: VecDeque<GithubError>,
+    mark_done_failures: VecDeque<GithubError>,
 }
 
 impl Default for FakeNotifications {
@@ -30,6 +31,7 @@ impl Default for FakeNotifications {
             read_error: None,
             page_failures: BTreeMap::new(),
             mark_read_failures: VecDeque::new(),
+            mark_done_failures: VecDeque::new(),
         }
     }
 }
@@ -58,6 +60,10 @@ impl FakeNotifications {
 
     pub(super) fn push_mark_read_failure(&mut self, error: GithubError) {
         self.mark_read_failures.push_back(error);
+    }
+
+    pub(super) fn push_mark_done_failure(&mut self, error: GithubError) {
+        self.mark_done_failures.push_back(error);
     }
 
     pub(super) fn get(&self, thread_id: &str) -> Option<&RemoteNotification> {
@@ -136,6 +142,23 @@ impl FakeNotifications {
             )));
         };
         thread.unread = false;
+        self.rev += 1;
+        Ok(Metered {
+            value: (),
+            usage: Usage::rest(1),
+        })
+    }
+
+    /// `DELETE /notifications/threads/{id}`: the thread leaves the list (GitHub's "Done").
+    pub(super) fn mark_done(&mut self, thread_id: &str) -> Result<Metered<()>, GithubError> {
+        if let Some(err) = self.mark_done_failures.pop_front() {
+            return Err(err);
+        }
+        if self.threads.remove(thread_id).is_none() {
+            return Err(GithubError::NotFound(format!(
+                "notification thread {thread_id}"
+            )));
+        }
         self.rev += 1;
         Ok(Metered {
             value: (),

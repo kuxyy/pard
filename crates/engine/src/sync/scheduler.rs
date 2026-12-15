@@ -758,12 +758,15 @@ impl Scheduler {
         }
         let stretch = self.budget.stretch(now);
         self.stretch = stretch;
-        let due: Vec<Scope> = self
+        let mut due: Vec<Scope> = self
             .scopes
             .iter()
             .filter(|scope| self.due(storage, scope, attention, stretch, now) <= now)
             .cloned()
             .collect();
+        // The account's notifications go first: at most a few pages, or a free `304`, and the
+        // Inbox waited on startup behind every repository's comments, links, releases and runs.
+        due.sort_by_key(|scope| !matches!(scope, Scope::Notifications));
         let mut fresh = Vec::new();
         for scope in due {
             // An earlier read may have filled the minute or emptied the limit.
@@ -1142,6 +1145,29 @@ mod tests {
         assert_eq!(advanced.changed.issues.len(), 450);
         assert_eq!(advanced.spent, Usage::rest(6), "two pages per repository");
         assert_eq!(advanced.next_wake, Timestamp(START.0 + FOCUSED_MS));
+    }
+
+    #[tokio::test]
+    async fn notifications_are_read_first_on_startup_even_when_chosen_last() {
+        // `Sources::scopes` lists the account's notifications after every repository's reads;
+        // the Inbox must not wait for comments, links, releases and runs on startup.
+        let mut w = world(2, 5);
+        with_comments(&mut w, 2, 5, 1);
+        let mut scopes = w.scheduler.scopes.clone();
+        scopes.push(Scope::Links(vec![repo(0), repo(1)]));
+        scopes.extend((0..2).map(|r| Scope::Releases(repo(r))));
+        scopes.extend((0..2).map(|r| Scope::ActionsRuns(repo(r))));
+        scopes.push(Scope::Notifications);
+        w.scheduler.set_scopes(scopes);
+
+        let advanced = w.scheduler.advance(&w.storage, Attention::Focused).await;
+        assert_eq!(advanced.failed.len(), 0, "{:?}", advanced.failed);
+        let calls = w.github.calls();
+        assert_eq!(
+            calls.first().copied(),
+            Some("list_notifications"),
+            "calls in order: {calls:?}"
+        );
     }
 
     #[tokio::test]

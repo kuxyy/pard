@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 18;
+const CACHE_SCHEMA_VERSION: i64 = 20;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -186,7 +186,10 @@ CREATE TABLE notification (
     subject_number INTEGER,
     unread INTEGER NOT NULL CHECK (unread IN (0, 1)),
     updated_at TEXT NOT NULL,
-    last_read_at TEXT
+    last_read_at TEXT,
+    -- The `updated_at` GitHub confirmed as done (`DELETE /notifications/threads/{id}`): the
+    -- thread stays out of the Inbox until newer activity moves `updated_at` past it.
+    done_revision TEXT
 ) STRICT;
 
 -- Derived local alerts from M7 (PRs & checks), M9 (Actions runs) and M10 (draft releases).
@@ -403,6 +406,8 @@ CREATE TABLE check_context (
     step_info TEXT NOT NULL,
     retry_capability TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT '',
+    started_at TEXT,
+    completed_at TEXT,
     PRIMARY KEY (repo, head_oid, context_key)
 ) STRICT;
 
@@ -513,6 +518,15 @@ const STATE_MIGRATIONS: &[&str] = &[
         episode INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (pr_id, head_oid)
     ) STRICT;",
+    // Local-only Inbox alerts marked done (Milestone 8): the alert's revision when it was marked,
+    // so it leaves the Inbox until a newer revision. Survives cache rebuilds.
+    "CREATE TABLE inbox_local_done (
+        row_key TEXT PRIMARY KEY,
+        done_revision TEXT NOT NULL
+    ) STRICT;",
+    // What a generated theme was generated from, as JSON; NULL for a theme written color by
+    // color, which every theme saved before this column is.
+    "ALTER TABLE theme ADD COLUMN generator TEXT;",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").
@@ -1018,6 +1032,43 @@ mod tests {
             assert_eq!(sources, 2);
             assert_eq!(queue_row, ("{\"kind\":\"test\"}".to_string(), 0, 0));
         }
+    }
+
+    /// A theme saved before generated themes existed stays as it was: same colors, no inputs.
+    #[test]
+    fn a_theme_saved_before_the_generator_migrates_without_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = STATE_MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("ADD COLUMN generator"))
+            .unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.db")).unwrap();
+            configure(&conn, Durability::Full).unwrap();
+            for sql in STATE_MIGRATIONS.iter().take(before) {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as i64)
+                .unwrap();
+            conn.execute(
+                "INSERT INTO theme (position, name, kind, colors)
+                 VALUES (0, 'Night', 'dark', '{\"bg/app\":\"#10141C\"}')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let storage = Storage::open(dir.path()).unwrap();
+        let themes = crate::local::appearance::load(&storage.state)
+            .unwrap()
+            .themes;
+        assert_eq!(themes.len(), 1);
+        assert_eq!(themes[0].name, "Night");
+        assert_eq!(
+            themes[0].colors.get("bg/app").map(String::as_str),
+            Some("#10141C")
+        );
+        assert_eq!(themes[0].generator, None);
     }
 
     #[test]

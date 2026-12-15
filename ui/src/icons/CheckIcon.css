@@ -1,0 +1,52 @@
+.check-icon {
+  flex: none;
+  display: inline-block;
+}
+
+.check-icon.success {
+  color: var(--check-success);
+}
+
+.check-icon.failure {
+  color: var(--check-failure);
+}
+
+.check-icon.running {
+  color: var(--check-running);
+}
+
+.check-icon.skipped,
+.check-icon.none {
+  color: var(--check-skipped);
+}
+
+.check-icon.queued {
+  color: var(--check-queued);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .check-icon.running {
+    animation: check-icon-spin var(--duration-spin) linear infinite;
+  }
+
+  .check-icon.queued {
+    animation: check-icon-pulse var(--duration-pulse) var(--ease-pulse) infinite;
+  }
+}
+
+@keyframes check-icon-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes check-icon-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.5;
+  }
+}

@@ -13,7 +13,7 @@ export function EmptyState({ title, text, children }: Props) {
     <section className="empty-state" aria-label={title}>
       <EmptyDrawing />
       <h2 className="empty-title">{title}</h2>
-      <p className="empty-text secondary">{text}</p>
+      <p className="empty-text">{text}</p>
       {children}
     </section>
   );

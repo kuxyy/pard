@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { deferred, mockIpc, settle } from "./tauri-mock.ts";
-import ayuDark from "../src/themes/ayu-dark.json" with { type: "json" };
+import pardDark from "../src/themes/pard-dark.json" with { type: "json" };
 import tauri from "../../src-tauri/tauri.conf.json" with { type: "json" };
 
 /** `#10141C` as the browser reports a computed color: `rgb(16, 20, 28)`. */
@@ -16,26 +16,33 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("the shell starts in Ayu Dark with Geist and the header from the engine", async ({ page }) => {
-  expect(tauri.app.windows[0]?.backgroundColor).toBe(ayuDark.colors["bg/app"]);
+test("the shell starts in Pard Dark with Inter and the header from the engine", async ({ page }) => {
+  expect(tauri.app.windows[0]?.backgroundColor).toBe(pardDark.colors["bg/app"]);
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("pard");
   await expect(page.getByText("less noise. more progress.")).toBeVisible();
   const body = page.locator("body");
-  await expect(body).toHaveCSS("background-color", computed(ayuDark.colors["bg/app"]));
-  await expect(body).toHaveCSS("color", computed(ayuDark.colors["text/primary"]));
+  await expect(body).toHaveCSS("background-color", computed(pardDark.colors["bg/app"]));
+  await expect(body).toHaveCSS("color", computed(pardDark.colors["text/primary"]));
   await expect(page.getByText("less noise. more progress.")).toHaveCSS(
     "color",
-    computed(ayuDark.colors["text/secondary"]),
+    computed(pardDark.colors["text/secondary"]),
   );
   // document.fonts.check() answers true for a family that was never registered, so look for
   // the bundled faces themselves and require that they loaded.
   const loaded = await page.evaluate(async () => {
+    // Nothing on this screen is code, so the mono face is asked for by name: an unbundled one
+    // would not load.
+    await document.fonts.load('13px "Geist Mono Variable"');
     await document.fonts.ready;
     const families = [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family);
     return [...new Set(families.map((f) => f.replaceAll('"', "")))].sort();
   });
-  expect(loaded).toEqual(["Geist Mono Variable", "Geist Variable"]);
+  expect(loaded).toEqual(["Geist Mono Variable", "Inter Variable"]);
+  // The root text is the `ui` type style of src/themes/scale.css.
+  await expect(body).toHaveCSS("font-size", "13px");
+  await expect(body).toHaveCSS("line-height", "16px");
+  await expect(body).toHaveCSS("font-weight", "450");
 });
 
 test("the starting screen uses EmptyState while auth_state is pending", async ({ page }) => {

@@ -1,4 +1,19 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
+import Markdown, { type Components } from "react-markdown";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize from "rehype-sanitize";
+import remarkGfm from "remark-gfm";
 import {
   commands,
   events,
@@ -8,11 +23,15 @@ import {
 } from "../ipc/bindings.ts";
 import { problemText, useEvent } from "../ipc/use-event.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
+import { BranchIcon, CheckMarkIcon, IssueStateIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
 import type { PullRequest } from "../store/store.ts";
 import { isTyping } from "../shortcuts/go.ts";
 import { longDate } from "./issue-detail.ts";
-import { checkSummary, reviewSummary } from "./pr-list.ts";
+import { Avatar } from "./Avatar.tsx";
+import { checkSummary, diffStats, prIconState, reviewSummary } from "./pr-list.ts";
 import {
+  branchStatusText,
+  checkGroups,
   checksSignature,
   checkTone,
   deleteBranchProblem,
@@ -20,7 +39,9 @@ import {
   mergeMethodText,
   mergeProblem,
   refusedReview,
+  rerunAllText,
   retryTargets,
+  reviewerMatches,
   reviewProblem,
   reviewStateText,
   sentOutcome,
@@ -29,9 +50,13 @@ import {
   sortChecks,
   type Check,
   type ClosingIssue,
+  type ReviewerChoice,
   type SentWrite,
   type WriteItem,
 } from "./pr-detail.ts";
+import { formatStepDuration } from "./relative-time.ts";
+import { placeBox } from "./select-menu.ts";
+import { usePresence } from "./use-presence.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { useFocusHints, useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
@@ -41,6 +66,27 @@ type Detail = PullRequestDetailView_Serialize;
 
 const COLLECTIONS: readonly PrDetailCollectionView[] = ["Checks", "Reviews", "Comments", "Files", "Timeline"];
 const DRAFT_SAVE_MS = 400;
+/** A PR shown while the list has the keys asks for its collections only once the focus rests on it. */
+const PREVIEW_DWELL_MS = 400;
+
+// The description's Markdown, set up as the issue detail's (IssueDetail.tsx): GitHub-flavoured,
+// raw HTML parsed then cut to GitHub's safe subset by rehype-sanitize's default schema, and links
+// that do not navigate the app's window.
+const PLUGINS = [remarkGfm];
+const HTML_PLUGINS = [rehypeRaw, rehypeSanitize];
+const COMPONENTS: Components = {
+  a: ({ href, children }) => (
+    <Tooltip label={href}>
+      {(trigger) => (
+        <a href={href} onClick={(e: MouseEvent) => e.preventDefault()} {...trigger}>
+          {children}
+        </a>
+      )}
+    </Tooltip>
+  ),
+};
+
+type Tab = "overview" | "files";
 
 interface Props {
   pr: PullRequest;
@@ -48,6 +94,13 @@ interface Props {
   viewer: string | null;
   /** The issues the PR closes, named from the store (`closingIssues`). */
   closes: readonly ClosingIssue[];
+  /**
+   * Open, the detail has the keys and asks for its collections at once. Not open, it shows the
+   * list's focused row and leaves the keys to the list until something in it takes the focus.
+   */
+  active?: boolean;
+  /** Something in a detail that is not open took the focus: it opens. */
+  onActivate?: () => void;
   onBack: () => void;
   /** Opens an issue the PR closes, by its `node_id`. */
   onOpenIssue: (nodeId: string) => void;
@@ -55,18 +108,45 @@ interface Props {
   keysOff: boolean;
   /** Opens on the checks section (an Inbox check alert), with the keys still on the page. */
   focusChecks?: boolean;
+  /** The people the reviewer popover offers (`suggestedReviewers`). */
+  reviewerChoices?: readonly ReviewerChoice[];
+  /** Asked from outside (the row's menu): opens the reviewer popover, then says so. */
+  addReviewer?: boolean;
+  onAddingReviewer?: () => void;
 }
+
+/** How long a check picked in the checks popover stays highlighted. */
+const HIGHLIGHT_MS = 2000;
 
 /**
  * The detail of one pull request, from the cache: the engine reads its collections on the next
  * `advance` and says `changed` for the PR, which reads the detail again. The summary comes from
  * the store, so the group, checks rollup and state never wait for the detail.
  */
-export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, focusChecks = false }: Props) {
-  const { detail, error: loadError, reload } = usePrDetail(pr.node_id);
+export function PrDetail({
+  pr,
+  viewer,
+  closes,
+  active = true,
+  onActivate,
+  onBack,
+  onOpenIssue,
+  keysOff,
+  focusChecks = false,
+  reviewerChoices = [],
+  addReviewer = false,
+  onAddingReviewer,
+}: Props) {
+  const { detail, error: loadError, reload } = usePrDetail(pr.node_id, active);
   const main = useRef<HTMLDivElement>(null);
   const checksSection = useRef<HTMLElement>(null);
-  const [box, setBox] = useState<"comment" | "review" | null>(null);
+  const [tab, setTab] = useState<Tab>("overview");
+  const [box, setBoxState] = useState<"comment" | "review" | null>(null);
+  // The boxes live on the Overview: opening one shows it.
+  const setBox = (next: "comment" | "review" | null) => {
+    if (next !== null) setTab("overview");
+    setBoxState(next);
+  };
   const [problem, setProblem] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   // The head and check results the retry was asked against: a Reader that sees new results on
@@ -74,6 +154,13 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
   const [retried, setRetried] = useState<string | null>(null);
   const deleteButton = useRef<HTMLButtonElement>(null);
   const merging = useRef(false);
+  // The checks and reviewer popovers, each under its trigger in the metadata strip.
+  // Closed, it stays until its exit motion ends; `id` makes the next opening a fresh one.
+  const [popover, setPopover] = useState<PopoverState | null>(null);
+  const checksTrigger = useRef<HTMLButtonElement>(null);
+  const reviewersTrigger = useRef<HTMLButtonElement>(null);
+  // The check picked in the checks popover, highlighted in the Checks section for a moment.
+  const [highlight, setHighlight] = useState<string | null>(null);
 
   // The comment and review sent from here, followed by `local_id` until GitHub answers. A sent
   // comment's text is kept until GitHub takes it and comes back into the box if it is refused; a
@@ -117,13 +204,17 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
 
   // Mounted per PR (`key`), so each opens with the keys on its page and nothing left over.
   // An Inbox check alert lands on the checks; only on mount, later the focus follows the keys.
+  // A detail shown beside the list takes the keys only once it opens, and keeps a focus already
+  // inside it (the button that opened it).
   const landOnChecks = useRef(focusChecks);
   useLayoutEffect(() => {
+    if (!active) return;
     if (landOnChecks.current && checksSection.current) {
+      landOnChecks.current = false;
       checksSection.current.focus();
       checksSection.current.scrollIntoView({ block: "start" });
-    } else main.current?.focus();
-  }, []);
+    } else if (!main.current?.parentElement?.contains(document.activeElement)) main.current?.focus();
+  }, [active]);
 
   // A merge GitHub confirmed: the next step is the branch, so its button takes the focus.
   const merged = pr.state === "merged";
@@ -157,6 +248,49 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
       }
     });
   };
+  const togglePopover = (kind: "checks" | "reviewers", trigger: RefObject<HTMLButtonElement | null>) => {
+    if (popover?.open && popover.kind === kind) {
+      hidePopover();
+      return;
+    }
+    const anchor = trigger.current?.getBoundingClientRect();
+    if (anchor) setPopover({ kind, anchor, open: true, id: (popover?.id ?? 0) + 1 });
+  };
+  const hidePopover = () => setPopover((p) => (p === null ? null : { ...p, open: false }));
+  // Asked from outside: the same press of "Add reviewer", which is on the Overview.
+  if (addReviewer && tab !== "overview") setTab("overview");
+  useLayoutEffect(() => {
+    if (!addReviewer || tab !== "overview") return;
+    reviewersTrigger.current?.scrollIntoView({ block: "nearest" });
+    reviewersTrigger.current?.click();
+    onAddingReviewer?.();
+  }, [addReviewer, tab, onAddingReviewer]);
+  /** Closes the popover and gives the focus back to its trigger. */
+  const closePopover = () => {
+    const trigger = popover?.kind === "reviewers" ? reviewersTrigger : checksTrigger;
+    hidePopover();
+    trigger.current?.focus({ preventScroll: true });
+  };
+  const showCheck = (contextKey: string) => {
+    hidePopover();
+    setTab("overview");
+    setHighlight(contextKey);
+    checksTrigger.current?.focus({ preventScroll: true });
+  };
+  useLayoutEffect(() => {
+    if (highlight === null) return;
+    checksSection.current
+      ?.querySelector(`[data-check="${CSS.escape(highlight)}"]`)
+      ?.scrollIntoView({ block: "center" });
+    const timer = setTimeout(() => setHighlight(null), HIGHLIGHT_MS);
+    return () => clearTimeout(timer);
+  }, [highlight]);
+  const requestReviewer = (login: string) => {
+    closePopover();
+    setProblem(null);
+    commands.requestPrReviewer(pr.node_id, login).catch((e: unknown) => setProblem(problemText(e)));
+  };
+
   const merge = () => {
     setConfirming(false);
     setProblem(null);
@@ -178,14 +312,14 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
       .catch((e: unknown) => setProblem(problemText(e)));
   };
 
-  useHints("over", [
-    hint("comment", "pr.comment"),
-    hint("review", "pr.review"),
-    hint("merge", "pr.merge"),
-    hint("back", "pr.back"),
-  ]);
+  useHints(
+    "over",
+    active
+      ? [hint("comment", "pr.comment"), hint("review", "pr.review"), hint("merge", "pr.merge"), hint("back", "pr.back")]
+      : [],
+  );
   const onKey = (e: KeyboardEvent) => {
-    if (keysOff || confirming || isTyping(e.target)) return;
+    if (!active || keysOff || confirming || popover?.open || isTyping(e.target)) return;
     if (pressed(e, "pr.back")) onBack();
     else if (pressed(e, "pr.comment")) setBox("comment");
     else if (pressed(e, "pr.review")) setBox("review");
@@ -204,33 +338,90 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
   const deleteWhy = deleteBranchProblem(pr);
   const refused = refusedReview(detail?.reviews ?? [], viewer) !== undefined || reviewRefused;
   const pendingWrite = pr.write;
+  const files = detail?.files ?? [];
+  const stats = diffStats(files);
+  const state = prIconState(pr);
+  const stateText = state === "open" ? "Open" : state === "draft" ? "Draft" : state === "merged" ? "Merged" : "Closed";
+  const approved = (detail?.reviews ?? []).filter((r) => r.state === "approved").map((r) => r.author);
+
+  const retryButton = (className: string) => (
+    <Tooltip label={retryAsked ? "Re-run requested" : "Re-run failed"} keys={chips("pr.retry")}>
+      {(trigger) => (
+        <button
+          type="button"
+          className={className}
+          disabled={retryAsked}
+          onClick={retry}
+          aria-keyshortcuts={ariaKeys("pr.retry")}
+          {...trigger}
+        >
+          {retryAsked ? "Re-run requested" : "Re-run failed"}
+        </button>
+      )}
+    </Tooltip>
+  );
 
   return (
-    <section className="pr-detail" aria-label={`Pull request ${pr.repo}#${pr.number}`}>
-      <div className="detail-main" ref={main} tabIndex={-1} onKeyDown={onKey}>
-        <nav className="detail-crumbs secondary" aria-label="Breadcrumbs">
+    <section
+      className={active ? "pr-detail" : "pr-detail preview"}
+      aria-label={`Pull request ${pr.repo}#${pr.number}`}
+      onKeyDown={onKey}
+      onFocus={() => {
+        if (!active) onActivate?.();
+      }}
+    >
+      <header className="pr-topbar">
+        <nav className="pr-crumbs secondary" aria-label="Breadcrumbs">
           <button type="button" className="crumb" onClick={onBack}>
-            Pull requests
+            {closes.length > 0 ? `${closes.length} ${closes.length === 1 ? "issue" : "issues"}` : pr.repo}
           </button>
           <span aria-hidden="true">›</span>
-          <span className="mono">
-            {pr.repo}#{pr.number}
-          </span>
-          <span className="spacer" />
+          <PrStateIcon state={state} />
+          <Tooltip label={pr.title} truncated>
+            {(trigger) => (
+              <span className="pr-crumb-title" {...trigger}>
+                {pr.title}
+              </span>
+            )}
+          </Tooltip>
         </nav>
-        <h1 className="detail-title">{pr.title}</h1>
-        <p className="detail-meta">
-          <span className={`state-badge ${pr.state === "open" ? "open" : "closed"}`}>
-            {pr.state === "open" ? (pr.is_draft ? "Draft" : "Open") : pr.state === "merged" ? "Merged" : "Closed"}
+        {stats.files > 0 && (
+          <span className="num pr-diffstat" aria-label={`${stats.additions} lines added, ${stats.deletions} removed`}>
+            <span className="diff-added">+{stats.additions}</span>
+            <span className="diff-removed">−{stats.deletions}</span>
           </span>
-          <span className="secondary">
-            {pr.author.login} wants to merge <span className="mono">{pr.head_ref_name}</span> into{" "}
-            <span className="mono">{pr.base_ref_name}</span>
-          </span>
-        </p>
+        )}
+        <span className="spacer" />
+        <span className="id secondary pr-topbar-number">
+          <PrStateIcon state={state} />#{pr.number}
+        </span>
+      </header>
+      <div className="pr-subbar">
+        <div className="pr-tabs" role="tablist" aria-label="Pull request views">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "overview"}
+            className={tab === "overview" ? "pr-tab on" : "pr-tab"}
+            onClick={() => setTab("overview")}
+          >
+            Overview
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "files"}
+            className={tab === "files" ? "pr-tab on" : "pr-tab"}
+            onClick={() => setTab("files")}
+          >
+            Files <span className="pr-tab-count num">{stats.files}</span>
+          </button>
+        </div>
+        <span className="spacer" />
         <div className="pr-actions" role="toolbar" aria-label="Pull request actions">
           {pr.state === "open" && (
             <>
+              {mergeWhy !== null && <span className="secondary pr-note">{mergeWhy}</span>}
               <Tooltip label={pr.is_draft ? "Ready for review" : "Convert to draft"} keys={chips("pr.draft")}>
                 {(trigger) => (
                   <button type="button" className="button secondary" onClick={toggleDraft} aria-keyshortcuts={ariaKeys("pr.draft")} {...trigger}>
@@ -252,7 +443,6 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
                   </button>
                 )}
               </Tooltip>
-              {mergeWhy !== null && <span className="secondary pr-note">{mergeWhy}</span>}
             </>
           )}
           {pr.state === "merged" && deleteWhy === null && (
@@ -260,8 +450,10 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
               Delete branch {pr.head_ref_name}
             </button>
           )}
-          {pr.state === "merged" && deleteWhy !== null && <span className="secondary">{deleteWhy}</span>}
+          {pr.state === "merged" && deleteWhy !== null && <span className="secondary pr-note">{deleteWhy}</span>}
         </div>
+      </div>
+      <div className="detail-main" ref={main} tabIndex={-1}>
         {confirming && (
           <ConfirmMerge
             text={`${mergeMethodText(pr)} ${pr.repo}#${pr.number} at ${shortOid(pr.head_oid)}?`}
@@ -287,200 +479,643 @@ export function PrDetail({ pr, viewer, closes, onBack, onOpenIssue, keysOff, foc
             {problem}
           </p>
         )}
-        {closes.length > 0 && (
-          <p className="pr-closes">
-            <span className="secondary">Closes</span>
-            {closes.map((issue) =>
-              issue.title === null ? (
-                <span key={issue.id} className="secondary">
-                  {issue.label}
-                </span>
-              ) : (
-                <button
-                  key={issue.id}
-                  type="button"
-                  className="side-link inline"
-                  aria-label={`Open ${issue.key} ${issue.title}`}
-                  onClick={() => onOpenIssue(issue.id)}
-                >
-                  <span className="mono secondary">{issue.label}</span>
-                  <span className="side-link-title">{issue.title}</span>
-                </button>
-              ),
-            )}
-          </p>
-        )}
-        <div className="markdown pr-body" aria-label="Description">
-          {detail === null && loadError !== null ? (
-            <p className="problem" role="alert">
-              Could not read the pull request: {loadError}{" "}
-              <button type="button" className="button tertiary" onClick={reload}>
-                Try again
-              </button>
+
+        {tab === "files" ? (
+          <section className="pr-files" aria-label="Files">
+            <p className="pr-files-summary">
+              <span>
+                {stats.files} {stats.files === 1 ? "file" : "files"} changed
+              </span>
+              <span className="num diff-added">+{stats.additions}</span>
+              <span className="num diff-removed">−{stats.deletions}</span>
             </p>
-          ) : detail === null || detail.body.trim() === "" ? (
-            // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
-            <p className="secondary">{detail === null ? "Reading the description…" : "No description."}</p>
-          ) : (
-            <p className="pr-body-text">{detail.body}</p>
-          )}
-        </div>
-
-        <section className="pr-section" aria-label="Checks" ref={checksSection} tabIndex={-1}>
-          <h2 className="detail-section-heading">
-            Checks <span className="secondary">{rollup.text}</span>
-            {targets.length > 0 && (
-              <Tooltip label={retryAsked ? "Re-run requested" : "Re-run failed"} keys={chips("pr.retry")}>
-                {(trigger) => (
-                  <button
-                    type="button"
-                    className="button tertiary"
-                    disabled={retryAsked}
-                    onClick={retry}
-                    aria-keyshortcuts={ariaKeys("pr.retry")}
-                    {...trigger}
-                  >
-                    {retryAsked ? "Re-run requested" : "Re-run failed"}
-                  </button>
-                )}
-              </Tooltip>
-            )}
-          </h2>
-          <LoadNote detail={detail} collection="checks" />
-          <ul className="check-list">
-            {checks.map((c) => (
-              <CheckRow key={c.context_key} check={c} />
-            ))}
-          </ul>
-        </section>
-
-        <section className="pr-section" aria-label="Reviews">
-          <h2 className="detail-section-heading">
-            Reviews <span className="secondary">{reviewSummary(pr)}</span>
-          </h2>
-          {pr.requested_reviewers.length > 0 && (
-            <p className="secondary pr-note">Requested: {pr.requested_reviewers.map((r) => r.login).join(", ")}</p>
-          )}
-          <ul className="review-list">
-            {(detail?.reviews ?? []).map((r) => (
-              <li key={r.node_id} className="review-item">
-                <span className="review-author">{r.author.login}</span>
-                <span className="secondary">
-                  {reviewStateText(r.state)} at <span className="mono">{shortOid(r.commit_oid)}</span>
-                </span>
-                {r.write?.state === "Rejected" && (
-                  <span className="write-note inline refused" role="alert">
-                    GitHub refused: {r.write.reason}
-                  </span>
-                )}
-                {r.write?.state === "Pending" && <span className="write-note inline">Sending…</span>}
-                {r.body.trim() !== "" && <p className="review-body">{r.body}</p>}
-              </li>
-            ))}
-          </ul>
-          {refused && box !== "review" && (
-            <Tooltip label="Edit the refused review" keys={chips("pr.review")}>
-              {(trigger) => (
-                <button type="button" className="button secondary" onClick={() => setBox("review")} aria-keyshortcuts={ariaKeys("pr.review")} {...trigger}>
-                  Edit the refused review
-                </button>
-              )}
-            </Tooltip>
-          )}
-          {box === "review" && (
-            <ReviewBox
-              pr={pr}
-              viewer={viewer}
-              refused={refused}
-              onSent={(localId, body) => {
-                setReviewRefused(false);
-                setReviewTaken(null);
-                setSentReview(sentWrite(localId, body, reviewItems(detail, viewer), refusal));
-              }}
-              onDone={() => {
-                setBox(null);
-                main.current?.focus();
-              }}
-            />
-          )}
-        </section>
-
-        <section className="pr-section" aria-label="Files">
-          <h2 className="detail-section-heading">
-            Files <span className="secondary">{detail?.files.length ?? 0}</span>
-          </h2>
-          <LoadNote detail={detail} collection="files" />
-          <ul className="file-list">
-            {(detail?.files ?? []).map((f) => (
-              <li key={f.path} className="file-item">
-                <span className="mono file-path">{f.path}</span>
-                <span className="mono file-added">+{f.additions}</span>
-                <span className="mono file-removed">−{f.deletions}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section className="pr-section" aria-label="Conversation">
-          <h2 className="detail-section-heading">
-            Comments <span className="secondary">{detail?.comments.length ?? 0}</span>
-          </h2>
-          <ol className="comment-list">
-            {(detail?.comments ?? []).map((c) => (
-              <li key={c.node_id} className="comment">
-                <p className="comment-head">
-                  <span className="comment-author">{c.author_login}</span>{" "}
-                  <span className="secondary">{longDate(c.created_at)}</span>
-                  {c.write !== null && <span className="write-note inline"> {c.write.state}</span>}
-                </p>
-                <p className="comment-text pr-comment-text">{c.body}</p>
-              </li>
-            ))}
-          </ol>
-          {(detail?.timeline.length ?? 0) > 0 && (
-            <ul className="timeline-list secondary" aria-label="Timeline">
-              {(detail?.timeline ?? []).map((t) => (
-                <li key={t.node_id}>
-                  {t.actor_login ?? "Someone"} {t.detail || t.kind.toLowerCase()} · {longDate(t.created_at)}
+            <LoadNote detail={detail} collection="files" />
+            <ul className="file-list">
+              {files.map((f) => (
+                <li key={f.path} className="file-item">
+                  <span className="file-path">{f.path}</span>
+                  <span className="num file-added">+{f.additions}</span>
+                  <span className="num file-removed">−{f.deletions}</span>
                 </li>
               ))}
             </ul>
-          )}
-          {box === "comment" ? (
-            <CommentBox
-              key={restored?.at ?? 0}
-              prId={pr.node_id}
-              restored={restored?.body ?? null}
-              onSent={(localId, body) => {
-                setRestored(null);
-                setSentComment(sentWrite(localId, body, commentItems(detail, viewer), refusal));
-              }}
-              onDone={() => {
-                setBox(null);
-                main.current?.focus();
-              }}
-            />
-          ) : (
-            <Tooltip label="Comment" keys={chips("pr.comment")}>
-              {(trigger) => (
-                <button type="button" className="button secondary" onClick={() => setBox("comment")} aria-keyshortcuts={ariaKeys("pr.comment")} {...trigger}>
-                  Comment
-                </button>
+          </section>
+        ) : (
+          <div className="pr-overview">
+            <h1 className="detail-title">{pr.title}</h1>
+            <p className="pr-byline">
+              <Avatar assignee={pr.author} size={16} />
+              <span className="pr-author-login">{pr.author.login}</span>
+              <span className="branch secondary pr-branches">
+                <BranchIcon size={12} />
+                {pr.base_ref_name} ← {pr.head_ref_name}
+              </span>
+            </p>
+
+            <dl className="pr-meta">
+              <div className="pr-meta-item">
+                <dt>Status</dt>
+                <dd>
+                  <span className={`pill pr-state-badge ${state}`}>
+                    <PrStateIcon state={state} />
+                    {stateText}
+                  </span>
+                </dd>
+              </div>
+              <div className="pr-meta-item">
+                <dt>Reviewers</dt>
+                <dd>
+                  {(approved.length > 0 || pr.requested_reviewers.length > 0) && (
+                    <span className="pr-reviewers" aria-hidden="true">
+                      {[...approved, ...pr.requested_reviewers].slice(0, 4).map((r, i) => (
+                        <Avatar key={`${r.login}-${i}`} assignee={r} size={16} />
+                      ))}
+                    </span>
+                  )}
+                  <span className="pr-meta-text">{reviewSummary(pr)}</span>
+                  {pr.state === "open" && (
+                    <button
+                      ref={reviewersTrigger}
+                      type="button"
+                      className="pr-meta-trigger hoverable pr-add-reviewer"
+                      aria-haspopup="dialog"
+                      aria-expanded={popover?.open === true && popover.kind === "reviewers"}
+                      onClick={() => togglePopover("reviewers", reviewersTrigger)}
+                    >
+                      <PlusIcon size={12} />
+                      Add reviewer
+                    </button>
+                  )}
+                </dd>
+              </div>
+              <div className="pr-meta-item">
+                <dt>Checks</dt>
+                <dd>
+                  <button
+                    ref={checksTrigger}
+                    type="button"
+                    className="pr-meta-trigger hoverable pr-checks-trigger"
+                    aria-haspopup="dialog"
+                    aria-expanded={popover?.open === true && popover.kind === "checks"}
+                    onClick={() => togglePopover("checks", checksTrigger)}
+                  >
+                    <CheckIcon tone={rollup.tone} />
+                    <span className="pr-meta-text">{rollup.text}</span>
+                  </button>
+                  {targets.length > 0 && retryButton("button tertiary pr-meta-action")}
+                </dd>
+              </div>
+              <div className="pr-meta-item">
+                <dt>Branch</dt>
+                <dd>
+                  <BranchIcon size={12} className={`pr-branch-icon ${pr.merge_eligibility}`} />
+                  <span className="pr-meta-text">{branchStatusText(pr)}</span>
+                </dd>
+              </div>
+            </dl>
+
+            {closes.length > 0 && (
+              <div className="pr-resolves" role="group" aria-label="Resolves">
+                <h2 className="pr-card-heading">Resolves</h2>
+                <ul className="pr-resolves-list">
+                  {closes.map((issue) => (
+                    <li key={issue.id}>
+                      {issue.title === null ? (
+                        <span className="pr-resolves-item secondary">
+                          <IssueStateIcon state="open" />
+                          {issue.label}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="pr-resolves-item hoverable"
+                          aria-label={`Open ${issue.key} ${issue.title}`}
+                          onClick={() => onOpenIssue(issue.id)}
+                        >
+                          <IssueStateIcon state="open" />
+                          <span className="id secondary">{issue.label}</span>
+                          <span className="pr-resolves-title">{issue.title}</span>
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="markdown pr-body" aria-label="Description">
+              {detail === null && loadError !== null ? (
+                <p className="problem" role="alert">
+                  Could not read the pull request: {loadError}{" "}
+                  <button type="button" className="button tertiary" onClick={reload}>
+                    Try again
+                  </button>
+                </p>
+              ) : detail === null || detail.body.trim() === "" ? (
+                // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
+                <p className="secondary">{detail === null ? "Reading the description…" : "No description."}</p>
+              ) : (
+                <Markdown remarkPlugins={PLUGINS} rehypePlugins={HTML_PLUGINS} components={COMPONENTS}>
+                  {detail.body}
+                </Markdown>
               )}
-            </Tooltip>
-          )}
-        </section>
+            </div>
+
+            <section className="pr-section" aria-label="Checks" ref={checksSection} tabIndex={-1}>
+              <h2 className="detail-section-heading">
+                Checks <span className="secondary">{rollup.text}</span>
+                {targets.length > 0 && retryButton("button tertiary")}
+              </h2>
+              <LoadNote detail={detail} collection="checks" />
+              <ul className="check-list">
+                {checks.map((c) => (
+                  <CheckRow key={c.context_key} check={c} highlighted={c.context_key === highlight} />
+                ))}
+              </ul>
+            </section>
+
+            <section className="pr-section" aria-label="Reviews">
+              <h2 className="detail-section-heading">
+                Reviews <span className="secondary">{reviewSummary(pr)}</span>
+              </h2>
+              {pr.requested_reviewers.length > 0 && (
+                <p className="secondary pr-note">Requested: {pr.requested_reviewers.map((r) => r.login).join(", ")}</p>
+              )}
+              <ul className="review-list">
+                {(detail?.reviews ?? []).map((r) => (
+                  <li key={r.node_id} className="review-item">
+                    <span className="review-author">{r.author.login}</span>
+                    <span className="secondary">
+                      {reviewStateText(r.state)} at <span className="sha">{shortOid(r.commit_oid)}</span>
+                    </span>
+                    {r.write?.state === "Rejected" && (
+                      <span className="write-note inline refused" role="alert">
+                        GitHub refused: {r.write.reason}
+                      </span>
+                    )}
+                    {r.write?.state === "Pending" && <span className="write-note inline">Sending…</span>}
+                    {r.body.trim() !== "" && <p className="review-body">{r.body}</p>}
+                  </li>
+                ))}
+              </ul>
+              {refused && box !== "review" && (
+                <Tooltip label="Edit the refused review" keys={chips("pr.review")}>
+                  {(trigger) => (
+                    <button type="button" className="button secondary" onClick={() => setBox("review")} aria-keyshortcuts={ariaKeys("pr.review")} {...trigger}>
+                      Edit the refused review
+                    </button>
+                  )}
+                </Tooltip>
+              )}
+              {box === "review" && (
+                <ReviewBox
+                  pr={pr}
+                  viewer={viewer}
+                  refused={refused}
+                  onSent={(localId, body) => {
+                    setReviewRefused(false);
+                    setReviewTaken(null);
+                    setSentReview(sentWrite(localId, body, reviewItems(detail, viewer), refusal));
+                  }}
+                  onDone={() => {
+                    setBox(null);
+                    main.current?.focus();
+                  }}
+                />
+              )}
+            </section>
+
+            <section className="pr-section" aria-label="Conversation">
+              <h2 className="detail-section-heading">
+                Comments <span className="secondary">{detail?.comments.length ?? 0}</span>
+              </h2>
+              <ol className="comment-list">
+                {(detail?.comments ?? []).map((c) => (
+                  <li key={c.node_id} className="comment">
+                    <p className="comment-head">
+                      <span className="comment-author">{c.author_login}</span>{" "}
+                      <span className="secondary">{longDate(c.created_at)}</span>
+                      {c.write !== null && <span className="write-note inline"> {c.write.state}</span>}
+                    </p>
+                    <p className="comment-text pr-comment-text">{c.body}</p>
+                  </li>
+                ))}
+              </ol>
+              {(detail?.timeline.length ?? 0) > 0 && (
+                <ul className="timeline-list" aria-label="Timeline">
+                  {(detail?.timeline ?? []).map((t) => (
+                    <li key={t.node_id}>
+                      {t.actor_login ?? "Someone"} {t.detail || t.kind.toLowerCase()} · {longDate(t.created_at)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {box === "comment" ? (
+                <CommentBox
+                  key={restored?.at ?? 0}
+                  prId={pr.node_id}
+                  restored={restored?.body ?? null}
+                  onSent={(localId, body) => {
+                    setRestored(null);
+                    setSentComment(sentWrite(localId, body, commentItems(detail, viewer), refusal));
+                  }}
+                  onDone={() => {
+                    setBox(null);
+                    main.current?.focus();
+                  }}
+                />
+              ) : (
+                <Tooltip label="Comment" keys={chips("pr.comment")}>
+                  {(trigger) => (
+                    <button type="button" className="button secondary" onClick={() => setBox("comment")} aria-keyshortcuts={ariaKeys("pr.comment")} {...trigger}>
+                      Comment
+                    </button>
+                  )}
+                </Tooltip>
+              )}
+            </section>
+          </div>
+        )}
       </div>
+      {popover?.kind === "checks" && (
+        <ChecksPopover
+          key={popover.id}
+          open={popover.open}
+          anchor={popover.anchor}
+          trigger={checksTrigger}
+          checks={checks}
+          rerun={targets.length > 0 ? { asked: retryAsked, run: retry } : null}
+          onShow={showCheck}
+          onClose={closePopover}
+        />
+      )}
+      {popover?.kind === "reviewers" && (
+        <ReviewerPopover
+          key={popover.id}
+          open={popover.open}
+          anchor={popover.anchor}
+          trigger={reviewersTrigger}
+          choices={reviewerChoices}
+          requested={pr.requested_reviewers}
+          author={pr.author.login}
+          onPick={requestReviewer}
+          onClose={closePopover}
+        />
+      )}
     </section>
   );
 }
 
+interface PopoverState {
+  kind: "checks" | "reviewers";
+  anchor: DOMRect;
+  open: boolean;
+  id: number;
+}
+
+/** docs/design.md › Menu with search, after Linear's checks and people menus: 300 px wide. */
+const POPOVER_WIDTH = 300;
+const POPOVER_SEARCH = 36;
+const POPOVER_ROW = 32;
+const POPOVER_HEADING = 28;
+/** Rows shown before the list scrolls. */
+const POPOVER_VISIBLE = 10;
+
+/** One row of a popover: what it reads as, how it looks, and what picking it does. */
+interface PopoverRow {
+  id: string;
+  label: string;
+  content: ReactNode;
+  /** Shown, never picked (a reviewer already requested). */
+  disabled?: boolean;
+  onPick: () => void;
+}
+
+/** Rows under an optional heading; a thin line parts one section from the next. */
+interface PopoverSection {
+  id: string;
+  heading: string | null;
+  rows: PopoverRow[];
+}
+
+/**
+ * A searchable popover under its trigger, in a portal so the page's containers never clip it: a
+ * 36 px search that keeps the focus, then sections of 32 px rows. `↑`/`↓` move over the rows that
+ * can be picked, `Enter` picks, `Esc` (or Tab, or a click outside) closes.
+ */
+function PrPopover({
+  open,
+  label,
+  placeholder,
+  anchor,
+  trigger,
+  query,
+  onQuery,
+  sections,
+  empty,
+  onClose,
+}: {
+  /** `false` while it leaves: it takes no click and is gone once its motion ends. */
+  open: boolean;
+  label: string;
+  placeholder: string;
+  anchor: DOMRect;
+  trigger: RefObject<HTMLButtonElement | null>;
+  query: string;
+  onQuery: (query: string) => void;
+  sections: readonly PopoverSection[];
+  empty: string;
+  onClose: () => void;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const present = usePresence(open, root);
+  const [at, setAt] = useState(0);
+  const pickable = sections.flatMap((s) => s.rows).filter((r) => !r.disabled);
+  const active = pickable.length === 0 ? -1 : Math.min(at, pickable.length - 1);
+  const activeId = active < 0 ? null : (pickable[active]?.id ?? null);
+  const listId = `pr-popover-${label.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}`;
+
+  const rows = sections.reduce((n, s) => n + s.rows.length, 0);
+  const headings = sections.filter((s) => s.heading !== null).length;
+  const height = POPOVER_SEARCH + 8 + POPOVER_ROW * Math.min(Math.max(rows, 1), POPOVER_VISIBLE) + POPOVER_HEADING * headings;
+  const place = placeBox(anchor, { width: POPOVER_WIDTH, height }, { width: window.innerWidth, height: window.innerHeight });
+
+  useLayoutEffect(() => {
+    if (activeId === null) return;
+    list.current?.querySelector(`[data-row="${CSS.escape(activeId)}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [activeId]);
+
+  // A click anywhere else closes it; a click on its trigger is the trigger's own toggle.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const onDown = (e: globalThis.MouseEvent) => {
+      if (!(e.target instanceof Node)) return;
+      if (root.current?.contains(e.target) || trigger.current?.contains(e.target)) return;
+      onClose();
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [open, onClose, trigger]);
+
+  const onKey = (e: KeyboardEvent) => {
+    if (pressed(e, "menu.down", "menu.up")) {
+      e.preventDefault();
+      if (pickable.length > 0) setAt((active + (pressed(e, "menu.down") ? 1 : -1) + pickable.length) % pickable.length);
+    } else if (pressed(e, "menu.choose")) {
+      e.preventDefault();
+      pickable[active]?.onPick();
+    } else if (pressed(e, "menu.close")) {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    }
+  };
+
+  if (!present) return null;
+  return createPortal(
+    <div
+      ref={root}
+      data-state={open ? "open" : "closed"}
+      className="menu field-menu pr-popover surface"
+      role="dialog"
+      aria-label={label}
+      style={{ top: place.top, left: place.left }}
+      onKeyDown={onKey}
+      onMouseDown={(e) => {
+        if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+      }}
+    >
+      <input
+        className="field-menu-search pr-popover-search"
+        role="combobox"
+        aria-label={placeholder.replace(/\.+$/, "")}
+        aria-expanded="true"
+        aria-controls={listId}
+        aria-activedescendant={activeId === null ? undefined : `${listId}-${activeId}`}
+        placeholder={placeholder}
+        autoFocus
+        value={query}
+        onChange={(e) => {
+          onQuery(e.target.value);
+          setAt(0);
+        }}
+      />
+      <div ref={list} id={listId} className="pr-popover-list" role="listbox" aria-label={label}>
+        {rows === 0 ? (
+          <div className="field-menu-empty secondary">{empty}</div>
+        ) : (
+          sections.map((section, i) => (
+            <div key={section.id} role="group" aria-label={section.heading ?? undefined} className={i > 0 ? "pr-popover-section parted" : "pr-popover-section"}>
+              {section.heading !== null && (
+                <div className="pr-popover-heading" aria-hidden="true">
+                  {section.heading}
+                </div>
+              )}
+              {section.rows.map((row) => (
+                <div
+                  key={row.id}
+                  id={`${listId}-${row.id}`}
+                  data-row={row.id}
+                  role="option"
+                  aria-selected={row.id === activeId}
+                  aria-disabled={row.disabled ? true : undefined}
+                  aria-label={row.label}
+                  className={`option pr-popover-row${row.id === activeId ? " active" : ""}${row.disabled ? " disabled" : ""}`}
+                  onMouseEnter={() => {
+                    const index = pickable.indexOf(row);
+                    if (index >= 0) setAt(index);
+                  }}
+                  onClick={() => {
+                    if (!row.disabled) row.onPick();
+                  }}
+                >
+                  {row.content}
+                </div>
+              ))}
+            </div>
+          ))
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/**
+ * The checks of the head, grouped (failed, running, successful, skipped) under a search, with
+ * the re-run of every failing check on top. Picking a check shows it in the Checks section.
+ */
+function ChecksPopover({
+  open,
+  anchor,
+  trigger,
+  checks,
+  rerun,
+  onShow,
+  onClose,
+}: {
+  open: boolean;
+  anchor: DOMRect;
+  trigger: RefObject<HTMLButtonElement | null>;
+  checks: readonly Check[];
+  /** The failing checks that can be re-run, and whether that was asked already. */
+  rerun: { asked: boolean; run: () => void } | null;
+  onShow: (contextKey: string) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  // A running check's duration counts to when the popover opened.
+  const [now] = useState(() => Date.now());
+  const groups = checkGroups(checks, query);
+  const failing = checks.filter((c) => checkTone(c) === "failure").length;
+  const searching = query.trim() !== "";
+  const sections: PopoverSection[] = [];
+  if (rerun !== null && failing > 0 && !searching) {
+    sections.push({
+      id: "actions",
+      heading: null,
+      rows: [
+        {
+          id: "rerun",
+          label: rerun.asked ? "Re-run requested" : rerunAllText(failing),
+          disabled: rerun.asked,
+          content: (
+            <span className="option-label pr-popover-action">{rerun.asked ? "Re-run requested" : rerunAllText(failing)}</span>
+          ),
+          onPick: () => {
+            rerun.run();
+            onClose();
+          },
+        },
+      ],
+    });
+  }
+  for (const group of groups) {
+    sections.push({
+      id: group.kind,
+      heading: searching ? null : group.title,
+      rows: group.checks.map((c) => {
+        const tone = checkTone(c);
+        const duration = formatStepDuration(c.started_at, c.completed_at, now);
+        return {
+          id: c.context_key,
+          label: c.provider === "" ? c.name : `${c.provider} / ${c.name}`,
+          content: (
+            <>
+              <CheckIcon tone={tone} size={14} />
+              <span className="option-label pr-popover-check">
+                {c.provider !== "" && <span className="secondary">{c.provider} / </span>}
+                <span className="pr-popover-check-name">{c.name}</span>
+              </span>
+              <span className="spacer" />
+              {duration !== "" && <span className="num pr-popover-duration">{duration}</span>}
+            </>
+          ),
+          onPick: () => onShow(c.context_key),
+        };
+      }),
+    });
+  }
+  return (
+    <PrPopover
+      open={open}
+      label="Checks"
+      placeholder="Open pull request checks..."
+      anchor={anchor}
+      trigger={trigger}
+      query={query}
+      onQuery={setQuery}
+      sections={sections}
+      empty={checks.length === 0 ? "No checks" : "No matching checks"}
+      onClose={onClose}
+    />
+  );
+}
+
+/**
+ * The people who can be asked to review, under a search: the ones seen in the repository, and
+ * any GitHub login typed. The ones already requested show checked and cannot be picked again.
+ */
+function ReviewerPopover({
+  open,
+  anchor,
+  trigger,
+  choices,
+  requested,
+  author,
+  onPick,
+  onClose,
+}: {
+  open: boolean;
+  anchor: DOMRect;
+  trigger: RefObject<HTMLButtonElement | null>;
+  choices: readonly ReviewerChoice[];
+  requested: PullRequest["requested_reviewers"];
+  author: string;
+  onPick: (login: string) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  // The PR's own requested reviewers count even when the store saw them nowhere else.
+  const asked = new Set(requested.filter((r) => !r.is_team).map((r) => r.login.toLowerCase()));
+  const all: ReviewerChoice[] = [
+    ...choices.map((c) => ({ ...c, requested: c.requested || asked.has(c.login.toLowerCase()) })),
+    ...requested
+      .filter((r) => !r.is_team && !choices.some((c) => c.login.toLowerCase() === r.login.toLowerCase()))
+      .map((r) => ({ login: r.login, avatar_url: r.avatar_url, requested: true })),
+  ];
+  const { people, typed } = reviewerMatches(all, query, author);
+  const rows: PopoverRow[] = people.map((p) => ({
+    id: `user:${p.login}`,
+    label: p.requested ? `${p.login}, requested` : p.login,
+    disabled: p.requested,
+    content: (
+      <>
+        <span className={p.requested ? "pr-popover-box checked" : "pr-popover-box"} aria-hidden="true">
+          {p.requested && <CheckMarkIcon size={10} />}
+        </span>
+        <Avatar assignee={p} size={16} />
+        <span className="option-label">{p.login}</span>
+      </>
+    ),
+    onPick: () => onPick(p.login),
+  }));
+  if (typed !== null) {
+    rows.push({
+      id: `typed:${typed}`,
+      label: `Request @${typed}`,
+      content: (
+        <>
+          <PlusIcon size={12} className="pr-popover-plus" />
+          <span className="option-label">Request @{typed}</span>
+        </>
+      ),
+      onPick: () => onPick(typed),
+    });
+  }
+  return (
+    <PrPopover
+      open={open}
+      label="Add reviewer"
+      placeholder="Select people..."
+      anchor={anchor}
+      trigger={trigger}
+      query={query}
+      onQuery={setQuery}
+      sections={rows.length === 0 ? [] : [{ id: "people", heading: null, rows }]}
+      empty="No matching reviewers"
+      onClose={onClose}
+    />
+  );
+}
+
 /** One check, with the failed step or why there is none. */
-export function CheckRow({ check }: { check: Check }) {
+export function CheckRow({ check, highlighted = false }: { check: Check; highlighted?: boolean }) {
   const tone = checkTone(check);
   const { steps, note } = failedStepText(check);
   return (
-    <li className={`check-row ${tone}`}>
+    <li className={`check-row ${tone}${highlighted ? " highlighted" : ""}`} data-check={check.context_key}>
       <CheckIcon tone={tone} />
       <span className="check-name">{check.name}</span>
       <span className="secondary check-provider">{check.provider}</span>
@@ -488,7 +1123,7 @@ export function CheckRow({ check }: { check: Check }) {
         <span className="check-steps">
           <span className="secondary">Failed at</span>
           {steps.map((s) => (
-            <span key={s} className="mono check-step">
+            <span key={s} className="check-step">
               {s}
             </span>
           ))}
@@ -554,8 +1189,12 @@ function ConfirmMerge({ text, onConfirm, onCancel }: { text: string; onConfirm: 
   );
 }
 
-/** Reads the detail from the cache, asks the engine for its collections, and reads it again on `changed`. */
-function usePrDetail(prId: string): { detail: Detail | null; error: string | null; reload: () => void } {
+/**
+ * Reads the detail from the cache, asks the engine for its collections, and reads it again on
+ * `changed`. Not `eager` (a preview), it asks only once the PR stays shown `PREVIEW_DWELL_MS`, so
+ * walking the list does not queue reads for every row passed.
+ */
+function usePrDetail(prId: string, eager: boolean): { detail: Detail | null; error: string | null; reload: () => void } {
   const [state, setState] = useState<{ prId: string; detail: Detail | null; error: string | null }>({
     prId,
     detail: null,
@@ -582,11 +1221,24 @@ function usePrDetail(prId: string): { detail: Detail | null; error: string | nul
       });
     }
   }, [prId]);
+  const requested = useRef<string | null>(null);
   useEffect(() => {
     current.current = prId;
     load();
-    request();
-  }, [prId, load, request]);
+  }, [prId, load]);
+  useEffect(() => {
+    if (requested.current === prId) return;
+    const ask = () => {
+      requested.current = prId;
+      request();
+    };
+    if (eager) {
+      ask();
+      return;
+    }
+    const timer = setTimeout(ask, PREVIEW_DWELL_MS);
+    return () => clearTimeout(timer);
+  }, [prId, eager, request]);
   useEvent(events.changed, (c) => {
     if (c.entity === "PullRequests" && c.ids.includes(prId)) load();
   });

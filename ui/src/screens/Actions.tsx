@@ -1,11 +1,14 @@
-// The Actions screen (milestone 9): workflows and recent runs per repository, run detail with
-// jobs, steps and the bounded tail of a failed step's log, and the run controls (re-run, cancel,
-// workflow_dispatch). Network work happens only in the engine's `advance`: this screen registers
-// demand and reads what the engine holds again after each sync.
+// The Actions screen (milestone 9): the runs of a repository, filtered like GitHub's run list, and
+// an opened run in two panes: its jobs on the left, the chosen job's steps on the right with the
+// bounded tail of a step's log. The run controls (re-run, cancel, workflow_dispatch) sit on the
+// rows and in the run's pane. Network work happens only in the engine's `advance`: this screen
+// registers demand and reads what the engine holds again after each sync.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import {
   commands,
+  type ActionsJobView_Serialize,
   type ActionsRunDetailView_Serialize,
   type DispatchSchemaResultView_Serialize,
   type SourcesView,
@@ -15,30 +18,45 @@ import {
 import { problemText } from "../ipc/use-event.ts";
 import type { ActionsRun, ActionsWorkflow, Store } from "../store/store.ts";
 import { isTyping } from "../shortcuts/go.ts";
+import { Select } from "./Select.tsx";
+import { placeBox } from "./select-menu.ts";
+import { usePresence } from "./use-presence.ts";
 import { EmptyState } from "./EmptyState.tsx";
+import { CheckIcon } from "../icons/CheckIcon.tsx";
+import { CalendarIcon, ChevronIcon, ClockIcon, CrossMarkIcon, EllipsisIcon } from "../icons/GitHubIcons.tsx";
+import { formatRunTimestamp, formatStepDuration } from "./relative-time.ts";
 import {
   checkTone,
   commandsForTarget,
+  defaultJobId,
   describeLogTail,
   dispatchSchemaFor,
   dispatchSchemaKey,
+  filterRuns,
   formatElapsed,
   initialDispatchInputs,
   isFailureConclusion,
   isRunActive,
   moveIndex,
+  NO_RUN_FILTERS,
+  RUN_STATUS_FILTERS,
   runControls,
+  runFacets,
   runsForFilter,
+  runSubtitle,
+  statusLabel,
   validateDispatchInputs,
   workflowsForRepo,
   commandText,
+  type RunFilters,
   type RunFocus,
+  type RunStatusFilter,
 } from "./actions.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import "./Actions.css";
 import { useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
-import { chips, keyText, pressed } from "../shortcuts/registry.ts";
+import { chips, pressed } from "../shortcuts/registry.ts";
 
 /** How long typing in the ref field pauses before its dispatch schema is asked for. */
 const REF_ASK_MS = 400;
@@ -53,92 +71,67 @@ interface Props {
   onBack: () => void;
 }
 
-type Pane = "workflows" | "runs" | "detail";
+const runKey = (run: Pick<ActionsRun, "repo" | "id">) => `${run.repo}:${run.id}`;
 
 export function Actions({ sources, store, lastSync, focus = null, onBack }: Props) {
   const [repo, setRepo] = useState<string | null>(sources.repos[0] ?? null);
+  const [filters, setFilters] = useState<RunFilters>(NO_RUN_FILTERS);
   const workflows = useMemo(() => workflowsForRepo(store.actionsWorkflows, repo), [store.actionsWorkflows, repo]);
-  // Index 0 is "All workflows"; the rest follow `workflows`.
-  const [workflowIndex, setWorkflowIndex] = useState(0);
-  const [workflowId, setWorkflowId] = useState<string | null>(null);
-  const runs = useMemo(() => runsForFilter(store.actionsRuns, repo, workflowId), [store.actionsRuns, repo, workflowId]);
+  const repoRuns = useMemo(() => runsForFilter(store.actionsRuns, repo, null), [store.actionsRuns, repo]);
+  const facets = useMemo(() => runFacets(repoRuns), [repoRuns]);
+  const runs = useMemo(() => filterRuns(repoRuns, filters), [repoRuns, filters]);
   const [runIndex, setRunIndex] = useState(0);
   const [openRunKey, setOpenRunKey] = useState<string | null>(null);
   const [dispatching, setDispatching] = useState<ActionsWorkflow | null>(null);
-  // An Inbox alert's run: its repository, all workflows, the run open at the alert's attempt.
+  const [problem, setProblem] = useState<string | null>(null);
+  // An Inbox alert's run: its repository, no filters, the run open at the alert's attempt.
   const [focusSeen, setFocusSeen] = useState<RunFocus | null>(null);
   if (focus !== null && focus !== focusSeen) {
     setFocusSeen(focus);
     setRepo(focus.repo);
-    setWorkflowIndex(0);
-    setWorkflowId(null);
+    setFilters(NO_RUN_FILTERS);
     setOpenRunKey(focus.runKey);
-    const index = runsForFilter(store.actionsRuns, focus.repo, null).findIndex((r) => `${r.repo}:${r.id}` === focus.runKey);
+    const index = runsForFilter(store.actionsRuns, focus.repo, null).findIndex((r) => runKey(r) === focus.runKey);
     setRunIndex(Math.max(index, 0));
   }
 
-  const workflowList = useRef<HTMLUListElement>(null);
+  const openRun = openRunKey === null ? null : (store.actionsRuns.get(openRunKey) ?? null);
+  const listMode = useRef<HTMLDivElement>(null);
   const runList = useRef<HTMLUListElement>(null);
   const detailPane = useRef<HTMLElement>(null);
-  const focusPane = useCallback((pane: Pane) => {
-    const target = pane === "workflows" ? workflowList.current : pane === "runs" ? runList.current : detailPane.current;
-    target?.focus();
-  }, []);
 
+  // The keys follow what is shown: the run list, or the opened run.
+  const detailOpen = openRun !== null;
   useLayoutEffect(() => {
-    workflowList.current?.focus();
-  }, []);
-
-  // The run an alert opened has the keys in the detail; later the focus follows the keys.
-  useLayoutEffect(() => {
-    if (focusSeen !== null) focusPane("detail");
-  }, [focusSeen, focusPane]);
+    if (detailOpen) detailPane.current?.focus();
+    else (runList.current ?? listMode.current)?.focus();
+  }, [detailOpen, focusSeen]);
 
   // Keyboard moves don't scroll an aria-activedescendant list by themselves: keep the active row in view.
-  useEffect(() => {
-    workflowList.current?.querySelector(`#workflow-${workflowIndex}`)?.scrollIntoView({ block: "nearest" });
-  }, [workflowIndex, workflows]);
   const activeRunId = runs[runIndex]?.id;
   useEffect(() => {
     if (activeRunId !== undefined) runList.current?.querySelector(`#run-${activeRunId}`)?.scrollIntoView({ block: "nearest" });
-  }, [activeRunId]);
+  }, [activeRunId, detailOpen]);
 
-  const now = useNow(runs.some((r) => isRunActive(r.status)));
-  const openRun = openRunKey === null ? null : (store.actionsRuns.get(openRunKey) ?? null);
+  const now = useNow(repoRuns.some((r) => isRunActive(r.status)) || (openRun !== null && isRunActive(openRun.status)));
 
-  const chooseWorkflow = (index: number) => {
-    const chosen = index === 0 ? null : (workflows[index - 1] ?? null);
-    setWorkflowId(chosen?.id ?? null);
+  const dispatchable = workflows.filter((w) => w.dispatchable);
+  // The filtered workflow when it can be run by hand, else the first one that can.
+  const dispatchTarget = dispatchable.find((w) => w.id === filters.workflowId) ?? dispatchable[0] ?? null;
+
+  const filter = (patch: Partial<RunFilters>) => {
+    setFilters((f) => ({ ...f, ...patch }));
     setRunIndex(0);
-    focusPane("runs");
   };
 
-  const onWorkflowKey = (event: KeyboardEvent<HTMLUListElement>) => {
-    if (isTyping(event.target)) return;
-    const count = workflows.length + 1;
-    if (pressed(event, "row.down")) {
-      event.preventDefault();
-      setWorkflowIndex((i) => moveIndex(i, 1, count));
-    } else if (pressed(event, "row.up")) {
-      event.preventDefault();
-      setWorkflowIndex((i) => moveIndex(i, -1, count));
-    } else if (pressed(event, "actions.open")) {
-      event.preventDefault();
-      chooseWorkflow(workflowIndex);
-    } else if (pressed(event, "actions.dispatch")) {
-      const workflow = workflows[workflowIndex - 1];
-      if (workflow?.dispatchable) {
-        event.preventDefault();
-        setDispatching(workflow);
-      }
-    } else if (pressed(event, "row.back")) {
-      event.preventDefault();
-      onBack();
-    }
+  const send = (command: () => Promise<string>) => {
+    setProblem(null);
+    command().catch((e: unknown) => setProblem(problemText(e)));
   };
 
-  const onRunKey = (event: KeyboardEvent<HTMLUListElement>) => {
-    if (isTyping(event.target)) return;
+  const onListKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    // A row's menu or a filter keeps its keys: only the list (or the empty screen) takes them.
+    if (event.target !== runList.current && event.target !== listMode.current) return;
     if (pressed(event, "row.down")) {
       event.preventDefault();
       setRunIndex((i) => moveIndex(i, 1, runs.length));
@@ -149,168 +142,178 @@ export function Actions({ sources, store, lastSync, focus = null, onBack }: Prop
       const run = runs[runIndex];
       if (run) {
         event.preventDefault();
-        setOpenRunKey(`${run.repo}:${run.id}`);
-        focusPane("detail");
+        setOpenRunKey(runKey(run));
       }
-    } else if (pressed(event, "actions.paneBack")) {
+    } else if (pressed(event, "actions.dispatch")) {
+      if (dispatchTarget) {
+        event.preventDefault();
+        setDispatching(dispatchTarget);
+      }
+    } else if (pressed(event, "row.back")) {
       event.preventDefault();
-      focusPane("workflows");
+      onBack();
     }
   };
 
-  useHints("page", [hint("move", "row.down", "row.up"), hint("open", "row.open"), hint("back", "row.back")]);
+  useHints(
+    "page",
+    detailOpen
+      ? [hint("job", "row.down", "row.up"), hint("runs", "row.back")]
+      : [
+          hint("move", "row.down", "row.up"),
+          hint("open", "row.open"),
+          ...(dispatchTarget ? [hint("run workflow", "actions.dispatch")] : []),
+          hint("back", "row.back"),
+        ],
+  );
 
-  const repoCommands = commandsForTarget(store.actionsCommands, repo, null, null).filter((c) => c.kind === "dispatch");
+  const repoCommands = commandsForTarget(store.actionsCommands, repo, null, null);
 
-  return (
-    <section className="actions-screen" aria-label="Actions">
-      <header className="actions-header">
-        <div className="actions-header-left">
-          <h1 className="actions-title">Actions</h1>
-          <label className="actions-field">
-            <span className="secondary">Repository</span>
-            <select
-              aria-label="Repository"
-              value={repo ?? ""}
-              onChange={(e) => {
-                setRepo(e.target.value || null);
-                setWorkflowIndex(0);
-                setWorkflowId(null);
-                setRunIndex(0);
-                setOpenRunKey(null);
-              }}
-            >
-              {sources.repos.map((r) => (
-                <option key={r} value={r}>{r}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <div className="actions-header-right">
-        </div>
-      </header>
-
-      {repoCommands.slice(0, 1).map((c) => (
-        <CommandBanner key={c.action_id} state={c.state} text={commandText(c)} />
-      ))}
-
-      {dispatching && repo && (
-        <DispatchForm
-          repo={repo}
-          workflow={dispatching}
-          suggestedRef={runs.find((r) => r.workflow_id === dispatching.id)?.head_branch ?? "main"}
+  if (openRun) {
+    const attempt = focusSeen?.runKey === openRunKey ? focusSeen.attempt : undefined;
+    return (
+      <section className="page actions-screen" aria-label="Actions">
+        <RunDetail
+          key={`${openRunKey}@${attempt ?? "latest"}`}
+          paneRef={detailPane}
+          run={openRun}
+          store={store}
           lastSync={lastSync}
-          onClose={() => {
-            setDispatching(null);
-            focusPane("workflows");
-          }}
+          now={now}
+          initialAttempt={attempt}
+          onClose={() => setOpenRunKey(null)}
         />
-      )}
+      </section>
+    );
+  }
 
-      <div className="actions-layout">
-        <section className="actions-pane actions-list-pane" aria-label="Workflows pane">
-          <h2 className="actions-pane-title">Workflows</h2>
-          <ul
-            ref={workflowList}
-            className="actions-list"
-            role="listbox"
-            aria-label="Workflows"
-            tabIndex={0}
-            aria-activedescendant={`workflow-${workflowIndex}`}
-            onKeyDown={onWorkflowKey}
-          >
-            {[null, ...workflows].map((w, index) => {
-              const chosen = (w?.id ?? null) === workflowId;
-              return (
-                <li
-                  key={w?.id ?? "all"}
-                  id={`workflow-${index}`}
-                  role="option"
-                  aria-selected={chosen}
-                  className={`actions-row${index === workflowIndex ? " selected" : ""}`}
-                  onClick={() => {
-                    setWorkflowIndex(index);
-                    chooseWorkflow(index);
-                  }}
-                >
-                  <span>{w?.name ?? "All workflows"}</span>
-                  {w?.dispatchable && <Tooltip label={`Press ${keyText("actions.dispatch")} to run`}>
-                    {(trigger) => (
-                      <span className="actions-badge" {...trigger}>Manual</span>
-                    )}
-                  </Tooltip>}
-                </li>
-              );
-            })}
-          </ul>
-          {workflows[workflowIndex - 1]?.dispatchable && (
-            <Tooltip label="Run workflow" keys={chips("actions.dispatch")}>
-              {(trigger) => (
-                <button type="button" className="button secondary" onClick={() => setDispatching(workflows[workflowIndex - 1] ?? null)} {...trigger}>
-                  Run workflow
-                </button>
-              )}
-            </Tooltip>
-          )}
-        </section>
+  const count = runs.length === 1 ? "1 workflow run" : `${runs.length} workflow runs`;
+  return (
+    <section className="page actions-screen" aria-label="Actions">
+      <div ref={listMode} className="actions-list-mode" tabIndex={-1} onKeyDown={onListKey}>
+        <header className="actions-toolbar">
+          <div className="actions-toolbar-side">
+            <span className="actions-count">{count}</span>
+            <Select
+              aria-label="Repository"
+              className="actions-filter"
+              value={repo ?? ""}
+              onChange={(value) => {
+                setRepo(value || null);
+                setFilters(NO_RUN_FILTERS);
+                setRunIndex(0);
+              }}
+              options={sources.repos.map((r) => ({ value: r, label: r }))}
+            />
+            {dispatchTarget && (
+              <Tooltip label="Run workflow" keys={chips("actions.dispatch")}>
+                {(trigger) => (
+                  <button
+                    type="button"
+                    className="button secondary actions-small-button"
+                    onClick={() => setDispatching(dispatchTarget)}
+                    {...trigger}
+                  >
+                    Run workflow
+                  </button>
+                )}
+              </Tooltip>
+            )}
+          </div>
+          <div className="actions-toolbar-side actions-filters" role="group" aria-label="Filters">
+            <Select
+              aria-label="Workflow"
+              className="actions-filter"
+              value={filters.workflowId ?? ""}
+              onChange={(value) => filter({ workflowId: value || null })}
+              options={[
+                { value: "", label: "All workflows" },
+                ...workflows.map((w) => ({ value: w.id, label: w.dispatchable ? `${w.name} · manual` : w.name })),
+              ]}
+            />
+            <Select
+              aria-label="Event"
+              className="actions-filter"
+              value={filters.event ?? ""}
+              onChange={(value) => filter({ event: value || null })}
+              options={[{ value: "", label: "All events" }, ...facets.events.map((e) => ({ value: e, label: e }))]}
+            />
+            <Select
+              aria-label="Status"
+              className="actions-filter"
+              value={filters.status ?? ""}
+              onChange={(value) => filter({ status: (value || null) as RunStatusFilter | null })}
+              options={[{ value: "", label: "All statuses" }, ...RUN_STATUS_FILTERS]}
+            />
+            <Select
+              aria-label="Branch"
+              className="actions-filter"
+              value={filters.branch ?? ""}
+              onChange={(value) => filter({ branch: value || null })}
+              options={[{ value: "", label: "All branches" }, ...facets.branches.map((b) => ({ value: b, label: b }))]}
+            />
+            <Select
+              aria-label="Actor"
+              className="actions-filter"
+              value={filters.actor ?? ""}
+              onChange={(value) => filter({ actor: value || null })}
+              options={[{ value: "", label: "All actors" }, ...facets.actors.map((a) => ({ value: a, label: a }))]}
+            />
+          </div>
+        </header>
 
-        <section className="actions-pane actions-list-pane" aria-label="Runs pane">
-          <h2 className="actions-pane-title">Runs</h2>
+        {repoCommands.slice(0, 1).map((c) => (
+          <CommandBanner key={c.action_id} state={c.state} text={commandText(c)} />
+        ))}
+        {problem && <p className="actions-field-error" role="alert">{problem}</p>}
+
+        {dispatching && repo && (
+          <DispatchForm
+            repo={repo}
+            workflows={dispatchable}
+            initial={dispatching}
+            suggestedRef={(w) => repoRuns.find((r) => r.workflow_id === w.id)?.head_branch ?? "main"}
+            lastSync={lastSync}
+            onClose={() => {
+              setDispatching(null);
+              (runList.current ?? listMode.current)?.focus();
+            }}
+          />
+        )}
+
+        <div className="actions-runs-area">
           {runs.length === 0 ? (
-            <EmptyState title="No runs yet" text="Runs of this repository appear here after the next sync." />
+            repoRuns.length === 0 ? (
+              <EmptyState title="No runs yet" text="Runs of this repository appear here after the next sync." />
+            ) : (
+              <EmptyState title="No matching runs" text="No run of this repository passes these filters." />
+            )
           ) : (
             <ul
               ref={runList}
-              className="actions-list"
+              className="actions-runs"
               role="listbox"
               aria-label="Runs"
               tabIndex={0}
               aria-activedescendant={runs[runIndex] ? `run-${runs[runIndex].id}` : undefined}
-              onKeyDown={onRunKey}
             >
               {runs.map((run, index) => (
                 <RunRow
                   key={run.id}
                   run={run}
+                  store={store}
                   now={now}
                   active={index === runIndex}
-                  open={openRunKey === `${run.repo}:${run.id}`}
                   onOpen={() => {
                     setRunIndex(index);
-                    setOpenRunKey(`${run.repo}:${run.id}`);
+                    setOpenRunKey(runKey(run));
                   }}
+                  onCommand={send}
                 />
               ))}
             </ul>
           )}
-        </section>
-
-        <section
-          ref={detailPane}
-          className="actions-pane"
-          aria-label="Run detail"
-          tabIndex={-1}
-          onKeyDown={(e) => {
-            if (isTyping(e.target)) return;
-            if (pressed(e, "row.back")) {
-              e.preventDefault();
-              focusPane("runs");
-            }
-          }}
-        >
-          {openRun ? (
-            <RunDetail
-              key={`${openRunKey}@${focusSeen?.runKey === openRunKey ? focusSeen.attempt : "latest"}`}
-              run={openRun}
-              store={store}
-              lastSync={lastSync}
-              now={now}
-              initialAttempt={focusSeen?.runKey === openRunKey ? focusSeen.attempt : undefined}
-            />
-          ) : (
-            <EmptyState title="No run open" text={`Choose a run and press ${keyText("row.open")} to see its jobs.`} />
-          )}
-        </section>
+        </div>
       </div>
     </section>
   );
@@ -327,43 +330,212 @@ function useNow(ticking: boolean): number {
   return now;
 }
 
-function StatusBadge({ status, conclusion }: { status: string; conclusion: string | null | undefined }) {
-  const tone = checkTone(status, conclusion);
-  const label = status === "completed" ? (conclusion ?? "completed") : status.replace("_", " ");
-  return <span className={`actions-badge tone-${tone}`}>{label}</span>;
+/** A check icon with its state in words for a screen reader. */
+function StatusMark({ status, conclusion, size }: { status: string; conclusion: string | null | undefined; size: number }) {
+  return (
+    <>
+      <CheckIcon tone={checkTone(status, conclusion)} size={size} />
+      <span className="actions-sr">{statusLabel(status, conclusion)}</span>
+    </>
+  );
 }
 
-function RunRow({ run, now, active, open, onOpen }: {
+function BranchPill({ branch }: { branch: string }) {
+  return (
+    <span className="pill actions-branch-pill">
+      <Tooltip label={branch} truncated>
+        {(trigger) => (
+          <span className="branch actions-branch" {...trigger}>
+            {branch}
+          </span>
+        )}
+      </Tooltip>
+    </span>
+  );
+}
+
+function RunRow({ run, store, now, active, onOpen, onCommand }: {
   run: ActionsRun;
+  store: Store;
   now: number;
   active: boolean;
-  open: boolean;
   onOpen: () => void;
+  onCommand: (command: () => Promise<string>) => void;
 }) {
+  const title = run.name || run.workflow_name;
+  const { lead, detail } = runSubtitle(run, store.pullRequests.values());
+  const controls = runControls(run, []);
+  const items: MenuItem[] = [
+    ...(controls.canRerunAll
+      ? [{ label: "Re-run all jobs", onSelect: () => onCommand(() => commands.actionsRerunWorkflowRun(run.repo, run.id, run.attempt, false)) }]
+      : []),
+    ...(controls.canRerunFailed
+      ? [{ label: "Re-run failed jobs", onSelect: () => onCommand(() => commands.actionsRerunWorkflowRun(run.repo, run.id, run.attempt, true)) }]
+      : []),
+    ...(controls.canCancel
+      ? [{ label: "Cancel run", onSelect: () => onCommand(() => commands.actionsCancelWorkflowRun(run.repo, run.id, run.attempt)) }]
+      : []),
+  ];
+  const running = isRunActive(run.status);
   return (
     <li
       id={`run-${run.id}`}
       role="option"
-      aria-selected={open}
-      className={`actions-row${active ? " selected" : ""}`}
+      aria-selected={active}
+      className={active ? "actions-run-row hoverable selected" : "actions-run-row hoverable"}
       onClick={onOpen}
     >
-      <span className="actions-run-text">
-        <span className="actions-run-title">{run.name || run.workflow_name}</span>
-        <span className="actions-run-meta">
-          {run.name && run.name !== run.workflow_name && <span>{run.workflow_name}</span>}
-          <Tooltip label={run.head_branch} truncated>
-            {(trigger) => (
-              <span className="mono actions-branch" {...trigger}>{run.head_branch}</span>
-            )}
-          </Tooltip>
-          <span>{run.actor_login}</span>
-          {run.attempt > 1 && <span>attempt {run.attempt}</span>}
-          <span className="mono">{formatElapsed(run, now)}</span>
+      <span className="actions-run-icon">
+        <StatusMark status={run.status} conclusion={run.conclusion} size={16} />
+      </span>
+      <span className="actions-run-main">
+        <Tooltip label={title} truncated>
+          {(trigger) => (
+            <span className="actions-run-title" {...trigger}>
+              {title}
+            </span>
+          )}
+        </Tooltip>
+        <span className="actions-run-subtitle">
+          <span className="actions-run-lead">{lead}</span>: {detail}
         </span>
       </span>
-      <StatusBadge status={run.status} conclusion={run.conclusion} />
+      <span className="actions-run-branch">
+        <BranchPill branch={run.head_branch} />
+      </span>
+      <span className="actions-run-timing">
+        <span className="actions-run-when">
+          <CalendarIcon size={13} />
+          <span>{formatRunTimestamp(run.created_at, now)}</span>
+        </span>
+        <span className={running ? "actions-run-duration running" : "actions-run-duration"}>
+          <ClockIcon size={13} />
+          <span>{running ? "In progress" : formatElapsed(run, now)}</span>
+        </span>
+      </span>
+      <span className="actions-run-menu">
+        {items.length > 0 && <ActionMenu label={`Actions for run ${lead}`} items={items} />}
+      </span>
     </li>
+  );
+}
+
+interface MenuItem {
+  label: string;
+  onSelect: () => void;
+}
+
+/**
+ * A quiet `…` button that opens a small menu of commands, in <body> so a scrolled list never cuts
+ * it off. `↑`/`↓` move, `Enter` or `Space` pick, `Esc` closes; its keys and clicks stay in the menu.
+ */
+function ActionMenu({ label, items }: { label: string; items: readonly MenuItem[] }) {
+  const [at, setAt] = useState<number | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const open = at !== null;
+  const present = usePresence(open, menu);
+
+  const close = () => {
+    setAt(null);
+    button.current?.focus();
+  };
+
+  useLayoutEffect(() => {
+    const from = button.current;
+    const box = menu.current;
+    if (at === null || from === null || box === null) return;
+    const { top, left } = placeBox(
+      from.getBoundingClientRect(),
+      { width: box.offsetWidth, height: box.offsetHeight },
+      { width: window.innerWidth, height: window.innerHeight },
+    );
+    box.style.top = `${top}px`;
+    box.style.left = `${left}px`;
+    box.querySelectorAll<HTMLElement>("[role=menuitem]")[at]?.focus();
+  }, [at]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const outside = (e: PointerEvent) => {
+      if (!(e.target instanceof Node)) return;
+      if (!button.current?.contains(e.target) && !menu.current?.contains(e.target)) setAt(null);
+    };
+    window.addEventListener("pointerdown", outside, true);
+    return () => window.removeEventListener("pointerdown", outside, true);
+  }, [open]);
+
+  const pick = (item: MenuItem | undefined) => {
+    close();
+    item?.onSelect();
+  };
+
+  const onMenuKey = (e: KeyboardEvent) => {
+    e.stopPropagation();
+    if (pressed(e, "menu.down", "menu.up")) {
+      e.preventDefault();
+      const step = pressed(e, "menu.down") ? 1 : -1;
+      setAt((n) => ((n ?? 0) + step + items.length) % items.length);
+    } else if (pressed(e, "menu.choose", "menu.toggle")) {
+      e.preventDefault();
+      pick(items[at ?? 0]);
+    } else if (pressed(e, "menu.close")) {
+      e.preventDefault();
+      close();
+    }
+  };
+
+  return (
+    <>
+      <Tooltip label={label}>
+        {(trigger) => (
+          <button
+            ref={button}
+            type="button"
+            className="actions-icon-button hoverable"
+            aria-label={label}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={(e) => {
+              e.stopPropagation();
+              setAt(open ? null : 0);
+            }}
+            {...trigger}
+          >
+            <EllipsisIcon size={16} />
+          </button>
+        )}
+      </Tooltip>
+      {present &&
+        createPortal(
+          <div
+            ref={menu}
+            data-state={open ? "open" : "closed"}
+            className="menu actions-menu surface"
+            role="menu"
+            aria-label={label}
+            tabIndex={-1}
+            onKeyDown={onMenuKey}
+            // The menu lives in <body>, but React still bubbles its events to the row under it.
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            {items.map((item, index) => (
+              <div
+                key={item.label}
+                role="menuitem"
+                tabIndex={index === at ? 0 : -1}
+                className={index === at ? "option active" : "option"}
+                onMouseMove={() => setAt(index)}
+                onClick={() => pick(item)}
+              >
+                <span className="option-label">{item.label}</span>
+              </div>
+            ))}
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }
 
@@ -398,19 +570,30 @@ function useRunDetail(repo: string, runId: string, attempt: number, logJobId: st
   return { detail, problem, reread: () => setReload((n) => n + 1) };
 }
 
+/** The step whose log tail is open under it; `step: null` is the job's own tail. */
+interface OpenTail {
+  jobId: string;
+  step: number | null;
+}
+
 function RunDetail({
+  paneRef,
   run,
   store,
   lastSync,
   now,
   initialAttempt,
+  onClose,
 }: {
+  /** The region that takes the keys of the opened run. */
+  paneRef: RefObject<HTMLElement | null>;
   run: ActionsRun;
   store: Store;
   lastSync: SyncStatus | null;
   now: number;
   /** The attempt an Inbox alert named; the latest one otherwise. */
-  initialAttempt?: number;
+  initialAttempt?: number | undefined;
+  onClose: () => void;
 }) {
   const [attempt, setAttempt] = useState(initialAttempt ?? run.attempt);
   // A newer attempt replaces the summary: follow it unless the user (or an alert) chose an older one.
@@ -420,6 +603,8 @@ function RunDetail({
   }, [run.attempt]);
   const [logJobId, setLogJobId] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [chosenJobId, setChosenJobId] = useState<string | null>(null);
+  const [openTail, setOpenTail] = useState<OpenTail | null>(null);
 
   useEffect(() => {
     commands.actionsRequestRunDetail(run.repo, run.id, attempt).catch((e: unknown) => setProblem(problemText(e)));
@@ -429,10 +614,23 @@ function RunDetail({
   const jobs = detail?.attempt === attempt ? detail.jobs : [];
   const controls = attempt === run.attempt ? runControls(run, jobs) : { canRerunAll: false, canRerunFailed: false, canCancel: false };
   const runCommands = commandsForTarget(store.actionsCommands, run.repo, null, run.id);
+  // The chosen job while it is in the list; else the first failed one, else the first.
+  const jobId = jobs.some((j) => j.id === chosenJobId) ? chosenJobId : defaultJobId(jobs);
+  const job = jobs.find((j) => j.id === jobId) ?? null;
 
-  const requestLog = (jobId: string) => {
-    setLogJobId(jobId);
-    commands.actionsRequestLogTail(run.repo, run.id, attempt, jobId, null).then(reread, (e: unknown) => setProblem(problemText(e)));
+  const requestLog = (id: string) => {
+    setLogJobId(id);
+    commands.actionsRequestLogTail(run.repo, run.id, attempt, id, null).then(reread, (e: unknown) => setProblem(problemText(e)));
+  };
+
+  const toggleTail = (id: string, step: number | null) => {
+    if (openTail?.jobId === id && openTail.step === step) {
+      setOpenTail(null);
+      return;
+    }
+    setOpenTail({ jobId: id, step });
+    // The job's tail already asked for stays: opening another step of it spends nothing.
+    if (logJobId !== id) requestLog(id);
   };
 
   const command = (send: () => Promise<string>) => {
@@ -440,123 +638,244 @@ function RunDetail({
     send().catch((e: unknown) => setProblem(problemText(e)));
   };
 
+  const moveJob = (delta: -1 | 1) => {
+    const index = jobs.findIndex((j) => j.id === jobId);
+    const next = jobs[moveIndex(index, delta, jobs.length)];
+    if (next) setChosenJobId(next.id);
+  };
+
+  const onKey = (e: KeyboardEvent<HTMLElement>) => {
+    if (isTyping(e.target)) return;
+    // A drop-down keeps the letters: no shortcut acts while it holds the focus.
+    const inSelect = e.target instanceof HTMLElement && e.target.getAttribute("role") === "combobox";
+    if (!inSelect && pressed(e, "row.down")) {
+      e.preventDefault();
+      moveJob(1);
+    } else if (!inSelect && pressed(e, "row.up")) {
+      e.preventDefault();
+      moveJob(-1);
+    } else if (pressed(e, "row.back")) {
+      e.preventDefault();
+      onClose();
+    }
+  };
+
   const tail = detail?.log_job_id === logJobId ? describeLogTail(detail?.log_tail ?? null) : describeLogTail(null);
+  const jobsLoading = detail === null || detail.jobs_read.state === "loading" || detail.jobs_read.state === "idle";
+  const title = run.name || run.workflow_name;
 
   return (
-    <div className="actions-detail">
-      <h2 className="actions-pane-title">{run.name || run.workflow_name}</h2>
-      <div className="actions-run-meta">
-        <StatusBadge status={run.status} conclusion={run.conclusion} />
-        <Tooltip label={run.head_sha}>
-          {(trigger) => (
-            <span className="mono" {...trigger}>{run.head_sha.slice(0, 7)}</span>
+    <section ref={paneRef} className="actions-detail" aria-label="Run detail" tabIndex={-1} onKeyDown={onKey}>
+      <aside className="actions-jobs-pane" aria-label="Jobs pane">
+        <div className="actions-run-head">
+          <Tooltip label="Back to runs" keys={chips("row.back")}>
+            {(trigger) => (
+              <button type="button" className="button tertiary actions-back" onClick={onClose} {...trigger}>
+                <ChevronIcon direction="right" size={14} className="actions-back-icon" />
+                Back
+              </button>
+            )}
+          </Tooltip>
+          <Tooltip label={title} truncated>
+            {(trigger) => (
+              <h2 className="actions-detail-title" {...trigger}>
+                {title}
+              </h2>
+            )}
+          </Tooltip>
+          <div className="actions-run-meta">
+            <StatusMark status={run.status} conclusion={run.conclusion} size={14} />
+            <BranchPill branch={run.head_branch} />
+            <span>{run.actor_login}</span>
+            <span className="num">{formatElapsed(run, now)}</span>
+          </div>
+          {run.attempt > 1 && (
+            <label className="actions-attempt">
+              Attempt{" "}
+              <Select
+                aria-label="Attempt"
+                value={String(attempt)}
+                onChange={(value) => {
+                  const chosen = Number(value);
+                  followLatest.current = chosen === run.attempt;
+                  setAttempt(chosen);
+                  setLogJobId(null);
+                  setOpenTail(null);
+                }}
+                options={Array.from({ length: run.attempt }, (_, i) => String(run.attempt - i)).map((n) => ({ value: n, label: n }))}
+              />
+            </label>
           )}
-        </Tooltip>
-        <Tooltip label={run.head_branch} truncated>
-          {(trigger) => (
-            <span className="mono actions-branch" {...trigger}>{run.head_branch}</span>
-          )}
-        </Tooltip>
-        <span>{run.actor_login}</span>
-        <span className="mono">{formatElapsed(run, now)}</span>
-        {run.attempt > 1 && (
-          <label className="actions-attempt">
-            Attempt{" "}
-            <select
-              aria-label="Attempt"
-              value={attempt}
-              onChange={(e) => {
-                const chosen = Number(e.target.value);
-                followLatest.current = chosen === run.attempt;
-                setAttempt(chosen);
-                setLogJobId(null);
-              }}
-            >
-              {Array.from({ length: run.attempt }, (_, i) => run.attempt - i).map((n) => (
-                <option key={n} value={n}>{n}</option>
-              ))}
-            </select>
-          </label>
-        )}
-      </div>
+          <div className="actions-controls">
+            <button type="button" className="button secondary actions-small-button" disabled={!controls.canRerunAll}
+              onClick={() => command(() => commands.actionsRerunWorkflowRun(run.repo, run.id, run.attempt, false))}>
+              Re-run all jobs
+            </button>
+            <button type="button" className="button secondary actions-small-button" disabled={!controls.canRerunFailed}
+              onClick={() => command(() => commands.actionsRerunWorkflowRun(run.repo, run.id, run.attempt, true))}>
+              Re-run failed jobs
+            </button>
+            <button type="button" className="button secondary actions-small-button" disabled={!controls.canCancel}
+              onClick={() => command(() => commands.actionsCancelWorkflowRun(run.repo, run.id, run.attempt))}>
+              Cancel run
+            </button>
+          </div>
+          {runCommands.slice(0, 1).map((c) => (
+            <CommandBanner key={c.action_id} state={c.state} text={commandText(c)} />
+          ))}
+          {(problem ?? readProblem) && <p className="actions-field-error" role="alert">{problem ?? readProblem}</p>}
+        </div>
 
-      <div className="actions-controls">
-        <button type="button" className="button secondary" disabled={!controls.canRerunAll}
-          onClick={() => command(() => commands.actionsRerunWorkflowRun(run.repo, run.id, run.attempt, false))}>
-          Re-run all jobs
-        </button>
-        <button type="button" className="button secondary" disabled={!controls.canRerunFailed}
-          onClick={() => command(() => commands.actionsRerunWorkflowRun(run.repo, run.id, run.attempt, true))}>
-          Re-run failed jobs
-        </button>
-        <button type="button" className="button secondary" disabled={!controls.canCancel}
-          onClick={() => command(() => commands.actionsCancelWorkflowRun(run.repo, run.id, run.attempt))}>
-          Cancel run
-        </button>
-      </div>
-      {runCommands.slice(0, 1).map((c) => (
-        <CommandBanner key={c.action_id} state={c.state} text={commandText(c)} />
-      ))}
-      {(problem ?? readProblem) && <p className="actions-field-error" role="alert">{problem ?? readProblem}</p>}
-
-      <h3 className="actions-pane-title">Jobs</h3>
-      {detail === null || detail.jobs_read.state === "loading" || detail.jobs_read.state === "idle" ? (
-        jobs.length === 0 && <p className="secondary" aria-busy="true">Reading jobs…</p>
-      ) : detail.jobs_read.state === "failed" ? (
-        <p className="actions-field-error" role="alert">Jobs could not be read: {detail.jobs_read.message}</p>
-      ) : null}
-      <ul className="actions-list" aria-label="Jobs">
-        {jobs.map((job) => {
-          const failedSteps = job.steps.filter((s) => isFailureConclusion(s.conclusion));
-          return (
-            <li key={job.id} className="actions-job-card" aria-label={`Job ${job.name}`}>
-              <div className="actions-step-row actions-job-head">
-                <span>{job.name}</span>
-                <StatusBadge status={job.status} conclusion={job.conclusion} />
-              </div>
-              <ul className="actions-step-list" aria-label={`Steps of ${job.name}`}>
-                {job.steps.map((step) => (
-                  <li key={step.number} className="actions-step-row">
-                    <span>{step.number}. {step.name}</span>
-                    <span>
-                      <StatusBadge status={step.status} conclusion={step.conclusion} />
-                      {isFailureConclusion(step.conclusion) && (
-                        <button type="button" className="actions-step-button" onClick={() => requestLog(job.id)}>Show log</button>
-                      )}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              {failedSteps.length === 0 && isFailureConclusion(job.conclusion) && (
-                <button type="button" className="button secondary" onClick={() => requestLog(job.id)}>Show job tail</button>
-              )}
-              {logJobId === job.id && (
-                <section className="actions-log-panel" aria-label="Log tail">
-                  <strong>{tail.heading}</strong>
-                  {tail.meta && <span className="secondary">{tail.meta}</span>}
-                  {tail.text !== null && <pre className="actions-log-pre" tabIndex={0} aria-label="Log text">{tail.text}</pre>}
-                  {tail.canRetry && (
-                    <button type="button" className="button secondary" onClick={() => requestLog(job.id)}>Retry</button>
-                  )}
-                </section>
-              )}
+        <h3 className="actions-pane-title">Jobs</h3>
+        {jobsLoading ? (
+          jobs.length === 0 && <p className="secondary" aria-busy="true">Reading jobs…</p>
+        ) : detail.jobs_read.state === "failed" ? (
+          <p className="actions-field-error" role="alert">Jobs could not be read: {detail.jobs_read.message}</p>
+        ) : null}
+        <ul className="actions-jobs" aria-label="Jobs">
+          {jobs.map((j) => (
+            <li key={j.id}>
+              <button
+                type="button"
+                className={j.id === jobId ? "actions-job hoverable selected" : "actions-job hoverable"}
+                aria-current={j.id === jobId ? "true" : undefined}
+                onClick={() => setChosenJobId(j.id)}
+              >
+                <StatusMark status={j.status} conclusion={j.conclusion} size={15} />
+                <span className="actions-job-name">{j.name}</span>
+                <span className="actions-duration">{formatStepDuration(j.started_at, j.completed_at, now)}</span>
+              </button>
             </li>
-          );
-        })}
-      </ul>
-    </div>
+          ))}
+        </ul>
+      </aside>
+
+      <section className="actions-steps-pane" aria-label="Job steps">
+        <header className="actions-job-bar">
+          {job && (
+            <>
+              <CheckIcon tone={checkTone(job.status, job.conclusion)} size={14} />
+              <h2 className="actions-job-title">
+                <span className="actions-job-workflow">{run.workflow_name}/</span>
+                {job.name}
+              </h2>
+            </>
+          )}
+          <span className="actions-spacer" />
+          <Tooltip label="Close run" keys={chips("row.back")}>
+            {(trigger) => (
+              <button type="button" className="actions-icon-button hoverable" aria-label="Close run" onClick={onClose} {...trigger}>
+                <CrossMarkIcon size={16} />
+              </button>
+            )}
+          </Tooltip>
+        </header>
+        {job ? (
+          <JobSteps
+            job={job}
+            now={now}
+            openTail={openTail}
+            tail={logJobId === job.id ? tail : describeLogTail(null)}
+            onToggle={(step) => toggleTail(job.id, step)}
+            onRetry={() => requestLog(job.id)}
+          />
+        ) : (
+          <div className="actions-steps-empty">
+            <EmptyState
+              title={jobsLoading ? "Reading jobs" : "No jobs"}
+              text={jobsLoading ? "The jobs of this run appear after the next sync." : "This attempt ran no job."}
+            />
+          </div>
+        )}
+      </section>
+    </section>
   );
 }
 
-function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
+function JobSteps({ job, now, openTail, tail, onToggle, onRetry }: {
+  job: ActionsJobView_Serialize;
+  now: number;
+  openTail: OpenTail | null;
+  tail: ReturnType<typeof describeLogTail>;
+  onToggle: (step: number | null) => void;
+  onRetry: () => void;
+}) {
+  const failedSteps = job.steps.filter((s) => isFailureConclusion(s.conclusion));
+  const isOpen = (step: number | null) => openTail?.jobId === job.id && openTail.step === step;
+  return (
+    <>
+      <ol className="actions-steps" aria-label={`Steps of ${job.name}`}>
+        {job.steps.map((step) => {
+          const tone = checkTone(step.status, step.conclusion);
+          // Only a step that ran has a log to open.
+          const hasLog = tone === "success" || tone === "failure";
+          const open = hasLog && isOpen(step.number);
+          const content: ReactNode = (
+            <>
+              <StatusMark status={step.status} conclusion={step.conclusion} size={14} />
+              {hasLog ? (
+                <ChevronIcon direction={open ? "down" : "right"} size={14} className="actions-step-chevron" />
+              ) : (
+                <span className="actions-step-chevron" />
+              )}
+              <span className="actions-step-name">{step.name}</span>
+              <span className="actions-duration">{formatStepDuration(step.started_at, step.completed_at, now)}</span>
+            </>
+          );
+          return (
+            <li key={step.number} className="actions-step">
+              {hasLog ? (
+                <button type="button" className="actions-step-row hoverable" aria-expanded={open} onClick={() => onToggle(step.number)}>
+                  {content}
+                </button>
+              ) : (
+                <div className="actions-step-row quiet">{content}</div>
+              )}
+              {open && <LogTail tail={tail} onRetry={onRetry} />}
+            </li>
+          );
+        })}
+      </ol>
+      {failedSteps.length === 0 && isFailureConclusion(job.conclusion) && (
+        <div className="actions-job-tail">
+          <button type="button" className="button secondary actions-small-button" aria-expanded={isOpen(null)} onClick={() => onToggle(null)}>
+            Show job tail
+          </button>
+          {isOpen(null) && <LogTail tail={tail} onRetry={onRetry} />}
+        </div>
+      )}
+    </>
+  );
+}
+
+function LogTail({ tail: read, onRetry }: { tail: ReturnType<typeof describeLogTail>; onRetry: () => void }) {
+  // The panel opens on a request: until the engine has read the tail, it is loading.
+  const tail = read.kind === "idle" ? describeLogTail({ state: "loading" }) : read;
+  return (
+    <section className="actions-log-panel" aria-label="Log tail">
+      <strong>{tail.heading}</strong>
+      {tail.meta && <span className="secondary">{tail.meta}</span>}
+      {tail.text !== null && <pre className="code-block actions-log-pre" tabIndex={0} aria-label="Log text">{tail.text}</pre>}
+      {tail.canRetry && (
+        <button type="button" className="button secondary actions-small-button" onClick={onRetry}>Retry</button>
+      )}
+    </section>
+  );
+}
+
+function DispatchForm({ repo, workflows, initial, suggestedRef, lastSync, onClose }: {
   repo: string;
-  workflow: ActionsWorkflow;
-  suggestedRef: string;
+  /** The workflows that can be run by hand; more than one adds a Workflow menu. */
+  workflows: readonly ActionsWorkflow[];
+  initial: ActionsWorkflow;
+  /** The ref the field starts on for a workflow: the branch of its latest run. */
+  suggestedRef: (workflow: ActionsWorkflow) => string;
   lastSync: SyncStatus | null;
   onClose: () => void;
 }) {
-  const [gitRef, setGitRef] = useState(suggestedRef);
-  const [askedRef, setAskedRef] = useState(suggestedRef);
+  const [workflow, setWorkflow] = useState(initial);
+  const [gitRef, setGitRef] = useState(() => suggestedRef(initial));
+  const [askedRef, setAskedRef] = useState(() => suggestedRef(initial));
   // The answer with the exact (repository, workflow, ref) it was read for.
   const [result, setResult] = useState<{ key: string; value: DispatchSchemaResultView_Serialize } | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
@@ -657,6 +976,26 @@ function DispatchForm({ repo, workflow, suggestedRef, lastSync, onClose }: {
       }}
     >
       <strong className="actions-dispatch-title">Run {workflow.name}</strong>
+      {workflows.length > 1 && (
+        <div className="actions-field">
+          <label htmlFor="dispatch-workflow">Workflow</label>
+          <Select
+            id="dispatch-workflow"
+            value={workflow.id}
+            onChange={(value) => {
+              const chosen = workflows.find((w) => w.id === value);
+              if (!chosen) return;
+              const ref = suggestedRef(chosen);
+              setWorkflow(chosen);
+              setGitRef(ref);
+              setAskedRef(ref);
+              setErrors({});
+              setProblem(null);
+            }}
+            options={workflows.map((w) => ({ value: w.id, label: w.name }))}
+          />
+        </div>
+      )}
       <div className="actions-field">
         <label htmlFor="dispatch-ref">Branch or tag</label>
         <input
@@ -731,12 +1070,18 @@ function DispatchInput({ spec, value, error, onChange }: {
       <label htmlFor={id}>{label}</label>
       {spec.description && <span id={`${id}-description`} className="actions-field-note">{spec.description}</span>}
       {options ? (
-        <select id={id} data-input={spec.name} value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={error !== undefined} aria-describedby={described}>
-          {!options.includes(value) && <option value={value}>{value || "—"}</option>}
-          {options.map((o) => (
-            <option key={o} value={o}>{o}</option>
-          ))}
-        </select>
+        <Select
+          id={id}
+          data-input={spec.name}
+          value={value}
+          onChange={onChange}
+          aria-invalid={error !== undefined}
+          aria-describedby={described}
+          options={[
+            ...(options.includes(value) ? [] : [{ value, label: value || "—" }]),
+            ...options.map((o) => ({ value: o, label: o })),
+          ]}
+        />
       ) : (
         <input
           id={id}
