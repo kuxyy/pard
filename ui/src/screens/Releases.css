@@ -28,14 +28,6 @@
   gap: 8px;
 }
 
-/* The view's name; the release's own name in the detail is the title. */
-.releases-title {
-  margin: 0;
-  font-size: var(--type-ui-strong-size);
-  line-height: var(--type-ui-strong-line);
-  font-weight: var(--type-ui-strong-weight);
-}
-
 /* A badge and buttons beside a title, a preview's or the composer's foot: kept apart, wrapping. */
 .release-header-actions {
   display: flex;

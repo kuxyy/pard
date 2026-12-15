@@ -553,7 +553,6 @@ export function Releases({ repos, store, focus = null }: Props) {
     <section className="releases-screen" aria-label="Releases">
       <header className="releases-header">
         <div className="releases-header-left">
-          <h2 className="releases-title">Releases</h2>
           {repos.length > 1 && (
             <Select
               aria-label="Repository"
