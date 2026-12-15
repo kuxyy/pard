@@ -1192,10 +1192,7 @@ function IssueRow({
           data-key={item.key}
           data-checked={checked ? "true" : undefined}
           style={{ top }}
-          onMouseOver={hint.onMouseOver}
-          onMouseLeave={hint.onMouseLeave}
-          onClickCapture={hint.dismiss}
-          onContextMenuCapture={hint.dismiss}
+          {...hint}
           onMouseDown={(e) => {
             if (e.shiftKey) e.preventDefault();
           }}

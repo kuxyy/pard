@@ -42,6 +42,7 @@
   --duration-toast: 400ms;
   --delay-tooltip: 500ms;
   --delay-tooltip-streak: 300ms; /* after a tooltip, how long its neighbour still shows at once */
+  --delay-tooltip-rest: 1000ms; /* a resting pointer, before the hint of a checked row */
   --scale-from-surface: 0.98;
   --scale-from-command: 0.96;
   --scale-from-dialog: 0.95;

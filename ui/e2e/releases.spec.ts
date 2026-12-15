@@ -259,7 +259,8 @@ async function boxesUnderCard(target: Locator) {
     let node = element.parentElement;
     for (; node !== null && !node.classList.contains("app-content"); node = node.parentElement) {
       const style = getComputedStyle(node);
-      const bordered = [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth]
+      // A left edge alone is a divider between two panes, not a box.
+      const bordered = [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth]
         .some((width) => parseFloat(width) > 0);
       if (bordered || style.backgroundColor !== "rgba(0, 0, 0, 0)") boxes.push(node.className);
     }
@@ -278,6 +279,13 @@ test("the release list and its empty state sit straight on the page card", async
   const rows = page.getByRole("listbox", { name: "Releases and tags" }).getByRole("option");
   await expect(rows.first()).toBeVisible();
   expect(await boxesUnderCard(rows.first())).toEqual([]);
+  // The open release too: only a divider parts it from the list.
+  const title = page.getByRole("heading", { name: "Release v1.0.0" });
+  await expect(title).toBeVisible();
+  expect(await boxesUnderCard(title)).toEqual([]);
+  const pane = page.locator(".release-detail-pane");
+  await expect(pane).toHaveCSS("border-left-width", "1px");
+  await expect(pane).toHaveCSS("border-left-color", await tokenRgb(page, "--border-subtle"));
   await shot(page, "releases-with-releases");
 
   await answer(page, "fetch", { ...SNAPSHOT, releases: [], tags: [] });

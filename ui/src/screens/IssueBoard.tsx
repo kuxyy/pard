@@ -420,11 +420,7 @@ function BoardCard({
           data-checked={checked ? "true" : undefined}
           style={{ top, height: BOARD_CARD_HEIGHT }}
           draggable
-          onMouseOver={hint.onMouseOver}
-          onMouseLeave={hint.onMouseLeave}
-          onClickCapture={hint.dismiss}
-          onContextMenuCapture={hint.dismiss}
-          onDragStartCapture={hint.dismiss}
+          {...hint}
           onDragStart={onDragStart}
           onDragEnd={onDragEnd}
           onMouseDown={(e) => {

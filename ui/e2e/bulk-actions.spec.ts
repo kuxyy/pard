@@ -12,6 +12,7 @@ import {
   snap,
   tokenRgb,
 } from "./tauri-mock.ts";
+import { settled } from "./motion.ts";
 
 // Multi-select (X, Shift ranges by keyboard and mouse, Esc/Clear) and bulk actions (S, P,
 // Shift+C) including cross-project option mapping, error recovery, virtualization and the 50 ms
@@ -96,8 +97,26 @@ const CHECKED_LINES = [
   /^Close\s*Shift\s*C$/,
 ];
 
-/** Longer than `--delay-tooltip`, so that a tooltip that was going to show has shown. */
-const PAST_TOOLTIP_DELAY_MS = 900;
+/** `--delay-tooltip-rest`: how long the pointer rests on a checked row before its hint. */
+const REST_MS = 1000;
+/** Longer than every tooltip delay, so that one that was going to show has shown. */
+const PAST_TOOLTIP_DELAY_MS = 1500;
+
+/** The middle of `target`, or `dx`/`dy` from its top left corner, in window coordinates. */
+async function spot(target: Locator, dx?: number, dy?: number) {
+  const box = await target.boundingBox();
+  if (box === null) throw new Error("no box");
+  return { x: Math.round(box.x + (dx ?? box.width / 2)), y: Math.round(box.y + (dy ?? box.height / 2)) };
+}
+
+/** How far the tooltip's left and top edges are from the pointer, once it has stopped growing. */
+async function fromPointer(page: Page, pointer: { x: number; y: number }) {
+  const tooltip = page.getByRole("tooltip");
+  await settled(tooltip);
+  const box = await tooltip.boundingBox();
+  if (box === null) throw new Error("no box");
+  return { left: box.x - pointer.x, top: box.y - pointer.y, right: box.x + box.width - pointer.x };
+}
 
 /** Close or Reopen, as a checked row's tooltip names it; the pointer is moved away afterwards. */
 async function expectStateAction(page: Page, name: "Close" | "Reopen") {
@@ -365,6 +384,14 @@ async function hoverBody(target: Locator) {
   await target.hover({ position: { x: 4, y: 4 } });
 }
 
+/** A review picture of the hint with the pointer at the middle of a checked row or card. */
+async function snapHintOverMiddle(page: Page, target: Locator, path: string) {
+  const middle = await spot(target);
+  await page.mouse.move(middle.x, middle.y);
+  await settled(page.getByRole("tooltip"));
+  await snap(page, path);
+}
+
 test("a checked row lists the selection's keys on hover; an unchecked one does not", async ({ page }) => {
   await withSnapshot(page, SMALL);
   await page.clock.install();
@@ -382,7 +409,7 @@ test("a checked row lists the selection's keys on hover; an unchecked one does n
   await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
   // It leaves the option's own description alone.
   await expect(row(page, 1)).not.toHaveAttribute("aria-describedby");
-  await snap(page, "test-results/bulk-row-tooltip.png");
+  await snapHintOverMiddle(page, row(page, 1), "test-results/bulk-row-tooltip.png");
 
   await hoverBody(row(page, 2));
   await page.clock.runFor(PAST_TOOLTIP_DELAY_MS);
@@ -393,7 +420,7 @@ test("a checked row lists the selection's keys on hover; an unchecked one does n
   await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
   await row(page, 1).locator(".issue-number").hover();
   await expect(tooltip).toHaveText("kuxyy/pard#1");
-  await row(page, 1).hover({ position: { x: 4, y: 4 } });
+  await hoverBody(row(page, 1));
   await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
 
   // The context menu and a click take it away; neither is in the way.
@@ -408,6 +435,116 @@ test("a checked row lists the selection's keys on hover; an unchecked one does n
   // Clearing the selection by keyboard takes the tooltip with it.
   await page.keyboard.press("Escape");
   await expect(bar(page)).toHaveCount(0);
+  await expect(tooltip).toHaveCount(0);
+});
+
+/** A checked first row on a paused clock, so that only `runFor` passes time. */
+async function checkedRowOnPausedClock(page: Page, snapshot: unknown = SMALL) {
+  await withSnapshot(page, snapshot);
+  await page.clock.install();
+  await page.goto("/");
+  await expect(focused(page)).toBeVisible();
+  await page.keyboard.press("x");
+  await expect(row(page, 1)).toHaveAttribute("data-checked", "true");
+  await page.clock.pauseAt(Date.now() + 60_000);
+}
+
+test("the hint opens at the resting pointer, after its longer delay and never in a streak", async ({ page }) => {
+  await checkedRowOnPausedClock(page);
+  const tooltip = page.getByRole("tooltip");
+
+  // Right after a tooltip, where a neighbouring one would come at once.
+  await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Inbox" }).hover();
+  await page.clock.runFor(500);
+  await expect(tooltip).toContainText("Inbox");
+
+  const first = await spot(row(page, 1));
+  await page.mouse.move(first.x, first.y);
+  await page.clock.runFor(REST_MS - 1);
+  await expect(tooltip).toHaveCount(0);
+  // A pointer that moved on has not rested yet: the wait starts over.
+  const second = { x: first.x + 40, y: first.y };
+  await page.mouse.move(second.x, second.y);
+  await page.clock.runFor(REST_MS - 1);
+  await expect(tooltip).toHaveCount(0);
+  // A tremor is still rest.
+  await page.mouse.move(second.x + 1, second.y + 1);
+  await page.clock.runFor(1);
+  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
+
+  const gap = await fromPointer(page, second);
+  expect(gap.left).toBeGreaterThan(0);
+  expect(gap.top).toBeGreaterThan(8);
+  expect(Math.hypot(gap.left, gap.top)).toBeLessThanOrEqual(24);
+  await expect(tooltip.locator(".tooltip-label").first()).toHaveCSS("color", await tokenRgb(page, "--text-secondary"));
+
+  // It goes as soon as the pointer moves, within the row or off it.
+  await page.mouse.move(second.x + 20, second.y);
+  await expect(tooltip).toHaveCount(0);
+  await page.clock.runFor(REST_MS);
+  await expect(tooltip).toHaveCount(1);
+  await page.mouse.move(0, 0);
+  await expect(tooltip).toHaveCount(0);
+
+  // Near the right edge it flips to the pointer's left.
+  const { width } = await row(page, 1).evaluate((el) => el.getBoundingClientRect());
+  const edge = await spot(row(page, 1), width - 2);
+  await page.mouse.move(edge.x, edge.y);
+  await page.clock.runFor(REST_MS);
+  await expect(tooltip).toHaveCount(1);
+  const flipped = await fromPointer(page, edge);
+  expect(flipped.right).toBeLessThan(0);
+  expect(flipped.right).toBeGreaterThanOrEqual(-24);
+});
+
+test("a key or a button keeps the hint away until the pointer leaves the row; focus never opens it", async ({ page }) => {
+  await checkedRowOnPausedClock(page);
+  const tooltip = page.getByRole("tooltip");
+  const at = await spot(row(page, 1));
+  const rest = async (dx: number) => {
+    await page.mouse.move(at.x + dx, at.y);
+    await page.clock.runFor(PAST_TOOLTIP_DELAY_MS);
+  };
+
+  // Keyboard focus: it stays on the list, moving the active row to the checked one.
+  await page.keyboard.press("j");
+  await page.keyboard.press("k");
+  await expect(focused(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  await expect(issues(page)).toBeFocused();
+  await page.clock.runFor(PAST_TOOLTIP_DELAY_MS);
+  await expect(tooltip).toHaveCount(0);
+
+  const dismissals = {
+    key: () => page.keyboard.press("Shift"),
+    button: async () => {
+      // The middle button: a press with no click, which would open the issue.
+      await page.mouse.down({ button: "middle" });
+      await page.mouse.up({ button: "middle" });
+    },
+  };
+  for (const [name, dismiss] of Object.entries(dismissals)) {
+    await rest(0);
+    await expect(tooltip, name).toHaveCount(1);
+    await dismiss();
+    await expect(tooltip, name).toHaveCount(0);
+    await rest(30);
+    await expect(tooltip, name).toHaveCount(0);
+    await page.mouse.move(0, 0);
+  }
+  await rest(0);
+  await expect(tooltip).toHaveCount(1);
+});
+
+test("scrolling takes the hint away until the pointer moves again", async ({ page }) => {
+  await checkedRowOnPausedClock(page, MANY);
+  const tooltip = page.getByRole("tooltip");
+  const at = await spot(row(page, 1));
+  await page.mouse.move(at.x, at.y);
+  await page.clock.runFor(REST_MS);
+  await expect(tooltip).toHaveCount(1);
+  await page.mouse.wheel(0, 8);
+  await expect(tooltip).toHaveCount(0);
+  await page.clock.runFor(PAST_TOOLTIP_DELAY_MS);
   await expect(tooltip).toHaveCount(0);
 });
 
@@ -426,7 +563,7 @@ test("a checked card lists the selection's keys on hover, and still drags", asyn
   await page.keyboard.press("x");
   await hoverBody(card(1));
   await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
-  await snap(page, "test-results/bulk-card-tooltip.png");
+  await snapHintOverMiddle(page, card(1), "test-results/bulk-card-tooltip.png");
 
   await hoverBody(card(2));
   await page.clock.runFor(PAST_TOOLTIP_DELAY_MS);
