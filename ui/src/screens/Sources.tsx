@@ -289,7 +289,8 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
   const body = (
     <>
       <header className="bar">
-        <h1 className="title2">Sources</h1>
+        {/* Inside the app shell the title row names the page. */}
+        {onBack === null && <h1 className="title2">Sources</h1>}
         <p className="secondary">Choose what to sync. Nothing is chosen until you check it.</p>
       </header>
 

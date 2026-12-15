@@ -3,6 +3,16 @@
 /** The sidebar entries that are pages: the current one is highlighted. */
 export type NavPage = "inbox" | "issues" | "prs" | "releases" | "actions" | "sources";
 
+/** What the title row calls each page. */
+export const PAGE_TITLES: Record<NavPage, string> = {
+  inbox: "Inbox",
+  issues: "Issues",
+  prs: "Pull requests",
+  releases: "Releases",
+  actions: "Actions",
+  sources: "Sources",
+};
+
 /**
  * The sidebar entry of what is on screen. Inbox, pull requests and releases all live on the main
  * screen, where the earlier one wins. The list, the board and the issue detail are all Issues.

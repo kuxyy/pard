@@ -271,7 +271,6 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
   return (
     <div className="page main inbox-screen">
       <header className="bar inbox-bar">
-        <h1 className="title2">Inbox</h1>
         <span className="secondary">{unread === 1 ? "1 unread" : `${unread} unread`}</span>
         {selected.size > 0 && (
           <div className="inbox-selection" role="toolbar" aria-label="Checked rows">

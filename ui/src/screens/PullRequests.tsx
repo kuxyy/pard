@@ -218,9 +218,6 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
   return (
     <div className={open === null ? "pr-screen" : "pr-screen has-open"}>
       <div className="pr-list">
-        <div className="pr-list-head">
-          <h1 className="pr-list-title">Pull requests</h1>
-        </div>
         <div className="filters pr-filters" role="search">
           <label className="search filter-text">
             <input

@@ -196,6 +196,16 @@ test("a failed step shows from the linked issue, for the PR's current head", asy
   await expect(closes.getByRole("button", { name: "Open kuxyy/pard#1 Fix the sync loop" })).toBeVisible();
 });
 
+test("the open pull request sits on the card's background, with no box of its own", async ({ page }) => {
+  const pr = prView(6);
+  await signedIn(page, { pull_requests: [pr] }, { pr_detail: detailView(pr) });
+  await goToPrs(page);
+  await page.keyboard.press("Enter");
+  await expect(prDetail(page, 6)).toBeVisible();
+  await expect(page.locator(".pr-detail")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await shot(page, "pr-detail-on-the-card");
+});
+
 test("the comment and review boxes show their keys in the footer while focused, not in the placeholder", async ({ page }) => {
   const pr = prView(6);
   await signedIn(page, { pull_requests: [pr] }, { pr_detail: detailView(pr) });
