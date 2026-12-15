@@ -71,7 +71,7 @@ test("a right click opens the menu at the pointer, and Esc gives the focus back 
   await expect(chip).toHaveCSS("min-width", "17px");
   await expect(chip).toHaveCSS("border-top-width", "1px");
   await expect(chip).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  expect(await chip.evaluate((el) => getComputedStyle(el).color)).toBe(await tokenRgb(page, "--text-secondary"));
+  expect(await chip.evaluate((el) => getComputedStyle(el).color)).toBe(await tokenRgb(page, "--text-muted"));
   await expect(active(page)).toHaveCount(0);
   await expect(list.getByRole("separator")).toHaveCount(1);
   await settled(list);
