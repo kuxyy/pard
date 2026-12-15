@@ -458,6 +458,13 @@
   position: relative;
 }
 
+/* The area below the job bar, so the empty state is centered in it. */
+.actions-steps-empty {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
 .actions-job-bar {
   display: flex;
   align-items: center;

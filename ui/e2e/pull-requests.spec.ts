@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, emit, failure, issueView, mockIpc, tokenRgb } from "./tauri-mock.ts";
+import { answer, calls, emit, failure, issueView, mockIpc, PENDING, tokenRgb } from "./tauri-mock.ts";
 import { recordedExits, recordMotion, settled } from "./motion.ts";
 
 // The PR list and detail (milestone 7), side by side: filter and open by keyboard, collapsible
@@ -789,6 +789,47 @@ test("filters that keep no pull request show no stale detail, only the empty sta
   expect(inside(emptyBox, paneBox)).toBe(true);
   expect(Math.abs(emptyBox.x + emptyBox.width / 2 - (paneBox.x + paneBox.width / 2))).toBeLessThan(2);
   await shot(page, "pr-empty-filtered");
+});
+
+test("every empty state of the screen is in the right pane, at the same height, its drawing centered", async ({ page }) => {
+  const closed = prView(66, { state: "closed", group: null, closed_at: "2026-12-12T12:00:00Z" });
+  const cases = [
+    { title: "Loading pull requests", snapshot: {}, extra: { snapshot: PENDING } },
+    { title: "No pull requests", snapshot: {} },
+    { title: "No matching pull requests", snapshot: { pull_requests: [closed] }, filter: "nothing matches this" },
+    { title: "No pull request selected", snapshot: { pull_requests: [closed] } },
+  ];
+  const heights: number[] = [];
+  for (const [index, c] of cases.entries()) {
+    // A fresh page for each: the mock is installed once per page.
+    const tab = index === 0 ? page : await page.context().newPage();
+    await signedIn(tab, c.snapshot, c.extra);
+    await goToPrs(tab);
+    if (c.filter !== undefined) await tab.getByRole("searchbox", { name: "Filter pull requests" }).fill(c.filter);
+    const empty = tab.locator(".pr-detail-pane").getByRole("region", { name: c.title });
+    await expect(empty).toBeVisible();
+    // The list stays empty: nothing is said twice or in the narrow pane.
+    await expect(prList(tab).getByRole("region")).toHaveCount(0);
+    const pane = await box(tab, ".pr-detail-pane");
+    const drawing = await box(tab, ".pr-detail-pane .empty-drawing");
+    expect(Math.abs(drawing.x + drawing.width / 2 - (pane.x + pane.width / 2)), c.title).toBeLessThanOrEqual(2);
+    const title = await box(tab, ".pr-detail-pane .empty-title");
+    heights.push(title.y + title.height / 2);
+    await shot(tab, `pr-empty-${index + 1}`);
+  }
+  expect(Math.max(...heights) - Math.min(...heights), `title centers ${heights.join(", ")}`).toBeLessThanOrEqual(2);
+});
+
+test("with one pane, the empty state is in the list, centered below the filters", async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 600 });
+  await signedIn(page, {});
+  await goToPrs(page);
+  await expect(prList(page).getByRole("region", { name: "No pull requests" })).toBeVisible();
+  const list = await box(page, ".pr-rows");
+  const drawing = await box(page, ".pr-rows .empty-drawing");
+  const text = await box(page, ".pr-rows .empty-text");
+  expect(Math.abs((drawing.y + text.y + text.height) / 2 - (list.y + list.height / 2))).toBeLessThanOrEqual(2);
+  expect(Math.abs(drawing.x + drawing.width / 2 - (list.x + list.width / 2))).toBeLessThanOrEqual(2);
 });
 
 test("merged pull requests are purple and closed ones red, in the list and the badge", async ({ page }) => {

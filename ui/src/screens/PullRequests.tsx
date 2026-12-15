@@ -114,6 +114,15 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
   // Reviews), never showing a PR the list opened before the filters left it out.
   const filteredOut = loaded && prs.size > 0 && groups.length === 0;
   const openedElsewhere = open !== null && open !== openedHere;
+  // Why there is no row to show, or null.
+  const listEmpty =
+    groups.length > 0 ? null : !loaded ? (
+      <EmptyState title="Loading pull requests" text="Reading the local copy of your sources." />
+    ) : prs.size === 0 ? (
+      <EmptyState title="No pull requests" text="The chosen repositories have no pull requests read yet." />
+    ) : (
+      <EmptyState title="No matching pull requests" text="No pull request passes the filters." />
+    );
   // The right pane: the open PR, or the focused row while the list has the keys.
   const shownPr =
     filteredOut && !openedElsewhere
@@ -281,17 +290,9 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
           aria-activedescendant={focusKey === null ? undefined : rowId(focusKey)}
           onKeyDown={onKey}
         >
-          {groups.length === 0 ? (
-            !loaded ? (
-              <EmptyState title="Loading pull requests" text="Reading the local copy of your sources." />
-            ) : prs.size === 0 ? (
-              <EmptyState title="No pull requests" text="The chosen repositories have no pull requests read yet." />
-            ) : (
-              // Said in the right pane; here only when the list is the one pane shown (narrow).
-              <div className="pr-rows-empty">
-                <EmptyState title="No matching pull requests" text="No pull request passes the filters." />
-              </div>
-            )
+          {listEmpty !== null ? (
+            // Said in the right pane; here only when the list is the one pane shown (narrow).
+            <div className="pr-rows-empty">{listEmpty}</div>
           ) : (
             groups.map((g) => {
               const isOpen = expanded(g.group);
@@ -376,11 +377,8 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
             addReviewer={openPr !== undefined && reviewerFor === shownPr.node_id}
             onAddingReviewer={reviewerAsked}
           />
-        ) : filteredOut ? (
-          <EmptyState title="No matching pull requests" text="No pull request passes the filters." />
         ) : (
-          loaded &&
-          prs.size > 0 && <EmptyState title="No pull request selected" text="Choose one in the list to see it here." />
+          (listEmpty ?? <EmptyState title="No pull request selected" text="Choose one in the list to see it here." />)
         )}
       </div>
       {note !== null && <FieldNote text={note.text} anchor={note.anchor} onClose={closeNote} />}

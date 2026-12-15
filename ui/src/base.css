@@ -1691,19 +1691,24 @@ input.checkbox:focus-visible {
   text-decoration: line-through;
 }
 
-/* Empty state: a drawing, a title and a line of text in the middle of the list area. */
+/*
+ * Empty state: a drawing, a title and a line of text, centered both ways in the section its
+ * content will fill. It fills its nearest positioned box, so that box is the area below the
+ * section's toolbar.
+ */
 .empty-state {
   position: absolute;
   inset: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
   gap: 12px;
   box-sizing: border-box;
   width: min(440px, 100%);
   margin: 0 auto;
   padding: 24px;
+  text-align: center;
 }
 
 .empty-drawing {
@@ -1776,9 +1781,11 @@ input.checkbox:focus-visible {
   letter-spacing: var(--type-ui-multiline-tracking);
 }
 
+/* The progress spans the measure; its rows keep their name and count at the two ends. */
 .empty-state .initial-read {
   align-self: stretch;
   margin-top: 8px;
+  text-align: left;
 }
 
 .empty-state .button {

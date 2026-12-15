@@ -32,6 +32,11 @@
   min-height: 0;
 }
 
+/* With both panes shown, the right one holds the list's empty states and the list stays empty. */
+.pr-rows-empty {
+  display: none;
+}
+
 @container (max-width: 760px) {
   .pr-screen {
     grid-template-columns: minmax(0, 1fr);
@@ -50,11 +55,6 @@
   .pr-rows-empty {
     display: contents;
   }
-}
-
-/* With both panes shown, the right one says that the filters keep nothing. */
-.pr-rows-empty {
-  display: none;
 }
 
 .pr-list-head {

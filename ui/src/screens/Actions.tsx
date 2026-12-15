@@ -780,10 +780,12 @@ function RunDetail({
             onRetry={() => requestLog(job.id)}
           />
         ) : (
-          <EmptyState
-            title={jobsLoading ? "Reading jobs" : "No jobs"}
-            text={jobsLoading ? "The jobs of this run appear after the next sync." : "This attempt ran no job."}
-          />
+          <div className="actions-steps-empty">
+            <EmptyState
+              title={jobsLoading ? "Reading jobs" : "No jobs"}
+              text={jobsLoading ? "The jobs of this run appear after the next sync." : "This attempt ran no job."}
+            />
+          </div>
         )}
       </section>
     </section>
