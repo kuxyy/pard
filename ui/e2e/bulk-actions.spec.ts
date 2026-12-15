@@ -85,6 +85,16 @@ const row = (page: Page, n: number) => issues(page).locator(`[data-key="kuxyy/pa
 const bar = (page: Page) => page.getByRole("toolbar", { name: "Bulk actions" });
 const menu = (page: Page) => page.locator(".field-menu");
 const menuOptions = (page: Page) => menu(page).getByRole("option");
+const pillCount = (page: Page) => bar(page).locator(".selection-count");
+const tooltipLines = (page: Page) => page.getByRole("tooltip").locator(".tooltip-line");
+
+/** Close or Reopen, as the pill's tooltip names it; the pointer is moved away afterwards. */
+async function expectStateAction(page: Page, name: "Close" | "Reopen") {
+  await pillCount(page).hover();
+  await expect(tooltipLines(page).last()).toHaveText(new RegExp(`^${name}`));
+  await page.mouse.move(0, 0);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+}
 
 test("X, Shift+J/K, mouse checkbox, Shift+Click, and Esc/Clear manage selection", async ({ page }) => {
   await withSnapshot(page, SMALL);
@@ -92,7 +102,7 @@ test("X, Shift+J/K, mouse checkbox, Shift+Click, and Esc/Clear manage selection"
   await expect(focused(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
   await expect(bar(page)).toHaveCount(0);
 
-  // X toggles focused row and shows the selection toolbar.
+  // X toggles focused row and shows the selection pill.
   await page.keyboard.press("x");
   await expect(bar(page)).toBeVisible();
   await expect(bar(page).locator(".selection-count")).toHaveText("1 selected");
@@ -114,7 +124,7 @@ test("X, Shift+J/K, mouse checkbox, Shift+Click, and Esc/Clear manage selection"
   const tinted = await tokenRgb(page, "--bg-selected");
   await expect.poll(() => highlight(1)).toEqual({ fill: tinted, border: "0px", ring: "none" });
   await expect.poll(() => highlight(3)).toEqual({ fill: tinted, border: "0px", ring: "solid" });
-  await snap(page, "test-results/bulk-selection-bar.png");
+  await snap(page, "test-results/bulk-selection.png");
 
   await page.keyboard.press("Shift+K");
   await expect(bar(page).locator(".selection-count")).toHaveText("2 selected");
@@ -209,7 +219,7 @@ test("bulk Shift+C closes open/mixed issues and reopens when all selected are cl
   // Select #1 and #2.
   await page.keyboard.press("x");
   await page.keyboard.press("Shift+J");
-  await expect(bar(page).getByRole("button", { name: /Close/ })).toBeVisible();
+  await expectStateAction(page, "Close");
 
   // Shift+C closes both in one batch.
   await page.keyboard.press("Shift+C");
@@ -217,16 +227,16 @@ test("bulk Shift+C closes open/mixed issues and reopens when all selected are cl
     { cmd: "set_issue_state", args: { issueId: "I_1", issueState: "Closed" } },
     { cmd: "set_issue_state", args: { issueId: "I_2", issueState: "Closed" } },
   ]);
-  // Toolbar button flips to Reopen since all selected issues are now Closed.
-  await expect(bar(page).getByRole("button", { name: /Reopen/ })).toBeVisible();
+  // The pill's tooltip flips to Reopen since all selected issues are now Closed.
+  await expectStateAction(page, "Reopen");
 
-  // Clicking Reopen reopens both.
-  await bar(page).getByRole("button", { name: /Reopen/ }).click();
+  // Shift+C again reopens both.
+  await page.keyboard.press("Shift+C");
   expect((await calls(page, "set_issue_state")).slice(2)).toEqual([
     { cmd: "set_issue_state", args: { issueId: "I_1", issueState: "Open" } },
     { cmd: "set_issue_state", args: { issueId: "I_2", issueState: "Open" } },
   ]);
-  await expect(bar(page).getByRole("button", { name: /Close/ })).toBeVisible();
+  await expectStateAction(page, "Close");
 });
 
 test("partial bulk failure rolls back only failed items and shows the reason", async ({ page }) => {
@@ -283,3 +293,103 @@ test("bulk failure on all items rolls back all of them with a single batched fet
     ids: ["PVTI_PVT_roadmap_1", "PVTI_PVT_roadmap_2"],
   });
 });
+
+test("the pill floats centered at the bottom, lists the keys, opens the palette and clears", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await expect(focused(page)).toBeVisible();
+  const area = page.locator(".issue-view");
+  const before = await issues(page).boundingBox();
+
+  await page.keyboard.press("x");
+  await page.keyboard.press("Shift+J");
+  await expect(pillCount(page)).toHaveText("2 selected");
+
+  // Over the content: the list does not move or shrink.
+  expect(await issues(page).boundingBox()).toEqual(before);
+  await expect
+    .poll(async () => {
+      const [pill, box] = await Promise.all([bar(page).boundingBox(), area.boundingBox()]);
+      if (!pill || !box) return null;
+      return {
+        offCenter: Math.round(Math.abs(pill.x + pill.width / 2 - (box.x + box.width / 2))),
+        fromBottom: Math.round(box.y + box.height - (pill.y + pill.height)),
+      };
+    })
+    .toEqual({ offCenter: 0, fromBottom: 16 });
+
+  await expect(bar(page).getByRole("button")).toHaveText(["Commands", "Clear"]);
+
+  await pillCount(page).hover();
+  await expect(tooltipLines(page)).toHaveText([
+    /^Status\s*S$/,
+    /^Priority\s*P$/,
+    /^Labels\s*L$/,
+    /^Assignees\s*A$/,
+    /^Close\s*Shift\s*C$/,
+  ]);
+  await snap(page, "test-results/bulk-pill-tooltip.png");
+
+  await bar(page).getByRole("button", { name: "Commands" }).hover();
+  await expect(tooltipLines(page)).toHaveText([/^Commands\s*(Ctrl|⌘)\s*K$/]);
+  await bar(page).getByRole("button", { name: "Clear" }).hover();
+  await expect(tooltipLines(page)).toHaveText([/^Clear\s*Esc$/]);
+
+  await bar(page).getByRole("button", { name: "Commands" }).click();
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await expect(palette).toBeVisible();
+  await expect(palette.getByText("Bulk actions")).toBeVisible();
+  await snap(page, "test-results/bulk-pill-palette.png");
+  // Closing it gives the keys back to the list, with the selection kept.
+  await page.keyboard.press("Escape");
+  await expect(palette).toHaveCount(0);
+  await expect(issues(page)).toBeFocused();
+  await expect(pillCount(page)).toHaveText("2 selected");
+
+  await bar(page).getByRole("button", { name: "Clear" }).click();
+  await expect(bar(page)).toHaveCount(0);
+  await expect(checkedRows(page)).toHaveCount(0);
+  await expect(issues(page)).toBeFocused();
+});
+
+const MANY = {
+  issues: Array.from({ length: 40 }, (_, n) => ({
+    ...issueView(n + 1, `Task ${n + 1}`),
+    updated_at: `2026-12-09T${String(Math.floor((59 - n) / 60)).padStart(2, "0")}:${String((59 - n) % 60).padStart(2, "0")}:00Z`,
+  })),
+  project_items: Array.from({ length: 40 }, (_, n) => itemView(n + 1, "PVT_roadmap", { Status: "Todo" })),
+  projects: [ROADMAP],
+};
+
+for (const view of ["list", "board"] as const) {
+  test(`the last ${view === "list" ? "row" : "card"} scrolls out from under the pill`, async ({ page }) => {
+    await withSnapshot(page, MANY);
+    await page.goto("/");
+    await expect(focused(page)).toBeVisible();
+    if (view === "board") await page.getByRole("button", { name: "Board", exact: true }).click();
+    const last =
+      view === "list"
+        ? row(page, 40)
+        : page.locator('.board-card[data-key="kuxyy/pard#40"]');
+    const clear = () =>
+      expect
+        .poll(async () => {
+          const [item, pill] = await Promise.all([last.boundingBox(), bar(page).boundingBox()]);
+          return item && pill ? pill.y - (item.y + item.height) : -1;
+        })
+        .toBeGreaterThanOrEqual(0);
+
+    // Down to the end by keyboard with a selection: the focused one stays above the pill.
+    await page.keyboard.press("x");
+    for (let i = 0; i < 39; i++) await page.keyboard.press("j");
+    await expect(last).toHaveClass(/active/);
+    await clear();
+    await snap(page, `test-results/bulk-pill-${view}.png`);
+
+    // Selecting on the last one, already at the bottom, moves it out from under the new pill.
+    await page.keyboard.press("Escape");
+    await expect(bar(page)).toHaveCount(0);
+    await page.keyboard.press("x");
+    await clear();
+  });
+}

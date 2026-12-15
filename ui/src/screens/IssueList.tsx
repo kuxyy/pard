@@ -83,6 +83,7 @@ import {
 } from "./board.ts";
 import { boardCardId, IssueBoard } from "./IssueBoard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { usePresence } from "./use-presence.ts";
 import "./IssueBoard.css";
 import "./IssueList.css";
 import { useHints } from "../shortcuts/Keys.tsx";
@@ -139,6 +140,7 @@ interface Props {
   onAppearance: () => void;
   themeName: string;
   palette: boolean;
+  onOpenPalette: () => void;
   onClosePalette: () => void;
   onOpenSources: () => void;
   onSignOut: () => void;
@@ -178,6 +180,8 @@ const NO_COLLAPSED: ReadonlySet<string> = new Set();
 const NO_PRS: readonly LinkedPr[] = [];
 /** The filter menus' "no filter" value: a label, priority or cycle can be any text, but not this. */
 const ANY = "\u0000any";
+/** The height kept under the last row or card while the selection pill floats over them. */
+const PILL_ROOM = 56;
 
 /**
  * The issue list (and status board), the start screen: grouped by status, filtered by label,
@@ -202,7 +206,7 @@ export function IssueList({
   onCreate,
   onToggleState,
   onAppearance, themeName,
-  palette, onClosePalette, onOpenSources, onSignOut,
+  palette, onOpenPalette, onClosePalette, onOpenSources, onSignOut,
   onReopen,
   onDiscard,
   keysOff,
@@ -301,6 +305,7 @@ export function IssueList({
   }, [activeKey]);
   const selectedKeys = useMemo(() => visibleSelection(selection.keys, rows), [selection.keys, rows]);
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
+  const pillRoom = selectedKeys.length > 0 ? PILL_ROOM : 0;
   const anySelectedOpen = useMemo(
     () => selectedKeys.some((k) => issueByKey(store, k)?.state === "Open"),
     [selectedKeys, store],
@@ -366,14 +371,18 @@ export function IssueList({
   // focus change scrolls, or the user's own change moving the focused issue to another group:
   // new data alone must not pull the view back. Worked out while rendering, so the rows render
   // once, at the new scroll; the layout effect below moves the scroller there.
-  const [revealed, setRevealed] = useState<{ key: string | null; group: string | null }>({ key: null, group: null });
+  const [revealed, setRevealed] = useState<{ key: string | null; group: string | null; room: number }>({
+    key: null,
+    group: null,
+    room: 0,
+  });
   const activeGroup = activeRow?.kind === "issue" ? activeRow.group : null;
-  if (viewport > 0 && (activeKey !== revealed.key || activeGroup !== revealed.group)) {
+  if (viewport > 0 && (activeKey !== revealed.key || activeGroup !== revealed.group || pillRoom !== revealed.room)) {
     const moved = activeGroup !== revealed.group && activeRow?.kind === "issue" && activeRow.item.write?.state === "Pending";
-    setRevealed({ key: activeKey, group: activeGroup });
-    if ((activeKey !== revealed.key || moved) && active >= 0) {
+    setRevealed({ key: activeKey, group: activeGroup, room: pillRoom });
+    if ((activeKey !== revealed.key || moved || pillRoom > revealed.room) && active >= 0) {
       const from = rows[active - 1]?.kind === "group" ? active - 1 : active;
-      const top = revealScroll(offsets, from, active, scrollTop, viewport);
+      const top = revealScroll(offsets, from, active, scrollTop, viewport - pillRoom);
       if (top !== scrollTop) setScrollTop(top);
     }
   }
@@ -725,6 +734,7 @@ export function IssueList({
     <section
       className={`issue-list${covered ? " covered" : ""}${selectedKeys.length > 0 ? " selecting" : ""}`}
       aria-label="Issue list"
+      style={{ ["--pill-room" as string]: `${PILL_ROOM}px` }}
     >
       <div className="filters">
         <span className="search filter-text">
@@ -834,218 +844,144 @@ export function IssueList({
         </span>
       </div>
 
-      {selectedKeys.length > 0 && (
-        <div className="selection-bar" role="toolbar" aria-label="Bulk actions">
-          <span className="selection-count num">{selectedKeys.length} selected</span>
-          <div className="selection-actions">
-            <Tooltip label="Status" keys={chips("list.status")}>
-              {(trigger) => (
-                <button
-                  type="button"
-                  className="button tertiary selection-action"
-                  aria-keyshortcuts={ariaKeys("list.status")}
-                  onClick={(e) => onEditField(selectedKeys, "Status", e.currentTarget, effectiveProjectOrder)}
-                  {...trigger}
-                >
-                  Status
-                </button>
-              )}
-            </Tooltip>
-            <Tooltip label="Priority" keys={chips("list.priority")}>
-              {(trigger) => (
-                <button
-                  type="button"
-                  className="button tertiary selection-action"
-                  aria-keyshortcuts={ariaKeys("list.priority")}
-                  onClick={(e) => onEditField(selectedKeys, "Priority", e.currentTarget, effectiveProjectOrder)}
-                  {...trigger}
-                >
-                  Priority
-                </button>
-              )}
-            </Tooltip>
-            <Tooltip label="Labels" keys={chips("list.labels")}>
-              {(trigger) => (
-                <button
-                  type="button"
-                  className="button tertiary selection-action"
-                  aria-keyshortcuts={ariaKeys("list.labels")}
-                  onClick={(e) => onEditLabels(selectedKeys, e.currentTarget)}
-                  {...trigger}
-                >
-                  Labels
-                </button>
-              )}
-            </Tooltip>
-            <Tooltip label="Assignees" keys={chips("list.assignees")}>
-              {(trigger) => (
-                <button
-                  type="button"
-                  className="button tertiary selection-action"
-                  aria-keyshortcuts={ariaKeys("list.assignees")}
-                  onClick={(e) => onEditAssignees(selectedKeys, e.currentTarget)}
-                  {...trigger}
-                >
-                  Assignees
-                </button>
-              )}
-            </Tooltip>
-            <Tooltip label={anySelectedOpen ? "Close" : "Reopen"} keys={chips("list.toggleState")}>
-              {(trigger) => (
-                <button
-                  type="button"
-                  className="button tertiary selection-action"
-                  aria-keyshortcuts={ariaKeys("list.toggleState")}
-                  onClick={(e) => onToggleState(selectedKeys, e.currentTarget)}
-                  {...trigger}
-                >
-                  {anySelectedOpen ? "Close" : "Reopen"}
-                </button>
-              )}
-            </Tooltip>
-          </div>
-          <span className="spacer" />
-          <Tooltip label="Clear" keys={chips("list.clearSelection")}>
-            {(trigger) => (
-              <button
-                type="button"
-                className="button tertiary selection-action"
-                aria-keyshortcuts={ariaKeys("list.clearSelection")}
-                onClick={() => {
-                  setSelection(clearSelection());
-                  focusView();
-                }}
-                {...trigger}
-              >
-                Clear
-              </button>
-            )}
-          </Tooltip>
-        </div>
-      )}
-
-      {isBoard ? (
-        <IssueBoard
-          boardRef={boardRef}
-          store={listed}
-          columns={columns}
-          effectiveProjectOrder={effectiveProjectOrder}
-          activeKey={activeKey}
-          selectedKeys={selectedKeys}
-          selectedSet={selectedSet}
-          ambiguous={ambiguous}
-          showProjectOrigin={showProjectOrigin}
-          hasAnyIssues={issues.length > 0}
-          hasShownIssues={shown.length > 0}
-          empty={empty}
-          now={now}
-          priorityIcons={priorityIcons}
-          onFocus={(key) => {
-            setFocused(key);
-            boardRef.current?.focus();
-          }}
-          onToggle={(key, shift) => {
-            setFocused(key);
-            setSelection((prev) =>
-              shift ? extendSelection(prev, rows, activeKey, key) : toggleSelection(prev, key),
-            );
-            boardRef.current?.focus();
-          }}
-          onRangeSelect={(key) => {
-            setFocused(key);
-            setSelection((prev) => extendSelection(prev, rows, activeKey, key));
-            boardRef.current?.focus();
-          }}
-          onOpen={onOpen}
-          onMenu={(key, pointer) => {
-            boardRef.current?.focus();
-            openMenu(key, pointer);
-          }}
-          onDropColumn={moveCardsToColumn}
-        />
-      ) : (
-        <div
-          ref={scroller}
-          className="issue-scroller"
-          role="listbox"
-          aria-label="Issues"
-          aria-multiselectable={selectedKeys.length > 0}
-          tabIndex={0}
-          aria-activedescendant={active >= 0 ? rowId(active) : undefined}
-          onScroll={(e: UIEvent<HTMLDivElement>) => setScrollTop(e.currentTarget.scrollTop)}
-        >
-          {rows.length === 0 &&
-            (issues.length === 0 ? (
-              empty
-            ) : (
-              <EmptyState title="No matches" text="No issues match the filters." />
-            ))}
+      <div className="issue-view">
+        {isBoard ? (
+          <IssueBoard
+            boardRef={boardRef}
+            store={listed}
+            columns={columns}
+            effectiveProjectOrder={effectiveProjectOrder}
+            activeKey={activeKey}
+            selectedKeys={selectedKeys}
+            selectedSet={selectedSet}
+            ambiguous={ambiguous}
+            showProjectOrigin={showProjectOrigin}
+            hasAnyIssues={issues.length > 0}
+            hasShownIssues={shown.length > 0}
+            empty={empty}
+            now={now}
+            priorityIcons={priorityIcons}
+            onFocus={(key) => {
+              setFocused(key);
+              boardRef.current?.focus();
+            }}
+            onToggle={(key, shift) => {
+              setFocused(key);
+              setSelection((prev) =>
+                shift ? extendSelection(prev, rows, activeKey, key) : toggleSelection(prev, key),
+              );
+              boardRef.current?.focus();
+            }}
+            onRangeSelect={(key) => {
+              setFocused(key);
+              setSelection((prev) => extendSelection(prev, rows, activeKey, key));
+              boardRef.current?.focus();
+            }}
+            onOpen={onOpen}
+            onMenu={(key, pointer) => {
+              boardRef.current?.focus();
+              openMenu(key, pointer);
+            }}
+            onDropColumn={moveCardsToColumn}
+            bottomRoom={pillRoom}
+          />
+        ) : (
           <div
-            className="issue-rows"
-            style={{ height: offsets[rows.length] ?? 0, ["--number-width" as string]: `${numberChars}ch` }}
+            ref={scroller}
+            className="issue-scroller"
+            role="listbox"
+            aria-label="Issues"
+            aria-multiselectable={selectedKeys.length > 0}
+            tabIndex={0}
+            aria-activedescendant={active >= 0 ? rowId(active) : undefined}
+            onScroll={(e: UIEvent<HTMLDivElement>) => setScrollTop(e.currentTarget.scrollTop)}
           >
-            {rendered.map(({ row, index }) =>
-              row.kind === "group" ? (
-                <GroupRow
-                  key={`g:${row.name}`}
-                  name={row.name}
-                  count={row.count}
-                  tone={row.tone}
-                  top={offsets[index] ?? 0}
-                  collapsed={collapsed.has(row.name)}
-                  onToggle={() => {
-                    toggleGroup(row.name);
-                    scroller.current?.focus();
-                  }}
-                  onCreate={onCreate}
-                />
+            {rows.length === 0 &&
+              (issues.length === 0 ? (
+                empty
               ) : (
-                <IssueRow
-                  key={row.item.key}
-                  id={rowId(index)}
-                  item={row.item}
-                  group={row.group}
-                  tone={row.tone}
-                  prs={linkedPrs.get(row.item.issue.node_id) ?? NO_PRS}
-                  position={row.position}
-                  total={shown.length}
-                  top={offsets[index] ?? 0}
-                  active={index === active}
-                  checked={selectedSet.has(row.item.key)}
-                  selecting={selectedKeys.length > 0}
-                  disambiguateRepo={ambiguous.has(row.item.issue.repo)}
-                  showProjectOrigin={showProjectOrigin}
-                  date={shortDate(row.item.issue.updated_at, now)}
-                  priorityIcons={priorityIcons}
-                  onFocus={() => {
-                    setFocused(row.item.key);
-                    scroller.current?.focus();
-                  }}
-                  onToggle={(shift) => {
-                    setFocused(row.item.key);
-                    setSelection((prev) =>
-                      shift
-                        ? extendSelection(prev, rows, activeKey, row.item.key)
-                        : toggleSelection(prev, row.item.key),
-                    );
-                    scroller.current?.focus();
-                  }}
-                  onRangeSelect={() => {
-                    setFocused(row.item.key);
-                    setSelection((prev) => extendSelection(prev, rows, activeKey, row.item.key));
-                    scroller.current?.focus();
-                  }}
-                  onOpen={() => onOpen(row.item.key)}
-                  onMenu={(pointer) => {
-                    scroller.current?.focus();
-                    openMenu(row.item.key, pointer);
-                  }}
-                />
-              ),
-            )}
+                <EmptyState title="No matches" text="No issues match the filters." />
+              ))}
+            <div
+              className="issue-rows"
+              style={{ height: offsets[rows.length] ?? 0, ["--number-width" as string]: `${numberChars}ch` }}
+            >
+              {rendered.map(({ row, index }) =>
+                row.kind === "group" ? (
+                  <GroupRow
+                    key={`g:${row.name}`}
+                    name={row.name}
+                    count={row.count}
+                    tone={row.tone}
+                    top={offsets[index] ?? 0}
+                    collapsed={collapsed.has(row.name)}
+                    onToggle={() => {
+                      toggleGroup(row.name);
+                      scroller.current?.focus();
+                    }}
+                    onCreate={onCreate}
+                  />
+                ) : (
+                  <IssueRow
+                    key={row.item.key}
+                    id={rowId(index)}
+                    item={row.item}
+                    group={row.group}
+                    tone={row.tone}
+                    prs={linkedPrs.get(row.item.issue.node_id) ?? NO_PRS}
+                    position={row.position}
+                    total={shown.length}
+                    top={offsets[index] ?? 0}
+                    active={index === active}
+                    checked={selectedSet.has(row.item.key)}
+                    selecting={selectedKeys.length > 0}
+                    disambiguateRepo={ambiguous.has(row.item.issue.repo)}
+                    showProjectOrigin={showProjectOrigin}
+                    date={shortDate(row.item.issue.updated_at, now)}
+                    priorityIcons={priorityIcons}
+                    onFocus={() => {
+                      setFocused(row.item.key);
+                      scroller.current?.focus();
+                    }}
+                    onToggle={(shift) => {
+                      setFocused(row.item.key);
+                      setSelection((prev) =>
+                        shift
+                          ? extendSelection(prev, rows, activeKey, row.item.key)
+                          : toggleSelection(prev, row.item.key),
+                      );
+                      scroller.current?.focus();
+                    }}
+                    onRangeSelect={() => {
+                      setFocused(row.item.key);
+                      setSelection((prev) => extendSelection(prev, rows, activeKey, row.item.key));
+                      scroller.current?.focus();
+                    }}
+                    onOpen={() => onOpen(row.item.key)}
+                    onMenu={(pointer) => {
+                      scroller.current?.focus();
+                      openMenu(row.item.key, pointer);
+                    }}
+                  />
+                ),
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+        <SelectionPill
+          count={selectedKeys.length}
+          anyOpen={anySelectedOpen}
+          onCommands={() => {
+            // Focus first: the palette gives it back to whatever had it when it opened.
+            focusView();
+            onOpenPalette();
+          }}
+          onClear={() => {
+            setSelection(clearSelection());
+            focusView();
+          }}
+        />
+      </div>
       {note !== null && (
         <FieldNote text={note.text} anchor={note.anchor} onClose={() => setNote(null)} />
       )}
@@ -1057,6 +993,84 @@ export function IssueList({
 
 function rowId(index: number): string {
   return `issue-row-${index}`;
+}
+
+/**
+ * The bulk selection's pill, floating over the bottom of the list or board: the count, whose
+ * tooltip lists the keys that act on the selection, then Commands and Clear.
+ */
+function SelectionPill({
+  count,
+  anyOpen,
+  onCommands,
+  onClear,
+}: {
+  count: number;
+  anyOpen: boolean;
+  onCommands: () => void;
+  onClear: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const open = count > 0;
+  const present = usePresence(open, ref);
+  // What it says while it leaves: the last selection, not "0 selected".
+  const [last, setLast] = useState({ count, anyOpen });
+  if (open && (last.count !== count || last.anyOpen !== anyOpen)) setLast({ count, anyOpen });
+  if (!present) return null;
+  const shown = open ? { count, anyOpen } : last;
+  const actions = [
+    { label: "Status", keys: chips("list.status") },
+    { label: "Priority", keys: chips("list.priority") },
+    { label: "Labels", keys: chips("list.labels") },
+    { label: "Assignees", keys: chips("list.assignees") },
+    { label: shown.anyOpen ? "Close" : "Reopen", keys: chips("list.toggleState") },
+  ];
+  return (
+    <div className="selection-dock">
+      <div
+        ref={ref}
+        className="selection-pill surface"
+        data-state={open ? "open" : "closed"}
+        inert={!open}
+        role="toolbar"
+        aria-label="Bulk actions"
+      >
+        <Tooltip lines={actions}>
+          {(trigger) => (
+            <span className="selection-count num" tabIndex={0} {...trigger}>
+              {shown.count} selected
+            </span>
+          )}
+        </Tooltip>
+        <Tooltip label="Commands" keys={chips("app.commands")}>
+          {(trigger) => (
+            <button
+              type="button"
+              className="button tertiary selection-action"
+              aria-keyshortcuts={ariaKeys("app.commands")}
+              onClick={onCommands}
+              {...trigger}
+            >
+              Commands
+            </button>
+          )}
+        </Tooltip>
+        <Tooltip label="Clear" keys={chips("list.clearSelection")}>
+          {(trigger) => (
+            <button
+              type="button"
+              className="button tertiary selection-action"
+              aria-keyshortcuts={ariaKeys("list.clearSelection")}
+              onClick={onClear}
+              {...trigger}
+            >
+              Clear
+            </button>
+          )}
+        </Tooltip>
+      </div>
+    </div>
+  );
 }
 
 /**

@@ -289,3 +289,67 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+/* The list or board, with the selection pill floating over its bottom. */
+.issue-view {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Room under the last row or card, so it scrolls out from under the pill (`--pill-room`). */
+.issue-list.selecting .issue-rows,
+.issue-list.selecting .board-col-cards {
+  margin-bottom: var(--pill-room);
+}
+
+/* Only the pill takes the pointer: the rows beside it stay clickable. */
+.selection-dock {
+  position: absolute;
+  z-index: 2;
+  right: 0;
+  bottom: 16px;
+  left: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.selection-pill.surface {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--size-menu-item);
+  box-sizing: border-box;
+  padding: 0 4px 0 6px;
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-raised);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.selection-pill[data-state="closed"] {
+  pointer-events: none;
+}
+
+.selection-count {
+  margin-right: 6px;
+  padding: 4px 6px;
+  border-radius: var(--radius-full);
+  color: var(--text-primary);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+  letter-spacing: var(--type-control-tracking);
+}
+
+.button.selection-action {
+  height: var(--size-pill);
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  color: var(--text-primary);
+}
