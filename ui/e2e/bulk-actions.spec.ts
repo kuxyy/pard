@@ -307,6 +307,7 @@ test("bulk failure on all items rolls back all of them with a single batched fet
 
 test("the pill floats centered at the bottom, has no tooltip on its count, opens the palette and clears", async ({ page }) => {
   await withSnapshot(page, SMALL);
+  await page.clock.install();
   await page.goto("/");
   await expect(focused(page)).toBeVisible();
   const area = page.locator(".issue-view");
@@ -333,7 +334,7 @@ test("the pill floats centered at the bottom, has no tooltip on its count, opens
 
   await expect(pillCount(page)).not.toHaveAttribute("tabindex");
   await pillCount(page).hover();
-  await page.waitForTimeout(PAST_TOOLTIP_DELAY_MS);
+  await page.clock.runFor(PAST_TOOLTIP_DELAY_MS);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
 
   await bar(page).getByRole("button", { name: "Commands" }).hover();
@@ -366,13 +367,14 @@ async function hoverBody(target: Locator) {
 
 test("a checked row lists the selection's keys on hover; an unchecked one does not", async ({ page }) => {
   await withSnapshot(page, SMALL);
+  await page.clock.install();
   await page.goto("/");
   await expect(focused(page)).toBeVisible();
   const tooltip = page.getByRole("tooltip");
 
   // Nothing checked: no tooltip.
   await hoverBody(row(page, 1));
-  await page.waitForTimeout(PAST_TOOLTIP_DELAY_MS);
+  await page.clock.runFor(PAST_TOOLTIP_DELAY_MS);
   await expect(tooltip).toHaveCount(0);
 
   await page.keyboard.press("x");
@@ -383,7 +385,7 @@ test("a checked row lists the selection's keys on hover; an unchecked one does n
   await snap(page, "test-results/bulk-row-tooltip.png");
 
   await hoverBody(row(page, 2));
-  await page.waitForTimeout(PAST_TOOLTIP_DELAY_MS);
+  await page.clock.runFor(PAST_TOOLTIP_DELAY_MS);
   await expect(tooltip).toHaveCount(0);
 
   // A part with its own hint wins over the row's, and the row's comes back past it.
@@ -411,6 +413,7 @@ test("a checked row lists the selection's keys on hover; an unchecked one does n
 
 test("a checked card lists the selection's keys on hover, and still drags", async ({ page }) => {
   await withSnapshot(page, SMALL);
+  await page.clock.install();
   await page.goto("/");
   await expect(focused(page)).toBeVisible();
   await page.keyboard.press("g");
@@ -426,7 +429,7 @@ test("a checked card lists the selection's keys on hover, and still drags", asyn
   await snap(page, "test-results/bulk-card-tooltip.png");
 
   await hoverBody(card(2));
-  await page.waitForTimeout(PAST_TOOLTIP_DELAY_MS);
+  await page.clock.runFor(PAST_TOOLTIP_DELAY_MS);
   await expect(tooltip).toHaveCount(0);
 
   await hoverBody(card(1));
