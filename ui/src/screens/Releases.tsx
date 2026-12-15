@@ -659,7 +659,8 @@ export function Releases({ repos, store, focus = null }: Props) {
         </div>
         )}
 
-        <div className="release-detail-pane">
+        {/* With nothing to list, its empty state stands in the list area: no pane around it. */}
+        <div className={rows.length === 0 && form === null ? "release-detail-pane bare" : "release-detail-pane"}>
           {form !== null ? (
             <div className="release-section" aria-label="Release draft composer">
               <div className="release-actions-row">

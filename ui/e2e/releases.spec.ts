@@ -249,6 +249,51 @@ async function boxOf(locator: Locator) {
   return box;
 }
 
+/**
+ * The boxes drawn between `target` and the page card: every ancestor up to the card that has a
+ * border or a background of its own.
+ */
+async function boxesUnderCard(target: Locator) {
+  return target.evaluate((element) => {
+    const boxes: string[] = [];
+    let node = element.parentElement;
+    for (; node !== null && !node.classList.contains("app-content"); node = node.parentElement) {
+      const style = getComputedStyle(node);
+      const bordered = [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth]
+        .some((width) => parseFloat(width) > 0);
+      if (bordered || style.backgroundColor !== "rgba(0, 0, 0, 0)") boxes.push(node.className);
+    }
+    // Failing to reach the card would pass the check for nothing.
+    if (node === null) throw new Error("the page card was not found");
+    return boxes;
+  });
+}
+
+test("the release list and its empty state sit straight on the page card", async ({ page }) => {
+  await mockIpc(page, { auth_state: true, sources: SOURCES, snapshot: SNAPSHOT });
+  await page.goto("/");
+  await expect(page.getByRole("region", { name: "Issue list" })).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("r");
+  const rows = page.getByRole("listbox", { name: "Releases and tags" }).getByRole("option");
+  await expect(rows.first()).toBeVisible();
+  expect(await boxesUnderCard(rows.first())).toEqual([]);
+  await shot(page, "releases-with-releases");
+
+  await answer(page, "fetch", { ...SNAPSHOT, releases: [], tags: [] });
+  await emit(page, "changed", { entity: "Releases", ids: ["RE_1"] });
+  await emit(page, "changed", { entity: "Tags", ids: SNAPSHOT.tags.map((t) => t.key) });
+  const empty = page.getByRole("region", { name: "No releases or tags yet" });
+  await expect(empty).toBeVisible();
+  expect(await boxesUnderCard(empty)).toEqual([]);
+  // Still centered in the list area, under the header's buttons.
+  const area = await boxOf(page.locator(".releases-layout"));
+  const box = await boxOf(empty);
+  expect(Math.abs(box.x + box.width / 2 - (area.x + area.width / 2))).toBeLessThanOrEqual(1);
+  expect(Math.abs(box.y + box.height / 2 - (area.y + area.height / 2))).toBeLessThanOrEqual(1);
+  await shot(page, "releases-empty");
+});
+
 test("with no releases or tags one empty state shows, and a loading comparison stays in the detail", async ({
   page,
 }) => {
