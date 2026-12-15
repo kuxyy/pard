@@ -339,7 +339,6 @@
 .selection-count {
   margin-right: 6px;
   padding: 4px 6px;
-  border-radius: var(--radius-full);
   color: var(--text-primary);
   font-size: var(--type-control-size);
   line-height: var(--type-control-line);

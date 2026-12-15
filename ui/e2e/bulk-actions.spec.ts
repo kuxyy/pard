@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   answer,
   calls,
@@ -88,9 +88,20 @@ const menuOptions = (page: Page) => menu(page).getByRole("option");
 const pillCount = (page: Page) => bar(page).locator(".selection-count");
 const tooltipLines = (page: Page) => page.getByRole("tooltip").locator(".tooltip-line");
 
-/** Close or Reopen, as the pill's tooltip names it; the pointer is moved away afterwards. */
+const CHECKED_LINES = [
+  /^Status\s*S$/,
+  /^Priority\s*P$/,
+  /^Labels\s*L$/,
+  /^Assignees\s*A$/,
+  /^Close\s*Shift\s*C$/,
+];
+
+/** Longer than `--delay-tooltip`, so that a tooltip that was going to show has shown. */
+const PAST_TOOLTIP_DELAY_MS = 900;
+
+/** Close or Reopen, as a checked row's tooltip names it; the pointer is moved away afterwards. */
 async function expectStateAction(page: Page, name: "Close" | "Reopen") {
-  await pillCount(page).hover();
+  await row(page, 1).hover();
   await expect(tooltipLines(page).last()).toHaveText(new RegExp(`^${name}`));
   await page.mouse.move(0, 0);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
@@ -227,7 +238,7 @@ test("bulk Shift+C closes open/mixed issues and reopens when all selected are cl
     { cmd: "set_issue_state", args: { issueId: "I_1", issueState: "Closed" } },
     { cmd: "set_issue_state", args: { issueId: "I_2", issueState: "Closed" } },
   ]);
-  // The pill's tooltip flips to Reopen since all selected issues are now Closed.
+  // The checked rows' tooltip flips to Reopen since all selected issues are now Closed.
   await expectStateAction(page, "Reopen");
 
   // Shift+C again reopens both.
@@ -294,7 +305,7 @@ test("bulk failure on all items rolls back all of them with a single batched fet
   });
 });
 
-test("the pill floats centered at the bottom, lists the keys, opens the palette and clears", async ({ page }) => {
+test("the pill floats centered at the bottom, has no tooltip on its count, opens the palette and clears", async ({ page }) => {
   await withSnapshot(page, SMALL);
   await page.goto("/");
   await expect(focused(page)).toBeVisible();
@@ -320,15 +331,10 @@ test("the pill floats centered at the bottom, lists the keys, opens the palette 
 
   await expect(bar(page).getByRole("button")).toHaveText(["Commands", "Clear"]);
 
+  await expect(pillCount(page)).not.toHaveAttribute("tabindex");
   await pillCount(page).hover();
-  await expect(tooltipLines(page)).toHaveText([
-    /^Status\s*S$/,
-    /^Priority\s*P$/,
-    /^Labels\s*L$/,
-    /^Assignees\s*A$/,
-    /^Close\s*Shift\s*C$/,
-  ]);
-  await snap(page, "test-results/bulk-pill-tooltip.png");
+  await page.waitForTimeout(PAST_TOOLTIP_DELAY_MS);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
 
   await bar(page).getByRole("button", { name: "Commands" }).hover();
   await expect(tooltipLines(page)).toHaveText([/^Commands\s*(Ctrl|⌘)\s*K$/]);
@@ -350,6 +356,83 @@ test("the pill floats centered at the bottom, lists the keys, opens the palette 
   await expect(bar(page)).toHaveCount(0);
   await expect(checkedRows(page)).toHaveCount(0);
   await expect(issues(page)).toBeFocused();
+});
+
+/** The empty stretch of a row or card, where no part has a hint of its own. */
+async function hoverBody(target: Locator) {
+  await target.page().mouse.move(0, 0);
+  await target.hover({ position: { x: 4, y: 4 } });
+}
+
+test("a checked row lists the selection's keys on hover; an unchecked one does not", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await expect(focused(page)).toBeVisible();
+  const tooltip = page.getByRole("tooltip");
+
+  // Nothing checked: no tooltip.
+  await hoverBody(row(page, 1));
+  await page.waitForTimeout(PAST_TOOLTIP_DELAY_MS);
+  await expect(tooltip).toHaveCount(0);
+
+  await page.keyboard.press("x");
+  await hoverBody(row(page, 1));
+  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
+  // It leaves the option's own description alone.
+  await expect(row(page, 1)).not.toHaveAttribute("aria-describedby");
+  await snap(page, "test-results/bulk-row-tooltip.png");
+
+  await hoverBody(row(page, 2));
+  await page.waitForTimeout(PAST_TOOLTIP_DELAY_MS);
+  await expect(tooltip).toHaveCount(0);
+
+  // A part with its own hint wins over the row's, and the row's comes back past it.
+  await hoverBody(row(page, 1));
+  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
+  await row(page, 1).locator(".issue-number").hover();
+  await expect(tooltip).toHaveText("kuxyy/pard#1");
+  await row(page, 1).hover({ position: { x: 4, y: 4 } });
+  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
+
+  // The context menu and a click take it away; neither is in the way.
+  await row(page, 1).click({ button: "right", position: { x: 4, y: 4 } });
+  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(tooltip).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  await hoverBody(row(page, 1));
+  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
+  // Clearing the selection by keyboard takes the tooltip with it.
+  await page.keyboard.press("Escape");
+  await expect(bar(page)).toHaveCount(0);
+  await expect(tooltip).toHaveCount(0);
+});
+
+test("a checked card lists the selection's keys on hover, and still drags", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await expect(focused(page)).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("b");
+  const board = page.getByRole("listbox", { name: "Issues board" });
+  const card = (n: number) => board.locator(`[data-key="kuxyy/pard#${n}"]`);
+  await expect(card(1)).toBeVisible();
+  const tooltip = page.getByRole("tooltip");
+
+  await page.keyboard.press("x");
+  await hoverBody(card(1));
+  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
+  await snap(page, "test-results/bulk-card-tooltip.png");
+
+  await hoverBody(card(2));
+  await page.waitForTimeout(PAST_TOOLTIP_DELAY_MS);
+  await expect(tooltip).toHaveCount(0);
+
+  await hoverBody(card(1));
+  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
+  await card(1).dragTo(board.locator('[data-column="In progress"]'));
+  await expect.poll(async () => (await calls(page, "set_issue_field")).length).toBe(1);
 });
 
 const MANY = {

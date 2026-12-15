@@ -152,6 +152,12 @@
   min-height: 0;
 }
 
+/* The list's empty state sits straight on the page card, like the list. */
+.release-detail-pane.bare {
+  border: none;
+  background: transparent;
+}
+
 .release-section {
   display: flex;
   flex-direction: column;

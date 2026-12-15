@@ -82,7 +82,8 @@ import {
   type BoardColumn,
 } from "./board.ts";
 import { boardCardId, IssueBoard } from "./IssueBoard.tsx";
-import { Tooltip } from "./Tooltip.tsx";
+import { Tooltip, type TooltipLine } from "./Tooltip.tsx";
+import { SelectionHint } from "./SelectionHint.tsx";
 import { usePresence } from "./use-presence.ts";
 import "./IssueBoard.css";
 import "./IssueList.css";
@@ -309,6 +310,17 @@ export function IssueList({
   const anySelectedOpen = useMemo(
     () => selectedKeys.some((k) => issueByKey(store, k)?.state === "Open"),
     [selectedKeys, store],
+  );
+  // The keys that act on the selection, shown by a checked row or card.
+  const selectionLines = useMemo(
+    () => [
+      { label: "Status", keys: chips("list.status") },
+      { label: "Priority", keys: chips("list.priority") },
+      { label: "Labels", keys: chips("list.labels") },
+      { label: "Assignees", keys: chips("list.assignees") },
+      { label: anySelectedOpen ? "Close" : "Reopen", keys: chips("list.toggleState") },
+    ],
+    [anySelectedOpen],
   );
   const now = useMemo(() => new Date(), []);
   const refusedNew = useCallback(
@@ -848,6 +860,7 @@ export function IssueList({
         {isBoard ? (
           <IssueBoard
             boardRef={boardRef}
+            selectionLines={selectionLines}
             store={listed}
             columns={columns}
             effectiveProjectOrder={effectiveProjectOrder}
@@ -934,6 +947,7 @@ export function IssueList({
                     top={offsets[index] ?? 0}
                     active={index === active}
                     checked={selectedSet.has(row.item.key)}
+                    selectionLines={selectionLines}
                     selecting={selectedKeys.length > 0}
                     disambiguateRepo={ambiguous.has(row.item.issue.repo)}
                     showProjectOrigin={showProjectOrigin}
@@ -970,7 +984,6 @@ export function IssueList({
         )}
         <SelectionPill
           count={selectedKeys.length}
-          anyOpen={anySelectedOpen}
           onCommands={() => {
             // Focus first: the palette gives it back to whatever had it when it opened.
             focusView();
@@ -996,17 +1009,15 @@ function rowId(index: number): string {
 }
 
 /**
- * The bulk selection's pill, floating over the bottom of the list or board: the count, whose
- * tooltip lists the keys that act on the selection, then Commands and Clear.
+ * The bulk selection's pill, floating over the bottom of the list or board: the count, then
+ * Commands and Clear.
  */
 function SelectionPill({
   count,
-  anyOpen,
   onCommands,
   onClear,
 }: {
   count: number;
-  anyOpen: boolean;
   onCommands: () => void;
   onClear: () => void;
 }) {
@@ -1014,17 +1025,9 @@ function SelectionPill({
   const open = count > 0;
   const present = usePresence(open, ref);
   // What it says while it leaves: the last selection, not "0 selected".
-  const [last, setLast] = useState({ count, anyOpen });
-  if (open && (last.count !== count || last.anyOpen !== anyOpen)) setLast({ count, anyOpen });
+  const [last, setLast] = useState(count);
+  if (open && last !== count) setLast(count);
   if (!present) return null;
-  const shown = open ? { count, anyOpen } : last;
-  const actions = [
-    { label: "Status", keys: chips("list.status") },
-    { label: "Priority", keys: chips("list.priority") },
-    { label: "Labels", keys: chips("list.labels") },
-    { label: "Assignees", keys: chips("list.assignees") },
-    { label: shown.anyOpen ? "Close" : "Reopen", keys: chips("list.toggleState") },
-  ];
   return (
     <div className="selection-dock">
       <div
@@ -1035,13 +1038,7 @@ function SelectionPill({
         role="toolbar"
         aria-label="Bulk actions"
       >
-        <Tooltip lines={actions}>
-          {(trigger) => (
-            <span className="selection-count num" tabIndex={0} {...trigger}>
-              {shown.count} selected
-            </span>
-          )}
-        </Tooltip>
+        <span className="selection-count num">{open ? count : last} selected</span>
         <Tooltip label="Commands" keys={chips("app.commands")}>
           {(trigger) => (
             <button
@@ -1131,6 +1128,7 @@ function GroupRow({
 }
 
 interface RowProps {
+  selectionLines: readonly TooltipLine[];
   id: string;
   item: ListIssue;
   group: string;
@@ -1164,6 +1162,7 @@ function IssueRow({
   top,
   active,
   checked,
+  selectionLines,
   selecting,
   disambiguateRepo,
   showProjectOrigin,
@@ -1179,99 +1178,108 @@ function IssueRow({
   const assignees = issue.assignees.map((a) => a.login).join(", ");
   const note = writeNote(item.write);
   return (
-    <div
-      id={id}
-      className={`issue-row${active ? " active" : ""}${checked ? " checked" : ""}`}
-      role="option"
-      aria-selected={selecting ? checked : active}
-      aria-label={`${item.key} ${issue.title}`}
-      aria-description={note === null ? group : `${group}. ${note.text}`}
-      aria-posinset={position}
-      aria-setsize={total}
-      data-key={item.key}
-      data-checked={checked ? "true" : undefined}
-      style={{ top }}
-      onMouseDown={(e) => {
-        if (e.shiftKey) e.preventDefault();
-      }}
-      onClick={(e) => {
-        if (e.target instanceof Element && e.target.closest(".row-check")) {
-          onToggle(e.shiftKey);
-        } else if (e.shiftKey) {
-          e.preventDefault();
-          onRangeSelect();
-        } else {
-          onFocus();
-        }
-      }}
-      onDoubleClick={(e) => {
-        if (!(e.target instanceof Element && e.target.closest(".row-check"))) onOpen();
-      }}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        onMenu({ x: e.clientX, y: e.clientY });
-      }}
-    >
-      <span
-        className={`row-check checkbox${checked ? " checked" : ""}`}
-        aria-hidden="true"
-      />
-      <Tooltip label={priority ?? "No priority"}>
-        {(trigger) => (
+    <SelectionHint lines={selectionLines} checked={checked}>
+      {(hint) => (
+        <div
+          id={id}
+          className={`issue-row${active ? " active" : ""}${checked ? " checked" : ""}`}
+          role="option"
+          aria-selected={selecting ? checked : active}
+          aria-label={`${item.key} ${issue.title}`}
+          aria-description={note === null ? group : `${group}. ${note.text}`}
+          aria-posinset={position}
+          aria-setsize={total}
+          data-key={item.key}
+          data-checked={checked ? "true" : undefined}
+          style={{ top }}
+          onMouseOver={hint.onMouseOver}
+          onMouseLeave={hint.onMouseLeave}
+          onClickCapture={hint.dismiss}
+          onContextMenuCapture={hint.dismiss}
+          onMouseDown={(e) => {
+            if (e.shiftKey) e.preventDefault();
+          }}
+          onClick={(e) => {
+            if (e.target instanceof Element && e.target.closest(".row-check")) {
+              onToggle(e.shiftKey);
+            } else if (e.shiftKey) {
+              e.preventDefault();
+              onRangeSelect();
+            } else {
+              onFocus();
+            }
+          }}
+          onDoubleClick={(e) => {
+            if (!(e.target instanceof Element && e.target.closest(".row-check"))) onOpen();
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onMenu({ x: e.clientX, y: e.clientY });
+          }}
+        >
           <span
-            className="priority-marker"
-            aria-label={priority ?? "No priority"}
-            {...trigger}
-          >
-            <PriorityIcon level={item.level} style={priorityIcons} />
-          </span>
-        )}
-      </Tooltip>
-      <Tooltip label={item.key}>
-        {(trigger) => (
-          <span className="issue-number id" {...trigger}>
-            {numberLabel(issue, disambiguateRepo)}
-          </span>
-        )}
-      </Tooltip>
-      <Tooltip label={item.status ?? group}>
-        {(trigger) => (
-          <span className="row-status" {...trigger}>
-            <StatusIcon tone={tone} />
-          </span>
-        )}
-      </Tooltip>
-      <Tooltip label={issue.title} truncated>
-        {(trigger) => (
-          <span className="issue-title" {...trigger}>{issue.title}</span>
-        )}
-      </Tooltip>
-      <span className="row-meta">
-        <RowPills
-          labels={issue.labels}
-          prs={prs}
-          projectTitle={item.projectTitle}
-          showProjectOrigin={showProjectOrigin}
-        />
-        {note !== null && <Tooltip label={note.text}>
-          {(trigger) => (
-            <span className={`write-mark ${note.kind}`} aria-hidden="true" {...trigger} />
-          )}
-        </Tooltip>}
-        {issue.assignees.length > 0 && (
-          <Tooltip label={assignees}>
+            className={`row-check checkbox${checked ? " checked" : ""}`}
+            aria-hidden="true"
+          />
+          <Tooltip label={priority ?? "No priority"}>
             {(trigger) => (
-              <span className="row-assignees" aria-label={`Assigned to ${assignees}`} {...trigger}>
-                {issue.assignees.slice(0, ROW_AVATARS).map((a) => (
-                  <Avatar key={a.login} assignee={a} />
-                ))}
+              <span
+                className="priority-marker"
+                data-own-hint
+                aria-label={priority ?? "No priority"}
+                {...trigger}
+              >
+                <PriorityIcon level={item.level} style={priorityIcons} />
               </span>
             )}
           </Tooltip>
-        )}
-        <span className="issue-date">{date}</span>
-      </span>
-    </div>
+          <Tooltip label={item.key}>
+            {(trigger) => (
+              <span className="issue-number id" data-own-hint {...trigger}>
+                {numberLabel(issue, disambiguateRepo)}
+              </span>
+            )}
+          </Tooltip>
+          <Tooltip label={item.status ?? group}>
+            {(trigger) => (
+              <span className="row-status" data-own-hint {...trigger}>
+                <StatusIcon tone={tone} />
+              </span>
+            )}
+          </Tooltip>
+          <Tooltip label={issue.title} truncated>
+            {(trigger) => (
+              <span className="issue-title" data-own-hint="truncated" {...trigger}>{issue.title}</span>
+            )}
+          </Tooltip>
+          <span className="row-meta">
+            <RowPills
+              labels={issue.labels}
+              prs={prs}
+              projectTitle={item.projectTitle}
+              showProjectOrigin={showProjectOrigin}
+            />
+            {note !== null && <Tooltip label={note.text}>
+              {(trigger) => (
+                <span className={`write-mark ${note.kind}`} aria-hidden="true" data-own-hint {...trigger} />
+              )}
+            </Tooltip>}
+            {issue.assignees.length > 0 && (
+              <Tooltip label={assignees}>
+                {(trigger) => (
+                  <span className="row-assignees" aria-label={`Assigned to ${assignees}`} data-own-hint {...trigger}>
+                    {issue.assignees.slice(0, ROW_AVATARS).map((a) => (
+                      <Avatar key={a.login} assignee={a} />
+                    ))}
+                  </span>
+                )}
+              </Tooltip>
+            )}
+            <span className="issue-date">{date}</span>
+          </span>
+        </div>
+      )}
+    </SelectionHint>
   );
 }
 
@@ -1306,7 +1314,7 @@ function RowPills({
           />
           <Tooltip label={l.name} truncated>
             {(trigger) => (
-              <span className="row-pill-text" {...trigger}>{l.name}</span>
+              <span className="row-pill-text" data-own-hint="truncated" {...trigger}>{l.name}</span>
             )}
           </Tooltip>
         </span>
@@ -1314,7 +1322,7 @@ function RowPills({
       {more > 0 && (
         <Tooltip label={labels.map((l) => l.name).join(", ")}>
           {(trigger) => (
-            <span className="pill row-pill row-label-more" {...trigger}>
+            <span className="pill row-pill row-label-more" data-own-hint {...trigger}>
               +{more}
             </span>
           )}
@@ -1325,7 +1333,7 @@ function RowPills({
         <Tooltip label={`Project: ${projectTitle}`}>
           {(trigger) => (
             // `origin-project` marks the pill where it tells Projects apart (cross-Project view).
-            <span className={`pill row-pill row-project${showProjectOrigin ? " origin-project" : ""}`} {...trigger}>
+            <span className={`pill row-pill row-project${showProjectOrigin ? " origin-project" : ""}`} data-own-hint {...trigger}>
               <ProjectCubeIcon size={12} className="row-project-icon" />
               <span className="row-pill-text">{projectTitle}</span>
             </span>
@@ -1364,7 +1372,7 @@ function PrBadge({ prs }: { prs: readonly LinkedPr[] }) {
   return (
     <Tooltip lines={prs.map((pr) => ({ label: `#${pr.number} ${pr.title} (${PR_STATE_NAME[pr.state]})` }))}>
       {(trigger) => (
-        <span className="pill row-pill row-pr" {...trigger}>
+        <span className="pill row-pill row-pr" data-own-hint {...trigger}>
           <PrStateIcon state={first.state} size={12} />
           <span className="num">#{first.number}</span>
           {prs.length > 1 && <span className="row-pr-more">+{prs.length - 1}</span>}
