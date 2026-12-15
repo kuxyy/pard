@@ -551,3 +551,20 @@ test("a row menu leaves with the surface motion, and a branch is a neutral outli
   await expect.poll(() => recordedExits(page)).toEqual(["closed opacity to 0", "closed scale to 0.98"]);
   await expect(menu).toHaveCount(0);
 });
+
+test("a run with no job says so in the middle of the area below the job bar", async ({ page }) => {
+  await start(page, [FAILED_RUN], { ...detail(FAILED_RUN.id), jobs: [] });
+  const pane = await openRun(page, 0);
+  const empty = pane.getByRole("region", { name: "No jobs" });
+  const bar = await pane.locator(".actions-job-bar").boundingBox();
+  const area = await pane.getByRole("region", { name: "Job steps" }).boundingBox();
+  const drawing = await empty.locator(".empty-drawing").boundingBox();
+  const text = await empty.locator(".empty-text").boundingBox();
+  if (bar === null || area === null || drawing === null || text === null) throw new Error("no box");
+  // The area below the bar ends at the pane's padding box; its top is the bar plus the 12 px gap.
+  const top = bar.y + bar.height + 12;
+  const bottom = area.y + area.height - 16;
+  expect(Math.abs((drawing.y + text.y + text.height) / 2 - (top + bottom) / 2)).toBeLessThanOrEqual(2);
+  expect(Math.abs(drawing.x + drawing.width / 2 - (area.x + area.width / 2))).toBeLessThanOrEqual(2);
+  await snap(page, "test-results/actions-no-jobs.png");
+});

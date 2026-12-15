@@ -33,6 +33,8 @@
 }
 
 .inbox-list {
+  /* EmptyState centers itself in the nearest positioned box. */
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
