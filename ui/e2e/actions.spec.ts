@@ -307,7 +307,7 @@ test("an opened run shows its jobs beside the failed job's steps, and a step's l
   });
   await expect(runList(page)).toHaveCount(0);
 
-  // Left: every job, the failed one chosen. Right: its steps in one card.
+  // Left: every job, the failed one chosen. Right: its steps.
   const jobs = pane.getByRole("list", { name: "Jobs" }).getByRole("button");
   await expect(jobs).toHaveCount(2);
   await expect(jobs.nth(0)).toContainText("lint");
@@ -320,6 +320,16 @@ test("an opened run shows its jobs beside the failed job's steps, and a step's l
   await expect(card.locator(".actions-duration")).toHaveText(["1s", "0s", "35s"]);
   // The skipped step has nothing to open.
   await expect(card.getByRole("button")).toHaveCount(2);
+  // The run view sits on the page card: no box of its own between the card and the steps.
+  const boxes = await card.evaluate((list) => {
+    const found: string[] = [];
+    for (let el: Element | null = list; el && !el.matches(".app-main"); el = el.parentElement) {
+      const style = getComputedStyle(el);
+      if (style.backgroundColor !== "rgba(0, 0, 0, 0)" || style.borderTopWidth !== "0px") found.push(el.className);
+    }
+    return found;
+  });
+  expect(boxes).toEqual([]);
   await expect(pane.getByRole("button", { name: "Re-run failed jobs" })).toBeEnabled();
   await expect(pane.getByRole("button", { name: "Cancel run" })).toBeDisabled();
 
@@ -561,10 +571,10 @@ test("a run with no job says so in the middle of the area below the job bar", as
   const drawing = await empty.locator(".empty-drawing").boundingBox();
   const text = await empty.locator(".empty-text").boundingBox();
   if (bar === null || area === null || drawing === null || text === null) throw new Error("no box");
-  // The area below the bar ends at the pane's padding box; its top is the bar plus the 12 px gap.
+  // The area below the bar ends with the pane, spans the bar's width and starts 12 px under the bar.
   const top = bar.y + bar.height + 12;
-  const bottom = area.y + area.height - 16;
+  const bottom = area.y + area.height;
   expect(Math.abs((drawing.y + text.y + text.height) / 2 - (top + bottom) / 2)).toBeLessThanOrEqual(2);
-  expect(Math.abs(drawing.x + drawing.width / 2 - (area.x + area.width / 2))).toBeLessThanOrEqual(2);
+  expect(Math.abs(drawing.x + drawing.width / 2 - (bar.x + bar.width / 2))).toBeLessThanOrEqual(2);
   await snap(page, "test-results/actions-no-jobs.png");
 });

@@ -139,6 +139,9 @@ test("both starting paths by keyboard, preview/dismiss notes without losing edit
   await expect(page.getByRole("region", { name: "Releases" })).toBeVisible();
   await expect(page.getByRole("option", { name: /Release v1\.0\.0/ })).toBeVisible();
   await expect(page.getByRole("option", { name: /v1\.1\.0 Tag only/ })).toBeVisible();
+  // The shell's title row is the only title: the page does not repeat it inside the card.
+  await expect(page.getByRole("heading", { name: "Releases", exact: true })).toHaveCount(1);
+  await shot(page, "releases-list");
 
   // Starting path 1 by keyboard: M -> draft from milestone (requires explicit tag & target).
   await page.keyboard.press("m");

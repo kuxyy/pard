@@ -1,6 +1,6 @@
 /* Actions screen (milestone 9). All colors and fonts use semantic tokens only. The run list follows
    GitHub's (status, title over its origin, branch, when and how long, a menu); an opened run is two
-   panes: its jobs, and the chosen job's steps in one bordered card. */
+   columns on the card's own background: its jobs, a 1 px divider, and the chosen job's steps. */
 
 /* The shell's page (AppShell.css) gives the padding and the full height. */
 .actions-screen {
@@ -309,9 +309,6 @@
   grid-template-columns: 300px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-card);
-  overflow: hidden;
 }
 
 .actions-detail:focus {
@@ -328,9 +325,8 @@
   gap: 8px;
   min-height: 0;
   min-width: 0;
-  padding: 12px;
+  padding-right: 12px;
   overflow: auto;
-  background: var(--bg-panel);
   border-right: 1px solid var(--border-subtle);
 }
 
@@ -451,9 +447,8 @@
   gap: 12px;
   min-height: 0;
   min-width: 0;
-  padding: 12px 16px 16px;
+  padding-left: 16px;
   overflow: auto;
-  background: var(--bg-app);
   /* EmptyState centers itself in the nearest positioned box. */
   position: relative;
 }
@@ -493,14 +488,10 @@
   flex: 1;
 }
 
-/* The steps card. */
 .actions-steps {
   list-style: none;
   margin: 0;
-  padding: 4px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-card);
-  background: var(--bg-panel);
+  padding: 0;
 }
 
 .actions-step-row {
@@ -605,8 +596,13 @@ button.actions-step-row:focus-visible {
 
   .actions-jobs-pane {
     max-height: 45vh;
+    padding: 0 0 12px;
     border-right: 0;
     border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .actions-steps-pane {
+    padding: 12px 0 0;
   }
 }
 
