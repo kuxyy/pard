@@ -88,6 +88,9 @@ const menu = (page: Page) => page.locator(".field-menu");
 const menuOptions = (page: Page) => menu(page).getByRole("option");
 const pillCount = (page: Page) => bar(page).locator(".selection-count");
 const tooltipLines = (page: Page) => page.getByRole("tooltip").locator(".tooltip-line");
+const hint = (page: Page) => page.getByRole("menu", { name: "Selection actions" });
+const hintLines = (page: Page) => hint(page).getByRole("menuitem");
+const hintLine = (page: Page, name: string) => hint(page).getByRole("menuitem", { name, exact: true });
 
 const CHECKED_LINES = [
   /^Status\s*S$/,
@@ -109,21 +112,20 @@ async function spot(target: Locator, dx?: number, dy?: number) {
   return { x: Math.round(box.x + (dx ?? box.width / 2)), y: Math.round(box.y + (dy ?? box.height / 2)) };
 }
 
-/** How far the tooltip's left and top edges are from the pointer, once it has stopped growing. */
+/** How far the hint's left and top edges are from the pointer, once it has stopped growing. */
 async function fromPointer(page: Page, pointer: { x: number; y: number }) {
-  const tooltip = page.getByRole("tooltip");
-  await settled(tooltip);
-  const box = await tooltip.boundingBox();
+  await settled(hint(page));
+  const box = await hint(page).boundingBox();
   if (box === null) throw new Error("no box");
   return { left: box.x - pointer.x, top: box.y - pointer.y, right: box.x + box.width - pointer.x };
 }
 
-/** Close or Reopen, as a checked row's tooltip names it; the pointer is moved away afterwards. */
+/** Close or Reopen, as a checked row's hint names it; the pointer is moved away afterwards. */
 async function expectStateAction(page: Page, name: "Close" | "Reopen") {
   await row(page, 1).hover();
-  await expect(tooltipLines(page).last()).toHaveText(new RegExp(`^${name}`));
+  await expect(hintLines(page).last()).toHaveText(new RegExp(`^${name}`));
   await page.mouse.move(0, 0);
-  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await expect(hint(page)).toHaveCount(0);
 }
 
 test("X, Shift+J/K, mouse checkbox, Shift+Click, and Esc/Clear manage selection", async ({ page }) => {
@@ -257,7 +259,7 @@ test("bulk Shift+C closes open/mixed issues and reopens when all selected are cl
     { cmd: "set_issue_state", args: { issueId: "I_1", issueState: "Closed" } },
     { cmd: "set_issue_state", args: { issueId: "I_2", issueState: "Closed" } },
   ]);
-  // The checked rows' tooltip flips to Reopen since all selected issues are now Closed.
+  // The checked rows' hint flips to Reopen since all selected issues are now Closed.
   await expectStateAction(page, "Reopen");
 
   // Shift+C again reopens both.
@@ -388,7 +390,7 @@ async function hoverBody(target: Locator) {
 async function snapHintOverMiddle(page: Page, target: Locator, path: string) {
   const middle = await spot(target);
   await page.mouse.move(middle.x, middle.y);
-  await settled(page.getByRole("tooltip"));
+  await settled(hint(page));
   await snap(page, path);
 }
 
@@ -397,7 +399,7 @@ test("a checked row lists the selection's keys on hover; an unchecked one does n
   await page.clock.install();
   await page.goto("/");
   await expect(focused(page)).toBeVisible();
-  const tooltip = page.getByRole("tooltip");
+  const tooltip = hint(page);
 
   // Nothing checked: no tooltip.
   await hoverBody(row(page, 1));
@@ -406,7 +408,7 @@ test("a checked row lists the selection's keys on hover; an unchecked one does n
 
   await page.keyboard.press("x");
   await hoverBody(row(page, 1));
-  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
+  await expect(hintLines(page)).toHaveText(CHECKED_LINES);
   // It leaves the option's own description alone.
   await expect(row(page, 1)).not.toHaveAttribute("aria-describedby");
   await snapHintOverMiddle(page, row(page, 1), "test-results/bulk-row-tooltip.png");
@@ -417,11 +419,14 @@ test("a checked row lists the selection's keys on hover; an unchecked one does n
 
   // A part with its own hint wins over the row's, and the row's comes back past it.
   await hoverBody(row(page, 1));
-  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
+  await expect(hintLines(page)).toHaveText(CHECKED_LINES);
+  // The hint lies over what is right of and below its spot, so come to the number from outside.
+  await page.mouse.move(0, 0);
   await row(page, 1).locator(".issue-number").hover();
-  await expect(tooltip).toHaveText("kuxyy/pard#1");
+  await expect(page.getByRole("tooltip")).toHaveText("kuxyy/pard#1");
+  await expect(tooltip).toHaveCount(0);
   await hoverBody(row(page, 1));
-  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
+  await expect(hintLines(page)).toHaveText(CHECKED_LINES);
 
   // The context menu and a click take it away; neither is in the way.
   await row(page, 1).click({ button: "right", position: { x: 4, y: 4 } });
@@ -431,8 +436,11 @@ test("a checked row lists the selection's keys on hover; an unchecked one does n
   await expect(page.getByRole("menu")).toHaveCount(0);
 
   await hoverBody(row(page, 1));
-  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
-  // Clearing the selection by keyboard takes the tooltip with it.
+  await expect(hintLines(page)).toHaveText(CHECKED_LINES);
+  // Esc takes the hint away first, then clears the selection.
+  await page.keyboard.press("Escape");
+  await expect(tooltip).toHaveCount(0);
+  await expect(bar(page)).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(bar(page)).toHaveCount(0);
   await expect(tooltip).toHaveCount(0);
@@ -451,12 +459,12 @@ async function checkedRowOnPausedClock(page: Page, snapshot: unknown = SMALL) {
 
 test("the hint opens at the resting pointer, after its longer delay and never in a streak", async ({ page }) => {
   await checkedRowOnPausedClock(page);
-  const tooltip = page.getByRole("tooltip");
+  const tooltip = hint(page);
 
   // Right after a tooltip, where a neighbouring one would come at once.
   await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Inbox" }).hover();
   await page.clock.runFor(500);
-  await expect(tooltip).toContainText("Inbox");
+  await expect(page.getByRole("tooltip")).toContainText("Inbox");
 
   const first = await spot(row(page, 1));
   await page.mouse.move(first.x, first.y);
@@ -470,13 +478,15 @@ test("the hint opens at the resting pointer, after its longer delay and never in
   // A tremor is still rest.
   await page.mouse.move(second.x + 1, second.y + 1);
   await page.clock.runFor(1);
-  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
+  await expect(hintLines(page)).toHaveText(CHECKED_LINES);
 
   const gap = await fromPointer(page, second);
   expect(gap.left).toBeGreaterThan(0);
   expect(gap.top).toBeGreaterThan(8);
   expect(Math.hypot(gap.left, gap.top)).toBeLessThanOrEqual(24);
-  await expect(tooltip.locator(".tooltip-label").first()).toHaveCSS("color", await tokenRgb(page, "--text-secondary"));
+  // A menu surface, its lines menu items.
+  await expect(tooltip).toHaveCSS("background-color", await tokenRgb(page, "--bg-menu"));
+  await expect(hintLines(page).first()).toHaveCSS("height", "32px");
 
   // It goes as soon as the pointer moves, within the row or off it.
   await page.mouse.move(second.x + 20, second.y);
@@ -499,7 +509,7 @@ test("the hint opens at the resting pointer, after its longer delay and never in
 
 test("a key or a button keeps the hint away until the pointer leaves the row; focus never opens it", async ({ page }) => {
   await checkedRowOnPausedClock(page);
-  const tooltip = page.getByRole("tooltip");
+  const tooltip = hint(page);
   const at = await spot(row(page, 1));
   const rest = async (dx: number) => {
     await page.mouse.move(at.x + dx, at.y);
@@ -515,7 +525,8 @@ test("a key or a button keeps the hint away until the pointer leaves the row; fo
   await expect(tooltip).toHaveCount(0);
 
   const dismissals = {
-    key: () => page.keyboard.press("Shift"),
+    // A key the hint has no use for; a modifier alone is not one.
+    key: () => page.keyboard.press("q"),
     button: async () => {
       // The middle button: a press with no click, which would open the issue.
       await page.mouse.down({ button: "middle" });
@@ -537,7 +548,7 @@ test("a key or a button keeps the hint away until the pointer leaves the row; fo
 
 test("scrolling takes the hint away until the pointer moves again", async ({ page }) => {
   await checkedRowOnPausedClock(page, MANY);
-  const tooltip = page.getByRole("tooltip");
+  const tooltip = hint(page);
   const at = await spot(row(page, 1));
   await page.mouse.move(at.x, at.y);
   await page.clock.runFor(REST_MS);
@@ -558,11 +569,11 @@ test("a checked card lists the selection's keys on hover, and still drags", asyn
   const board = page.getByRole("listbox", { name: "Issues board" });
   const card = (n: number) => board.locator(`[data-key="kuxyy/pard#${n}"]`);
   await expect(card(1)).toBeVisible();
-  const tooltip = page.getByRole("tooltip");
+  const tooltip = hint(page);
 
   await page.keyboard.press("x");
   await hoverBody(card(1));
-  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
+  await expect(hintLines(page)).toHaveText(CHECKED_LINES);
   await snapHintOverMiddle(page, card(1), "test-results/bulk-card-tooltip.png");
 
   await hoverBody(card(2));
@@ -570,8 +581,9 @@ test("a checked card lists the selection's keys on hover, and still drags", asyn
   await expect(tooltip).toHaveCount(0);
 
   await hoverBody(card(1));
-  await expect(tooltipLines(page)).toHaveText(CHECKED_LINES);
-  await card(1).dragTo(board.locator('[data-column="In progress"]'));
+  await expect(hintLines(page)).toHaveText(CHECKED_LINES);
+  // From where the pointer rests: the hint lies over the rest of the card.
+  await card(1).dragTo(board.locator('[data-column="In progress"]'), { sourcePosition: { x: 4, y: 4 } });
   await expect.poll(async () => (await calls(page, "set_issue_field")).length).toBe(1);
 });
 
@@ -616,3 +628,211 @@ for (const view of ["list", "board"] as const) {
     await clear();
   });
 }
+
+/** Checks #1 and #2 and rests on the first until its hint is open. Returns the resting spot. */
+async function openHint(page: Page, mocks: Record<string, unknown> = {}) {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await expect(focused(page)).toBeVisible();
+  for (const [command, value] of Object.entries(mocks)) await answer(page, command, value);
+  await page.keyboard.press("x");
+  await page.keyboard.press("Shift+J");
+  return restOn(page, row(page, 1));
+}
+
+async function restOn(page: Page, target: Locator) {
+  const at = await spot(target, 200);
+  await page.mouse.move(at.x, at.y);
+  await expect(hint(page)).toBeVisible();
+  await settled(hint(page));
+  return at;
+}
+
+async function boxOf(target: Locator) {
+  const box = await target.boundingBox();
+  if (box === null) throw new Error("no box");
+  return box;
+}
+
+/** Moves the pointer over `target` in small steps, as a hand would. */
+async function glideTo(page: Page, target: Locator, dx?: number) {
+  const to = await spot(target, dx);
+  await page.mouse.move(to.x, to.y, { steps: 12 });
+}
+
+const written = (role: "Status" | "Priority", optionId: string) =>
+  ["I_1", "I_2"].map((issueId) => ({
+    cmd: "set_issue_field",
+    args: { issueId, projectId: "PVT_roadmap", role, optionId },
+  }));
+
+test("the pointer can move into the hint and it stays; moving away closes it", async ({ page }) => {
+  await page.clock.install();
+  await openHint(page);
+  // Over the gap and then its own rows, the second checked one under it included.
+  await glideTo(page, hintLines(page).last());
+  await expect(hint(page)).toBeVisible();
+  // Resting inside it, past the delay, opens no second one for the row beneath.
+  await page.clock.runFor(PAST_TOOLTIP_DELAY_MS);
+  await expect(hint(page)).toHaveCount(1);
+  // Straight out to the side, along the line with no menu.
+  const [box, line] = await Promise.all([boxOf(hint(page)), boxOf(hintLines(page).last())]);
+  await page.mouse.move(box.x + box.width + 60, line.y + line.height / 2, { steps: 4 });
+  await expect(hint(page)).toHaveCount(0);
+
+  // With a line's menu open, away from both closes both.
+  await restOn(page, row(page, 1));
+  await page.keyboard.press("s");
+  const beside = await boxOf(menu(page));
+  await page.mouse.move(beside.x + beside.width / 2, beside.y + beside.height / 2, { steps: 4 });
+  await expect(menu(page)).toBeVisible();
+  await page.mouse.move(beside.x + beside.width + 60, beside.y, { steps: 4 });
+  await expect(hint(page)).toHaveCount(0);
+  await expect(menu(page)).toHaveCount(0);
+  await expect(issues(page)).toBeFocused();
+});
+
+test("hovering Status opens its options beside the hint; picking one writes every checked issue", async ({ page }) => {
+  await openHint(page, { set_issue_field: true });
+  await glideTo(page, hintLine(page, "Status"));
+  await expect(menu(page)).toHaveAttribute("aria-label", "Set status of 2 issues");
+  await expect(hintLine(page, "Status")).toHaveAttribute("aria-expanded", "true");
+
+  // Beside the hint, level with its line.
+  const [beside, parent, line] = await Promise.all([
+    boxOf(menu(page)),
+    boxOf(hint(page)),
+    boxOf(hintLine(page, "Status")),
+  ]);
+  expect(Math.abs(beside.x - (parent.x + parent.width))).toBeLessThanOrEqual(1);
+  expect(beside.y).toBeLessThan(line.y);
+  expect(beside.y + beside.height).toBeGreaterThan(line.y + line.height);
+  await snap(page, "test-results/bulk-hint-status-list.png");
+
+  // A line with no menu takes it away again, and another line brings its own.
+  await glideTo(page, hintLines(page).last());
+  await expect(menu(page)).toHaveCount(0);
+  await expect(issues(page)).toBeFocused();
+  await glideTo(page, hintLine(page, "Status"));
+  // In a straight line, over the Priority line on the way: the status options stay.
+  await glideTo(page, menu(page).getByRole("option", { name: "Done" }));
+  await expect(menu(page)).toHaveAttribute("aria-label", "Set status of 2 issues");
+  await menu(page).getByRole("option", { name: "Done" }).click();
+
+  await expect(menu(page)).toHaveCount(0);
+  await expect(hint(page)).toHaveCount(0);
+  await expect(issues(page)).toBeFocused();
+  await expect.poll(() => calls(page, "set_issue_field")).toEqual(written("Status", "PVT_roadmap_status_3"));
+});
+
+test("P in the open hint opens the priorities there; Esc leaves them, then the hint", async ({ page }) => {
+  await openHint(page, { set_issue_field: true });
+  await page.keyboard.press("p");
+  await expect(menu(page)).toHaveAttribute("aria-label", "Set priority of 2 issues");
+  await expect(hintLine(page, "Priority")).toHaveAttribute("aria-expanded", "true");
+  await expect(menu(page).getByRole("combobox", { name: "Find a priority" })).toBeFocused();
+  const [beside, parent] = await Promise.all([boxOf(menu(page)), boxOf(hint(page))]);
+  expect(Math.abs(beside.x - (parent.x + parent.width))).toBeLessThanOrEqual(1);
+
+  await page.keyboard.press("Escape");
+  await expect(menu(page)).toHaveCount(0);
+  await expect(hint(page)).toBeVisible();
+  await expect(issues(page)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(hint(page)).toHaveCount(0);
+  // Neither Esc reached the list.
+  await expect(pillCount(page)).toHaveText("2 selected");
+
+  // Search, arrows and Enter are the menu's own.
+  await page.mouse.move(0, 0);
+  await restOn(page, row(page, 1));
+  await page.keyboard.press("p");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.type("p0");
+  await expect(menuOptions(page)).toHaveText(["P0"]);
+  await page.keyboard.press("Enter");
+  await expect(hint(page)).toHaveCount(0);
+  await expect.poll(() => calls(page, "set_issue_field")).toEqual(written("Priority", "PVT_roadmap_priority_0"));
+});
+
+test("Shift+C and a click on Close in the hint close every checked issue at once", async ({ page }) => {
+  await openHint(page, { set_issue_state: true });
+  const closed = (state: "Closed" | "Open") =>
+    ["I_1", "I_2"].map((issueId) => ({ cmd: "set_issue_state", args: { issueId, issueState: state } }));
+  await page.keyboard.press("Shift+C");
+  await expect(hint(page)).toHaveCount(0);
+  await expect.poll(() => calls(page, "set_issue_state")).toEqual(closed("Closed"));
+
+  await page.mouse.move(0, 0);
+  await restOn(page, row(page, 1));
+  await glideTo(page, hintLine(page, "Reopen"));
+  await expect(menu(page)).toHaveCount(0);
+  await hintLine(page, "Reopen").click();
+  await expect(hint(page)).toHaveCount(0);
+  await expect.poll(async () => (await calls(page, "set_issue_state")).slice(2)).toEqual(closed("Open"));
+});
+
+test("near the right edge a line's menu opens on the hint's left, inside the window", async ({ page }) => {
+  await openHint(page);
+  await page.mouse.move(0, 0);
+  const { width } = await boxOf(row(page, 1));
+  const edge = await spot(row(page, 1), width - 2);
+  await page.mouse.move(edge.x, edge.y);
+  await expect(hint(page)).toBeVisible();
+  await settled(hint(page));
+  await page.keyboard.press("s");
+  const [beside, parent] = await Promise.all([boxOf(menu(page)), boxOf(hint(page))]);
+  expect(Math.abs(beside.x + beside.width - parent.x)).toBeLessThanOrEqual(1);
+});
+
+test("a card's hint opens the labels beside it and applies one to every checked issue", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await expect(focused(page)).toBeVisible();
+  await answer(page, "repo_issue_options", [
+    {
+      repo: "kuxyy/pard",
+      labels: [
+        { name: "bug", color: "d73a4a" },
+        { name: "docs", color: "0075ca" },
+      ],
+      assignees: [{ login: "alex", avatar_url: "" }],
+    },
+  ]);
+  await answer(page, "change_issue_labels", true);
+  await answer(page, "change_issue_assignees", true);
+  await page.keyboard.press("g");
+  await page.keyboard.press("b");
+  const board = page.getByRole("listbox", { name: "Issues board" });
+  const card = (n: number) => board.locator(`[data-key="kuxyy/pard#${n}"]`);
+  await expect(card(1)).toBeVisible();
+  await page.keyboard.press("x");
+  await page.keyboard.press("Shift+J");
+  const rest = async () => {
+    await page.mouse.move(0, 0);
+    await hoverBody(card(1));
+    await expect(hint(page)).toBeVisible();
+    await settled(hint(page));
+  };
+
+  await rest();
+  await glideTo(page, hintLine(page, "Labels"));
+  await expect(menu(page)).toHaveAttribute("aria-label", "Change labels for 2 issues");
+  await expect(menu(page).getByRole("option", { name: "bug", exact: true })).toBeVisible();
+  await snap(page, "test-results/bulk-hint-labels-board.png");
+  await menu(page).getByRole("option", { name: "bug", exact: true }).click();
+  await expect(hint(page)).toHaveCount(0);
+  await expect(board).toBeFocused();
+  await expect.poll(async () => (await calls(page, "change_issue_labels")).map((c) => c.args)).toEqual([
+    { issueIds: ["I_1", "I_2"], add: ["bug"], remove: [] },
+  ]);
+
+  await rest();
+  await page.keyboard.press("a");
+  await expect(menu(page)).toHaveAttribute("aria-label", "Change assignees for 2 issues");
+  await menu(page).getByRole("option", { name: "alex" }).click();
+  await expect.poll(async () => (await calls(page, "change_issue_assignees")).map((c) => c.args)).toEqual([
+    { issueIds: ["I_1", "I_2"], add: ["alex"], remove: [] },
+  ]);
+});

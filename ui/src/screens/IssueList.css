@@ -352,3 +352,23 @@
   border-radius: var(--radius-full);
   color: var(--text-primary);
 }
+
+/* The menu of a checked row's hint (SelectionHint.tsx) is a context menu that opens on a resting
+   pointer; its lines' menus are the S, P, L and A menus, beside it and, like a submenu, without
+   motion. */
+.selection-hint .context-menu-item:hover::before {
+  background: var(--bg-hover-menu);
+}
+
+/* Lines with no menu keep their key chip in the column of the others. */
+.selection-hint-end {
+  flex: none;
+  width: 12px; /* the chevron's */
+}
+
+.selection-submenu .menu.surface {
+  z-index: 39;
+  transition: none;
+  opacity: 1;
+  scale: 1;
+}
