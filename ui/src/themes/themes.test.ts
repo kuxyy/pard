@@ -165,6 +165,15 @@ test("placeholders, disabled items and separators are drawn in text/faint", () =
   );
 });
 
+// Key chips are text/muted, also in the Appearance dialog's footer, on bg/elevated. Built-in (here)
+// and generated (generate.test.ts) themes only, so no stored or imported theme starts being rejected.
+for (const theme of BUILT_IN_THEMES) {
+  test(`${theme.name} keeps key chips readable on bg/elevated`, () => {
+    const ratio = contrast(theme.colors["text/muted"] ?? "", theme.colors["bg/elevated"] ?? "");
+    assert.ok(ratio >= 4.5, `${theme.name}: text/muted on bg/elevated is ${ratio.toFixed(2)}:1, move the lightness of text/muted`);
+  });
+}
+
 // Hierarchy comes from the text levels: supporting text never reads quieter than quiet text.
 // text/muted was raised for AA on every row surface (2026-12-14), so text/secondary (and, in Ayu
 // Light, text/primary) rose with it. Built-in themes only: imported ones keep REQUIRED_PAIRS.

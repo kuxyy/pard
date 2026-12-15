@@ -1,4 +1,7 @@
-/* Every key chip: the UI font in an outline (docs/design.md › Key). */
+/*
+ * Every key chip: the UI font in an outline (docs/design.md › Key). Its text is `text/muted`, quieter
+ * than the label beside it, so no screen restyles a chip's color.
+ */
 kbd.key {
   display: inline-grid;
   place-items: center;
@@ -9,7 +12,7 @@ kbd.key {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-key);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-family: var(--font-ui);
   font-size: var(--type-meta-size);
   font-weight: var(--type-meta-weight);

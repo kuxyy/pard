@@ -1,5 +1,7 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { EMPTY_SNAPSHOT, inboxView, issueView, itemView, mockIpc, ROADMAP } from "./tauri-mock.ts";
+import { settled } from "./motion.ts";
+import { rgb } from "./themes.ts";
 
 // Tooltips (docs/design.md › Tooltip): a button shows its shortcut only there, and a cut-off row
 // title reads in full on hover.
@@ -158,4 +160,51 @@ test("a tooltip is a small surface with outlined keys in the UI font", async ({ 
   await expect(key).toHaveCSS("border-top-width", "1px");
   await expect(key).toHaveCSS("border-radius", "4px");
   await expect(key).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+});
+
+test("a key chip is quieter than its label wherever it shows", async ({ page }) => {
+  await start(page);
+  const muted = rgb(
+    await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--text-muted").trim()),
+  );
+  const color = (target: Locator) => target.evaluate((element) => getComputedStyle(element).color);
+  const quieter = async (chip: Locator, label: Locator) => {
+    await expect(chip).toHaveCSS("color", muted);
+    expect(await color(label)).not.toBe(muted);
+  };
+
+  await sidebar(page, "Inbox").hover();
+  const tooltip = page.getByRole("tooltip");
+  await quieter(tooltip.locator("kbd.key").first(), tooltip.locator(".tooltip-line > span").first());
+  await settled(tooltip);
+  await shot(page, "key-chips-tooltip");
+  await page.mouse.move(600, 400);
+
+  const hint = page.locator(".hint-bar .hint").first();
+  await quieter(hint.locator("kbd.key").first(), hint);
+  await shot(page, "key-chips-hint-bar");
+
+  await row(page, 0).click({ button: "right" });
+  const item = page.locator(".context-menu-item").filter({ has: page.locator("kbd.key") }).first();
+  await quieter(item.locator("kbd.key").first(), item.locator(".context-menu-label"));
+  await page.mouse.move(0, 0);
+  await expect(tooltip).toHaveCount(0);
+  await settled(page.locator(".context-menu-list"));
+  await shot(page, "key-chips-context-menu");
+  await page.keyboard.press("Escape");
+
+  await page.keyboard.press("Control+k");
+  const option = page.locator(".palette-option").filter({ has: page.locator("kbd.key") }).first();
+  await quieter(option.locator("kbd.key").first(), option.locator(".palette-option-label"));
+  const footer = page.locator(".palette-footer-hint").first();
+  await quieter(footer.locator("kbd.key").first(), footer);
+  await settled(page.locator(".palette"));
+  await shot(page, "key-chips-command-palette");
+
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  const dialogHint = page.locator(".appearance-footer-hint").first();
+  await quieter(dialogHint.locator("kbd.key").first(), dialogHint);
+  await settled(page.getByRole("dialog", { name: "Appearance", exact: true }));
+  await shot(page, "key-chips-appearance");
 });

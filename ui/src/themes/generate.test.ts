@@ -21,6 +21,7 @@ function failuresOf(theme: ThemeFile): string[] {
   atLeast("text/link", "bg/elevated", 4.5);
   atLeast("text/link", "bg/menu", 4.5);
   atLeast("danger", "bg/menu", 4.5);
+  atLeast("text/muted", "bg/elevated", 4.5); // key chips in the Appearance dialog
   return failures;
 }
 

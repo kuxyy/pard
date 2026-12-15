@@ -811,7 +811,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  color: var(--text-muted);
+  /* Above the key chips' `text/muted`: the words read first. */
+  color: var(--text-secondary);
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
 }
