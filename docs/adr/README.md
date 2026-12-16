@@ -23,7 +23,7 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 | [ADR-0008: A passive engine behind a small facade, and a Replica that overlays pending mutations](0008-engine-facade-and-replica.md) | Accepted (2026-12-09) | 2026-12-12 |
 | [ADR-0009: Our own visual identity, with generated themes, design tokens and user-chosen fonts](0009-visual-identity-and-themes.md) | Accepted (2026-12-09) | 2026-12-14 |
 | [ADR-0010: Open source under AGPL-3.0-only](0010-open-source-agpl.md) | Accepted (2026-12-09) | 2026-12-12 |
-| [ADR-0011: The Project is the home of the workflow, and pard adds open issues to it](0011-project-is-the-home-of-the-workflow.md) | Accepted (2026-12-10) | 2026-12-12 |
+| [ADR-0011: The Project is the home of the workflow and the scope of navigation, and pard adds open issues to it](0011-project-is-the-home-of-the-workflow.md) | Accepted (2026-12-10) | 2026-12-15 |
 
 ## Decision log
 
