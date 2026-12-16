@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, PENDING, projectView, tokenRgb, snap } from "./tauri-mock.ts";
 import { expectHint } from "./tooltip.ts";
 import { expectSyncInfo } from "./sync-info.ts";
+import { pickOption } from "./select.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -207,7 +208,8 @@ test("Space toggles with the keyboard and Enter saves exactly what was checked",
   await snap(page, "test-results/sources-chosen.png");
 
   await page.keyboard.press("Enter");
-  await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
+  // The repository got a new Project of its own, beside the one checked.
+  await expectSyncInfo(page, "Syncing 1 repository and 2 Projects.");
   expect(await calls(page, "set_sources")).toEqual([
     {
       cmd: "set_sources",
@@ -365,10 +367,12 @@ test("the store loads after sign-in and follows changed events", async ({ page }
   await page.getByRole("listbox", { name: "Sources" }).focus();
   await page.keyboard.press("ArrowDown"); // kuxyy/notes
   await page.keyboard.press("Space");
-  // The default path also creates a Project for the chosen repositories; not this time.
-  await page.getByRole("checkbox", { name: "Create a Project for these repositories" }).uncheck();
+  // kuxyy/pard was saved without a Project: it needs one now.
+  await pickOption(page.getByRole("combobox", { name: "Project of kuxyy/pard" }), "New Project");
+  await page.getByRole("listbox", { name: "Sources" }).focus();
   await page.keyboard.press("Enter");
-  await expectSyncInfo(page, "Syncing 2 repositories and 0 Projects.");
+  // Each repository got a new Project of its own.
+  await expectSyncInfo(page, "Syncing 2 repositories and 2 Projects.");
   await expectSyncInfo(page, "2 issues loaded.");
   expect(await calls(page, "snapshot")).toHaveLength(2);
 });
@@ -581,7 +585,7 @@ async function answerBeforeLoad(page: Page, cmd: string, value: unknown): Promis
 test("the source palette can search and toggle repositories without saving", async ({ page }) => {
   await signedIn(page, { repos: ["kuxyy/notes"], projects: [] });
   await page.goto("/");
-  await page.getByRole("button", { name: /Sources/ }).click();
+  await page.getByRole("button", { name: "Sources", exact: true }).click();
   await expect(option(page, "kuxyy/pard")).toHaveAttribute("aria-selected", "false");
   await page.keyboard.press("Control+k");
   const query = page.getByRole("combobox", { name: "Search commands" });

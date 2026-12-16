@@ -23,7 +23,9 @@ export function projectKey(id: string): string {
 }
 
 /**
- * Every row, repositories first, in the order the engine gave them. A Project created in pard
+ * Every row, repositories first, in the order the engine gave them. A chosen repository the engine
+ * no longer offers is listed last among them, noted "not available", so its Project can be chosen
+ * or it can be unchecked. A Project created in pard
  * that GitHub has not confirmed (`new-…`, in `initial`) is listed last among the Projects, noted
  * "being created", so it can be seen and unchecked.
  */
@@ -35,6 +37,15 @@ export function sourceItems(available: AvailableView, initial?: SourcesView): So
     label: r.full_name,
     notes: [...(r.private ? ["private"] : []), ...(r.archived ? ["archived"] : [])],
   }));
+  const gone = (initial?.repos ?? [])
+    .filter((name) => !available.repos.some((r) => r.full_name === name))
+    .map((name): SourceItem => ({
+      key: repoKey(name),
+      kind: "repo",
+      value: name,
+      label: name,
+      notes: ["not available"],
+    }));
   const projects = available.projects.map((p): SourceItem => ({
     key: projectKey(p.id),
     kind: "project",
@@ -51,7 +62,7 @@ export function sourceItems(available: AvailableView, initial?: SourcesView): So
       label: p.title,
       notes: ["being created"],
     }));
-  return [...repos, ...projects, ...creating];
+  return [...repos, ...gone, ...projects, ...creating];
 }
 
 /** The rows whose label or owner contains every word of `query`, ignoring case. */

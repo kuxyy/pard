@@ -1,11 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { answer, calls, emit, EMPTY_SNAPSHOT, failure, mockIpc, projectView, snap } from "./tauri-mock.ts";
 import { expectHint } from "./tooltip.ts";
+import { expectOptions, pickOption } from "./select.ts";
 import { expectSyncInfo } from "./sync-info.ts";
 
-// pard's default Project, created from the sources picker, and a field added to an imported
+// The Project of each chosen repository, picked in the sources picker, and a field added to an imported
 // Project (ADR-0011 decisions 2, 4 and 8). The engine's chain is tested in Rust; here only the
-// step, its keys and focus, and what is shown.
+// choice under each repository, its keys and focus, and what is shown.
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -32,105 +33,154 @@ function signedIn(page: Page, sources: unknown, extra: Record<string, unknown> =
 }
 
 const option = (page: Page, name: string) => page.getByRole("option", { name });
-const createBox = (page: Page) => page.getByRole("checkbox", { name: /^Create a Project for/ });
+const projectOf = (page: Page, repo: string) => page.getByRole("combobox", { name: `Project of ${repo}` });
+const save = (page: Page) => page.getByRole("button", { name: "Save" });
+const temporary = expect.stringMatching(/^new-project-[a-z0-9]+-[a-z0-9]+$/) as unknown;
 
-test("checking a repository offers its Project, created by keyboard with an edited title", async ({ page }) => {
+test("a chosen repository gets a new Project, named and created by keyboard", async ({ page }) => {
   await signedIn(page, { repos: [], projects: [] });
   await page.goto("/");
   const list = page.getByRole("listbox", { name: "Sources" });
   await expect(list).toBeFocused();
-  // Nothing checked: nothing to create.
-  await expect(page.getByRole("region", { name: "New Project" })).toHaveCount(0);
+  await expect(page.getByRole("combobox")).toHaveCount(0);
 
   await page.keyboard.press("Space"); // kuxyy/pard
-  const panel = page.getByRole("region", { name: "New Project" });
-  await expect(createBox(page)).toBeChecked();
-  await expect(createBox(page)).toHaveAccessibleName("Create a Project for this repository");
-  const title = panel.getByRole("textbox", { name: "Project title" });
+  const select = projectOf(page, "kuxyy/pard");
+  await expect(select).toHaveText("New Project");
+  const title = page.getByRole("textbox", { name: "Title of the new Project of kuxyy/pard" });
   await expect(title).toHaveValue("pard");
-  // The open issues always go in (auto-add, ADR-0011 decision 6): nothing to choose.
-  await expect(panel.getByRole("checkbox")).toHaveCount(1);
-  await expect(panel).toContainText(
-    "With Status, Priority, Cycle and Estimate set up, linked to kuxyy/pard. The open issues go into it.",
-  );
-  // GitHub's auto-add is never a step: no link to GitHub here.
-  await expect(panel).not.toContainText(/workflows|GitHub's auto-add/i);
-  await expect(panel.getByRole("button", { name: /↗/ })).toHaveCount(0);
-  await snap(page, "test-results/sources-new-project.png");
+  await snap(page, "test-results/sources-repo-project.png");
 
-  // Tab goes from the list to the step; its keys are its own.
+  // Tab goes from the list to the choice; its keys are its own.
   await page.keyboard.press("Tab");
-  await expect(createBox(page)).toBeFocused();
+  await expect(select).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(title).toBeFocused();
   await page.keyboard.press("Control+A");
   await page.keyboard.type("pard work");
   await expect(title).toHaveValue("pard work");
   await expect(option(page, "kuxyy/pard")).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByText("1 chosen")).toBeVisible();
   // Esc gives the keys back to the list.
   await page.keyboard.press("Escape");
   await expect(list).toBeFocused();
-  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
 
   await page.keyboard.press("Enter");
   await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
   expect((await calls(page, "set_sources")).map((c) => c.args)).toEqual([
     { sources: { repos: ["kuxyy/pard"], projects: [] } },
   ]);
-  const [created] = await calls(page, "create_project");
-  expect(created?.args).toEqual({
-    temporaryId: expect.stringMatching(/^new-project-[a-z0-9]+-[a-z0-9]+$/) as unknown,
-    title: "pard work",
-    repos: ["kuxyy/pard"],
-  });
+  const created = await calls(page, "create_project");
+  expect(created.map((c) => c.args)).toEqual([{ temporaryId: temporary, title: "pard work", repos: ["kuxyy/pard"] }]);
+  expect(await calls(page, "link_repository")).toHaveLength(0);
   const hint = page.getByRole("status", { name: "New Project" });
   await expect(hint).toHaveText("Creating the Project “pard work” on GitHub…");
   await snap(page, "test-results/main-project-creating.png");
 
   // GitHub confirmed it: the hint points to the Project's settings in Sources, not to GitHub.
-  const temporaryId = (created?.args as { temporaryId: string }).temporaryId;
+  const temporaryId = (created[0]?.args as { temporaryId: string }).temporaryId;
   await emit(page, "project-created", {
     temporary_id: temporaryId,
     node_id: "PVT_new",
     url: "https://github.com/users/kuxyy/projects/12",
   });
   await expect(hint).toHaveText("Project “pard work” created. How new issues get into it is set in Sources.Open SourcesDismiss");
-  await expect(hint.getByRole("button", { name: /Workflows|↗/ })).toHaveCount(0);
   await snap(page, "test-results/main-project-created.png");
   await hint.getByRole("button", { name: "Open Sources" }).click();
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
   expect(await calls(page, "open_workflows")).toHaveLength(0);
-
-  // The chosen sources name GitHub's id from now on, and nothing is created twice.
-  await expect(createBox(page)).not.toBeChecked();
-  await page.getByRole("listbox", { name: "Sources" }).focus();
-  await page.keyboard.press("Enter");
-  await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
-  expect((await calls(page, "set_sources")).map((c) => c.args)).toEqual([
-    { sources: { repos: ["kuxyy/pard"], projects: [] } },
-    { sources: { repos: ["kuxyy/pard"], projects: [{ id: "PVT_new", title: "pard work" }] } },
-  ]);
-  expect(await calls(page, "create_project")).toHaveLength(1);
 });
 
-test("choosing a Project unchecks the new one; unchecked, nothing is created", async ({ page }) => {
+test("a repository picks a chosen Project and is linked to it; another joins its new one", async ({ page }) => {
   await signedIn(page, { repos: [], projects: [] });
   await page.goto("/");
   await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
   await page.keyboard.press("Space"); // kuxyy/pard
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Space"); // kuxyy/notes
-  await expect(createBox(page)).toHaveAccessibleName("Create a Project for these repositories");
-  await expect(page.getByRole("textbox", { name: "Project title" })).toHaveValue("kuxyy");
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Space"); // Roadmap
-  await expect(createBox(page)).not.toBeChecked();
-  await expect(page.getByRole("textbox", { name: "Project title" })).toHaveCount(0);
-
-  await page.keyboard.press("Enter");
+  await expectOptions(projectOf(page, "kuxyy/notes"), ["New Project", "New Project “pard” (of kuxyy/pard)"]);
+  await page.keyboard.press("Escape");
+  await option(page, "Roadmap").click();
+  await pickOption(projectOf(page, "kuxyy/pard"), "Roadmap");
+  await pickOption(projectOf(page, "kuxyy/notes"), "Roadmap");
+  await snap(page, "test-results/sources-link-project.png");
+  await save(page).click();
   await expectSyncInfo(page, "Syncing 2 repositories and 1 Project.");
   expect(await calls(page, "create_project")).toHaveLength(0);
+  expect((await calls(page, "link_repository")).map((c) => c.args)).toEqual([
+    { projectId: "PVT_roadmap", repo: "kuxyy/pard" },
+    { projectId: "PVT_roadmap", repo: "kuxyy/notes" },
+  ]);
+  // The Project is chosen before anything is linked to it.
+  const order = (await page.evaluate(() => window.__pardMock.calls.map((c) => c.cmd))).filter((c) =>
+    ["set_sources", "link_repository"].includes(c),
+  );
+  expect(order).toEqual(["set_sources", "link_repository", "link_repository"]);
+});
+
+test("two repositories in one new Project create it once", async ({ page }) => {
+  await signedIn(page, { repos: [], projects: [] });
+  await page.goto("/");
+  await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
+  await page.keyboard.press("Space");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Space");
+  await pickOption(projectOf(page, "kuxyy/notes"), "New Project “pard” (of kuxyy/pard)");
+  await save(page).click();
+  await expectSyncInfo(page, "Syncing 2 repositories and 1 Project.");
+  expect((await calls(page, "create_project")).map((c) => c.args)).toEqual([
+    { temporaryId: temporary, title: "pard", repos: ["kuxyy/pard", "kuxyy/notes"] },
+  ]);
+});
+
+test("Save waits while a repository has no Project; an older one says it needs one", async ({ page }) => {
+  await signedIn(
+    page,
+    { repos: ["kuxyy/notes"], projects: [{ id: "PVT_roadmap", title: "Roadmap" }] },
+    { snapshot: { issues: [], project_items: [], projects: [projectView("PVT_roadmap", "Roadmap")] } },
+  );
+  await page.goto("/");
+  // Its Project lists kuxyy/pard only: the sidebar says kuxyy/notes needs one.
+  const notice = page.getByRole("status", { name: "Repositories without a Project" });
+  await expect(notice).toContainText("Some repositories need a Project.");
+  await snap(page, "test-results/main-needs-project.png");
+  await notice.getByRole("button", { name: "Open Sources" }).click();
+
+  const line = page.getByRole("group", { name: "Project of kuxyy/notes" });
+  await expect(line).toContainText("Needs a Project");
+  await expect(projectOf(page, "kuxyy/notes")).toHaveText("Choose a Project");
+  await expect(save(page)).toHaveAttribute("aria-disabled", "true");
+  await expectHint(page, save(page), "Choose a Project for kuxyy/notes.");
+  await page.getByRole("listbox", { name: "Sources" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("alert")).toHaveText("Choose a Project for kuxyy/notes.");
+  expect(await calls(page, "set_sources")).toHaveLength(0);
+  await snap(page, "test-results/sources-needs-project.png");
+
+  await pickOption(projectOf(page, "kuxyy/notes"), "Roadmap");
+  await expect(save(page)).not.toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await save(page).click();
+  await expect(page.getByRole("heading", { name: "Sources" })).toHaveCount(0);
+  expect((await calls(page, "link_repository")).map((c) => c.args)).toEqual([
+    { projectId: "PVT_roadmap", repo: "kuxyy/notes" },
+  ]);
+});
+
+test("a repository already linked shows its Project and needs nothing", async ({ page }) => {
+  await signedIn(
+    page,
+    { repos: ["kuxyy/pard"], projects: [{ id: "PVT_roadmap", title: "Roadmap" }] },
+    { snapshot: { issues: [], project_items: [], projects: [projectView("PVT_roadmap", "Roadmap")] } },
+  );
+  await page.goto("/");
+  await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
+  await expect(page.getByRole("status", { name: "Repositories without a Project" })).toHaveCount(0);
+  await page.keyboard.press("Control+Comma");
+  await expect(page.getByRole("group", { name: "Project of kuxyy/pard" })).toHaveText("Project: Roadmap");
+  await save(page).click();
+  await expect(page.getByRole("heading", { name: "Sources" })).toHaveCount(0);
+  expect(await calls(page, "create_project")).toHaveLength(0);
+  expect(await calls(page, "link_repository")).toHaveLength(0);
 });
 
 test("an empty title or a refused create keeps the picker open and says why", async ({ page }) => {
@@ -138,18 +188,19 @@ test("an empty title or a refused create keeps the picker open and says why", as
   await page.goto("/");
   await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
   await page.keyboard.press("Space");
-  await page.getByRole("textbox", { name: "Project title" }).fill("  ");
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("alert")).toHaveText("Give the new Project a title, or uncheck it.");
+  const title = page.getByRole("textbox", { name: "Title of the new Project of kuxyy/pard" });
+  await title.fill("  ");
+  await title.press("Enter");
+  await expect(page.getByRole("alert")).toHaveText("Give the new Project of kuxyy/pard a title.");
   expect(await calls(page, "set_sources")).toHaveLength(0);
 
-  await page.getByRole("textbox", { name: "Project title" }).fill("pard");
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("alert")).toHaveText("Sources saved; the Project was not created: a Project needs a title");
+  await title.fill("pard");
+  await title.press("Enter");
+  await expect(page.getByRole("alert")).toHaveText("Sources saved; a Project was not created: a Project needs a title");
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
 });
 
-test("a Project being created shows in the picker, chosen, and the step starts unchecked", async ({ page }) => {
+test("a Project being created shows in the picker, chosen, with its repository", async ({ page }) => {
   const creating = {
     ...projectView("new-project-1", "pard", { status: [["Todo", "Todo"]], priorityName: "Priority" }),
     write: { state: "Pending" },
@@ -163,8 +214,7 @@ test("a Project being created shows in the picker, chosen, and the step starts u
   await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
   await page.keyboard.press("Control+Comma");
   await expect(option(page, "pard being created")).toHaveAttribute("aria-selected", "true");
-  // A Project is chosen: the step starts unchecked.
-  await expect(createBox(page)).not.toBeChecked();
+  await expect(page.getByRole("group", { name: "Project of kuxyy/pard" })).toHaveText("Project: pard");
 });
 
 const PLAIN = projectView("PVT_plain", "Planning", { status: [["Todo", "Todo"]], priorityName: null });
@@ -222,32 +272,6 @@ test("a field a chosen Project lacks is added only when asked, by click or keybo
   await expect(line.getByRole("alert")).toHaveText("GitHub refused the change: Name has already been taken");
 });
 
-test("Create a Project comes checked only on the first setup; saving without it is remembered", async ({ page }) => {
-  await signedIn(page, { repos: [], projects: [] });
-  await page.goto("/");
-  await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
-  await page.keyboard.press("Space"); // kuxyy/pard
-  await expect(createBox(page)).toBeChecked();
-  await createBox(page).uncheck();
-  await page.getByRole("listbox", { name: "Sources" }).focus();
-  await page.keyboard.press("Enter");
-  await expectSyncInfo(page, "Syncing 1 repository and 0 Projects.");
-  expect(await calls(page, "decline_project")).toHaveLength(1);
-  expect(await calls(page, "create_project")).toHaveLength(0);
-});
-
-test("after repositories were saved without a Project, the first setup comes unchecked", async ({ page }) => {
-  // Every source removed later: the picker is empty again, but the engine remembers.
-  await signedIn(page, { repos: [], projects: [] }, { create_project_checked: false });
-  await page.goto("/");
-  await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
-  await page.keyboard.press("Space"); // kuxyy/pard
-  await expect(createBox(page)).not.toBeChecked();
-  await expect(page.getByRole("textbox", { name: "Project title" })).toHaveCount(0);
-  // No Project chosen: no workflows to read.
-  expect(await calls(page, "refresh_project_workflows")).toHaveLength(0);
-});
-
 test("auto-add has no switch: the note under the mapping line links GitHub's Workflows page", async ({ page }) => {
   await signedIn(
     page,
@@ -266,8 +290,8 @@ test("auto-add has no switch: the note under the mapping line links GitHub's Wor
   // Under the line, pard's auto-add told from GitHub's, with the link to its Workflows page.
   const note = page.getByRole("note", { name: "Auto-add of Planning" });
   await expect(note).toHaveText(
-    "pard adds issues created outside it on its next sync (about 30 s, up to 5 min in the background), only " +
-      "while it is open, and catches up when it opens. GitHub's auto-add is optional: it only helps issues " +
+    "pard adds the open issues of its linked repositories, new ones on its next sync (about 30 s, up to 5 min " +
+      "in the background), only while it is open, and catches up when it opens. GitHub's auto-add is optional: it only helps issues " +
       "enter while pard is closed, which matters when agents read the Project. With pard closed, issues GitHub's " +
       "auto-add brings in get GitHub's status. GitHub's auto-add ↗ · Refresh workflows",
   );

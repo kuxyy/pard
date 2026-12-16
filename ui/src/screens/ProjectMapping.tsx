@@ -132,8 +132,8 @@ export function ProjectMapping({
       </div>
       {url !== null && (
         <p className="mapping-note" role="note" aria-label={`Auto-add of ${name}`}>
-          pard adds issues created outside it on its next sync (about 30 s, up to 5 min in the background), only
-          while it is open, and catches up when it opens. GitHub&apos;s auto-add is optional: it only helps issues
+          pard adds the open issues of its linked repositories, new ones on its next sync (about 30 s, up to 5 min
+          in the background), only while it is open, and catches up when it opens. GitHub&apos;s auto-add is optional: it only helps issues
           enter while pard is closed, which matters when agents read the Project. With pard closed, issues
           GitHub&apos;s auto-add brings in get GitHub&apos;s status.
           {project.status_set_by_github &&
