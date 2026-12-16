@@ -1,0 +1,84 @@
+/* A chosen Project's settings in Sources: two groups of labelled rows, inset in the Project's card. */
+.project-settings {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 32px;
+  padding: 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
+  letter-spacing: var(--type-ui-tracking);
+  cursor: default;
+}
+
+@media (max-width: 960px) {
+  .project-settings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.project-settings-heading {
+  margin: 0 0 12px;
+  color: var(--text-secondary);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+  letter-spacing: var(--type-control-tracking);
+}
+
+/* One grid per group, so every control of a group starts on the same x. */
+.project-settings-rows {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 16px;
+}
+
+/* A described row keeps its note close, and away from the next one. */
+.project-settings-rows.described {
+  row-gap: 4px;
+}
+
+.project-settings-label {
+  color: var(--text-secondary);
+}
+
+.project-settings-value {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: var(--size-control);
+}
+
+.project-settings-select {
+  flex: 1;
+  height: var(--size-control);
+}
+
+.project-settings-unset {
+  color: var(--text-muted);
+}
+
+.project-settings .button {
+  flex: none;
+  height: var(--size-pill);
+  padding: 0 8px;
+}
+
+.project-settings-note {
+  grid-column: 1 / -1;
+  margin: 0 0 12px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.project-settings-note:last-child {
+  margin-bottom: 0;
+}

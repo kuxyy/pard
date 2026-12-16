@@ -461,50 +461,6 @@ p {
   line-height: var(--type-meta-line);
 }
 
-.mapping-role {
-  position: relative;
-}
-
-/* The first role's text lines up with the Project's name: the button's padding hangs outside. */
-.mapping-part:first-child .mapping-button {
-  margin-left: -3px;
-}
-
-/* A flex item drops its leading space, so the dot gets its room from padding. */
-.mapping-separator {
-  padding: 0 4px;
-  color: var(--text-faint);
-}
-
-.mapping-button {
-  padding: 1px 3px;
-  border: none;
-  border-radius: var(--radius-key);
-  background: none;
-  color: var(--text-secondary);
-  font-family: var(--font-ui);
-  font-size: inherit;
-  line-height: inherit;
-  cursor: pointer;
-}
-
-.mapping-button:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.mapping-button.missing {
-  color: var(--text-secondary);
-  text-decoration: underline dotted;
-  text-underline-offset: 2px;
-}
-
-.mapping-menu {
-  left: 0;
-  right: auto;
-  color: var(--text-primary);
-}
-
 /* Checkbox (docs/design.md › Component measurements). */
 .checkbox {
   flex: none;
@@ -603,31 +559,6 @@ input.checkbox:focus-visible {
 .project-hint .button {
   height: var(--size-pill);
   padding: 0 8px;
-}
-
-/* Under the line: pard's auto-add told from GitHub's, with the link to the Workflows page. */
-.mapping-note {
-  max-width: 720px;
-  margin: -2px 0 0;
-  padding: 0 8px 8px 30px;
-  color: var(--text-secondary);
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-line);
-}
-
-.mapping-button.mapping-link {
-  color: var(--text-link);
-}
-
-/* "Add it" after a role no field plays: the same quiet button, in the link color. */
-.mapping-button.mapping-add {
-  margin-left: 4px;
-  color: var(--text-link);
-}
-
-.mapping-problem {
-  margin-left: 8px;
-  color: var(--danger);
 }
 
 /* The status line of a page (the Inbox's keys and undo). */
@@ -1787,8 +1718,7 @@ input.checkbox:focus-visible {
 
 /* The menus of the issue screens highlight with the menu's own hover, keyboard or pointer. */
 .field-menu .option.active,
-.display .option.active,
-.mapping-menu .option.active {
+.display .option.active {
   background: var(--bg-hover-menu);
 }
 
