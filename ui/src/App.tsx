@@ -322,7 +322,6 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           <Sources
             initial={screen.current}
             store={store.store}
-            reads={feed.initial}
             onSaved={(current, created) => {
               if (created !== null) setCreatedProject(created);
               setScreen({ name: "main", current });

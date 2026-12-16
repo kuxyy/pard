@@ -228,7 +228,9 @@ pub(crate) fn propose(
         | Action::RetryFailedCheck { .. }
         | Action::MergePr { .. }
         | Action::DeletePrBranch { .. }
-        | Action::RequestPrReviewer { .. } => Ok(Changed::default()),
+        | Action::RequestPrReviewer { .. }
+        | Action::SetProjectReadme { .. }
+        | Action::LinkRepository { .. } => Ok(Changed::default()),
     }
 }
 

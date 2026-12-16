@@ -74,6 +74,11 @@ pub(crate) enum Response {
         field_project: String,
         written_field: ProjectField,
     },
+    /// The readme GitHub answered for `readme_project` (empty when cleared).
+    ReadmeWritten {
+        readme_project: String,
+        written_readme: String,
+    },
     /// A repository GitHub linked to `link_project`.
     RepositoryLinked {
         link_project: String,
@@ -138,6 +143,7 @@ impl Response {
             Response::ProjectCreated { created_project } => &created_project.id,
             Response::FieldWritten { written_field, .. } => &written_field.id,
             Response::RepositoryLinked { link_project, .. } => link_project,
+            Response::ReadmeWritten { readme_project, .. } => readme_project,
             Response::ThreadMarkedRead {
                 marked_thread_id, ..
             } => marked_thread_id,
@@ -176,6 +182,7 @@ impl Response {
             | Response::ProjectCreated { .. }
             | Response::FieldWritten { .. }
             | Response::RepositoryLinked { .. }
+            | Response::ReadmeWritten { .. }
             | Response::PrBranchDeleted { .. }
             | Response::PrCheckRetried { .. }
             | Response::PrReviewerRequested { .. } => "",
@@ -214,6 +221,9 @@ impl Response {
             }
             Response::RepositoryLinked { link_project, .. } => {
                 changed.projects.push(link_project.clone());
+            }
+            Response::ReadmeWritten { readme_project, .. } => {
+                changed.projects.push(readme_project.clone());
             }
             Response::ThreadMarkedRead {
                 marked_thread_id, ..
@@ -968,6 +978,10 @@ pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool,
             link_project,
             linked_repo,
         } => super::projects::apply_link(cache, &link_project, linked_repo)?,
+        Response::ReadmeWritten {
+            readme_project,
+            written_readme,
+        } => super::projects::apply_readme(cache, &readme_project, written_readme)?,
         Response::ThreadMarkedRead {
             marked_thread_id,
             observed_revision,

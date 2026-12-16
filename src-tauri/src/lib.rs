@@ -492,9 +492,12 @@ pub struct ProjectView {
     /// The Project's page on github.com (`null` while unknown); GitHub's auto-add is turned on
     /// at `<url>/workflows`, opened with `open_workflows`.
     pub url: Option<String>,
-    /// Whether pard adds the open issues of its linked repositories to it (ADR-0011 decision
-    /// 6). On unless turned off for this Project.
-    pub auto_add: bool,
+    /// Its `readme` (Markdown), once read; `null` when empty.
+    pub readme: Option<String>,
+    /// Its one-line description, once read; `null` when empty.
+    pub short_description: Option<String>,
+    /// Its GitHub views, in GitHub's order (ADR-0011 decision 9).
+    pub views: Vec<ProjectGithubView>,
     /// The status option id new issues get in it, chosen in Sources (`null`: the first option);
     /// it applies while "Item added to project" is off (owner, 2026-12-11).
     pub initial_status: Option<String>,
@@ -505,6 +508,65 @@ pub struct ProjectView {
     /// A Project created or adapted in pard and not settled yet, or the last such change
     /// GitHub refused.
     pub write: Option<ItemWriteView>,
+}
+
+/// How a Project view draws its items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum ViewLayoutView {
+    Board,
+    Table,
+    Roadmap,
+}
+
+/// One sort key of a view: a field's name and its direction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ViewSortView {
+    pub field: String,
+    pub descending: bool,
+}
+
+/// One of a Project's GitHub views (`ProjectV2View`), read from GitHub. Not to be confused with
+/// `ProjectView`, the Project itself as the UI sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ProjectGithubView {
+    pub id: String,
+    pub number: u32,
+    pub name: String,
+    pub layout: ViewLayoutView,
+    /// GitHub's filter string, empty when the view has none.
+    pub filter: String,
+    /// The fields a table's or roadmap's rows are grouped by, by name.
+    pub group_by: Vec<String>,
+    /// The fields a board's columns are, by name.
+    pub vertical_group_by: Vec<String>,
+    pub sort_by: Vec<ViewSortView>,
+}
+
+impl ProjectGithubView {
+    fn from_engine(v: engine::model::ProjectView) -> Self {
+        use engine::model::ViewLayout;
+        ProjectGithubView {
+            id: v.id,
+            number: u32::try_from(v.number).unwrap_or(u32::MAX),
+            name: v.name,
+            layout: match v.layout {
+                ViewLayout::Board => ViewLayoutView::Board,
+                ViewLayout::Table => ViewLayoutView::Table,
+                ViewLayout::Roadmap => ViewLayoutView::Roadmap,
+            },
+            filter: v.filter,
+            group_by: v.group_by,
+            vertical_group_by: v.vertical_group_by,
+            sort_by: v
+                .sort_by
+                .into_iter()
+                .map(|s| ViewSortView {
+                    field: s.field,
+                    descending: s.descending,
+                })
+                .collect(),
+        }
+    }
 }
 
 impl ProjectMappingView {
@@ -604,7 +666,13 @@ impl ProjectView {
             fields_loaded: p.fields_loaded,
             repositories: p.repositories.iter().map(RepoRef::full_name).collect(),
             url: p.url,
-            auto_add: p.auto_add,
+            readme: p.readme,
+            short_description: p.short_description,
+            views: p
+                .views
+                .into_iter()
+                .map(ProjectGithubView::from_engine)
+                .collect(),
             initial_status: p.initial_status,
             status_set_by_github: p.status_set_by_github,
             github_status: p.github_status,
@@ -1611,7 +1679,8 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             projects::add_project_field,
             projects::open_workflows,
             projects::refresh_project_workflows,
-            projects::set_auto_add,
+            projects::set_project_readme,
+            projects::link_repository,
             projects::set_initial_status,
             projects::create_project_checked,
             projects::decline_project,
@@ -1916,7 +1985,21 @@ mod tests {
             fields_loaded: true,
             repositories: vec![RepoRef::new("kuxyy", "pard")],
             url: Some("https://github.com/users/kuxyy/projects/1".into()),
-            auto_add: true,
+            readme: Some("# Overview".into()),
+            short_description: None,
+            views: vec![engine::model::ProjectView {
+                id: "PVTV_1".into(),
+                number: 1,
+                name: "Board".into(),
+                layout: engine::model::ViewLayout::Board,
+                filter: "is:open".into(),
+                group_by: vec![],
+                vertical_group_by: vec!["Status".into()],
+                sort_by: vec![engine::model::ViewSort {
+                    field: "Priority".into(),
+                    descending: true,
+                }],
+            }],
             initial_status: Some("O_done".into()),
             status_set_by_github: true,
             github_status: Some("O_done".into()),
@@ -2059,7 +2142,18 @@ mod tests {
                     "fields_loaded": true,
                     "repositories": ["kuxyy/pard"],
                     "url": "https://github.com/users/kuxyy/projects/1",
-                    "auto_add": true,
+                    "readme": "# Overview",
+                    "short_description": null,
+                    "views": [{
+                        "id": "PVTV_1",
+                        "number": 1,
+                        "name": "Board",
+                        "layout": "Board",
+                        "filter": "is:open",
+                        "group_by": [],
+                        "vertical_group_by": ["Status"],
+                        "sort_by": [{"field": "Priority", "descending": true}],
+                    }],
                     "initial_status": "O_done",
                     "status_set_by_github": true,
                     "github_status": "O_done",

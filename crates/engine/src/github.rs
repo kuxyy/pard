@@ -544,6 +544,14 @@ pub struct NewField {
     pub kind: NewFieldKind,
 }
 
+/// Replaces a Project's readme: GraphQL `updateProjectV2(input: { projectId, readme })`. An
+/// empty readme clears it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadmeChange {
+    pub project_id: String,
+    pub readme: String,
+}
+
 /// Links a repository to a Project: GraphQL `linkProjectV2ToRepository`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepositoryLink {
@@ -816,6 +824,13 @@ pub trait Github: Send + Sync {
         &self,
         new: NewField,
     ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>>;
+
+    /// Sets a Project's readme and answers it as GitHub holds it (empty when cleared).
+    /// [`MUTATION_POINTS`].
+    fn set_project_readme(
+        &self,
+        change: ReadmeChange,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>>;
 
     /// Links a repository to a Project and answers the repository. [`MUTATION_POINTS`], plus
     /// finding the repository's id the first time.

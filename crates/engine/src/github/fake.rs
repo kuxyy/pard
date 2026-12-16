@@ -17,7 +17,7 @@ use super::{
 use super::{
     CreatedProject, CreatedProjectQuery, DeleteRefRequest, FieldOptions, MergePrRequest, NewField,
     NewPrReview, NewProject, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
-    PullRequestsQuery, RepositoryLink, SubmittedPrReview,
+    PullRequestsQuery, ReadmeChange, RepositoryLink, SubmittedPrReview,
 };
 use crate::clock::Clock;
 use crate::model::{
@@ -1606,6 +1606,13 @@ impl Github for FakeGithub {
         Box::pin(async move { self.lock().create_field(new) })
     }
 
+    fn set_project_readme(
+        &self,
+        change: ReadmeChange,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>> {
+        Box::pin(async move { self.lock().set_project_readme(change) })
+    }
+
     fn link_repository(
         &self,
         link: RepositoryLink,
@@ -2860,6 +2867,9 @@ pub(crate) mod scenario {
     /// A Project with these fields, in this order.
     pub(crate) fn project(id: &str, title: &str, fields: Vec<ProjectField>) -> RemoteProject {
         RemoteProject {
+            readme: None,
+            short_description: None,
+            views: vec![],
             id: id.to_string(),
             title: title.to_string(),
             fields,

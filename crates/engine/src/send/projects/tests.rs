@@ -4,11 +4,13 @@
 
 use std::collections::BTreeMap;
 
-use super::super::tests::{World, open, queue_len, world};
+use super::super::tests::{World, open, queue_len, world, world_linking};
 use super::MissingField;
 use crate::github::GithubError;
 use crate::github::fake::scenario::{issue, project, repo, single_select};
-use crate::model::{IssueState, ItemWrite, ProjectInfo, RepoRef};
+use crate::model::{
+    IssueState, ItemWrite, ProjectInfo, ProjectView, RepoRef, ViewLayout, ViewSort,
+};
 use crate::{Action, ActionError, Attention, Changed, Engine, Entity, Sources};
 
 const NEW: &str = "new-project-1";
@@ -30,12 +32,11 @@ async fn two_repos() -> World {
     w
 }
 
-fn create(engine: &Engine, add_open_issues: bool) -> Result<Changed, ActionError> {
+fn create(engine: &Engine) -> Result<Changed, ActionError> {
     engine.execute(Action::CreateProject {
         temporary_id: NEW.into(),
         title: format!("  {TITLE} "),
         repos: vec![repo(), web()],
-        add_open_issues,
     })
 }
 
@@ -98,7 +99,7 @@ async fn a_new_project_shows_at_once_as_chosen_mapped_and_pending() {
     let w = two_repos().await;
     let calls = w.github.calls().len();
 
-    let changed = create(&w.engine, true).unwrap();
+    let changed = create(&w.engine).unwrap();
 
     assert_eq!(changed.projects, [NEW]);
     assert_eq!(changed.issues, ["I_1", "I_2", "I_3"], "open issues only");
@@ -164,7 +165,7 @@ async fn a_new_project_shows_at_once_as_chosen_mapped_and_pending() {
 #[tokio::test]
 async fn the_chain_goes_out_in_order_and_hands_githubs_ids_on() {
     let w = two_repos().await;
-    create(&w.engine, true).unwrap();
+    create(&w.engine).unwrap();
     let calls = w.github.calls().len();
 
     let sent = w.engine.advance(Attention::Focused).await;
@@ -248,7 +249,7 @@ async fn the_chain_goes_out_in_order_and_hands_githubs_ids_on() {
 #[tokio::test]
 async fn the_status_options_keep_githubs_three_ids() {
     let w = two_repos().await;
-    create(&w.engine, false).unwrap();
+    create(&w.engine).unwrap();
 
     w.engine.advance(Attention::Focused).await;
 
@@ -287,7 +288,7 @@ async fn the_status_options_keep_githubs_three_ids() {
 #[tokio::test]
 async fn a_refused_create_refuses_the_rest_of_its_chain() {
     let w = two_repos().await;
-    create(&w.engine, true).unwrap();
+    create(&w.engine).unwrap();
     w.github
         .fail_next_writes(vec![GithubError::Unexpected("no permission".into())]);
     let calls = w.github.calls().len();
@@ -327,7 +328,7 @@ async fn a_refused_create_refuses_the_rest_of_its_chain() {
 #[tokio::test]
 async fn a_create_with_no_answer_is_looked_up_by_its_title_before_anything_else() {
     let w = two_repos().await;
-    create(&w.engine, false).unwrap();
+    create(&w.engine).unwrap();
     w.github.lose_next_answers(1);
     let calls = w.github.calls().len();
 
@@ -356,7 +357,8 @@ async fn a_create_with_no_answer_is_looked_up_by_its_title_before_anything_else(
             "create_field",
             "create_field",
             "create_field",
-            "link_repository"
+            "link_repository",
+            "batch_project_item_writes"
         ]
     );
     let id = created_id(&w);
@@ -370,7 +372,7 @@ async fn a_create_with_no_answer_is_looked_up_by_its_title_before_anything_else(
 #[tokio::test]
 async fn a_lost_create_not_found_twice_is_sent_again() {
     let w = two_repos().await;
-    create(&w.engine, false).unwrap();
+    create(&w.engine).unwrap();
     w.github
         .fail_next_writes(vec![GithubError::NoAnswer("timed out".into())]);
     let calls = w.github.calls().len();
@@ -435,7 +437,7 @@ async fn a_confirmed_field_lands_in_the_cache_and_is_never_read_again() {
 #[tokio::test]
 async fn sources_saved_with_the_temporary_id_keep_githubs() {
     let w = two_repos().await;
-    create(&w.engine, false).unwrap();
+    create(&w.engine).unwrap();
     w.engine.advance(Attention::Focused).await;
     let id = created_id(&w);
 
@@ -471,7 +473,6 @@ async fn a_project_needs_a_title_a_repository_and_an_unused_id() {
             temporary_id: id.into(),
             title: title.into(),
             repos,
-            add_open_issues: true,
         })
     };
     assert!(matches!(
@@ -497,11 +498,14 @@ async fn a_project_needs_a_title_a_repository_and_an_unused_id() {
 /// A world whose chosen Project `Q` has only a Status field.
 async fn bare_project() -> World {
     let w = world(1).await;
-    w.github.put_project(project(
+    let mut imported = project(
         "Q",
         "imported",
         vec![single_select("Status", &["Todo", "Done"])],
-    ));
+    );
+    // With no linked repository, auto-add (tested in `auto_add`) stays out of these field tests.
+    imported.repositories.clear();
+    w.github.put_project(imported);
     w.engine
         .set_sources(Sources {
             repos: vec![repo()],
@@ -509,9 +513,6 @@ async fn bare_project() -> World {
         })
         .await
         .unwrap();
-    // Q holds none of kuxyy/pard's issues: auto-add (tested in `auto_add`) stays out of these
-    // field tests.
-    w.engine.set_auto_add("Q", false).unwrap();
     assert_eq!(w.engine.advance(Attention::Focused).await.failed, []);
     assert_eq!(shown(&w.engine, "Q").unwrap().priority_field_name, None);
     w
@@ -690,7 +691,7 @@ async fn options_sent_back_with_their_ids_keep_item_values() {
 /// A link GitHub already has (the cache says so) is confirmed without a call.
 #[tokio::test]
 async fn a_repository_already_linked_is_not_linked_again() {
-    let w = world(1).await;
+    let w = world_linking(1, vec![repo()]).await;
     let calls = w.github.calls().len();
     let mutation = super::Mutation::LinkRepository(super::Link {
         project_id: "P".into(),
@@ -704,8 +705,14 @@ async fn a_repository_already_linked_is_not_linked_again() {
 
     w.engine.advance(Attention::Focused).await;
 
-    assert_eq!(calls_since(&w, calls), [] as [&str; 0]);
-    assert_eq!(queue_len(&w.engine), 0);
+    assert!(!calls_since(&w, calls).contains(&"link_repository"));
+    let queued = crate::replica::write_queue::entries(&w.engine.storage.state).unwrap();
+    assert!(
+        queued
+            .iter()
+            .all(|e| !e.payload.contains("link_repository")),
+        "the link is confirmed, not waiting"
+    );
 }
 
 /// Each Project mutation reads back from its payload as it was queued: one that does not is
@@ -767,7 +774,7 @@ async fn a_new_projects_adds_go_in_the_background_and_its_chain_as_the_users() {
         .await
         .unwrap();
 
-    create(&w.engine, true).unwrap();
+    create(&w.engine).unwrap();
     let queued = adds_and_priorities(&w);
     assert_eq!(queued.iter().filter(|(add, _)| *add).count(), 3);
     assert!(
@@ -799,7 +806,7 @@ async fn the_open_issues_of_a_repository_not_read_yet_are_added_after_its_first_
         .await
         .unwrap();
 
-    let changed = create(&w.engine, true).unwrap();
+    let changed = create(&w.engine).unwrap();
     assert_eq!(
         changed.issues,
         ["I_1", "I_2", "I_3"],
@@ -847,7 +854,7 @@ async fn web_not_read_yet() -> World {
         })
         .await
         .unwrap();
-    create(&w.engine, true).unwrap();
+    create(&w.engine).unwrap();
     w
 }
 
@@ -906,7 +913,7 @@ async fn a_status_set_on_an_issue_read_after_the_project_was_created_goes_after_
 #[tokio::test]
 async fn unchoosing_a_new_project_drops_its_open_issue_adds() {
     let w = two_repos().await;
-    create(&w.engine, true).unwrap();
+    create(&w.engine).unwrap();
 
     w.engine
         .set_sources(Sources {
@@ -928,7 +935,7 @@ async fn unchoosing_a_new_project_drops_its_open_issue_adds() {
 #[tokio::test]
 async fn a_new_projects_add_of_an_issue_closed_meanwhile_is_dropped() {
     let w = two_repos().await;
-    create(&w.engine, true).unwrap();
+    create(&w.engine).unwrap();
     // The first two sends fail; the read after the second brings I_3 closed.
     let offline = || GithubError::Network("offline".into());
     w.github.fail_next_writes(vec![offline(), offline()]);
@@ -960,7 +967,7 @@ async fn a_new_projects_add_of_an_issue_closed_meanwhile_is_dropped() {
 #[tokio::test]
 async fn a_new_project_shows_at_once_that_github_sets_the_status_of_added_items() {
     let w = two_repos().await;
-    create(&w.engine, true).unwrap();
+    create(&w.engine).unwrap();
 
     assert!(shown(&w.engine, NEW).unwrap().status_set_by_github);
 }
@@ -970,7 +977,7 @@ async fn a_new_project_shows_at_once_that_github_sets_the_status_of_added_items(
 #[tokio::test]
 async fn a_new_projects_confirmed_adds_are_watched() {
     let w = two_repos().await;
-    create(&w.engine, true).unwrap();
+    create(&w.engine).unwrap();
     assert_eq!(w.engine.advance(Attention::Focused).await.failed, []);
 
     let id = created_id(&w);
@@ -981,4 +988,223 @@ async fn a_new_projects_confirmed_adds_are_watched() {
         .call(move |c| crate::auto_add::watched(c, &id))
         .unwrap();
     assert_eq!(watched, ["I_1", "I_2", "I_3"]);
+}
+
+fn set_readme(engine: &Engine, project_id: &str, readme: &str) -> Result<Changed, ActionError> {
+    engine.execute(Action::SetProjectReadme {
+        project_id: project_id.into(),
+        readme: readme.into(),
+    })
+}
+
+fn link(engine: &Engine, project_id: &str, repo: RepoRef) -> Result<Changed, ActionError> {
+    engine.execute(Action::LinkRepository {
+        project_id: project_id.into(),
+        repo,
+    })
+}
+
+fn readme_of(w: &World) -> Option<String> {
+    shown(&w.engine, "Q").unwrap().readme
+}
+
+/// ADR-0011 decision 9: what the layout read brings of a Project's overview and views reaches the
+/// UI through the cache, in GitHub's order, and a restart keeps it.
+#[tokio::test]
+async fn a_projects_readme_description_and_views_reach_the_ui_from_the_cache() {
+    let w = world(1).await;
+    let mut imported = project("Q", "imported", vec![]);
+    imported.repositories.clear();
+    imported.readme = Some("# Overview".into());
+    imported.short_description = Some("What this is".into());
+    imported.views = vec![
+        ProjectView {
+            id: "PVTV_2".into(),
+            number: 2,
+            name: "Board".into(),
+            layout: ViewLayout::Board,
+            filter: "is:open".into(),
+            group_by: vec![],
+            vertical_group_by: vec!["Status".into()],
+            sort_by: vec![ViewSort {
+                field: "Priority".into(),
+                descending: true,
+            }],
+        },
+        ProjectView {
+            id: "PVTV_1".into(),
+            number: 1,
+            name: "Plan".into(),
+            layout: ViewLayout::Roadmap,
+            filter: String::new(),
+            group_by: vec!["Cycle".into()],
+            vertical_group_by: vec![],
+            sort_by: vec![],
+        },
+    ];
+    w.github.put_project(imported.clone());
+    w.engine
+        .set_sources(Sources {
+            repos: vec![repo()],
+            projects: vec!["Q".into()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(w.engine.advance(Attention::Focused).await.failed, []);
+
+    let engine = open(&w.dir, &w.github, &w.clock);
+    let p = shown(&engine, "Q").unwrap();
+    assert_eq!(p.readme, imported.readme);
+    assert_eq!(p.short_description, imported.short_description);
+    assert_eq!(p.views, imported.views);
+}
+
+/// The new readme shows at once, is sent once, and after GitHub confirms it nothing reads it
+/// again; the items reads that follow keep it (ADR-0005).
+#[tokio::test]
+async fn a_readme_shows_at_once_and_is_never_read_again_once_confirmed() {
+    let w = bare_project().await;
+    assert_eq!(readme_of(&w), None);
+    let calls = w.github.calls().len();
+
+    let changed = set_readme(&w.engine, "Q", "# Overview").unwrap();
+
+    assert_eq!(changed.projects, ["Q"]);
+    assert_eq!(readme_of(&w).as_deref(), Some("# Overview"));
+    assert_eq!(
+        shown(&w.engine, "Q").unwrap().write,
+        Some(ItemWrite::Pending)
+    );
+    assert_eq!(w.github.calls().len(), calls, "no call yet");
+
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(&w.github.calls()[calls..], ["set_project_readme"]);
+    assert_eq!(
+        w.github.project_now("Q").unwrap().readme.as_deref(),
+        Some("# Overview")
+    );
+    assert_eq!(shown(&w.engine, "Q").unwrap().write, None);
+    assert_eq!(queue_len(&w.engine), 0);
+    assert_eq!(
+        readme_of(&w).as_deref(),
+        Some("# Overview"),
+        "GitHub's answer, in the cache, with no read"
+    );
+    for _ in 0..2 {
+        w.clock.advance(10_000);
+        let idle = w.engine.advance(Attention::Focused).await;
+        assert!(idle.changed.is_empty());
+    }
+    assert_eq!(&w.github.calls()[calls..], ["set_project_readme"]);
+    w.clock.advance(60_000);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(readme_of(&w).as_deref(), Some("# Overview"));
+    assert!(!w.github.calls()[calls..].contains(&"read_project"));
+}
+
+#[tokio::test]
+async fn a_refused_readme_rolls_back_with_githubs_reason_and_an_empty_one_clears_it() {
+    let w = bare_project().await;
+    set_readme(&w.engine, "Q", "old").unwrap();
+    w.engine.advance(Attention::Focused).await;
+    w.github
+        .fail_next_writes(vec![GithubError::Unexpected("no permission".into())]);
+
+    set_readme(&w.engine, "Q", "new").unwrap();
+    assert_eq!(readme_of(&w).as_deref(), Some("new"));
+    w.engine.advance(Attention::Focused).await;
+
+    let p = shown(&w.engine, "Q").unwrap();
+    assert_eq!(p.readme.as_deref(), Some("old"));
+    assert!(
+        matches!(&p.write, Some(ItemWrite::Rejected { reason }) if reason.contains("no permission")),
+        "{:?}",
+        p.write
+    );
+
+    set_readme(&w.engine, "Q", "").unwrap();
+    assert_eq!(readme_of(&w), None);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(readme_of(&w), None);
+    assert_eq!(w.github.project_now("Q").unwrap().readme, None);
+}
+
+/// ADR-0011 decisions 2 and 6: a linked repository shows at once, and the next pass queues its
+/// open issues for the Project.
+#[tokio::test]
+async fn linking_a_repository_shows_it_at_once_and_adds_its_open_issues_on_the_next_pass() {
+    let w = bare_project().await;
+    assert!(shown(&w.engine, "Q").unwrap().repositories.is_empty());
+    let calls = w.github.calls().len();
+
+    let changed = link(&w.engine, "Q", repo()).unwrap();
+
+    assert_eq!(changed.projects, ["Q"]);
+    let p = shown(&w.engine, "Q").unwrap();
+    assert_eq!(p.repositories, [repo()]);
+    assert_eq!(p.write, Some(ItemWrite::Pending));
+    assert_eq!(w.github.calls().len(), calls, "no call yet");
+
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(calls_since(&w, calls), ["link_repository"]);
+    let queued: Vec<String> = crate::replica::write_queue::entries(&w.engine.storage.state)
+        .unwrap()
+        .iter()
+        .map(|e| e.payload.clone())
+        .filter(|p| p.contains("add_to_project"))
+        .collect();
+    assert_eq!(queued.len(), 2, "the adds of I_1 and I_2: {queued:?}");
+
+    w.engine.advance(Attention::Focused).await;
+
+    let added: Vec<String> = w
+        .github
+        .project_items("Q")
+        .into_iter()
+        .filter_map(|i| i.content_id)
+        .collect();
+    assert_eq!(added, ["I_1", "I_2"]);
+    let p = shown(&w.engine, "Q").unwrap();
+    assert_eq!(p.repositories, [repo()]);
+    assert_eq!(p.write, None);
+}
+
+#[tokio::test]
+async fn a_refused_link_rolls_back_and_adds_nothing() {
+    let w = bare_project().await;
+    w.github
+        .fail_next_writes(vec![GithubError::Unexpected("no permission".into())]);
+
+    link(&w.engine, "Q", repo()).unwrap();
+    w.engine.advance(Attention::Focused).await;
+    w.engine.advance(Attention::Focused).await;
+
+    let p = shown(&w.engine, "Q").unwrap();
+    assert!(p.repositories.is_empty());
+    assert!(
+        matches!(&p.write, Some(ItemWrite::Rejected { reason }) if reason.contains("no permission")),
+        "{:?}",
+        p.write
+    );
+    assert!(w.github.project_items("Q").is_empty());
+}
+
+#[tokio::test]
+async fn a_readme_or_a_link_of_a_project_not_chosen_queues_nothing() {
+    let w = world(1).await;
+    assert!(matches!(
+        set_readme(&w.engine, "elsewhere", "x"),
+        Err(ActionError::ProjectNotChosen(_))
+    ));
+    assert!(matches!(
+        link(&w.engine, "elsewhere", repo()),
+        Err(ActionError::ProjectNotChosen(_))
+    ));
+    assert!(matches!(
+        link(&w.engine, "P", RepoRef::new("kuxyy", "")),
+        Err(ActionError::Invalid(_))
+    ));
+    assert_eq!(queue_len(&w.engine), 0);
 }

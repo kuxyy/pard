@@ -9,6 +9,7 @@ One name per thing: the same in code, docs, agent briefs and IPC. When talking t
 | Project item | `ProjectV2Item` | An issue (or PR) inside a Project, with its field values. |
 | Field | `ProjectV2Field` (and variants) | A Project column: Status, Priority, Estimate, Cycle. |
 | Cycle | `ProjectV2IterationField` | Iteration field. |
+| View | `ProjectV2View` | One of a Project's GitHub views: layout (board, table, roadmap), filter, grouping and sorting. Read from GitHub, never stored as pard's own. |
 | Issue | `Issue` | A task, identified as `repository#number`. |
 | Sub-issue | `subIssues` | A child issue, native link. |
 | Dependency | `blockedBy` / `blocking` | "Blocks" and "blocked by", native link. |

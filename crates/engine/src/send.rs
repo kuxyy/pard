@@ -197,6 +197,8 @@ pub(crate) enum Mutation {
     CreateField(projects::NewField),
     /// Links a repository to a Project.
     LinkRepository(projects::Link),
+    /// Replaces a Project's readme.
+    SetProjectReadme(projects::SetReadme),
     /// Marks a GitHub notification thread read (`PATCH /notifications/threads/{id}`).
     MarkThreadRead {
         key: String,
@@ -504,6 +506,7 @@ impl Mutation {
             | Mutation::SetFieldOptions(_)
             | Mutation::CreateField(_)
             | Mutation::LinkRepository(_)
+            | Mutation::SetProjectReadme(_)
             | Mutation::MarkThreadRead { .. }
             | Mutation::MarkThreadDone { .. }
             | Mutation::CreateReleaseDraft(_)
@@ -637,14 +640,17 @@ pub enum Action {
     DeleteComment { comment_id: String },
     /// Creates pard's default Project for `repos` (ADR-0011 decision 2), linked to all of them,
     /// and makes it a chosen source at once, with its mapping set. `temporary_id` names it until
-    /// GitHub answers: the UI chooses it (`new-…`). With `add_open_issues`, the open issues of
-    /// `repos` pard holds go into it too.
+    /// GitHub answers: the UI chooses it (`new-…`). The open issues of `repos` pard holds go
+    /// into it too (auto-add, always on).
     CreateProject {
         temporary_id: String,
         title: String,
         repos: Vec<RepoRef>,
-        add_open_issues: bool,
     },
+    /// Replaces a chosen Project's readme; an empty one clears it.
+    SetProjectReadme { project_id: String, readme: String },
+    /// Links a repository to a chosen Project.
+    LinkRepository { project_id: String, repo: RepoRef },
     /// Adds a field a chosen Project lacks, with pard's options, and maps it at once (ADR-0011
     /// decision 4).
     AddProjectField {
@@ -1885,7 +1891,8 @@ pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Ans
         Mutation::CreateProject(_)
         | Mutation::SetFieldOptions(_)
         | Mutation::CreateField(_)
-        | Mutation::LinkRepository(_) => Err(GithubError::Unexpected(
+        | Mutation::LinkRepository(_)
+        | Mutation::SetProjectReadme(_) => Err(GithubError::Unexpected(
             "a Project write is sent by send::projects".into(),
         )),
         Mutation::MarkThreadRead { .. } | Mutation::MarkThreadDone { .. } => Err(
@@ -2017,7 +2024,8 @@ async fn send_each(
             project @ (Mutation::CreateProject(_)
             | Mutation::SetFieldOptions(_)
             | Mutation::CreateField(_)
-            | Mutation::LinkRepository(_)) => {
+            | Mutation::LinkRepository(_)
+            | Mutation::SetProjectReadme(_)) => {
                 projects::send(github, storage, budget, sent, entry, project).await?
             }
             Mutation::MarkThreadRead {
@@ -2715,6 +2723,7 @@ pub(super) fn settled_without_sending(
         | Mutation::SetFieldOptions(_)
         | Mutation::CreateField(_)
         | Mutation::LinkRepository(_)
+        | Mutation::SetProjectReadme(_)
         | Mutation::MarkThreadRead { .. }
         | Mutation::MarkThreadDone { .. }
         | Mutation::CreateReleaseDraft(_)

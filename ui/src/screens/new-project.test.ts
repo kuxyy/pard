@@ -2,20 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  addIssuesLabel,
   checkedRepos,
   createByDefault,
   defaultProjectTitle,
   isNewProject,
   newProjectId,
-  openIssueCount,
   projectHint,
   withCreatedProject,
   withNewProject,
   workflowsUrl,
 } from "./new-project.ts";
-import { loadStore } from "../store/store.ts";
-import { issue, project } from "../test/fixtures.ts";
+import { project } from "../test/fixtures.ts";
 
 test("the title offered is the repository's name, or the owner the repositories share", () => {
   assert.equal(defaultProjectTitle(["kuxyy/pard"]), "pard");
@@ -47,36 +44,6 @@ test("the checked repositories come from the picker's keys, in order", () => {
     "kuxyy/pard",
     "kuxyy/web",
   ]);
-});
-
-test("the open issues are counted only once every repository was read", () => {
-  const store = loadStore({ pull_requests: [],
-    issues: [
-      issue(1),
-      issue(2, { state: "Closed" }),
-      issue(3, { repo: "kuxyy/web", node_id: "I_W3" }),
-      issue(4, { repo: "acme/other", node_id: "I_A4" }),
-      issue(0, { node_id: "new-issue-1" }),
-    ],
-    project_items: [],
-    projects: [],
-    comments: [],
-  });
-  const chosen = { repos: ["kuxyy/pard", "kuxyy/web"], projects: [] };
-  const done = (what: string) => ({ what, phase: "Done" as const, pages: 1, pages_total: 1, items: 10 });
-  assert.equal(openIssueCount(store, ["kuxyy/pard", "kuxyy/web"], chosen, []), 2);
-  assert.equal(openIssueCount(store, ["kuxyy/pard"], chosen, [done("issues of kuxyy/pard")]), 1);
-  // Newly checked: never read.
-  assert.equal(openIssueCount(store, ["kuxyy/pard", "acme/other"], chosen, []), null);
-  // Its first read still running.
-  const reading = [{ what: "issues of kuxyy/web", phase: "Reading" as const, pages: 1, pages_total: 3, items: 100 }];
-  assert.equal(openIssueCount(store, ["kuxyy/pard", "kuxyy/web"], chosen, reading), null);
-});
-
-test("the open issues checkbox gives the count once known", () => {
-  assert.equal(addIssuesLabel(12, 2), "Add the 12 open issues of these repositories");
-  assert.equal(addIssuesLabel(1, 1), "Add the 1 open issue of this repository");
-  assert.equal(addIssuesLabel(null, 2), "Add the open issues of these repositories");
 });
 
 test("the new Project is chosen at once, then takes GitHub's id", () => {

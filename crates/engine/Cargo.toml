@@ -95,3 +95,7 @@ path = "../../scripts/proof/api_proof_part2.rs"
 [[example]]
 name = "idle_probes_proof"
 path = "../../scripts/proof/idle_probes_proof.rs"
+
+[[example]]
+name = "project_views"
+path = "../../scripts/proof/project_views.rs"

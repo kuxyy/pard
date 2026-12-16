@@ -26,20 +26,25 @@ async fn queued_adds(outside: u64) -> World {
     w
 }
 
-/// [`queued_adds`]'s Project P and issues, read once, with P's auto-add on or off.
-async fn with_outside(outside: u64, auto_add: bool) -> World {
+/// [`queued_adds`]'s Project P and issues, read once. Unless `linked`, P has no linked
+/// repository, so pard's auto-add leaves it alone.
+async fn with_outside(outside: u64, linked: bool) -> World {
     let dir = tempfile::tempdir().unwrap();
     let github = Arc::new(FakeGithub::signed_in("octo"));
     let clock = Arc::new(FakeClock::at(START));
     github.set_clock(clock.clone());
-    github.put_project(project(
+    let mut p = project(
         "P",
         "teste marco 0",
         vec![
             single_select("Status", &["Backlog", "Todo", "In Progress", "Done"]),
             single_select("Prioridade", &["Urgente", "Alta", "Média", "Baixa"]),
         ],
-    ));
+    );
+    if !linked {
+        p.repositories.clear();
+    }
+    github.put_project(p);
     for n in 1..=outside + 2 {
         github.put_issue(issue(n, 0));
     }
@@ -54,7 +59,6 @@ async fn with_outside(outside: u64, auto_add: bool) -> World {
         })
         .await
         .unwrap();
-    engine.set_auto_add("P", auto_add).unwrap();
     let first = engine.advance(Attention::Focused).await;
     assert_eq!(first.failed, []);
     World {
@@ -195,7 +199,6 @@ async fn a_user_status_change_goes_before_the_300_adds_a_new_project_queued() {
             temporary_id: "new-roadmap".into(),
             title: "Roadmap".into(),
             repos: vec![repo()],
-            add_open_issues: true,
         })
         .unwrap();
     set(&w.engine, 1, FieldRole::Status, Some("In Progress"));
