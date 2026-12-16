@@ -1,4 +1,5 @@
-// Tokens added after themes could already be written by hand: bg/menu, bg/active, bg/hover-menu,
+// Tokens added after themes could already be written by hand: bg/menu, bg/active, bg/selected-rest,
+// bg/hover-menu,
 // border/subtle, text/faint, text/link, accent/hover and overlay. A theme without them gets them
 // from the tokens it has, by the rule below. The same rule wrote them into the Ayu and Gruvbox
 // files (a test compares), and upgrades a stored or imported user theme (appearance.ts).
@@ -8,6 +9,8 @@
 //
 //   bg/menu        bg/elevated
 //   bg/active      halfway from bg/hover to bg/selected
+//   bg/selected-rest  halfway from bg/panel to bg/selected: a selection at rest, which lights up
+//                  to bg/selected under the pointer
 //   bg/hover-menu  bg/hover
 //   border/subtle  halfway from bg/panel to border/default
 //   text/faint     text/muted, a quarter of the way to bg/app (decoration, never text to read)
@@ -41,6 +44,7 @@ interface Derivation {
 const DERIVATIONS = {
   "bg/menu": { from: ["bg/elevated"], to: ([elevated]) => elevated as string },
   "bg/active": { from: ["bg/hover", "bg/selected"], to: ([hover, selected]) => mixHex(hover as string, selected as string, 0.5) },
+  "bg/selected-rest": { from: ["bg/panel", "bg/selected"], to: ([panel, selected]) => mixHex(panel as string, selected as string, 0.5) },
   "bg/hover-menu": { from: ["bg/hover"], to: ([hover]) => hover as string },
   "border/subtle": { from: ["bg/panel", "border/default"], to: ([panel, border]) => mixHex(panel as string, border as string, 0.5) },
   "text/faint": { from: ["text/muted", "bg/app"], to: ([muted, app]) => mixHex(muted as string, app as string, 0.25) },

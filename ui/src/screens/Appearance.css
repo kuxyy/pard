@@ -344,6 +344,10 @@
 }
 
 .appearance-mini-row.selected {
+  background: var(--bg-selected-rest);
+}
+
+.appearance-mini-row.selected:hover {
   background: var(--bg-selected);
 }
 
@@ -842,5 +846,16 @@
   .appearance-generator-grid,
   .appearance-import-preview {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .appearance-mini-row.selected {
+    transition: background-color var(--duration-glow-out) var(--ease-out-quad);
+  }
+
+  /* Lit up fast, dimmed back slowly: the destination state's duration rules. */
+  .appearance-mini-row.selected:hover {
+    transition-duration: var(--speed-quick);
   }
 }

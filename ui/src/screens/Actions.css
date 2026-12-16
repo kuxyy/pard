@@ -135,6 +135,10 @@
 
 /* `.hoverable` in the selector so the selection stays tinted under the pointer. */
 .actions-run-row.hoverable.selected {
+  background: var(--bg-selected-rest);
+}
+
+.actions-run-row.hoverable.selected:hover {
   background: var(--bg-selected);
 }
 
@@ -416,6 +420,10 @@
 }
 
 .actions-job.hoverable.selected {
+  background: var(--bg-selected-rest);
+}
+
+.actions-job.hoverable.selected:hover {
   background: var(--bg-selected);
 }
 
@@ -695,4 +703,17 @@ button.actions-step-row:focus-visible {
   line-height: var(--type-meta-line);
   font-weight: var(--type-meta-weight);
   color: var(--danger);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .actions-run-row.hoverable.selected,
+  .actions-job.hoverable.selected {
+    transition: background-color var(--duration-glow-out) var(--ease-out-quad);
+  }
+
+  /* Lit up fast, dimmed back slowly: the destination state's duration rules. */
+  .actions-run-row.hoverable.selected:hover,
+  .actions-job.hoverable.selected:hover {
+    transition-duration: var(--speed-quick);
+  }
 }

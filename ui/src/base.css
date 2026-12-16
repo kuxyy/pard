@@ -430,8 +430,13 @@ p {
   background: var(--bg-hover-menu);
 }
 
-.options:focus .option.active,
+/* A selection rests dim and lights up under the pointer (docs/design.md › Selection). */
 .option.active {
+  background: var(--bg-selected-rest);
+}
+
+.option.active:hover,
+.menu .option.active:hover {
   background: var(--bg-selected);
 }
 
@@ -846,6 +851,11 @@ input.checkbox:focus-visible {
 
 .issue-row.checked::before,
 .issue-row.active::before {
+  background: var(--bg-selected-rest);
+}
+
+.issue-row.checked:hover::before,
+.issue-row.active:hover::before {
   background: var(--bg-selected);
 }
 
@@ -2254,6 +2264,21 @@ input.checkbox:focus-visible {
 
   .hoverable:not(:hover) {
     transition: background-color var(--speed-fade-out) var(--ease-out-quad);
+  }
+
+  /* A selection dims back slowly when the pointer leaves; its :hover rule lights it up fast. */
+  .option.active,
+  .issue-row.checked::before,
+  .issue-row.active::before {
+    transition: background-color var(--duration-glow-out) var(--ease-out-quad);
+  }
+
+  /* Lit up fast, dimmed back slowly: the destination state's duration rules. */
+  .option.active:hover,
+  .menu .option.active:hover,
+  .issue-row.checked:hover::before,
+  .issue-row.active:hover::before {
+    transition-duration: var(--speed-quick);
   }
 
   /* An engine without `linear()` takes the nearest cubic-bezier for the springs. */

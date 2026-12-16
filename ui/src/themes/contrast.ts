@@ -24,6 +24,7 @@ export const MUTED_BACKGROUNDS = [
   "bg/panel",
   "bg/hover",
   "bg/selected",
+  "bg/selected-rest",
   "bg/menu",
   "bg/hover-menu",
 ] as const satisfies readonly ColorToken[];
@@ -57,6 +58,7 @@ export const CHECK_ICON_BACKGROUNDS = [
   { bg: "bg/app", where: "list, detail and side panel" },
   { bg: "bg/hover", where: "hovered pull request row" },
   { bg: "bg/selected", where: "active pull request row" },
+  { bg: "bg/selected-rest", where: "resting selected row" },
   { bg: "bg/elevated", where: "actions badge" },
 ] as const;
 
