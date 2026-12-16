@@ -10,7 +10,8 @@ import { Sources } from "./screens/Sources.tsx";
 import { Main, type SyncFeed } from "./screens/Main.tsx";
 import { AppShell, type Notice } from "./screens/AppShell.tsx";
 import { activePage } from "./screens/app-shell.ts";
-import { openScope, projectName, scopeFor, type Scope } from "./screens/scope.ts";
+import { openScope, projectName, scopeFor, scopeKey, type Scope } from "./screens/scope.ts";
+import type { TabId } from "./screens/project-tabs.ts";
 import { unreadCount } from "./screens/inbox.ts";
 import { Inbox } from "./screens/Inbox.tsx";
 import type { ReleaseFocus } from "./screens/releases.ts";
@@ -163,6 +164,9 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
 
   const chosenInOrder = chosen?.projects ?? NO_PROJECTS;
   const scope = useMemo(() => openScope(pickedScope, chosenInOrder), [pickedScope, chosenInOrder]);
+  // The tab picked inside a Project: another scope opens on its Issues.
+  const [pickedTab, setPickedTab] = useState<{ scope: string; tab: TabId } | null>(null);
+  const tab: TabId = pickedTab?.scope === scopeKey(scope) ? pickedTab.tab : "issues";
   // An issue opened from a link, the Inbox or a pull request may be outside the open scope.
   const openIssueInScope = useCallback(
     (key: string) => {
@@ -251,6 +255,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       setPrs(to === "prs");
       setOpenPr(null);
       if (to !== "prs") {
+        // `G I`, `G B` and a sidebar entry land on Issues.
+        if (to !== "releases") setPickedTab(null);
         setBoard(to === "board");
         setReleasesOpen(to === "releases");
       }
@@ -471,6 +477,9 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           onSignOut={signOut}
           scope={scope}
           onOpenScope={openScopeIssues}
+          tab={tab}
+          onOpenTab={(next) => setPickedTab({ scope: scopeKey(scope), tab: next })}
+          viewer={viewer}
           openIssue={openKey}
           onOpenIssue={openIssueInScope}
           onCloseIssue={closeIssue}

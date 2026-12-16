@@ -25,7 +25,13 @@ import { projectName, scopeKey, workflowStore, type Scope } from "./scope.ts";
 import { initialReadRunning } from "./initial-read.ts";
 import { InitialRead } from "./InitialRead.tsx";
 import { plural } from "./sync-info.ts";
-import { issueById, issueByKey, issueKey, pullRequestsOfIssue } from "../store/store.ts";
+import { issueById, issueByKey, issueKey, projectById, pullRequestsOfIssue } from "../store/store.ts";
+import { openTab, projectTabs, type TabId } from "./project-tabs.ts";
+import { PANEL_ID, ProjectTabs, tabElementId } from "./ProjectTabs.tsx";
+import { ProjectOverview } from "./ProjectOverview.tsx";
+import { readmeText, withReadme } from "./overview.ts";
+import { viewFilter, viewNote } from "./view-filter.ts";
+import { mappedFields } from "./issue-list.ts";
 import { bulkStatePlan, cannotWrite, textChange, withBulkState, withText } from "./issue-edit.ts";
 import { ConfirmDiscard, NewIssue } from "./NewIssue.tsx";
 import {
@@ -77,6 +83,11 @@ interface Props {
   /** What the list, the board and the detail show: every Project, or one (ADR-0011). */
   scope: Scope;
   onOpenScope: (scope: Scope) => void;
+  /** The tab picked inside the open Project: Overview, Issues or one of its views. */
+  tab: TabId;
+  onOpenTab: (tab: TabId) => void;
+  /** The signed-in user's login, for a view's `@me`; `null` while unknown. */
+  viewer: string | null;
   /** The issue open in the detail, by key `owner/name#12`, or `null` for the list. */
   openIssue: string | null;
   /** Opens an issue in the detail: from the list, `J`/`K` in the detail or a link. */
@@ -107,6 +118,9 @@ export function Main({
   onSignOut,
   scope,
   onOpenScope,
+  tab,
+  onOpenTab,
+  viewer,
   openIssue,
   onOpenIssue,
   onCloseIssue,
@@ -243,6 +257,28 @@ export function Main({
     });
   };
 
+  // The open Project's tabs (ADR-0011 decision 9); All issues and Releases have none.
+  const project = scopeId === null ? undefined : projectById(current, scopeId);
+  const tabbed = scopeId !== null && !releasesOpen;
+  const tabs = useMemo(() => projectTabs(project?.views ?? []), [project]);
+  const activeTab = tabbed ? openTab(tab, tabs) : "issues";
+  const githubView = tabs.find((t) => t.id === activeTab)?.view ?? null;
+  const [today] = useState(localDay);
+  const shownView = useMemo(() => {
+    if (githubView === null) return null;
+    const fields = mappedFields(project);
+    const filter = viewFilter(githubView, {
+      statusField: fields.status,
+      priorityField: fields.priority,
+      cycleField: fields.cycle,
+      iterations: project?.iterations ?? [],
+      viewer,
+      today,
+    });
+    return { matches: filter.matches, note: viewNote(filter) };
+  }, [githubView, project, viewer, today]);
+  const overview = activeTab === "overview";
+
   // A note where the menu would open: why an edit, a close or a create could not be made.
   const say = (text: string) => setEditing({ plan: { kind: "note", text }, anchor: anchorOf(null) });
 
@@ -279,6 +315,25 @@ export function Main({
       (e: unknown) => {
         engineHasIt();
         refresh("Issues", [issue.node_id]);
+        say(problemText(e));
+      },
+    );
+  };
+
+  // E on the Overview: the Project's readme in the editor, saved as an issue's text is.
+  const [readmeEditing, setReadmeEditing] = useState<string | null>(null);
+  const editingReadme = overview && openIssue === null && readmeEditing !== null && readmeEditing === scopeId;
+  const editReadme = useCallback(() => setReadmeEditing(scopeId), [scopeId]);
+  const saveReadme = (readme: string) => {
+    setReadmeEditing(null);
+    if (project === undefined || readme === readmeText(project)) return;
+    const { id } = project;
+    const engineHasIt = editStore((s) => withReadme(s, id, readme));
+    commands.setProjectReadme(id, readme).then(
+      () => engineHasIt(),
+      (e: unknown) => {
+        engineHasIt();
+        refresh("Projects", [id]);
         say(problemText(e));
       },
     );
@@ -445,7 +500,7 @@ export function Main({
     if (from !== null && replaced !== undefined) discard(issueKey(replaced), from.next);
   };
 
-  const dialogOpen = creating !== null || discarding !== null || editingText || membership !== null || editing?.plan.kind === "menu";
+  const dialogOpen = creating !== null || discarding !== null || editingText || editingReadme || membership !== null || editing?.plan.kind === "menu";
   const busy = appearanceOpen || dialogOpen;
   // The sidebar waits for a dialog or a menu of this screen. Appearance is not one: its modal
   // covers the sidebar by itself.
@@ -465,7 +520,15 @@ export function Main({
 
   return (
     <div className="page">
-      <div className="workspace">
+      {tabbed && detail === null && (
+        <ProjectTabs tabs={tabs} open={activeTab} disabled={busy} onOpen={onOpenTab} />
+      )}
+      <div
+        className="workspace"
+        {...(tabbed && detail === null
+          ? { id: PANEL_ID, role: "tabpanel", "aria-labelledby": tabElementId(activeTab) }
+          : {})}
+      >
         {releasesOpen ? (
           <Releases repos={sources.repos} store={store.store} focus={releaseFocus} />
         ) : (
@@ -475,8 +538,14 @@ export function Main({
           onOpenScope={onOpenScope}
           onAppearance={onAppearance}
           themeName={themeName}
-          board={board}
-          onBoardChange={onBoardChange}
+          view={shownView}
+          overview={overview}
+          board={githubView === null ? board : githubView.layout === "Board"}
+          // A view's layout is GitHub's: going to the list or the board leaves it for Issues.
+          onBoardChange={(next) => {
+            onOpenTab("issues");
+            onBoardChange(next);
+          }}
           onMoveStatus={(updates, anchor, skipped) => submitFields("Status", updates, skipped, anchorOf(anchor))}
           store={view}
           filters={filters}
@@ -538,6 +607,18 @@ export function Main({
           }
         />
         )}
+        {overview && detail === null && (
+          <ProjectOverview
+            key={`overview ${inScope}`}
+            project={project}
+            editing={editingReadme}
+            keysOff={busy || palette}
+            onEdit={editReadme}
+            onSave={saveReadme}
+            onCancel={() => setReadmeEditing(null)}
+            onProblem={say}
+          />
+        )}
         {!releasesOpen && detail !== null && openIssue !== null && (
           <IssueDetail
             detail={detail}
@@ -585,6 +666,13 @@ export function Main({
       )}
     </div>
   );
+}
+
+/** Today where the user is, as `YYYY-MM-DD`. */
+function localDay(): string {
+  const now = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
 }
 
 /** An open status or priority menu, or the note shown instead, and where it opens. */

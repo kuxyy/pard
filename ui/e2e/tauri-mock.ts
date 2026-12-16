@@ -396,6 +396,9 @@ export function projectView(
     githubStatus?: string | null;
     url?: string | null;
     repositories?: string[];
+    readme?: string | null;
+    shortDescription?: string | null;
+    views?: ReturnType<typeof githubView>[];
   } = {},
 ) {
   const status = options.status ?? [];
@@ -443,13 +446,33 @@ export function projectView(
     fields_loaded: options.fieldsLoaded ?? true,
     repositories: options.repositories ?? ["kuxyy/pard"],
     url: options.url === undefined ? "https://github.com/users/kuxyy/projects/1" : options.url,
-    readme: null,
-    short_description: null,
-    views: [],
+    readme: options.readme ?? null,
+    short_description: options.shortDescription ?? null,
+    views: options.views ?? [],
     initial_status: options.initialStatus ?? null,
     status_set_by_github: options.statusSetByGithub ?? false,
     github_status: options.githubStatus ?? null,
     write: null,
+  };
+}
+
+/** A Project's GitHub view as `snapshot` and `fetch` return it. */
+export function githubView(
+  number: number,
+  name: string,
+  layout: "Board" | "Table" | "Roadmap",
+  filter = "",
+  sortBy: { field: string; descending: boolean }[] = [],
+) {
+  return {
+    id: `PVTV_${number}`,
+    number,
+    name,
+    layout,
+    filter,
+    group_by: [] as string[],
+    vertical_group_by: layout === "Board" ? ["Status"] : [],
+    sort_by: sortBy,
   };
 }
 

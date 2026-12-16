@@ -64,7 +64,7 @@ const COMPONENTS: Components = {
     </Tooltip>
   ),
 };
-const MARKDOWN: MarkdownSetup = { remarkPlugins: PLUGINS, rehypePlugins: HTML_PLUGINS, components: COMPONENTS };
+export const MARKDOWN: MarkdownSetup = { remarkPlugins: PLUGINS, rehypePlugins: HTML_PLUGINS, components: COMPONENTS };
 
 /**
  * The issue detail, read-only: title, key, state and the Markdown description, with the Project

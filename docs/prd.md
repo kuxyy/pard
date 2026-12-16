@@ -84,6 +84,11 @@ For people coming from Linear: where each concept lives on GitHub. A Linear team
 12. **Documents.** The tree of Markdown files in a chosen folder of each repository (default `docs/`). Opens straight into the rich editor: the Markdown is rendered and edited in place, with headings, lists, tables, code, links and issue mentions (`#123`). The draft is saved to disk on every keystroke; sending it to GitHub makes a commit. Full-text search across all documents.
 13. **Settings.** Sign-in, chosen repositories and Projects, theme (pick, create, duplicate, edit, import), UI font and mono font, sync status and rate-limit usage.
 
+Inside a Project, a tab row under the title holds **Overview**, **Issues** (where a Project opens) and one tab per GitHub view, in GitHub's order:
+
+- **Overview.** The Project's short description, linked repositories, "Open on GitHub" and its `readme`, rendered as Markdown and edited in a text box; the change shows at once, and a refused save shows GitHub's reason. An empty `readme` says the Project has no overview yet.
+- **A view.** The Project's issues through that view: a board view as the board, a table or roadmap view as the list. pard applies free text, `is:open`/`closed`/`issue`/`pr`, `label:`, `assignee:` (with `@me`), `no:assignee`/`label`, `repo:`, the status, priority and cycle fields (`@current`, `@next`, `@previous`), comma lists and `-` to exclude. What it does not apply, including sorting or grouping other than by status, is named in a quiet line above the issues. The list's own filters narrow the view further.
+
 Sources are picked from a list of the repositories and Projects the account can reach, with nothing chosen by default.
 
 The Project is the home of the workflow ([ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md)):
@@ -99,7 +104,7 @@ Sign-in uses GitHub's device flow: the app copies the one-time code to the clipb
 
 The same rich editor serves the issue description, comments and documents.
 
-A sidebar on the left holds the navigation on every signed-in page: Inbox, Pull requests, Releases, Actions and Documents, then All issues and the chosen Projects, each opening its issues and board (its views and documents are not built yet), then Sync now, the palette, Sources, Appearance and Sign out. It also says how the sync is doing: an info button with the details, the first read's progress while it runs, and a card for failed reads and notices. Buttons carry no key labels; their tooltips name the shortcut.
+A sidebar on the left holds the navigation on every signed-in page: Inbox, Pull requests, Releases, Actions and Documents, then All issues and the chosen Projects, each opening its tabs: Overview, Issues and its GitHub views (its repositories' documents are not built yet), then Sync now, the palette, Sources, Appearance and Sign out. It also says how the sync is doing: an info button with the details, the first read's progress while it runs, and a card for failed reads and notices. Buttons carry no key labels; their tooltips name the shortcut.
 
 ## Keyboard
 
@@ -107,11 +112,12 @@ Single-letter keys, following the conventions keyboard-driven issue trackers alr
 
 - `C` creates, `E` edits, `Enter` opens, `Esc` goes back. `Shift+C` closes the open issue, or reopens a closed one.
 - `J`/`K` or arrows move the focus.
+- On a Project's tab row, left and right arrows open the previous or next tab (wrapping around), `Home` and `End` the first and last. On the Overview, `E` edits the `readme`: `Ctrl+Enter` (`Cmd+Enter` on macOS) saves and `Esc` cancels, asking first when text would be dropped. `C` still creates.
 - `S` changes status, `P` changes priority, `L` changes labels, `A` assigns.
 - A right click, `Shift+F10` or the menu key opens the context menu of an issue in the list or on the board: status, priority, open on GitHub, copy the link or the number, for the row or the selection. On a pull request row it offers request reviewer (open pull requests only), open on GitHub, copy the link or the branch name.
 - On a new issue GitHub refused, `Enter` opens it in the new-issue form again, with GitHub's reason, to correct and create; `Delete` discards it, after asking.
 - `R` writes a comment on the open issue. In a text box, `Ctrl+Enter` (`Cmd+Enter` on macOS) sends and `Esc` leaves, keeping the draft.
-- `G I` or `G L` opens the list, `G B` the board (both in the open scope: a Project or All issues), `G P` pull requests, `G R` Releases, `G A` Actions, `G S` Sources and `G N` the Inbox. Switching between list and board keeps filters, selection and focus.
+- `G I` or `G L` opens the list, `G B` the board (both in the open scope: a Project, on its Issues tab, or All issues), `G P` pull requests, `G R` Releases, `G A` Actions, `G S` Sources and `G N` the Inbox. Switching between list and board keeps filters, selection and focus.
 - In the Inbox, `E` marks done (sending `DELETE` to GitHub for remote threads, or dismissing local alerts), `X` toggles selection for bulk actions, `U` marks read, `H` snoozes (in 1 hour, tomorrow or next Monday), `M` mutes, `Z` undoes the last snooze or mute and `Shift+H` shows what is hidden, where `H` and `M` bring it back. `Enter` opens the row's target: an issue, a PR (a check alert lands on its checks), a run on the Actions screen at the attempt the alert names, or a release. When the target is not in pard, focus stays on the row and the app says why.
 - On the board, left and right arrows navigate columns. `[` and `]` or Shift with a horizontal arrow move a card to an adjacent status. Dragging a selected card moves the selection.
 - `/` focuses search, `Ctrl+K` opens the palette.

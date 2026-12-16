@@ -6,7 +6,7 @@ import { chips, keyText } from "../shortcuts/registry.ts";
 import { ALL_ISSUES, ALL_ISSUES_TITLE, type Scope } from "./scope.ts";
 
 /** Which screen is currently visible behind the palette. */
-export type PaletteScreen = "list" | "detail" | "sources" | "board";
+export type PaletteScreen = "list" | "detail" | "sources" | "board" | "overview";
 
 /** Whether a property action applies to one issue or the current bulk selection. */
 export type ActionTarget =
