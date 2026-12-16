@@ -89,6 +89,8 @@ pub struct AvailableProjectView {
     pub title: String,
     pub owner: String,
     pub closed: bool,
+    /// The first 20 repositories linked to it, `owner/name`.
+    pub repositories: Vec<String>,
 }
 
 /// Everything the sources picker offers. Nothing is chosen by default.
@@ -1154,6 +1156,7 @@ async fn available_sources(state: State<'_, App>) -> Result<AvailableView, Strin
                 title: p.title,
                 owner: p.owner,
                 closed: p.closed,
+                repositories: p.repositories.iter().map(RepoRef::full_name).collect(),
             })
             .collect(),
     })

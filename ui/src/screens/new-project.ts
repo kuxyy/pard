@@ -2,6 +2,8 @@
 
 import type { SourcesView } from "../ipc/bindings.ts";
 import type { Project } from "../store/store.ts";
+import type { RepoChoice } from "./repo-projects.ts";
+import { projectKey } from "./sources-list.ts";
 
 /** The prefix of every id pard gives something GitHub has not made yet (ADR-0005). */
 const TEMPORARY = "new-";
@@ -34,6 +36,34 @@ export function withCreatedProject(sources: SourcesView, temporaryId: string, no
     projects: sources.projects
       .filter((p) => p.id !== nodeId)
       .map((p) => (p.id === temporaryId ? { ...p, id: nodeId } : p)),
+  };
+}
+
+/** What the sources picker holds under Projects' ids. */
+export interface PickedProjects {
+  /** The checked keys (`sources-list.ts`). */
+  chosen: ReadonlySet<string>;
+  /** The titles of the Projects a Save created, by id. */
+  made: ReadonlyMap<string, string>;
+  choices: ReadonlyMap<string, RepoChoice>;
+}
+
+/**
+ * `picked` with every Project GitHub confirmed (`renames`: temporary id to GitHub's) under its
+ * real id, so saving again keeps it rather than the temporary one.
+ */
+export function renamePicked(picked: PickedProjects, renames: ReadonlyMap<string, string>): PickedProjects {
+  const id = (value: string) => renames.get(value) ?? value;
+  const keys = new Map([...renames].map(([from, to]) => [projectKey(from), projectKey(to)]));
+  return {
+    chosen: new Set([...picked.chosen].map((key) => keys.get(key) ?? key)),
+    made: new Map([...picked.made].map(([project, title]) => [id(project), title])),
+    choices: new Map(
+      [...picked.choices].map(([repo, choice]) => [
+        repo,
+        choice.target === undefined ? choice : { ...choice, target: id(choice.target) },
+      ]),
+    ),
   };
 }
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ProjectGithubView } from "../ipc/bindings.ts";
 import type { ListIssue } from "./issue-list.ts";
-import { viewFilter, viewNote, type ViewContext } from "./view-filter.ts";
+import { localDay, viewFilter, viewNote, type ViewContext } from "./view-filter.ts";
 
 const CONTEXT: ViewContext = {
   statusField: "Stage",
@@ -173,4 +173,24 @@ test("sorting and grouping other than by status are reported", () => {
   );
   assert.deepEqual(made.unsupported, ["group by Assignees", "sort by Title"]);
   assert.equal(viewNote(viewFilter(view("is:open"), CONTEXT)), null);
+});
+
+test("comparisons and ranges on a field are reported, not matched as a value", () => {
+  for (const term of [
+    "sprint-cycle:>@current",
+    "prioridade:>Low",
+    "prioridade:<=Alta",
+    'sprint-cycle:"Sprint 1".."Sprint 3"',
+    "stage:1..3",
+  ]) {
+    const made = viewFilter(view(term), CONTEXT);
+    assert.deepEqual(made.unsupported, [term], term);
+    assert.equal(ISSUES.filter(made.matches).length, ISSUES.length, term);
+    assert.equal(viewNote(made), `pard does not apply: ${term}`);
+  }
+});
+
+test("today is the user's local day", () => {
+  assert.equal(localDay(new Date(2026, 0, 5, 23, 59)), "2026-01-05");
+  assert.equal(localDay(new Date(2026, 0, 6, 0, 0)), "2026-01-06");
 });

@@ -127,7 +127,12 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       setScreen({ name: "signed-out", problem: auth.problem ?? null });
     }
   });
-  useEvent(events.syncStatus, (last) => setFeed((f) => ({ ...f, last })));
+  // Every failed read since sign-in: a Project whose read failed is not waited for.
+  const [failedReads, setFailedReads] = useState<ReadonlySet<string>>(new Set());
+  useEvent(events.syncStatus, (last) => {
+    setFeed((f) => ({ ...f, last }));
+    if (last.failures.length > 0) setFailedReads((all) => new Set([...all, ...last.failures]));
+  });
   useEvent(events.initialReadProgress, (p) => setFeed((f) => ({ ...f, initial: p.reads })));
   useEvent(events.changed, (c) => setFeed((f) => ({ ...f, changedIds: f.changedIds + c.ids.length })));
 
@@ -283,6 +288,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     setPalette(false);
     setAttempt((n) => n + 1);
     setFeed(EMPTY_FEED);
+    setFailedReads(new Set());
     setScreen({ name: "signed-out", problem: null });
   };
 
@@ -316,7 +322,10 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   const unlinked =
     screen.name === "sources"
       ? []
-      : unlinkedRepos(screen.current.repos, chosenProjects(screen.current.projects, store.store.projects));
+      : unlinkedRepos(
+          screen.current.repos,
+          chosenProjects(screen.current.projects, store.store.projects, { failures: failedReads }),
+        );
   if (createdProject !== undefined) {
     const hint = projectHint(createdProject, store.store.projects.get(createdProject.id));
     const settled = hint.kind === "created" || hint.kind === "refused";

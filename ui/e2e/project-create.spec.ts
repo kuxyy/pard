@@ -15,7 +15,7 @@ const AVAILABLE = {
     { full_name: "kuxyy/pard", private: false, archived: false },
     { full_name: "kuxyy/notes", private: true, archived: false },
   ],
-  projects: [{ id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false }],
+  projects: [{ id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false, repositories: [] }],
 };
 
 function signedIn(page: Page, sources: unknown, extra: Record<string, unknown> = {}) {
@@ -224,7 +224,7 @@ test("a field a chosen Project lacks is added only when asked, by click or keybo
     page,
     { repos: [], projects: [{ id: "PVT_plain", title: "Planning" }] },
     {
-      available_sources: { repos: [], projects: [{ id: "PVT_plain", title: "Planning", owner: "kuxyy", closed: false }] },
+      available_sources: { repos: [], projects: [{ id: "PVT_plain", title: "Planning", owner: "kuxyy", closed: false, repositories: [] }] },
       snapshot: { issues: [], project_items: [], projects: [PLAIN] },
     },
   );
@@ -277,7 +277,7 @@ test("auto-add has no switch: the note under the mapping line links GitHub's Wor
     page,
     { repos: [], projects: [{ id: "PVT_plain", title: "Planning" }] },
     {
-      available_sources: { repos: [], projects: [{ id: "PVT_plain", title: "Planning", owner: "kuxyy", closed: false }] },
+      available_sources: { repos: [], projects: [{ id: "PVT_plain", title: "Planning", owner: "kuxyy", closed: false, repositories: [] }] },
       snapshot: { issues: [], project_items: [], projects: [PLAIN] },
     },
   );
@@ -316,7 +316,7 @@ test("the initial status for new issues is chosen per Project from its mapping l
     page,
     { repos: [], projects: [{ id: "PVT_plan", title: "Planning" }] },
     {
-      available_sources: { repos: [], projects: [{ id: "PVT_plan", title: "Planning", owner: "kuxyy", closed: false }] },
+      available_sources: { repos: [], projects: [{ id: "PVT_plan", title: "Planning", owner: "kuxyy", closed: false, repositories: [] }] },
       snapshot: { issues: [], project_items: [], projects: [plan] },
     },
   );
@@ -385,7 +385,7 @@ test("while GitHub's Item added to project is on, the initial status is GitHub's
     page,
     { repos: [], projects: [{ id: "PVT_plan", title: "Planning" }] },
     {
-      available_sources: { repos: [], projects: [{ id: "PVT_plan", title: "Planning", owner: "kuxyy", closed: false }] },
+      available_sources: { repos: [], projects: [{ id: "PVT_plan", title: "Planning", owner: "kuxyy", closed: false, repositories: [] }] },
       snapshot: { issues: [], project_items: [], projects: [plan] },
     },
   );
@@ -415,7 +415,7 @@ test("a Project whose page is not known yet has no link to GitHub", async ({ pag
     page,
     { repos: [], projects: [{ id: "PVT_plain", title: "Planning" }] },
     {
-      available_sources: { repos: [], projects: [{ id: "PVT_plain", title: "Planning", owner: "kuxyy", closed: false }] },
+      available_sources: { repos: [], projects: [{ id: "PVT_plain", title: "Planning", owner: "kuxyy", closed: false, repositories: [] }] },
       snapshot: { issues: [], project_items: [], projects: [unknown] },
     },
   );
@@ -441,7 +441,7 @@ test("GitHub's workflows are read again when Sources opens and from Refresh work
     page,
     { repos: [], projects: [{ id: "PVT_plan", title: "Planning" }] },
     {
-      available_sources: { repos: [], projects: [{ id: "PVT_plan", title: "Planning", owner: "kuxyy", closed: false }] },
+      available_sources: { repos: [], projects: [{ id: "PVT_plan", title: "Planning", owner: "kuxyy", closed: false, repositories: [] }] },
       snapshot: { issues: [], project_items: [], projects: [plan] },
     },
   );
@@ -481,4 +481,62 @@ test("GitHub's workflows are read again when Sources opens and from Refresh work
   await answer(page, "refresh_project_workflows", failure("the engine is closed"));
   await refresh.click();
   await expect(page.getByRole("alert")).toHaveText("the engine is closed");
+});
+
+// The audit's two ways to double a Project: one the picker already links, and a retried Save
+// after GitHub confirmed the new Project.
+test("a checked Project that links a repository takes it; a retried Save keeps the created one", async ({ page }) => {
+  await signedIn(
+    page,
+    { repos: [], projects: [] },
+    {
+      available_sources: {
+        repos: AVAILABLE.repos,
+        projects: [
+          { id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false, repositories: ["kuxyy/notes"] },
+          { id: "PVT_other", title: "Planning", owner: "kuxyy", closed: false, repositories: [] },
+        ],
+      },
+      create_project: null,
+      link_repository: failure("GitHub said no"),
+    },
+  );
+  await page.goto("/");
+  await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
+  await option(page, "Roadmap").click();
+  await option(page, "kuxyy/notes").click();
+  await expect(page.getByRole("group", { name: "Project of kuxyy/notes" })).toHaveText("Project: Roadmap");
+  await option(page, "kuxyy/pard").click();
+  await option(page, "Planning").click();
+  await save(page).click();
+  await expect(page.getByRole("heading", { name: "Sources" })).toHaveCount(0);
+  expect((await calls(page, "create_project")).map((c) => c.args)).toEqual([
+    { temporaryId: temporary, title: "pard", repos: ["kuxyy/pard"] },
+  ]);
+  expect(await calls(page, "link_repository")).toHaveLength(0);
+});
+
+test("a retried Save after a failed link keeps the Project GitHub confirmed", async ({ page }) => {
+  await signedIn(page, { repos: [], projects: [] }, { link_repository: failure("GitHub said no") });
+  await page.goto("/");
+  await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
+  await option(page, "kuxyy/pard").click();
+  await option(page, "kuxyy/notes").click();
+  await option(page, "Roadmap").click();
+  await pickOption(projectOf(page, "kuxyy/notes"), "Roadmap");
+  await save(page).click();
+  await expect(page.getByRole("alert")).toContainText("a repository was not linked");
+  const temporaryId = ((await calls(page, "create_project"))[0]?.args as { temporaryId: string }).temporaryId;
+
+  await emit(page, "project-created", {
+    temporary_id: temporaryId,
+    node_id: "PVT_new",
+    url: "https://github.com/users/kuxyy/projects/12",
+  });
+  await answer(page, "link_repository", null);
+  await save(page).click();
+  await expect(page.getByRole("heading", { name: "Sources" })).toHaveCount(0);
+  const saved = (await calls(page, "set_sources")).at(-1)?.args as { sources: { projects: { id: string }[] } };
+  expect(saved.sources.projects.map((p) => p.id).sort()).toEqual(["PVT_new", "PVT_roadmap"]);
+  expect(await calls(page, "create_project")).toHaveLength(1);
 });

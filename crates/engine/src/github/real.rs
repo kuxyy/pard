@@ -1135,8 +1135,10 @@ fn links_page(repository: LinksRepository) -> LinksPage {
 }
 
 /// What the user can sync: repositories they own, collaborate on or reach through an
-/// organization, most recently pushed first; their Projects and their organizations' Projects.
-/// Measured on 2026-12-10: 1 point.
+/// organization, most recently pushed first; their Projects and their organizations' Projects,
+/// each with up to 20 linked repositories (the sources picker's plan). The first page was 1 point
+/// without those (measured on 2026-12-10); with them GitHub's formula gives up to 5 (473
+/// connections / 100), not measured live. Later pages stay at 1.
 pub(crate) const AVAILABLE_QUERY: &str = "query($after: String, $first_page: Boolean!) {
   viewer {
     repositories(first: 100, after: $after,
@@ -1147,9 +1149,13 @@ pub(crate) const AVAILABLE_QUERY: &str = "query($after: String, $first_page: Boo
       nodes { nameWithOwner isPrivate isArchived }
     }
     login
-    projectsV2(first: 50) @include(if: $first_page) { nodes { id title closed } }
+    projectsV2(first: 50) @include(if: $first_page) {
+      nodes { id title closed repositories(first: 20) { nodes { nameWithOwner } } }
+    }
     organizations(first: 20) @include(if: $first_page) {
-      nodes { login projectsV2(first: 20) { nodes { id title closed } } }
+      nodes { login projectsV2(first: 20) {
+        nodes { id title closed repositories(first: 20) { nodes { nameWithOwner } } }
+      } }
     }
   }
   rateLimit { cost }
@@ -1196,6 +1202,18 @@ struct ProjectSummary {
     id: String,
     title: String,
     closed: bool,
+    repositories: LinkedRepos,
+}
+
+#[derive(Deserialize)]
+struct LinkedRepos {
+    nodes: Vec<Option<LinkedRepo>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkedRepo {
+    name_with_owner: String,
 }
 
 #[derive(Deserialize)]
@@ -1223,6 +1241,16 @@ pub(crate) fn parse_available(body: &str) -> Result<Metered<AvailablePage>, Gith
                 title: p.title,
                 owner: owner.to_string(),
                 closed: p.closed,
+                repositories: p
+                    .repositories
+                    .nodes
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| {
+                        let (owner, name) = r.name_with_owner.split_once('/')?;
+                        Some(RepoRef::new(owner, name))
+                    })
+                    .collect(),
             })
             .collect()
     };
@@ -4349,9 +4377,10 @@ mod tests {
           "repositories":{"pageInfo":{"hasNextPage":true,"endCursor":"R1"},"nodes":[
             {"nameWithOwner":"kuxyy/pard","isPrivate":true,"isArchived":false},
             {"nameWithOwner":"acme/old","isPrivate":false,"isArchived":true}]},
-          "projectsV2":{"nodes":[{"id":"PVT_1","title":"teste marco 0","closed":false}]},
+          "projectsV2":{"nodes":[{"id":"PVT_1","title":"teste marco 0","closed":false,
+            "repositories":{"nodes":[{"nameWithOwner":"kuxyy/pard"},null]}}]},
           "organizations":{"nodes":[{"login":"acme","projectsV2":{"nodes":[
-            {"id":"PVT_9","title":"Roadmap","closed":true}]}}]}},
+            {"id":"PVT_9","title":"Roadmap","closed":true,"repositories":{"nodes":[]}}]}}]}},
           "rateLimit":{"cost":1}}}"#;
         let page = parse_available(body).unwrap();
         assert_eq!(page.usage, Usage::graphql(1));
@@ -4372,6 +4401,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("kuxyy", "teste marco 0"), ("acme", "Roadmap")]
         );
+        assert_eq!(
+            page.value.projects[0].repositories,
+            [RepoRef::new("kuxyy", "pard")]
+        );
+        assert!(page.value.projects[1].repositories.is_empty());
+        assert!(AVAILABLE_QUERY.contains("repositories(first: 20) { nodes { nameWithOwner } }"));
 
         // Later pages carry no Projects.
         let later = r#"{"data":{"viewer":{"login":"kuxyy",

@@ -22,7 +22,7 @@ const APP_INFO = { name: "pard", header: "less noise. more progress.", version: 
 
 const AVAILABLE = {
   repos: [{ full_name: "kuxyy/pard", private: false, archived: false }],
-  projects: [{ id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false }],
+  projects: [{ id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false, repositories: [] }],
 };
 
 /** The chosen Projects as `sources` answers them: ids with the titles they were chosen with. */

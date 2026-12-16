@@ -30,7 +30,7 @@ import { openTab, projectTabs, type TabId } from "./project-tabs.ts";
 import { PANEL_ID, ProjectTabs, tabElementId } from "./ProjectTabs.tsx";
 import { ProjectOverview } from "./ProjectOverview.tsx";
 import { readmeText, withReadme } from "./overview.ts";
-import { viewFilter, viewNote } from "./view-filter.ts";
+import { localDay, viewFilter, viewNote } from "./view-filter.ts";
 import { mappedFields } from "./issue-list.ts";
 import { bulkStatePlan, cannotWrite, textChange, withBulkState, withText } from "./issue-edit.ts";
 import { ConfirmDiscard, NewIssue } from "./NewIssue.tsx";
@@ -263,7 +263,7 @@ export function Main({
   const tabs = useMemo(() => projectTabs(project?.views ?? []), [project]);
   const activeTab = tabbed ? openTab(tab, tabs) : "issues";
   const githubView = tabs.find((t) => t.id === activeTab)?.view ?? null;
-  const [today] = useState(localDay);
+  const today = useToday();
   const shownView = useMemo(() => {
     if (githubView === null) return null;
     const fields = mappedFields(project);
@@ -668,11 +668,22 @@ export function Main({
   );
 }
 
-/** Today where the user is, as `YYYY-MM-DD`. */
-function localDay(): string {
-  const now = new Date();
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+/**
+ * Today, kept current across midnight: looked at again when the window gets the focus and once a
+ * minute (a sync that finds nothing tells the UI nothing). An unchanged day renders nothing.
+ */
+function useToday(): string {
+  const [today, setToday] = useState(() => localDay());
+  useEffect(() => {
+    const look = () => setToday(localDay());
+    const timer = setInterval(look, 60_000);
+    window.addEventListener("focus", look);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", look);
+    };
+  }, []);
+  return today;
 }
 
 /** An open status or priority menu, or the note shown instead, and where it opens. */

@@ -82,6 +82,12 @@ function terms(filter: string): Term[] {
   });
 }
 
+/** `now`'s day where the user is, as `YYYY-MM-DD`: `ViewContext.today`. */
+export function localDay(now: Date = new Date()): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
 /** A day `YYYY-MM-DD` moved by `days`, as text that sorts like a date. */
 function addDays(day: string, days: number): string {
   return new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
@@ -141,6 +147,9 @@ function testOf(term: Term, context: ViewContext): Test | null {
     case "repo":
       return (i) => wanted.includes(lower(i.issue.repo));
   }
+  // pard compares no Project field (`priority:>Low`) and reads no range (`1..3`): read as a
+  // value, either would match nothing without a word.
+  if (values.some((v) => /[<>]|\.\./.test(v))) return null;
   const named = (field: string | null) => field !== null && fieldKey(field) === key;
   if (context.statusField !== null && (key === "status" || named(context.statusField))) {
     return among(values, (i) => i.status);
