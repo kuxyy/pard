@@ -441,7 +441,7 @@ test("release rows read short dates, actions keep their gap, Esc is hinted where
   expect(target.y).toBeGreaterThan(tag.y + tag.height);
 
   // Esc dismisses the preview first: the hint sits on Dismiss, then back on Close.
-  const close = page.getByRole("button", { name: /^Close/ });
+  const close = page.getByRole("main").getByRole("button", { name: /^Close/ });
   await expectHint(page, close, "CloseEsc");
   await page.keyboard.press("n");
   const dismiss = page.getByRole("button", { name: /^Dismiss/ });
