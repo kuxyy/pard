@@ -319,7 +319,7 @@ export function IssueList({
   const menus = useMemo(() => facets(issues, scopedProjects), [issues, scopedProjects]);
   const shown = useMemo(() => filterIssues(issues, filters), [issues, filters]);
   const ambiguous = useMemo(() => ambiguousRepos(issues), [issues]);
-  const showProjectOrigin = projects.length > 1 && filters.project === null;
+  const showProjectOrigin = workflowProject === undefined && projects.length > 1 && filters.project === null;
   const numberChars = useMemo(() => numberWidth(issues), [issues]);
   const rows = useMemo(() => buildRows(shown, scopedProjects, collapsed), [shown, scopedProjects, collapsed]);
   const linkedPrs = useMemo(() => linkedPrsByIssue(store.pullRequests), [store.pullRequests]);
@@ -1054,6 +1054,7 @@ export function IssueList({
                     selecting={selectedKeys.length > 0}
                     disambiguateRepo={ambiguous.has(row.item.issue.repo)}
                     showProjectOrigin={showProjectOrigin}
+                    inProject={workflowProject !== undefined}
                     date={shortDate(row.item.issue.updated_at, now)}
                     priorityIcons={priorityIcons}
                     onFocus={() => {
@@ -1245,6 +1246,8 @@ interface RowProps {
   selecting: boolean;
   disambiguateRepo: boolean;
   showProjectOrigin: boolean;
+  /** A Project is open: every row is in it, so no row names it. */
+  inProject: boolean;
   date: string;
   priorityIcons: PriorityIconsView;
   onFocus: () => void;
@@ -1269,6 +1272,7 @@ function IssueRow({
   selecting,
   disambiguateRepo,
   showProjectOrigin,
+  inProject,
   date,
   priorityIcons,
   onFocus,
@@ -1356,7 +1360,8 @@ function IssueRow({
             <RowPills
               labels={issue.labels}
               prs={prs}
-              projectTitle={item.projectTitle}
+              // Inside a Project every row is in it: the pill would repeat the title row.
+              projectTitle={inProject ? null : item.projectTitle}
               showProjectOrigin={showProjectOrigin}
             />
             {note !== null && <Tooltip label={note.text}>

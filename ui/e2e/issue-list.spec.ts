@@ -6,6 +6,7 @@ import {
   issueView,
   itemView,
   mockIpc,
+  openAllIssues,
   projectView,
   snap,
   ROADMAP,
@@ -449,6 +450,8 @@ test("a row shows priority, key, status, title, labels, linked PR, Project, assi
 }) => {
   await withSnapshot(page, COLUMNS);
   await page.goto("/");
+  // Rows name their Project only across Projects.
+  await openAllIssues(page);
   const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
   await expect(row).toBeVisible();
 
@@ -531,6 +534,8 @@ test("a merged linked PR is drawn in the purple token, a closed one in the dange
 test("stacked labels spread over the title while hovered, without moving it, and close again", async ({ page }) => {
   await withSnapshot(page, COLUMNS);
   await page.goto("/");
+  // Rows name their Project only across Projects.
+  await openAllIssues(page);
   const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
   const group = row.locator(".row-labels");
   const pills = group.locator(".row-label-stack .row-pill");

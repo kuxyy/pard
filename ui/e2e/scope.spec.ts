@@ -80,6 +80,8 @@ test("the sidebar lists the Projects, and clicking one scopes the list and the b
   await expect(title(page)).toHaveText("App");
   await expect.poll(() => shown(page, ".issue-row")).toEqual(APP_KEYS);
   await expect(page.getByRole("combobox", { name: "Filter by project" })).toHaveCount(0);
+  // Every row is in the open Project: no row repeats its name.
+  await expect(page.locator(".issue-row .row-project")).toHaveCount(0);
   await snap(page, "test-results/scope-project-list.png");
   await snap(page, "test-results/scope-sidebar.png");
 
@@ -118,6 +120,8 @@ test("All issues shows everything, and switching scope drops the filters and the
   await expect(page.locator(".selection-count")).toHaveCount(0);
   await expect(page.getByRole("combobox", { name: "Filter by project" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Filter by repository" })).toHaveCount(0);
+  // Across Projects, a row names its Project again.
+  await expect(page.locator(".issue-row .row-project").first()).toBeVisible();
 });
 
 test("a Project of several repositories filters by repository", async ({ page }) => {
