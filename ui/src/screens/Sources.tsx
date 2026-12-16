@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import {
   commands,
   type AvailableView,
-  type InitialReadView,
   type ProjectMappingView_Serialize,
   type SourcesView,
 } from "../ipc/bindings.ts";
@@ -19,12 +18,10 @@ import {
   type SourceItem,
 } from "./sources-list.ts";
 import {
-  addIssuesLabel,
   checkedRepos,
   createByDefault,
   defaultProjectTitle,
   newProjectId,
-  openIssueCount,
   withNewProject,
   workflowsUrl,
   type CreatedProject,
@@ -51,8 +48,6 @@ interface Props {
   initial: SourcesView;
   /** The chosen Projects' fields and mapping, for the line under each one. */
   store: Store;
-  /** Each source's first read, to know whether the open issues can be counted yet. */
-  reads: readonly InitialReadView[];
   /** Saved; with the Project created for the chosen repositories, if one was. */
   onSaved: (sources: SourcesView, created: CreatedProject | null) => void;
   /** Null on the first run, when there is nothing to go back to. */
@@ -67,14 +62,14 @@ interface Props {
  * With a repository checked, the same step offers to create a Project for the chosen
  * repositories (ADR-0011 decision 2): checked only on the first setup and while no Project is
  * checked, unchecked for good once repositories were saved without a Project, never required,
- * with an editable title and, checked too, the open issues of those repositories. `Tab` reaches
- * it from the list; `Esc` in it gives the keys back to the list.
+ * with an editable title; the open issues of those repositories go into it. `Tab` reaches it
+ * from the list; `Esc` in it gives the keys back to the list.
  *
- * Under each chosen Project, its mapping line ends with pard's auto-add for it (ADR-0011
- * decision 6), on or off, and a note under it tells pard's auto-add from GitHub's, with a link to
- * the Project's Workflows page (decision 8 as the owner narrowed it on 2026-12-11).
+ * Under each chosen Project, its mapping line and a note that tells pard's auto-add, always on
+ * (ADR-0011 decision 6), from GitHub's, with a link to the Project's Workflows page (decision 8
+ * as the owner narrowed it on 2026-12-11).
  */
-export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
+export function Sources({ initial, store, onSaved, onBack }: Props) {
   const [load, setLoad] = useState<Load>({ name: "loading" });
   const [chosen, setChosen] = useState<Set<string>>(() => chosenKeys(initial));
   const [query, setQuery] = useState("");
@@ -85,7 +80,6 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
   // The new Project: `null` until the user touches it, then what they chose or typed.
   const [createChoice, setCreateChoice] = useState<boolean | null>(null);
   const [titleChoice, setTitleChoice] = useState<string | null>(null);
-  const [addIssues, setAddIssues] = useState(true);
   // What the engine remembers about creating a Project; `null` until it answers.
   const [createChecked, setCreateChecked] = useState<boolean | null>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -147,7 +141,6 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
   const offerCreate = repos.length > 0;
   const create = offerCreate && (createChoice ?? createByDefault(initial, chosen, createChecked));
   const title = titleChoice ?? defaultProjectTitle(repos);
-  const issueCount = openIssueCount(store, repos, initial, reads);
 
   const save = async () => {
     if (saving && saving.problem === null) return;
@@ -172,7 +165,7 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
     const id = newProjectId();
     const name = title.trim();
     try {
-      await commands.createProject(id, name, repos, addIssues);
+      await commands.createProject(id, name, repos);
     } catch (e) {
       setSaving({ problem: `Sources saved; the Project was not created: ${problemText(e)}` });
       return;
@@ -196,21 +189,6 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
   const addField = (project: Project, role: AddableRole) => {
     setMappingProblem(null);
     commands.addProjectField(project.id, ADDED_FIELD[role]).catch((e: unknown) => setMappingProblem(problemText(e)));
-  };
-
-  // Turned on or off at once on screen, until the engine's `changed` brings the Project back.
-  const [autoAdd, setAutoAdd] = useState<ReadonlyMap<string, { base: Project; on: boolean }>>(new Map());
-  const toggleAutoAdd = (project: Project, on: boolean) => {
-    setMappingProblem(null);
-    setAutoAdd((prev) => new Map(prev).set(project.id, { base: project, on }));
-    commands.setAutoAdd(project.id, on).catch((e: unknown) => {
-      setAutoAdd((prev) => {
-        const next = new Map(prev);
-        next.delete(project.id);
-        return next;
-      });
-      setMappingProblem(problemText(e));
-    });
   };
 
   // Picked at once on screen, until the engine's `changed` brings the Project back.
@@ -362,18 +340,10 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
                   onChange={(e) => setTitleChoice(e.target.value)}
                 />
               </label>
-              <label className="check-row">
-                <input
-                  type="checkbox"
-                  className="checkbox"
-                  checked={addIssues} data-command="Toggle adding open issues"
-                  onChange={(e) => setAddIssues(e.target.checked)}
-                />
-                <span>{addIssuesLabel(issueCount, repos.length)}</span>
-              </label>
               <p className="secondary create-note">
                 With Status, Priority, Cycle and Estimate set up, linked to{" "}
-                {repos.length === 1 ? repos[0] : `${repos.length} repositories`}. Created on GitHub in the background.
+                {repos.length === 1 ? repos[0] : `${repos.length} repositories`}. The open issues go into it. Created on
+                GitHub in the background.
               </p>
             </div>
           )}
@@ -429,16 +399,12 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
 
   function mappingLine(item: SourceItem) {
     const project = projectById(store, item.value);
-    const shown = autoAdd.get(item.value);
     const initialPick = initialStatus.get(item.value);
     return mappingLineFor(
       project,
       picked.get(item.value),
       changeMapping,
       addField,
-      shown !== undefined && shown.base === project ? shown.on : (project?.auto_add ?? true),
-      toggleAutoAdd,
-      repos,
       initialPick !== undefined && initialPick.base === project ? initialPick.optionId : (project?.initial_status ?? null),
       pickInitialStatus,
       openWorkflows,
@@ -493,9 +459,6 @@ function mappingLineFor(
   picked: Picked | undefined,
   onChange: (project: Project, mapping: ProjectMappingView_Serialize) => void,
   onAdd: (project: Project, role: AddableRole) => void,
-  autoAdd: boolean,
-  onAutoAdd: (project: Project, on: boolean) => void,
-  chosenRepos: readonly string[],
   initialStatus: string | null,
   onInitialStatus: (project: Project, optionId: string | null) => void,
   onOpenWorkflows: (project: Project, url: string) => void,
@@ -517,9 +480,6 @@ function mappingLineFor(
       mapping={mapping}
       onChange={(m) => onChange(project, m)}
       onAdd={(role) => onAdd(project, role)}
-      autoAdd={autoAdd}
-      onAutoAdd={(on) => onAutoAdd(project, on)}
-      chosenRepos={chosenRepos}
       initialStatus={initialStatus}
       onInitialStatus={(optionId) => onInitialStatus(project, optionId)}
       onOpenWorkflows={(url) => onOpenWorkflows(project, url)}

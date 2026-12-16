@@ -538,7 +538,7 @@ p {
 
 /*
  * The new Project under the sources list (ADR-0011 decision 2): one checkbox row, and when
- * checked the title field, the open issues checkbox and a short note, indented under its label.
+ * checked the title field and a short note, indented under its label.
  */
 .create-project {
   display: flex;

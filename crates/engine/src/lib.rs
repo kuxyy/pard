@@ -435,17 +435,23 @@ impl Engine {
                 temporary_id,
                 title,
                 repos,
-                add_open_issues,
             } => send::projects::propose_create(
                 &self.storage,
                 send::projects::NewProjectRequest {
                     temporary_id,
                     title,
                     repos,
-                    add_open_issues,
                 },
                 self.clock.now(),
             ),
+            Action::SetProjectReadme { project_id, readme } => {
+                let project = self.chosen_project(&project_id)?;
+                send::projects::propose_readme(&self.storage, &project, readme)
+            }
+            Action::LinkRepository { project_id, repo } => {
+                let project = self.chosen_project(&project_id)?;
+                send::projects::propose_link(&self.storage, &project, repo)
+            }
             Action::AddProjectField { project_id, field } => {
                 let project = self.chosen_project(&project_id)?;
                 send::projects::propose_add_field(&self.storage, &project, field, self.clock.now())
@@ -675,27 +681,6 @@ impl Engine {
                 None
             }
         })
-    }
-
-    /// Turns pard's auto-add on or off for a chosen Project (ADR-0011 decision 6); off also takes
-    /// its queued adds out of the queue. Returns the Project, and the items it no longer adds, as
-    /// changed.
-    pub fn set_auto_add(&self, project_id: &str, on: bool) -> Result<Changed, ActionError> {
-        self.chosen_project(project_id)?;
-        let id = project_id.to_string();
-        let mut changed = self.storage.state.call(move |c| {
-            let tx = c.transaction()?;
-            auto_add::set_on(&tx, &id, on)?;
-            let dropped = if on {
-                Changed::default()
-            } else {
-                auto_add::drop_queued(&tx, std::slice::from_ref(&id))?
-            };
-            tx.commit()?;
-            Ok(dropped)
-        })?;
-        changed.projects.push(project_id.to_string());
-        Ok(changed)
     }
 
     /// Chooses the status option new issues of a chosen Project get (`None`: the Project's
@@ -1546,7 +1531,6 @@ impl Engine {
                         Ok((
                             mapping::load(c, id)?,
                             (
-                                auto_add::is_on(c, id)?,
                                 auto_add::initial_status(c, id)?,
                                 auto_add::github_status(c, id)?,
                             ),
@@ -1560,7 +1544,7 @@ impl Engine {
             .zip(remote)
             .zip(mappings)
             .map(
-                |((id, remote), (stored, (auto_add, initial_status, github_status)))| {
+                |((id, remote), (stored, (initial_status, github_status)))| {
                     let title = titles.get(id).map_or("", String::as_str);
                     let (remote, write) = send::projects::overlay(id, remote, &pending);
                     let status_set_by_github = remote
@@ -1569,7 +1553,6 @@ impl Engine {
                     let mut info =
                         mapping::project_info(id, title, remote, stored.unwrap_or_default());
                     info.write = write;
-                    info.auto_add = auto_add;
                     info.initial_status = initial_status;
                     info.status_set_by_github = status_set_by_github;
                     info.github_status = github_status;

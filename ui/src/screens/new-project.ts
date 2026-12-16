@@ -1,7 +1,7 @@
 // Creating pard's default Project from the sources picker (ADR-0011 decision 2), apart from React.
 
-import type { InitialReadView, SourcesView } from "../ipc/bindings.ts";
-import type { Project, Store } from "../store/store.ts";
+import type { SourcesView } from "../ipc/bindings.ts";
+import type { Project } from "../store/store.ts";
 
 /** The prefix of every id pard gives something GitHub has not made yet (ADR-0005). */
 const TEMPORARY = "new-";
@@ -46,35 +46,6 @@ export function createByDefault(
 /** The repositories checked in the picker, `owner/name`, in the order the picker lists them. */
 export function checkedRepos(chosen: ReadonlySet<string>): string[] {
   return [...chosen].filter((k) => k.startsWith("repo:")).map((k) => k.slice("repo:".length));
-}
-
-/**
- * How many open issues of `repos` the new Project would get now: `null` while some repository
- * was never fully read (newly checked, or its first read still running), so the count would be
- * wrong. The engine adds those issues anyway once the read ends.
- */
-export function openIssueCount(
-  store: Store,
-  repos: readonly string[],
-  initial: SourcesView,
-  reads: readonly InitialReadView[],
-): number | null {
-  const read = repos.every(
-    (r) => initial.repos.includes(r) && !reads.some((x) => x.what === `issues of ${r}` && x.phase !== "Done"),
-  );
-  if (!read) return null;
-  let count = 0;
-  for (const issue of store.issues.values()) {
-    if (issue.state === "Open" && repos.includes(issue.repo) && !issue.node_id.startsWith(TEMPORARY)) count++;
-  }
-  return count;
-}
-
-/** The checkbox's words: with the count once every repository was read. */
-export function addIssuesLabel(count: number | null, repos: number): string {
-  const these = repos === 1 ? "this repository" : "these repositories";
-  if (count === null) return `Add the open issues of ${these}`;
-  return `Add the ${count} open ${count === 1 ? "issue" : "issues"} of ${these}`;
 }
 
 /** The sources after creating `id`: the new Project chosen too, under its temporary id. */

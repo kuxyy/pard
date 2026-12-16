@@ -5,8 +5,7 @@
 //! - **Create pard's default Project** for the chosen repositories: `createProjectV2` with the
 //!   first repository, `updateProjectV2Field` giving `Status` pard's six options,
 //!   `createProjectV2Field` for Priority, Cycle and Estimate, `linkProjectV2ToRepository` for
-//!   each other repository, and, when asked, an `AddToProject` entry per open issue of those
-//!   repositories. All are queued in one `state.db` transaction with the Project's source row and
+//!   each other repository, and an `AddToProject` entry per open issue of those repositories. All are queued in one `state.db` transaction with the Project's source row and
 //!   its mapping, so the Project shows at once as chosen, mapped and pending.
 //! - **Status keeps GitHub's three options by id.** The new Status options are sent with the ids
 //!   of the built-in `Todo`, `In Progress` (renamed `In progress`) and `Done`. Replaced without
@@ -23,6 +22,8 @@
 //!   comments: the viewer's Project with the exact title created after the send, or the
 //!   Project's field with the exact name. About 5 s after the send, then at about 30 s; not found
 //!   twice, it is sent again.
+//! - **Readme and repository link** of a chosen Project: `updateProjectV2` with the new
+//!   `readme`, and `linkProjectV2ToRepository`, each one entry.
 //! - **Adapt an imported Project** (only when asked): add the priority, cycle or estimate field
 //!   it lacks, with pard's options; the mapping points at the new field at once.
 
@@ -39,7 +40,7 @@ use crate::clock::Timestamp;
 use crate::db::{DbError, Storage};
 use crate::github::{
     CreatedProject, CreatedProjectQuery, FieldOptions, Github, GithubError, NewField as NewGhField,
-    NewFieldKind, NewProject, OptionInput, RepositoryLink,
+    NewFieldKind, NewProject, OptionInput, ReadmeChange, RepositoryLink,
 };
 use crate::model::{
     FieldIteration, FieldOption, ItemWrite, NEW_ISSUE_PREFIX, ProjectField, ProjectFieldType,
@@ -155,6 +156,14 @@ pub(crate) struct Link {
     pub(crate) repo: RepoRef,
 }
 
+/// `updateProjectV2(input: { projectId, readme })`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SetReadme {
+    pub(crate) project_id: String,
+    /// The new Markdown; empty clears it.
+    pub(crate) readme: String,
+}
+
 /// A field an imported Project lacks, which pard can add with its own options (ADR-0011
 /// decision 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +237,7 @@ impl Mutation {
             Mutation::SetFieldOptions(o) => Some(&o.project_id),
             Mutation::CreateField(f) => Some(&f.project_id),
             Mutation::LinkRepository(l) => Some(&l.project_id),
+            Mutation::SetProjectReadme(r) => Some(&r.project_id),
             Mutation::AddToProject { project_id, .. }
             | Mutation::SetItemOption { project_id, .. } => Some(project_id),
             _ => None,
@@ -298,6 +308,7 @@ impl Mutation {
                 }
             }
             Mutation::LinkRepository(l) => swap(&mut l.project_id),
+            Mutation::SetProjectReadme(r) => swap(&mut r.project_id),
             Mutation::AddToProject { project_id, .. } => swap(project_id),
             Mutation::SetItemOption {
                 project_id,
@@ -325,6 +336,7 @@ impl Mutation {
                 | Mutation::SetFieldOptions(_)
                 | Mutation::CreateField(_)
                 | Mutation::LinkRepository(_)
+                | Mutation::SetProjectReadme(_)
         )
     }
 }
@@ -335,7 +347,6 @@ pub(crate) struct NewProjectRequest {
     pub(crate) temporary_id: String,
     pub(crate) title: String,
     pub(crate) repos: Vec<RepoRef>,
-    pub(crate) add_open_issues: bool,
 }
 
 fn well_formed(id: &str) -> bool {
@@ -345,6 +356,51 @@ fn well_formed(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Queues the new readme of `project`, a chosen Project: shown at once, sent in the background.
+pub(crate) fn propose_readme(
+    storage: &Storage,
+    project: &ProjectInfo,
+    readme: String,
+) -> Result<Changed, ActionError> {
+    let mutation = Mutation::SetProjectReadme(SetReadme {
+        project_id: project.id.clone(),
+        readme,
+    });
+    enqueue_shape(storage, &project.id, &mutation)
+}
+
+/// Queues linking `repo` to `project`, a chosen Project (ADR-0011 decision 2): the repository
+/// shows at once. A repository already linked is confirmed without a call when sent.
+pub(crate) fn propose_link(
+    storage: &Storage,
+    project: &ProjectInfo,
+    repo: RepoRef,
+) -> Result<Changed, ActionError> {
+    if repo.owner.is_empty() || repo.name.is_empty() {
+        return Err(ActionError::Invalid(format!(
+            "{} is not owner/name",
+            repo.full_name()
+        )));
+    }
+    let mutation = Mutation::LinkRepository(Link {
+        project_id: project.id.clone(),
+        repo,
+    });
+    enqueue_shape(storage, &project.id, &mutation)
+}
+
+fn enqueue_shape(
+    storage: &Storage,
+    project_id: &str,
+    mutation: &Mutation,
+) -> Result<Changed, ActionError> {
+    write_queue::enqueue_all_and(&storage.state, vec![to_payload(mutation)?], |_| Ok(()))?;
+    Ok(Changed {
+        projects: vec![project_id.to_string()],
+        ..Changed::default()
+    })
 }
 
 /// Queues pard's default Project for `request.repos` (ADR-0011 decision 2), with its source and
@@ -358,7 +414,6 @@ pub(crate) fn propose_create(
         temporary_id: id,
         title,
         repos,
-        add_open_issues,
     } = request;
     let title = title.trim().to_string();
     if title.is_empty() {
@@ -437,24 +492,21 @@ pub(crate) fn propose_create(
         ..Changed::default()
     };
     // The adds are auto-add's (`auto_add::adds`): the same temporary item ids, in the background,
-    // dropped like its adds when the issue closes, auto-add is turned off or the Project leaves
-    // the sources. A change the user makes meanwhile goes before them (decision log, 2026-12-11);
+    // dropped like its adds when the issue closes or the Project leaves the sources. A change the
+    // user makes meanwhile goes before them (decision log, 2026-12-11);
     // the chain before them stays the user's. The open issues of a repository pard has not
     // finished reading are added by auto-add once its first read ends, so none is left out.
-    let mut adds = Vec::new();
-    if add_open_issues {
-        let mut read = Vec::new();
-        for repo in &repos {
-            if replica::has_cursor(&storage.cache, issues::READER, repo.full_name())? {
-                read.push(repo.clone());
-            }
+    let mut read = Vec::new();
+    for repo in &repos {
+        if replica::has_cursor(&storage.cache, issues::READER, repo.full_name())? {
+            read.push(repo.clone());
         }
-        let open = open_issues(storage, &read)?;
-        changed.issues.extend(open.iter().cloned());
-        adds = crate::auto_add::adds(&id, &open);
-        for add in &adds {
-            changed.extend(add.changed());
-        }
+    }
+    let open = open_issues(storage, &read)?;
+    changed.issues.extend(open.iter().cloned());
+    let adds = crate::auto_add::adds(&id, &open);
+    for add in &adds {
+        changed.extend(add.changed());
     }
     let user = chain.iter().map(|m| (write_queue::Priority::User, m));
     let background = adds.iter().map(|m| (write_queue::Priority::Background, m));
@@ -467,11 +519,6 @@ pub(crate) fn propose_create(
             "INSERT OR IGNORE INTO source (kind, key, title) VALUES ('project', ?1, ?2)",
             (&id, &title),
         )?;
-        // Leaving the open issues out also leaves pard's auto-add off, which would add them
-        // after the first read (ADR-0011 decision 6); Sources turns it on again.
-        if !add_open_issues {
-            crate::auto_add::set_on(c, &id, false)?;
-        }
         crate::mapping::store(c, &id, &mapping)
     })?;
     Ok(changed)
@@ -614,6 +661,9 @@ pub(crate) fn overlay(
             }],
             // Known once GitHub answers.
             url: String::new(),
+            readme: None,
+            short_description: None,
+            views: vec![],
         },
         (None, None) => return (None, write_of(&own)),
     };
@@ -639,6 +689,9 @@ pub(crate) fn overlay(
             }
             Mutation::LinkRepository(l) if !project.repositories.contains(&l.repo) => {
                 project.repositories.push(l.repo.clone());
+            }
+            Mutation::SetProjectReadme(r) => {
+                project.readme = Some(r.readme.clone()).filter(|r| !r.is_empty());
             }
             _ => {}
         }
@@ -805,6 +858,7 @@ enum Answer {
     Project(CreatedProject),
     Field(ProjectField),
     Linked(RepoRef),
+    Readme(String),
 }
 
 async fn call(
@@ -849,6 +903,13 @@ async fn call(
             })
             .await
             .map(|m| (Answer::Field(m.value), m.usage)),
+        Mutation::SetProjectReadme(r) => github
+            .set_project_readme(ReadmeChange {
+                project_id: r.project_id.clone(),
+                readme: r.readme.clone(),
+            })
+            .await
+            .map(|m| (Answer::Readme(m.value), m.usage)),
         Mutation::LinkRepository(l) => github
             .link_repository(RepositoryLink {
                 project_id: l.project_id.clone(),
@@ -951,6 +1012,13 @@ fn settle(
             };
             confirm(storage, id, response, renames, None, sent)
         }
+        (Mutation::SetProjectReadme(r), Answer::Readme(readme)) => {
+            let response = Response::ReadmeWritten {
+                readme_project: r.project_id.clone(),
+                written_readme: readme,
+            };
+            confirm(storage, id, response, renames, None, sent)
+        }
         _ => write_queue::reject(
             &storage.state,
             id,
@@ -1027,13 +1095,6 @@ const CREATED_KEY: &str = "created_project:";
 /// Hands GitHub's id `to` wherever `state.db` names the temporary `from`: a chosen Project and
 /// its mapping, or a mapped field.
 fn rename_in_state(c: &rusqlite::Connection, from: &str, to: &str) -> rusqlite::Result<()> {
-    c.execute(
-        "UPDATE OR IGNORE preference SET key = ?2 WHERE key = ?1",
-        (
-            format!("{}{from}", crate::auto_add::OFF_KEY),
-            format!("{}{to}", crate::auto_add::OFF_KEY),
-        ),
-    )?;
     c.execute(
         "UPDATE OR IGNORE source SET key = ?2 WHERE kind = 'project' AND key = ?1",
         (from, to),

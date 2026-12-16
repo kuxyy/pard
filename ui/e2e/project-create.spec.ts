@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, projectView, snap } from "./tauri-mock.ts";
+import { answer, calls, emit, EMPTY_SNAPSHOT, failure, mockIpc, projectView, snap } from "./tauri-mock.ts";
 import { expectHint } from "./tooltip.ts";
 import { expectSyncInfo } from "./sync-info.ts";
 
@@ -48,10 +48,11 @@ test("checking a repository offers its Project, created by keyboard with an edit
   await expect(createBox(page)).toHaveAccessibleName("Create a Project for this repository");
   const title = panel.getByRole("textbox", { name: "Project title" });
   await expect(title).toHaveValue("pard");
-  // Never read yet: the count would be wrong, so it is left out.
-  const addIssues = panel.getByRole("checkbox", { name: "Add the open issues of this repository" });
-  await expect(addIssues).toBeChecked();
-  await expect(panel).toContainText("With Status, Priority, Cycle and Estimate set up, linked to kuxyy/pard.");
+  // The open issues always go in (auto-add, ADR-0011 decision 6): nothing to choose.
+  await expect(panel.getByRole("checkbox")).toHaveCount(1);
+  await expect(panel).toContainText(
+    "With Status, Priority, Cycle and Estimate set up, linked to kuxyy/pard. The open issues go into it.",
+  );
   // GitHub's auto-add is never a step: no link to GitHub here.
   await expect(panel).not.toContainText(/workflows|GitHub's auto-add/i);
   await expect(panel.getByRole("button", { name: /↗/ })).toHaveCount(0);
@@ -82,7 +83,6 @@ test("checking a repository offers its Project, created by keyboard with an edit
     temporaryId: expect.stringMatching(/^new-project-[a-z0-9]+-[a-z0-9]+$/) as unknown,
     title: "pard work",
     repos: ["kuxyy/pard"],
-    addOpenIssues: true,
   });
   const hint = page.getByRole("status", { name: "New Project" });
   await expect(hint).toHaveText("Creating the Project “pard work” on GitHub…");
@@ -112,29 +112,6 @@ test("checking a repository offers its Project, created by keyboard with an edit
     { sources: { repos: ["kuxyy/pard"], projects: [{ id: "PVT_new", title: "pard work" }] } },
   ]);
   expect(await calls(page, "create_project")).toHaveLength(1);
-});
-
-test("with every repository read, the open issues are counted; unchecking leaves them out", async ({ page }) => {
-  const closed = { ...issueView(3), state: "Closed" };
-  await signedIn(
-    page,
-    { repos: ["kuxyy/pard"], projects: [] },
-    { snapshot: { issues: [issueView(1), issueView(2), closed], project_items: [], projects: [] } },
-  );
-  await page.goto("/");
-  await expectSyncInfo(page, "3 issues loaded.");
-  await page.keyboard.press("Control+Comma");
-  // Not the first setup: the step comes unchecked, and checking it is enough.
-  await expect(createBox(page)).not.toBeChecked();
-  await createBox(page).check();
-  const addIssues = page.getByRole("checkbox", { name: "Add the 2 open issues of this repository" });
-  await expect(addIssues).toBeChecked();
-  await addIssues.uncheck();
-  await page.keyboard.press("Enter");
-  await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
-  expect((await calls(page, "create_project")).map((c) => (c.args as { addOpenIssues: boolean }).addOpenIssues)).toEqual([
-    false,
-  ]);
 });
 
 test("choosing a Project unchecks the new one; unchecked, nothing is created", async ({ page }) => {
@@ -206,7 +183,7 @@ test("a field a chosen Project lacks is added only when asked, by click or keybo
   await page.keyboard.press("Control+Comma");
   const line = page.getByRole("group", { name: "Fields of Planning" });
   await expect(line).toHaveText(
-    "Status: Status · Priority: not found Add it · Cycle: not found Add it · Estimate: not found Add it · Auto-add: on · Initial status: Project default",
+    "Status: Status · Priority: not found Add it · Cycle: not found Add it · Estimate: not found Add it · Initial status: Project default",
   );
   await snap(page, "test-results/sources-add-field.png");
   await line.getByRole("button", { name: "Add the Priority field" }).click();
@@ -234,7 +211,7 @@ test("a field a chosen Project lacks is added only when asked, by click or keybo
   await answer(page, "fetch", { issues: [], project_items: [], projects: [added] });
   await emit(page, "changed", { entity: "Projects", ids: ["PVT_plain"] });
   await expect(line).toHaveText(
-    "Status: Status · Priority: Priority · Cycle: not found Add it · Estimate: not found Add it · Auto-add: on · Initial status: Project default",
+    "Status: Status · Priority: Priority · Cycle: not found Add it · Estimate: not found Add it · Initial status: Project default",
   );
   await answer(page, "fetch", {
     issues: [],
@@ -271,7 +248,7 @@ test("after repositories were saved without a Project, the first setup comes unc
   expect(await calls(page, "refresh_project_workflows")).toHaveLength(0);
 });
 
-test("auto-add is turned off and on per Project from its mapping line", async ({ page }) => {
+test("auto-add has no switch: the note under the mapping line links GitHub's Workflows page", async ({ page }) => {
   await signedIn(
     page,
     { repos: [], projects: [{ id: "PVT_plain", title: "Planning" }] },
@@ -284,10 +261,8 @@ test("auto-add is turned off and on per Project from its mapping line", async ({
   await expectSyncInfo(page, "Syncing 0 repositories and 1 Project.");
   await page.keyboard.press("Control+Comma");
   const line = page.getByRole("group", { name: "Fields of Planning" });
-  const toggle = line.getByRole("button", { name: "Auto-add: on" });
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  // kuxyy/pard, its only linked repository, is not chosen: auto-add has nothing to read.
-  await expectHint(page, toggle, /pard adds nothing yet: none of this Project's linked repositories \(kuxyy\/pard\) is chosen/);
+  await expect(line).toBeVisible();
+  await expect(line.getByRole("button", { name: /Auto-add/ })).toHaveCount(0);
   // Under the line, pard's auto-add told from GitHub's, with the link to its Workflows page.
   const note = page.getByRole("note", { name: "Auto-add of Planning" });
   await expect(note).toHaveText(
@@ -302,31 +277,6 @@ test("auto-add is turned off and on per Project from its mapping line", async ({
     { projectId: "PVT_plain", url: "https://github.com/users/kuxyy/projects/1/workflows" },
   ]);
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
-  await toggle.click();
-  const off = line.getByRole("button", { name: "Auto-add: off" });
-  await expect(off).toHaveAttribute("aria-pressed", "false");
-  await snap(page, "test-results/sources-auto-add-off.png");
-
-  // By keyboard: the button keeps its Enter, the list does not save.
-  await off.focus();
-  await page.keyboard.press("Enter");
-  await expect(line.getByRole("button", { name: "Auto-add: on" })).toBeFocused();
-  expect((await calls(page, "set_auto_add")).map((c) => c.args)).toEqual([
-    { projectId: "PVT_plain", on: false },
-    { projectId: "PVT_plain", on: true },
-  ]);
-  expect(await calls(page, "set_sources")).toHaveLength(0);
-
-  // A refusal goes back to what it was and says why.
-  await answer(page, "set_auto_add", failure("state.db is locked"));
-  await line.getByRole("button", { name: "Auto-add: on" }).click();
-  await expect(page.getByRole("alert")).toHaveText("state.db is locked");
-  await expect(line.getByRole("button", { name: "Auto-add: on" })).toBeVisible();
-
-  // The engine's Project says what it is.
-  await answer(page, "fetch", { issues: [], project_items: [], projects: [{ ...PLAIN, auto_add: false }] });
-  await emit(page, "changed", { entity: "Projects", ids: ["PVT_plain"] });
-  await expect(line.getByRole("button", { name: "Auto-add: off" })).toBeVisible();
 });
 
 test("the initial status for new issues is chosen per Project from its mapping line", async ({ page }) => {

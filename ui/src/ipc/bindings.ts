@@ -134,11 +134,11 @@ export const commands = {
 	 * Creates pard's default Project, titled `title`, for `repos` (`owner/name`, the first one
 	 * linked at creation): Status with pard's six options, Priority, Cycle and Estimate. It becomes
 	 * a chosen source at once under `temporary_id` (`new-…`), mapped; `projectCreated` tells when it
-	 * has GitHub's id. With `add_open_issues`, the open issues of `repos` go into it, those of a
-	 * repository not read yet once its first read ends. Fails, with nothing queued, for an empty
-	 * title, no repository, or a used or malformed id.
+	 * has GitHub's id. The open issues of `repos` go into it, those of a repository not read yet
+	 * once its first read ends. Fails, with nothing queued, for an empty title, no repository, or a
+	 * used or malformed id.
 	 */
-	createProject: (temporaryId: string, title: string, repos: string[], addOpenIssues: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_project", { temporaryId, title, repos, addOpenIssues }, options),
+	createProject: (temporaryId: string, title: string, repos: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("create_project", { temporaryId, title, repos }, options),
 	/**
 	 * Adds `field` to the chosen Project `project_id`, with pard's options, and maps it at once.
 	 * Fails, with nothing queued, when the Project has such a field or its fields were not read.
@@ -158,11 +158,15 @@ export const commands = {
 	 */
 	refreshProjectWorkflows: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("refresh_project_workflows", { projectId }, options),
 	/**
-	 * Turns pard's auto-add on or off for the chosen Project `project_id` (ADR-0011 decision 6):
-	 * the UI hears it as a `changed` of that Project. Turned on, the next `advance` adds what the
-	 * Project lacks, so the loop wakes.
+	 * Replaces the chosen Project `project_id`'s readme (Markdown; empty clears it). It shows at
+	 * once and is sent in the background; a refusal rolls it back with GitHub's reason.
 	 */
-	setAutoAdd: (projectId: string, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_auto_add", { projectId, on }, options),
+	setProjectReadme: (projectId: string, readme: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_project_readme", { projectId, readme }, options),
+	/**
+	 * Links the repository `repo` (`owner/name`) to the chosen Project `project_id` (ADR-0011
+	 * decision 2). It shows at once; its open issues are then added to the Project.
+	 */
+	linkRepository: (projectId: string, repo: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("link_repository", { projectId, repo }, options),
 	/**
 	 * Chooses the status option new issues of the chosen Project `project_id` get (`null`: the
 	 * Project's default; owner, 2026-12-11): the UI hears it as a `changed` of that Project.
@@ -1262,6 +1266,24 @@ export type ProjectFieldView = {
 	iterations: FieldIterationView[],
 };
 
+/**
+ *  One of a Project's GitHub views (`ProjectV2View`), read from GitHub. Not to be confused with
+ *  `ProjectView`, the Project itself as the UI sees it.
+ */
+export type ProjectGithubView = {
+	id: string,
+	number: number,
+	name: string,
+	layout: ViewLayoutView,
+	/**  GitHub's filter string, empty when the view has none. */
+	filter: string,
+	/**  The fields a table's or roadmap's rows are grouped by, by name. */
+	group_by: string[],
+	/**  The fields a board's columns are, by name. */
+	vertical_group_by: string[],
+	sort_by: ViewSortView[],
+};
+
 /**  A Project item: its issue's field values (Status, Priority, ...) by field name. */
 export type ProjectItemView = ProjectItemView_Serialize | ProjectItemView_Deserialize;
 
@@ -1358,11 +1380,12 @@ export type ProjectView_Deserialize = {
 	 *  at `<url>/workflows`, opened with `open_workflows`.
 	 */
 	url?: string | null,
-	/**
-	 *  Whether pard adds the open issues of its linked repositories to it (ADR-0011 decision
-	 *  6). On unless turned off for this Project.
-	 */
-	auto_add: boolean,
+	/**  Its `readme` (Markdown), once read; `null` when empty. */
+	readme?: string | null,
+	/**  Its one-line description, once read; `null` when empty. */
+	short_description?: string | null,
+	/**  Its GitHub views, in GitHub's order (ADR-0011 decision 9). */
+	views: ProjectGithubView[],
 	/**
 	 *  The status option id new issues get in it, chosen in Sources (`null`: the first option);
 	 *  it applies while "Item added to project" is off (owner, 2026-12-11).
@@ -1409,11 +1432,12 @@ export type ProjectView_Serialize = {
 	 *  at `<url>/workflows`, opened with `open_workflows`.
 	 */
 	url: string | null,
-	/**
-	 *  Whether pard adds the open issues of its linked repositories to it (ADR-0011 decision
-	 *  6). On unless turned off for this Project.
-	 */
-	auto_add: boolean,
+	/**  Its `readme` (Markdown), once read; `null` when empty. */
+	readme: string | null,
+	/**  Its one-line description, once read; `null` when empty. */
+	short_description: string | null,
+	/**  Its GitHub views, in GitHub's order (ADR-0011 decision 9). */
+	views: ProjectGithubView[],
 	/**
 	 *  The status option id new issues get in it, chosen in Sources (`null`: the first option);
 	 *  it applies while "Item added to project" is off (owner, 2026-12-11).
@@ -1864,6 +1888,15 @@ export type UserThemeView_Serialize = {
 	colors: { [key in string]: string },
 	/**  The inputs the theme generator made `colors` from; absent once a color is edited by hand. */
 	generator?: ThemeGeneratorView,
+};
+
+/**  How a Project view draws its items. */
+export type ViewLayoutView = "Board" | "Table" | "Roadmap";
+
+/**  One sort key of a view: a field's name and its direction. */
+export type ViewSortView = {
+	field: string,
+	descending: boolean,
 };
 
 export type WorkflowDispatchSchemaView = WorkflowDispatchSchemaView_Serialize | WorkflowDispatchSchemaView_Deserialize;

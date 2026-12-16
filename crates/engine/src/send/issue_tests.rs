@@ -2,7 +2,7 @@
 //! creating an issue into a Project, with `FakeGithub` and a fake clock (ADR-0005, ADR-0008,
 //! ADR-0011 decision 5, decision log 2026-12-11).
 
-use super::tests::{START, World, field, item_id, open, queue_len, set, world};
+use super::tests::{START, World, field, item_id, open, queue_len, set, world, world_linking};
 use super::{Action, ActionError, FieldRole, LOOKING_UP, NewIssueProject, RefusedCreate};
 use crate::github::GithubError;
 use crate::github::fake::scenario::repo;
@@ -687,7 +687,7 @@ async fn a_new_issue_is_not_changed_before_it_exists() {
 /// The Project's linked repositories come with it, for the new-issue form.
 #[tokio::test]
 async fn a_project_shows_its_linked_repositories() {
-    let w = world(1).await;
+    let w = world_linking(1, vec![repo()]).await;
     let projects = w.engine.snapshot().unwrap().projects;
     assert_eq!(projects[0].repositories, [repo()]);
 }

@@ -10,7 +10,7 @@ use super::{FakeGithub, State};
 use crate::clock::Timestamp;
 use crate::github::{
     CreatedProject, CreatedProjectQuery, FieldOptions, GithubError, Metered, NewField,
-    NewFieldKind, NewProject, RepositoryLink, Usage,
+    NewFieldKind, NewProject, ReadmeChange, RepositoryLink, Usage,
 };
 use crate::model::{
     FieldIteration, FieldOption, ProjectField, ProjectFieldType, RemoteProject, RepoRef,
@@ -118,6 +118,9 @@ impl State {
             })
             .collect(),
             url: url.clone(),
+            readme: None,
+            short_description: None,
+            views: vec![],
         };
         self.project_writes.created.insert(
             id.clone(),
@@ -257,6 +260,25 @@ impl State {
             project.fields.push(field.clone());
         }
         self.answer(field)
+    }
+
+    /// As the real adapter, the layout it remembers takes the readme written, so a later `304`
+    /// items read never brings back the old one.
+    pub(super) fn set_project_readme(
+        &mut self,
+        change: ReadmeChange,
+    ) -> Result<Metered<String>, GithubError> {
+        self.begin_write("set_project_readme")?;
+        let readme = Some(change.readme.clone()).filter(|r| !r.is_empty());
+        let project = self
+            .project_meta
+            .get_mut(&change.project_id)
+            .ok_or_else(|| GithubError::NotFound(change.project_id.clone()))?;
+        project.readme = readme.clone();
+        if let Some(known) = self.known_layouts.get_mut(&change.project_id) {
+            known.readme = readme;
+        }
+        self.answer(change.readme)
     }
 
     pub(super) fn link_repository(

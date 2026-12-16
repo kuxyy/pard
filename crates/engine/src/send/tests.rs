@@ -7,7 +7,7 @@ use super::{Action, ActionError, FieldRole};
 use crate::clock::{FakeClock, Timestamp};
 use crate::github::fake::scenario::{issue, project, project_item, repo, single_select};
 use crate::github::{FakeGithub, GithubError, MUTATION_POINTS, Usage};
-use crate::model::{ItemWrite, ProjectItem, ProjectMapping};
+use crate::model::{ItemWrite, ProjectItem, ProjectMapping, RepoRef};
 use crate::sync::budget::WRITES_PER_MINUTE;
 use crate::{Attention, Changed, Config, Deps, Engine, Entity, Sources};
 
@@ -24,18 +24,28 @@ pub(super) struct World {
 /// Project P with Status and a priority called `Prioridade`. Issues 1 to `issues` are in it,
 /// with Status `Todo` and priority `Baixa`; issue `issues + 1` is not. Everything was read once.
 pub(super) async fn world(issues: u64) -> World {
+    world_linking(issues, vec![]).await
+}
+
+/// [`world`] with P linked to `repositories`.
+pub(super) async fn world_linking(issues: u64, repositories: Vec<RepoRef>) -> World {
     let dir = tempfile::tempdir().unwrap();
     let github = Arc::new(FakeGithub::signed_in("octo"));
     let clock = Arc::new(FakeClock::at(START));
     github.set_clock(clock.clone());
-    github.put_project(project(
+    let mut p = project(
         "P",
         "teste marco 0",
         vec![
             single_select("Status", &["Backlog", "Todo", "In Progress", "Done"]),
             single_select("Prioridade", &["Urgente", "Alta", "Média", "Baixa"]),
         ],
-    ));
+    );
+    // Issue `issues + 1` stays outside P on purpose. With no linked repository, pard's
+    // auto-add, tested in `auto_add`, leaves it there and puts no writes these tests do not
+    // expect.
+    p.repositories = repositories;
+    github.put_project(p);
     for n in 1..=issues + 1 {
         github.put_issue(issue(n, 0));
     }
@@ -52,9 +62,6 @@ pub(super) async fn world(issues: u64) -> World {
         })
         .await
         .unwrap();
-    // Issue `issues + 1` stays outside P on purpose: pard's auto-add, tested in `auto_add`,
-    // would add it and put writes these tests do not expect.
-    engine.set_auto_add("P", false).unwrap();
     let first = engine.advance(Attention::Focused).await;
     assert_eq!(first.failed, []);
     World {

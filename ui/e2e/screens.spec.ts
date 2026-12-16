@@ -431,10 +431,10 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
   await expect(list).toBeFocused();
 
   const pt = page.getByRole("group", { name: "Fields of teste marco 0" });
-  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo · Estimate: not found Add it · Auto-add: on · Initial status: Project default");
+  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo · Estimate: not found Add it · Initial status: Project default");
   const plain = page.getByRole("group", { name: "Fields of Planning" });
   await expect(plain).toHaveText(
-    "Status: Status · Priority: not found Add it · Cycle: not found Add it · Estimate: not found Add it · Auto-add: on · Initial status: Project default",
+    "Status: Status · Priority: not found Add it · Cycle: not found Add it · Estimate: not found Add it · Initial status: Project default",
   );
   const missing = plain.getByRole("button", { name: "Priority: not found" });
   await expectHint(page, missing, /No field plays priority in this Project\..*saving works without it/);
@@ -462,7 +462,7 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
   await expect(menu.getByRole("menuitemradio", { name: "Área" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
-  await expect(pt).toHaveText("Status: Status · Priority: Área · Cycle: Ciclo · Estimate: not found Add it · Auto-add: on · Initial status: Project default");
+  await expect(pt).toHaveText("Status: Status · Priority: Área · Cycle: Ciclo · Estimate: not found Add it · Initial status: Project default");
   expect((await calls(page, "set_project_mapping")).map((c) => c.args)).toEqual([
     {
       projectId: "PVT_pt",
@@ -501,7 +501,7 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
     projects: [{ ...PT, mapping: { ...PT.mapping, priority_field_id: null }, priority_field_name: null }],
   });
   await emit(page, "changed", { entity: "Projects", ids: ["PVT_pt"] });
-  await expect(pt).toHaveText("Status: Status · Priority: not found Add it · Cycle: Ciclo · Estimate: not found Add it · Auto-add: on · Initial status: Project default");
+  await expect(pt).toHaveText("Status: Status · Priority: not found Add it · Cycle: Ciclo · Estimate: not found Add it · Initial status: Project default");
 
   // The list keeps its keys, and Enter saves with every chosen Project's title.
   await page.keyboard.press("Enter");
@@ -540,7 +540,7 @@ test("a mapping the engine refuses is shown and the line goes back to what it wa
   await pt.getByRole("button", { name: "Priority: Prioridade" }).click();
   await page.getByRole("menu", { name: "Priority" }).getByRole("menuitemradio", { name: "None" }).click();
   await expect(page.getByRole("alert")).toHaveText("state.db is locked");
-  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo · Estimate: not found Add it · Auto-add: on · Initial status: Project default");
+  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo · Estimate: not found Add it · Initial status: Project default");
 });
 
 test("a failed fetch keeps the cached list usable and the next successful fetch clears the alert", async ({ page }) => {

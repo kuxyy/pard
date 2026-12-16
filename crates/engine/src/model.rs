@@ -285,6 +285,49 @@ pub struct RemoteProject {
     /// while unknown. Its Workflows page is where GitHub's auto-add is turned on.
     #[serde(default)]
     pub url: String,
+    /// The Project's `readme` (Markdown), its overview page; `None` when empty (ADR-0011
+    /// decision 9).
+    #[serde(default)]
+    pub readme: Option<String>,
+    /// The Project's one-line description; `None` when empty.
+    #[serde(default)]
+    pub short_description: Option<String>,
+    /// The Project's GitHub views, in GitHub's order (ADR-0011 decision 9).
+    #[serde(default)]
+    pub views: Vec<ProjectView>,
+}
+
+/// How a Project view draws its items (`ProjectV2View.layout`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViewLayout {
+    Board,
+    Table,
+    Roadmap,
+}
+
+/// One sort key of a view: a field's name and its direction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewSort {
+    pub field: String,
+    pub descending: bool,
+}
+
+/// One of a Project's GitHub views (`ProjectV2View`): read from GitHub, never stored as pard's
+/// own. Fields are named as the Project names them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectView {
+    /// GraphQL `node_id`.
+    pub id: String,
+    pub number: u64,
+    pub name: String,
+    pub layout: ViewLayout,
+    /// GitHub's filter string, empty when the view has none.
+    pub filter: String,
+    /// A table's or roadmap's rows are grouped by these.
+    pub group_by: Vec<String>,
+    /// A board's columns.
+    pub vertical_group_by: Vec<String>,
+    pub sort_by: Vec<ViewSort>,
 }
 
 /// One of a Project's built-in workflows, as `ProjectV2.workflows` gives it. Turning one on or
@@ -386,9 +429,12 @@ pub struct ProjectInfo {
     pub repositories: Vec<RepoRef>,
     /// Its page on github.com, once read or created.
     pub url: Option<String>,
-    /// Whether pard adds the open issues of the Project's linked repositories to it (ADR-0011
-    /// decision 6). On unless the user turned it off for this Project.
-    pub auto_add: bool,
+    /// The Project's `readme` (Markdown), once read; `None` when empty.
+    pub readme: Option<String>,
+    /// The Project's one-line description, once read; `None` when empty.
+    pub short_description: Option<String>,
+    /// The Project's GitHub views, in GitHub's order.
+    pub views: Vec<ProjectView>,
     /// The status option a new issue gets in this Project, chosen in Sources; it applies while
     /// "Item added to project" is off (owner, 2026-12-11). `None`: the first option.
     pub initial_status: Option<String>,

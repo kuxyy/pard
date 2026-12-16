@@ -202,6 +202,9 @@ fn load(github: &FakeGithub) {
         repositories: (0..REPOS).map(repo).collect(),
         workflows: Vec::new(),
         url: String::new(),
+        readme: None,
+        short_description: None,
+        views: vec![],
     });
     for i in 0..REPOS {
         github.put_repo(repo(i));

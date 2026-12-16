@@ -41,9 +41,9 @@ pub(crate) fn emit_created(app: &AppHandle, changed: &engine::Changed) {
 /// Creates pard's default Project, titled `title`, for `repos` (`owner/name`, the first one
 /// linked at creation): Status with pard's six options, Priority, Cycle and Estimate. It becomes
 /// a chosen source at once under `temporary_id` (`new-…`), mapped; `projectCreated` tells when it
-/// has GitHub's id. With `add_open_issues`, the open issues of `repos` go into it, those of a
-/// repository not read yet once its first read ends. Fails, with nothing queued, for an empty
-/// title, no repository, or a used or malformed id.
+/// has GitHub's id. The open issues of `repos` go into it, those of a repository not read yet
+/// once its first read ends. Fails, with nothing queued, for an empty title, no repository, or a
+/// used or malformed id.
 #[tauri::command]
 pub(crate) async fn create_project(
     app: AppHandle,
@@ -51,14 +51,10 @@ pub(crate) async fn create_project(
     temporary_id: String,
     title: String,
     repos: Vec<String>,
-    add_open_issues: bool,
 ) -> Result<(), String> {
     let mut parsed = Vec::new();
     for full_name in &repos {
-        let (owner, name) = full_name
-            .split_once('/')
-            .ok_or_else(|| format!("{full_name} is not owner/name"))?;
-        parsed.push(RepoRef::new(owner.trim(), name.trim()));
+        parsed.push(repo_ref(full_name)?);
     }
     queued(
         &app,
@@ -67,8 +63,49 @@ pub(crate) async fn create_project(
             temporary_id,
             title,
             repos: parsed,
-            add_open_issues,
         },
+    )
+    .map(|_| ())
+}
+
+fn repo_ref(full_name: &str) -> Result<RepoRef, String> {
+    let (owner, name) = full_name
+        .split_once('/')
+        .ok_or_else(|| format!("{full_name} is not owner/name"))?;
+    Ok(RepoRef::new(owner.trim(), name.trim()))
+}
+
+/// Replaces the chosen Project `project_id`'s readme (Markdown; empty clears it). It shows at
+/// once and is sent in the background; a refusal rolls it back with GitHub's reason.
+#[tauri::command]
+pub(crate) async fn set_project_readme(
+    app: AppHandle,
+    state: State<'_, App>,
+    project_id: String,
+    readme: String,
+) -> Result<(), String> {
+    queued(
+        &app,
+        &state,
+        engine::Action::SetProjectReadme { project_id, readme },
+    )
+    .map(|_| ())
+}
+
+/// Links the repository `repo` (`owner/name`) to the chosen Project `project_id` (ADR-0011
+/// decision 2). It shows at once; its open issues are then added to the Project.
+#[tauri::command]
+pub(crate) async fn link_repository(
+    app: AppHandle,
+    state: State<'_, App>,
+    project_id: String,
+    repo: String,
+) -> Result<(), String> {
+    let repo = repo_ref(&repo)?;
+    queued(
+        &app,
+        &state,
+        engine::Action::LinkRepository { project_id, repo },
     )
     .map(|_| ())
 }
@@ -93,25 +130,6 @@ pub(crate) async fn add_project_field(
         engine::Action::AddProjectField { project_id, field },
     )
     .map(|_| ())
-}
-
-/// Turns pard's auto-add on or off for the chosen Project `project_id` (ADR-0011 decision 6):
-/// the UI hears it as a `changed` of that Project. Turned on, the next `advance` adds what the
-/// Project lacks, so the loop wakes.
-#[tauri::command]
-pub(crate) async fn set_auto_add(
-    app: AppHandle,
-    state: State<'_, App>,
-    project_id: String,
-    on: bool,
-) -> Result<(), String> {
-    let changed = state
-        .engine
-        .set_auto_add(&project_id, on)
-        .map_err(|e| e.to_string())?;
-    emit_changed(&app, &changed);
-    state.wake.notify_one();
-    Ok(())
 }
 
 /// Chooses the status option new issues of the chosen Project `project_id` get (`null`: the

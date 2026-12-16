@@ -9,7 +9,7 @@ use serde::Deserialize;
 use super::{GqlField, GqlRepoName, RateLimitCost, parse_graphql, project_field, repo_ref};
 use crate::github::{
     CreatedProject, CreatedProjectQuery, FieldOptions, GithubError, MUTATION_POINTS, Metered,
-    NewField, NewFieldKind, OptionInput, Usage,
+    NewField, NewFieldKind, OptionInput, ReadmeChange, Usage,
 };
 use crate::model::{ProjectField, RemoteProject, RepoRef};
 
@@ -17,7 +17,7 @@ use crate::model::{ProjectField, RemoteProject, RepoRef};
 /// fields (`parse_project` keeps only those, as the items read does). Sent with
 /// [`FIELD_FRAGMENT`]. The workflows say at once whether GitHub sets the status of added items.
 pub(crate) const PROJECT_FRAGMENT: &str = "fragment project on ProjectV2 {
-  id title url createdAt
+  id title url createdAt readme shortDescription
   repositories(first: 100) { nodes { nameWithOwner } }
   workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }
   fields(first: 100) { nodes { ...field } }
@@ -65,6 +65,12 @@ pub(crate) const CREATE_FIELD_MUTATION: &str = "mutation(
     projectId: $project, dataType: $type, name: $name,
     singleSelectOptions: $options, iterationConfiguration: $iterations
   }) { projectV2Field { ...field } }
+}";
+
+pub(crate) const SET_README_MUTATION: &str = "mutation($project: ID!, $readme: String!) {
+  answer: updateProjectV2(input: { projectId: $project, readme: $readme }) {
+    projectV2 { readme }
+  }
 }";
 
 pub(crate) const LINK_MUTATION: &str = "mutation($project: ID!, $repo: ID!) {
@@ -127,6 +133,42 @@ pub(crate) fn set_options_request(change: &FieldOptions) -> (String, serde_json:
     )
 }
 
+pub(crate) fn set_readme_request(change: &ReadmeChange) -> (String, serde_json::Value) {
+    (
+        SET_README_MUTATION.to_string(),
+        serde_json::json!({ "project": change.project_id, "readme": change.readme }),
+    )
+}
+
+/// The readme `updateProjectV2` answered: empty when GitHub now holds none.
+pub(crate) fn parse_set_readme(
+    body: &str,
+    project_id: &str,
+) -> Result<Metered<String>, GithubError> {
+    #[derive(Deserialize)]
+    struct Data {
+        answer: Option<Answer>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Answer {
+        project_v2: Option<Project>,
+    }
+    #[derive(Deserialize)]
+    struct Project {
+        readme: Option<String>,
+    }
+    let data: Data = parse_graphql(body, project_id)?;
+    let project = data
+        .answer
+        .and_then(|a| a.project_v2)
+        .ok_or_else(|| GithubError::Unexpected(format!("{project_id} came back empty")))?;
+    Ok(Metered {
+        value: project.readme.unwrap_or_default(),
+        usage: Usage::graphql(MUTATION_POINTS),
+    })
+}
+
 pub(crate) fn create_field_request(new: &NewField) -> (String, serde_json::Value) {
     let mut variables = serde_json::json!({
         "project": new.project_id,
@@ -173,6 +215,10 @@ pub(crate) struct GqlProject {
     #[serde(default)]
     workflows: Option<super::ProjectWorkflows>,
     fields: GqlFields,
+    #[serde(default)]
+    readme: Option<String>,
+    #[serde(default)]
+    short_description: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -205,6 +251,11 @@ fn created_project(project: GqlProject) -> CreatedProject {
                 .collect(),
             workflows: super::workflows(project.workflows),
             url: project.url.clone(),
+            readme: super::text_or_none(project.readme),
+            short_description: super::text_or_none(project.short_description),
+            // Not asked here: the newest-Projects lookup would pay 20 Projects times 20 views.
+            // The first items read of the Project brings them with its layout.
+            views: vec![],
         },
         url: project.url,
     }
