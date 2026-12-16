@@ -42,12 +42,10 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   open_on_github: null,
   copy_text: null,
   refresh_project_workflows: null,
-  // pard's auto-add per Project, and the first-setup default of "Create a Project".
+  // A readme and a repository link queued, and pard's initial status per Project.
   set_project_readme: null,
   link_repository: null,
   set_initial_status: null,
-  create_project_checked: true,
-  decline_project: null,
   // The Inbox: a read or a done queued, a snooze or a mute stored and taken back.
   mark_inbox_read: true,
   mark_inbox_done: true,

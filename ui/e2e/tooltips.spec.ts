@@ -17,7 +17,6 @@ async function start(page: Page) {
     auth_state: true,
     sources: { repos: ["kuxyy/pard"], projects: [{ id: ROADMAP.id, title: ROADMAP.title }] },
     available_sources: { repos: [], projects: [] },
-    create_project_checked: false,
     refresh_project_workflows: null,
     snapshot: {
       ...EMPTY_SNAPSHOT,

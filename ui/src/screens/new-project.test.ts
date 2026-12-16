@@ -3,8 +3,6 @@ import assert from "node:assert/strict";
 
 import {
   checkedRepos,
-  createByDefault,
-  defaultProjectTitle,
   isNewProject,
   newProjectId,
   projectHint,
@@ -14,29 +12,12 @@ import {
 } from "./new-project.ts";
 import { project } from "../test/fixtures.ts";
 
-test("the title offered is the repository's name, or the owner the repositories share", () => {
-  assert.equal(defaultProjectTitle(["kuxyy/pard"]), "pard");
-  assert.equal(defaultProjectTitle(["kuxyy/pard", "kuxyy/web"]), "kuxyy");
-  assert.equal(defaultProjectTitle(["kuxyy/pard", "acme/web"]), "pard");
-  assert.equal(defaultProjectTitle([]), "");
-});
-
 test("a new Project's id is temporary and well formed for the engine", () => {
   const id = newProjectId(1_796_774_400_000, 0.5);
   assert.ok(isNewProject(id));
   assert.match(id, /^new-[A-Za-z0-9_-]+$/);
   assert.notEqual(newProjectId(1, 0.1), newProjectId(1, 0.9));
   assert.equal(isNewProject("PVT_1"), false);
-});
-
-test("Create a Project comes checked only on the first setup, until declined once", () => {
-  const empty = { repos: [], projects: [] };
-  const pard = new Set(["repo:kuxyy/pard"]);
-  assert.equal(createByDefault(empty, pard, null), true, "first setup, engine not answered yet");
-  assert.equal(createByDefault(empty, pard, true), true);
-  assert.equal(createByDefault(empty, pard, false), false, "saved without a Project before");
-  assert.equal(createByDefault({ repos: ["kuxyy/pard"], projects: [] }, pard, true), false, "not the first setup");
-  assert.equal(createByDefault(empty, new Set([...pard, "project:PVT_1"]), true), false, "a Project is checked");
 });
 
 test("the checked repositories come from the picker's keys, in order", () => {

@@ -19,6 +19,7 @@ import type { RunFocus } from "./screens/actions.ts";
 import { isEmpty } from "./screens/sources-list.ts";
 import { projectHint, withCreatedProject, type CreatedProject } from "./screens/new-project.ts";
 import { ProjectHint } from "./screens/ProjectHint.tsx";
+import { chosenProjects, unlinkedRepos } from "./screens/repo-projects.ts";
 import { useStore } from "./store/use-store.ts";
 import { followKey, issueById, issueByKey, issueKey } from "./store/store.ts";
 import { PullRequests } from "./screens/PullRequests.tsx";
@@ -134,9 +135,9 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   useEvent(events.issueCreated, (c) => setRenamed((m) => new Map(m).set(c.temporary_id, c.node_id)));
   const follow = useCallback((key: string) => followKey(store.store, key, renamed), [store.store, renamed]);
 
-  // The Project just created in pard, for the hint under the list, until dismissed. GitHub's id
-  // replaces the temporary one in the chosen sources as soon as it is known.
-  const [createdProject, setCreatedProject] = useState<CreatedProject | null>(null);
+  // The Projects just created in pard, for the hint in the sidebar, one at a time until
+  // dismissed. GitHub's id replaces the temporary one in the chosen sources as soon as known.
+  const [createdProjects, setCreatedProjects] = useState<readonly CreatedProject[]>([]);
   // The scope picked in the sidebar or the palette; `null` until then (`openScope`).
   const [pickedScope, setPickedScope] = useState<Scope | null>(null);
   useEvent(events.projectCreated, (c) => {
@@ -145,7 +146,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
         ? { ...s, current: withCreatedProject(s.current, c.temporary_id, c.node_id) }
         : s,
     );
-    setCreatedProject((p) => (p?.id === c.temporary_id ? { ...p, id: c.node_id, url: c.url } : p));
+    setCreatedProjects((all) => all.map((p) => (p.id === c.temporary_id ? { ...p, id: c.node_id, url: c.url } : p)));
     setPickedScope((s) =>
       s?.kind === "project" && s.id === c.temporary_id ? { kind: "project", id: c.node_id } : s,
     );
@@ -304,23 +305,42 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     requestAnimationFrame(() => setPalette(true));
   };
   let notice: Notice | null = null;
-  if (createdProject !== null) {
+  const createdProject = createdProjects[0];
+  // Repositories chosen before every repository had a Project (ADR-0011 decision 2).
+  const unlinked =
+    screen.name === "sources"
+      ? []
+      : unlinkedRepos(screen.current.repos, chosenProjects(screen.current.projects, store.store.projects));
+  if (createdProject !== undefined) {
     const hint = projectHint(createdProject, store.store.projects.get(createdProject.id));
     const settled = hint.kind === "created" || hint.kind === "refused";
+    const dismiss = () => setCreatedProjects((all) => all.filter((p) => p !== createdProject));
     notice = {
-      key: `${createdProject.title}:${hint.kind}`,
+      key: `${createdProject.id}:${hint.kind}`,
       content: (
         <ProjectHint
           hint={hint}
-          onDismiss={() => setCreatedProject(null)}
+          onDismiss={dismiss}
           onOpenSources={() => {
-            setCreatedProject(null);
+            dismiss();
             jump("sources");
           }}
         />
       ),
       // While GitHub still creates it, closing only hides this state: its outcome shows.
-      onClose: settled ? () => setCreatedProject(null) : undefined,
+      onClose: settled ? dismiss : undefined,
+    };
+  } else if (unlinked.length > 0) {
+    notice = {
+      key: `needs-project:${unlinked.join(",")}`,
+      content: (
+        <div className="project-hint" role="status" aria-label="Repositories without a Project">
+          <span>Some repositories need a Project.</span>
+          <button type="button" className="button tertiary" onClick={() => jump("sources")}>
+            Open Sources
+          </button>
+        </div>
+      ),
     };
   }
   const shell = (page: ReactNode) => (
@@ -352,7 +372,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
             initial={screen.current}
             store={store.store}
             onSaved={(current, created) => {
-              if (created !== null) setCreatedProject(created);
+              setCreatedProjects((all) => [...all, ...created]);
               setScreen({ name: "main", current });
             }}
             onBack={isEmpty(screen.current) ? null : () => setScreen({ name: "main", current: screen.current })}

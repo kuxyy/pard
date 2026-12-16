@@ -16,33 +16,6 @@ export function newProjectId(now: number = Date.now(), random: number = Math.ran
   return `${TEMPORARY}project-${now.toString(36)}-${Math.floor(random * 36 ** 4).toString(36)}`;
 }
 
-/**
- * The title offered for the new Project: the repository's name for one repository; for several,
- * their owner when they share one, else the first one's name. Always editable.
- */
-export function defaultProjectTitle(repos: readonly string[]): string {
-  const [first] = repos;
-  if (first === undefined) return "";
-  const [owner = "", name = first] = first.split("/");
-  if (repos.length === 1) return name;
-  return repos.every((r) => r.split("/")[0] === owner) ? owner : name;
-}
-
-/**
- * Whether "Create a Project" comes checked before the user touches it: only on the first setup
- * (nothing was chosen when the picker opened), unless the engine remembers repositories saved
- * without a Project (`createChecked` false; `null` while it has not answered), and never while a
- * Project is checked in the list.
- */
-export function createByDefault(
-  initial: SourcesView,
-  chosen: ReadonlySet<string>,
-  createChecked: boolean | null,
-): boolean {
-  const firstSetup = initial.repos.length === 0 && initial.projects.length === 0;
-  return firstSetup && createChecked !== false && ![...chosen].some((k) => k.startsWith("project:"));
-}
-
 /** The repositories checked in the picker, `owner/name`, in the order the picker lists them. */
 export function checkedRepos(chosen: ReadonlySet<string>): string[] {
   return [...chosen].filter((k) => k.startsWith("repo:")).map((k) => k.slice("repo:".length));
