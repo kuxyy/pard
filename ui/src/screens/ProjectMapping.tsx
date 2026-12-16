@@ -99,9 +99,26 @@ export function ProjectMapping({
                 )}
               </div>
               <p className="project-settings-note">
-                {project.status_set_by_github
-                  ? "To choose it here, turn off “Item added to project” on GitHub."
-                  : "For issues that enter with no status."}
+                {project.status_set_by_github ? (
+                  <>
+                    To choose it here,{" "}
+                    {url === null ? (
+                      TURN_OFF
+                    ) : (
+                      <button
+                        type="button"
+                        className="project-settings-link"
+                        data-command="Turn off Item added to project on GitHub"
+                        onClick={() => onOpenWorkflows(url)}
+                      >
+                        {TURN_OFF}
+                      </button>
+                    )}
+                    .
+                  </>
+                ) : (
+                  "For issues that enter with no status."
+                )}
               </p>
             </>
           )}
@@ -205,6 +222,9 @@ function setByGithub(project: Project): string {
   const learned = project.status_options.find((o) => o.id === project.github_status);
   return learned === undefined ? "Set by GitHub" : `${learned.name}, set by GitHub`;
 }
+
+/** Said as a link once the Project's page is known. */
+const TURN_OFF = "turn off “Item added to project” on GitHub";
 
 const SET_BY_GITHUB_TITLE =
   "GitHub's \"Item added to project\" is on for this Project, so GitHub sets the status of every new item and " +

@@ -387,6 +387,11 @@ test("while GitHub's Item added to project is on, the initial status is GitHub's
   await expect(settings).toContainText("To choose it here, turn off “Item added to project” on GitHub.");
   await expect(settings.getByRole("button", { name: "Open GitHub workflows of Planning" })).toBeVisible();
   await snap(page, "test-results/sources-initial-status-by-github.png");
+  // The sentence itself goes to the page where that is turned off.
+  await settings.getByRole("button", { name: "turn off “Item added to project” on GitHub" }).click();
+  expect((await calls(page, "open_workflows")).map((c) => c.args)).toEqual([
+    { projectId: "PVT_plan", url: "https://github.com/users/kuxyy/projects/1/workflows" },
+  ]);
 
   // Not learned yet: no status named.
   await answer(page, "fetch", { issues: [], project_items: [], projects: [{ ...plan, github_status: null }] });

@@ -81,6 +81,26 @@
   line-height: var(--type-meta-line);
 }
 
+/* A link inside a description: it reads on with the sentence. */
+.project-settings-link {
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-key);
+  background: none;
+  color: var(--text-link);
+  font-family: var(--font-ui);
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.project-settings-link:hover {
+  text-decoration: underline;
+}
+
 .project-settings-note:last-child {
   margin-bottom: 0;
 }
