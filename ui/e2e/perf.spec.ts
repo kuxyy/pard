@@ -20,7 +20,7 @@ import { KEY_BUDGET_MS, medianOf, timeKey } from "./timing.ts";
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 const AVAILABLE = {
   repos: [{ full_name: "kuxyy/pard", private: false, archived: false }],
-  projects: [{ id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false }],
+  projects: [{ id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false, repositories: [] }],
 };
 const mod = process.platform === "darwin" ? "Meta" : "Control";
 

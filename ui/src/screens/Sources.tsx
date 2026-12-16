@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   commands,
+  events,
   type AvailableView,
   type ProjectMappingView_Serialize,
   type SourcesView,
 } from "../ipc/bindings.ts";
-import { problemText } from "../ipc/use-event.ts";
+import { problemText, useEvent } from "../ipc/use-event.ts";
 import { projectById, type Project, type Store } from "../store/store.ts";
 import {
   ADDED_FIELD,
@@ -18,7 +19,15 @@ import {
   type AddableRole,
   type SourceItem,
 } from "./sources-list.ts";
-import { checkedRepos, newProjectId, withNewProject, workflowsUrl, type CreatedProject } from "./new-project.ts";
+import {
+  checkedRepos,
+  newProjectId,
+  renamePicked,
+  withCreatedProject,
+  withNewProject,
+  workflowsUrl,
+  type CreatedProject,
+} from "./new-project.ts";
 import {
   chosenProjects,
   NEW_PROJECT,
@@ -66,7 +75,8 @@ interface Props {
  * Every checked repository belongs to a chosen Project (ADR-0011 decision 2): under its row, the
  * one it is linked to, or a `<Select>` with a new Project of its own (the default, its title
  * editable), another repository's new one or a checked Project. A repository chosen before and
- * linked to none shows "Needs a Project" and waits for the choice. Save creates and links them,
+ * linked to none shows "Needs a Project" ("Checking its Project…" while a saved Project that may
+ * link it is not read) and waits for the choice. Save creates and links them,
  * and waits while one has no choice. `Tab` reaches these from the list; `Esc` there gives the
  * keys back to the list.
  *
@@ -76,16 +86,28 @@ interface Props {
  */
 export function Sources({ initial, store, onSaved, onBack }: Props) {
   const [load, setLoad] = useState<Load>({ name: "loading" });
-  const [chosen, setChosen] = useState<Set<string>>(() => chosenKeys(initial));
+  const [checked, setChecked] = useState<ReadonlySet<string>>(() => chosenKeys(initial));
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [saving, setSaving] = useState<{ problem: string | null } | null>(null);
   const [picked, setPicked] = useState<ReadonlyMap<string, Picked>>(new Map());
   const [mappingProblem, setMappingProblem] = useState<string | null>(null);
   // What the user picked for each repository's Project.
-  const [choices, setChoices] = useState<ReadonlyMap<string, RepoChoice>>(new Map());
+  const [pickedChoices, setChoices] = useState<ReadonlyMap<string, RepoChoice>>(new Map());
   // Titles of the Projects a failed Save already created, chosen from then on.
-  const [made, setMade] = useState<ReadonlyMap<string, string>>(new Map());
+  const [madeTitles, setMade] = useState<ReadonlyMap<string, string>>(new Map());
+  // GitHub's answer for the Projects created here, by temporary id. The ref is for a Save that
+  // is still running when the answer arrives.
+  const confirmed = useRef(new Map<string, { id: string; url: string }>());
+  const [renames, setRenames] = useState<ReadonlyMap<string, string>>(new Map());
+  useEvent(events.projectCreated, (c) => {
+    confirmed.current.set(c.temporary_id, { id: c.node_id, url: c.url });
+    setRenames((prev) => new Map(prev).set(c.temporary_id, c.node_id));
+  });
+  const { chosen, made, choices } = useMemo(
+    () => renamePicked({ chosen: checked, made: madeTitles, choices: pickedChoices }, renames),
+    [checked, madeTitles, pickedChoices, renames],
+  );
   // Save was asked for while it could not run: its reason shows until it can.
   const [asked, setAsked] = useState(false);
   const list = useRef<HTMLDivElement>(null);
@@ -130,8 +152,8 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
 
   const toggle = (item: SourceItem | undefined) => {
     if (!item) return;
-    setChosen((prev) => {
-      const next = new Set(prev);
+    setChecked(() => {
+      const next = new Set(chosen);
       if (next.has(item.key)) next.delete(item.key);
       else next.add(item.key);
       return next;
@@ -139,7 +161,9 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
   };
 
   const titles = new Map([...projectTitles(initial, load.name === "ready" ? load.available : null), ...made]);
-  const checkedProjects = chosenProjects(toSourcesView(chosen, titles).projects, store.projects);
+  // What the picker's list says each Project links, so a Project checked now is not doubled.
+  const offered = new Map(load.name === "ready" ? load.available.projects.map((p) => [p.id, p.repositories]) : []);
+  const checkedProjects = chosenProjects(toSourcesView(chosen, titles).projects, store.projects, { offered });
   const rows = repoProjects(checkedRepos(chosen), initial, checkedProjects, choices);
   const plan = projectPlan(rows);
 
@@ -168,7 +192,7 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
         sources = withNewProject(sources, id, title);
         created.push({ id, title, url: null });
         // Should a later step fail, saving again keeps this Project and only links to it.
-        setChosen((prev) => new Set(prev).add(projectKey(id)));
+        setChecked((prev) => new Set(prev).add(projectKey(id)));
         setMade((prev) => new Map(prev).set(id, title));
         for (const repo of repos) choose(repo, { target: id });
       }
@@ -178,7 +202,15 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
       setSaving({ problem: `Sources saved; ${step}: ${problemText(e)}` });
       return;
     }
-    onSaved(sources, created);
+    // GitHub may have confirmed a Project while Save ran.
+    for (const [temporaryId, { id }] of confirmed.current) sources = withCreatedProject(sources, temporaryId, id);
+    onSaved(
+      sources,
+      created.map((p) => {
+        const answer = confirmed.current.get(p.id);
+        return answer === undefined ? p : { ...p, ...answer };
+      }),
+    );
   };
 
   const changeMapping = (project: Project, mapping: ProjectMappingView_Serialize) => {
@@ -474,10 +506,13 @@ function RepoProjectLine({
   return (
     <div className="repo-project" role="group" aria-label={name}>
       {row.state === "linked" && <span>Project: {row.projects.map((p) => p.title).join(", ")}</span>}
-      {row.state === "checking" && <span>Checking its Project…</span>}
       {row.state === "choose" && (
         <>
-          <span className={row.older ? "needs-project" : undefined}>{row.older ? "Needs a Project" : "Project"}</span>
+          {row.checking ? (
+            <span>Checking its Project…</span>
+          ) : (
+            <span className={row.older ? "needs-project" : undefined}>{row.older ? "Needs a Project" : "Project"}</span>
+          )}
           <Select
             aria-label={name}
             data-input={name}

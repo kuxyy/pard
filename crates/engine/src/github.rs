@@ -339,6 +339,9 @@ pub struct AvailableProject {
     /// The user's or the organization's login.
     pub owner: String,
     pub closed: bool,
+    /// The first 20 repositories linked to it (`ProjectV2.repositories`): the sources picker
+    /// does not create a Project for a repository one of them already links.
+    pub repositories: Vec<RepoRef>,
 }
 
 /// One page of what the user can sync: up to 100 repositories, most recently pushed first. The

@@ -13,8 +13,8 @@ const AVAILABLE = {
     { full_name: "kuxyy/old-site", private: false, archived: true },
   ],
   projects: [
-    { id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false },
-    { id: "PVT_2025", title: "Planning 2025", owner: "acme", closed: true },
+    { id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false, repositories: [] },
+    { id: "PVT_2025", title: "Planning 2025", owner: "acme", closed: true, repositories: [] },
   ],
 };
 
@@ -418,8 +418,8 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
     available_sources: {
       repos: AVAILABLE.repos,
       projects: [
-        { id: "PVT_pt", title: "teste marco 0", owner: "kuxyy", closed: false },
-        { id: "PVT_plain", title: "Planning", owner: "kuxyy", closed: false },
+        { id: "PVT_pt", title: "teste marco 0", owner: "kuxyy", closed: false, repositories: [] },
+        { id: "PVT_plain", title: "Planning", owner: "kuxyy", closed: false, repositories: [] },
         ...AVAILABLE.projects,
       ],
     },
@@ -531,7 +531,7 @@ test("a mapping the engine refuses is shown and the line goes back to what it wa
     sources: { repos: [], projects: [{ id: "PVT_pt", title: "teste marco 0" }] },
     available_sources: {
       repos: [],
-      projects: [{ id: "PVT_pt", title: "teste marco 0", owner: "kuxyy", closed: false }],
+      projects: [{ id: "PVT_pt", title: "teste marco 0", owner: "kuxyy", closed: false, repositories: [] }],
     },
     snapshot: { issues: [], project_items: [], projects: [PT] },
     fetch: EMPTY_SNAPSHOT,

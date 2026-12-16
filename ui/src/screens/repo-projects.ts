@@ -21,46 +21,69 @@ export interface RepoChoice {
   title?: string;
 }
 
-/** A chosen Project as the planning needs it: its linked repositories, `null` while not read. */
+/** A chosen Project as the planning needs it. */
 export interface ChosenProject {
   id: string;
   title: string;
-  repositories: readonly string[] | null;
+  /** The linked repositories known so far: read, or listed by the picker. */
+  repositories: readonly string[];
+  /** A read still to come may bring more. */
+  pending: boolean;
 }
+
+/** How many linked repositories the picker lists per Project (`repositories(first: 20)`). */
+const PICKER_LINKS = 20;
 
 export type RepoProject =
   /** Already linked to chosen Projects: nothing to do. */
   | { repo: string; state: "linked"; projects: { id: string; title: string }[] }
-  /** A chosen Project is not read yet: it may be the one this older choice is linked to. */
-  | { repo: string; state: "checking" }
-  /** Chosen before every repository had a Project (`older`) or being chosen now. */
-  | { repo: string; state: "choose"; older: boolean; target: string | null; title: string };
+  /**
+   * Chosen before every repository had a Project (`older`) or being chosen now. `checking`: a
+   * saved Project not read yet may be the one this older choice is linked to.
+   */
+  | { repo: string; state: "choose"; older: boolean; checking: boolean; target: string | null; title: string };
 
 /** The repository's name, the title offered for a Project of its own. */
 export function repoName(fullName: string): string {
   return fullName.slice(fullName.indexOf("/") + 1);
 }
 
-/** The chosen Projects with what the store knows of each. */
+/**
+ * The chosen Projects with their linked repositories: what the store read, plus what the picker
+ * lists (`offered`, by id). A Project stops being `pending` once read, once the picker listed all
+ * its links, or once a read of its items failed (`failures`, as `syncStatus` words them).
+ */
 export function chosenProjects(
   projects: SourcesView["projects"],
   read: ReadonlyMap<string, Pick<ProjectView_Serialize, "title" | "repositories" | "fields_loaded">>,
+  { offered, failures = [] }: { offered?: ReadonlyMap<string, readonly string[]>; failures?: Iterable<string> } = {},
 ): ChosenProject[] {
-  return projects.map(({ id, title }) => {
+  const failed = [...failures];
+  return projects.map(({ id, title: chosen }) => {
     const project = read.get(id);
+    const title = project?.title || chosen;
+    const stored = project?.repositories ?? [];
+    const listed = offered?.get(id);
+    // Links made in pard show before the first read, so they count at once.
+    const settled =
+      project?.fields_loaded === true ||
+      stored.length > 0 ||
+      (listed !== undefined && listed.length < PICKER_LINKS) ||
+      // The engine names a Project by its title, or by its id while that is unknown.
+      failed.some((f) => f.startsWith(`items of Project ${title || id}: `));
     return {
       id,
-      title: project?.title || title || "Untitled Project",
-      // Links made in pard show before the first read, so they count at once.
-      repositories: project && (project.fields_loaded || project.repositories.length > 0) ? project.repositories : null,
+      title: title || "Untitled Project",
+      repositories: [...new Set([...stored, ...(listed ?? [])])],
+      pending: !settled,
     };
   });
 }
 
 /**
  * Where each of the checked `repos` stands, given the checked `projects` and what was `saved`
- * before. A repository being chosen now starts on a new Project; one chosen before and linked
- * to none has no choice until the user makes one. A pick that is gone (a Project no longer
+ * before. A repository a checked Project links needs nothing; else one being chosen now starts
+ * on a new Project, and one chosen before has no choice until the user makes one. A pick that is gone (a Project no longer
  * checked, a new Project its repository gave up) counts as no choice.
  */
 export function repoProjects(
@@ -69,17 +92,17 @@ export function repoProjects(
   projects: readonly ChosenProject[],
   choices: ReadonlyMap<string, RepoChoice>,
 ): RepoProject[] {
-  const unread = projects.some((p) => p.repositories === null && saved.projects.some((s) => s.id === p.id));
+  const pending = projects.some((p) => p.pending && saved.projects.some((s) => s.id === p.id));
   const rows = repos.map((repo): RepoProject => {
-    const linked = projects.filter((p) => p.repositories?.includes(repo));
+    const linked = projects.filter((p) => p.repositories.includes(repo));
     if (linked.length > 0) {
       return { repo, state: "linked", projects: linked.map(({ id, title }) => ({ id, title })) };
     }
     const older = saved.repos.includes(repo);
     const choice = choices.get(repo);
-    if (older && unread && choice?.target === undefined) return { repo, state: "checking" };
     const target = choice?.target ?? (older ? null : NEW_PROJECT);
-    return { repo, state: "choose", older, target, title: choice?.title ?? repoName(repo) };
+    const checking = older && pending && target === null;
+    return { repo, state: "choose", older, checking, target, title: choice?.title ?? repoName(repo) };
   });
   const offered = new Set([
     NEW_PROJECT,
@@ -153,10 +176,10 @@ export function projectPlan(rows: readonly RepoProject[]): ProjectPlan {
 }
 
 /**
- * The saved repositories linked to no chosen Project. Empty while a chosen Project is not read:
- * nothing is known to be missing yet.
+ * The saved repositories linked to no chosen Project. Empty while a chosen Project is pending:
+ * any of them could be linked to it, so nothing is known to be missing yet.
  */
 export function unlinkedRepos(repos: readonly string[], projects: readonly ChosenProject[]): string[] {
-  if (projects.some((p) => p.repositories === null)) return [];
-  return repos.filter((repo) => !projects.some((p) => p.repositories?.includes(repo)));
+  if (projects.some((p) => p.pending)) return [];
+  return repos.filter((repo) => !projects.some((p) => p.repositories.includes(repo)));
 }

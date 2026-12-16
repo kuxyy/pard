@@ -6,6 +6,7 @@ import {
   isNewProject,
   newProjectId,
   projectHint,
+  renamePicked,
   withCreatedProject,
   withNewProject,
   workflowsUrl,
@@ -59,4 +60,20 @@ test("the hint follows the create: creating, retrying, refused, then created", (
   const done = { id: "PVT_9", title: "pard", url: "https://github.com/users/kuxyy/projects/12" };
   assert.deepEqual(projectHint(done, undefined), { kind: "created", title: "pard" });
   assert.equal(workflowsUrl("https://github.com/orgs/acme/projects/3/"), "https://github.com/orgs/acme/projects/3/workflows");
+});
+
+test("a confirmed Project takes GitHub's id in what the picker holds, so saving again keeps it", () => {
+  const picked = {
+    chosen: new Set(["repo:kuxyy/pard", "project:new-project-1", "project:PVT_1"]),
+    made: new Map([["new-project-1", "pard"]]),
+    choices: new Map([
+      ["kuxyy/pard", { target: "new-project-1", title: "pard" }],
+      ["kuxyy/web", { title: "web" }],
+    ]),
+  };
+  const renamed = renamePicked(picked, new Map([["new-project-1", "PVT_9"]]));
+  assert.deepEqual([...renamed.chosen], ["repo:kuxyy/pard", "project:PVT_9", "project:PVT_1"]);
+  assert.deepEqual([...renamed.made], [["PVT_9", "pard"]]);
+  assert.deepEqual(renamed.choices.get("kuxyy/pard"), { target: "PVT_9", title: "pard" });
+  assert.deepEqual(renamed.choices.get("kuxyy/web"), { title: "web" });
 });

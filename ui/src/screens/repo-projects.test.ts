@@ -16,7 +16,7 @@ import {
 const PARD = "kuxyy/pard";
 const WEB = "kuxyy/web";
 const NOTHING = { repos: [], projects: [] };
-const roadmap: ChosenProject = { id: "PVT_1", title: "Roadmap", repositories: [] };
+const roadmap: ChosenProject = { id: "PVT_1", title: "Roadmap", repositories: [], pending: false };
 
 const plan = (
   repos: string[],
@@ -70,16 +70,35 @@ test("Save waits while a repository has no Project or a new one has no title", (
   );
 });
 
-test("an older repository waits for the saved Projects to be read before asking", () => {
+test("an older repository may still be of an unread saved Project: it can be given one", () => {
   const saved = { repos: [PARD], projects: [{ id: "PVT_1", title: "Roadmap" }] };
-  const unread = { ...roadmap, repositories: null };
-  assert.equal(repoProjects([PARD], saved, [unread], new Map())[0]?.state, "checking");
-  assert.equal(plan([PARD], [], [unread], saved).blocked, null);
-  // A Project checked just now is not one the older choice could be linked to.
-  assert.equal(repoProjects([PARD], { repos: [PARD], projects: [] }, [unread], new Map())[0]?.state, "choose");
+  const unread = { ...roadmap, pending: true };
+  const row = (projects: ChosenProject[], from = saved) => repoProjects([PARD], from, projects, new Map())[0];
+  assert.deepEqual(row([unread]), { repo: PARD, state: "choose", older: true, checking: true, target: null, title: "pard" });
+  assert.equal(plan([PARD], [[PARD, { target: "PVT_1" }]], [unread], saved).blocked, null);
+  // A Project checked just now is not one the older choice waits for, nor is one that is read.
+  assert.equal((row([unread], { repos: [PARD], projects: [] }) as { checking: boolean }).checking, false);
+  assert.equal((row([roadmap]) as { checking: boolean }).checking, false);
   assert.deepEqual(unlinkedRepos([PARD], [unread]), []);
   assert.deepEqual(unlinkedRepos([PARD, WEB], [{ ...roadmap, repositories: [WEB] }]), [PARD]);
   assert.deepEqual(unlinkedRepos([PARD], []), [PARD]);
+});
+
+test("a new repository a newly checked Project links: no create, no link", () => {
+  const sources = [
+    { id: "PVT_1", title: "Roadmap" },
+    { id: "PVT_2", title: "Ops" },
+  ];
+  // Neither is read by the store: only the picker knows their links.
+  const offered = new Map([
+    ["PVT_1", [PARD]],
+    ["PVT_2", [PARD]],
+  ]);
+  const projects = chosenProjects(sources, new Map(), { offered });
+  assert.deepEqual(plan([PARD], [], projects), { create: [], link: [], blocked: null });
+  const [row] = repoProjects([PARD], NOTHING, projects, new Map());
+  assert.equal(row?.state, "linked");
+  assert.equal(row?.state === "linked" && row.projects[0]?.id, "PVT_1", "the first in source order");
 });
 
 test("the choices offered are a new Project, the other new ones and the checked ones", () => {
@@ -91,12 +110,24 @@ test("the choices offered are a new Project, the other new ones and the checked 
   ]);
 });
 
-test("a chosen Project's links are unknown until it is read", () => {
+test("a chosen Project is pending until it is read, listed whole or its read fails", () => {
   const sources = [{ id: "PVT_1", title: "Roadmap" }];
-  assert.equal(chosenProjects(sources, new Map())[0]?.repositories, null);
+  assert.equal(chosenProjects(sources, new Map())[0]?.pending, true);
   const read = (repositories: string[], fields_loaded: boolean) =>
     chosenProjects(sources, new Map([["PVT_1", { title: "", repositories, fields_loaded }]]))[0];
-  assert.equal(read([], false)?.repositories, null);
-  assert.deepEqual(read([], true), { id: "PVT_1", title: "Roadmap", repositories: [] });
-  assert.deepEqual(read([PARD], false)?.repositories, [PARD]);
+  assert.equal(read([], false)?.pending, true);
+  assert.deepEqual(read([], true), { id: "PVT_1", title: "Roadmap", repositories: [], pending: false });
+  assert.deepEqual(read([PARD], false), { id: "PVT_1", title: "Roadmap", repositories: [PARD], pending: false });
+
+  const listed = (repositories: string[]) =>
+    chosenProjects(sources, new Map(), { offered: new Map([["PVT_1", repositories]]) })[0];
+  assert.equal(listed([PARD])?.pending, false);
+  // The picker stops at 20 links: there may be more.
+  assert.equal(listed(Array.from({ length: 20 }, (_, n) => `kuxyy/r${n}`))?.pending, true);
+
+  const failed = (failure: string) => chosenProjects(sources, new Map(), { failures: [failure] });
+  assert.equal(failed("items of Project Roadmap: not found")[0]?.pending, false);
+  assert.equal(failed("items of Project Ops: not found")[0]?.pending, true);
+  assert.equal(failed("issues of kuxyy/pard: not found")[0]?.pending, true);
+  assert.deepEqual(unlinkedRepos([PARD], failed("items of Project Roadmap: not found")), [PARD]);
 });

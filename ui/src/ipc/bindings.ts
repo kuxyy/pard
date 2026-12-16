@@ -569,6 +569,8 @@ export type AvailableProjectView = {
 	title: string,
 	owner: string,
 	closed: boolean,
+	/**  The first 20 repositories linked to it, `owner/name`. */
+	repositories: string[],
 };
 
 /**  A repository the user can sync, as `owner/name`. */

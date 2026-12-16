@@ -17,7 +17,7 @@ const available = {
     { full_name: "kuxyy/pard", private: false, archived: false },
     { full_name: "kuxyy/old-site", private: true, archived: true },
   ],
-  projects: [{ id: "PVT_1", title: "Roadmap", owner: "kuxyy", closed: true }],
+  projects: [{ id: "PVT_1", title: "Roadmap", owner: "kuxyy", closed: true, repositories: [] }],
 };
 
 test("rows list repositories first and note private, archived and closed", () => {
@@ -50,8 +50,8 @@ test("save keeps unavailable sources and refreshes available Project titles", ()
   const titles = projectTitles(initial, {
     repos: [],
     projects: [
-      { id: "PVT_1", title: "Roadmap", owner: "kuxyy", closed: false },
-      { id: "PVT_new", title: "Design System", owner: "kuxyy", closed: false },
+      { id: "PVT_1", title: "Roadmap", owner: "kuxyy", closed: false, repositories: [] },
+      { id: "PVT_new", title: "Design System", owner: "kuxyy", closed: false, repositories: [] },
     ],
   });
   const chosen = chosenKeys(initial);

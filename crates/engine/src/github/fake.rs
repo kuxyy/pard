@@ -951,6 +951,9 @@ impl Github for FakeGithub {
                             .map_or_else(|| format!("Project {id}"), |p| p.title.clone()),
                         owner: "octo".into(),
                         closed: false,
+                        repositories: state.project_meta.get(id).map_or_else(Vec::new, |p| {
+                            p.repositories.iter().take(20).cloned().collect()
+                        }),
                     })
                     .collect()
             } else {
