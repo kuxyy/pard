@@ -36,10 +36,10 @@ use engine::github::{
     NewPrReview, NewProject, NewReleaseDraft, NotificationsQuery, NotificationsResponse,
     PostedComment, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, ProjectAdd,
     ProjectItemsPage, ProjectItemsQuery, ProjectWorkflowsRead, PullRequestsPage, PullRequestsQuery,
-    RateReading, ReleasePatch, ReleasesPage, ReleasesQuery, RepositoryLink, RerunWorkflowCall,
-    RunJobsPage, RunJobsQuery, SignedHeadResponse, SignedRangeResponse, SubmittedPrReview,
-    TagsPage, TagsQuery, Usage, Viewer, WorkflowDispatchCall, WorkflowRunsPage, WorkflowRunsQuery,
-    WorkflowsPage, WorkflowsQuery,
+    RateReading, ReadmeChange, ReleasePatch, ReleasesPage, ReleasesQuery, RepositoryLink,
+    RerunWorkflowCall, RunJobsPage, RunJobsQuery, SignedHeadResponse, SignedRangeResponse,
+    SubmittedPrReview, TagsPage, TagsQuery, Usage, Viewer, WorkflowDispatchCall, WorkflowRunsPage,
+    WorkflowRunsQuery, WorkflowsPage, WorkflowsQuery,
 };
 use engine::inbox::RemoteNotification;
 use engine::model::{
@@ -274,6 +274,7 @@ impl Github for Recording {
         create_project(new: NewProject) -> CreatedProject;
         set_field_options(change: FieldOptions) -> ProjectField;
         create_field(new: NewField) -> ProjectField;
+        set_project_readme(change: ReadmeChange) -> String;
         link_repository(link: RepositoryLink) -> RepoRef;
         find_created_project(query: CreatedProjectQuery) -> Option<CreatedProject>;
         read_project(project_id: String) -> Option<RemoteProject>;
@@ -461,6 +462,9 @@ fn load(github: &FakeGithub) {
         repositories: (0..REPOS).map(repo).collect(),
         workflows: Vec::new(),
         url: String::new(),
+        readme: None,
+        short_description: None,
+        views: vec![],
     });
     for i in 0..REPOS {
         github.put_repo(repo(i));

@@ -25,6 +25,8 @@ interface Props {
   discardText: string;
   /** Fields shown above the footer, such as the new issue's status and priority. */
   extra?: ReactNode;
+  /** A body alone, such as a Project's readme: no title field, and the body takes the focus. */
+  bodyOnly?: { label: string; placeholder: string };
 }
 
 /**
@@ -45,19 +47,23 @@ export function IssueEditor({
   problem,
   discardText,
   extra,
+  bodyOnly,
 }: Props) {
   const [title, setTitle] = useState(startTitle);
   const [body, setBody] = useState(startBody);
   const [asking, setAsking] = useState(false);
   const [shownProblem, setShownProblem] = useState<string | null>(null);
   const titleField = useRef<HTMLInputElement>(null);
+  const bodyField = useRef<HTMLTextAreaElement>(null);
   const discard = useRef<HTMLButtonElement>(null);
   // Where the text was when the question opened, to go back to it.
   const lastField = useRef<HTMLElement | null>(null);
 
+  const first = () => titleField.current ?? bodyField.current;
   useLayoutEffect(() => {
     titleField.current?.focus();
     titleField.current?.select();
+    if (titleField.current === null) bodyField.current?.focus();
   }, []);
   useLayoutEffect(() => {
     if (asking) discard.current?.focus();
@@ -67,11 +73,11 @@ export function IssueEditor({
     const why = problem(title, body);
     setShownProblem(why);
     if (why === null) onSave(title, body);
-    else titleField.current?.focus();
+    else first()?.focus();
   };
   const keepEditing = () => {
     setAsking(false);
-    (lastField.current ?? titleField.current)?.focus();
+    (lastField.current ?? first())?.focus();
   };
   const onKeyDown = (e: KeyboardEvent) => {
     const action = editorAction(e);
@@ -95,19 +101,22 @@ export function IssueEditor({
 
   return (
     <div className="issue-editor" role="form" aria-label={label} onKeyDown={onKeyDown}>
-      <input
-        ref={titleField}
-        className="editor-title"
-        type="text"
-        aria-label="Title"
-        placeholder="Issue title"
-        value={title}
-        onChange={(e) => setTitle(e.target.value)}
-      />
+      {bodyOnly === undefined && (
+        <input
+          ref={titleField}
+          className="editor-title"
+          type="text"
+          aria-label="Title"
+          placeholder="Issue title"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+        />
+      )}
       <textarea
+        ref={bodyField}
         className="editor-body"
-        aria-label="Description"
-        placeholder="Add description…"
+        aria-label={bodyOnly?.label ?? "Description"}
+        placeholder={bodyOnly?.placeholder ?? "Add description…"}
         value={body}
         onChange={(e) => setBody(e.target.value)}
       />

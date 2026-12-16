@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   commands,
+  events,
   type AvailableView,
-  type InitialReadView,
   type ProjectMappingView_Serialize,
   type SourcesView,
 } from "../ipc/bindings.ts";
-import { problemText } from "../ipc/use-event.ts";
+import { problemText, useEvent } from "../ipc/use-event.ts";
 import { projectById, type Project, type Store } from "../store/store.ts";
 import {
   ADDED_FIELD,
   chosenKeys,
   filterItems,
+  projectKey,
   projectTitles,
   sourceItems,
   toSourcesView,
@@ -19,19 +20,28 @@ import {
   type SourceItem,
 } from "./sources-list.ts";
 import {
-  addIssuesLabel,
   checkedRepos,
-  createByDefault,
-  defaultProjectTitle,
   newProjectId,
-  openIssueCount,
+  renamePicked,
+  withCreatedProject,
   withNewProject,
   workflowsUrl,
   type CreatedProject,
 } from "./new-project.ts";
+import {
+  chosenProjects,
+  NEW_PROJECT,
+  projectPlan,
+  repoProjects,
+  targetOptions,
+  type ChosenProject,
+  type RepoChoice,
+  type RepoProject,
+} from "./repo-projects.ts";
 import { ProjectMapping } from "./ProjectMapping.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { Select } from "./Select.tsx";
 import { HintBar, useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
 import { ariaKeys, chips, pressed } from "../shortcuts/registry.ts";
@@ -51,10 +61,8 @@ interface Props {
   initial: SourcesView;
   /** The chosen Projects' fields and mapping, for the line under each one. */
   store: Store;
-  /** Each source's first read, to know whether the open issues can be counted yet. */
-  reads: readonly InitialReadView[];
-  /** Saved; with the Project created for the chosen repositories, if one was. */
-  onSaved: (sources: SourcesView, created: CreatedProject | null) => void;
+  /** Saved; with the Projects created for chosen repositories. */
+  onSaved: (sources: SourcesView, created: CreatedProject[]) => void;
   /** Null on the first run, when there is nothing to go back to. */
   onBack: (() => void) | null;
 }
@@ -64,30 +72,44 @@ interface Props {
  * not flooded; what is already chosen starts checked. Up/Down move, Space toggles, Enter saves,
  * `/` searches and Esc goes back (or leaves the search).
  *
- * With a repository checked, the same step offers to create a Project for the chosen
- * repositories (ADR-0011 decision 2): checked only on the first setup and while no Project is
- * checked, unchecked for good once repositories were saved without a Project, never required,
- * with an editable title and, checked too, the open issues of those repositories. `Tab` reaches
- * it from the list; `Esc` in it gives the keys back to the list.
+ * Every checked repository belongs to a chosen Project (ADR-0011 decision 2): under its row, the
+ * one it is linked to, or a `<Select>` with a new Project of its own (the default, its title
+ * editable), another repository's new one or a checked Project. A repository chosen before and
+ * linked to none shows "Needs a Project" ("Checking its Project…" while a saved Project that may
+ * link it is not read) and waits for the choice. Save creates and links them,
+ * and waits while one has no choice. `Tab` reaches these from the list; `Esc` there gives the
+ * keys back to the list.
  *
- * Under each chosen Project, its mapping line ends with pard's auto-add for it (ADR-0011
- * decision 6), on or off, and a note under it tells pard's auto-add from GitHub's, with a link to
- * the Project's Workflows page (decision 8 as the owner narrowed it on 2026-12-11).
+ * Under each chosen Project, its mapping line and a note that tells pard's auto-add, always on
+ * (ADR-0011 decision 6), from GitHub's, with a link to the Project's Workflows page (decision 8
+ * as the owner narrowed it on 2026-12-11).
  */
-export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
+export function Sources({ initial, store, onSaved, onBack }: Props) {
   const [load, setLoad] = useState<Load>({ name: "loading" });
-  const [chosen, setChosen] = useState<Set<string>>(() => chosenKeys(initial));
+  const [checked, setChecked] = useState<ReadonlySet<string>>(() => chosenKeys(initial));
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [saving, setSaving] = useState<{ problem: string | null } | null>(null);
   const [picked, setPicked] = useState<ReadonlyMap<string, Picked>>(new Map());
   const [mappingProblem, setMappingProblem] = useState<string | null>(null);
-  // The new Project: `null` until the user touches it, then what they chose or typed.
-  const [createChoice, setCreateChoice] = useState<boolean | null>(null);
-  const [titleChoice, setTitleChoice] = useState<string | null>(null);
-  const [addIssues, setAddIssues] = useState(true);
-  // What the engine remembers about creating a Project; `null` until it answers.
-  const [createChecked, setCreateChecked] = useState<boolean | null>(null);
+  // What the user picked for each repository's Project.
+  const [pickedChoices, setChoices] = useState<ReadonlyMap<string, RepoChoice>>(new Map());
+  // Titles of the Projects a failed Save already created, chosen from then on.
+  const [madeTitles, setMade] = useState<ReadonlyMap<string, string>>(new Map());
+  // GitHub's answer for the Projects created here, by temporary id. The ref is for a Save that
+  // is still running when the answer arrives.
+  const confirmed = useRef(new Map<string, { id: string; url: string }>());
+  const [renames, setRenames] = useState<ReadonlyMap<string, string>>(new Map());
+  useEvent(events.projectCreated, (c) => {
+    confirmed.current.set(c.temporary_id, { id: c.node_id, url: c.url });
+    setRenames((prev) => new Map(prev).set(c.temporary_id, c.node_id));
+  });
+  const { chosen, made, choices } = useMemo(
+    () => renamePicked({ chosen: checked, made: madeTitles, choices: pickedChoices }, renames),
+    [checked, madeTitles, pickedChoices, renames],
+  );
+  // Save was asked for while it could not run: its reason shows until it can.
+  const [asked, setAsked] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
 
@@ -99,11 +121,6 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
   }, [initial]);
 
   useEffect(fetchAvailable, [fetchAvailable]);
-
-  useEffect(() => {
-    // Unknown, the first-setup rule alone decides.
-    commands.createProjectChecked().then(setCreateChecked, () => undefined);
-  }, []);
 
   // GitHub's workflows move no ETag (Issue #35): read them once when Sources opens, so "Initial
   // status" says what GitHub does today. Best effort: the periodic read catches up anyway. Once
@@ -135,49 +152,65 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
 
   const toggle = (item: SourceItem | undefined) => {
     if (!item) return;
-    setChosen((prev) => {
-      const next = new Set(prev);
+    setChecked(() => {
+      const next = new Set(chosen);
       if (next.has(item.key)) next.delete(item.key);
       else next.add(item.key);
       return next;
     });
   };
 
-  const repos = checkedRepos(chosen);
-  const offerCreate = repos.length > 0;
-  const create = offerCreate && (createChoice ?? createByDefault(initial, chosen, createChecked));
-  const title = titleChoice ?? defaultProjectTitle(repos);
-  const issueCount = openIssueCount(store, repos, initial, reads);
+  const titles = new Map([...projectTitles(initial, load.name === "ready" ? load.available : null), ...made]);
+  // What the picker's list says each Project links, so a Project checked now is not doubled.
+  const offered = new Map(load.name === "ready" ? load.available.projects.map((p) => [p.id, p.repositories]) : []);
+  const checkedProjects = chosenProjects(toSourcesView(chosen, titles).projects, store.projects, { offered });
+  const rows = repoProjects(checkedRepos(chosen), initial, checkedProjects, choices);
+  const plan = projectPlan(rows);
+
+  const choose = (repo: string, choice: RepoChoice) =>
+    setChoices((prev) => new Map(prev).set(repo, { ...prev.get(repo), ...choice }));
 
   const save = async () => {
     if (saving && saving.problem === null) return;
-    if (create && title.trim() === "") {
-      setSaving({ problem: "Give the new Project a title, or uncheck it." });
-      return;
-    }
-    const sources = toSourcesView(chosen, projectTitles(initial, load.name === "ready" ? load.available : null));
+    setAsked(plan.blocked !== null);
+    if (plan.blocked !== null) return;
+    let sources = toSourcesView(chosen, titles);
     setSaving({ problem: null });
+    // The sources go first: the engine links a repository to a chosen Project only.
     try {
       await commands.setSources(sources);
     } catch (e) {
       setSaving({ problem: problemText(e) });
       return;
     }
-    if (!create) {
-      // From now on the step comes unchecked. Losing this only checks it once more.
-      if (repos.length > 0) await commands.declineProject().catch(() => undefined);
-      onSaved(sources, null);
-      return;
-    }
-    const id = newProjectId();
-    const name = title.trim();
+    const created: CreatedProject[] = [];
+    let step = "a Project was not created";
     try {
-      await commands.createProject(id, name, repos, addIssues);
+      for (const { title, repos } of plan.create) {
+        const id = newProjectId();
+        await commands.createProject(id, title, repos);
+        sources = withNewProject(sources, id, title);
+        created.push({ id, title, url: null });
+        // Should a later step fail, saving again keeps this Project and only links to it.
+        setChecked((prev) => new Set(prev).add(projectKey(id)));
+        setMade((prev) => new Map(prev).set(id, title));
+        for (const repo of repos) choose(repo, { target: id });
+      }
+      step = "a repository was not linked";
+      for (const { projectId, repo } of plan.link) await commands.linkRepository(projectId, repo);
     } catch (e) {
-      setSaving({ problem: `Sources saved; the Project was not created: ${problemText(e)}` });
+      setSaving({ problem: `Sources saved; ${step}: ${problemText(e)}` });
       return;
     }
-    onSaved(withNewProject(sources, id, name), { id, title: name, url: null });
+    // GitHub may have confirmed a Project while Save ran.
+    for (const [temporaryId, { id }] of confirmed.current) sources = withCreatedProject(sources, temporaryId, id);
+    onSaved(
+      sources,
+      created.map((p) => {
+        const answer = confirmed.current.get(p.id);
+        return answer === undefined ? p : { ...p, ...answer };
+      }),
+    );
   };
 
   const changeMapping = (project: Project, mapping: ProjectMappingView_Serialize) => {
@@ -196,21 +229,6 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
   const addField = (project: Project, role: AddableRole) => {
     setMappingProblem(null);
     commands.addProjectField(project.id, ADDED_FIELD[role]).catch((e: unknown) => setMappingProblem(problemText(e)));
-  };
-
-  // Turned on or off at once on screen, until the engine's `changed` brings the Project back.
-  const [autoAdd, setAutoAdd] = useState<ReadonlyMap<string, { base: Project; on: boolean }>>(new Map());
-  const toggleAutoAdd = (project: Project, on: boolean) => {
-    setMappingProblem(null);
-    setAutoAdd((prev) => new Map(prev).set(project.id, { base: project, on }));
-    commands.setAutoAdd(project.id, on).catch((e: unknown) => {
-      setAutoAdd((prev) => {
-        const next = new Map(prev);
-        next.delete(project.id);
-        return next;
-      });
-      setMappingProblem(problemText(e));
-    });
   };
 
   // Picked at once on screen, until the engine's `changed` brings the Project back.
@@ -245,9 +263,9 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
 
   const onKeyDown = (e: KeyboardEvent) => {
     const inSearch = e.target === search.current;
-    // The new Project's fields keep their own keys; Esc gives the keys back to the list and
-    // Enter still saves.
-    if (e.target instanceof Element && e.target.closest(".create-project") !== null) {
+    // A repository's Project fields keep their own keys; Esc gives the keys back to the list
+    // and Enter still saves.
+    if (e.target instanceof Element && e.target.closest(".repo-project") !== null) {
       if (pressed(e, "dialog.cancel")) {
         e.preventDefault();
         list.current?.focus();
@@ -340,46 +358,6 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
         </div>
       )}
 
-      {load.name === "ready" && offerCreate && (
-        <section className="create-project" aria-label="New Project">
-          <label className="check-row">
-            <input
-              type="checkbox"
-              className="checkbox"
-              checked={create} data-command="Toggle create a Project"
-              onChange={(e) => setCreateChoice(e.target.checked)}
-            />
-            <span>Create a Project for {repos.length === 1 ? "this repository" : "these repositories"}</span>
-          </label>
-          {create && (
-            <div className="create-fields">
-              <label className="create-title">
-                <span className="secondary">Title</span>
-                <input
-                  className="field"
-                  value={title}
-                  aria-label="Project title" data-command="Edit project title"
-                  onChange={(e) => setTitleChoice(e.target.value)}
-                />
-              </label>
-              <label className="check-row">
-                <input
-                  type="checkbox"
-                  className="checkbox"
-                  checked={addIssues} data-command="Toggle adding open issues"
-                  onChange={(e) => setAddIssues(e.target.checked)}
-                />
-                <span>{addIssuesLabel(issueCount, repos.length)}</span>
-              </label>
-              <p className="secondary create-note">
-                With Status, Priority, Cycle and Estimate set up, linked to{" "}
-                {repos.length === 1 ? repos[0] : `${repos.length} repositories`}. Created on GitHub in the background.
-              </p>
-            </div>
-          )}
-        </section>
-      )}
-
       <footer className="bar actions">
         <span className="secondary" aria-live="polite">
           {count === 1 ? "1 chosen" : `${count} chosen`}
@@ -394,6 +372,11 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
             {saving.problem}
           </span>
         )}
+        {asked && plan.blocked !== null && (
+          <span className="problem" role="alert">
+            {plan.blocked}
+          </span>
+        )}
         <span className="spacer" />
         {onBack && (
           <Tooltip label="Back" keys={chips("sources.back")}>
@@ -404,9 +387,18 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
             )}
           </Tooltip>
         )}
-        <Tooltip label="Save" keys={chips("sources.save")}>
+        <Tooltip label={plan.blocked ?? "Save"} keys={plan.blocked === null ? chips("sources.save") : undefined}>
           {(trigger) => (
-            <button type="button" className="button primary" onClick={() => void save()} data-command="Save sources" {...trigger}>
+            // `aria-disabled`, not `disabled`: the button still takes the focus and the pointer
+            // that show why.
+            <button
+              type="button"
+              className="button primary"
+              aria-disabled={plan.blocked !== null || undefined}
+              onClick={() => void save()}
+              data-command="Save sources"
+              {...trigger}
+            >
               Save
             </button>
           )}
@@ -429,21 +421,31 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
 
   function mappingLine(item: SourceItem) {
     const project = projectById(store, item.value);
-    const shown = autoAdd.get(item.value);
     const initialPick = initialStatus.get(item.value);
     return mappingLineFor(
       project,
       picked.get(item.value),
       changeMapping,
       addField,
-      shown !== undefined && shown.base === project ? shown.on : (project?.auto_add ?? true),
-      toggleAutoAdd,
-      repos,
       initialPick !== undefined && initialPick.base === project ? initialPick.optionId : (project?.initial_status ?? null),
       pickInitialStatus,
       openWorkflows,
       refreshWorkflows,
       `${item.key}:mapping`,
+    );
+  }
+
+  function repoLine(item: SourceItem) {
+    const row = rows.find((r) => r.repo === item.value);
+    if (row === undefined) return null;
+    return (
+      <RepoProjectLine
+        key={`${item.key}:project`}
+        row={row}
+        rows={rows}
+        projects={checkedProjects}
+        onChoose={(choice) => choose(row.repo, choice)}
+      />
     );
   }
 
@@ -480,11 +482,62 @@ export function Sources({ initial, store, reads, onSaved, onBack }: Props) {
               ))}
             </div>,
             item.kind === "project" && checked ? mappingLine(item) : null,
+            item.kind === "repo" && checked ? repoLine(item) : null,
           ];
         })}
       </div>
     );
   }
+}
+
+/** The line under a chosen repository: the Project it belongs to, or the choice of one. */
+function RepoProjectLine({
+  row,
+  rows,
+  projects,
+  onChoose,
+}: {
+  row: RepoProject;
+  rows: readonly RepoProject[];
+  projects: readonly ChosenProject[];
+  onChoose: (choice: RepoChoice) => void;
+}) {
+  const name = `Project of ${row.repo}`;
+  return (
+    <div className="repo-project" role="group" aria-label={name}>
+      {row.state === "linked" && <span>Project: {row.projects.map((p) => p.title).join(", ")}</span>}
+      {row.state === "choose" && (
+        <>
+          {row.checking ? (
+            <span>Checking its Project…</span>
+          ) : (
+            <span className={row.older ? "needs-project" : undefined}>{row.older ? "Needs a Project" : "Project"}</span>
+          )}
+          <Select
+            aria-label={name}
+            data-input={name}
+            value={row.target ?? ""}
+            options={[
+              ...(row.target === null ? [{ value: "", label: "Choose a Project" }] : []),
+              ...targetOptions(row.repo, rows, projects),
+            ]}
+            onChange={(target) => {
+              if (target !== "") onChoose({ target });
+            }}
+          />
+          {row.target === NEW_PROJECT && (
+            <input
+              className="field"
+              value={row.title}
+              aria-label={`Title of the new Project of ${row.repo}`}
+              data-command={`Edit the new Project title of ${row.repo}`}
+              onChange={(e) => onChoose({ title: e.target.value })}
+            />
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
 /** The line under a chosen Project: its mapped fields once read, a quiet note until then. */
@@ -493,9 +546,6 @@ function mappingLineFor(
   picked: Picked | undefined,
   onChange: (project: Project, mapping: ProjectMappingView_Serialize) => void,
   onAdd: (project: Project, role: AddableRole) => void,
-  autoAdd: boolean,
-  onAutoAdd: (project: Project, on: boolean) => void,
-  chosenRepos: readonly string[],
   initialStatus: string | null,
   onInitialStatus: (project: Project, optionId: string | null) => void,
   onOpenWorkflows: (project: Project, url: string) => void,
@@ -517,9 +567,6 @@ function mappingLineFor(
       mapping={mapping}
       onChange={(m) => onChange(project, m)}
       onAdd={(role) => onAdd(project, role)}
-      autoAdd={autoAdd}
-      onAutoAdd={(on) => onAutoAdd(project, on)}
-      chosenRepos={chosenRepos}
       initialStatus={initialStatus}
       onInitialStatus={(optionId) => onInitialStatus(project, optionId)}
       onOpenWorkflows={(url) => onOpenWorkflows(project, url)}

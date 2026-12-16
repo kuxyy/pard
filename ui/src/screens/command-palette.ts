@@ -3,9 +3,10 @@
 
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { chips, keyText } from "../shortcuts/registry.ts";
+import { ALL_ISSUES, ALL_ISSUES_TITLE, type Scope } from "./scope.ts";
 
 /** Which screen is currently visible behind the palette. */
-export type PaletteScreen = "list" | "detail" | "sources" | "board";
+export type PaletteScreen = "list" | "detail" | "sources" | "board" | "overview";
 
 /** Whether a property action applies to one issue or the current bulk selection. */
 export type ActionTarget =
@@ -28,6 +29,10 @@ export interface PaletteContext {
   /** Whether any list filter (text, label, priority, cycle) is active. */
   hasActiveFilters?: boolean;
   hasProjects?: boolean;
+  /** Whether the list offers a repository filter (a Project of several repositories). */
+  hasRepositories?: boolean;
+  /** The chosen Projects, to open one; left out when there is nothing to open. */
+  projects?: readonly { id: string; title: string }[];
   /** Current priority icon style preference (`"Lines"` or `"Bars"`). */
   priorityIcons?: PriorityIconsView;
   /** Current theme display name (e.g. `"Ayu Dark"`). */
@@ -64,11 +69,12 @@ export interface CommandPaletteActions {
 
   // Search & filters
   onMoveCard?: (step: -1 | 1) => void;
-  onFocusFilter?: (field: "label" | "priority" | "cycle" | "project") => void;
+  onFocusFilter?: (field: "label" | "priority" | "cycle" | "project" | "repository") => void;
   onFocusSearch?: () => void;
   onClearFilters?: () => void;
 
   // Navigation
+  onOpenScope?: (scope: Scope) => void;
   onGoToIssues?: () => void;
   onGoToBoard?: () => void;
   onGoToReleases?: () => void;
@@ -521,6 +527,30 @@ export function buildCommands(
     },
   );
 
+  if (context.projects !== undefined && actions.onOpenScope !== undefined) {
+    const open = actions.onOpenScope;
+    cmds.push({
+      id: "nav-all-issues",
+      group: "navigation",
+      label: `Open ${ALL_ISSUES_TITLE}`,
+      keywords: ["all", "issues", "scope", "every", "project"],
+      icon: "issues",
+      disabled: false,
+      run: () => open(ALL_ISSUES),
+    });
+    for (const project of context.projects) {
+      cmds.push({
+        id: `nav-project-${project.id}`,
+        group: "navigation",
+        label: `Open Project: ${project.title}`,
+        keywords: ["project", "scope", "switch"],
+        icon: "board",
+        disabled: false,
+        run: () => open({ kind: "project", id: project.id }),
+      });
+    }
+  }
+
   if (browsing || screen === "detail") {
     cmds.push(
       {
@@ -558,8 +588,9 @@ export function buildCommands(
       run: () => actions.onFocusSearch?.(),
     });
     if (actions.onFocusFilter) {
-      for (const field of ["label", "priority", "cycle", "project"] as const) {
+      for (const field of ["label", "priority", "cycle", "project", "repository"] as const) {
         if (field === "project" && !context.hasProjects) continue;
+        if (field === "repository" && !context.hasRepositories) continue;
         cmds.push({
           id: `filter-${field}`, group: "navigation", icon: "search",
           label: `Filter by ${field}`, keywords: ["filter", field],

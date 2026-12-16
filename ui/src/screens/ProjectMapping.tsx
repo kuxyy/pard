@@ -2,7 +2,6 @@ import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ProjectMappingView_Serialize } from "../ipc/bindings.ts";
 import type { Project } from "../store/store.ts";
 import {
-  autoAddTitle,
   roleMappings,
   withRole,
   type AddableRole,
@@ -20,11 +19,6 @@ interface Props {
   onChange: (mapping: ProjectMappingView_Serialize) => void;
   /** Adds the field a role lacks, with pard's options (ADR-0011 decision 4). */
   onAdd: (role: AddableRole) => void;
-  /** Whether pard adds the linked repositories' open issues to the Project (decision 6). */
-  autoAdd: boolean;
-  onAutoAdd: (on: boolean) => void;
-  /** The repositories checked in the picker (`owner/name`): auto-add reads only those. */
-  chosenRepos: readonly string[];
   /** The status option new issues start with (`null`: the Project's default; owner, 2026-12-11). */
   initialStatus: string | null;
   onInitialStatus: (optionId: string | null) => void;
@@ -39,10 +33,9 @@ interface Props {
  * priority, cycle and estimate. One click on a role opens a small menu of the Project's fields
  * that can play it, plus None; `↑`/`↓` move, `Enter` or `Space` pick, `Esc` closes. A role no
  * field plays says "not found", with a hint, and an "Add it" button when pard can add the field
- * (decision 4, only when asked); it never blocks saving. The line ends with pard's auto-add for
- * the Project (decision 6), a quiet toggle. While a change pard made to the Project is refused,
- * the line ends with GitHub's reason. Once the Project's page is known, a note under the line
- * tells pard's auto-add from GitHub's, with a link to the Project's Workflows page: GitHub's
+ * (decision 4, only when asked); it never blocks saving. While a change pard made to the Project
+ * is refused, the line ends with GitHub's reason. Once the Project's page is known, a note under
+ * the line tells pard's auto-add from GitHub's, with a link to the Project's Workflows page: GitHub's
  * auto-add is never a step, only an option (owner, 2026-12-11). Beside it, "Refresh workflows"
  * reads the Project's workflows on GitHub again (Issue #35): an edit there moves no `ETag`.
  */
@@ -51,9 +44,6 @@ export function ProjectMapping({
   mapping,
   onChange,
   onAdd,
-  autoAdd,
-  onAutoAdd,
-  chosenRepos,
   initialStatus,
   onInitialStatus,
   onOpenWorkflows,
@@ -102,24 +92,6 @@ export function ProjectMapping({
             )}
           </span>
         ))}
-        <span className="mapping-part">
-          <span className="mapping-separator" aria-hidden="true">
-            {" · "}
-          </span>
-          <Tooltip label={autoAddTitle(project, autoAdd, chosenRepos)}>
-            {(trigger) => (
-              <button
-                type="button"
-                className="mapping-button"
-                aria-pressed={autoAdd} data-command="Toggle auto-add"
-                onClick={() => onAutoAdd(!autoAdd)}
-                {...trigger}
-              >
-                Auto-add: {autoAdd ? "on" : "off"}
-              </button>
-            )}
-          </Tooltip>
-        </span>
         {project.status_options.length > 0 && project.status_set_by_github && (
           <span className="mapping-part">
             <span className="mapping-separator" aria-hidden="true">
@@ -160,8 +132,8 @@ export function ProjectMapping({
       </div>
       {url !== null && (
         <p className="mapping-note" role="note" aria-label={`Auto-add of ${name}`}>
-          pard adds issues created outside it on its next sync (about 30 s, up to 5 min in the background), only
-          while it is open, and catches up when it opens. GitHub&apos;s auto-add is optional: it only helps issues
+          pard adds the open issues of its linked repositories, new ones on its next sync (about 30 s, up to 5 min
+          in the background), only while it is open, and catches up when it opens. GitHub&apos;s auto-add is optional: it only helps issues
           enter while pard is closed, which matters when agents read the Project. With pard closed, issues
           GitHub&apos;s auto-add brings in get GitHub&apos;s status.
           {project.status_set_by_github &&

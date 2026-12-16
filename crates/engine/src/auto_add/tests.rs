@@ -52,6 +52,11 @@ fn workflow(name: &str, enabled: bool, updated_at: &str) -> ProjectWorkflow {
 /// Project P, linked to kuxyy/pard, with `workflows`. Issues 1 and 2 are in it; open issue 3
 /// is not. Nothing is read yet.
 fn world(workflows: Vec<ProjectWorkflow>) -> World {
+    world_linking(workflows, vec![repo()])
+}
+
+/// [`world`] with P linked to `repositories`: with none, pard adds nothing to it.
+fn world_linking(workflows: Vec<ProjectWorkflow>, repositories: Vec<RepoRef>) -> World {
     let dir = tempfile::tempdir().unwrap();
     let github = Arc::new(FakeGithub::signed_in("octo"));
     let clock = Arc::new(FakeClock::at(START));
@@ -62,6 +67,7 @@ fn world(workflows: Vec<ProjectWorkflow>) -> World {
         vec![single_select("Status", &["Backlog", "Todo", "Done"])],
     );
     p.workflows = workflows;
+    p.repositories = repositories;
     github.put_project(p);
     for n in 1..=3 {
         github.put_issue(issue(n, 0));
@@ -131,17 +137,6 @@ fn writes(w: &World) -> usize {
         .count()
 }
 
-fn auto_add_shown(engine: &Engine) -> bool {
-    engine
-        .snapshot()
-        .unwrap()
-        .projects
-        .iter()
-        .find(|p| p.id == "P")
-        .unwrap()
-        .auto_add
-}
-
 /// Decision 6: after a sync, the open issues of a linked repository that the Project lacks are
 /// added, and only those: closed issues, pull requests and issues already in it are not. With
 /// "Item added to project" off, pard sets the Project's first status option.
@@ -155,7 +150,6 @@ async fn the_open_issues_the_project_lacks_are_added_with_its_first_status() {
     pull.node_id = "PR_5".into();
     w.github.put_pull_request(pull);
     choose(&w).await;
-    assert!(auto_add_shown(&w.engine), "on by default");
 
     step(&w, 0).await; // reads, then queues the add
     step(&w, 0).await; // sends it
@@ -247,63 +241,26 @@ async fn issues_created_while_pard_was_closed_are_added_on_the_next_start() {
     );
 }
 
-/// Decision 6: auto-add is on by default and turned off per Project; while off nothing is
-/// added, and turning it on catches up.
+/// Decision 6: auto-add is always on. The "off" an older build stored in `state.db` is ignored.
 #[tokio::test]
-async fn auto_add_is_turned_off_and_on_per_project() {
+async fn an_off_stored_by_an_older_build_is_ignored() {
     let w = world(vec![]);
-    choose(&w).await;
-    let changed = w.engine.set_auto_add("P", false).unwrap();
-    assert_eq!(changed.projects, ["P"]);
-    assert!(!auto_add_shown(&w.engine));
-
-    step(&w, 0).await;
-    step(&w, 0).await;
-    assert_eq!(in_project(&w), ["I_1", "I_2"]);
-
-    w.engine.set_auto_add("P", true).unwrap();
-    assert!(auto_add_shown(&w.engine));
-    step(&w, 0).await;
-    step(&w, 0).await;
-    assert_eq!(in_project(&w), ["I_1", "I_2", "I_3"]);
-    assert!(matches!(
-        w.engine.set_auto_add("Q", false),
-        Err(crate::ActionError::ProjectNotChosen(_))
-    ));
-}
-
-/// Leaving the open issues out of a new Project leaves its auto-add off, which would add them
-/// after its first read.
-#[tokio::test]
-async fn a_project_created_without_the_open_issues_starts_with_auto_add_off() {
-    let w = world(vec![]);
-    choose(&w).await;
-    step(&w, 0).await;
     w.engine
-        .execute(Action::CreateProject {
-            temporary_id: "new-project-1".into(),
-            title: "pard".into(),
-            repos: vec![repo()],
-            add_open_issues: false,
+        .storage
+        .state
+        .call(|c| {
+            c.execute(
+                "INSERT INTO preference (key, value) VALUES ('auto_add_off:P', '1')",
+                [],
+            )
         })
         .unwrap();
-    for _ in 0..3 {
-        step(&w, FOCUSED_MS).await;
-    }
+    choose(&w).await;
 
-    let created = w.github.projects_titled("pard");
-    assert_eq!(created.len(), 1);
-    let id = created[0].id.clone();
-    let p = w
-        .engine
-        .snapshot()
-        .unwrap()
-        .projects
-        .into_iter()
-        .find(|p| p.id == id)
-        .unwrap();
-    assert!(!p.auto_add, "the choice moved to GitHub's id");
-    assert!(w.github.project_items(&id).is_empty());
+    step(&w, 0).await;
+    step(&w, 0).await;
+
+    assert_eq!(in_project(&w), ["I_1", "I_2", "I_3"]);
 }
 
 /// GitHub's auto-add on, with its two workflows as the owner set them up.
@@ -409,7 +366,6 @@ async fn a_sub_issue_github_added_does_not_stop_later_adds() {
 async fn an_old_issue_commented_after_the_workflow_date_is_still_added() {
     let w = with_githubs_auto_add();
     choose(&w).await;
-    w.engine.set_auto_add("P", false).unwrap();
     let first = new_issue(&w, &repo(), 8);
     step(&w, 0).await;
     github_adds(&w, &first);
@@ -420,8 +376,6 @@ async fn an_old_issue_commented_after_the_workflow_date_is_still_added() {
     w.github.put_issue(commented);
     step(&w, FOCUSED_MS).await;
 
-    w.engine.set_auto_add("P", true).unwrap();
-    step(&w, 0).await;
     step(&w, 0).await;
 
     assert!(in_project(&w).contains(&"I_3".to_string()));
@@ -456,27 +410,15 @@ async fn a_closed_issues_queued_add_is_dropped() {
     assert_eq!(in_project(&w), ["I_1", "I_2"]);
 }
 
-/// Turning auto-add off takes its queued adds, and their statuses, out of the queue.
-#[tokio::test]
-async fn turning_auto_add_off_drops_its_queued_adds() {
-    let w = world(vec![]);
-    choose(&w).await;
-    step(&w, 0).await;
-    assert_eq!(
-        super_queue_len(&w.engine),
-        2,
-        "the add of I_3 and its status"
-    );
-
-    let changed = w.engine.set_auto_add("P", false).unwrap();
-    step(&w, 0).await;
-
-    assert_eq!(super_queue_len(&w.engine), 0);
-    assert_eq!(in_project(&w), ["I_1", "I_2"]);
-    assert!(
-        changed.project_items.iter().any(|i| i.contains("I_3")),
-        "the UI drops the pending item: {changed:?}"
-    );
+/// Takes P out of the sources.
+async fn unchoose(w: &World) {
+    w.engine
+        .set_sources(Sources {
+            repos: vec![repo()],
+            projects: vec![],
+        })
+        .await
+        .unwrap();
 }
 
 /// Leaving a Project out of the sources takes its queued adds out of the queue.
@@ -500,11 +442,11 @@ async fn unchoosing_the_project_drops_its_queued_adds() {
     assert_eq!(in_project(&w), ["I_1", "I_2"]);
 }
 
-/// Review finding 3: turning auto-add off never drops the user's own change. A status the user
+/// Review finding 3: leaving a Project out of the sources never drops the user's own change. A status the user
 /// set on an issue whose add was still queued took the add (and pard's default under it) to the
 /// user's priority; both stay and go out.
 #[tokio::test]
-async fn turning_auto_add_off_keeps_the_users_change_and_the_add_it_needs() {
+async fn unchoosing_the_project_keeps_the_users_change_and_the_add_it_needs() {
     let w = world(vec![]);
     choose(&w).await;
     step(&w, 0).await; // queues the add of I_3 and its status
@@ -517,7 +459,7 @@ async fn turning_auto_add_off_keeps_the_users_change_and_the_add_it_needs() {
         })
         .unwrap();
 
-    w.engine.set_auto_add("P", false).unwrap();
+    unchoose(&w).await;
     step(&w, 0).await;
 
     assert_eq!(super_queue_len(&w.engine), 0, "nothing refused");
@@ -526,9 +468,9 @@ async fn turning_auto_add_off_keeps_the_users_change_and_the_add_it_needs() {
 }
 
 /// Review finding 3: an add already on its way to GitHub (`sending`, or `unknown` after a crash)
-/// may land; turning auto-add off then keeps what is queued on its item.
+/// may land; leaving the Project out then keeps what is queued on its item.
 #[tokio::test]
-async fn turning_auto_add_off_keeps_what_follows_an_add_already_sent() {
+async fn unchoosing_the_project_keeps_what_follows_an_add_already_sent() {
     let w = world(vec![]);
     choose(&w).await;
     step(&w, 0).await; // queues the add of I_3 and its status
@@ -544,7 +486,7 @@ async fn turning_auto_add_off_keeps_what_follows_an_add_already_sent() {
         })
         .unwrap();
 
-    w.engine.set_auto_add("P", false).unwrap();
+    unchoose(&w).await;
 
     assert_eq!(super_queue_len(&w.engine), 2, "the add and its status stay");
 }
@@ -600,9 +542,8 @@ async fn githubs_status_on_an_added_item_stays_without_a_refusal() {
 async fn the_users_status_on_top_of_the_default_still_goes() {
     use crate::replica::write_queue;
     use crate::send::{Mutation, OptionValue, Picked, to_payload};
-    let w = world(vec![]);
+    let w = world_linking(vec![], vec![]);
     choose(&w).await;
-    w.engine.set_auto_add("P", false).unwrap();
     step(&w, 0).await; // reads I_1's item, with Todo
     let set = |target: &str, base: Option<&str>, picked: Picked| Mutation::SetItemOption {
         project_id: "P".into(),
@@ -815,18 +756,22 @@ async fn a_refused_adds_status_says_the_issue_was_not_added() {
     );
 }
 
-/// Chooses Done as P's initial status, once P's fields are read, with auto-add held off until
-/// then so nothing is queued before the choice.
+/// Chooses Done as P's initial status, once P's fields are read, then links kuxyy/pard to P
+/// (which must start unlinked), so nothing is queued before the choice.
 async fn choose_with_initial_status(w: &World) {
     choose(w).await;
-    w.engine.set_auto_add("P", false).unwrap();
     step(w, 0).await;
     let changed = w
         .engine
         .set_initial_status("P", Some("O_Done".into()))
         .unwrap();
     assert_eq!(changed.projects, ["P"]);
-    w.engine.set_auto_add("P", true).unwrap();
+    w.engine
+        .execute(Action::LinkRepository {
+            project_id: "P".into(),
+            repo: repo(),
+        })
+        .unwrap();
 }
 
 /// Owner, 2026-12-11 (one source for the initial status): while "Item added to project" is on,
@@ -834,7 +779,10 @@ async fn choose_with_initial_status(w: &World) {
 /// learns the status that workflow puts from the first read of an item it added.
 #[tokio::test]
 async fn with_item_added_on_github_decides_and_pard_learns_its_status() {
-    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)]);
+    let w = world_linking(
+        vec![workflow(ITEM_ADDED_WORKFLOW, true, WORKFLOW_EDITED)],
+        vec![],
+    );
     choose_with_initial_status(&w).await;
     let p = &w.engine.snapshot().unwrap().projects[0];
     assert!(p.status_set_by_github);
@@ -1002,7 +950,10 @@ async fn the_first_twenty_confirmed_adds_are_watched() {
 /// with every auto-add; unset, the first option (the_open_issues_the_project_lacks_...).
 #[tokio::test]
 async fn with_item_added_off_the_initial_status_applies() {
-    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, false, WORKFLOW_EDITED)]);
+    let w = world_linking(
+        vec![workflow(ITEM_ADDED_WORKFLOW, false, WORKFLOW_EDITED)],
+        vec![],
+    );
     choose_with_initial_status(&w).await;
     assert!(!w.engine.snapshot().unwrap().projects[0].status_set_by_github);
 
@@ -1025,12 +976,12 @@ async fn with_item_added_off_the_initial_status_applies() {
 /// that finds the issue there drops its initial status.
 #[tokio::test]
 async fn an_item_already_in_the_project_keeps_its_status() {
-    let w = world(vec![]);
+    let w = world_linking(vec![], vec![]);
     choose_with_initial_status(&w).await;
     let offline = || crate::github::GithubError::Network("offline".into());
+    step(&w, 0).await; // sends the link, then queues the add of I_3 and Done
     w.github
         .fail_next_writes(vec![offline(), offline(), offline()]);
-    step(&w, 0).await; // queues the add of I_3 and Done
     w.engine.advance(Attention::Focused).await; // fails
     w.github.put_project_item(project_item("P", 3, "Todo", 30));
     w.clock.advance(FOCUSED_MS);
@@ -1049,7 +1000,10 @@ async fn an_item_already_in_the_project_keeps_its_status() {
 /// (write priority, 2026-12-11).
 #[tokio::test]
 async fn the_add_and_its_initial_status_are_background_writes() {
-    let w = world(vec![workflow(ITEM_ADDED_WORKFLOW, false, WORKFLOW_EDITED)]);
+    let w = world_linking(
+        vec![workflow(ITEM_ADDED_WORKFLOW, false, WORKFLOW_EDITED)],
+        vec![],
+    );
     choose_with_initial_status(&w).await;
 
     step(&w, 0).await; // queues
@@ -1066,9 +1020,8 @@ async fn the_add_and_its_initial_status_are_background_writes() {
 async fn pards_status_never_goes_over_a_status_already_set() {
     use crate::replica::write_queue;
     use crate::send::{Mutation, OptionValue, Picked, to_payload};
-    let w = world(vec![]);
+    let w = world_linking(vec![], vec![]);
     choose(&w).await;
-    w.engine.set_auto_add("P", false).unwrap();
     step(&w, 0).await; // reads I_1's item, with Todo
     let set = Mutation::SetItemOption {
         project_id: "P".into(),
@@ -1088,31 +1041,4 @@ async fn pards_status_never_goes_over_a_status_already_set() {
 
     assert_eq!(super_queue_len(&w.engine), 0, "nothing refused");
     assert_eq!(status_on_github(&w, "I_1").as_deref(), Some("Todo"));
-}
-
-/// The sources picker's "Create a Project" comes checked only on the first setup, and never
-/// again once repositories were saved without a Project.
-#[tokio::test]
-async fn create_a_project_comes_checked_only_on_the_first_setup() {
-    let w = world(vec![]);
-    assert!(
-        w.engine.create_project_checked().unwrap(),
-        "nothing chosen yet"
-    );
-
-    choose(&w).await;
-    assert!(
-        !w.engine.create_project_checked().unwrap(),
-        "not the first setup"
-    );
-
-    w.engine.decline_project().unwrap();
-    w.engine.set_sources(Sources::default()).await.unwrap();
-    assert!(
-        !w.engine.create_project_checked().unwrap(),
-        "declined once: remembered"
-    );
-    drop(w.engine);
-    let again = open(&w.dir, &w.github, &w.clock);
-    assert!(!again.create_project_checked().unwrap(), "across runs");
 }

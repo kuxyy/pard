@@ -2,7 +2,7 @@
 
 Session summary: current milestone, what is in progress, next step. The official status lives in the GitHub issues; milestones live in the [roadmap](docs/roadmap/README.md). Whoever closes the session updates this file.
 
-Updated on 2026-12-14.
+Updated on 2026-12-16.
 
 ## Current milestone
 
@@ -39,7 +39,7 @@ Readers (issues, Project items, links), Scheduler, Budget with rate limits measu
 - Projects: pard's default Project created from Sources (optionally with the open issues), missing fields added on request, pard's own auto-add of every missing open issue ([ADR-0011](docs/adr/0011-project-is-the-home-of-the-workflow.md)), one source for the initial status (GitHub's "Item added to project" while on, pard's per-Project menu while off), and GitHub's workflows as an optional link in Sources.
 - Readers fixed after the review: pull requests move `since`, the ETag is kept only with room left, items shifted mid-read are read again, and a Project read that spans pages starts with a free probe (peak hour REST 244 of 1,500 in the simulated day).
 - ADRs consolidated on 2026-12-12 into 11 living ADRs ([docs/adr/README.md](docs/adr/README.md)), absorbing the former 0011, 0012, 0015, 0016 and 0017 and renumbering 0013 → 0011.
-- Known gaps: a new Project whose auto-add is turned off before a repository's first read does not get that repository's open issues; a new issue whose status is left to GitHub shows no status until the next read.
+- Known gaps: a new issue whose status is left to GitHub shows no status until the next read.
 
 ## Milestones 4 and 5
 
@@ -70,6 +70,14 @@ The integration branch `kuxyy/contracts-m7-m10` brings together PRs, checks, Inb
 - Scale tokens (type, radius, motion, sizes), Inter as the default UI font, monospace only for code and git, each held by a new lint.
 - Shared surface and motion recipes, the content card in the shell, a context menu on issue and pull request rows, and the theme generator editor in Appearance.
 - Documented in [design.md](docs/design.md) and [ADR-0009](docs/adr/0009-visual-identity-and-themes.md).
+
+## Project as the scope of navigation (branch `kuxyy/project-scope`, #41)
+
+- ADR-0011 amended on 2026-12-15: two layers (account → Project), every chosen repository linked to a Project, auto-add always on.
+- Sidebar lists the chosen Projects plus "All issues"; a Project shows its items and every issue of its linked repositories, with Overview (readme, editable), Issues and its GitHub views as tabs.
+- Sources asks each chosen repository for its Project (new or existing); older unlinked repositories show "Needs a Project".
+- The engine reads Project views, readme and short description with the layout, and writes the readme and repository links optimistically.
+- Live API proof pending: `scripts/proof/project_views.rs` needs a token with the `project` scope.
 
 ## Next step
 

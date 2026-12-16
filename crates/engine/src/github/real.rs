@@ -43,13 +43,13 @@ use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use super::{
     CreatedProject, CreatedProjectQuery, DeleteRefRequest, FieldOptions, MergePrRequest, NewField,
     NewPrReview, NewProject, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
-    PullRequestsQuery, RepositoryLink, SubmittedPrReview,
+    PullRequestsQuery, ReadmeChange, RepositoryLink, SubmittedPrReview,
 };
 use crate::clock::Timestamp;
 use crate::model::{
     Assignee, Comment, FieldIteration, FieldOption, IssueState, Label, ProjectField,
-    ProjectFieldType, ProjectWorkflow, RemoteIssue, RemoteIssueLinks, RemoteProject,
-    RemoteProjectItem, RepoIssueOptions, RepoRef,
+    ProjectFieldType, ProjectView, ProjectWorkflow, RemoteIssue, RemoteIssueLinks, RemoteProject,
+    RemoteProjectItem, RepoIssueOptions, RepoRef, ViewLayout, ViewSort,
 };
 
 const API: &str = "https://api.github.com";
@@ -1135,8 +1135,10 @@ fn links_page(repository: LinksRepository) -> LinksPage {
 }
 
 /// What the user can sync: repositories they own, collaborate on or reach through an
-/// organization, most recently pushed first; their Projects and their organizations' Projects.
-/// Measured on 2026-12-10: 1 point.
+/// organization, most recently pushed first; their Projects and their organizations' Projects,
+/// each with up to 20 linked repositories (the sources picker's plan). The first page was 1 point
+/// without those (measured on 2026-12-10); with them GitHub's formula gives up to 5 (473
+/// connections / 100), not measured live. Later pages stay at 1.
 pub(crate) const AVAILABLE_QUERY: &str = "query($after: String, $first_page: Boolean!) {
   viewer {
     repositories(first: 100, after: $after,
@@ -1147,9 +1149,13 @@ pub(crate) const AVAILABLE_QUERY: &str = "query($after: String, $first_page: Boo
       nodes { nameWithOwner isPrivate isArchived }
     }
     login
-    projectsV2(first: 50) @include(if: $first_page) { nodes { id title closed } }
+    projectsV2(first: 50) @include(if: $first_page) {
+      nodes { id title closed repositories(first: 20) { nodes { nameWithOwner } } }
+    }
     organizations(first: 20) @include(if: $first_page) {
-      nodes { login projectsV2(first: 20) { nodes { id title closed } } }
+      nodes { login projectsV2(first: 20) {
+        nodes { id title closed repositories(first: 20) { nodes { nameWithOwner } } }
+      } }
     }
   }
   rateLimit { cost }
@@ -1196,6 +1202,18 @@ struct ProjectSummary {
     id: String,
     title: String,
     closed: bool,
+    repositories: LinkedRepos,
+}
+
+#[derive(Deserialize)]
+struct LinkedRepos {
+    nodes: Vec<Option<LinkedRepo>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkedRepo {
+    name_with_owner: String,
 }
 
 #[derive(Deserialize)]
@@ -1223,6 +1241,16 @@ pub(crate) fn parse_available(body: &str) -> Result<Metered<AvailablePage>, Gith
                 title: p.title,
                 owner: owner.to_string(),
                 closed: p.closed,
+                repositories: p
+                    .repositories
+                    .nodes
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| {
+                        let (owner, name) = r.name_with_owner.split_once('/')?;
+                        Some(RepoRef::new(owner, name))
+                    })
+                    .collect(),
             })
             .collect()
     };
@@ -1283,6 +1311,8 @@ pub(crate) const PROJECT_QUERY: &str = "query($id: ID!) {
     ... on ProjectV2 {
       number
       title
+      readme
+      shortDescription
       owner { __typename ... on User { login } ... on Organization { login } }
       repositories(first: 100) { nodes { nameWithOwner } }
       workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }
@@ -1295,6 +1325,16 @@ pub(crate) const PROJECT_QUERY: &str = "query($id: ID!) {
               iterations { id title startDate duration }
               completedIterations { id title startDate duration }
             }
+          }
+        }
+      }
+      views(first: 20) {
+        nodes {
+          id number name layout filter
+          groupByFields(first: 5) { nodes { ... on ProjectV2FieldCommon { name } } }
+          verticalGroupByFields(first: 5) { nodes { ... on ProjectV2FieldCommon { name } } }
+          sortByFields(first: 5) {
+            nodes { direction field { ... on ProjectV2FieldCommon { name } } }
           }
         }
       }
@@ -1394,6 +1434,109 @@ struct ProjectNode {
     repositories: Option<ProjectRepositories>,
     #[serde(default)]
     workflows: Option<ProjectWorkflows>,
+    #[serde(default)]
+    readme: Option<String>,
+    #[serde(default, rename = "shortDescription")]
+    short_description: Option<String>,
+    #[serde(default)]
+    views: Option<GqlViews>,
+}
+
+#[derive(Deserialize)]
+struct GqlViews {
+    nodes: Vec<Option<GqlView>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlView {
+    id: String,
+    number: u64,
+    name: String,
+    layout: String,
+    #[serde(default)]
+    filter: Option<String>,
+    #[serde(default)]
+    group_by_fields: Option<GqlViewFields>,
+    #[serde(default)]
+    vertical_group_by_fields: Option<GqlViewFields>,
+    #[serde(default)]
+    sort_by_fields: Option<GqlViewSorts>,
+}
+
+#[derive(Deserialize)]
+struct GqlViewFields {
+    nodes: Vec<Option<GqlViewField>>,
+}
+
+#[derive(Deserialize)]
+struct GqlViewField {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GqlViewSorts {
+    nodes: Vec<Option<GqlViewSort>>,
+}
+
+#[derive(Deserialize)]
+struct GqlViewSort {
+    direction: String,
+    field: Option<GqlViewField>,
+}
+
+fn view_fields(read: Option<GqlViewFields>) -> Vec<String> {
+    read.map(|f| f.nodes)
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.name)
+        .collect()
+}
+
+/// A Project's views in GitHub's order. A layout pard does not know is left out rather than
+/// drawn as something it is not.
+fn views(read: Option<GqlViews>) -> Vec<ProjectView> {
+    read.map(|v| v.nodes)
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            Some(ProjectView {
+                layout: match v.layout.as_str() {
+                    "BOARD_LAYOUT" => ViewLayout::Board,
+                    "TABLE_LAYOUT" => ViewLayout::Table,
+                    "ROADMAP_LAYOUT" => ViewLayout::Roadmap,
+                    _ => return None,
+                },
+                id: v.id,
+                number: v.number,
+                name: v.name,
+                filter: v.filter.unwrap_or_default(),
+                group_by: view_fields(v.group_by_fields),
+                vertical_group_by: view_fields(v.vertical_group_by_fields),
+                sort_by: v
+                    .sort_by_fields
+                    .map(|s| s.nodes)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| {
+                        Some(ViewSort {
+                            field: s.field?.name?,
+                            descending: s.direction == "DESC",
+                        })
+                    })
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+/// GitHub answers an unset text as `null` or `""`: both are `None`.
+fn text_or_none(text: Option<String>) -> Option<String> {
+    text.filter(|t| !t.is_empty())
 }
 
 #[derive(Deserialize)]
@@ -1596,6 +1739,9 @@ pub(crate) fn parse_project_layout(
                     .collect(),
                 workflows: workflows(node.workflows),
                 url: format!("https://github.com/{kind}/{login}/projects/{number}"),
+                readme: text_or_none(node.readme),
+                short_description: text_or_none(node.short_description),
+                views: views(node.views),
             },
         },
         usage: Usage::graphql(data.rate_limit.cost),
@@ -2930,6 +3076,27 @@ impl Github for RealGithub {
         })
     }
 
+    fn set_project_readme(
+        &self,
+        change: ReadmeChange,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = project_writes::set_readme_request(&change);
+            let answer = self.graphql_write(&query, variables).await?;
+            let written = comment_writes::read_write(&answer, &change.project_id, |body| {
+                project_writes::parse_set_readme(body, &change.project_id)
+            })?;
+            // The layout kept in memory takes it too: a `304` items read hands it back
+            // (`cached_project`), and must not bring back the readme it held before.
+            if let Ok(mut layouts) = self.layouts.lock()
+                && let Some(layout) = layouts.get_mut(&change.project_id)
+            {
+                layout.project.readme = Some(written.value.clone()).filter(|r| !r.is_empty());
+            }
+            Ok(written)
+        })
+    }
+
     fn link_repository(
         &self,
         link: RepositoryLink,
@@ -3856,6 +4023,98 @@ mod tests {
         );
     }
 
+    /// ADR-0011 decision 9: the readme, the short description and the views, in GitHub's order.
+    #[test]
+    fn a_project_layout_carries_the_readme_and_the_views() {
+        let body = r##"{"data":{"node":{"number":1,"title":"t","readme":"# Overview",
+              "shortDescription":"","owner":{"__typename":"User","login":"kuxyy"},
+              "views":{"nodes":[
+                {"id":"PVTV_1","number":1,"name":"Board","layout":"BOARD_LAYOUT","filter":"is:open",
+                 "groupByFields":{"nodes":[]},
+                 "verticalGroupByFields":{"nodes":[{"name":"Status"}]},
+                 "sortByFields":{"nodes":[{"direction":"DESC","field":{"name":"Priority"}},
+                                          {"direction":"ASC","field":{"name":"Title"}}]}},
+                null,
+                {"id":"PVTV_2","number":2,"name":"Table","layout":"TABLE_LAYOUT","filter":null,
+                 "groupByFields":{"nodes":[{"name":"Cycle"}]},
+                 "verticalGroupByFields":{"nodes":[]},"sortByFields":{"nodes":[]}},
+                {"id":"PVTV_3","number":3,"name":"Road","layout":"ROADMAP_LAYOUT","filter":""}
+              ]}},
+            "rateLimit":{"cost":1}}}"##;
+
+        let project = parse_project_layout(body, "PVT_1").unwrap().value.project;
+
+        assert_eq!(project.readme.as_deref(), Some("# Overview"));
+        assert_eq!(project.short_description, None, "empty is unset");
+        let [board, table, road] = &project.views[..] else {
+            panic!("{:?}", project.views);
+        };
+        assert_eq!(board.layout, ViewLayout::Board);
+        assert_eq!(board.filter, "is:open");
+        assert_eq!(board.vertical_group_by, ["Status"]);
+        assert_eq!(
+            board.sort_by,
+            [
+                ViewSort {
+                    field: "Priority".into(),
+                    descending: true
+                },
+                ViewSort {
+                    field: "Title".into(),
+                    descending: false
+                },
+            ]
+        );
+        assert_eq!((table.number, table.layout), (2, ViewLayout::Table));
+        assert_eq!(table.group_by, ["Cycle"]);
+        assert_eq!(table.filter, "");
+        assert_eq!(
+            (road.name.as_str(), road.layout),
+            ("Road", ViewLayout::Roadmap)
+        );
+        assert!(PROJECT_QUERY.contains("views(first: 20)"));
+        assert!(PROJECT_QUERY.contains("readme"));
+        assert!(PROJECT_QUERY.contains("shortDescription"));
+    }
+
+    /// The readme GitHub answered replaces the remembered layout's, so a later `304` items read
+    /// (`cached_project`) never brings back the older one.
+    #[tokio::test]
+    async fn a_written_readme_replaces_that_of_the_remembered_layout() {
+        let github = RealGithub::new("test".into());
+        let layout = parse_project_layout(LAYOUT, "PVT_1").unwrap().value;
+        github.remember_layout("PVT_1", Some(layout));
+        let body = r##"{"data":{"answer":{"projectV2":{"readme":"# New"}}}}"##;
+        *github.script.lock().unwrap() = Some(Script {
+            answers: [body.to_string()].into_iter().collect(),
+            asked: Vec::new(),
+        });
+
+        let written = github
+            .set_project_readme(ReadmeChange {
+                project_id: "PVT_1".into(),
+                readme: "# New".into(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(written.value, "# New");
+        let asked = github
+            .script
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .asked
+            .clone();
+        assert_eq!(
+            asked,
+            [serde_json::json!({ "project": "PVT_1", "readme": "# New" })]
+        );
+        let cached = github.cached_project("PVT_1").unwrap();
+        assert_eq!(cached.readme.as_deref(), Some("# New"));
+    }
+
     #[test]
     fn a_project_layout_keeps_only_the_projects_own_fields() {
         let layout = parse_project_layout(LAYOUT, "PVT_1").unwrap();
@@ -3959,6 +4218,9 @@ mod tests {
                 repositories: vec![],
                 workflows: vec![],
                 url: String::new(),
+                readme: None,
+                short_description: None,
+                views: vec![],
             },
         };
         assert_eq!(
@@ -3979,6 +4241,9 @@ mod tests {
                 repositories: vec![],
                 workflows: vec![],
                 url: String::new(),
+                readme: None,
+                short_description: None,
+                views: vec![],
             },
         };
         let query = ProjectItemsQuery {
@@ -4112,9 +4377,10 @@ mod tests {
           "repositories":{"pageInfo":{"hasNextPage":true,"endCursor":"R1"},"nodes":[
             {"nameWithOwner":"kuxyy/pard","isPrivate":true,"isArchived":false},
             {"nameWithOwner":"acme/old","isPrivate":false,"isArchived":true}]},
-          "projectsV2":{"nodes":[{"id":"PVT_1","title":"teste marco 0","closed":false}]},
+          "projectsV2":{"nodes":[{"id":"PVT_1","title":"teste marco 0","closed":false,
+            "repositories":{"nodes":[{"nameWithOwner":"kuxyy/pard"},null]}}]},
           "organizations":{"nodes":[{"login":"acme","projectsV2":{"nodes":[
-            {"id":"PVT_9","title":"Roadmap","closed":true}]}}]}},
+            {"id":"PVT_9","title":"Roadmap","closed":true,"repositories":{"nodes":[]}}]}}]}},
           "rateLimit":{"cost":1}}}"#;
         let page = parse_available(body).unwrap();
         assert_eq!(page.usage, Usage::graphql(1));
@@ -4135,6 +4401,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("kuxyy", "teste marco 0"), ("acme", "Roadmap")]
         );
+        assert_eq!(
+            page.value.projects[0].repositories,
+            [RepoRef::new("kuxyy", "pard")]
+        );
+        assert!(page.value.projects[1].repositories.is_empty());
+        assert!(AVAILABLE_QUERY.contains("repositories(first: 20) { nodes { nameWithOwner } }"));
 
         // Later pages carry no Projects.
         let later = r#"{"data":{"viewer":{"login":"kuxyy",

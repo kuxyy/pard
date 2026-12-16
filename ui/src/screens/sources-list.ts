@@ -23,7 +23,9 @@ export function projectKey(id: string): string {
 }
 
 /**
- * Every row, repositories first, in the order the engine gave them. A Project created in pard
+ * Every row, repositories first, in the order the engine gave them. A chosen repository the engine
+ * no longer offers is listed last among them, noted "not available", so its Project can be chosen
+ * or it can be unchecked. A Project created in pard
  * that GitHub has not confirmed (`new-…`, in `initial`) is listed last among the Projects, noted
  * "being created", so it can be seen and unchecked.
  */
@@ -35,6 +37,15 @@ export function sourceItems(available: AvailableView, initial?: SourcesView): So
     label: r.full_name,
     notes: [...(r.private ? ["private"] : []), ...(r.archived ? ["archived"] : [])],
   }));
+  const gone = (initial?.repos ?? [])
+    .filter((name) => !available.repos.some((r) => r.full_name === name))
+    .map((name): SourceItem => ({
+      key: repoKey(name),
+      kind: "repo",
+      value: name,
+      label: name,
+      notes: ["not available"],
+    }));
   const projects = available.projects.map((p): SourceItem => ({
     key: projectKey(p.id),
     kind: "project",
@@ -51,7 +62,7 @@ export function sourceItems(available: AvailableView, initial?: SourcesView): So
       label: p.title,
       notes: ["being created"],
     }));
-  return [...repos, ...projects, ...creating];
+  return [...repos, ...gone, ...projects, ...creating];
 }
 
 /** The rows whose label or owner contains every word of `query`, ignoring case. */
@@ -172,25 +183,3 @@ export function isEmpty(sources: SourcesView): boolean {
   return sources.repos.length === 0 && sources.projects.length === 0;
 }
 
-/**
- * What the auto-add toggle of `project` does, for its tooltip. pard adds only from linked
- * repositories that are also chosen (`chosenRepos`, `owner/name`), so the tooltip says when none is.
- */
-export function autoAddTitle(project: Project, on: boolean, chosenRepos: readonly string[]): string {
-  const linked = project.repositories;
-  const chosen = linked.filter((r) => chosenRepos.includes(r));
-  const what = (repos: readonly string[]) => {
-    const [only] = repos;
-    const which = repos.length === 1 && only !== undefined ? only : "its linked repositories";
-    return `the open issues of ${which}, and new ones as they come`;
-  };
-  if (!on) return `Off: pard adds nothing to this Project. Click to add ${what(chosen.length > 0 ? chosen : linked)}.`;
-  if (linked.length === 0) return "pard adds nothing yet: this Project has no linked repository. Click to turn it off.";
-  if (chosen.length === 0) {
-    return (
-      `pard adds nothing yet: none of this Project's linked repositories (${linked.join(", ")}) is chosen. ` +
-      "Choose one to add its open issues. Click to turn it off."
-    );
-  }
-  return `pard adds ${what(chosen)}, to this Project. Click to turn it off.`;
-}

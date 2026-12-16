@@ -80,6 +80,14 @@ export const SHORTCUTS = {
   // The row's context menu, as the system opens one.
   "list.menu": any("Shift F10", { key: "F10", ...shifted }, { key: "ContextMenu" }),
 
+  // A Project's tab row, while a tab has the focus.
+  "tabs.previous": key("ArrowLeft", "←", plain),
+  "tabs.next": key("ArrowRight", "→", plain),
+  "tabs.first": key("Home", "Home"),
+  "tabs.last": key("End", "End"),
+
+  "overview.edit": key("e", "E", plain),
+
   "detail.back": key("Escape", "Esc"),
   "detail.next": key("j", "J"),
   "detail.previous": key("k", "K"),

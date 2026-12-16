@@ -300,8 +300,18 @@ pub(crate) fn project_info(
     mapping: ProjectMapping,
 ) -> ProjectInfo {
     let fields_loaded = remote.is_some();
-    let (remote_title, fields, repositories, url) = remote
-        .map(|p| (p.title, p.fields, p.repositories, p.url))
+    let (remote_title, fields, repositories, url, readme, short_description, views) = remote
+        .map(|p| {
+            (
+                p.title,
+                p.fields,
+                p.repositories,
+                p.url,
+                p.readme,
+                p.short_description,
+                p.views,
+            )
+        })
         .unwrap_or_default();
     let find = |id: &Option<String>| -> Option<&ProjectField> {
         let id = id.as_deref()?;
@@ -355,7 +365,9 @@ pub(crate) fn project_info(
         fields_loaded,
         repositories,
         url: Some(url).filter(|u| !u.is_empty()),
-        auto_add: true,
+        readme,
+        short_description,
+        views,
         initial_status: None,
         status_set_by_github: false,
         github_status: None,

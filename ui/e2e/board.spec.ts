@@ -13,6 +13,7 @@ import {
   projectView,
   ROADMAP,
   snap,
+  openAllIssues,
 } from "./tauri-mock.ts";
 import { pickOption } from "./select.ts";
 
@@ -224,7 +225,7 @@ test("board drag-and-drop queues optimistic write, settles on changed, and guard
 
   // Invalid drop 1: orphan issue (#4, in no chosen Project) dropped on In progress is guarded.
   await boardCard(page, "kuxyy/pard#4").dragTo(boardCol(page, "In progress"));
-  await expect(page.locator(".field-note")).toContainText("is in no chosen Project");
+  await expect(page.locator(".field-note")).toContainText("is not in this Project yet");
   await expect(boardCol(page, "No status").locator('[data-key="kuxyy/pard#4"]')).toBeVisible();
   expect(await calls(page, "set_issue_field")).toHaveLength(1);
 
@@ -265,6 +266,7 @@ test("cross-project view shows origin, filters by project scope, and single-Proj
     ["kuxyy/pard", "acme/elsewhere"],
   );
   await page.goto("/");
+  await openAllIssues(page);
 
   // All projects: shows issues from both repos and Projects with Project origin pills.
   const list = page.getByRole("listbox", { name: "Issues" });
@@ -323,6 +325,7 @@ test("a shared issue keeps the chosen Project across list, detail, palette and b
     { id: "PVT_infra", title: "Infra" },
   ], ["kuxyy/pard", "acme/elsewhere"]);
   await page.goto("/");
+  await openAllIssues(page);
   await pickOption(page.getByRole("combobox", { name: "Filter by project" }), "Infra");
   await page.locator('.issue-row[data-key="kuxyy/pard#1"]').dblclick();
   await expect(page.getByRole("button", { name: "Status: Shipped. Change" })).toBeVisible();
@@ -346,6 +349,7 @@ test("the filter bar fits the minimum window and four columns fit the default wi
   ]);
   await page.setViewportSize({ width: 720, height: 480 });
   await page.goto("/");
+  await openAllIssues(page);
   await expect(page.getByRole("combobox", { name: "Filter by project" })).toBeVisible();
   const bar = page.locator(".filters");
   expect(await bar.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);

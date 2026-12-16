@@ -372,3 +372,13 @@
   opacity: 1;
   scale: 1;
 }
+
+/* What pard does not apply of a Project's view: a quiet line above its list or board. */
+.view-note {
+  flex: none;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  overflow-wrap: anywhere;
+}

@@ -10,6 +10,8 @@ import { Sources } from "./screens/Sources.tsx";
 import { Main, type SyncFeed } from "./screens/Main.tsx";
 import { AppShell, type Notice } from "./screens/AppShell.tsx";
 import { activePage } from "./screens/app-shell.ts";
+import { openScope, projectName, scopeFor, scopeKey, type Scope } from "./screens/scope.ts";
+import type { TabId } from "./screens/project-tabs.ts";
 import { unreadCount } from "./screens/inbox.ts";
 import { Inbox } from "./screens/Inbox.tsx";
 import type { ReleaseFocus } from "./screens/releases.ts";
@@ -18,8 +20,9 @@ import type { RunFocus } from "./screens/actions.ts";
 import { isEmpty } from "./screens/sources-list.ts";
 import { projectHint, withCreatedProject, type CreatedProject } from "./screens/new-project.ts";
 import { ProjectHint } from "./screens/ProjectHint.tsx";
+import { chosenProjects, unlinkedRepos } from "./screens/repo-projects.ts";
 import { useStore } from "./store/use-store.ts";
-import { followKey, issueById, issueKey } from "./store/store.ts";
+import { followKey, issueById, issueByKey, issueKey } from "./store/store.ts";
 import { PullRequests } from "./screens/PullRequests.tsx";
 import { GO_TIMEOUT_MS, goKey, isTyping, type Jump } from "./shortcuts/go.ts";
 import { pressed } from "./shortcuts/registry.ts";
@@ -33,6 +36,7 @@ type Screen =
   | { name: "actions"; current: SourcesView };
 
 const EMPTY_FEED: SyncFeed = { last: null, changedIds: 0, initial: [] };
+const NO_PROJECTS: SourcesView["projects"] = [];
 
 export function App() {
   const [appearance, setAppearance] = useState(DEFAULT_APPEARANCE);
@@ -123,7 +127,12 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       setScreen({ name: "signed-out", problem: auth.problem ?? null });
     }
   });
-  useEvent(events.syncStatus, (last) => setFeed((f) => ({ ...f, last })));
+  // Every failed read since sign-in: a Project whose read failed is not waited for.
+  const [failedReads, setFailedReads] = useState<ReadonlySet<string>>(new Set());
+  useEvent(events.syncStatus, (last) => {
+    setFeed((f) => ({ ...f, last }));
+    if (last.failures.length > 0) setFailedReads((all) => new Set([...all, ...last.failures]));
+  });
   useEvent(events.initialReadProgress, (p) => setFeed((f) => ({ ...f, initial: p.reads })));
   useEvent(events.changed, (c) => setFeed((f) => ({ ...f, changedIds: f.changedIds + c.ids.length })));
 
@@ -132,16 +141,21 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   useEvent(events.issueCreated, (c) => setRenamed((m) => new Map(m).set(c.temporary_id, c.node_id)));
   const follow = useCallback((key: string) => followKey(store.store, key, renamed), [store.store, renamed]);
 
-  // The Project just created in pard, for the hint under the list, until dismissed. GitHub's id
-  // replaces the temporary one in the chosen sources as soon as it is known.
-  const [createdProject, setCreatedProject] = useState<CreatedProject | null>(null);
+  // The Projects just created in pard, for the hint in the sidebar, one at a time until
+  // dismissed. GitHub's id replaces the temporary one in the chosen sources as soon as known.
+  const [createdProjects, setCreatedProjects] = useState<readonly CreatedProject[]>([]);
+  // The scope picked in the sidebar or the palette; `null` until then (`openScope`).
+  const [pickedScope, setPickedScope] = useState<Scope | null>(null);
   useEvent(events.projectCreated, (c) => {
     setScreen((s) =>
       s.name === "main" || s.name === "sources" || s.name === "actions"
         ? { ...s, current: withCreatedProject(s.current, c.temporary_id, c.node_id) }
         : s,
     );
-    setCreatedProject((p) => (p?.id === c.temporary_id ? { ...p, id: c.node_id, url: c.url } : p));
+    setCreatedProjects((all) => all.map((p) => (p.id === c.temporary_id ? { ...p, id: c.node_id, url: c.url } : p)));
+    setPickedScope((s) =>
+      s?.kind === "project" && s.id === c.temporary_id ? { kind: "project", id: c.node_id } : s,
+    );
   });
 
   // The issue open in the detail, by key; `null` shows the list.
@@ -153,6 +167,24 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     const now = follow(openKey);
     if (now !== openKey) setOpenKey(now ?? null);
   }
+
+  const chosenInOrder = chosen?.projects ?? NO_PROJECTS;
+  const scope = useMemo(() => openScope(pickedScope, chosenInOrder), [pickedScope, chosenInOrder]);
+  // The tab picked inside a Project: another scope opens on its Issues.
+  const [pickedTab, setPickedTab] = useState<{ scope: string; tab: TabId } | null>(null);
+  const tab: TabId = pickedTab?.scope === scopeKey(scope) ? pickedTab.tab : "issues";
+  // An issue opened from a link, the Inbox or a pull request may be outside the open scope.
+  const openIssueInScope = useCallback(
+    (key: string) => {
+      const issue = issueByKey(store.store, key);
+      if (issue !== undefined) {
+        const next = scopeFor(store.store, scope, chosenInOrder, issue);
+        if (next !== scope) setPickedScope(next);
+      }
+      setOpenKey(key);
+    },
+    [store.store, scope, chosenInOrder],
+  );
 
   // The pull requests screen (`G P`) and the PR open in its detail, by key.
   const [prs, setPrs] = useState(false);
@@ -182,9 +214,9 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       const issue = issueById(store.store, nodeId);
       if (issue === undefined) return;
       setPrs(false);
-      setOpenKey(issueKey(issue));
+      openIssueInScope(issueKey(issue));
     },
-    [store.store],
+    [store.store, openIssueInScope],
   );
 
   // G followed by a letter jumps between screens (src/shortcuts/go.ts).
@@ -229,6 +261,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       setPrs(to === "prs");
       setOpenPr(null);
       if (to !== "prs") {
+        // `G I`, `G B` and a sidebar entry land on Issues.
+        if (to !== "releases") setPickedTab(null);
         setBoard(to === "board");
         setReleasesOpen(to === "releases");
       }
@@ -237,6 +271,11 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     } else if (screen.name !== "sources") {
       setScreen({ name: "sources", current: screen.current });
     }
+  };
+  // A Project entry or "All issues": its issues, as a list or as the board when it was on.
+  const openScopeIssues = (next: Scope) => {
+    setPickedScope(next);
+    jump(board ? "board" : "issues");
   };
   useGoKeys(
     !appearanceOpen && (screen.name === "main" || screen.name === "sources" || screen.name === "actions"),
@@ -249,6 +288,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     setPalette(false);
     setAttempt((n) => n + 1);
     setFeed(EMPTY_FEED);
+    setFailedReads(new Set());
     setScreen({ name: "signed-out", problem: null });
   };
 
@@ -277,28 +317,52 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     requestAnimationFrame(() => setPalette(true));
   };
   let notice: Notice | null = null;
-  if (createdProject !== null) {
+  const createdProject = createdProjects[0];
+  // Repositories chosen before every repository had a Project (ADR-0011 decision 2).
+  const unlinked =
+    screen.name === "sources"
+      ? []
+      : unlinkedRepos(
+          screen.current.repos,
+          chosenProjects(screen.current.projects, store.store.projects, { failures: failedReads }),
+        );
+  if (createdProject !== undefined) {
     const hint = projectHint(createdProject, store.store.projects.get(createdProject.id));
     const settled = hint.kind === "created" || hint.kind === "refused";
+    const dismiss = () => setCreatedProjects((all) => all.filter((p) => p !== createdProject));
     notice = {
-      key: `${createdProject.title}:${hint.kind}`,
+      key: `${createdProject.id}:${hint.kind}`,
       content: (
         <ProjectHint
           hint={hint}
-          onDismiss={() => setCreatedProject(null)}
+          onDismiss={dismiss}
           onOpenSources={() => {
-            setCreatedProject(null);
+            dismiss();
             jump("sources");
           }}
         />
       ),
       // While GitHub still creates it, closing only hides this state: its outcome shows.
-      onClose: settled ? () => setCreatedProject(null) : undefined,
+      onClose: settled ? dismiss : undefined,
+    };
+  } else if (unlinked.length > 0) {
+    notice = {
+      key: `needs-project:${unlinked.join(",")}`,
+      content: (
+        <div className="project-hint" role="status" aria-label="Repositories without a Project">
+          <span>Some repositories need a Project.</span>
+          <button type="button" className="button tertiary" onClick={() => jump("sources")}>
+            Open Sources
+          </button>
+        </div>
+      ),
     };
   }
   const shell = (page: ReactNode) => (
     <AppShell
       current={current}
+      scope={scope}
+      onOpenScope={openScopeIssues}
       appearanceOpen={appearanceOpen}
       unread={unread}
       busy={screen.name === "main" && busy}
@@ -322,9 +386,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           <Sources
             initial={screen.current}
             store={store.store}
-            reads={feed.initial}
             onSaved={(current, created) => {
-              if (created !== null) setCreatedProject(created);
+              setCreatedProjects((all) => [...all, ...created]);
               setScreen({ name: "main", current });
             }}
             onBack={isEmpty(screen.current) ? null : () => setScreen({ name: "main", current: screen.current })}
@@ -332,11 +395,21 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           <CommandPalette
             open={sourcePalette}
             onClose={() => setSourcePalette(false)}
-            context={{ screen: "sources", activeIssueKey: null, selectedCount: 0, priorityIcons, themeName }}
+            context={{
+              screen: "sources",
+              activeIssueKey: null,
+              selectedCount: 0,
+              priorityIcons,
+              themeName,
+              projects: isEmpty(screen.current)
+                ? undefined
+                : screen.current.projects.map((p) => ({ id: p.id, title: projectName(store.store, p) })),
+            }}
             actions={{
               onGoToIssues: isEmpty(screen.current) ? undefined : () => jump("issues"),
               onGoToBoard: isEmpty(screen.current) ? undefined : () => jump("board"),
               onGoToReleases: isEmpty(screen.current) ? undefined : () => jump("releases"),
+              onOpenScope: isEmpty(screen.current) ? undefined : openScopeIssues,
               onSyncNow: isEmpty(screen.current) ? undefined : () => void syncNow.run(),
               onSetPriorityIcons: changePriorityIcons,
               onChangeTheme: openAppearance,
@@ -368,7 +441,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
             onBack={() => setInbox(false)}
             onOpenIssue={(key) => {
               setInbox(false);
-              setOpenKey(key);
+              openIssueInScope(key);
             }}
             onOpenPr={(key, checks) => {
               setInbox(false);
@@ -431,8 +504,13 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           store={store}
           onOpenSources={() => jump("sources")}
           onSignOut={signOut}
+          scope={scope}
+          onOpenScope={openScopeIssues}
+          tab={tab}
+          onOpenTab={(next) => setPickedTab({ scope: scopeKey(scope), tab: next })}
+          viewer={viewer}
           openIssue={openKey}
-          onOpenIssue={setOpenKey}
+          onOpenIssue={openIssueInScope}
           onCloseIssue={closeIssue}
           priorityIcons={priorityIcons}
           onPriorityIcons={changePriorityIcons}

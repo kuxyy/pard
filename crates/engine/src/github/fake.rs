@@ -17,7 +17,7 @@ use super::{
 use super::{
     CreatedProject, CreatedProjectQuery, DeleteRefRequest, FieldOptions, MergePrRequest, NewField,
     NewPrReview, NewProject, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
-    PullRequestsQuery, RepositoryLink, SubmittedPrReview,
+    PullRequestsQuery, ReadmeChange, RepositoryLink, SubmittedPrReview,
 };
 use crate::clock::Clock;
 use crate::model::{
@@ -951,6 +951,9 @@ impl Github for FakeGithub {
                             .map_or_else(|| format!("Project {id}"), |p| p.title.clone()),
                         owner: "octo".into(),
                         closed: false,
+                        repositories: state.project_meta.get(id).map_or_else(Vec::new, |p| {
+                            p.repositories.iter().take(20).cloned().collect()
+                        }),
                     })
                     .collect()
             } else {
@@ -1604,6 +1607,13 @@ impl Github for FakeGithub {
         new: NewField,
     ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>> {
         Box::pin(async move { self.lock().create_field(new) })
+    }
+
+    fn set_project_readme(
+        &self,
+        change: ReadmeChange,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>> {
+        Box::pin(async move { self.lock().set_project_readme(change) })
     }
 
     fn link_repository(
@@ -2860,6 +2870,9 @@ pub(crate) mod scenario {
     /// A Project with these fields, in this order.
     pub(crate) fn project(id: &str, title: &str, fields: Vec<ProjectField>) -> RemoteProject {
         RemoteProject {
+            readme: None,
+            short_description: None,
+            views: vec![],
             id: id.to_string(),
             title: title.to_string(),
             fields,

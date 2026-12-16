@@ -23,16 +23,17 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 | [ADR-0008: A passive engine behind a small facade, and a Replica that overlays pending mutations](0008-engine-facade-and-replica.md) | Accepted (2026-12-09) | 2026-12-12 |
 | [ADR-0009: Our own visual identity, with generated themes, design tokens and user-chosen fonts](0009-visual-identity-and-themes.md) | Accepted (2026-12-09) | 2026-12-14 |
 | [ADR-0010: Open source under AGPL-3.0-only](0010-open-source-agpl.md) | Accepted (2026-12-09) | 2026-12-12 |
-| [ADR-0011: The Project is the home of the workflow, and pard adds open issues to it](0011-project-is-the-home-of-the-workflow.md) | Accepted (2026-12-10) | 2026-12-12 |
+| [ADR-0011: The Project is the home of the workflow and the scope of navigation, and pard adds open issues to it](0011-project-is-the-home-of-the-workflow.md) | Accepted (2026-12-10) | 2026-12-15 |
 
 ## Decision log
 
 | Date | Decision | Detail |
 |---|---|---|
+| 2026-12-16 | Inside a Project, `S` and `P` act on that Project's item of the issue. This supersedes the 2026-12-11 "first chosen Project" rule, which now applies to All issues only. | [ADR-0011](0011-project-is-the-home-of-the-workflow.md#consequences) |
 | 2026-12-12 | Project items reads that cannot keep a single-page `ETag` start with a free REST probe (`GET …/projectsV2/{n}` with `If-None-Match`), keeping its `ETag` in its own `read_cursor` row. | [api-proof.md](../api-proof.md#project-probe) |
 | 2026-12-11 | Refused issue creates persist across restarts until retried (`Enter` reopens the form) or discarded (`Delete` with confirmation); other refusals clear on the next start. | [architecture.md](../architecture.md#how-the-code-is-today) |
 | 2026-12-11 | Keyboard shortcuts in detail/list: `E` edits title/body (each changed text is its own write), `Shift+C` closes/reopens (reading the Shift key, never Caps Lock), `R` focuses the comment box (draft saved in `state.db`), `Ctrl/Cmd+Enter` submits. | [architecture.md](../architecture.md#how-the-code-is-today) |
-| 2026-12-11 | `S` and `P` act on the issue's item in the first chosen Project (in source order) that holds it; the UI shows an optimistic preview before `changed` arrives and protects it against older in-flight fetches. | [architecture.md](../architecture.md#how-the-code-is-today) |
+| 2026-12-11 | In All issues, `S` and `P` act on the issue's item in the first chosen Project (in source order) that holds it; the UI shows an optimistic preview before `changed` arrives and protects it against older in-flight fetches. | [architecture.md](../architecture.md#how-the-code-is-today) |
 | 2026-12-11 | Issues and comments Readers advance `since` with pull requests too, keep only the last page's `ETag` when it has room left and `since` did not move, and hold `since` when an edit shifts an item mid-read. | [architecture.md](../architecture.md#sync) |
 | 2026-12-10 | Read-only issue details render Markdown with `react-markdown`, `remark-gfm`, `rehype-raw` and `rehype-sanitize`'s default schema (GitHub's safe HTML subset); links do not navigate the webview. | [architecture.md](../architecture.md#how-the-code-is-today) |
 | 2026-12-10 | Navigation keys: `G I` opens the issue list, `G S` opens Sources (1 s chord timeout, ignored while typing); in detail, `Esc` returns preserving focus/filters/scroll and `J`/`K` step through issues. | [architecture.md](../architecture.md#how-the-code-is-today) |

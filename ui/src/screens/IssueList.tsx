@@ -21,7 +21,6 @@ import {
   focusIndex,
   linkedPrsByIssue,
   listAction,
-  listIssues,
   moveFocus,
   neighbour,
   NO_CYCLE,
@@ -40,6 +39,7 @@ import {
   type Row,
   type StatusTone,
 } from "./issue-list.ts";
+import { scopedIssues, type Scope } from "./scope.ts";
 import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import { detailAction, stepOpen } from "./issue-detail.ts";
 import { isTyping } from "../shortcuts/go.ts";
@@ -100,6 +100,9 @@ interface Props {
   store: Store;
   /** The chosen Projects in source order: an issue in several takes the first one's status. */
   projectOrder: readonly string[];
+  /** The chosen Projects as the palette names them, and opening one (or All issues) from it. */
+  scopes: readonly { id: string; title: string }[];
+  onOpenScope: (scope: Scope) => void;
   /** `Enter` (or a double click) on an issue, with its key `owner/name#12`; also `J`/`K` in the detail. */
   onOpen: (key: string) => void;
   /**
@@ -115,6 +118,13 @@ interface Props {
   ) => void;
   /** An option picked in a row's context menu: the same write as from the `S` or `P` menu. */
   onSetField: (target: BulkEditTarget, choice: FieldChoice, anchor: Element | null) => void;
+  /**
+   * The Project's GitHub view on screen, or `null` for its issues: it narrows the list, decides
+   * between list and board, and names what pard does not apply of it.
+   */
+  view?: { matches: (issue: ListIssue) => boolean; note: string | null } | null;
+  /** The Project's Overview covers the list: it keeps the palette and `C`, no other key. */
+  overview?: boolean;
   /** Controlled board view mode (`false` = list, `true` = board). */
   board: boolean;
   /** Called when the user toggles between List and Board view. */
@@ -198,9 +208,13 @@ export function IssueList({
   filters, setFilters,
   store,
   projectOrder,
+  scopes,
+  onOpenScope,
   onOpen,
   onEditField,
   onSetField,
+  view = null,
+  overview = false,
   board,
   onBoardChange,
   onMoveStatus,
@@ -247,7 +261,7 @@ export function IssueList({
     setRevealKey(reveal);
     if (reveal !== null) setFocused(reveal);
   }
-  const covered = open !== null;
+  const covered = open !== null || overview;
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
@@ -257,13 +271,25 @@ export function IssueList({
   const focusView = useCallback(() => {
     (isBoard ? boardRef.current : scroller.current)?.focus();
   }, [isBoard]);
+  // The list takes the keys back on its own, but not from a Project's tab row: the arrows there
+  // go on moving between tabs.
+  const settleFocus = useCallback(() => {
+    if (!document.activeElement?.closest(".project-tabs")) focusView();
+  }, [focusView]);
 
   // The list does not show comments or Actions: a change to them leaves it as it is. Pull
   // requests only feed the rows' PR badges, below, never the rows themselves.
-  const { issues: issueMap, items, projects: projectMap } = store;
+  const { issues: issueMap, items, projects: projectMap, workflowProject } = store;
   const listed = useMemo(
-    (): Store => ({ ...EMPTY_STORE, issues: issueMap, items, projects: projectMap, comments: NO_COMMENTS }),
-    [issueMap, items, projectMap],
+    (): Store => ({
+      ...EMPTY_STORE,
+      issues: issueMap,
+      items,
+      projects: projectMap,
+      comments: NO_COMMENTS,
+      workflowProject,
+    }),
+    [issueMap, items, projectMap, workflowProject],
   );
 
   const projects = useMemo(
@@ -285,11 +311,15 @@ export function IssueList({
         : projects,
     [projects, filters.project],
   );
-  const issues = useMemo(() => listIssues(listed, effectiveProjectOrder), [listed, effectiveProjectOrder]);
+  const inProject = useMemo(() => scopedIssues(listed, effectiveProjectOrder), [listed, effectiveProjectOrder]);
+  const issues = useMemo(() => (view === null ? inProject : inProject.filter(view.matches)), [inProject, view]);
+  // Inside a Project of several repositories, one filter per repository (ADR-0011 decision 9).
+  const linkedRepos = workflowProject === undefined ? undefined : projectById(listed, workflowProject)?.repositories;
+  const repoOptions = linkedRepos !== undefined && linkedRepos.length > 1 ? linkedRepos : null;
   const menus = useMemo(() => facets(issues, scopedProjects), [issues, scopedProjects]);
   const shown = useMemo(() => filterIssues(issues, filters), [issues, filters]);
   const ambiguous = useMemo(() => ambiguousRepos(issues), [issues]);
-  const showProjectOrigin = projects.length > 1 && filters.project === null;
+  const showProjectOrigin = workflowProject === undefined && projects.length > 1 && filters.project === null;
   const numberChars = useMemo(() => numberWidth(issues), [issues]);
   const rows = useMemo(() => buildRows(shown, scopedProjects, collapsed), [shown, scopedProjects, collapsed]);
   const linkedPrs = useMemo(() => linkedPrsByIssue(store.pullRequests), [store.pullRequests]);
@@ -387,8 +417,8 @@ export function IssueList({
   }, [isBoard]);
 
   useEffect(() => {
-    if (!keysOff && !covered) focusView();
-  }, [focusView, keysOff, covered]);
+    if (!keysOff && !covered) settleFocus();
+  }, [settleFocus, keysOff, covered]);
 
   // Back from the new-issue form over the list: the keys return to the list or board.
   const wasOff = useRef(keysOff);
@@ -400,9 +430,9 @@ export function IssueList({
   // Back from the detail: the keys return to the list or board, at the scroll it had.
   const wasCovered = useRef(covered);
   useEffect(() => {
-    if (wasCovered.current && !covered) focusView();
+    if (wasCovered.current && !covered) settleFocus();
     wasCovered.current = covered;
-  }, [covered, focusView]);
+  }, [covered, settleFocus]);
 
   // Move cards directly to a board column via Main's optimistic write queue, guarding invalid drops.
   const moveCardsToColumn = useCallback(
@@ -487,7 +517,7 @@ export function IssueList({
   }, [focusView]);
 
   // Under an open issue, the detail has the keys.
-  useHints("page", open === null ? [hint("search", "list.search")] : []);
+  useHints("page", covered ? [] : [hint("search", "list.search")]);
 
   // Window listeners go in layout effects across the UI: a passive effect runs after paint, so a
   // key pressed as soon as the rows show would reach the listener of the render before.
@@ -541,6 +571,13 @@ export function IssueList({
         }
         const next = stepOpen(rows, open, action === "next" ? 1 : -1);
         if (next !== null) onOpen(next);
+        return;
+      }
+      if (overview) {
+        if (!isTyping(target) && pressed(e, "list.create")) {
+          e.preventDefault();
+          onCreate();
+        }
         return;
       }
       // A focused button or link keeps its own Enter and Space.
@@ -692,6 +729,7 @@ export function IssueList({
     openMenu,
     open,
     onClose,
+    overview,
     onEditIssue,
     onCreate,
     onToggleState,
@@ -712,7 +750,7 @@ export function IssueList({
     if (row) rendered.push({ row, index });
   }
 
-  const key = open ?? activeKey;
+  const key = open ?? (overview ? null : activeKey);
   const issue = key ? issueByKey(store, key) : undefined;
   const targets = (target: ActionTarget) => target.kind === "bulk" ? selectedKeys : [target.key];
   const step = (by: 1 | -1) => {
@@ -731,14 +769,16 @@ export function IssueList({
       open={palette}
       onClose={onClosePalette}
       context={{
-        screen: covered ? "detail" : board ? "board" : "list",
+        screen: open !== null ? "detail" : overview ? "overview" : board ? "board" : "list",
         activeIssueKey: key,
         activeIssueState: issue?.state === "Closed" ? "CLOSED" : "OPEN",
         activeIssueRefused: issue && isRefusedNew(issue),
         selectedCount: covered ? 0 : selectedKeys.length,
-        visibleIssueCount: shown.length,
-        hasProjects: projects.length > 0,
-        hasActiveFilters: filters.project !== null || filters.text !== "" || filters.priority !== null || filters.cycle !== null || filters.label !== null,
+        visibleIssueCount: overview ? 0 : shown.length,
+        hasProjects: workflowProject === undefined && projects.length > 0,
+        hasRepositories: repoOptions !== null,
+        projects: scopes,
+        hasActiveFilters: filters.project !== null || filters.text !== "" || filters.priority !== null || filters.cycle !== null || filters.label !== null || filters.repo !== null,
         priorityIcons, themeName,
       }}
       actions={{
@@ -773,6 +813,7 @@ export function IssueList({
           if (column && activeKey) moveCardsToColumn(selectedKeys.length ? selectedKeys : [activeKey], column, activeKey, null);
         },
         onClearFilters: () => filter(NO_FILTERS),
+        onOpenScope,
         onGoToIssues: () => { onClose(); onBoardChange(false); },
         onGoToBoard: () => { onClose(); onBoardChange(true); },
         onGoToSources: onOpenSources,
@@ -835,7 +876,16 @@ export function IssueList({
             ...menus.cycles.map((c) => ({ value: c, label: c })),
           ]}
         />
-        {projects.length > 0 && (
+        {repoOptions !== null && (
+          <Select
+            className="field filter-menu"
+            aria-label="Filter by repository"
+            value={filters.repo ?? ANY}
+            onChange={(value) => filter({ repo: value === ANY ? null : value })}
+            options={[{ value: ANY, label: "All repositories" }, ...repoOptions.map((r) => ({ value: r, label: r }))]}
+          />
+        )}
+        {workflowProject === undefined && projects.length > 0 && (
           <Select
             className="field filter-menu"
             aria-label="Filter by project"
@@ -849,57 +899,65 @@ export function IssueList({
           />
         )}
         <DisplayMenu priorityIcons={priorityIcons} onPriorityIcons={onPriorityIcons} />
-        <div className="view-switch" role="group" aria-label="View">
-          <button
-            type="button"
-            className={`view-switch-btn${!isBoard ? " active" : ""}`}
-            aria-pressed={!isBoard}
-            onClick={() => setBoardMode(false)}
-          >
-            <svg
-              className="view-switch-icon"
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              aria-hidden="true"
+        {view === null && (
+          <div className="view-switch" role="group" aria-label="View">
+            <button
+              type="button"
+              className={`view-switch-btn${!isBoard ? " active" : ""}`}
+              aria-pressed={!isBoard}
+              onClick={() => setBoardMode(false)}
             >
-              <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
-            </svg>
-            List
-          </button>
-          <button
-            type="button"
-            className={`view-switch-btn${isBoard ? " active" : ""}`}
-            aria-pressed={isBoard}
-            onClick={() => setBoardMode(true)}
-          >
-            <svg
-              className="view-switch-icon"
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+              <svg
+                className="view-switch-icon"
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+              </svg>
+              List
+            </button>
+            <button
+              type="button"
+              className={`view-switch-btn${isBoard ? " active" : ""}`}
+              aria-pressed={isBoard}
+              onClick={() => setBoardMode(true)}
             >
-              <rect x="2" y="2.5" width="3.5" height="11" rx="1" />
-              <rect x="6.5" y="2.5" width="3.5" height="7.5" rx="1" />
-              <rect x="11" y="2.5" width="3" height="9.5" rx="1" />
-            </svg>
-            Board
-          </button>
-        </div>
+              <svg
+                className="view-switch-icon"
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="2" y="2.5" width="3.5" height="11" rx="1" />
+                <rect x="6.5" y="2.5" width="3.5" height="7.5" rx="1" />
+                <rect x="11" y="2.5" width="3" height="9.5" rx="1" />
+              </svg>
+              Board
+            </button>
+          </div>
+        )}
         <span className="secondary filter-count">
           {shown.length === issues.length ? `${issues.length}` : `${shown.length} of ${issues.length}`}
         </span>
       </div>
+
+      {view !== null && view.note !== null && (
+        <p className="view-note" role="note">
+          {view.note}
+        </p>
+      )}
 
       <div className="issue-view">
         {isBoard ? (
@@ -914,7 +972,7 @@ export function IssueList({
             selectedSet={selectedSet}
             ambiguous={ambiguous}
             showProjectOrigin={showProjectOrigin}
-            hasAnyIssues={issues.length > 0}
+            hasAnyIssues={inProject.length > 0}
             hasShownIssues={shown.length > 0}
             empty={empty}
             now={now}
@@ -955,7 +1013,7 @@ export function IssueList({
             onScroll={(e: UIEvent<HTMLDivElement>) => setScrollTop(e.currentTarget.scrollTop)}
           >
             {rows.length === 0 &&
-              (issues.length === 0 ? (
+              (inProject.length === 0 ? (
                 empty
               ) : (
                 <EmptyState title="No matches" text="No issues match the filters." />
@@ -996,6 +1054,7 @@ export function IssueList({
                     selecting={selectedKeys.length > 0}
                     disambiguateRepo={ambiguous.has(row.item.issue.repo)}
                     showProjectOrigin={showProjectOrigin}
+                    inProject={workflowProject !== undefined}
                     date={shortDate(row.item.issue.updated_at, now)}
                     priorityIcons={priorityIcons}
                     onFocus={() => {
@@ -1187,6 +1246,8 @@ interface RowProps {
   selecting: boolean;
   disambiguateRepo: boolean;
   showProjectOrigin: boolean;
+  /** A Project is open: every row is in it, so no row names it. */
+  inProject: boolean;
   date: string;
   priorityIcons: PriorityIconsView;
   onFocus: () => void;
@@ -1211,6 +1272,7 @@ function IssueRow({
   selecting,
   disambiguateRepo,
   showProjectOrigin,
+  inProject,
   date,
   priorityIcons,
   onFocus,
@@ -1298,7 +1360,8 @@ function IssueRow({
             <RowPills
               labels={issue.labels}
               prs={prs}
-              projectTitle={item.projectTitle}
+              // Inside a Project every row is in it: the pill would repeat the title row.
+              projectTitle={inProject ? null : item.projectTitle}
               showProjectOrigin={showProjectOrigin}
             />
             {note !== null && <Tooltip label={note.text}>

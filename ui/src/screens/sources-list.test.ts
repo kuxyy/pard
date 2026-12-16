@@ -2,7 +2,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  autoAddTitle,
   chosenKeys,
   filterItems,
   projectTitles,
@@ -18,7 +17,7 @@ const available = {
     { full_name: "kuxyy/pard", private: false, archived: false },
     { full_name: "kuxyy/old-site", private: true, archived: true },
   ],
-  projects: [{ id: "PVT_1", title: "Roadmap", owner: "kuxyy", closed: true }],
+  projects: [{ id: "PVT_1", title: "Roadmap", owner: "kuxyy", closed: true, repositories: [] }],
 };
 
 test("rows list repositories first and note private, archived and closed", () => {
@@ -51,8 +50,8 @@ test("save keeps unavailable sources and refreshes available Project titles", ()
   const titles = projectTitles(initial, {
     repos: [],
     projects: [
-      { id: "PVT_1", title: "Roadmap", owner: "kuxyy", closed: false },
-      { id: "PVT_new", title: "Design System", owner: "kuxyy", closed: false },
+      { id: "PVT_1", title: "Roadmap", owner: "kuxyy", closed: false, repositories: [] },
+      { id: "PVT_new", title: "Design System", owner: "kuxyy", closed: false, repositories: [] },
     ],
   });
   const chosen = chosenKeys(initial);
@@ -145,23 +144,3 @@ test("a Project being created in pard is listed last among the Projects, noted a
   );
 });
 
-test("auto-add's tooltip says when none of the Project's linked repositories is chosen", () => {
-  const p = project("PVT_1", "Planning", { repositories: ["kuxyy/pard"] });
-  assert.equal(
-    autoAddTitle(p, true, ["kuxyy/pard"]),
-    "pard adds the open issues of kuxyy/pard, and new ones as they come, to this Project. Click to turn it off.",
-  );
-  assert.equal(
-    autoAddTitle(p, true, ["kuxyy/other"]),
-    "pard adds nothing yet: none of this Project's linked repositories (kuxyy/pard) is chosen. Choose one to add " +
-      "its open issues. Click to turn it off.",
-  );
-  assert.equal(
-    autoAddTitle(project("PVT_2", "Empty", { repositories: [] }), true, ["kuxyy/pard"]),
-    "pard adds nothing yet: this Project has no linked repository. Click to turn it off.",
-  );
-  assert.equal(
-    autoAddTitle(p, false, []),
-    "Off: pard adds nothing to this Project. Click to add the open issues of kuxyy/pard, and new ones as they come.",
-  );
-});

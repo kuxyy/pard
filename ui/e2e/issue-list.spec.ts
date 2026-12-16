@@ -1,5 +1,16 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { AVATAR, calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, projectView, snap } from "./tauri-mock.ts";
+import {
+  AVATAR,
+  calls,
+  EMPTY_SNAPSHOT,
+  issueView,
+  itemView,
+  mockIpc,
+  openAllIssues,
+  projectView,
+  snap,
+  ROADMAP,
+} from "./tauri-mock.ts";
 import { expectOptions, pickOption } from "./select.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
@@ -38,7 +49,7 @@ const SMALL = {
     itemView(3, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
     itemView(6, "PVT_roadmap", { Status: "Done" }),
   ],
-  projects: [],
+  projects: [ROADMAP],
 };
 
 const issues = (page: Page) => page.getByRole("listbox", { name: "Issues" });
@@ -439,6 +450,8 @@ test("a row shows priority, key, status, title, labels, linked PR, Project, assi
 }) => {
   await withSnapshot(page, COLUMNS);
   await page.goto("/");
+  // Rows name their Project only across Projects.
+  await openAllIssues(page);
   const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
   await expect(row).toBeVisible();
 
@@ -521,6 +534,8 @@ test("a merged linked PR is drawn in the purple token, a closed one in the dange
 test("stacked labels spread over the title while hovered, without moving it, and close again", async ({ page }) => {
   await withSnapshot(page, COLUMNS);
   await page.goto("/");
+  // Rows name their Project only across Projects.
+  await openAllIssues(page);
   const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
   const group = row.locator(".row-labels");
   const pills = group.locator(".row-label-stack .row-pill");
@@ -587,7 +602,7 @@ test("a single pill keeps its natural width, unstacked", async ({ page }) => {
     ...COLUMNS,
     issues: [{ ...issueView(1, "One label"), labels: [{ name, color: "0075ca" }] }],
     project_items: [],
-    projects: [],
+    projects: [ROADMAP],
     pull_requests: [],
   });
   await page.goto("/");

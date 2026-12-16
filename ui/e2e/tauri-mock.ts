@@ -42,11 +42,10 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   open_on_github: null,
   copy_text: null,
   refresh_project_workflows: null,
-  // pard's auto-add per Project, and the first-setup default of "Create a Project".
-  set_auto_add: null,
+  // A readme and a repository link queued, and pard's initial status per Project.
+  set_project_readme: null,
+  link_repository: null,
   set_initial_status: null,
-  create_project_checked: true,
-  decline_project: null,
   // The Inbox: a read or a done queued, a snooze or a mute stored and taken back.
   mark_inbox_read: true,
   mark_inbox_done: true,
@@ -390,12 +389,14 @@ export function projectView(
     cycles?: string[];
     extraFields?: { id: string; name: string; data_type: string }[];
     fieldsLoaded?: boolean;
-    autoAdd?: boolean;
     initialStatus?: string | null;
     statusSetByGithub?: boolean;
     githubStatus?: string | null;
     url?: string | null;
     repositories?: string[];
+    readme?: string | null;
+    shortDescription?: string | null;
+    views?: ReturnType<typeof githubView>[];
   } = {},
 ) {
   const status = options.status ?? [];
@@ -443,11 +444,33 @@ export function projectView(
     fields_loaded: options.fieldsLoaded ?? true,
     repositories: options.repositories ?? ["kuxyy/pard"],
     url: options.url === undefined ? "https://github.com/users/kuxyy/projects/1" : options.url,
-    auto_add: options.autoAdd ?? true,
+    readme: options.readme ?? null,
+    short_description: options.shortDescription ?? null,
+    views: options.views ?? [],
     initial_status: options.initialStatus ?? null,
     status_set_by_github: options.statusSetByGithub ?? false,
     github_status: options.githubStatus ?? null,
     write: null,
+  };
+}
+
+/** A Project's GitHub view as `snapshot` and `fetch` return it. */
+export function githubView(
+  number: number,
+  name: string,
+  layout: "Board" | "Table" | "Roadmap",
+  filter = "",
+  sortBy: { field: string; descending: boolean }[] = [],
+) {
+  return {
+    id: `PVTV_${number}`,
+    number,
+    name,
+    layout,
+    filter,
+    group_by: [] as string[],
+    vertical_group_by: layout === "Board" ? ["Status"] : [],
+    sort_by: sortBy,
   };
 }
 
@@ -526,4 +549,9 @@ export async function tokenRgb(page: Page, token: string): Promise<string> {
  */
 export async function snap(page: Page, path: string): Promise<void> {
   if (process.env.E2E_SCREENSHOTS === "1") await page.screenshot({ path });
+}
+
+/** Leaves the Project the app starts in for the list across every Project. */
+export async function openAllIssues(page: Page): Promise<void> {
+  await page.locator(".sidebar").getByRole("button", { name: "All issues" }).click();
 }

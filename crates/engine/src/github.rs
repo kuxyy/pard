@@ -339,6 +339,9 @@ pub struct AvailableProject {
     /// The user's or the organization's login.
     pub owner: String,
     pub closed: bool,
+    /// The first 20 repositories linked to it (`ProjectV2.repositories`): the sources picker
+    /// does not create a Project for a repository one of them already links.
+    pub repositories: Vec<RepoRef>,
 }
 
 /// One page of what the user can sync: up to 100 repositories, most recently pushed first. The
@@ -542,6 +545,14 @@ pub struct NewField {
     pub project_id: String,
     pub name: String,
     pub kind: NewFieldKind,
+}
+
+/// Replaces a Project's readme: GraphQL `updateProjectV2(input: { projectId, readme })`. An
+/// empty readme clears it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadmeChange {
+    pub project_id: String,
+    pub readme: String,
 }
 
 /// Links a repository to a Project: GraphQL `linkProjectV2ToRepository`.
@@ -816,6 +827,13 @@ pub trait Github: Send + Sync {
         &self,
         new: NewField,
     ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>>;
+
+    /// Sets a Project's readme and answers it as GitHub holds it (empty when cleared).
+    /// [`MUTATION_POINTS`].
+    fn set_project_readme(
+        &self,
+        change: ReadmeChange,
+    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>>;
 
     /// Links a repository to a Project and answers the repository. [`MUTATION_POINTS`], plus
     /// finding the repository's id the first time.

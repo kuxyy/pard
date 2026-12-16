@@ -1,7 +1,9 @@
 // Creating pard's default Project from the sources picker (ADR-0011 decision 2), apart from React.
 
-import type { InitialReadView, SourcesView } from "../ipc/bindings.ts";
-import type { Project, Store } from "../store/store.ts";
+import type { SourcesView } from "../ipc/bindings.ts";
+import type { Project } from "../store/store.ts";
+import type { RepoChoice } from "./repo-projects.ts";
+import { projectKey } from "./sources-list.ts";
 
 /** The prefix of every id pard gives something GitHub has not made yet (ADR-0005). */
 const TEMPORARY = "new-";
@@ -16,65 +18,9 @@ export function newProjectId(now: number = Date.now(), random: number = Math.ran
   return `${TEMPORARY}project-${now.toString(36)}-${Math.floor(random * 36 ** 4).toString(36)}`;
 }
 
-/**
- * The title offered for the new Project: the repository's name for one repository; for several,
- * their owner when they share one, else the first one's name. Always editable.
- */
-export function defaultProjectTitle(repos: readonly string[]): string {
-  const [first] = repos;
-  if (first === undefined) return "";
-  const [owner = "", name = first] = first.split("/");
-  if (repos.length === 1) return name;
-  return repos.every((r) => r.split("/")[0] === owner) ? owner : name;
-}
-
-/**
- * Whether "Create a Project" comes checked before the user touches it: only on the first setup
- * (nothing was chosen when the picker opened), unless the engine remembers repositories saved
- * without a Project (`createChecked` false; `null` while it has not answered), and never while a
- * Project is checked in the list.
- */
-export function createByDefault(
-  initial: SourcesView,
-  chosen: ReadonlySet<string>,
-  createChecked: boolean | null,
-): boolean {
-  const firstSetup = initial.repos.length === 0 && initial.projects.length === 0;
-  return firstSetup && createChecked !== false && ![...chosen].some((k) => k.startsWith("project:"));
-}
-
 /** The repositories checked in the picker, `owner/name`, in the order the picker lists them. */
 export function checkedRepos(chosen: ReadonlySet<string>): string[] {
   return [...chosen].filter((k) => k.startsWith("repo:")).map((k) => k.slice("repo:".length));
-}
-
-/**
- * How many open issues of `repos` the new Project would get now: `null` while some repository
- * was never fully read (newly checked, or its first read still running), so the count would be
- * wrong. The engine adds those issues anyway once the read ends.
- */
-export function openIssueCount(
-  store: Store,
-  repos: readonly string[],
-  initial: SourcesView,
-  reads: readonly InitialReadView[],
-): number | null {
-  const read = repos.every(
-    (r) => initial.repos.includes(r) && !reads.some((x) => x.what === `issues of ${r}` && x.phase !== "Done"),
-  );
-  if (!read) return null;
-  let count = 0;
-  for (const issue of store.issues.values()) {
-    if (issue.state === "Open" && repos.includes(issue.repo) && !issue.node_id.startsWith(TEMPORARY)) count++;
-  }
-  return count;
-}
-
-/** The checkbox's words: with the count once every repository was read. */
-export function addIssuesLabel(count: number | null, repos: number): string {
-  const these = repos === 1 ? "this repository" : "these repositories";
-  if (count === null) return `Add the open issues of ${these}`;
-  return `Add the ${count} open ${count === 1 ? "issue" : "issues"} of ${these}`;
 }
 
 /** The sources after creating `id`: the new Project chosen too, under its temporary id. */
@@ -90,6 +36,34 @@ export function withCreatedProject(sources: SourcesView, temporaryId: string, no
     projects: sources.projects
       .filter((p) => p.id !== nodeId)
       .map((p) => (p.id === temporaryId ? { ...p, id: nodeId } : p)),
+  };
+}
+
+/** What the sources picker holds under Projects' ids. */
+export interface PickedProjects {
+  /** The checked keys (`sources-list.ts`). */
+  chosen: ReadonlySet<string>;
+  /** The titles of the Projects a Save created, by id. */
+  made: ReadonlyMap<string, string>;
+  choices: ReadonlyMap<string, RepoChoice>;
+}
+
+/**
+ * `picked` with every Project GitHub confirmed (`renames`: temporary id to GitHub's) under its
+ * real id, so saving again keeps it rather than the temporary one.
+ */
+export function renamePicked(picked: PickedProjects, renames: ReadonlyMap<string, string>): PickedProjects {
+  const id = (value: string) => renames.get(value) ?? value;
+  const keys = new Map([...renames].map(([from, to]) => [projectKey(from), projectKey(to)]));
+  return {
+    chosen: new Set([...picked.chosen].map((key) => keys.get(key) ?? key)),
+    made: new Map([...picked.made].map(([project, title]) => [id(project), title])),
+    choices: new Map(
+      [...picked.choices].map(([repo, choice]) => [
+        repo,
+        choice.target === undefined ? choice : { ...choice, target: id(choice.target) },
+      ]),
+    ),
   };
 }
 

@@ -308,7 +308,8 @@ p {
   cursor: pointer;
 }
 
-.button:disabled {
+.button:disabled,
+.button[aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;
 }
@@ -320,7 +321,7 @@ p {
   box-shadow: var(--shadow-raised);
 }
 
-.button.primary:not(:disabled):hover {
+.button.primary:not(:disabled, [aria-disabled="true"]):hover {
   background: var(--accent-hover);
 }
 
@@ -536,25 +537,6 @@ p {
   padding-top: 4px;
 }
 
-/*
- * The new Project under the sources list (ADR-0011 decision 2): one checkbox row, and when
- * checked the title field, the open issues checkbox and a short note, indented under its label.
- */
-.create-project {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: var(--type-ui-size);
-  line-height: var(--type-ui-line);
-}
-
-.check-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
-}
-
 /* A native checkbox drawn as the list's. */
 input.checkbox {
   appearance: none;
@@ -584,27 +566,27 @@ input.checkbox:focus-visible {
   outline-offset: 2px;
 }
 
-.create-fields {
+/* Under a chosen repository: the Project it belongs to, or the choice of one (ADR-0011). */
+.repo-project {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-left: 24px;
-}
-
-.create-title {
-  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  max-width: 420px;
+  gap: 8px;
+  padding: 0 8px 6px 30px;
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
-.create-title .field {
+.repo-project .field {
+  flex: 1;
+  max-width: 320px;
   height: var(--size-field);
 }
 
-.create-note {
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-line);
+.needs-project {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
 }
 
 /* The line about a Project just created in pard, in the sidebar's card. */

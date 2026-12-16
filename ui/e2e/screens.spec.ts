@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, PENDING, projectView, tokenRgb, snap } from "./tauri-mock.ts";
 import { expectHint } from "./tooltip.ts";
 import { expectSyncInfo } from "./sync-info.ts";
+import { pickOption } from "./select.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -12,8 +13,8 @@ const AVAILABLE = {
     { full_name: "kuxyy/old-site", private: false, archived: true },
   ],
   projects: [
-    { id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false },
-    { id: "PVT_2025", title: "Planning 2025", owner: "acme", closed: true },
+    { id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false, repositories: [] },
+    { id: "PVT_2025", title: "Planning 2025", owner: "acme", closed: true, repositories: [] },
   ],
 };
 
@@ -207,7 +208,8 @@ test("Space toggles with the keyboard and Enter saves exactly what was checked",
   await snap(page, "test-results/sources-chosen.png");
 
   await page.keyboard.press("Enter");
-  await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
+  // The repository got a new Project of its own, beside the one checked.
+  await expectSyncInfo(page, "Syncing 1 repository and 2 Projects.");
   expect(await calls(page, "set_sources")).toEqual([
     {
       cmd: "set_sources",
@@ -365,10 +367,12 @@ test("the store loads after sign-in and follows changed events", async ({ page }
   await page.getByRole("listbox", { name: "Sources" }).focus();
   await page.keyboard.press("ArrowDown"); // kuxyy/notes
   await page.keyboard.press("Space");
-  // The default path also creates a Project for the chosen repositories; not this time.
-  await page.getByRole("checkbox", { name: "Create a Project for these repositories" }).uncheck();
+  // kuxyy/pard was saved without a Project: it needs one now.
+  await pickOption(page.getByRole("combobox", { name: "Project of kuxyy/pard" }), "New Project");
+  await page.getByRole("listbox", { name: "Sources" }).focus();
   await page.keyboard.press("Enter");
-  await expectSyncInfo(page, "Syncing 2 repositories and 0 Projects.");
+  // Each repository got a new Project of its own.
+  await expectSyncInfo(page, "Syncing 2 repositories and 2 Projects.");
   await expectSyncInfo(page, "2 issues loaded.");
   expect(await calls(page, "snapshot")).toHaveLength(2);
 });
@@ -414,8 +418,8 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
     available_sources: {
       repos: AVAILABLE.repos,
       projects: [
-        { id: "PVT_pt", title: "teste marco 0", owner: "kuxyy", closed: false },
-        { id: "PVT_plain", title: "Planning", owner: "kuxyy", closed: false },
+        { id: "PVT_pt", title: "teste marco 0", owner: "kuxyy", closed: false, repositories: [] },
+        { id: "PVT_plain", title: "Planning", owner: "kuxyy", closed: false, repositories: [] },
         ...AVAILABLE.projects,
       ],
     },
@@ -431,10 +435,10 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
   await expect(list).toBeFocused();
 
   const pt = page.getByRole("group", { name: "Fields of teste marco 0" });
-  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo · Estimate: not found Add it · Auto-add: on · Initial status: Project default");
+  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo · Estimate: not found Add it · Initial status: Project default");
   const plain = page.getByRole("group", { name: "Fields of Planning" });
   await expect(plain).toHaveText(
-    "Status: Status · Priority: not found Add it · Cycle: not found Add it · Estimate: not found Add it · Auto-add: on · Initial status: Project default",
+    "Status: Status · Priority: not found Add it · Cycle: not found Add it · Estimate: not found Add it · Initial status: Project default",
   );
   const missing = plain.getByRole("button", { name: "Priority: not found" });
   await expectHint(page, missing, /No field plays priority in this Project\..*saving works without it/);
@@ -462,7 +466,7 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
   await expect(menu.getByRole("menuitemradio", { name: "Área" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
-  await expect(pt).toHaveText("Status: Status · Priority: Área · Cycle: Ciclo · Estimate: not found Add it · Auto-add: on · Initial status: Project default");
+  await expect(pt).toHaveText("Status: Status · Priority: Área · Cycle: Ciclo · Estimate: not found Add it · Initial status: Project default");
   expect((await calls(page, "set_project_mapping")).map((c) => c.args)).toEqual([
     {
       projectId: "PVT_pt",
@@ -501,7 +505,7 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
     projects: [{ ...PT, mapping: { ...PT.mapping, priority_field_id: null }, priority_field_name: null }],
   });
   await emit(page, "changed", { entity: "Projects", ids: ["PVT_pt"] });
-  await expect(pt).toHaveText("Status: Status · Priority: not found Add it · Cycle: Ciclo · Estimate: not found Add it · Auto-add: on · Initial status: Project default");
+  await expect(pt).toHaveText("Status: Status · Priority: not found Add it · Cycle: Ciclo · Estimate: not found Add it · Initial status: Project default");
 
   // The list keeps its keys, and Enter saves with every chosen Project's title.
   await page.keyboard.press("Enter");
@@ -527,7 +531,7 @@ test("a mapping the engine refuses is shown and the line goes back to what it wa
     sources: { repos: [], projects: [{ id: "PVT_pt", title: "teste marco 0" }] },
     available_sources: {
       repos: [],
-      projects: [{ id: "PVT_pt", title: "teste marco 0", owner: "kuxyy", closed: false }],
+      projects: [{ id: "PVT_pt", title: "teste marco 0", owner: "kuxyy", closed: false, repositories: [] }],
     },
     snapshot: { issues: [], project_items: [], projects: [PT] },
     fetch: EMPTY_SNAPSHOT,
@@ -540,7 +544,7 @@ test("a mapping the engine refuses is shown and the line goes back to what it wa
   await pt.getByRole("button", { name: "Priority: Prioridade" }).click();
   await page.getByRole("menu", { name: "Priority" }).getByRole("menuitemradio", { name: "None" }).click();
   await expect(page.getByRole("alert")).toHaveText("state.db is locked");
-  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo · Estimate: not found Add it · Auto-add: on · Initial status: Project default");
+  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo · Estimate: not found Add it · Initial status: Project default");
 });
 
 test("a failed fetch keeps the cached list usable and the next successful fetch clears the alert", async ({ page }) => {
@@ -581,7 +585,7 @@ async function answerBeforeLoad(page: Page, cmd: string, value: unknown): Promis
 test("the source palette can search and toggle repositories without saving", async ({ page }) => {
   await signedIn(page, { repos: ["kuxyy/notes"], projects: [] });
   await page.goto("/");
-  await page.getByRole("button", { name: /Sources/ }).click();
+  await page.getByRole("button", { name: "Sources", exact: true }).click();
   await expect(option(page, "kuxyy/pard")).toHaveAttribute("aria-selected", "false");
   await page.keyboard.press("Control+k");
   const query = page.getByRole("combobox", { name: "Search commands" });

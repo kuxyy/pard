@@ -9,6 +9,7 @@ One name per thing: the same in code, docs, agent briefs and IPC. When talking t
 | Project item | `ProjectV2Item` | An issue (or PR) inside a Project, with its field values. |
 | Field | `ProjectV2Field` (and variants) | A Project column: Status, Priority, Estimate, Cycle. |
 | Cycle | `ProjectV2IterationField` | Iteration field. |
+| View | `ProjectV2View` | One of a Project's GitHub views: layout (board, table, roadmap), filter, grouping and sorting. Read from GitHub, never stored as pard's own. |
 | Issue | `Issue` | A task, identified as `repository#number`. |
 | Sub-issue | `subIssues` | A child issue, native link. |
 | Dependency | `blockedBy` / `blocking` | "Blocks" and "blocked by", native link. |
@@ -31,7 +32,8 @@ One name per thing: the same in code, docs, agent briefs and IPC. When talking t
 | Replica | — | The engine module that owns `cache.db` and the write queue: visible value = remote value + pending mutations (overlay). |
 | Sender | — | Sends the write queue to GitHub, paced by the budget, and hands each answer to the Replica (`settle`). |
 | Event bus | — | Carries `changed { entity, ids }` from the Replica to `subscribe`, coalesced per `advance`. |
-| Source | — | A repository or Project the user chose to sync. Kept in `state.db`. |
+| Source | — | A repository or Project the user chose to sync. Kept in `state.db`. Every chosen repository is linked to a chosen Project (ADR-0011). |
+| Project scope | — | What pard shows inside a Project: its items plus every issue, open or closed, of its linked repositories that are chosen. A linked repository that is not chosen shows only its items. The navigation has two layers: account → Project (ADR-0011). |
 | Reader | — | A periodic read of one kind of GitHub data, with a declared interval and cost. |
 | Probe | — | A cheap call (ETag, `Last-Modified`) that only says whether something changed. |
 | Rate-limit budget | `rateLimit`, `x-ratelimit-*` | Usage target for GitHub's rate limits: 30% of each. |

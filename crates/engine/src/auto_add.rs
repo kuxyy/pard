@@ -6,7 +6,8 @@
 //!   (a chosen repository whose issues were fully read once), old ones included (decision log,
 //!   2026-12-11), unless it is in the Project or an add of it is already queued. Pull requests are
 //!   never in the issues pard reads. It runs while pard is open, and catches up on start with
-//!   what was created while it was closed. On by default; turned off per Project.
+//!   what was created while it was closed. Always on (ADR-0011 decision 6); a "turned off"
+//!   left in `state.db` by an older build (`auto_add_off:<project id>`) is ignored.
 //! - **GitHub's auto-add is not read** (ADR-0011). pard does not try to stay out of what GitHub's
 //!   "Auto-add to project" covers: an issue it already added settles pard's add, from the cache
 //!   before sending or from GitHub's answer, which names the item already there.
@@ -16,10 +17,10 @@
 //!   (chosen in Sources, else its first option), queued right after the adds, only while GitHub
 //!   holds no status for the item.
 //! - **Leaving the queue.** An add whose issue was closed meanwhile is dropped before sending
-//!   (`send::settled_without_sending`); turning auto-add off or leaving the Project out of the
-//!   sources drops its queued adds ([`drop_queued`]).
+//!   (`send::settled_without_sending`); leaving the Project out of the sources drops its queued
+//!   adds ([`drop_queued`]).
 //!
-//! The setting lives in `state.db`'s `preference` table, per Project.
+//! What it keeps per Project lives in `state.db`'s `preference` table.
 
 use std::collections::BTreeSet;
 
@@ -34,9 +35,6 @@ use crate::replica::write_queue::MutationId;
 use crate::replica::{self, Changed, overlay, write_queue};
 use crate::send::{Mutation, OptionValue, Picked, to_payload};
 use crate::sync::{issues, project_items};
-
-/// The `preference` key that turns auto-add off for a Project (`auto_add_off:<project id>`).
-pub(crate) const OFF_KEY: &str = "auto_add_off:";
 
 /// The `preference` key of a Project's initial status (`auto_add_status:<project id>`): the id
 /// of the status option new issues get.
@@ -84,33 +82,6 @@ const WATCHED: usize = 20;
 /// (`auto_add_github_status:<project id>`).
 const GITHUB_STATUS_KEY: &str = "auto_add_github_status:";
 
-/// Whether auto-add is on for `project_id` (the default).
-pub(crate) fn is_on(c: &Connection, project_id: &str) -> rusqlite::Result<bool> {
-    let off: Option<String> = c
-        .query_row(
-            "SELECT value FROM preference WHERE key = ?1",
-            [format!("{OFF_KEY}{project_id}")],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(off.is_none())
-}
-
-/// Turns auto-add on or off for `project_id`.
-pub(crate) fn set_on(c: &Connection, project_id: &str, on: bool) -> rusqlite::Result<()> {
-    let key = format!("{OFF_KEY}{project_id}");
-    if on {
-        c.execute("DELETE FROM preference WHERE key = ?1", [key])?;
-    } else {
-        c.execute(
-            "INSERT INTO preference (key, value) VALUES (?1, '1')
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            [key],
-        )?;
-    }
-    Ok(())
-}
-
 /// The temporary id of the item an auto-add makes, until GitHub answers.
 pub(crate) fn item_id(project_id: &str, issue_id: &str) -> String {
     format!("{NEW_ISSUE_PREFIX}add:{project_id}:{issue_id}")
@@ -137,7 +108,7 @@ pub(crate) fn is_auto_item(item_id: &str) -> bool {
         .is_some_and(|rest| rest.starts_with("add:"))
 }
 
-/// Queues the adds every chosen Project with auto-add on needs now (module docs). Returns what
+/// Queues the adds every chosen Project needs now (module docs). Returns what
 /// the UI must fetch again.
 pub(crate) fn queue(storage: &Storage, sources: &Sources) -> Result<Changed, DbError> {
     let mut changed = Changed::default();
@@ -163,13 +134,9 @@ fn queue_one(storage: &Storage, sources: &Sources, project_id: &str) -> Result<C
         return Ok(Changed::default());
     };
     let mut changed = Changed::default();
-    // Learned whether auto-add is on or not: the new-issue form starts on it too.
+    // The new-issue form starts on it too.
     if learn_github_status(storage, &project)? {
         changed.projects.push(project_id.to_string());
-    }
-    let id = project_id.to_string();
-    if !storage.state.call(move |c| is_on(c, &id))? {
-        return Ok(changed);
     }
     let mut repos = Vec::new();
     for repo in project
@@ -262,7 +229,7 @@ fn open_issues_outside(
 }
 
 /// Takes out of the queue the adds auto-add queued for `project_ids`, and the statuses queued
-/// after them: auto-add was turned off, or the Project left the sources. Only what is still in
+/// after them: the Project left the sources. Only what is still in
 /// the background goes: a change the user made on such an item took its add, and pard's status
 /// under it, to the user's priority, and stays with them. Nothing queued on an item whose add is
 /// already on its way to GitHub (`sending`, `unknown`) goes either: the add may land. Returns

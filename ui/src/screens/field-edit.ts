@@ -113,7 +113,8 @@ export function editPlan(store: Store, key: string, role: FieldRole, projectOrde
   const what = role === "Status" ? "status" : "priority";
   const item = orderedItems(store, issue.node_id, projectOrder)[0];
   if (item === undefined) {
-    return { kind: "note", text: `${key} is in no chosen Project, so it has no ${what} to set.` };
+    const why = store.workflowProject === undefined ? "in no chosen Project" : "not in this Project yet";
+    return { kind: "note", text: `${key} is ${why}, so it has no ${what} to set.` };
   }
   const project = projectById(store, item.project_id);
   const title = project?.title || "Its Project";
@@ -266,7 +267,11 @@ export function bulkEditPlan(
 
   const what = role === "Status" ? "status" : "priority";
   if (items.length === 0) {
-    return { kind: "note", text: `None of the ${keys.length} selected issues have a ${what} field to set.` };
+    const none = `None of the ${keys.length} selected issues`;
+    if (store.workflowProject !== undefined && keys.every((k) => notInProject(store, k, projectOrder))) {
+      return { kind: "note", text: `${none} are in this Project yet, so they have no ${what} to set.` };
+    }
+    return { kind: "note", text: `${none} have a ${what} field to set.` };
   }
 
   // Order distinct Projects by `projectOrder`, then any others.
@@ -306,6 +311,11 @@ export function bulkEditPlan(
       skipped,
     },
   };
+}
+
+function notInProject(store: Store, key: string, projectOrder: readonly string[]): boolean {
+  const issue = issueByKey(store, key);
+  return issue !== undefined && orderedItems(store, issue.node_id, projectOrder).length === 0;
 }
 
 function mergeChoices(projects: readonly Project[], role: FieldRole): FieldChoice[] {

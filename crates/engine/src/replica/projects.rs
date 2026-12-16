@@ -25,6 +25,20 @@ pub(crate) fn apply_field(
     apply_project(cache, project)
 }
 
+/// Puts `readme` in the Project's row (`None` when empty).
+pub(crate) fn apply_readme(
+    cache: &Writer,
+    project_id: &str,
+    readme: String,
+) -> Result<Changed, DbError> {
+    let id = project_id.to_string();
+    let Some(mut project) = cache.call(move |c| read_project(c, &id))? else {
+        return Ok(Changed::default());
+    };
+    project.readme = Some(readme).filter(|r| !r.is_empty());
+    apply_project(cache, project)
+}
+
 /// Adds `repo` to the Project's linked repositories, unless it is there.
 pub(crate) fn apply_link(
     cache: &Writer,
