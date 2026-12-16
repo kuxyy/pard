@@ -2,7 +2,7 @@
 
 Session summary: current milestone, what is in progress, next step. The official status lives in the GitHub issues; milestones live in the [roadmap](docs/roadmap/README.md). Whoever closes the session updates this file.
 
-Updated on 2026-12-14.
+Updated on 2026-12-16.
 
 ## Current milestone
 
@@ -70,6 +70,14 @@ The integration branch `kuxyy/contracts-m7-m10` brings together PRs, checks, Inb
 - Scale tokens (type, radius, motion, sizes), Inter as the default UI font, monospace only for code and git, each held by a new lint.
 - Shared surface and motion recipes, the content card in the shell, a context menu on issue and pull request rows, and the theme generator editor in Appearance.
 - Documented in [design.md](docs/design.md) and [ADR-0009](docs/adr/0009-visual-identity-and-themes.md).
+
+## Project as the scope of navigation (branch `kuxyy/project-scope`, #41)
+
+- ADR-0011 amended on 2026-12-15: two layers (account → Project), every chosen repository linked to a Project, auto-add always on.
+- Sidebar lists the chosen Projects plus "All issues"; a Project shows its items and every issue of its linked repositories, with Overview (readme, editable), Issues and its GitHub views as tabs.
+- Sources asks each chosen repository for its Project (new or existing); older unlinked repositories show "Needs a Project".
+- The engine reads Project views, readme and short description with the layout, and writes the readme and repository links optimistically.
+- Live API proof pending: `scripts/proof/project_views.rs` needs a token with the `project` scope.
 
 ## Next step
 

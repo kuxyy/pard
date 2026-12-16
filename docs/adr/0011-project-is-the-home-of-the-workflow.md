@@ -53,7 +53,7 @@ The API proof ([api-proof.md](../api-proof.md#create-and-adapt-projects)) showed
 - New Projects start with GitHub's "Auto-close issue" on, so setting Done closes the issue.
 - Field mappings live in `state.db`; the auto-add switch is gone.
 - A repository chosen before this decision with no Project shows in Sources as needing a Project (create or link), until linked.
-- Reading `ProjectV2View` and writing the Project's `readme` must be checked in [api-proof.md](../api-proof.md) before they are built.
+- `ProjectV2View`, `readme` and `updateProjectV2(readme:)` were confirmed by schema introspection; the live run is pending ([api-proof.md](../api-proof.md#project-views-and-readme)). Views and the readme are read with the Project's layout, so an edit made on github.com shows when the layout is read again.
 - `S` and `P` act on the item of the Project whose scope is open, instead of the first chosen Project that holds the issue.
 
 ## Amendments
