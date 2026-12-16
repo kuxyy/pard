@@ -1042,30 +1042,3 @@ async fn pards_status_never_goes_over_a_status_already_set() {
     assert_eq!(super_queue_len(&w.engine), 0, "nothing refused");
     assert_eq!(status_on_github(&w, "I_1").as_deref(), Some("Todo"));
 }
-
-/// The sources picker's "Create a Project" comes checked only on the first setup, and never
-/// again once repositories were saved without a Project.
-#[tokio::test]
-async fn create_a_project_comes_checked_only_on_the_first_setup() {
-    let w = world(vec![]);
-    assert!(
-        w.engine.create_project_checked().unwrap(),
-        "nothing chosen yet"
-    );
-
-    choose(&w).await;
-    assert!(
-        !w.engine.create_project_checked().unwrap(),
-        "not the first setup"
-    );
-
-    w.engine.decline_project().unwrap();
-    w.engine.set_sources(Sources::default()).await.unwrap();
-    assert!(
-        !w.engine.create_project_checked().unwrap(),
-        "declined once: remembered"
-    );
-    drop(w.engine);
-    let again = open(&w.dir, &w.github, &w.clock);
-    assert!(!again.create_project_checked().unwrap(), "across runs");
-}

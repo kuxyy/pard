@@ -149,22 +149,6 @@ pub(crate) async fn set_initial_status(
     Ok(())
 }
 
-/// Whether the sources picker's "Create a Project" comes checked: only on the first setup, and
-/// never again once repositories were saved without a Project.
-#[tauri::command]
-pub(crate) async fn create_project_checked(state: State<'_, App>) -> Result<bool, String> {
-    state
-        .engine
-        .create_project_checked()
-        .map_err(|e| e.to_string())
-}
-
-/// Remembers that repositories were saved without creating a Project.
-#[tauri::command]
-pub(crate) async fn decline_project(state: State<'_, App>) -> Result<(), String> {
-    state.engine.decline_project().map_err(|e| e.to_string())
-}
-
 /// Opens the Workflows page of the Project `project_id` on github.com in the browser, where
 /// GitHub's auto-add is turned on (ADR-0011 decision 8). Only such a page: anything else is
 /// refused. The Project's workflows are read again when the window is focused next (Issue #35):

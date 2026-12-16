@@ -1682,8 +1682,6 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             projects::set_project_readme,
             projects::link_repository,
             projects::set_initial_status,
-            projects::create_project_checked,
-            projects::decline_project,
             links::open_on_github,
             links::copy_text,
             inbox::mark_inbox_read,

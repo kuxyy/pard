@@ -150,9 +150,6 @@ const PRIORITY_ICONS_KEY: &str = "priority_icons";
 /// The `preference` key of the repository the last issue created in pard went to.
 const LAST_ISSUE_REPO_KEY: &str = "last_issue_repo";
 
-/// The `preference` key set once repositories were saved without creating a Project.
-const PROJECT_DECLINED_KEY: &str = "project_declined";
-
 /// Errors from [`Engine::open`].
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
@@ -714,21 +711,6 @@ impl Engine {
             projects: vec![project_id.to_string()],
             ..Changed::default()
         })
-    }
-
-    /// Whether the sources picker's "Create a Project" comes checked: only on the first setup
-    /// (nothing chosen yet), and never again once repositories were saved without a Project
-    /// (decision log, 2026-12-11).
-    pub fn create_project_checked(&self) -> Result<bool, DbError> {
-        let sources = self.sources()?;
-        let declined = self.preference(PROJECT_DECLINED_KEY)?.is_some();
-        Ok(!declined && sources.repos.is_empty() && sources.projects.is_empty())
-    }
-
-    /// Remembers that the user saved repositories without creating a Project, so the picker's
-    /// "Create a Project" comes unchecked from now on.
-    pub fn decline_project(&self) -> Result<(), DbError> {
-        self.set_preference(PROJECT_DECLINED_KEY, "1")
     }
 
     /// The repository the last issue created in pard went to, if any (ADR-0011 decision 5).

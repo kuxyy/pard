@@ -173,13 +173,6 @@ export const commands = {
 	 */
 	setInitialStatus: (projectId: string, optionId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_initial_status", { projectId, optionId }, options),
 	/**
-	 * Whether the sources picker's "Create a Project" comes checked: only on the first setup, and
-	 * never again once repositories were saved without a Project.
-	 */
-	createProjectChecked: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("create_project_checked", undefined, options),
-	/** Remembers that repositories were saved without creating a Project. */
-	declineProject: (options?: InvokeOptions) => __TAURI_INVOKE<null>("decline_project", undefined, options),
-	/**
 	 * Opens an issue's or pull request's page on github.com in the browser. Only such a page:
 	 * anything else is refused.
 	 */
