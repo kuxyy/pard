@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import "./Sources.css";
 import {
   commands,
   events,
@@ -16,6 +17,7 @@ import {
   projectTitles,
   sourceItems,
   toSourcesView,
+  unsetFieldsText,
   type AddableRole,
   type SourceItem,
 } from "./sources-list.ts";
@@ -42,6 +44,7 @@ import { ProjectMapping } from "./ProjectMapping.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { Select } from "./Select.tsx";
+import { ChevronIcon, ProjectCubeIcon } from "../icons/GitHubIcons.tsx";
 import { HintBar, useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
 import { ariaKeys, chips, pressed } from "../shortcuts/registry.ts";
@@ -59,7 +62,7 @@ interface Picked {
 
 interface Props {
   initial: SourcesView;
-  /** The chosen Projects' fields and mapping, for the line under each one. */
+  /** The chosen Projects' fields and mapping, for each one's line and settings. */
   store: Store;
   /** Saved; with the Projects created for chosen repositories. */
   onSaved: (sources: SourcesView, created: CreatedProject[]) => void;
@@ -72,17 +75,17 @@ interface Props {
  * not flooded; what is already chosen starts checked. Up/Down move, Space toggles, Enter saves,
  * `/` searches and Esc goes back (or leaves the search).
  *
- * Every checked repository belongs to a chosen Project (ADR-0011 decision 2): under its row, the
- * one it is linked to, or a `<Select>` with a new Project of its own (the default, its title
- * editable), another repository's new one or a checked Project. A repository chosen before and
- * linked to none shows "Needs a Project" ("Checking its Project…" while a saved Project that may
- * link it is not read) and waits for the choice. Save creates and links them,
- * and waits while one has no choice. `Tab` reaches these from the list; `Esc` there gives the
- * keys back to the list.
+ * The page holds one card per section, one line per source, with its controls beside the option
+ * (never inside it). `Tab` reaches them from the list; `Esc` there gives the keys back to it.
  *
- * Under each chosen Project, its mapping line and a note that tells pard's auto-add, always on
- * (ADR-0011 decision 6), from GitHub's, with a link to the Project's Workflows page (decision 8
- * as the owner narrowed it on 2026-12-11).
+ * Every checked repository belongs to a chosen Project (ADR-0011 decision 2): on its line, the one
+ * it is linked to, or a `<Select>` with a new Project of its own (the default, its title editable),
+ * another repository's new one or a checked Project. A repository chosen before and linked to none
+ * shows "Needs a Project" ("Checking its Project…" while a saved Project that may link it is not
+ * read) and waits for the choice. Save creates and links them, and waits while one has no choice.
+ *
+ * A checked Project's settings (`<ProjectMapping>`) fold under its line, which says how many
+ * fields are not set. They start open only when it was the one Project chosen.
  */
 export function Sources({ initial, store, onSaved, onBack }: Props) {
   const [load, setLoad] = useState<Load>({ name: "loading" });
@@ -92,6 +95,10 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
   const [saving, setSaving] = useState<{ problem: string | null } | null>(null);
   const [picked, setPicked] = useState<ReadonlyMap<string, Picked>>(new Map());
   const [mappingProblem, setMappingProblem] = useState<string | null>(null);
+  // The Projects whose settings are unfolded.
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(
+    () => new Set(initial.projects.length === 1 ? initial.projects.map((p) => p.id) : []),
+  );
   // What the user picked for each repository's Project.
   const [pickedChoices, setChoices] = useState<ReadonlyMap<string, RepoChoice>>(new Map());
   // Titles of the Projects a failed Save already created, chosen from then on.
@@ -261,10 +268,25 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
     commands.refreshProjectWorkflows(project.id).catch((e: unknown) => setMappingProblem(problemText(e)));
   };
 
+  const mappingShown = (project: Project) => {
+    const pick = picked.get(project.id);
+    return pick !== undefined && pick.base === project ? pick.mapping : project.mapping;
+  };
+  const initialStatusShown = (project: Project) => {
+    const pick = initialStatus.get(project.id);
+    return pick !== undefined && pick.base === project ? pick.optionId : (project.initial_status ?? null);
+  };
+  const toggleSettings = (id: string) =>
+    setUnfolded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
   const onKeyDown = (e: KeyboardEvent) => {
     const inSearch = e.target === search.current;
-    // The controls beside a source (a repository's Project, a Project's settings) keep their own
-    // keys; Esc gives the keys back to the list and Enter still saves.
+    // The controls of a source (its line's and its settings') keep their own keys; Esc gives the
+    // keys back to the list and Enter still saves.
     if (e.target instanceof Element && e.target.closest(".source-controls") !== null) {
       if (pressed(e, "dialog.cancel")) {
         e.preventDefault();
@@ -272,12 +294,6 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
         return;
       }
       if (!pressed(e, "sources.save")) return;
-    }
-    // Esc on a field of the mapping line gives the keys back to the list.
-    if (pressed(e, "dialog.cancel") && e.target instanceof Element && e.target.closest(".mapping") !== null) {
-      e.preventDefault();
-      list.current?.focus();
-      return;
     }
     // A focused button keeps its own Enter and Space.
     if (e.target instanceof HTMLButtonElement && pressed(e, "sources.save", "sources.toggle")) return;
@@ -306,10 +322,10 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
 
   const body = (
     <>
-      <header className="bar">
+      <header className="sources-header">
         {/* Inside the app shell the title row names the page. */}
         {onBack === null && <h1 className="title2">Sources</h1>}
-        <p className="secondary">Choose what to sync. Nothing is chosen until you check it.</p>
+        <p className="secondary">Choose the repositories and Projects pard syncs.</p>
       </header>
 
       <span className="search">
@@ -344,21 +360,23 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
         </div>
       )}
       {load.name === "ready" && (
-        <div
-          ref={list}
-          className="options"
-          role="listbox"
-          aria-label="Sources"
-          aria-multiselectable="true"
-          tabIndex={0}
-          aria-activedescendant={shown[current] ? optionId(current) : undefined}
-        >
-          {section("Repositories", shownRepos, "No repository matches.")}
-          {section("Projects", projects, "No Project matches.")}
+        <div className="source-frame">
+          <div
+            ref={list}
+            className="source-list"
+            role="listbox"
+            aria-label="Sources"
+            aria-multiselectable="true"
+            tabIndex={0}
+            aria-activedescendant={shown[current] ? optionId(current) : undefined}
+          >
+            {section("Repositories", shownRepos, query.trim() ? "No repository matches." : "No repositories to show.")}
+            {section("Projects", projects, query.trim() ? "No Project matches." : "No Projects to show.")}
+          </div>
         </div>
       )}
 
-      <footer className="bar actions">
+      <footer className="bar sources-footer">
         <span className="secondary" aria-live="polite">
           {count === 1 ? "1 chosen" : `${count} chosen`}
         </span>
@@ -419,79 +437,108 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
     </div>
   );
 
-  function mappingLine(item: SourceItem) {
-    const project = projectById(store, item.value);
-    const initialPick = initialStatus.get(item.value);
-    return mappingLineFor(
-      project,
-      picked.get(item.value),
-      changeMapping,
-      addField,
-      initialPick !== undefined && initialPick.base === project ? initialPick.optionId : (project?.initial_status ?? null),
-      pickInitialStatus,
-      openWorkflows,
-      refreshWorkflows,
-      `${item.key}:mapping`,
-    );
-  }
-
-  function repoLine(item: SourceItem) {
-    const row = rows.find((r) => r.repo === item.value);
-    if (row === undefined) return null;
-    return (
-      <RepoProjectLine
-        key={`${item.key}:project`}
-        row={row}
-        rows={rows}
-        projects={checkedProjects}
-        onChoose={(choice) => choose(row.repo, choice)}
-      />
-    );
-  }
-
   function section(title: string, items: SourceItem[], empty: string) {
     return (
-      <div role="group" aria-label={title} className="group">
-        <div className="group-header" aria-hidden="true">
+      <div role="group" aria-label={title} className="source-section">
+        <div className="source-heading" aria-hidden="true">
           {title}
         </div>
-        {items.length === 0 && <div className="secondary row-note">{empty}</div>}
-        {items.map((item) => {
-          const checked = chosen.has(item.key);
-          return [
-            <div
-              key={item.key}
-              id={optionId(shown.indexOf(item))}
-              role="option"
-              aria-selected={checked}
-              data-command={`${checked ? "Remove" : "Choose"} ${item.label}`}
-              className={`option${item === shown[current] ? " active" : ""}`}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                setActive(shown.indexOf(item));
-                toggle(item);
-                list.current?.focus();
-              }}
-            >
-              <span className={`checkbox${checked ? " checked" : ""}`} aria-hidden="true" />
-              <span className="option-label">{item.label}</span>
-              {item.notes.map((note) => (
-                <span key={note} className="note">
-                  {note}
-                </span>
-              ))}
-            </div>,
-            item.kind === "project" && checked ? mappingLine(item) : null,
-            item.kind === "repo" && checked ? repoLine(item) : null,
-          ];
-        })}
+        <div className="source-card">
+          {items.length === 0 && <div className="source-empty secondary">{empty}</div>}
+          {items.map(source)}
+        </div>
+      </div>
+    );
+  }
+
+  /** One source: its line and, for a checked Project, what folds or shows under it. */
+  function source(item: SourceItem) {
+    const index = shown.indexOf(item);
+    const checked = chosen.has(item.key);
+    const row = item.kind === "repo" && checked ? rows.find((r) => r.repo === item.value) : undefined;
+    const isProject = item.kind === "project" && checked;
+    const project = isProject ? projectById(store, item.value) : undefined;
+    const read = project?.fields_loaded ? project : undefined;
+    const open = unfolded.has(item.value);
+    const settingsId = `source-settings-${index}`;
+    return (
+      <div key={item.key} className="source-item">
+        <div className={`source-row hoverable${index === current ? " active" : ""}`}>
+          <div
+            id={optionId(index)}
+            role="option"
+            aria-selected={checked}
+            data-command={`${checked ? "Remove" : "Choose"} ${item.label}`}
+            className="source-option"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setActive(index);
+              toggle(item);
+              list.current?.focus();
+            }}
+          >
+            <span className={`checkbox${checked ? " checked" : ""}`} aria-hidden="true" />
+            <span className="source-name">{item.label}</span>
+            {item.notes.map((note) => (
+              <span key={note} className="source-note">
+                {note}
+              </span>
+            ))}
+          </div>
+          {row && (
+            <RepoControls
+              row={row}
+              rows={rows}
+              projects={checkedProjects}
+              onChoose={(choice) => choose(row.repo, choice)}
+            />
+          )}
+          {read && (
+            <ProjectControls
+              title={read.title || "the Project"}
+              unset={unsetFieldsText(read, mappingShown(read))}
+              open={open}
+              settingsId={settingsId}
+              onToggle={() => toggleSettings(item.value)}
+            />
+          )}
+          {isProject && !read && (
+            <div className="row-controls source-controls">
+              <span className="source-status secondary">Fields detected on first read</span>
+            </div>
+          )}
+        </div>
+        {project?.write?.state === "Rejected" && (
+          <p className="source-refused problem" role="alert">
+            GitHub refused the change: {project.write.reason}
+          </p>
+        )}
+        {read && (
+          <div id={settingsId} className="collapse" data-state={open ? "open" : "closed"}>
+            {/* The padding sits one level down, so it folds away too. */}
+            <div>
+              <div className="source-settings">
+                <ProjectMapping
+                  project={read}
+                  mapping={mappingShown(read)}
+                  onChange={(m) => changeMapping(read, m)}
+                  onAdd={(role) => addField(read, role)}
+                  initialStatus={initialStatusShown(read)}
+                  onInitialStatus={(id) => pickInitialStatus(read, id)}
+                  onOpenWorkflows={(url) => openWorkflows(read, url)}
+                  onRefreshWorkflows={() => refreshWorkflows(read)}
+                />
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
 }
 
-/** The line under a chosen repository: the Project it belongs to, or the choice of one. */
-function RepoProjectLine({
+/** Beside a chosen repository: the Project it belongs to, or the choice of one. */
+function RepoControls({
   row,
   rows,
   projects,
@@ -504,15 +551,17 @@ function RepoProjectLine({
 }) {
   const name = `Project of ${row.repo}`;
   return (
-    <div className="repo-project source-controls" role="group" aria-label={name}>
-      {row.state === "linked" && <span>Project: {row.projects.map((p) => p.title).join(", ")}</span>}
+    <div className="row-controls source-controls" role="group" aria-label={name}>
+      {row.state === "linked" && (
+        <span className="pill">
+          <ProjectCubeIcon size={12} />
+          <span className="source-pill-text">{row.projects.map((p) => p.title).join(", ")}</span>
+        </span>
+      )}
       {row.state === "choose" && (
         <>
-          {row.checking ? (
-            <span>Checking its Project…</span>
-          ) : (
-            <span className={row.older ? "needs-project" : undefined}>{row.older ? "Needs a Project" : "Project"}</span>
-          )}
+          {row.checking && <span className="source-status secondary">Checking its Project…</span>}
+          {!row.checking && row.older && <span className="needs-project">Needs a Project</span>}
           <Select
             aria-label={name}
             data-input={name}
@@ -540,38 +589,36 @@ function RepoProjectLine({
   );
 }
 
-/** The line under a chosen Project: its mapped fields once read, a quiet note until then. */
-function mappingLineFor(
-  project: Project | undefined,
-  picked: Picked | undefined,
-  onChange: (project: Project, mapping: ProjectMappingView_Serialize) => void,
-  onAdd: (project: Project, role: AddableRole) => void,
-  initialStatus: string | null,
-  onInitialStatus: (project: Project, optionId: string | null) => void,
-  onOpenWorkflows: (project: Project, url: string) => void,
-  onRefreshWorkflows: (project: Project) => void,
-  key: string,
-) {
-  if (project === undefined || !project.fields_loaded) {
-    return (
-      <div key={key} className="mapping">
-        Fields detected on first read
-      </div>
-    );
-  }
-  const mapping = picked !== undefined && picked.base === project ? picked.mapping : project.mapping;
+/** Beside a read Project: what it lacks, and the button that unfolds its settings. */
+function ProjectControls({
+  title,
+  unset,
+  open,
+  settingsId,
+  onToggle,
+}: {
+  title: string;
+  unset: string | null;
+  open: boolean;
+  settingsId: string;
+  onToggle: () => void;
+}) {
   return (
-    <ProjectMapping
-      key={key}
-      project={project}
-      mapping={mapping}
-      onChange={(m) => onChange(project, m)}
-      onAdd={(role) => onAdd(project, role)}
-      initialStatus={initialStatus}
-      onInitialStatus={(optionId) => onInitialStatus(project, optionId)}
-      onOpenWorkflows={(url) => onOpenWorkflows(project, url)}
-      onRefreshWorkflows={() => onRefreshWorkflows(project)}
-    />
+    <div className="row-controls source-controls">
+      {unset && <span className="source-status secondary">{unset}</span>}
+      <button
+        type="button"
+        className="button tertiary source-toggle"
+        aria-label={`Settings of ${title}`}
+        aria-expanded={open}
+        aria-controls={settingsId}
+        data-command={`Show or hide the settings of ${title}`}
+        onClick={onToggle}
+      >
+        Settings
+        <ChevronIcon direction={open ? "down" : "right"} size={12} />
+      </button>
+    </div>
   );
 }
 

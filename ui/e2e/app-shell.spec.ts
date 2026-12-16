@@ -88,7 +88,7 @@ test("every page opens from the sidebar, which marks it as current", async ({ pa
 
   await item(page, "Sources").click();
   await expect(page.getByRole("heading", { name: "Sources" })).toHaveCount(1);
-  await expect(page.getByText("Choose what to sync.")).toBeVisible();
+  await expect(page.getByText("Choose the repositories and Projects pard syncs.")).toBeVisible();
   await expect(current(page)).toHaveText("Sources");
 
   await item(page, "All issues").click();

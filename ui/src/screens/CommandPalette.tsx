@@ -53,10 +53,13 @@ export function CommandPalette({ open, ...props }: CommandPaletteProps) {
 function contextualCommands(screen: PaletteContext["screen"]): PaletteCommand[] {
   const scope = screen === "sources" ? ".sources" : screen === "detail" ? ".comment-actions" : null;
   if (!scope) return [];
-  const controls = document.querySelectorAll<HTMLElement>(`${scope} [data-command]`);
-  return Array.from(controls, (control, index) => {
+  // A folded region's controls cannot take the focus: what unfolds it is offered instead.
+  const controls = Array.from(document.querySelectorAll<HTMLElement>(`${scope} [data-command]`)).filter(
+    (control) => control.closest('.collapse:not([data-state="open"])') === null,
+  );
+  return controls.map((control, index) => {
     const name = control.dataset.command ?? "";
-    const project = control.closest(".mapping, .mapping-note")?.getAttribute("aria-label");
+    const project = control.closest(".project-settings")?.getAttribute("aria-label");
     return {
       id: `control-${index}`,
       label: name,

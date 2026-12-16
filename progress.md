@@ -79,6 +79,10 @@ The integration branch `kuxyy/contracts-m7-m10` brings together PRs, checks, Inb
 - The engine reads Project views, readme and short description with the layout, and writes the readme and repository links optimistically.
 - Live API proof pending: `scripts/proof/project_views.rs` needs a token with the `project` scope.
 
+## Sources in layers (branch `kuxyy/project-scope-2`)
+
+- Sources rebuilt: a card per section, each source on one line, and a chosen Project's settings in a panel that folds ([design.md](docs/design.md#component-measurements)). Awaits the owner's visual check.
+
 ## Next step
 
 The owner's visual check of the visual foundation in `tauri dev`, then fine-tuning the light themes. After that, exercise the PR, Actions and Releases workflows in the app and use the Inbox and board for a week. See the user checks in each milestone file.

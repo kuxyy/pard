@@ -38,6 +38,8 @@ async function open(page: Page, projects: { id: string; title: string }[], repos
   await page.goto("/");
   await page.getByRole("button", { name: "Sources", exact: true }).click();
   await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
+  // Two boxes are compared below: a font that lands between the reads would move the second.
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
 const card = (page: Page, section: string) => page.getByRole("group", { name: section, exact: true }).locator(".source-card");
@@ -142,6 +144,8 @@ test("the settings work by keyboard, and Esc gives the keys back to the list", a
   await expect(toggle).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  // The fields take the focus from the first frame of the way open.
+  await expect(settingsOf(page, "Planning")).toBeVisible();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("combobox", { name: "Status field of Planning" })).toBeFocused();
 
@@ -196,6 +200,27 @@ test("an account with nothing to offer is not told its search failed", async ({ 
   await page.getByRole("searchbox", { name: "Search sources" }).fill("pard");
   await expect(card(page, "Repositories")).toHaveText("No repository matches.");
   await expect(card(page, "Projects")).toHaveText("No Project matches.");
+});
+
+test("the palette runs the settings on screen, named by Project, and unfolds the others", async ({ page }) => {
+  await open(page, [ROADMAP, PLANNING]);
+  const query = page.getByRole("combobox", { name: "Search commands" });
+  const found = page.getByRole("listbox", { name: "Commands" });
+  await page.keyboard.press("Control+k");
+  await query.fill("priority field");
+  await expect(found.getByRole("option")).toHaveCount(0);
+  await query.fill("settings of planning");
+  await query.press("Enter");
+  await expect(settingsOf(page, "Planning")).toBeVisible();
+
+  await page.keyboard.press("Control+k");
+  await query.fill("change priority field");
+  await expect(found.getByRole("option")).toHaveCount(1);
+  await expect(found.getByRole("option")).toContainText("Settings of Planning");
+  await query.press("Enter");
+  const priority = page.getByRole("combobox", { name: "Priority field of Planning" });
+  await expect(priority).toBeFocused();
+  await expect(priority).toHaveAttribute("aria-expanded", "true");
 });
 
 for (const width of [1200, 800]) {

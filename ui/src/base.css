@@ -373,41 +373,7 @@ p {
   outline-offset: -1px;
 }
 
-/* Sources list: menu option rows (32 px, 8 px vertical and 6 px left padding, 6 px corners). */
-.options {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  border-radius: var(--radius-row);
-  padding: 4px;
-}
-
-/* Holds an empty state where the list will be, so it is centered in the same area. */
-.options-area {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-}
-
-.group + .group {
-  margin-top: 8px;
-}
-
-.group-header {
-  padding: 8px 6px 4px;
-  color: var(--text-secondary);
-  font-size: var(--type-control-size);
-  line-height: var(--type-control-line);
-  font-weight: var(--type-control-weight);
-  letter-spacing: var(--type-control-tracking);
-}
-
-.row-note {
-  padding: 4px 6px 8px;
-  font-size: var(--type-ui-size);
-  line-height: var(--type-ui-line);
-}
-
+/* Menu option rows (32 px, 8 px vertical and 6 px left padding, 8 px corners). */
 .option {
   box-sizing: border-box;
   display: flex;
@@ -430,7 +396,6 @@ p {
   background: var(--bg-hover-menu);
 }
 
-.options:focus .option.active,
 .option.active {
   background: var(--bg-selected);
 }
@@ -439,26 +404,6 @@ p {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.note {
-  color: var(--text-secondary);
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-line);
-}
-
-/*
- * The line under a chosen Project: which field plays status, priority and cycle (ADR-0011).
- * Discreet: small muted text lined up with the Project's name; each role is a quiet button.
- */
-.mapping {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  padding: 0 8px 6px 30px;
-  color: var(--text-secondary);
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-line);
 }
 
 /* Checkbox (docs/design.md › Component measurements). */
@@ -489,10 +434,6 @@ p {
   transform: rotate(45deg);
 }
 
-.actions {
-  padding-top: 4px;
-}
-
 /* A native checkbox drawn as the list's. */
 input.checkbox {
   appearance: none;
@@ -520,29 +461,6 @@ input.checkbox:checked::after {
 
 input.checkbox:focus-visible {
   outline-offset: 2px;
-}
-
-/* Under a chosen repository: the Project it belongs to, or the choice of one (ADR-0011). */
-.repo-project {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 0 8px 6px 30px;
-  color: var(--text-secondary);
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-line);
-}
-
-.repo-project .field {
-  flex: 1;
-  max-width: 320px;
-  height: var(--size-field);
-}
-
-.needs-project {
-  color: var(--text-primary);
-  font-weight: var(--weight-medium);
 }
 
 /* The line about a Project just created in pard, in the sidebar's card. */

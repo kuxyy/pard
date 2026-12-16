@@ -21,6 +21,8 @@ interface Props {
   "aria-describedby"?: string | undefined;
   /** The field's name, for the form that focuses its first invalid input. */
   "data-input"?: string | undefined;
+  /** The command that opens it from the palette (CommandPalette.tsx). */
+  "data-command"?: string | undefined;
 }
 
 /**

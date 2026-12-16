@@ -61,7 +61,9 @@
   height: var(--size-control);
 }
 
+/* It takes the room of a menu, so every "Add" lines up at the right. */
 .project-settings-unset {
+  flex: 1;
   color: var(--text-muted);
 }
 

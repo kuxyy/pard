@@ -88,6 +88,7 @@ export function ProjectMapping({
                   <Select
                     className="project-settings-select"
                     aria-label={`Initial status of ${name}`}
+                    data-command="Change initial status"
                     value={project.status_options.some((o) => o.id === initialStatus) ? (initialStatus ?? "") : ""}
                     options={[
                       { value: "", label: "Project default" },
@@ -171,6 +172,7 @@ function RoleField({
         <Select
           className="project-settings-select"
           aria-label={`${label} field of ${project}`}
+          data-command={`Change ${label.toLowerCase()} field`}
           value={fieldId ?? ""}
           options={options}
           onChange={(id) => onPick(id === "" ? null : id)}
