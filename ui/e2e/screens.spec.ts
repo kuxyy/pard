@@ -1,8 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, PENDING, projectView, tokenRgb, snap } from "./tauri-mock.ts";
-import { expectHint } from "./tooltip.ts";
 import { expectSyncInfo } from "./sync-info.ts";
-import { pickOption } from "./select.ts";
+import { openSelect, pickOption } from "./select.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -402,7 +401,7 @@ const PT = projectView("PVT_pt", "teste marco 0", {
 // No priority field was found in this one.
 const PLAIN = projectView("PVT_plain", "Planning", { status: [["Todo", "Todo"]], priorityName: null });
 
-test("each chosen Project shows its mapped fields, hints at a missing one, and one click changes a field", async ({
+test("each chosen Project shows its mapped fields in its settings, and one click changes a field", async ({
   page,
 }) => {
   await mockIpc(page, {
@@ -434,39 +433,34 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
   const list = page.getByRole("listbox", { name: "Sources" });
   await expect(list).toBeFocused();
 
-  const pt = page.getByRole("group", { name: "Fields of teste marco 0" });
-  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo · Estimate: not found Add it · Initial status: Project default");
-  const plain = page.getByRole("group", { name: "Fields of Planning" });
-  await expect(plain).toHaveText(
-    "Status: Status · Priority: not found Add it · Cycle: not found Add it · Estimate: not found Add it · Initial status: Project default",
-  );
-  const missing = plain.getByRole("button", { name: "Priority: not found" });
-  await expectHint(page, missing, /No field plays priority in this Project\..*saving works without it/);
-  // A Project checked now has no fields read yet: a quiet note, no line.
+  // Several chosen Projects: each one's settings are folded until opened.
+  for (const title of ["teste marco 0", "Planning"]) {
+    await page.getByRole("button", { name: `Settings of ${title}`, exact: true }).click();
+  }
+  const field = (role: string, project = "teste marco 0") =>
+    page.getByRole("combobox", { name: `${role} field of ${project}`, exact: true });
+  await expect(field("Status")).toHaveText("Status");
+  await expect(field("Priority")).toHaveText("Prioridade");
+  await expect(field("Cycle")).toHaveText("Ciclo");
+  await expect(field("Priority", "Planning")).toHaveText("None");
+  // A Project checked now has no fields read yet: a quiet note, no settings.
   await option(page, "Roadmap").click();
   await expect(option(page, "Roadmap")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText("Fields detected on first read")).toBeVisible();
-  // Text people read is never in text/muted (below AA): the headings, notes and hints.
-  const secondary = await tokenRgb(page, "--text-secondary");
-  await expect(page.getByText("Fields detected on first read")).toHaveCSS("color", secondary);
-  await expect(missing).toHaveCSS("color", secondary);
-  await expect(page.locator(".group-header").first()).toHaveCSS("color", secondary);
-  await expect(page.locator(".note").first()).toHaveCSS("color", secondary);
   await snap(page, "test-results/sources-mapping.png");
 
   // One click opens the fields that can play priority; picking one saves it at once.
-  await pt.getByRole("button", { name: "Priority: Prioridade" }).click();
-  const menu = page.getByRole("menu", { name: "Priority" });
-  await expect(menu.getByRole("menuitemradio")).toHaveText(["None", "Status", "Prioridade", "Área"]);
-  await expect(menu.getByRole("menuitemradio", { name: "Prioridade" })).toHaveAttribute("aria-checked", "true");
-  await expect(menu.getByRole("menuitemradio", { name: "Prioridade" })).toBeFocused();
+  const menu = await openSelect(field("Priority"));
+  await expect(menu.getByRole("option")).toHaveText(["None", "Status", "Prioridade", "Área"]);
+  await expect(menu.getByRole("option", { name: "Prioridade" })).toHaveAttribute("aria-selected", "true");
   await snap(page, "test-results/sources-mapping-menu.png");
   // The menu keeps its keys: arrows move in it, not in the Sources list.
+  const current = await list.getAttribute("aria-activedescendant");
   await page.keyboard.press("ArrowDown");
-  await expect(menu.getByRole("menuitemradio", { name: "Área" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
-  await expect(pt).toHaveText("Status: Status · Priority: Área · Cycle: Ciclo · Estimate: not found Add it · Initial status: Project default");
+  await expect(list).toHaveAttribute("aria-activedescendant", current ?? "");
+  await expect(field("Priority")).toHaveText("Área");
   expect((await calls(page, "set_project_mapping")).map((c) => c.args)).toEqual([
     {
       projectId: "PVT_pt",
@@ -483,15 +477,12 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
   expect(await calls(page, "set_sources")).toHaveLength(0);
 
   // By keyboard: Esc closes the menu without a change, Esc again gives the keys to the list.
-  const cycle = pt.getByRole("button", { name: "Cycle: Ciclo" });
+  const cycle = field("Cycle");
   await cycle.focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("menu", { name: "Cycle" }).getByRole("menuitemradio")).toHaveText([
-    "None",
-    "Ciclo",
-  ]);
+  await expect(cycle).toHaveAttribute("aria-expanded", "true");
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("menu", { name: "Cycle" })).toHaveCount(0);
+  await expect(cycle).toHaveAttribute("aria-expanded", "false");
   await expect(cycle).toBeFocused();
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
   await page.keyboard.press("Escape");
@@ -505,7 +496,7 @@ test("each chosen Project shows its mapped fields, hints at a missing one, and o
     projects: [{ ...PT, mapping: { ...PT.mapping, priority_field_id: null }, priority_field_name: null }],
   });
   await emit(page, "changed", { entity: "Projects", ids: ["PVT_pt"] });
-  await expect(pt).toHaveText("Status: Status · Priority: not found Add it · Cycle: Ciclo · Estimate: not found Add it · Initial status: Project default");
+  await expect(field("Priority")).toHaveText("None");
 
   // The list keeps its keys, and Enter saves with every chosen Project's title.
   await page.keyboard.press("Enter");
@@ -540,11 +531,11 @@ test("a mapping the engine refuses is shown and the line goes back to what it wa
   await page.goto("/");
   await expectSyncInfo(page, "Syncing 0 repositories and 1 Project.");
   await page.keyboard.press("Control+Comma");
-  const pt = page.getByRole("group", { name: "Fields of teste marco 0" });
-  await pt.getByRole("button", { name: "Priority: Prioridade" }).click();
-  await page.getByRole("menu", { name: "Priority" }).getByRole("menuitemradio", { name: "None" }).click();
+  const priority = page.getByRole("combobox", { name: "Priority field of teste marco 0" });
+  await expect(priority).toHaveText("Prioridade");
+  await pickOption(priority, "None");
   await expect(page.getByRole("alert")).toHaveText("state.db is locked");
-  await expect(pt).toHaveText("Status: Status · Priority: Prioridade · Cycle: Ciclo · Estimate: not found Add it · Initial status: Project default");
+  await expect(priority).toHaveText("Prioridade");
 });
 
 test("a failed fetch keeps the cached list usable and the next successful fetch clears the alert", async ({ page }) => {

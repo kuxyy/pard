@@ -34,6 +34,11 @@ function signedIn(page: Page, sources: unknown, extra: Record<string, unknown> =
 
 const option = (page: Page, name: string) => page.getByRole("option", { name });
 const projectOf = (page: Page, repo: string) => page.getByRole("combobox", { name: `Project of ${repo}` });
+/** One of a chosen Project's settings: `Priority field`, `Initial status`. */
+const setting = (page: Page, name: string, project = "Planning") =>
+  page.getByRole("combobox", { name: `${name} of ${project}`, exact: true });
+const settingsOf = (page: Page, project = "Planning") =>
+  page.getByRole("group", { name: `Settings of ${project}`, exact: true });
 const save = (page: Page) => page.getByRole("button", { name: "Save" });
 const temporary = expect.stringMatching(/^new-project-[a-z0-9]+-[a-z0-9]+$/) as unknown;
 
@@ -176,7 +181,7 @@ test("a repository already linked shows its Project and needs nothing", async ({
   await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
   await expect(page.getByRole("status", { name: "Repositories without a Project" })).toHaveCount(0);
   await page.keyboard.press("Control+Comma");
-  await expect(page.getByRole("group", { name: "Project of kuxyy/pard" })).toHaveText("Project: Roadmap");
+  await expect(page.getByRole("group", { name: "Project of kuxyy/pard" })).toHaveText("Roadmap");
   await save(page).click();
   await expect(page.getByRole("heading", { name: "Sources" })).toHaveCount(0);
   expect(await calls(page, "create_project")).toHaveLength(0);
@@ -214,7 +219,7 @@ test("a Project being created shows in the picker, chosen, with its repository",
   await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
   await page.keyboard.press("Control+Comma");
   await expect(option(page, "pard being created")).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("group", { name: "Project of kuxyy/pard" })).toHaveText("Project: pard");
+  await expect(page.getByRole("group", { name: "Project of kuxyy/pard" })).toHaveText("pard");
 });
 
 const PLAIN = projectView("PVT_plain", "Planning", { status: [["Todo", "Todo"]], priorityName: null });
@@ -231,18 +236,23 @@ test("a field a chosen Project lacks is added only when asked, by click or keybo
   await page.goto("/");
   await expectSyncInfo(page, "Syncing 0 repositories and 1 Project.");
   await page.keyboard.press("Control+Comma");
-  const line = page.getByRole("group", { name: "Fields of Planning" });
-  await expect(line).toHaveText(
-    "Status: Status · Priority: not found Add it · Cycle: not found Add it · Estimate: not found Add it · Initial status: Project default",
-  );
+  const line = settingsOf(page);
+  const add = (field: string) => line.getByRole("button", { name: `Add the ${field} field` });
+  await expect(setting(page, "Status field")).toHaveText("Status");
+  // Status could play priority, so there is a menu; no field can be the cycle or the estimate.
+  await expect(setting(page, "Priority field")).toHaveText("None");
+  await expect(setting(page, "Cycle field")).toHaveCount(0);
+  await expect(setting(page, "Estimate field")).toHaveCount(0);
+  await expect(line.getByText("Not set", { exact: true })).toHaveCount(2);
+  for (const field of ["Priority", "Cycle", "Estimate"]) await expect(add(field)).toBeVisible();
   await snap(page, "test-results/sources-add-field.png");
-  await line.getByRole("button", { name: "Add the Priority field" }).click();
+  await add("Priority").click();
   expect((await calls(page, "add_project_field")).map((c) => c.args)).toEqual([
     { projectId: "PVT_plain", field: "Priority" },
   ]);
 
   // By keyboard: the button keeps its Enter, the list does not save.
-  await line.getByRole("button", { name: "Add the Estimate field" }).focus();
+  await add("Estimate").focus();
   await page.keyboard.press("Enter");
   expect((await calls(page, "add_project_field")).map((c) => c.args)).toEqual([
     { projectId: "PVT_plain", field: "Priority" },
@@ -260,19 +270,19 @@ test("a field a chosen Project lacks is added only when asked, by click or keybo
   };
   await answer(page, "fetch", { issues: [], project_items: [], projects: [added] });
   await emit(page, "changed", { entity: "Projects", ids: ["PVT_plain"] });
-  await expect(line).toHaveText(
-    "Status: Status · Priority: Priority · Cycle: not found Add it · Estimate: not found Add it · Initial status: Project default",
-  );
+  await expect(setting(page, "Priority field")).toHaveText("Priority");
+  await expect(add("Priority")).toHaveCount(0);
+  await expect(add("Cycle")).toBeVisible();
   await answer(page, "fetch", {
     issues: [],
     project_items: [],
     projects: [{ ...PLAIN, write: { state: "Rejected", reason: "Name has already been taken" } }],
   });
   await emit(page, "changed", { entity: "Projects", ids: ["PVT_plain"] });
-  await expect(line.getByRole("alert")).toHaveText("GitHub refused the change: Name has already been taken");
+  await expect(page.getByRole("alert")).toHaveText("GitHub refused the change: Name has already been taken");
 });
 
-test("auto-add has no switch: the note under the mapping line links GitHub's Workflows page", async ({ page }) => {
+test("auto-add has no switch: the settings say it is on and link GitHub's Workflows page", async ({ page }) => {
   await signedIn(
     page,
     { repos: [], projects: [{ id: "PVT_plain", title: "Planning" }] },
@@ -284,18 +294,17 @@ test("auto-add has no switch: the note under the mapping line links GitHub's Wor
   await page.goto("/");
   await expectSyncInfo(page, "Syncing 0 repositories and 1 Project.");
   await page.keyboard.press("Control+Comma");
-  const line = page.getByRole("group", { name: "Fields of Planning" });
-  await expect(line).toBeVisible();
-  await expect(line.getByRole("button", { name: /Auto-add/ })).toHaveCount(0);
-  // Under the line, pard's auto-add told from GitHub's, with the link to its Workflows page.
-  const note = page.getByRole("note", { name: "Auto-add of Planning" });
-  await expect(note).toHaveText(
-    "pard adds the open issues of its linked repositories, new ones on its next sync (about 30 s, up to 5 min " +
-      "in the background), only while it is open, and catches up when it opens. GitHub's auto-add is optional: it only helps issues " +
-      "enter while pard is closed, which matters when agents read the Project. With pard closed, issues GitHub's " +
-      "auto-add brings in get GitHub's status. GitHub's auto-add ↗ · Refresh workflows",
+  const settings = settingsOf(page);
+  await expect(settings).toContainText("Always on");
+  await expect(settings).toContainText(
+    "Open issues of linked repositories enter while pard is open, on its next sync (up to 5 min).",
   );
-  await note.getByRole("button", { name: "GitHub's auto-add ↗" }).click();
+  await expect(settings.getByRole("button", { name: /Auto-add/ })).toHaveCount(0);
+  // GitHub's own, told apart from pard's, with the link to its Workflows page.
+  await expect(settings).toContainText(
+    "Optional. GitHub's auto-add brings issues in while pard is closed, with GitHub's status.",
+  );
+  await settings.getByRole("button", { name: "Open GitHub workflows of Planning" }).click();
   // The Project's id goes along: its workflows are read when pard is focused again (Issue #35).
   expect((await calls(page, "open_workflows")).map((c) => c.args)).toEqual([
     { projectId: "PVT_plain", url: "https://github.com/users/kuxyy/projects/1/workflows" },
@@ -303,7 +312,7 @@ test("auto-add has no switch: the note under the mapping line links GitHub's Wor
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
 });
 
-test("the initial status for new issues is chosen per Project from its mapping line", async ({ page }) => {
+test("the initial status for new issues is chosen per Project in its settings", async ({ page }) => {
   const plan = projectView("PVT_plan", "Planning", {
     status: [
       ["Backlog", "Backlog"],
@@ -323,28 +332,14 @@ test("the initial status for new issues is chosen per Project from its mapping l
   await page.goto("/");
   await expectSyncInfo(page, "Syncing 0 repositories and 1 Project.");
   await page.keyboard.press("Control+Comma");
-  const line = page.getByRole("group", { name: "Fields of Planning" });
-  const button = line.getByRole("button", { name: "Initial status: Project default" });
-  await expectHint(page, button, /new issues .* Project's default/);
-
-  // A menu of the Project's status options, after "Project default".
-  await button.click();
-  const menu = line.getByRole("menu", { name: "Initial status" });
-  await expect(menu.getByRole("menuitemradio")).toHaveText(["Project default", "Backlog", "Todo", "Done"]);
-  // The click lands right after the hover's render is committed and before the browser paints:
-  // a focus moved to the hovered option after paint (a passive effect) would run then, after the
-  // click put the focus on the button, and leave it on an option about to be removed. On CI the
-  // button was left without focus now and then.
-  await menu.getByRole("menuitemradio", { name: "Done" }).evaluate((option: HTMLElement) => {
-    const observer = new MutationObserver(() => {
-      if (!option.classList.contains("active")) return;
-      observer.disconnect();
-      option.click();
-    });
-    observer.observe(option, { attributes: true, attributeFilter: ["class"] });
-    option.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-  });
-  await expect(line.getByRole("button", { name: "Initial status: Done" })).toBeFocused();
+  const initial = setting(page, "Initial status");
+  await expect(initial).toHaveText("Project default");
+  await expect(settingsOf(page)).toContainText("For issues that enter with no status.");
+  // The Project's status options, after "Project default".
+  await expectOptions(initial, ["Project default", "Backlog", "Todo", "Done"]);
+  await pickOption(initial, "Done");
+  await expect(initial).toBeFocused();
+  await expect(initial).toHaveText("Done");
   expect((await calls(page, "set_initial_status")).map((c) => c.args)).toEqual([
     { projectId: "PVT_plan", optionId: "PVT_plan_status_2" },
   ]);
@@ -353,20 +348,14 @@ test("the initial status for new issues is chosen per Project from its mapping l
 
   // A refusal goes back to what it was and says why.
   await answer(page, "set_initial_status", failure("state.db is locked"));
-  await line.getByRole("button", { name: "Initial status: Done" }).click();
-  await line.getByRole("menu", { name: "Initial status" }).getByRole("menuitemradio", { name: "Project default" }).click();
+  await pickOption(initial, "Project default");
   await expect(page.getByRole("alert")).toHaveText("state.db is locked");
-  await expect(line.getByRole("button", { name: "Initial status: Done" })).toBeVisible();
-
-  // The note says what GitHub's auto-add does with pard closed.
-  await expect(page.getByRole("note", { name: "Auto-add of Planning" })).toContainText(
-    "With pard closed, issues GitHub's auto-add brings in get GitHub's status.",
-  );
+  await expect(initial).toHaveText("Done");
 
   // The engine's Project says what it is.
   await answer(page, "fetch", { issues: [], project_items: [], projects: [{ ...plan, initial_status: "PVT_plan_status_0" }] });
   await emit(page, "changed", { entity: "Projects", ids: ["PVT_plan"] });
-  await expect(line.getByRole("button", { name: "Initial status: Backlog" })).toBeVisible();
+  await expect(initial).toHaveText("Backlog");
 });
 
 test("while GitHub's Item added to project is on, the initial status is GitHub's, shown read-only", async ({ page }) => {
@@ -392,21 +381,17 @@ test("while GitHub's Item added to project is on, the initial status is GitHub's
   await page.goto("/");
   await expectSyncInfo(page, "Syncing 0 repositories and 1 Project.");
   await page.keyboard.press("Control+Comma");
-  const line = page.getByRole("group", { name: "Fields of Planning" });
-  await expect(line).toContainText("Initial status: Set by GitHub: Todo");
-  await expect(line.getByRole("button", { name: /Initial status/ })).toHaveCount(0);
-  const note = page.getByRole("note", { name: "Auto-add of Planning" });
-  await expect(note).toContainText(
-    "GitHub's “Item added to project” sets the initial status; turn it off there to choose it in pard.",
-  );
-  await expect(note.getByRole("button", { name: "GitHub's auto-add ↗" })).toBeVisible();
+  const settings = settingsOf(page);
+  await expect(settings).toContainText("Todo, set by GitHub");
+  await expect(setting(page, "Initial status")).toHaveCount(0);
+  await expect(settings).toContainText("To choose it here, turn off “Item added to project” on GitHub.");
+  await expect(settings.getByRole("button", { name: "Open GitHub workflows of Planning" })).toBeVisible();
   await snap(page, "test-results/sources-initial-status-by-github.png");
 
   // Not learned yet: no status named.
   await answer(page, "fetch", { issues: [], project_items: [], projects: [{ ...plan, github_status: null }] });
   await emit(page, "changed", { entity: "Projects", ids: ["PVT_plan"] });
-  await expect(line).toContainText("Initial status: Set by GitHub");
-  await expect(line).not.toContainText("Set by GitHub:");
+  await expect(settings.getByText("Set by GitHub", { exact: true })).toBeVisible();
 });
 
 test("a Project whose page is not known yet has no link to GitHub", async ({ page }) => {
@@ -422,11 +407,11 @@ test("a Project whose page is not known yet has no link to GitHub", async ({ pag
   await page.goto("/");
   await expectSyncInfo(page, "Syncing 0 repositories and 1 Project.");
   await page.keyboard.press("Control+Comma");
-  await expect(page.getByRole("group", { name: "Fields of Planning" })).toBeVisible();
-  await expect(page.getByRole("note", { name: "Auto-add of Planning" })).toHaveCount(0);
+  await expect(settingsOf(page)).toContainText("Always on");
+  await expect(page.getByRole("button", { name: /GitHub workflows/ })).toHaveCount(0);
 });
 
-test("GitHub's workflows are read again when Sources opens and from Refresh workflows", async ({ page }) => {
+test("GitHub's workflows are read again when Sources opens and from the settings", async ({ page }) => {
   // Issue #35: a workflow turned on or off on github.com moves no ETag, so pard asks for it.
   const plan = projectView("PVT_plan", "Planning", {
     status: [
@@ -449,15 +434,14 @@ test("GitHub's workflows are read again when Sources opens and from Refresh work
   await expectSyncInfo(page, "Syncing 0 repositories and 1 Project.");
   expect(await calls(page, "refresh_project_workflows")).toHaveLength(0);
   await page.keyboard.press("Control+Comma");
-  const line = page.getByRole("group", { name: "Fields of Planning" });
-  await expect(line).toContainText("Initial status: Set by GitHub: Todo");
+  const settings = settingsOf(page);
+  await expect(settings).toContainText("Todo, set by GitHub");
   // Opening Sources reads every chosen Project's workflows.
   await expect
     .poll(async () => (await calls(page, "refresh_project_workflows")).map((c) => c.args))
     .toEqual([{ projectId: null }]);
 
-  const note = page.getByRole("note", { name: "Auto-add of Planning" });
-  const refresh = note.getByRole("button", { name: "Refresh workflows" });
+  const refresh = settings.getByRole("button", { name: "Refresh GitHub workflows of Planning" });
   await refresh.click();
   expect((await calls(page, "refresh_project_workflows")).map((c) => c.args)).toEqual([
     { projectId: null },
@@ -475,7 +459,7 @@ test("GitHub's workflows are read again when Sources opens and from Refresh work
     projects: [{ ...plan, status_set_by_github: false, github_status: null }],
   });
   await emit(page, "changed", { entity: "Projects", ids: ["PVT_plan"] });
-  await expect(line.getByRole("button", { name: /Initial status/ })).toBeVisible();
+  await expect(setting(page, "Initial status")).toBeVisible();
 
   // A refusal says why.
   await answer(page, "refresh_project_workflows", failure("the engine is closed"));
@@ -505,7 +489,7 @@ test("a checked Project that links a repository takes it; a retried Save keeps t
   await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
   await option(page, "Roadmap").click();
   await option(page, "kuxyy/notes").click();
-  await expect(page.getByRole("group", { name: "Project of kuxyy/notes" })).toHaveText("Project: Roadmap");
+  await expect(page.getByRole("group", { name: "Project of kuxyy/notes" })).toHaveText("Roadmap");
   await option(page, "kuxyy/pard").click();
   await option(page, "Planning").click();
   await save(page).click();

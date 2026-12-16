@@ -263,9 +263,9 @@ export function Sources({ initial, store, onSaved, onBack }: Props) {
 
   const onKeyDown = (e: KeyboardEvent) => {
     const inSearch = e.target === search.current;
-    // A repository's Project fields keep their own keys; Esc gives the keys back to the list
-    // and Enter still saves.
-    if (e.target instanceof Element && e.target.closest(".repo-project") !== null) {
+    // The controls beside a source (a repository's Project, a Project's settings) keep their own
+    // keys; Esc gives the keys back to the list and Enter still saves.
+    if (e.target instanceof Element && e.target.closest(".source-controls") !== null) {
       if (pressed(e, "dialog.cancel")) {
         e.preventDefault();
         list.current?.focus();
@@ -504,7 +504,7 @@ function RepoProjectLine({
 }) {
   const name = `Project of ${row.repo}`;
   return (
-    <div className="repo-project" role="group" aria-label={name}>
+    <div className="repo-project source-controls" role="group" aria-label={name}>
       {row.state === "linked" && <span>Project: {row.projects.map((p) => p.title).join(", ")}</span>}
       {row.state === "choose" && (
         <>
