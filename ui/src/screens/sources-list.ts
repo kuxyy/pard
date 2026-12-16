@@ -170,6 +170,13 @@ export function roleMappings(project: Project, mapping: ProjectMappingView_Seria
   });
 }
 
+/** What a Project's folded line says it lacks: the roles no field plays. `null` when none. */
+export function unsetFieldsText(project: Project, mapping: ProjectMappingView_Serialize): string | null {
+  const unset = roleMappings(project, mapping).filter((r) => r.fieldId === null).length;
+  if (unset === 0) return null;
+  return unset === 1 ? "1 field not set" : `${unset} fields not set`;
+}
+
 /** `mapping` with `role` played by `fieldId` (`null` clears it). */
 export function withRole(
   mapping: ProjectMappingView_Serialize,

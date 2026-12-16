@@ -8,6 +8,7 @@ import {
   roleMappings,
   sourceItems,
   toSourcesView,
+  unsetFieldsText,
   withRole,
 } from "./sources-list.ts";
 import { iterationField, project, selectField, unreadProject } from "../test/fixtures.ts";
@@ -144,3 +145,14 @@ test("a Project being created in pard is listed last among the Projects, noted a
   );
 });
 
+
+test("a folded Project's line counts the roles no field plays, in the mapping shown", () => {
+  const plain = project("PVT_x", "Plain", { status: [["Todo", "Todo"]], priorityName: null });
+  assert.equal(unsetFieldsText(plain, plain.mapping), "3 fields not set");
+
+  const full = project("PVT_pt", "teste marco 0", { status: [["Todo", "Todo"]], cycleName: "Ciclo", cycles: ["C1"] });
+  assert.equal(unsetFieldsText(full, full.mapping), "1 field not set");
+  // A role cleared on screen counts at once, before the engine sends the Project back.
+  assert.equal(unsetFieldsText(full, withRole(full.mapping, "cycle", null)), "2 fields not set");
+  assert.equal(unsetFieldsText(full, withRole(full.mapping, "estimate", "PVT_pt_points")), null);
+});

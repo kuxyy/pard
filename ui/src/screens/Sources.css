@@ -1,0 +1,214 @@
+/*
+ * Sources (docs/design.md): three layers, the page (bg/panel), one card per section (bg/elevated)
+ * and a chosen Project's settings inset in the card.
+ */
+
+/* One column for the intro, the search, the list and the footer; centered on the first run. */
+.sources > * {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 960px;
+}
+
+/* The first run has no shell card under it: the screen is the page layer itself. */
+.screen.sources {
+  align-items: center;
+  background: var(--bg-panel);
+}
+
+.sources-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Holds the empty state where the list will be, so it is centered in the same area. */
+.options-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/*
+ * The list reaches a scrollbar's width past the column and its sections keep the column's width:
+ * the scrollbar never covers a card, and the cards line up with the search and the footer whether
+ * the list scrolls or not.
+ */
+.source-frame {
+  container-type: inline-size;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.source-list {
+  flex: 1;
+  min-height: 0;
+  width: calc(100% + var(--size-scrollbar));
+  overflow-y: auto;
+}
+
+/* The current row says where the keys are: no ring around the whole page. */
+.source-list:focus-visible {
+  outline: none;
+}
+
+.source-section {
+  width: 100cqi;
+}
+
+.source-section + .source-section {
+  margin-top: 24px;
+}
+
+.source-heading {
+  margin-bottom: 8px;
+  color: var(--text-primary);
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
+  letter-spacing: var(--type-ui-strong-tracking);
+}
+
+.source-card {
+  overflow: clip;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-elevated);
+}
+
+.source-item + .source-item {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.source-empty {
+  display: flex;
+  align-items: center;
+  min-height: var(--size-row);
+  padding: 0 12px;
+}
+
+/* The option reaches the row's edge and full height, so the whole of its side toggles. */
+.source-row {
+  display: flex;
+  align-items: center;
+  gap: 0 12px;
+  min-height: var(--size-row);
+  padding-right: 12px;
+}
+
+.source-row.active,
+.source-row.active:hover {
+  background: var(--bg-selected);
+}
+
+.source-option {
+  display: flex;
+  flex: 1 1 0;
+  align-self: stretch;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: var(--size-row);
+  padding-left: 12px;
+  cursor: pointer;
+}
+
+.source-name {
+  overflow: hidden;
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-note,
+.source-status {
+  flex: none;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  white-space: nowrap;
+}
+
+.source-note {
+  color: var(--text-secondary);
+}
+
+.row-controls {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.needs-project {
+  flex: none;
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+
+.row-controls .pill {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.source-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row-controls .select {
+  height: var(--size-control);
+  max-width: 280px;
+}
+
+.row-controls .field {
+  flex: 0 1 200px;
+  min-width: 0;
+  height: var(--size-control);
+}
+
+.row-controls .source-toggle {
+  flex: none;
+  height: var(--size-pill);
+  padding: 0 8px;
+}
+
+/* Lined up with the source's name. */
+.source-refused {
+  padding: 0 12px 8px calc(20px + var(--size-icon));
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  overflow-wrap: anywhere;
+}
+
+.source-settings {
+  padding: 0 12px 12px;
+}
+
+.sources-footer {
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Narrow windows: the controls may go under the name. */
+@media (max-width: 960px) {
+  .source-row {
+    flex-wrap: wrap;
+  }
+
+  /* As wide as its name and notes, so the controls wrap only when they do not fit beside it. */
+  .source-option {
+    flex-basis: auto;
+  }
+
+  .row-controls {
+    flex-wrap: wrap;
+    margin-left: auto;
+    padding: 8px 0;
+  }
+}
