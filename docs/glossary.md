@@ -33,7 +33,7 @@ One name per thing: the same in code, docs, agent briefs and IPC. When talking t
 | Sender | — | Sends the write queue to GitHub, paced by the budget, and hands each answer to the Replica (`settle`). |
 | Event bus | — | Carries `changed { entity, ids }` from the Replica to `subscribe`, coalesced per `advance`. |
 | Source | — | A repository or Project the user chose to sync. Kept in `state.db`. Every chosen repository is linked to a chosen Project (ADR-0011). |
-| Project scope | — | What pard shows inside a Project: its items plus every issue, open or closed, of its linked repositories. The navigation has two layers: account → Project (ADR-0011). |
+| Project scope | — | What pard shows inside a Project: its items plus every issue, open or closed, of its linked repositories that are chosen. A linked repository that is not chosen shows only its items. The navigation has two layers: account → Project (ADR-0011). |
 | Reader | — | A periodic read of one kind of GitHub data, with a declared interval and cost. |
 | Probe | — | A cheap call (ETag, `Last-Modified`) that only says whether something changed. |
 | Rate-limit budget | `rateLimit`, `x-ratelimit-*` | Usage target for GitHub's rate limits: 30% of each. |
