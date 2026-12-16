@@ -11,6 +11,7 @@ import {
   ROADMAP,
   snap,
   tokenRgb,
+  openAllIssues,
 } from "./tauri-mock.ts";
 import { settled } from "./motion.ts";
 
@@ -187,6 +188,7 @@ test("bulk S and P map options correctly across different Projects and skip unma
     { id: "PVT_ops", title: "Ops" },
   ]);
   await page.goto("/");
+  await openAllIssues(page);
   await expect(focused(page)).toBeVisible();
 
   // Select all 3 issues (Roadmap, Ops, and no-Project).

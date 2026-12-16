@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { activePage, hasNewFailure } from "./app-shell.ts";
+import { activeEntry, activePage, hasNewFailure } from "./app-shell.ts";
 
 const main = { screen: "main" as const, inbox: false, prs: false, releasesOpen: false };
 
@@ -26,4 +26,11 @@ test("a dismissed failure stays quiet until a new one arrives", () => {
   assert.equal(hasNewFailure([], dismissed), false);
   assert.equal(hasNewFailure(["issues of a/b: not found"], dismissed), false);
   assert.equal(hasNewFailure(["issues of a/b: not found", "links of a/b: timeout"], dismissed), true);
+});
+
+test("on the issues the open scope's entry is current; elsewhere the page's", () => {
+  const app = { kind: "project", id: "PVT_app" } as const;
+  assert.equal(activeEntry("issues", { kind: "all" }), "all");
+  assert.equal(activeEntry("issues", app), "project:PVT_app");
+  assert.equal(activeEntry("releases", app), "releases");
 });

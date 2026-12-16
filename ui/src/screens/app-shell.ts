@@ -1,4 +1,5 @@
 // What the app shell shows, worked out from the app's state (AppShell.tsx draws it).
+import { ALL_ISSUES_TITLE, scopeKey, type Scope } from "./scope.ts";
 
 /** The sidebar entries that are pages: the current one is highlighted. */
 export type NavPage = "inbox" | "issues" | "prs" | "releases" | "actions" | "sources";
@@ -6,7 +7,7 @@ export type NavPage = "inbox" | "issues" | "prs" | "releases" | "actions" | "sou
 /** What the title row calls each page. */
 export const PAGE_TITLES: Record<NavPage, string> = {
   inbox: "Inbox",
-  issues: "Issues",
+  issues: ALL_ISSUES_TITLE,
   prs: "Pull requests",
   releases: "Releases",
   actions: "Actions",
@@ -27,6 +28,14 @@ export function activePage(state: {
   if (state.inbox) return "inbox";
   if (state.prs) return "prs";
   return state.releasesOpen ? "releases" : "issues";
+}
+
+/** A sidebar entry: a page, or the scope of the issues (`all` or `project:<id>`). */
+export type NavEntry = Exclude<NavPage, "issues"> | ReturnType<typeof scopeKey>;
+
+/** The entry to mark as current: on the issues, the open scope's. */
+export function activeEntry(page: NavPage, scope: Scope): NavEntry {
+  return page === "issues" ? scopeKey(scope) : page;
 }
 
 /**

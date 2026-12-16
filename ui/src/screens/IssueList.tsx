@@ -21,7 +21,6 @@ import {
   focusIndex,
   linkedPrsByIssue,
   listAction,
-  listIssues,
   moveFocus,
   neighbour,
   NO_CYCLE,
@@ -40,6 +39,7 @@ import {
   type Row,
   type StatusTone,
 } from "./issue-list.ts";
+import { scopedIssues, type Scope } from "./scope.ts";
 import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import { detailAction, stepOpen } from "./issue-detail.ts";
 import { isTyping } from "../shortcuts/go.ts";
@@ -100,6 +100,9 @@ interface Props {
   store: Store;
   /** The chosen Projects in source order: an issue in several takes the first one's status. */
   projectOrder: readonly string[];
+  /** The chosen Projects as the palette names them, and opening one (or All issues) from it. */
+  scopes: readonly { id: string; title: string }[];
+  onOpenScope: (scope: Scope) => void;
   /** `Enter` (or a double click) on an issue, with its key `owner/name#12`; also `J`/`K` in the detail. */
   onOpen: (key: string) => void;
   /**
@@ -198,6 +201,8 @@ export function IssueList({
   filters, setFilters,
   store,
   projectOrder,
+  scopes,
+  onOpenScope,
   onOpen,
   onEditField,
   onSetField,
@@ -260,10 +265,17 @@ export function IssueList({
 
   // The list does not show comments or Actions: a change to them leaves it as it is. Pull
   // requests only feed the rows' PR badges, below, never the rows themselves.
-  const { issues: issueMap, items, projects: projectMap } = store;
+  const { issues: issueMap, items, projects: projectMap, workflowProject } = store;
   const listed = useMemo(
-    (): Store => ({ ...EMPTY_STORE, issues: issueMap, items, projects: projectMap, comments: NO_COMMENTS }),
-    [issueMap, items, projectMap],
+    (): Store => ({
+      ...EMPTY_STORE,
+      issues: issueMap,
+      items,
+      projects: projectMap,
+      comments: NO_COMMENTS,
+      workflowProject,
+    }),
+    [issueMap, items, projectMap, workflowProject],
   );
 
   const projects = useMemo(
@@ -285,7 +297,10 @@ export function IssueList({
         : projects,
     [projects, filters.project],
   );
-  const issues = useMemo(() => listIssues(listed, effectiveProjectOrder), [listed, effectiveProjectOrder]);
+  const issues = useMemo(() => scopedIssues(listed, effectiveProjectOrder), [listed, effectiveProjectOrder]);
+  // Inside a Project of several repositories, one filter per repository (ADR-0011 decision 9).
+  const linkedRepos = workflowProject === undefined ? undefined : projectById(listed, workflowProject)?.repositories;
+  const repoOptions = linkedRepos !== undefined && linkedRepos.length > 1 ? linkedRepos : null;
   const menus = useMemo(() => facets(issues, scopedProjects), [issues, scopedProjects]);
   const shown = useMemo(() => filterIssues(issues, filters), [issues, filters]);
   const ambiguous = useMemo(() => ambiguousRepos(issues), [issues]);
@@ -737,8 +752,10 @@ export function IssueList({
         activeIssueRefused: issue && isRefusedNew(issue),
         selectedCount: covered ? 0 : selectedKeys.length,
         visibleIssueCount: shown.length,
-        hasProjects: projects.length > 0,
-        hasActiveFilters: filters.project !== null || filters.text !== "" || filters.priority !== null || filters.cycle !== null || filters.label !== null,
+        hasProjects: workflowProject === undefined && projects.length > 0,
+        hasRepositories: repoOptions !== null,
+        projects: scopes,
+        hasActiveFilters: filters.project !== null || filters.text !== "" || filters.priority !== null || filters.cycle !== null || filters.label !== null || filters.repo !== null,
         priorityIcons, themeName,
       }}
       actions={{
@@ -773,6 +790,7 @@ export function IssueList({
           if (column && activeKey) moveCardsToColumn(selectedKeys.length ? selectedKeys : [activeKey], column, activeKey, null);
         },
         onClearFilters: () => filter(NO_FILTERS),
+        onOpenScope,
         onGoToIssues: () => { onClose(); onBoardChange(false); },
         onGoToBoard: () => { onClose(); onBoardChange(true); },
         onGoToSources: onOpenSources,
@@ -835,7 +853,16 @@ export function IssueList({
             ...menus.cycles.map((c) => ({ value: c, label: c })),
           ]}
         />
-        {projects.length > 0 && (
+        {repoOptions !== null && (
+          <Select
+            className="field filter-menu"
+            aria-label="Filter by repository"
+            value={filters.repo ?? ANY}
+            onChange={(value) => filter({ repo: value === ANY ? null : value })}
+            options={[{ value: ANY, label: "All repositories" }, ...repoOptions.map((r) => ({ value: r, label: r }))]}
+          />
+        )}
+        {workflowProject === undefined && projects.length > 0 && (
           <Select
             className="field filter-menu"
             aria-label="Filter by project"

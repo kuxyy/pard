@@ -11,6 +11,7 @@ import {
   ROADMAP,
   tokenRgb,
   snap,
+  openAllIssues,
 } from "./tauri-mock.ts";
 import { expectHint } from "./tooltip.ts";
 import { settled } from "./motion.ts";
@@ -231,6 +232,7 @@ test("a change the engine refuses goes back at once, with its reason where the m
 test("S on an issue in no chosen Project says so instead of opening", async ({ page }) => {
   await withSnapshot(page, SMALL);
   await page.goto("/");
+  await openAllIssues(page);
   await focusRow(page, 3);
 
   await page.keyboard.press("s");

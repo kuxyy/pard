@@ -527,3 +527,8 @@ export async function tokenRgb(page: Page, token: string): Promise<string> {
 export async function snap(page: Page, path: string): Promise<void> {
   if (process.env.E2E_SCREENSHOTS === "1") await page.screenshot({ path });
 }
+
+/** Leaves the Project the app starts in for the list across every Project. */
+export async function openAllIssues(page: Page): Promise<void> {
+  await page.locator(".sidebar").getByRole("button", { name: "All issues" }).click();
+}

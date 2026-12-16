@@ -1,5 +1,5 @@
 import "./AppShell.css";
-import { useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { SourcesView } from "../ipc/bindings.ts";
 import {
   ActionsIcon,
@@ -16,11 +16,13 @@ import {
   SourcesIcon,
   SyncIcon,
 } from "../icons/NavIcons.tsx";
+import { ProjectCubeIcon } from "../icons/GitHubIcons.tsx";
 import type { Jump } from "../shortcuts/go.ts";
 import { HintBar } from "../shortcuts/Keys.tsx";
 import { chips, pressed } from "../shortcuts/registry.ts";
 import type { StoreHandle } from "../store/use-store.ts";
-import { hasNewFailure, PAGE_TITLES, type NavPage } from "./app-shell.ts";
+import { activeEntry, hasNewFailure, PAGE_TITLES, type NavEntry, type NavPage } from "./app-shell.ts";
+import { projectName, scopeKey, type Scope } from "./scope.ts";
 import { initialReadRunning } from "./initial-read.ts";
 import type { SyncFeed } from "./Main.tsx";
 import { ReadProgressButton, SyncInfoButton } from "./SidebarFooter.tsx";
@@ -37,6 +39,9 @@ export interface Notice {
 
 interface Props {
   current: NavPage;
+  /** The open scope: its sidebar entry is current on the issues, and names the title row. */
+  scope: Scope;
+  onOpenScope: (scope: Scope) => void;
   appearanceOpen: boolean;
   /** Unread Inbox items. */
   unread: number;
@@ -60,7 +65,7 @@ interface Props {
  * status, and beside it the page's title row, its card (scrolling on its own) and the hint bar.
  */
 export function AppShell({
-  current, appearanceOpen, unread, busy, sources, store, feed, notice,
+  current, scope, onOpenScope, appearanceOpen, unread, busy, sources, store, feed, notice,
   onJump, onCommands, onAppearance, onSignOut, titleActions, children,
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
@@ -77,9 +82,10 @@ export function AppShell({
   }, [onJump]);
 
   const syncing = useSyncExternalStore(syncNow.subscribe, syncNow.isSyncing);
+  const entry = activeEntry(current, scope);
   const page = (
-    id: NavPage,
-    to: Jump,
+    id: NavEntry,
+    go: Jump | (() => void),
     label: string,
     icon: ReactNode,
     lines: readonly TooltipLine[],
@@ -91,10 +97,10 @@ export function AppShell({
         <button
           type="button"
           className="sidebar-item hoverable"
-          aria-current={current === id ? "page" : undefined}
+          aria-current={entry === id ? "page" : undefined}
           disabled={disabled}
           {...trigger}
-          onClick={() => onJump(to)}
+          onClick={typeof go === "function" ? go : () => onJump(go)}
         >
           {icon}
           <span className="sidebar-label">{label}</span>
@@ -103,6 +109,22 @@ export function AppShell({
       )}
     </Tooltip>
   );
+  // G I, G L and G B go to the open scope, so only its entry names them.
+  const scopeEntry = (of: Scope, label: string, icon: ReactNode) => {
+    const id = scopeKey(of);
+    const keys =
+      id === scopeKey(scope)
+        ? [
+            { label, keys: chips("go.issues") },
+            { label: "List", keys: chips("go.list") },
+            { label: "Board", keys: chips("go.board") },
+          ]
+        : [{ label }];
+    return page(id, () => onOpenScope(of), label, icon, keys);
+  };
+  const projects = sources.projects.map((p) => ({ id: p.id, title: projectName(store.store, p) }));
+  const open = scope.kind === "project" ? projects.find((p) => p.id === scope.id) : undefined;
+  const title = current === "issues" && open !== undefined ? open.title : PAGE_TITLES[current];
 
   return (
     <div className="app-shell">
@@ -114,11 +136,6 @@ export function AppShell({
         <nav aria-label="Pages" className="sidebar-nav">
           {page("inbox", "inbox", "Inbox", <InboxIcon />, [{ label: "Inbox", keys: chips("go.inbox") }],
             unread > 0 && <span className="sidebar-count">{unread}</span>)}
-          {page("issues", "issues", "Issues", <IssuesIcon />, [
-            { label: "Issues", keys: chips("go.issues") },
-            { label: "List", keys: chips("go.list") },
-            { label: "Board", keys: chips("go.board") },
-          ])}
           {page("prs", "prs", "Pull requests", <PullRequestsIcon />, [{ label: "Pull requests", keys: chips("go.prs") }])}
           {page("releases", "releases", "Releases", <ReleasesIcon />, [{ label: "Releases", keys: chips("go.releases") }])}
           {page("actions", "actions", "Actions", <ActionsIcon />, [{ label: "Actions", keys: chips("go.actions") }])}
@@ -131,7 +148,18 @@ export function AppShell({
               </button>
             )}
           </Tooltip>
+          {scopeEntry({ kind: "all" }, PAGE_TITLES.issues, <IssuesIcon />)}
         </nav>
+        {projects.length > 0 && (
+          <nav aria-label="Projects" className="sidebar-nav sidebar-projects">
+            <h2 className="sidebar-heading">Projects</h2>
+            {projects.map((p) => (
+              <Fragment key={p.id}>
+                {scopeEntry({ kind: "project", id: p.id }, p.title, <ProjectCubeIcon />)}
+              </Fragment>
+            ))}
+          </nav>
+        )}
 
         <div className="sidebar-bottom">
           <NoticeCard notice={notice} failures={feed.last?.failures ?? NO_FAILURES} problem={store.problem} />
@@ -201,7 +229,7 @@ export function AppShell({
       </aside>
       <div className="app-page">
         <header className="app-title">
-          <h1>{PAGE_TITLES[current]}</h1>
+          <h1>{title}</h1>
           <div className="app-title-actions">{titleActions}</div>
         </header>
         <div className="app-main">

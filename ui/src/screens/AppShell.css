@@ -122,6 +122,19 @@
   padding: 0 8px;
 }
 
+.sidebar-projects {
+  padding-top: 16px;
+}
+
+.sidebar-heading {
+  margin: 0;
+  padding: 0 8px 4px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
 /* Sidebar item: the hover is `.hoverable` (base.css); the current page is neutral, not tinted. */
 .sidebar-item {
   box-sizing: border-box;

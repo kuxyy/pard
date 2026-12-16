@@ -99,7 +99,7 @@ Sign-in uses GitHub's device flow: the app copies the one-time code to the clipb
 
 The same rich editor serves the issue description, comments and documents.
 
-A sidebar on the left holds the navigation on every signed-in page: Inbox, Pull requests, Releases and Actions, then the chosen Projects, each opening its issues, board, views and documents (Projects as places in the sidebar are not built yet), then Sync now, the palette, Sources, Appearance and Sign out. It also says how the sync is doing: an info button with the details, the first read's progress while it runs, and a card for failed reads and notices. Buttons carry no key labels; their tooltips name the shortcut.
+A sidebar on the left holds the navigation on every signed-in page: Inbox, Pull requests, Releases, Actions and Documents, then All issues and the chosen Projects, each opening its issues and board (its views and documents are not built yet), then Sync now, the palette, Sources, Appearance and Sign out. It also says how the sync is doing: an info button with the details, the first read's progress while it runs, and a card for failed reads and notices. Buttons carry no key labels; their tooltips name the shortcut.
 
 ## Keyboard
 
@@ -111,7 +111,7 @@ Single-letter keys, following the conventions keyboard-driven issue trackers alr
 - A right click, `Shift+F10` or the menu key opens the context menu of an issue in the list or on the board: status, priority, open on GitHub, copy the link or the number, for the row or the selection. On a pull request row it offers request reviewer (open pull requests only), open on GitHub, copy the link or the branch name.
 - On a new issue GitHub refused, `Enter` opens it in the new-issue form again, with GitHub's reason, to correct and create; `Delete` discards it, after asking.
 - `R` writes a comment on the open issue. In a text box, `Ctrl+Enter` (`Cmd+Enter` on macOS) sends and `Esc` leaves, keeping the draft.
-- `G I` or `G L` opens the list, `G B` the board, `G P` pull requests, `G R` Releases, `G A` Actions, `G S` Sources and `G N` the Inbox. Switching between list and board keeps filters, selection and focus.
+- `G I` or `G L` opens the list, `G B` the board (both in the open scope: a Project or All issues), `G P` pull requests, `G R` Releases, `G A` Actions, `G S` Sources and `G N` the Inbox. Switching between list and board keeps filters, selection and focus.
 - In the Inbox, `E` marks done (sending `DELETE` to GitHub for remote threads, or dismissing local alerts), `X` toggles selection for bulk actions, `U` marks read, `H` snoozes (in 1 hour, tomorrow or next Monday), `M` mutes, `Z` undoes the last snooze or mute and `Shift+H` shows what is hidden, where `H` and `M` bring it back. `Enter` opens the row's target: an issue, a PR (a check alert lands on its checks), a run on the Actions screen at the attempt the alert names, or a release. When the target is not in pard, focus stays on the row and the app says why.
 - On the board, left and right arrows navigate columns. `[` and `]` or Shift with a horizontal arrow move a card to an adjacent status. Dragging a selected card moves the selection.
 - `/` focuses search, `Ctrl+K` opens the palette.

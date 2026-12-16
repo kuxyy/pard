@@ -69,7 +69,7 @@ async function tabTo(page: Page, name: string) {
 
 test("every page opens from the sidebar, which marks it as current", async ({ page }) => {
   await start(page);
-  await expect(current(page)).toHaveText("Issues");
+  await expect(current(page)).toHaveText("Roadmap");
 
   await item(page, "Inbox").click();
   await expect(page.getByRole("listbox", { name: "Inbox" })).toBeFocused();
@@ -92,26 +92,26 @@ test("every page opens from the sidebar, which marks it as current", async ({ pa
   await expect(page.getByText("Choose what to sync.")).toBeVisible();
   await expect(current(page)).toHaveText("Sources");
 
-  await item(page, "Issues").click();
+  await item(page, "All issues").click();
   await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
-  await expect(current(page)).toHaveText("Issues");
+  await expect(current(page)).toHaveText("All issues");
   // One frame: the pages bring no <main> of their own.
   await expect(page.locator("main")).toHaveCount(1);
 });
 
-test("the board and the detail are still Issues, and G L goes back to the list", async ({ page }) => {
+test("the board and the detail are still the Project's issues, and G L goes back to the list", async ({ page }) => {
   await start(page);
   await page.keyboard.press("g");
   await page.keyboard.press("b");
   await expect(page.getByRole("listbox", { name: "Issues board" })).toBeVisible();
-  await expect(current(page)).toHaveText("Issues");
+  await expect(current(page)).toHaveText("Roadmap");
   await page.keyboard.press("g");
   await page.keyboard.press("l");
   await expect(page.getByRole("listbox", { name: "Issues" })).toBeVisible();
   await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.locator(".issue-detail")).toBeVisible();
-  await expect(current(page)).toHaveText("Issues");
+  await expect(current(page)).toHaveText("Roadmap");
 });
 
 /** What the browser computes for `property: var(token)`, so a test names the token, not a value. */
@@ -171,7 +171,7 @@ test("the page's title sits above the card, level with the brand", async ({ page
     await expect(title).toHaveCSS(property, expected);
   }
 
-  for (const name of ["Inbox", "Pull requests", "Releases", "Actions", "Sources", "Issues"]) {
+  for (const name of ["Inbox", "Pull requests", "Releases", "Actions", "Sources", "All issues"]) {
     await item(page, name).click();
     // One h1: the page brings no title of its own.
     await expect(title).toHaveText([name]);
@@ -195,7 +195,7 @@ test("the hint bar is below the card, outside it, on the window", async ({ page 
 test("sidebar items are muted, the current one neutral and primary, and hover is neutral", async ({ page }) => {
   await start(page);
   const inbox = item(page, "Inbox");
-  const issues = item(page, "Issues");
+  const issues = item(page, "Roadmap");
   await expect(inbox).toHaveCSS("height", await computedFor(page, "height", "--size-sidebar-item"));
   await expect(inbox).toHaveCSS("border-radius", await computedFor(page, "border-radius", "--radius-row"));
   await expect(inbox).toHaveCSS("font-weight", await computedFor(page, "font-weight", "--type-ui-strong-weight"));
@@ -221,8 +221,7 @@ test("a shortcut shows in the tooltip on focus, never inside a sidebar button", 
   await page.keyboard.press("Escape");
   await expect(tooltip).toHaveCount(0);
 
-  await page.keyboard.press("Tab");
-  await expect(item(page, "Issues")).toBeFocused();
+  await tabTo(page, "Roadmap");
   await expect(tooltip.locator("kbd.key")).toHaveText(["G", "I", "G", "L", "G", "B"]);
   // Inside the window, beside the sidebar.
   await settled(tooltip);
@@ -243,7 +242,7 @@ test("Commands opens the palette here, or on Issues from a page without one", as
   await item(page, "Releases").click();
   await item(page, "Commands").click();
   await expect(search).toBeFocused();
-  await expect(current(page)).toHaveText("Issues");
+  await expect(current(page)).toHaveText("Roadmap");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
 });
@@ -270,7 +269,7 @@ test("Documents is there, disabled, and says when it arrives", async ({ page }) 
   await expect(documents).toHaveAttribute("aria-disabled", "true");
   await expect(documents).toContainText("Soon");
   await documents.click({ force: true });
-  await expect(current(page)).toHaveText("Issues");
+  await expect(current(page)).toHaveText("Roadmap");
   await page.mouse.move(700, 300);
   await documents.hover();
   await expect(page.getByRole("tooltip")).toHaveText("Documents arrive in milestone 11");

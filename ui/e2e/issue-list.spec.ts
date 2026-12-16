@@ -1,5 +1,15 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { AVATAR, calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, projectView, snap } from "./tauri-mock.ts";
+import {
+  AVATAR,
+  calls,
+  EMPTY_SNAPSHOT,
+  issueView,
+  itemView,
+  mockIpc,
+  projectView,
+  snap,
+  ROADMAP,
+} from "./tauri-mock.ts";
 import { expectOptions, pickOption } from "./select.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
@@ -38,7 +48,7 @@ const SMALL = {
     itemView(3, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
     itemView(6, "PVT_roadmap", { Status: "Done" }),
   ],
-  projects: [],
+  projects: [ROADMAP],
 };
 
 const issues = (page: Page) => page.getByRole("listbox", { name: "Issues" });
@@ -587,7 +597,7 @@ test("a single pill keeps its natural width, unstacked", async ({ page }) => {
     ...COLUMNS,
     issues: [{ ...issueView(1, "One label"), labels: [{ name, color: "0075ca" }] }],
     project_items: [],
-    projects: [],
+    projects: [ROADMAP],
     pull_requests: [],
   });
   await page.goto("/");

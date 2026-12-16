@@ -21,6 +21,7 @@ import {
 import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
+import { projectName, scopeKey, workflowStore, type Scope } from "./scope.ts";
 import { initialReadRunning } from "./initial-read.ts";
 import { InitialRead } from "./InitialRead.tsx";
 import { plural } from "./sync-info.ts";
@@ -73,6 +74,9 @@ interface Props {
   store: StoreHandle;
   onOpenSources: () => void;
   onSignOut: () => void;
+  /** What the list, the board and the detail show: every Project, or one (ADR-0011). */
+  scope: Scope;
+  onOpenScope: (scope: Scope) => void;
   /** The issue open in the detail, by key `owner/name#12`, or `null` for the list. */
   openIssue: string | null;
   /** Opens an issue in the detail: from the list, `J`/`K` in the detail or a link. */
@@ -101,6 +105,8 @@ export function Main({
   store,
   onOpenSources,
   onSignOut,
+  scope,
+  onOpenScope,
   openIssue,
   onOpenIssue,
   onCloseIssue,
@@ -114,15 +120,33 @@ export function Main({
   // With no issue yet, the first read is shown in the middle of the list, not under it.
   const readingInList = reading && store.store.issues.size === 0;
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  // Another scope starts with no filter.
+  const inScope = scopeKey(scope);
+  const [filtered, setFiltered] = useState(inScope);
+  if (filtered !== inScope) {
+    setFiltered(inScope);
+    setFilters(NO_FILTERS);
+  }
+  const scopeId = scope.kind === "project" ? scope.id : null;
+  // What the list, the board, the detail and the S and P menus read: inside a Project, its
+  // workflow alone.
+  const view = useMemo(
+    () => workflowStore(store.store, scopeId === null ? { kind: "all" } : { kind: "project", id: scopeId }),
+    [store.store, scopeId],
+  );
   const detailProjects = useMemo(() => {
+    if (scopeId !== null) return sources.projects.filter((p) => p.id === scopeId);
     const selected = sources.projects.find((p) => p.id === filters.project);
     return selected ? [selected, ...sources.projects.filter((p) => p !== selected)] : sources.projects;
-  }, [filters.project, sources.projects]);
+  }, [filters.project, scopeId, sources.projects]);
   const detailOrder = useMemo(() => detailProjects.map((p) => p.id), [detailProjects]);
-  const projectOrder = useMemo(() => sources.projects.map((p) => p.id), [sources.projects]);
+  const projectOrder = useMemo(
+    () => (scopeId === null ? sources.projects.map((p) => p.id) : [scopeId]),
+    [scopeId, sources.projects],
+  );
   const detail = useMemo(
-    () => (openIssue === null ? null : issueDetail(store.store, openIssue, detailProjects)),
-    [store.store, openIssue, detailProjects],
+    () => (openIssue === null ? null : issueDetail(view, openIssue, detailProjects)),
+    [view, openIssue, detailProjects],
   );
 
   // S and P (and a click on the detail's status or priority): the menu, or a note saying why not.
@@ -134,9 +158,9 @@ export function Main({
   const editField = useCallback(
     (keys: string[], role: FieldRole, anchor: Element | null, order: readonly string[] = detailOrder) => {
       returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setEditing({ plan: bulkEditPlan(current, keys, role, order), anchor: anchorOf(anchor) });
+      setEditing({ plan: bulkEditPlan(view, keys, role, order), anchor: anchorOf(anchor) });
     },
-    [current, detailOrder],
+    [view, detailOrder],
   );
   const [membership, setMembership] = useState<MembershipTarget | null>(null);
   const editMembership = useCallback((field: MembershipTarget["field"], keys: string[], anchor: Element | null) => {
@@ -321,7 +345,20 @@ export function Main({
     commands.lastIssueRepo().then(setLastRepo, () => {});
   }, []);
   const projects = useMemo(() => chosenProjects(current, sources.projects), [current, sources.projects]);
-  const repos = useMemo(() => repoChoices(sources.repos, projects), [sources.repos, projects]);
+  // C inside a Project creates into it: its Project and its repositories come first.
+  const formProjects = useMemo(
+    () => (scopeId === null ? projects : [...projects].sort((a, b) => Number(b.id === scopeId) - Number(a.id === scopeId))),
+    [projects, scopeId],
+  );
+  const scopeRepos = useMemo(() => projects.find((p) => p.id === scopeId)?.repositories ?? [], [projects, scopeId]);
+  const repos = useMemo(
+    () => [...new Set([...scopeRepos, ...repoChoices(sources.repos, projects)])],
+    [scopeRepos, sources.repos, projects],
+  );
+  const scopes = useMemo(
+    () => sources.projects.map((p) => ({ id: p.id, title: projectName(current, p) })),
+    [current, sources.projects],
+  );
   // The issue just created, focused in the list: its temporary key, then its real one.
   const [created, setCreated] = useState<string | null>(null);
   const reveal = created === null ? null : (follow(created) ?? null);
@@ -433,12 +470,15 @@ export function Main({
           <Releases repos={sources.repos} store={store.store} focus={releaseFocus} />
         ) : (
         <IssueList
+          key={inScope}
+          scopes={scopes}
+          onOpenScope={onOpenScope}
           onAppearance={onAppearance}
           themeName={themeName}
           board={board}
           onBoardChange={onBoardChange}
           onMoveStatus={(updates, anchor, skipped) => submitFields("Status", updates, skipped, anchorOf(anchor))}
-          store={store.store}
+          store={view}
           filters={filters}
           setFilters={setFilters}
           projectOrder={projectOrder}
@@ -478,7 +518,14 @@ export function Main({
             ) : !store.loaded ? (
               <EmptyState title="Loading issues" text="Reading the local copy of your sources." />
             ) : (
-              <EmptyState title="No issues" text="The chosen repositories and Projects have no issues yet.">
+              <EmptyState
+                title="No issues"
+                text={
+                  scopeId === null
+                    ? "The chosen repositories and Projects have no issues yet."
+                    : "This Project and its repositories have no issues yet."
+                }
+              >
                 <Tooltip label="Choose sources" keys={chips("app.sources")}>
                   {(trigger) => (
                     <button type="button" className="button secondary" onClick={onOpenSources} {...trigger}>
@@ -511,8 +558,8 @@ export function Main({
         {creating !== null && (
           <NewIssue
             repos={repos}
-            projects={projects}
-            lastRepo={lastRepo}
+            projects={formProjects}
+            lastRepo={scopeRepos.length === 0 || (lastRepo !== null && scopeRepos.includes(lastRepo)) ? lastRepo : null}
             start={creating.start}
             onCreate={create}
             onCancel={cancelCreate}

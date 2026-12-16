@@ -362,3 +362,15 @@ describe("Sync now", () => {
     assert.equal(sync?.disabled, true);
   });
 });
+
+describe("scope commands", () => {
+  it("opens All issues and each chosen Project", () => {
+    const opened: unknown[] = [];
+    const commands = buildCommands(
+      { ...LIST_CONTEXT, projects: [{ id: "PVT_app", title: "App" }] },
+      { onOpenScope: (scope) => opened.push(scope) },
+    );
+    for (const label of ["Open All issues", "Open Project: App"]) commands.find((c) => c.label === label)?.run();
+    assert.deepEqual(opened, [{ kind: "all" }, { kind: "project", id: "PVT_app" }]);
+  });
+});
