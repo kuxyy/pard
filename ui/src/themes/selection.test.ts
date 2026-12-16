@@ -18,7 +18,7 @@ function distance(a: string, b: string): number {
     return [l, c * Math.cos(rad), c * Math.sin(rad)];
   };
   const [x, y] = [lab(a), lab(b)];
-  return Math.hypot(x[0]! - y[0]!, x[1]! - y[1]!, x[2]! - y[2]!);
+  return Math.hypot((x[0] ?? 0) - (y[0] ?? 0), (x[1] ?? 0) - (y[1] ?? 0), (x[2] ?? 0) - (y[2] ?? 0));
 }
 
 function dimmerProblem(name: string, colors: Record<string, string>): string | null {
@@ -44,7 +44,7 @@ test("every built-in and generated theme rests its selection dimmer than it ligh
 
 test("a theme written before the resting selection gets it from its panel and selection", () => {
   for (const theme of BUILT_IN_THEMES) {
-    const { "bg/selected-rest": _, ...older } = theme.colors as Record<string, string>;
+    const older = Object.fromEntries(Object.entries(theme.colors).filter(([token]) => token !== "bg/selected-rest"));
     const { colors, derived } = deriveMissingTokens(older, theme.kind);
     assert.ok(derived.has("bg/selected-rest"), `${theme.name} derives bg/selected-rest`);
     assert.equal(dimmerProblem(theme.name, colors), null);

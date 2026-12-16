@@ -21,6 +21,7 @@ export const COLOR_TOKENS = [
   "bg/active",
   "bg/hover-menu",
   "bg/selected",
+  "bg/selected-rest",
   "text/primary",
   "text/secondary",
   "text/muted",

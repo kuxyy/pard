@@ -10,6 +10,7 @@
     "bg/active": "#394257",
     "bg/hover-menu": "#343C4F",
     "bg/selected": "#3D475E",
+    "bg/selected-rest": "#2E3647",
     "text/primary": "#CCCAC2",
     "text/secondary": "#BFC2C6",
     "text/muted": "#ABB5C9",

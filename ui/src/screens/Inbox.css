@@ -76,6 +76,10 @@
 }
 
 .inbox-row.checked::before {
+  background: var(--bg-selected-rest);
+}
+
+.inbox-row.checked:hover::before {
   background: var(--bg-selected);
 }
 
@@ -289,5 +293,16 @@
 
   .inbox-people {
     display: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .inbox-row.checked::before {
+    transition: background-color var(--duration-glow-out) var(--ease-out-quad);
+  }
+
+  /* Lit up fast, dimmed back slowly: the destination state's duration rules. */
+  .inbox-row.checked:hover::before {
+    transition-duration: var(--speed-quick);
   }
 }

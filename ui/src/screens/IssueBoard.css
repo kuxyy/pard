@@ -181,6 +181,11 @@
 /* Only a selected card is tinted: the checked ones and the one the keys are on, which is ringed. */
 .board-card.checked,
 .board-card.active {
+  background: var(--bg-selected-rest);
+}
+
+.board-card.checked:hover,
+.board-card.active:hover {
   background: var(--bg-selected);
 }
 
@@ -256,6 +261,17 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .board-card.checked,
+  .board-card.active {
+    transition: background-color var(--duration-glow-out) var(--ease-out-quad);
+  }
+
+  /* Lit up fast, dimmed back slowly: the destination state's duration rules. */
+  .board-card.checked:hover,
+  .board-card.active:hover {
+    transition-duration: var(--speed-quick);
+  }
+
   .board-col {
     transition:
       border-color var(--speed-quick) var(--ease-out-quad),

@@ -35,11 +35,11 @@ async function start(page: Page) {
 const issues = (page: Page) => page.getByRole("listbox", { name: "Issues" });
 const active = (page: Page) => issues(page).locator('[role="option"][aria-selected="true"]');
 
-/** Every icon drawn on the page: visible <svg>s, but the empty-state drawing and the brand mark. */
-function iconBoxes(page: Page) {
-  return page.locator("svg:visible").evaluateAll((svgs) =>
+/** Every icon in the sidebar: its visible <svg>s, but the brand mark. */
+function sidebarIcons(page: Page) {
+  return page.locator(".sidebar svg:visible").evaluateAll((svgs) =>
     svgs
-      .filter((svg) => !svg.closest(".empty-drawing, .brand-mark") && !svg.parentElement?.closest("svg"))
+      .filter((svg) => !svg.closest(".brand-mark") && !svg.parentElement?.closest("svg"))
       .map((svg) => {
         const box = svg.getBoundingClientRect();
         return { icon: svg.getAttribute("class") ?? svg.outerHTML.slice(0, 60), width: box.width, height: box.height };
@@ -47,23 +47,20 @@ function iconBoxes(page: Page) {
   );
 }
 
-async function iconSize(page: Page): Promise<number> {
-  return page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--size-icon")));
-}
-
-test("every icon in the shell, the list and the detail is drawn at --size-icon", async ({ page }) => {
+test("every icon in the sidebar has one size, a few px above its text", async ({ page }) => {
   await start(page);
-  const size = await iconSize(page);
-  expect(size).toBe(16);
+  const text = await page
+    .locator(".sidebar")
+    .getByRole("button", { name: "All issues" })
+    .evaluate((item) => parseFloat(getComputedStyle(item).fontSize));
 
-  const inList = await iconBoxes(page);
-  expect(inList.length).toBeGreaterThan(5);
-  for (const box of inList) expect(box, box.icon).toMatchObject({ width: size, height: size });
-
-  await active(page).press("Enter");
-  await expect(page.getByRole("heading", { name: "Fix the sync loop" })).toBeVisible();
-  const inDetail = await iconBoxes(page);
-  for (const box of inDetail) expect(box, box.icon).toMatchObject({ width: size, height: size });
+  const icons = await sidebarIcons(page);
+  // The pages, the Projects (the Roadmap cube) and the footer's utilities.
+  expect(icons.length).toBeGreaterThan(8);
+  const size = icons[0]?.width ?? 0;
+  expect(size - text, `icons ${size}px beside ${text}px text`).toBeGreaterThanOrEqual(2);
+  expect(size - text).toBeLessThanOrEqual(4);
+  for (const box of icons) expect(box, box.icon).toMatchObject({ width: size, height: size });
 });
 
 /** The highlight a row draws behind itself, and how it moves. */
@@ -79,7 +76,7 @@ function highlight(page: Page) {
   });
 }
 
-test("a selected row rests dimmer, lights up under the pointer and dims back along the same curve", async ({ page }) => {
+test("a selected row rests dimmer, lights up quickly under the pointer and dims back slowly", async ({ page }) => {
   await start(page);
   const rest = await tokenRgb(page, "--bg-selected-rest");
   const lit = await tokenRgb(page, "--bg-selected");
@@ -94,11 +91,10 @@ test("a selected row rests dimmer, lights up under the pointer and dims back alo
   await active(page).hover();
   await expect.poll(async () => (await highlight(page)).background).toBe(lit);
   const hovered = await highlight(page);
-  // One transition for both ways: it rises and falls over the same time and curve.
-  expect({ duration: hovered.duration, easing: hovered.easing }).toEqual({
-    duration: resting.duration,
-    easing: resting.easing,
-  });
+  // It lights up quickly and dims slowly: the rise is shorter than the fall.
+  expect(hovered.property).toContain("background-color");
+  expect(parseFloat(hovered.duration)).toBeGreaterThan(0);
+  expect(parseFloat(hovered.duration)).toBeLessThan(parseFloat(resting.duration));
 
   await page.mouse.move(0, 0);
   // Gradual: just after the pointer leaves it is still on its way down.

@@ -23,7 +23,7 @@
 // background of CHECK_ICON_BACKGROUNDS. Neutral signs reuse the text levels.
 
 import { CHECK_ICON_BACKGROUNDS, MUTED_BACKGROUNDS, contrast } from "./contrast.ts";
-import { hexToLch, lchToHex, nearestLightness, type Lch } from "./color-space.ts";
+import { hexToLch, lchToHex, mixHex, nearestLightness, type Lch } from "./color-space.ts";
 import { OVERLAY, accentHover, readableText } from "./derive.ts";
 import type { ColorToken, ThemeFile } from "./tokens.ts";
 
@@ -148,6 +148,7 @@ export function generateTheme(inputs: ThemeInputs): ThemeFile {
     accent[1] * pick(SELECTED[2], SELECTED[3]),
     accent[2],
   ]);
+  colors["bg/selected-rest"] = mixHex(colors["bg/panel"], colors["bg/selected"], 0.5);
   for (const [token, [inDark, inLight]] of Object.entries(BORDERS)) {
     colors[token as ColorToken] = lchToHex([lightness + pick(inDark, inLight) * f, chroma + 0.5 * f, hue]);
   }

@@ -77,6 +77,10 @@
 
 /* `.hoverable` in the selector so the selection stays tinted under the pointer. */
 .release-row.hoverable.active {
+  background: var(--bg-selected-rest);
+}
+
+.release-row.hoverable.active:hover {
   background: var(--bg-selected);
 }
 
@@ -372,4 +376,15 @@
 .release-compare-loading {
   position: relative;
   min-height: 260px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .release-row.hoverable.active {
+    transition: background-color var(--duration-glow-out) var(--ease-out-quad);
+  }
+
+  /* Lit up fast, dimmed back slowly: the destination state's duration rules. */
+  .release-row.hoverable.active:hover {
+    transition-duration: var(--speed-quick);
+  }
 }

@@ -194,6 +194,11 @@
 /* `.hoverable` in the selector so the selection stays tinted under the pointer. */
 .pr-row.hoverable.active,
 .pr-row.hoverable.shown {
+  background: var(--bg-selected-rest);
+}
+
+.pr-row.hoverable.active:hover,
+.pr-row.hoverable.shown:hover {
   background: var(--bg-selected);
 }
 
@@ -667,6 +672,10 @@ button.pr-resolves-item:focus-visible {
   margin: 0 -8px;
   padding: 6px 8px;
   border-radius: var(--radius-row);
+  background: var(--bg-selected-rest);
+}
+
+.check-row.highlighted:hover {
   background: var(--bg-selected);
 }
 
@@ -911,4 +920,19 @@ button.pr-resolves-item:focus-visible {
 .pr-popover-plus {
   flex: none;
   color: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pr-row.hoverable.active,
+  .pr-row.hoverable.shown,
+  .check-row.highlighted {
+    transition: background-color var(--duration-glow-out) var(--ease-out-quad);
+  }
+
+  /* Lit up fast, dimmed back slowly: the destination state's duration rules. */
+  .pr-row.hoverable.active:hover,
+  .pr-row.hoverable.shown:hover,
+  .check-row.highlighted:hover {
+    transition-duration: var(--speed-quick);
+  }
 }

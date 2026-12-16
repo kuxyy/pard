@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+// eslint-disable-next-line pard/no-ui-network -- a test that reads the app's own style sheets; nothing here ships
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,8 +23,8 @@ function litDeclarations(css: string): { selector: string; declaration: string }
   const found: { selector: string; declaration: string }[] = [];
   const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
   for (const block of withoutComments.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    const selector = block[1]!.trim();
-    for (const declaration of block[2]!.split(";")) {
+    const selector = (block[1] ?? "").trim();
+    for (const declaration of (block[2] ?? "").split(";")) {
       if (/var\(--bg-selected\)/.test(declaration)) found.push({ selector, declaration: declaration.trim() });
     }
   }
