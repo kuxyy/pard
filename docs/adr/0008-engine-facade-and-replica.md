@@ -33,7 +33,7 @@ Invariants, part of the interface:
 
 - `execute` never touches the network; it returns after the write queue entry commits to `state.db`.
 - One `advance` runs at a time; a second concurrent call returns at once with no work.
-- `snapshot` is consistent: one read transaction on `cache.db` plus the pending overlay.
+- `snapshot` reads the write queue once, before the cache, so a write confirmed meanwhile never shows its old value. Issues, comments, releases, tags, milestones and planning then come from one read transaction on `cache.db`; pull requests, Actions and the Inbox are read right after it, and a write in between reaches the UI through its own `changed`.
 - Events are coalesced per `advance` and per `execute`: one `changed { entity, ids }` per entity, with each id once.
 
 ### 2. The Replica overlays pending mutations on remote values
@@ -75,3 +75,4 @@ On `open` (and at the start of every send), any `confirmed` entry finishes steps
 ## Amendments
 
 - **2026-12-12:** Consolidated SQLite/writer/documents details into [ADR-0003](0003-sqlite-cache-and-local-state.md), confirmed libraries into [ADR-0002](0002-tauri-with-rust-engine.md), and folder layout into [architecture.md](../architecture.md#folders), keeping this ADR focused on the passive facade and Replica.
+- **2026-12-17:** Said how `snapshot` reads: the queue first, and which entities share the read transaction.

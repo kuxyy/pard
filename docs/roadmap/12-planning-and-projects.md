@@ -1,6 +1,6 @@
 # 12. Planning on the issue, and pard projects
 
-**Status:** in progress.
+**Status:** implemented, the owner's check pending.
 
 **Goal:** pard works with no setup and no GitHub Project. The decisions are in [ADR-0012](../adr/0012-issue-carries-its-own-planning.md) and [ADR-0013](../adr/0013-pard-projects-group-issues.md).
 

@@ -19,7 +19,7 @@ Milestones, one file each. Each ends with an objective check. Milestone 12 comes
 | [9. Actions](09-actions.md) | Implemented, live check pending |
 | [10. Releases](10-releases.md) | Implemented, live check pending |
 | [11. Documents](11-documents.md) | To do |
-| [12. Planning on the issue, and pard projects](12-planning-and-projects.md) | In progress |
+| [12. Planning on the issue, and pard projects](12-planning-and-projects.md) | Implemented, live check pending |
 
 ## Implementation contracts for milestones 7–10
 

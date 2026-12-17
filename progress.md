@@ -8,20 +8,21 @@ Updated on 2026-12-17.
 
 [Milestone 12](docs/roadmap/12-planning-and-projects.md): planning on the issue itself, and pard projects. It replaces GitHub Projects ([ADR-0012](docs/adr/0012-issue-carries-its-own-planning.md), [ADR-0013](docs/adr/0013-pard-projects-group-issues.md), both accepted by the owner).
 
-Milestones 1 to 4 and 6 are done. Milestones 5 and 7 to 10 are implemented and wait for their user checks.
+Milestones 1 to 4 and 6 are done. Milestones 5, 7 to 10 and 12 are implemented and wait for their user checks.
 
 ## In progress
 
-Every slice of milestone 12 is on `kuxyy/project-scope-2`, local only, with the Sources redesign and the icons and selection work from `main`.
+Nothing. Milestone 12 landed with the Sources redesign, the new sign-in screen and the fixes of an architecture review.
 
 ## Next step
 
-An architecture review of the whole branch, then the new sign-in screen (`kuxyy/login-page`) and the pull request (the owner authorized its merge once green, 2026-12-17).
+The owner's checks below. Then [milestone 11](docs/roadmap/11-documents.md), or the first larger change the architecture review proposes: one open page at a time and one command palette for every page.
 
 ## Waiting for the owner
 
 - A look at the projects, planning, Sources, the sidebar and the light themes in `tauri dev`.
 - Running the copy for real: its preview was proven on a real Project ([api-proof.md](docs/api-proof.md#copy-from-a-github-project)), the write was not.
+- Local release drafts: the app saves an unsent draft but has no way to open or discard it again (the engine can).
 - A week of daily use of the board and the Inbox, and the live checks of pull requests, Actions and releases.
 
 ## Notes for the next session
