@@ -19,9 +19,11 @@ The goal is an app anyone can use with no setup: sign in, choose repositories, w
 ## Decision
 
 1. **Status is the issue's native status.** pard shows GitHub's statuses in GitHub's order and writes them with `setIssueStatus`. It never sets an initial status unless the user picks one: GitHub's default is Backlog.
-2. **Priority: open until proven.** The preferred home is GitHub's native Priority issue field, [available to personal accounts](https://blog.github.com/changelog/2026-11-11-issue-types-and-fields-are-available-for-personal-accounts/) since 2026-11-11 (Urgent, High, Medium, Low by default, and the options can be edited). What is missing is a live run on an account that has the field: reading it, setting it with only `repo` access, and whether the issues read notices. A `priority: high` style label is the fallback if that fails.
+   - **The review stage comes from the linked pull request, not from a status.** An issue in In review shows "Changes requested", "Approved" or "Ready to merge" (no conflicts, checks passed), read from the pull request. Nobody has to move it, and it cannot disagree with GitHub.
+2. **Priority is GitHub's native Priority issue field**, read from the repository and set with `setIssueFieldValue`, or in `createIssue` itself. The field belongs to the repository's owner, so pard finds it by name and uses the owner's own options and order.
+   - If the owner has no Priority field, pard says so once and links to the owner's "Issue fields" settings page on GitHub, where one button creates the starter fields. Everything else works without it.
 3. **A cycle is a milestone with a due date.** A cycle that covers several repositories is the set of their milestones with the same title.
-4. **Estimate is left out** until someone needs it.
+4. **Estimate is the native Effort field** (High, Medium, Low) when the owner has it. pard does not ask for it when it is missing.
 5. **A pard project is a saved grouping.** It has a name, an icon and one or more sources. A source is a repository, or a repository narrowed to one label. It holds no status, priority or cycle, so deleting it never loses work, and an issue may show in several projects.
    - An issue created inside a project with a label source gets that label in the same action.
    - An issue in a chosen repository that matches no project shows under "Not in a project", so an issue an agent created without the label is never hidden.
@@ -34,7 +36,7 @@ The goal is an app anyone can use with no setup: sign in, choose repositories, w
 
 - **Keep GitHub Projects and fill the gap with a GitHub Action and a second token:** works with pard closed, but adds a secret and a workflow file to every repository. Rejected as too much setup.
 - **Keep both models:** two sources of status, two sets of Readers and writes, and a setting to explain. Rejected.
-- **Labels for priority:** work today for every token, but clutter the repository's labels and have no type. Fallback only (decision 2).
+- **Labels for priority:** work for every token and need no account setup, but clutter the repository's labels and have no type or order. Rejected once the native field was proven.
 - **Status as labels:** works everywhere, but repeats what GitHub now has natively. Kept only as the fallback below.
 - **Our own server as the source of truth:** agents, `gh` and the website would see something else, and the owner would pay per user. Rejected, as in ADR-0001.
 
@@ -44,7 +46,7 @@ The goal is an app anyone can use with no setup: sign in, choose repositories, w
 - Status is right with pard closed, whoever creates the issue, and GitHub moves it when a pull request or an agent is linked.
 - **Statuses are fixed.** The API has no call to create or edit one, and GitHub's staff [answered](https://github.com/orgs/community/discussions/212171) on 2026-11-19 that they "are fixed to this set". Only the issue's status within the set changes. A team's own stages could be a single-select issue field, which does accept custom options but does not open or close the issue.
 - **The status API is in preview** and may change. All of it stays behind the GitHub adapter. If GitHub withdraws it, status falls back to labels, with the same screens.
-- Issue fields belong to the repository's owner. If the owner has no Priority field, someone with the right to create it has to: the API asks for the `user` scope, which is broader than pard should request from everyone. The alternative is a link to GitHub's settings page.
+- The first use of priority takes one click on GitHub by the repository's owner. pard could create the field, but the API asks for the `user` scope, broader than it should request from everyone. Starter fields are visible only to the owner and collaborators, unless the owner makes them public.
 - Moving a milestone's date does not change its issues' `updated_at`, so milestones need a Reader of their own with a free `304` probe.
 - About 5,500 lines of engine code and tests exist only for GitHub Projects and would go, plus their screens. The item Reader's work moves into the issues Reader.
 - The sidebar's scope, views and Overview (ADR-0011 decision 9) are rebuilt on pard projects. Saved views become local. The readme overview goes.
@@ -53,15 +55,15 @@ The goal is an app anyone can use with no setup: sign in, choose repositories, w
 
 Each step leaves a working app.
 
-1. Read and write the native status, priority (decision 2, once proven) and milestones, with `FakeGithub` support.
+1. Read and write the native status, priority, effort and milestones, with `FakeGithub` support.
 2. Add pard projects in `state.db`, with "Not in a project", and point the sidebar, list and board at them.
-3. Offer a one-time copy from each chosen GitHub Project: status by name, priority to its new home, iterations to milestones. It shows what will change before it writes, and leaves the Project untouched.
+3. Offer a one-time copy from each chosen GitHub Project: status by name, priority to the native field, iterations to milestones. It shows what will change before it writes, and leaves the Project untouched.
 4. Remove the GitHub Projects code, its screens and the `project` scope.
 5. Add sync through the private repository.
 
 ## Still to prove
 
-- The native Priority field, end to end (decision 2).
-- Setting a status in a private repository, in an organization's repository and with pard's own OAuth token. Private and organization repositories already answer the same list of statuses.
+- Whether a pull request's `reviewDecision` is filled in when the repository does not require reviews. If not, the review stage reads the reviews themselves.
+- Setting a status and a priority in a private repository, in an organization's repository and with pard's own OAuth token. Private and organization repositories already answer the same list of statuses.
 - Issues created before statuses existed: GitHub documents that they may have none.
 - Two machines writing the sync file at the same time.

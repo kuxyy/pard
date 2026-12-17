@@ -302,7 +302,7 @@ Consequences for issue #31:
 
 ## Native issue planning
 
-Groundwork for the [ADR-0012](adr/0012-issue-carries-its-own-planning.md) draft. Done on 2026-12-16 with `scripts/proof/native-issue-planning.sh`, run once in `kuxyy/pard` (public, personal account) with the token of `gh` (`gist`, `read:org`, `repo`, `workflow`; no `project`). The script created one issue, one milestone and two labels and deleted them. The status was also changed on test issue #1 and put back to Backlog.
+Groundwork for the [ADR-0012](adr/0012-issue-carries-its-own-planning.md) draft. Done on 2026-12-16 with `scripts/proof/native-issue-planning.sh`, run once in `kuxyy/pard` (public, personal account) with the token of `gh` (`gist`, `read:org`, `repo`, `workflow`; no `project`). The script created one issue, one milestone and two labels and deleted them; the priority script created and deleted one more issue. The status was also changed on test issue #1 and put back to Backlog.
 
 | Question | Answer |
 |---|---|
@@ -313,7 +313,8 @@ Groundwork for the [ADR-0012](adr/0012-issue-carries-its-own-planning.md) draft.
 | And when a milestone's date moves? | The issue's `updated_at` does **not** move, so `since` cannot bring it. Milestones need their own read. The probe answered `200` in this run. |
 | Can the server filter by label and by milestone? | Yes, both filters returned exactly the created issue. |
 | What does one read of everything cost? | 2 GraphQL points for `issues(first: 100)` with status, milestone, 20 labels and 25 field values each. |
-| Can priority be an issue field? | **The feature exists; not proven live.** The schema has `createIssueField`, `setIssueFieldValue` and the rest, but the 25 repositories this token reaches all answered zero fields, and so did seven large public ones. The account's own list (`GET /user/issue-fields`) needs `read:user` and creating a field needs `user`. No value was set. |
+| Can priority be an issue field? | **Yes.** Run with `scripts/proof/native-priority-field.sh` after the owner pressed the starter fields button in GitHub's settings; before that, every repository answered zero fields. `repository.issueFields` then listed Priority (Urgent, High, Medium, Low), Effort, Start date and Target date, all `RESTRICTED`. With only `repo` access, `createIssue` took the priority and the status in one call, and `setIssueFieldValue` changed and cleared it, answering the new values and `updatedAt`. REST issues carry the value in `issue_field_values`. |
+| Does the issues read notice a priority change? | Yes. `updated_at` moves, and both the probe (`200`) and `since` showed the new value 1 s later. |
 | Can statuses be customized? | No. The schema's only status mutation is `setIssueStatus`, and REST only lists them. The same eight came back from the 25 repositories (21 private, 2 of those in organizations) and the seven public ones. |
 
 Not run: a private or an organization repository, pard's own OAuth token, and setting Done.
