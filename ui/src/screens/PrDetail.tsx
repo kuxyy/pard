@@ -518,7 +518,7 @@ export function PrDetail({
                 <dd>
                   <span className={`pill pr-state-badge ${state}`}>
                     <PrStateIcon state={state} />
-                    {stateText}
+                    <span className="pill-text">{stateText}</span>
                   </span>
                 </dd>
               </div>

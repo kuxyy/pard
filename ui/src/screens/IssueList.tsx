@@ -1442,7 +1442,7 @@ function RowPills({
         <Tooltip label={labels.map((l) => l.name).join(", ")}>
           {(trigger) => (
             <span className="pill row-pill row-label-more" data-own-hint {...trigger}>
-              +{more}
+              <span className="pill-text">+{more}</span>
             </span>
           )}
         </Tooltip>
