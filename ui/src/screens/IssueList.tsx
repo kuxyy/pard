@@ -11,7 +11,7 @@ import {
   type ReactNode,
   type UIEvent,
 } from "react";
-import { EMPTY_STORE, issueByKey, projectById, type Project, type Store } from "../store/store.ts";
+import { EMPTY_STORE, issueByKey, type Store } from "../store/store.ts";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import {
   ambiguousRepos,
@@ -24,8 +24,8 @@ import {
   listIssues,
   moveFocus,
   neighbour,
-  NO_CYCLE,
   NO_FILTERS,
+  NO_MILESTONE,
   NO_PRIORITY,
   numberLabel,
   numberWidth,
@@ -49,6 +49,7 @@ import { EmptyState } from "./EmptyState.tsx";
 import { DisplayMenu } from "./DisplayMenu.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { FieldMenu, FieldNote, fieldMarker, noteAnchor, type Anchor } from "./FieldMenu.tsx";
+import { fieldOptions, milestoneOptions, planningPlan, priorityHints, statusEntries, type PlanningChoice, type PlanningField, type PlanningMenu, type PriorityHint } from "./planning.ts";
 import type { MembershipTarget } from "./MembershipMenu.tsx";
 import { cannotWrite } from "./issue-edit.ts";
 import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.tsx";
@@ -58,16 +59,9 @@ import { commands } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
-import { ChevronIcon, PlusIcon, PrStateIcon, ProjectCubeIcon } from "../icons/GitHubIcons.tsx";
+import { ChevronIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
 import { labelColor } from "./issue-detail.ts";
-import {
-  bulkEditPlan,
-  writeNote,
-  type BulkEditTarget,
-  type FieldChoice,
-  type FieldRole,
-  type ResolvedBulkChange,
-} from "./field-edit.ts";
+import { writeNote } from "./field-edit.ts";
 import { isRefusedNew } from "./new-issue.ts";
 import {
   clearSelection,
@@ -101,8 +95,6 @@ interface Props {
   filters: Filters;
   setFilters: React.Dispatch<React.SetStateAction<Filters>>;
   store: Store;
-  /** The chosen Projects in source order: an issue in several takes the first one's status. */
-  projectOrder: readonly string[];
   /** What the list and the board show (ADR-0013): every issue, one pard project's, or the unfiled. */
   scope: Scope;
   /** The pard projects, which the palette opens, edits and deletes, and the chosen repositories. */
@@ -117,27 +109,25 @@ interface Props {
   /** Opens a pull request from its state chip, on its checks when `checks`. */
   onOpenPr?: (key: string, checks: boolean) => void;
   /**
-   * `S` or `P` on the selected issues (or the focused/open issue): opens the status or priority
-   * menu under `anchor`. When scoped to a single Project, `scopeProjectOrder` names that Project
-   * so editing targets it.
+   * `S`, `P`, `M` or `Shift+E` on the selected issues (or the focused/open issue): opens that
+   * menu under `anchor`. `viewRepos` are the repositories in view, for the Priority hint.
    */
-  onEditField: (
-    keys: string[],
-    role: FieldRole,
-    anchor: Element | null,
-    scopeProjectOrder?: readonly string[],
-  ) => void;
-  /** An option picked in a row's context menu: the same write as from the `S` or `P` menu. */
-  onSetField: (target: BulkEditTarget, choice: FieldChoice, anchor: Element | null) => void;
+  onEditField: (keys: string[], field: PlanningField, anchor: Element | null, viewRepos?: readonly string[]) => void;
+  /** An option picked in a row's context menu: the same write as from the menus. */
+  onSetField: (target: PlanningMenu, choice: PlanningChoice, anchor: Element | null) => void;
+  /** The Priority hint's link: opens GitHub's settings page. */
+  onOpenHint: (hint: PriorityHint) => void;
+  /** The signed-in account's login: which owner's settings page turns Priority on. */
+  viewer: string | null;
   /** Controlled board view mode (`false` = list, `true` = board). */
   board: boolean;
   /** Called when the user toggles between List and Board view. */
   onBoardChange: (board: boolean) => void;
   /**
-   * Direct status move (board drag/drop or move shortcut), receiving the precomputed per-Project
-   * `updates` from `planBoardMove`, the anchor element, and the count of skipped items.
+   * Direct status move (board drag/drop or move shortcut): the issues `planBoardMove` named, the
+   * status, how many selected issues were skipped and the anchor element. One change for all.
    */
-  onMoveStatus: (updates: ResolvedBulkChange[], anchor: Element | null, skipped: number) => void;
+  onMoveStatus: (issueIds: string[], name: string, skipped: number, anchor: Element | null) => void;
   /** `L` on the selected issues (or the focused/open issue): opens the labels menu. */
   onEditLabels: (keys: string[], anchor: Element | null) => void;
   /** `A` on the selected issues (or the focused/open issue): opens the assignees menu. */
@@ -198,20 +188,21 @@ const ROW_AVATARS = 3;
 const ROW_LABELS = 3;
 const NO_COLLAPSED: ReadonlySet<string> = new Set();
 const NO_PRS: readonly LinkedPr[] = [];
-/** The filter menus' "no filter" value: a label, priority or cycle can be any text, but not this. */
+/** What each planning key opens. */
+const PLANNING_OF = { status: "Status", priority: "Priority", milestone: "Milestone", estimate: "Estimate" } as const;
+/** The filter menus' "no filter" value: a label, priority or milestone can be any text, but not this. */
 const ANY = "\u0000any";
 /** The height kept under the last row or card while the selection pill floats over them. */
 const PILL_ROOM = 56;
 
 /**
  * The issue list (and status board), the start screen: grouped by status, filtered by label,
- * priority, cycle, project and title, virtualized. `J`/`K` or the arrows move, `Enter` opens,
+ * priority, milestone, repository and title, virtualized. `J`/`K` or the arrows move, `Enter` opens,
  * `/` goes to the text filter and `Esc` clears it, then leaves it.
  */
 export function IssueList({
   filters, setFilters,
   store,
-  projectOrder,
   scope,
   pardProjects,
   repos,
@@ -222,6 +213,8 @@ export function IssueList({
   onOpenPr,
   onEditField,
   onSetField,
+  onOpenHint,
+  viewer,
   board,
   onBoardChange,
   onMoveStatus,
@@ -282,44 +275,44 @@ export function IssueList({
 
   // The list does not show comments or Actions: a change to them leaves it as it is. Pull
   // requests only feed the rows' PR badges, below, never the rows themselves.
-  const { issues: issueMap, items, projects: projectMap } = store;
+  const { issues: issueMap, planning: planningMap, milestones: milestoneMap } = store;
   const listed = useMemo(
     (): Store => ({
       ...EMPTY_STORE,
       issues: issueMap,
-      items,
-      projects: projectMap,
+      planning: planningMap,
+      milestones: milestoneMap,
       comments: NO_COMMENTS,
     }),
-    [issueMap, items, projectMap],
+    [issueMap, planningMap, milestoneMap],
   );
 
-  const projects = useMemo(
-    () =>
-      projectOrder.flatMap((id): Project[] => {
-        const project = projectById(listed, id);
-        return project === undefined ? [] : [project];
-      }),
-    [listed, projectOrder],
-  );
-  // The GitHub Projects still give each issue its status, priority and cycle; the scope only
-  // decides which issues show.
-  const effectiveProjectOrder = projectOrder;
-  const scopedProjects = projects;
   const inScope = useMemo(() => {
     const held = new Set(scopeIssues([...issueMap.values()], scope, pardProjects, repos).map((i) => i.node_id));
-    return listIssues(listed, effectiveProjectOrder).filter((i) => held.has(i.issue.node_id));
-  }, [issueMap, listed, scope, pardProjects, repos, effectiveProjectOrder]);
+    return listIssues(listed).filter((i) => held.has(i.issue.node_id));
+  }, [issueMap, listed, scope, pardProjects, repos]);
   const issues = inScope;
   // A scope drawing from several repositories offers a filter per repository.
   const scopeRepoList = useMemo(() => scopeRepos(scope, pardProjects, repos), [scope, pardProjects, repos]);
   const repoOptions = scopeRepoList.length > 1 ? scopeRepoList : null;
-  const menus = useMemo(() => facets(issues, scopedProjects), [issues, scopedProjects]);
+  const menus = useMemo(
+    () =>
+      facets(issues, {
+        priorities: fieldOptions(listed, scopeRepoList, "priority"),
+        milestones: milestoneOptions(listed, scopeRepoList).map((m) => m.title),
+      }),
+    [issues, listed, scopeRepoList],
+  );
   const shown = useMemo(() => filterIssues(issues, filters), [issues, filters]);
+  // The statuses the repositories in view offer, then any an issue shows that none does.
+  const entries = useMemo(
+    () => statusEntries(listed, scopeRepoList, shown.map((i) => i.issue)),
+    [listed, scopeRepoList, shown],
+  );
+  const listHints = useMemo(() => priorityHints(listed, scopeRepoList, viewer), [listed, scopeRepoList, viewer]);
   const ambiguous = useMemo(() => ambiguousRepos(issues), [issues]);
-  const showProjectOrigin = projects.length > 1;
   const numberChars = useMemo(() => numberWidth(issues), [issues]);
-  const rows = useMemo(() => buildRows(shown, scopedProjects, collapsed), [shown, scopedProjects, collapsed]);
+  const rows = useMemo(() => buildRows(shown, entries, collapsed), [shown, entries, collapsed]);
   const linkedPrs = useMemo(() => linkedPrsByIssue(store.pullRequests), [store.pullRequests]);
   const toggleGroup = useCallback((name: string) => {
     setCollapsed((prev) => {
@@ -328,7 +321,7 @@ export function IssueList({
       return next;
     });
   }, []);
-  const columns = useMemo(() => (isBoard ? buildColumns(shown, scopedProjects) : []), [isBoard, shown, scopedProjects]);
+  const columns = useMemo(() => (isBoard ? buildColumns(shown, entries) : []), [isBoard, shown, entries]);
   const offsets = useMemo(() => rowOffsets(rows.map(rowHeight)), [rows]);
   const active = focusIndex(rows, focused);
   const activeRow = rows[active];
@@ -347,20 +340,23 @@ export function IssueList({
   );
   // What acts on the selection, in the hint of a checked row or card: the same menus and writes
   // as the keys.
-  const fieldLine = (role: FieldRole, shortcut: "list.status" | "list.priority"): SelectionLine => ({
-    label: role,
+  const fieldLine = (field: PlanningField, shortcut: "list.status" | "list.priority" | "list.milestone" | "list.estimate"): SelectionLine => ({
+    label: field,
     shortcut,
-    run: (row) => onEditField(selectedKeys, role, row, effectiveProjectOrder),
+    run: (row) => onEditField(selectedKeys, field, row, scopeRepoList),
     menu: (row) => {
-      const plan = bulkEditPlan(store, selectedKeys, role, effectiveProjectOrder);
+      const plan = planningPlan(store, selectedKeys, field);
       if (plan.kind === "note") return null;
       return ({ anchor, onClose, onDone }) => (
         <FieldMenu
           target={plan.target}
           anchor={anchor}
           priorityIcons={priorityIcons}
+          hints={listHints}
+          onHint={onOpenHint}
           onClose={onClose}
           onPick={(choice) => {
+            if (choice.disabled) return;
             onDone();
             onSetField(plan.target, choice, row);
           }}
@@ -387,6 +383,8 @@ export function IssueList({
   const selectionLines: readonly SelectionLine[] = [
     fieldLine("Status", "list.status"),
     fieldLine("Priority", "list.priority"),
+    fieldLine("Estimate", "list.estimate"),
+    fieldLine("Milestone", "list.milestone"),
     membershipLine("labels", "Labels", "list.labels", onEditLabels),
     membershipLine("assignees", "Assignees", "list.assignees", onEditAssignees),
     {
@@ -436,7 +434,7 @@ export function IssueList({
   const moveCardsToColumn = useCallback(
     (keys: string[], column: BoardColumn, primaryKey: string | null, anchorEl: Element | null) => {
       if (primaryKey !== null) setFocused(primaryKey);
-      const plan = planBoardMove(listed, keys, column, effectiveProjectOrder);
+      const plan = planBoardMove(listed, keys, column);
       if (plan.kind === "noop") {
         focusView();
         return;
@@ -446,10 +444,10 @@ export function IssueList({
         focusView();
         return;
       }
-      onMoveStatus(plan.updates, anchorEl, plan.skipped);
+      onMoveStatus(plan.issueIds, plan.name, plan.skipped, anchorEl);
       focusView();
     },
-    [listed, effectiveProjectOrder, onMoveStatus, focusView],
+    [listed, onMoveStatus, focusView],
   );
 
   // The focused issue stays in view, with its group header when it is the group's first. Only a
@@ -498,16 +496,16 @@ export function IssueList({
       setMenu({
         label: keys.length === 1 ? keys[0] ?? key : `${keys.length} issues`,
         ...menuAt(pointer, element?.getBoundingClientRect(), view),
-        entries: issueMenu(store, keys, effectiveProjectOrder, {
+        entries: issueMenu(store, keys, {
           marker: (choice) => fieldMarker(choice, priorityIcons),
           setField: (target, choice) => onSetField(target, choice, element),
-          explain: (role) => onEditField(keys, role, element, effectiveProjectOrder),
+          explain: (field) => onEditField(keys, field, element, scopeRepoList),
           openOnGithub: (urls) => urls.forEach((url) => void commands.openOnGithub(url).catch(failed)),
           copy: (text) => void commands.copyText(text).catch(failed),
         }),
       });
     },
-    [selectedKeys, selectedSet, rows, isBoard, store, effectiveProjectOrder, priorityIcons, onSetField, onEditField],
+    [selectedKeys, selectedSet, rows, isBoard, store, scopeRepoList, priorityIcons, onSetField, onEditField],
   );
   const closeMenu = useCallback(() => {
     setMenu(null);
@@ -555,9 +553,10 @@ export function IssueList({
           document.querySelector<HTMLTextAreaElement>(".issue-detail .comment-box .comment-input")?.focus();
           return;
         }
-        if (action === "status" || action === "priority") {
-          const role = action === "status" ? "Status" : "Priority";
-          onEditField([open], role, document.querySelector(`.issue-detail [data-edit="${role}"]`));
+        if (action === "status" || action === "priority" || action === "milestone" || action === "estimate") {
+          const field = PLANNING_OF[action];
+          const repo = issueByKey(store, open)?.repo;
+          onEditField([open], field, document.querySelector(`.issue-detail [data-edit="${field}"]`), repo === undefined ? undefined : [repo]);
           return;
         }
         if (action === "labels" || action === "assignees") {
@@ -667,15 +666,12 @@ export function IssueList({
           break;
         case "status":
         case "priority":
+        case "milestone":
+        case "estimate":
           if (targetKeys.length > 0) {
             // The focus stays on this issue when the change moves it to another group.
             if (activeKey !== null) setFocused(activeKey);
-            onEditField(
-              targetKeys,
-              action === "status" ? "Status" : "Priority",
-              activeAnchor,
-              effectiveProjectOrder,
-            );
+            onEditField(targetKeys, PLANNING_OF[action], activeAnchor, scopeRepoList);
           }
           break;
         case "labels":
@@ -711,7 +707,8 @@ export function IssueList({
     active,
     selectedKeys,
     filters.text,
-    effectiveProjectOrder,
+    scopeRepoList,
+    store,
     onOpen,
     onEditField,
     onEditLabels,
@@ -768,7 +765,7 @@ export function IssueList({
         hasRepositories: repoOptions !== null,
         projects: pardProjects.map((p) => ({ id: p.id, title: p.name })),
         unfiled,
-        hasActiveFilters: filters.text !== "" || filters.priority !== null || filters.cycle !== null || filters.label !== null || filters.repo !== null,
+        hasActiveFilters: filters.text !== "" || filters.priority !== null || filters.milestone !== null || filters.label !== null || filters.repo !== null,
         priorityIcons, themeName,
       }}
       actions={{
@@ -782,8 +779,10 @@ export function IssueList({
         },
         onReopenRefusedIssue: (id) => onReopen(id, neighbour(rows, id)),
         onDiscardRefusedIssue: (id) => onDiscard(id, neighbour(rows, id)),
-        onChangeStatus: (target) => onEditField(targets(target), "Status", null, effectiveProjectOrder),
-        onChangePriority: (target) => onEditField(targets(target), "Priority", null, effectiveProjectOrder),
+        onChangeStatus: (target) => onEditField(targets(target), "Status", null, scopeRepoList),
+        onChangePriority: (target) => onEditField(targets(target), "Priority", null, scopeRepoList),
+        onChangeEstimate: (target) => onEditField(targets(target), "Estimate", null, scopeRepoList),
+        onChangeMilestone: (target) => onEditField(targets(target), "Milestone", null, scopeRepoList),
         onChangeLabels: (target) => onEditLabels(targets(target), null),
         onChangeAssignees: (target) => onEditAssignees(targets(target), null),
         onToggleSelectIssue: (id) => setSelection((prev) => toggleSelection(prev, id)),
@@ -858,13 +857,13 @@ export function IssueList({
         />
         <Select
           className="field filter-menu"
-          aria-label="Filter by cycle"
-          value={filters.cycle ?? ANY}
-          onChange={(value) => filter({ cycle: value === ANY ? null : value })}
+          aria-label="Filter by milestone"
+          value={filters.milestone ?? ANY}
+          onChange={(value) => filter({ milestone: value === ANY ? null : value })}
           options={[
-            { value: ANY, label: "Any cycle" },
-            { value: NO_CYCLE, label: "No cycle" },
-            ...menus.cycles.map((c) => ({ value: c, label: c })),
+            { value: ANY, label: "Any milestone" },
+            { value: NO_MILESTONE, label: "No milestone" },
+            ...menus.milestones.map((m) => ({ value: m, label: m })),
           ]}
         />
         {repoOptions !== null && (
@@ -936,12 +935,10 @@ export function IssueList({
             selectionLines={selectionLines}
             store={listed}
             columns={columns}
-            effectiveProjectOrder={effectiveProjectOrder}
             activeKey={activeKey}
             selectedKeys={selectedKeys}
             selectedSet={selectedSet}
             ambiguous={ambiguous}
-            showProjectOrigin={showProjectOrigin}
             hasAnyIssues={inScope.length > 0}
             hasShownIssues={shown.length > 0}
             empty={empty}
@@ -1026,7 +1023,6 @@ export function IssueList({
                     selectionLines={selectionLines}
                     selecting={selectedKeys.length > 0}
                     disambiguateRepo={ambiguous.has(row.item.issue.repo)}
-                    showProjectOrigin={showProjectOrigin}
                     date={shortDate(row.item.issue.updated_at, now)}
                     priorityIcons={priorityIcons}
                     onFocus={() => {
@@ -1218,7 +1214,6 @@ interface RowProps {
   checked: boolean;
   selecting: boolean;
   disambiguateRepo: boolean;
-  showProjectOrigin: boolean;
   /** A Project is open: every row is in it, so no row names it. */
   date: string;
   priorityIcons: PriorityIconsView;
@@ -1244,7 +1239,6 @@ function IssueRow({
   selectionLines,
   selecting,
   disambiguateRepo,
-  showProjectOrigin,
   date,
   priorityIcons,
   onFocus,
@@ -1336,9 +1330,6 @@ function IssueRow({
               labels={issue.labels}
               // The chip stands for the open ones; merged and closed keep the badge.
               prs={prState === null ? prs : NO_PRS}
-              // Inside a Project every row is in it: the pill would repeat the title row.
-              projectTitle={item.projectTitle}
-              showProjectOrigin={showProjectOrigin}
             />
             {note !== null && <Tooltip label={note.text}>
               {(trigger) => (
@@ -1365,24 +1356,20 @@ function IssueRow({
 }
 
 /**
- * The row's metadata pills: labels, linked PR and Project. Two or more are stacked tightly, each
+ * The row's metadata pills: labels and linked PR. Two or more are stacked tightly, each
  * over the one before, and spread leftwards over the title while the group is hovered:
  * `row-labels-sizer` keeps the stacked width in the row's layout, so nothing moves under them.
  */
 function RowPills({
   labels,
   prs,
-  projectTitle,
-  showProjectOrigin,
 }: {
   labels: ListIssue["issue"]["labels"];
   prs: readonly LinkedPr[];
-  projectTitle: string | null;
-  showProjectOrigin: boolean;
 }) {
   const { shown, more } = rowLabels(labels, ROW_LABELS);
   const firstPr = prs[0];
-  const count = shown.length + (more > 0 ? 1 : 0) + (firstPr !== undefined ? 1 : 0) + (projectTitle !== null ? 1 : 0);
+  const count = shown.length + (more > 0 ? 1 : 0) + (firstPr !== undefined ? 1 : 0);
   if (count === 0) return null;
   const pills = (
     <>
@@ -1410,17 +1397,6 @@ function RowPills({
         </Tooltip>
       )}
       {firstPr !== undefined && <PrBadge prs={prs} />}
-      {projectTitle !== null && (
-        <Tooltip label={`Project: ${projectTitle}`}>
-          {(trigger) => (
-            // `origin-project` marks the pill where it tells Projects apart (cross-Project view).
-            <span className={`pill row-pill row-project${showProjectOrigin ? " origin-project" : ""}`} data-own-hint {...trigger}>
-              <ProjectCubeIcon size={12} className="row-project-icon" />
-              <span className="pill-text">{projectTitle}</span>
-            </span>
-          )}
-        </Tooltip>
-      )}
     </>
   );
   if (count === 1) return <span className="row-labels">{pills}</span>;
@@ -1437,7 +1413,6 @@ function RowPills({
             data-text={prs.length > 1 ? `#${firstPr.number} +${prs.length - 1}` : `#${firstPr.number}`}
           />
         )}
-        {projectTitle !== null && <span className="pill row-pill row-pill-size-icon" data-text={projectTitle} />}
       </span>
       <span className="row-label-stack">{pills}</span>
     </span>

@@ -1,29 +1,36 @@
-import { useLayoutEffect, useRef, useState, useMemo } from "react";
-import type { Project } from "../store/store.ts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { commands } from "../ipc/bindings.ts";
+import type { Store } from "../store/store.ts";
 import { IssueEditor } from "./IssueEditor.tsx";
 import {
   defaultRepo,
+  draftOf,
   draftProblem,
   hasTypedText,
-  initialPick,
-  priorityChoices,
+  keepPicks,
+  knownLabels,
+  leavesProject,
+  repoOffer,
+  startLabels,
   startRepos,
-  statusChoices,
-  targetProject,
-  type NewIssueChoice,
+  NO_PICKS,
   type NewIssueDraft,
-  type NewIssuePick,
+  type NewIssuePicks,
   type NewIssueStart,
 } from "./new-issue.ts";
+import type { PardProject } from "./project-sources.ts";
+import { same } from "./planning.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { Select } from "./Select.tsx";
 import { chips, pressed } from "../shortcuts/registry.ts";
 
 interface Props {
-  /** Where the issue can go, in order (`repoChoices`). */
+  /** Where the issue can go, in order (`newIssueRepos`). */
   repos: readonly string[];
-  /** The chosen Projects the store holds, in source order. */
-  projects: readonly Project[];
+  /** What each repository offers to plan with, and the labels issues already use. */
+  store: Store;
+  /** The pard project the list is in: the repository comes from it and its labels start picked (ADR-0013). */
+  project: PardProject | null;
   /** The repository the last issue went to, if any. */
   lastRepo: string | null;
   /**
@@ -35,38 +42,57 @@ interface Props {
   onCancel: () => void;
 }
 
-/** The form value of the "none" choice of a menu: an option id is never empty. */
+/** The form value of a menu's "none" choice: an option name is never empty. */
 const NONE = "";
+
+/** The labels the repository's issues already carry, then the ones read from GitHub. */
+function useRepoLabels(store: Store, repo: string): string[] {
+  const [read, setRead] = useState<{ repo: string; names: string[] } | null>(null);
+  useEffect(() => {
+    let active = true;
+    if (repo === "") return;
+    commands.repoIssueOptions([repo]).then(
+      (results) => {
+        const found = results.find((r) => same(r.repo, repo));
+        if (active && found !== undefined) setRead({ repo, names: found.labels.map((l) => l.name) });
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [repo]);
+  return useMemo(() => knownLabels(store, repo, read !== null && read.repo === repo ? read.names : []), [store, repo, read]);
+}
 
 /**
  * The new-issue form (`C`; Figma `96:4315`): a dialog over the list with the repository, the
- * title, a plain Markdown description and, when a chosen Project links the repository, its
- * status and priority. `Ctrl+Enter` creates, `Esc` leaves and asks first when text would be lost.
+ * title, a plain Markdown description and, each only when the repository offers it, Status,
+ * Priority, Estimate, Milestone and Labels. Status shows Backlog, GitHub's default, and sends one
+ * only if picked. `Ctrl+Enter` creates, `Esc` leaves and asks first when text would be lost.
  * Opened again on a refused issue, leaving always asks: it discards that issue too.
  */
-export function NewIssue({ repos: chosen, projects, lastRepo, start, onCreate, onCancel }: Props) {
+export function NewIssue({ repos: chosen, store, project, lastRepo, start, onCreate, onCancel }: Props) {
   const repos = startRepos(chosen, start);
-  const [repo, setRepo] = useState(() => start?.repo ?? defaultRepo(repos, projects, lastRepo) ?? "");
-  const project = useMemo(() => targetProject(repo, projects), [repo, projects]);
-  // The picks, kept per Project: a repository in another Project starts on that one's defaults.
-  const [picks, setPicks] = useState<Record<string, NewIssuePick>>({});
-  const pick = project === null ? null : (picks[project.id] ?? initialPick(project, start));
-  const setPick = (change: Partial<NewIssuePick>) => {
-    if (project === null || pick === null) return;
-    setPicks((all) => ({ ...all, [project.id]: { ...pick, ...change } }));
+  const scoped = project === null ? [] : repos.filter((r) => project.sources.some((s) => same(s.repo, r)));
+  const [repo, setRepo] = useState(() => start?.repo ?? defaultRepo(repos, scoped, lastRepo) ?? "");
+  const [picks, setPicks] = useState<NewIssuePicks>(() =>
+    start === null ? { ...NO_PICKS, labels: startLabels(project, repo) } : start.picks,
+  );
+  const offer = useMemo(() => repoOffer(store, repo), [store, repo]);
+  const labels = useRepoLabels(store, repo);
+
+  // Another repository keeps each pick whose name exists there and drops the others; a pard
+  // project's label for that repository starts picked.
+  const changeRepo = (next: string) => {
+    const kept = keepPicks(picks, repoOffer(store, next), knownLabels(store, next, []));
+    setRepo(next);
+    setPicks({ ...kept, labels: [...new Set([...startLabels(project, next), ...kept.labels])] });
   };
+  const pick = (change: Partial<NewIssuePicks>) => setPicks((now) => ({ ...now, ...change }));
+  const leaving = leavesProject(project, repo, picks.labels);
+  const addable = labels.filter((l) => !picks.labels.some((p) => same(p, l)));
 
-  const draft = (title: string, body: string): NewIssueDraft => ({
-    repo,
-    title,
-    body,
-    project,
-    statusId: pick?.status ?? null,
-    statusPicked: pick?.statusPicked ?? false,
-    priorityId: pick?.priority ?? null,
-  });
-
-  const projectName = project?.title || "its Project";
   return (
     <div className="dialog-backdrop">
       <div className="scrim" data-state="open" />
@@ -76,7 +102,7 @@ export function NewIssue({ repos: chosen, projects, lastRepo, start, onCreate, o
             className="chip-select"
             aria-label="Repository"
             value={repo}
-            onChange={setRepo}
+            onChange={changeRepo}
             options={repos.map((r) => ({ value: r, label: r }))}
           />
           <span className="secondary" aria-hidden="true">
@@ -97,31 +123,80 @@ export function NewIssue({ repos: chosen, projects, lastRepo, start, onCreate, o
           discardText="Discard this issue?"
           changed={start === null ? hasTypedText : () => true}
           problem={(title) => draftProblem({ repo, title })}
-          onSave={(title, body) => onCreate(draft(title, body))}
+          onSave={(title, body) => onCreate(draftOf(repo, title, body, picks))}
           onCancel={onCancel}
           extra={
-            project !== null && pick !== null ? (
-              <div className="new-issue-chips">
-                <ChoiceSelect
+            <div className="new-issue-chips">
+              {offer.defaultStatus !== null && (
+                <NameSelect
                   label="Status"
-                  choices={statusChoices(project)}
-                  value={pick.status}
-                  onChange={(status) => setPick({ status, statusPicked: true })}
+                  names={offer.statuses}
+                  value={picks.status ?? offer.defaultStatus}
+                  onChange={(status) => pick({ status })}
                 />
-                <ChoiceSelect
+              )}
+              {offer.priorities.length > 0 && (
+                <NameSelect
                   label="Priority"
-                  choices={priorityChoices(project)}
-                  value={pick.priority}
-                  onChange={(priority) => setPick({ priority })}
+                  names={offer.priorities}
+                  none="No priority"
+                  value={picks.priority}
+                  onChange={(priority) => pick({ priority })}
                 />
-              </div>
-            ) : null
+              )}
+              {offer.estimates.length > 0 && (
+                <NameSelect
+                  label="Estimate"
+                  names={offer.estimates}
+                  none="No estimate"
+                  value={picks.effort}
+                  onChange={(effort) => pick({ effort })}
+                />
+              )}
+              {offer.milestones.length > 0 && (
+                <NameSelect
+                  label="Milestone"
+                  names={offer.milestones.map((m) => m.title)}
+                  none="No milestone"
+                  value={picks.milestone}
+                  onChange={(milestone) => pick({ milestone })}
+                />
+              )}
+              {(addable.length > 0 || picks.labels.length > 0) && (
+                <div className="new-issue-labels" role="group" aria-label="Labels">
+                  {picks.labels.map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      className="pill new-issue-label"
+                      aria-label={`Remove label ${name}`}
+                      onClick={() => pick({ labels: picks.labels.filter((l) => l !== name) })}
+                    >
+                      <span className="pill-text">{name}</span>
+                      <span aria-hidden="true">×</span>
+                    </button>
+                  ))}
+                  {addable.length > 0 && (
+                    <Select
+                      className="chip-select"
+                      aria-label="Add label"
+                      value={NONE}
+                      onChange={(name) => pick({ labels: [...picks.labels, name] })}
+                      options={[{ value: NONE, label: "Add label" }, ...addable.map((l) => ({ value: l, label: l }))]}
+                    />
+                  )}
+                </div>
+              )}
+              {leaving !== null && (
+                <p className="new-issue-note secondary" role="status">
+                  {leaving}
+                </p>
+              )}
+            </div>
           }
           footer={
             <span className="new-issue-note secondary">
-              {project === null
-                ? `${repo || "This repository"} is in no chosen Project: the issue is created without one.`
-                : `Goes into ${projectName}.`}
+              {project === null ? "" : `In ${project.name}.`}
             </span>
           }
         />
@@ -130,24 +205,29 @@ export function NewIssue({ repos: chosen, projects, lastRepo, start, onCreate, o
   );
 }
 
-function ChoiceSelect({
+/** One of the form's menus, over names: the option picked is the name, `null` is "none" (or the default). */
+function NameSelect({
   label,
-  choices,
+  names,
+  none,
   value,
   onChange,
 }: {
   label: string;
-  choices: readonly NewIssueChoice[];
+  names: readonly string[];
+  /** The label of the clearing choice; a field with no such choice (Status) leaves it out. */
+  none?: string;
   value: string | null;
-  onChange: (id: string | null) => void;
+  onChange: (name: string | null) => void;
 }) {
+  const options = [...(none === undefined ? [] : [{ value: NONE, label: none }]), ...names.map((n) => ({ value: n, label: n }))];
   return (
     <Select
       className="chip-select"
       aria-label={label}
       value={value ?? NONE}
       onChange={(picked) => onChange(picked === NONE ? null : picked)}
-      options={choices.map((c) => ({ value: c.id ?? NONE, label: c.name }))}
+      options={options}
     />
   );
 }

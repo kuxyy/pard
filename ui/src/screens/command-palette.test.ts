@@ -31,6 +31,8 @@ describe("buildCommands", () => {
       onCreateIssue: () => calls.push("create"),
       onChangeStatus: (t: ActionTarget) => calls.push(`status:${t.kind === "issue" ? t.key : t.count}`),
       onChangePriority: (t: ActionTarget) => calls.push(`priority:${t.kind === "issue" ? t.key : t.count}`),
+      onChangeEstimate: (t: ActionTarget) => calls.push(`estimate:${t.kind === "issue" ? t.key : t.count}`),
+      onChangeMilestone: (t: ActionTarget) => calls.push(`milestone:${t.kind === "issue" ? t.key : t.count}`),
       onChangeLabels: (t: ActionTarget) => calls.push(`labels:${t.kind === "issue" ? t.key : t.count}`),
       onChangeAssignees: (t: ActionTarget) => calls.push(`assignees:${t.kind === "issue" ? t.key : t.count}`),
       onOpenIssue: (k) => calls.push(`open:${k}`),
@@ -55,6 +57,8 @@ describe("buildCommands", () => {
       "issue-create",
       "issue-status",
       "issue-priority",
+      "issue-estimate",
+      "issue-milestone",
       "issue-labels",
       "issue-assignees",
       "issue-open",
@@ -81,6 +85,8 @@ describe("buildCommands", () => {
       "create",
       "status:kuxyy/pard#42",
       "priority:kuxyy/pard#42",
+      "estimate:kuxyy/pard#42",
+      "milestone:kuxyy/pard#42",
       "labels:kuxyy/pard#42",
       "assignees:kuxyy/pard#42",
       "open:kuxyy/pard#42",
@@ -104,6 +110,8 @@ describe("buildCommands", () => {
     const actions: CommandPaletteActions = {
       onChangeStatus: (t) => targets.push(t),
       onChangePriority: (t) => targets.push(t),
+      onChangeEstimate: (t) => targets.push(t),
+      onChangeMilestone: (t) => targets.push(t),
       onChangeLabels: (t) => targets.push(t),
       onChangeAssignees: (t) => targets.push(t),
       onBulkCloseIssues: () => {},
@@ -119,10 +127,12 @@ describe("buildCommands", () => {
     // Single-issue S/P/L/A must not duplicate the bulk S/P/L/A rows.
     assert.equal(cmds.some((c) => c.id === "issue-status"), false);
     assert.equal(cmds.some((c) => c.id === "issue-priority"), false);
+    assert.equal(cmds.some((c) => c.id === "issue-estimate"), false);
+    assert.equal(cmds.some((c) => c.id === "issue-milestone"), false);
     assert.equal(cmds.some((c) => c.id === "issue-labels"), false);
     assert.equal(cmds.some((c) => c.id === "issue-assignees"), false);
 
-    for (const id of ["bulk-status", "bulk-priority", "bulk-labels", "bulk-assignees"]) {
+    for (const id of ["bulk-status", "bulk-priority", "bulk-estimate", "bulk-milestone", "bulk-labels", "bulk-assignees"]) {
       const cmd = cmds.find((c) => c.id === id);
       assert.ok(cmd);
       assert.equal(cmd.disabled, false);
@@ -130,12 +140,7 @@ describe("buildCommands", () => {
       cmd.run();
     }
 
-    assert.deepEqual(targets, [
-      { kind: "bulk", count: 3 },
-      { kind: "bulk", count: 3 },
-      { kind: "bulk", count: 3 },
-      { kind: "bulk", count: 3 },
-    ]);
+    assert.deepEqual(targets, Array.from({ length: 6 }, () => ({ kind: "bulk", count: 3 })));
   });
 
   it("marks future board, appearance, labels and assignees as Soon when callbacks are omitted", () => {
@@ -407,13 +412,13 @@ describe("pard project commands", () => {
 });
 
 describe("filter commands", () => {
-  it("name label, priority and cycle, and the repository only when the scope has several", () => {
+  it("name label, priority and milestone, and the repository only when the scope has several", () => {
     const focused: string[] = [];
     const labels = (context: object) =>
       buildCommands({ ...LIST_CONTEXT, ...context }, { onFocusFilter: (field) => focused.push(field) })
         .filter((c) => c.label.startsWith("Filter by"))
         .map((c) => c.label);
-    assert.deepEqual(labels({}), ["Filter by label", "Filter by priority", "Filter by cycle"]);
+    assert.deepEqual(labels({}), ["Filter by label", "Filter by priority", "Filter by milestone"]);
     assert.ok(labels({ hasRepositories: true }).includes("Filter by repository"));
     // There is no filter by project anymore: the sidebar is where projects are chosen.
     assert.ok(!labels({ hasRepositories: true }).includes("Filter by project"));

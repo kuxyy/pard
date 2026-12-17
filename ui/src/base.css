@@ -1686,6 +1686,60 @@ input.checkbox:focus-visible {
   line-height: var(--type-ui-line);
 }
 
+/* An option a repository of the selection cannot take: listed, dim, and it says why below. */
+.field-menu .option.disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.option-detail {
+  flex: none;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+/* An overdue date says so in words; the colour only backs it. */
+.option-detail.overdue {
+  color: var(--danger);
+}
+
+.field-menu-reason {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  overflow-wrap: anywhere;
+}
+
+/* One line under the Priority options for an owner that has no Priority field. */
+.field-menu-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.field-menu-hint-link {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-link);
+  font-family: var(--font-ui);
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.field-menu-hint-link:hover {
+  text-decoration: underline;
+}
+
 /* Said instead of the menu when S or P cannot open it, in the same place. */
 .field-note {
   position: fixed;
@@ -2201,4 +2255,36 @@ input.checkbox:focus-visible {
 /* `:where` keeps a screen's own dot color stronger than this default. */
 :where(.pill.dotted)::before {
   color: var(--text-muted);
+}
+
+/* The Priority hint under the detail's priority row, and the milestone's date beside its title. */
+.side-hint {
+  margin: 0 0 0 84px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.side-hint-link {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-link);
+  font-family: var(--font-ui);
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-hint-link:hover {
+  text-decoration: underline;
+}
+
+.side-due {
+  margin-left: 6px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.side-due.overdue {
+  color: var(--danger);
 }

@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { loadStore } from "../store/store.ts";
-import { issue, item, project } from "../test/fixtures.ts";
+import { planned, planningStore, repoPlanning } from "../test/fixtures.ts";
 import { buildRows, listIssues } from "./issue-list.ts";
+import { statusEntries } from "./planning.ts";
 import {
   clearSelection,
   extendSelection,
@@ -12,33 +12,19 @@ import {
   visibleSelection,
 } from "./selection.ts";
 
-const P1 = project("P1", "Roadmap", {
-  status: [
-    ["Todo", "Todo"],
-    ["Done", "Done"],
-  ],
-});
-
 function sampleRows() {
-  const store = loadStore({ pull_requests: [],
-    comments: [],
-    issues: [
-      issue(1, { updated_at: "2026-12-09T05:00:00Z" }),
-      issue(2, { updated_at: "2026-12-09T04:00:00Z" }),
-      issue(3, { updated_at: "2026-12-09T03:00:00Z" }),
-      issue(4, { updated_at: "2026-12-09T02:00:00Z" }),
-      issue(5, { updated_at: "2026-12-09T01:00:00Z" }),
+  const store = planningStore(
+    [
+      planned(1, { status: ["Todo", "Planned"] }, { updated_at: "2026-12-09T05:00:00Z" }),
+      planned(2, { status: ["Todo", "Planned"] }, { updated_at: "2026-12-09T04:00:00Z" }),
+      planned(3, { status: ["Done", "Completed"] }, { updated_at: "2026-12-09T03:00:00Z" }),
+      planned(4, { status: ["Done", "Completed"] }, { updated_at: "2026-12-09T02:00:00Z" }),
+      planned(5, { status: ["Done", "Completed"] }, { updated_at: "2026-12-09T01:00:00Z" }),
     ],
-    project_items: [
-      item(1, "P1", { Status: "Todo" }),
-      item(2, "P1", { Status: "Todo" }),
-      item(3, "P1", { Status: "Done" }),
-      item(4, "P1", { Status: "Done" }),
-      item(5, "P1", { Status: "Done" }),
-    ],
-    projects: [P1],
-  });
-  return buildRows(listIssues(store, ["P1"]), [P1]);
+    [repoPlanning("kuxyy/pard")],
+  );
+  const issues = listIssues(store);
+  return buildRows(issues, statusEntries(store, ["kuxyy/pard"], issues.map((i) => i.issue)));
 }
 
 test("X toggles a single issue and Esc clears the selection", () => {

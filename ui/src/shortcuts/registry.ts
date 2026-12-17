@@ -70,9 +70,12 @@ export const SHORTCUTS = {
   "list.search": key("/", "/"),
   "list.status": key("s", "S"),
   "list.priority": key("p", "P"),
+  "list.milestone": key("m", "M", plain),
+  // The estimate is GitHub's Effort field. By the Shift key, as `E` edits the text.
+  "list.estimate": key("e", "Shift E", shifted),
   "list.labels": key("l", "L"),
   "list.assignees": key("a", "A"),
-  "list.edit": key("e", "E"),
+  "list.edit": key("e", "E", plain),
   // By the Shift key, not the letter's case: Caps Lock must not close an issue.
   "list.create": key("c", "C", plain),
   "list.toggleState": key("c", "Shift C", shifted),
@@ -85,9 +88,11 @@ export const SHORTCUTS = {
   "detail.previous": key("k", "K"),
   "detail.status": key("s", "S"),
   "detail.priority": key("p", "P"),
+  "detail.milestone": key("m", "M", plain),
+  "detail.estimate": key("e", "Shift E", shifted),
   "detail.labels": key("l", "L"),
   "detail.assignees": key("a", "A"),
-  "detail.edit": key("e", "E"),
+  "detail.edit": key("e", "E", plain),
   "detail.create": key("c", "C", plain),
   "detail.toggleState": key("c", "Shift C", shifted),
   // R for reply: C is the PRD's create.

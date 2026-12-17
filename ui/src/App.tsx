@@ -461,6 +461,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       return shell(
         <Main
           onOpenPr={openPrFromIssue}
+          viewer={viewer}
           themeName={themeName}
           appearanceOpen={appearanceOpen}
           onAppearance={openAppearance}

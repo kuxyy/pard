@@ -26,7 +26,7 @@ export interface PaletteContext {
   selectedCount: number;
   /** Total issues currently visible in the list (for Select all). */
   visibleIssueCount?: number;
-  /** Whether any list filter (text, label, priority, cycle) is active. */
+  /** Whether any list filter (text, label, priority, milestone) is active. */
   hasActiveFilters?: boolean;
   /** Whether the list offers a repository filter (a Project of several repositories). */
   hasRepositories?: boolean;
@@ -58,6 +58,8 @@ export interface CommandPaletteActions {
   // Properties (single issue or bulk selection)
   onChangeStatus?: (target: ActionTarget) => void;
   onChangePriority?: (target: ActionTarget) => void;
+  onChangeEstimate?: (target: ActionTarget) => void;
+  onChangeMilestone?: (target: ActionTarget) => void;
   onChangeLabels?: (target: ActionTarget) => void;
   onChangeAssignees?: (target: ActionTarget) => void;
 
@@ -70,7 +72,7 @@ export interface CommandPaletteActions {
 
   // Search & filters
   onMoveCard?: (step: -1 | 1) => void;
-  onFocusFilter?: (field: "label" | "priority" | "cycle" | "repository") => void;
+  onFocusFilter?: (field: "label" | "priority" | "milestone" | "repository") => void;
   onFocusSearch?: () => void;
   onClearFilters?: () => void;
 
@@ -105,6 +107,8 @@ export type PaletteIconName =
   | "plus"
   | "status"
   | "priority"
+  | "estimate"
+  | "milestone"
   | "label"
   | "assignee"
   | "open"
@@ -234,6 +238,26 @@ export function buildCommands(
         run: () => actions.onChangePriority?.(bulkTarget),
       },
       {
+        id: "bulk-estimate",
+        group: "bulk",
+        label: `Change estimate for ${scope}`,
+        shortcut: chips("list.estimate"),
+        keywords: ["bulk", "estimate", "effort", "size"],
+        icon: "estimate",
+        disabled: actions.onChangeEstimate === undefined,
+        run: () => actions.onChangeEstimate?.(bulkTarget),
+      },
+      {
+        id: "bulk-milestone",
+        group: "bulk",
+        label: `Change milestone for ${scope}`,
+        shortcut: chips("list.milestone"),
+        keywords: ["bulk", "milestone", "cycle", "release", "due"],
+        icon: "milestone",
+        disabled: actions.onChangeMilestone === undefined,
+        run: () => actions.onChangeMilestone?.(bulkTarget),
+      },
+      {
         id: "bulk-labels",
         group: "bulk",
         label: `Change labels for ${scope}`,
@@ -325,6 +349,30 @@ export function buildCommands(
         disabled: issueTarget === null || actions.onChangePriority === undefined,
         run: () => {
           if (issueTarget !== null) actions.onChangePriority?.(issueTarget);
+        },
+      },
+      {
+        id: "issue-estimate",
+        group: "issue",
+        label: "Change estimate",
+        shortcut: chips("list.estimate"),
+        keywords: ["estimate", "effort", "size"],
+        icon: "estimate",
+        disabled: issueTarget === null || actions.onChangeEstimate === undefined,
+        run: () => {
+          if (issueTarget !== null) actions.onChangeEstimate?.(issueTarget);
+        },
+      },
+      {
+        id: "issue-milestone",
+        group: "issue",
+        label: "Change milestone",
+        shortcut: chips("list.milestone"),
+        keywords: ["milestone", "cycle", "release", "due"],
+        icon: "milestone",
+        disabled: issueTarget === null || actions.onChangeMilestone === undefined,
+        run: () => {
+          if (issueTarget !== null) actions.onChangeMilestone?.(issueTarget);
         },
       },
       {
@@ -642,7 +690,7 @@ export function buildCommands(
       run: () => actions.onFocusSearch?.(),
     });
     if (actions.onFocusFilter) {
-      for (const field of ["label", "priority", "cycle", "repository"] as const) {
+      for (const field of ["label", "priority", "milestone", "repository"] as const) {
         if (field === "repository" && !context.hasRepositories) continue;
         cmds.push({
           id: `filter-${field}`, group: "navigation", icon: "search",

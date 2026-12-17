@@ -40,13 +40,11 @@ interface BoardProps {
   boardRef: RefObject<HTMLDivElement | null>;
   store: Store;
   columns: readonly BoardColumn[];
-  effectiveProjectOrder: readonly string[];
   activeKey: string | null;
   selectedKeys: readonly string[];
   selectedSet: ReadonlySet<string>;
   selectionLines: readonly SelectionLine[];
   ambiguous: ReadonlySet<string>;
-  showProjectOrigin: boolean;
   hasAnyIssues: boolean;
   hasShownIssues: boolean;
   empty: ReactNode;
@@ -78,13 +76,11 @@ export function IssueBoard({
   boardRef,
   store,
   columns,
-  effectiveProjectOrder,
   activeKey,
   selectedKeys,
   selectedSet,
   selectionLines,
   ambiguous,
-  showProjectOrigin,
   hasAnyIssues,
   hasShownIssues,
   empty,
@@ -160,7 +156,6 @@ export function IssueBoard({
             draggingKeys={dragging ? new Set(dragging.keys) : null}
             dropState={dropState}
             ambiguous={ambiguous}
-            showProjectOrigin={showProjectOrigin}
             now={now}
             bottomRoom={bottomRoom}
             priorityIcons={priorityIcons}
@@ -176,7 +171,7 @@ export function IssueBoard({
             onDragOverCol={(e) => {
               const payload = resolveDragKeys(e);
               if (payload === null) return;
-              const disposition = dropDisposition(store, payload.keys, col, effectiveProjectOrder);
+              const disposition = dropDisposition(store, payload.keys, col);
               if (disposition === "noop") {
                 if (over?.column === col.name) setOver(null);
                 return;
@@ -215,7 +210,6 @@ interface ColumnViewProps {
   draggingKeys: ReadonlySet<string> | null;
   dropState: "valid" | "invalid" | null;
   ambiguous: ReadonlySet<string>;
-  showProjectOrigin: boolean;
   now: Date;
   priorityIcons: PriorityIconsView;
   bottomRoom: number;
@@ -241,7 +235,6 @@ function BoardColumnView({
   draggingKeys,
   dropState,
   ambiguous,
-  showProjectOrigin,
   now,
   priorityIcons,
   onFocus,
@@ -353,7 +346,6 @@ function BoardColumnView({
                 selecting={selectedSet.size > 0}
                 dragging={draggingKeys?.has(item.key) ?? false}
                 disambiguateRepo={ambiguous.has(item.issue.repo)}
-                showProjectOrigin={showProjectOrigin}
                 date={shortDate(item.issue.updated_at, now)}
                 priorityIcons={priorityIcons}
                 onFocus={() => onFocus(item.key)}
@@ -384,7 +376,6 @@ interface CardProps {
   selecting: boolean;
   dragging: boolean;
   disambiguateRepo: boolean;
-  showProjectOrigin: boolean;
   date: string;
   priorityIcons: PriorityIconsView;
   onFocus: () => void;
@@ -408,7 +399,6 @@ function BoardCard({
   selecting,
   dragging,
   disambiguateRepo,
-  showProjectOrigin,
   date,
   priorityIcons,
   onFocus,
@@ -515,15 +505,6 @@ function BoardCard({
 
           <div className="board-card-foot">
             {prState !== null && <PrStateChip summary={prState} onOpen={onOpenPr} />}
-            {showProjectOrigin && item.projectTitle !== null && (
-              <Tooltip label={`Project: ${item.projectTitle}`}>
-                {(trigger) => (
-                  <span className="pill origin-project" data-own-hint {...trigger}>
-                    <span className="pill-text">{item.projectTitle}</span>
-                  </span>
-                )}
-              </Tooltip>
-            )}
             {labelNames.length > 0 && (
               <Tooltip lines={issue.labels.map((l) => ({ label: l.name }))}>
                 {(trigger) => (
