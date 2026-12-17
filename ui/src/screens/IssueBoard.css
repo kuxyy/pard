@@ -56,12 +56,10 @@
   max-width: 120px;
 }
 
-/* A label on a card is readable or absent: the dot and a few letters at least, and one that does
-   not fit leaves the line whole (the line is one pill high, so it wraps out of sight). */
+/* A label on a card is whole or absent (see .board-card-labels). */
 .pill.board-card-label {
   flex: none;
-  min-width: 70px;
-  max-width: min(120px, 100%);
+  max-width: 120px;
 }
 
 /* Board container: horizontal strip of status columns. */
@@ -254,32 +252,25 @@
   line-height: var(--type-meta-line);
 }
 
-/* The room the labels have between the chip and the date. Where it is narrower than one label,
-   the labels leave the card (they stay in its description and tooltip). */
+/* The room the labels have between the chip and the date. It is one pill high and wraps, so a label
+   that does not fit drops to a second line, out of sight; it stays in the card's description and
+   tooltip. The empty first item holds the first line, so that even the first label can drop. */
 .board-card-labels {
-  container-type: inline-size;
-  flex: 1 1 0;
-  min-width: 0;
-  /* The foot's gap, taken back: an area with no room must not push the date out. The line gives
-     it back inside the area. */
-  margin-left: calc(-1 * var(--card-foot-gap));
-  height: var(--size-pill);
-}
-
-.board-card-label-line {
   display: flex;
+  flex: 1 1 0;
   flex-wrap: wrap;
   align-content: flex-start;
-  gap: 4px;
-  height: 100%;
-  margin-left: var(--card-foot-gap);
+  gap: var(--card-foot-gap);
+  min-width: 0;
+  height: var(--size-pill);
+  /* The gap before the empty first item is taken back: with no room, the date stays in the card. */
+  margin-left: calc(-1 * var(--card-foot-gap));
   overflow: hidden;
 }
 
-@container (max-width: 75px) {
-  .board-card-label-line {
-    display: none;
-  }
+.board-card-labels::before {
+  content: "";
+  height: 100%;
 }
 
 @media (prefers-reduced-motion: no-preference) {

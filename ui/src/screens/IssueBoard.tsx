@@ -528,15 +528,13 @@ function BoardCard({
               <Tooltip lines={issue.labels.map((l) => ({ label: l.name }))}>
                 {(trigger) => (
                   <span className="board-card-labels" data-own-hint {...trigger}>
-                    <span className="board-card-label-line">
-                      {labelNames.map((l) => (
-                        <span key={l.name} className="pill board-card-label">
-                          <span className="label-dot" aria-hidden="true"
-                            style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }} />
-                          <span className="pill-text">{l.name}</span>
-                        </span>
-                      ))}
-                    </span>
+                    {labelNames.map((l) => (
+                      <span key={l.name} className="pill board-card-label">
+                        <span className="label-dot" aria-hidden="true"
+                          style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }} />
+                        <span className="pill-text">{l.name}</span>
+                      </span>
+                    ))}
                   </span>
                 )}
               </Tooltip>

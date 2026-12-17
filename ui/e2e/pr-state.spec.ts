@@ -256,7 +256,7 @@ for (const [n, minimumInView] of [[3, 0], [1, 1]] as const) {
           areaBox !== undefined && box.width > 0 && box.top >= areaBox.top - 0.5 && box.bottom <= areaBox.bottom + 0.5;
         const cutSideways =
           areaBox !== undefined && (box.left < areaBox.left - 0.5 || box.right > areaBox.right + 0.5);
-        return { inView, textWidth: text?.width ?? 0, truncated, cutSideways };
+        return { inView, textWidth: text?.width ?? 0, truncated, cutSideways, blankRight: box.right - (text?.right ?? 0) };
       });
       const foot = el.querySelector<HTMLElement>(".board-card-foot");
       return { pills, footCut: foot === null ? true : foot.scrollWidth > foot.clientWidth };
@@ -269,6 +269,8 @@ for (const [n, minimumInView] of [[3, 0], [1, 1]] as const) {
       if (pill.truncated) expect(pill.textWidth).toBeGreaterThanOrEqual(24);
       else expect(pill.textWidth).toBeGreaterThan(0);
       expect(pill.cutSideways).toBe(false);
+      // The pill hugs its name: the 8 px side padding and the border, no blank after it.
+      expect(pill.blankRight).toBeLessThanOrEqual(9.5);
     }
     // Nothing is lost silently: the description names every label.
     await expect(card(page, key)).toHaveAttribute("aria-description", /Labels: bug, ui/);
