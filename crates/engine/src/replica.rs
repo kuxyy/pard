@@ -19,51 +19,111 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::db::{DbError, Writer};
 use crate::model::{Comment, Issue, IssueState, RemoteIssue, RemoteIssueLinks, RepoRef};
 
-/// What a change to the cache touched, by entity, as `node_id`s. Becomes one `changed` event
-/// per entity.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Changed {
-    pub issues: Vec<String>,
+/// Declares `Changed` from one table of its id lists, so each list is named once: the struct,
+/// `lists`, `lists_mut` and, through them, `by_entity`, `is_empty`, `dedup` and `extend` all come
+/// from it. A list added to the table cannot be forgotten by any of them.
+macro_rules! changed {
+    ($($(#[$doc:meta])* $field:ident: $entity:ident,)*) => {
+        /// What a change to the cache touched, by entity, as `node_id`s. Becomes one `changed`
+        /// event per entity.
+        #[derive(Debug, Default, Clone, PartialEq, Eq)]
+        pub struct Changed {
+            $($(#[$doc])* pub $field: Vec<String>,)*
+            /// Issues created in pard that GitHub confirmed: the temporary `node_id` they were
+            /// shown with, and GitHub's. Both are also in `issues`.
+            pub created: Vec<Created>,
+            /// Local release drafts confirmed by GitHub (temporary id -> real node_id /
+            /// database_id).
+            pub created_releases: Vec<crate::releases::ReleaseCreated>,
+            /// Typed release lifecycle transitions for M8 (Inbox).
+            pub release_transitions: Vec<crate::releases::ReleaseTransition>,
+        }
+
+        impl Changed {
+            /// Every id list with the entity it names, in a fixed order.
+            fn lists(&self) -> impl Iterator<Item = (Entity, &Vec<String>)> {
+                [$((Entity::$entity, &self.$field),)*].into_iter()
+            }
+
+            fn lists_mut(&mut self) -> impl Iterator<Item = (Entity, &mut Vec<String>)> {
+                [$((Entity::$entity, &mut self.$field),)*].into_iter()
+            }
+        }
+    };
+}
+
+changed! {
+    issues: Issues,
+    comments: Comments,
     /// Issues whose sub-issues or dependencies changed.
-    pub links: Vec<String>,
-    /// Issue comments written or edited.
-    pub comments: Vec<String>,
+    links: Links,
     /// Inbox row keys whose thread, alert, read state or visibility changed.
-    pub inbox: Vec<String>,
-    /// Pull requests read, updated, or whose checks/reviews/comments changed.
-    pub pull_requests: Vec<String>,
-    /// Issues created in pard that GitHub confirmed: the temporary `node_id` they were shown
-    /// with, and GitHub's. Both are also in `issues`.
-    pub created: Vec<Created>,
+    inbox: Inbox,
     /// Releases created, edited, published or synced (M10).
-    pub releases: Vec<String>,
+    releases: Releases,
     /// Git tags synced or updated, as `owner/name:tag_name` keys (M10).
-    pub tags: Vec<String>,
+    tags: Tags,
     /// Repository milestones synced or updated (M10).
-    pub milestones: Vec<String>,
+    milestones: Milestones,
     /// On-demand release comparison cache keys updated (M10).
-    pub release_comparisons: Vec<String>,
+    release_comparisons: ReleaseComparisons,
     /// On-demand generate-notes request ids updated (M10).
-    pub release_notes: Vec<String>,
-    /// Local release drafts confirmed by GitHub (temporary id -> real node_id / database_id).
-    pub created_releases: Vec<crate::releases::ReleaseCreated>,
-    /// Typed release lifecycle transitions for M8 (Inbox).
-    pub release_transitions: Vec<crate::releases::ReleaseTransition>,
+    release_notes: ReleaseNotes,
     /// Actions workflows (`repo:id`) that were read or updated.
-    pub actions_workflows: Vec<String>,
+    actions_workflows: ActionsWorkflows,
     /// Actions workflow runs (`repo:run_id`) that were read or updated.
-    pub actions_runs: Vec<String>,
+    actions_runs: ActionsRuns,
     /// Actions command statuses (`action_id`) that changed.
-    pub actions_commands: Vec<String>,
+    actions_commands: ActionsCommands,
     /// Actions run transitions (failed / stuck) for M8 Inbox.
-    pub actions_transitions: Vec<String>,
+    actions_transitions: ActionsTransitions,
+    /// Pull requests read, updated, or whose checks/reviews/comments changed.
+    pull_requests: PullRequests,
     /// Pard projects saved, deleted or reordered (ADR-0013).
-    pub pard_projects: Vec<String>,
+    pard_projects: PardProjects,
     /// Repositories (`owner/name`) whose planning definitions were first read, changed or
     /// dropped.
-    pub planning: Vec<String>,
+    planning: Planning,
     /// The project sync turned on or off, or its status changed (ADR-0013).
-    pub project_sync: Vec<String>,
+    project_sync: ProjectSync,
+}
+
+impl Changed {
+    /// One `changed { entity, ids }` per entity that changed, in a fixed order.
+    pub fn by_entity(&self) -> impl Iterator<Item = (Entity, &[String])> {
+        self.lists()
+            .filter(|(_, ids)| !ids.is_empty())
+            .map(|(entity, ids)| (entity, ids.as_slice()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lists().all(|(_, ids)| ids.is_empty())
+            && self.created.is_empty()
+            && self.created_releases.is_empty()
+            && self.release_transitions.is_empty()
+    }
+
+    /// Keeps each id once per entity, in first-seen order.
+    pub(crate) fn dedup(&mut self) {
+        for (_, ids) in self.lists_mut() {
+            let mut seen = std::collections::HashSet::new();
+            ids.retain(|id| seen.insert(id.clone()));
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.created.retain(|c| seen.insert(c.temporary_id.clone()));
+        let mut seen = std::collections::HashSet::new();
+        self.created_releases
+            .retain(|c| seen.insert(c.temporary_id.clone()));
+    }
+
+    pub(crate) fn extend(&mut self, mut other: Changed) {
+        for ((_, ids), (_, more)) in self.lists_mut().zip(other.lists_mut()) {
+            ids.append(more);
+        }
+        self.created.extend(other.created);
+        self.created_releases.extend(other.created_releases);
+        self.release_transitions.extend(other.release_transitions);
+    }
 }
 
 /// An issue created in pard took GitHub's `node_id` (ADR-0008 decision 2).
@@ -111,116 +171,6 @@ pub enum Entity {
     Planning,
     /// The project sync (`project_sync`): its repository and status.
     ProjectSync,
-}
-
-impl Changed {
-    /// One `changed { entity, ids }` per entity that changed, in a fixed order.
-    pub fn by_entity(&self) -> impl Iterator<Item = (Entity, &[String])> {
-        [
-            (Entity::Issues, self.issues.as_slice()),
-            (Entity::Comments, self.comments.as_slice()),
-            (Entity::Links, self.links.as_slice()),
-            (Entity::Inbox, self.inbox.as_slice()),
-            (Entity::Releases, self.releases.as_slice()),
-            (Entity::Tags, self.tags.as_slice()),
-            (Entity::Milestones, self.milestones.as_slice()),
-            (
-                Entity::ReleaseComparisons,
-                self.release_comparisons.as_slice(),
-            ),
-            (Entity::ReleaseNotes, self.release_notes.as_slice()),
-            (Entity::ActionsWorkflows, self.actions_workflows.as_slice()),
-            (Entity::ActionsRuns, self.actions_runs.as_slice()),
-            (Entity::ActionsCommands, self.actions_commands.as_slice()),
-            (
-                Entity::ActionsTransitions,
-                self.actions_transitions.as_slice(),
-            ),
-            (Entity::PullRequests, self.pull_requests.as_slice()),
-            (Entity::PardProjects, self.pard_projects.as_slice()),
-            (Entity::Planning, self.planning.as_slice()),
-            (Entity::ProjectSync, self.project_sync.as_slice()),
-        ]
-        .into_iter()
-        .filter(|(_, ids)| !ids.is_empty())
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.issues.is_empty()
-            && self.links.is_empty()
-            && self.comments.is_empty()
-            && self.inbox.is_empty()
-            && self.pull_requests.is_empty()
-            && self.created.is_empty()
-            && self.releases.is_empty()
-            && self.tags.is_empty()
-            && self.milestones.is_empty()
-            && self.release_comparisons.is_empty()
-            && self.release_notes.is_empty()
-            && self.created_releases.is_empty()
-            && self.release_transitions.is_empty()
-            && self.actions_workflows.is_empty()
-            && self.actions_runs.is_empty()
-            && self.actions_commands.is_empty()
-            && self.actions_transitions.is_empty()
-            && self.pard_projects.is_empty()
-            && self.planning.is_empty()
-            && self.project_sync.is_empty()
-    }
-
-    /// Keeps each id once per entity, in first-seen order.
-    pub(crate) fn dedup(&mut self) {
-        for ids in [
-            &mut self.issues,
-            &mut self.links,
-            &mut self.comments,
-            &mut self.inbox,
-            &mut self.releases,
-            &mut self.tags,
-            &mut self.milestones,
-            &mut self.release_comparisons,
-            &mut self.release_notes,
-            &mut self.actions_workflows,
-            &mut self.actions_runs,
-            &mut self.actions_commands,
-            &mut self.actions_transitions,
-            &mut self.pull_requests,
-            &mut self.pard_projects,
-            &mut self.planning,
-            &mut self.project_sync,
-        ] {
-            let mut seen = std::collections::HashSet::new();
-            ids.retain(|id| seen.insert(id.clone()));
-        }
-        let mut seen = std::collections::HashSet::new();
-        self.created.retain(|c| seen.insert(c.temporary_id.clone()));
-        let mut seen = std::collections::HashSet::new();
-        self.created_releases
-            .retain(|c| seen.insert(c.temporary_id.clone()));
-    }
-
-    pub(crate) fn extend(&mut self, other: Changed) {
-        self.issues.extend(other.issues);
-        self.links.extend(other.links);
-        self.comments.extend(other.comments);
-        self.inbox.extend(other.inbox);
-        self.pull_requests.extend(other.pull_requests);
-        self.created.extend(other.created);
-        self.releases.extend(other.releases);
-        self.tags.extend(other.tags);
-        self.milestones.extend(other.milestones);
-        self.release_comparisons.extend(other.release_comparisons);
-        self.release_notes.extend(other.release_notes);
-        self.created_releases.extend(other.created_releases);
-        self.release_transitions.extend(other.release_transitions);
-        self.actions_workflows.extend(other.actions_workflows);
-        self.actions_runs.extend(other.actions_runs);
-        self.actions_commands.extend(other.actions_commands);
-        self.actions_transitions.extend(other.actions_transitions);
-        self.planning.extend(other.planning);
-        self.pard_projects.extend(other.pard_projects);
-        self.project_sync.extend(other.project_sync);
-    }
 }
 
 /// When a copy from GitHub replaces the stored row.
@@ -1085,6 +1035,119 @@ mod tests {
         assert_eq!(
             load_cursor(&storage.cache, "issues", "a/c".into()).unwrap(),
             Cursor::default()
+        );
+    }
+}
+
+#[cfg(test)]
+mod changed_tests {
+    use super::*;
+
+    /// One id, named after its entity, in every id list.
+    fn one_id_in_every_list() -> Changed {
+        let mut changed = Changed::default();
+        for (entity, ids) in changed.lists_mut() {
+            ids.push(format!("{entity:?}"));
+        }
+        changed
+    }
+
+    #[test]
+    fn every_id_list_is_named_once_by_the_table_and_reaches_all_four_methods() {
+        let lists: Vec<Entity> = Changed::default().lists().map(|(e, _)| e).collect();
+        assert_eq!(lists.len(), 17, "one list per entity");
+        let distinct: std::collections::HashSet<Entity> = lists.iter().copied().collect();
+        assert_eq!(distinct.len(), lists.len(), "no entity has two lists");
+
+        // by_entity: each list comes out under its own entity, with its id.
+        let full = one_id_in_every_list();
+        let named: Vec<(Entity, Vec<String>)> = full
+            .by_entity()
+            .map(|(entity, ids)| (entity, ids.to_vec()))
+            .collect();
+        assert_eq!(named.len(), lists.len());
+        for (entity, ids) in &named {
+            assert_eq!(ids, &vec![format!("{entity:?}")]);
+        }
+        assert!(Changed::default().by_entity().next().is_none());
+
+        // is_empty: an id in any one list is a change.
+        assert!(Changed::default().is_empty());
+        for index in 0..lists.len() {
+            let mut only_one = Changed::default();
+            only_one
+                .lists_mut()
+                .nth(index)
+                .map(|(_, ids)| ids.push("x".into()));
+            assert!(!only_one.is_empty(), "{:?} alone is a change", lists[index]);
+        }
+
+        // dedup: a repeated id stays once, in every list.
+        let mut twice = one_id_in_every_list();
+        twice.extend(one_id_in_every_list());
+        twice.dedup();
+        assert_eq!(twice, one_id_in_every_list());
+
+        // extend: every list takes the other's ids, after its own.
+        let mut both = one_id_in_every_list();
+        both.extend(one_id_in_every_list());
+        for (entity, ids) in both.lists() {
+            assert_eq!(ids.len(), 2, "{entity:?} took the other's id");
+        }
+    }
+
+    #[test]
+    fn the_typed_lists_count_as_changes_and_are_extended_and_deduplicated() {
+        let created = Created {
+            temporary_id: "new-1".into(),
+            node_id: "I_1".into(),
+        };
+        let draft = crate::releases::ReleaseCreated {
+            temporary_id: "draft-1".into(),
+            node_id: "RE_1".into(),
+            database_id: 1,
+        };
+        let transition = crate::releases::ReleaseTransition::DraftCreated {
+            release_id: "RE_1".into(),
+            repo: RepoRef::new("kuxyy", "pard"),
+            tag_name: "v1".into(),
+            name: "One".into(),
+            at: "2026-12-10T10:00:00Z".into(),
+        };
+        let typed = || Changed {
+            created: vec![created.clone()],
+            created_releases: vec![draft.clone()],
+            release_transitions: vec![transition.clone()],
+            ..Changed::default()
+        };
+        for alone in [
+            Changed {
+                created: vec![created.clone()],
+                ..Changed::default()
+            },
+            Changed {
+                created_releases: vec![draft.clone()],
+                ..Changed::default()
+            },
+            Changed {
+                release_transitions: vec![transition.clone()],
+                ..Changed::default()
+            },
+        ] {
+            assert!(!alone.is_empty());
+        }
+        let mut both = typed();
+        both.extend(typed());
+        assert_eq!(both.created.len(), 2);
+        assert_eq!(both.created_releases.len(), 2);
+        assert_eq!(both.release_transitions.len(), 2);
+        both.dedup();
+        assert_eq!(both.created.len(), 1);
+        assert_eq!(both.created_releases.len(), 1);
+        assert_eq!(
+            both.release_transitions.len(),
+            2,
+            "a transition is not deduplicated: two are two events"
         );
     }
 }
