@@ -60,6 +60,19 @@ pub enum CopyError {
     Queue(#[from] ActionError),
 }
 
+impl CopyError {
+    /// A stable name for the reason, for the UI to branch on.
+    pub fn code(&self) -> &'static str {
+        match self {
+            CopyError::NeedsPermission => "needs-permission",
+            CopyError::Github(GithubError::RateLimited { .. }) => "rate-limited",
+            CopyError::Github(_) => "github",
+            CopyError::Db(_) => "storage",
+            CopyError::Queue(_) => "queue",
+        }
+    }
+}
+
 /// What a copy queued.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CopyOutcome {

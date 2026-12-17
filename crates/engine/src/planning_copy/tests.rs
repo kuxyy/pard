@@ -739,3 +739,30 @@ async fn an_iteration_goes_to_the_milestone_of_the_same_title_in_the_issues_repo
         ))
     );
 }
+
+#[test]
+fn every_error_has_a_stable_code() {
+    let code = |e: CopyError| e.code();
+    assert_eq!(code(CopyError::NeedsPermission), "needs-permission");
+    assert_eq!(
+        code(CopyError::Github(GithubError::RateLimited {
+            retry_after_secs: None,
+            reset_at: None
+        })),
+        "rate-limited"
+    );
+    assert_eq!(
+        code(CopyError::Github(GithubError::Network("x".into()))),
+        "github"
+    );
+    assert_eq!(
+        code(CopyError::Db(crate::DbError::Sqlite(
+            rusqlite::Error::QueryReturnedNoRows
+        ))),
+        "storage"
+    );
+    assert_eq!(
+        code(CopyError::Queue(crate::ActionError::EmptyTitle)),
+        "queue"
+    );
+}

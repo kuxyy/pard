@@ -9,6 +9,7 @@ mod keychain;
 mod links;
 mod pard_projects;
 mod planning;
+mod planning_copy;
 mod project_sync;
 mod projects;
 mod prs;
@@ -1026,6 +1027,8 @@ pub struct App {
     /// Projects whose Workflows page on github.com was opened: read when the window is focused
     /// again (Issue #35).
     workflows_opened: projects::WorkflowsOpened,
+    /// Set to stop the wait for the permission to read Projects (`planning_copy`).
+    project_access: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl App {
@@ -1705,6 +1708,11 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             edit_issue,
             set_issue_state,
             planning::set_issue_planning,
+            planning_copy::copyable_projects,
+            planning_copy::preview_planning_copy,
+            planning_copy::copy_planning,
+            planning_copy::allow_project_access,
+            planning_copy::cancel_project_access,
             change_issue_labels,
             change_issue_assignees,
             repo_issue_options,
@@ -1849,6 +1857,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 focused: AtomicBool::new(true),
                 wake: Notify::new(),
                 workflows_opened: projects::WorkflowsOpened::default(),
+                project_access: Mutex::new(None),
             });
             tauri::async_runtime::spawn(run_loop(app.handle().clone()));
             Ok(())
