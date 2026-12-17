@@ -773,6 +773,44 @@ mod tests {
         }
     }
 
+    /// GitHub can answer a repository partly: its object is there, an error names a field under
+    /// its alias. What it half-said is not stored: the repository is left out like any other.
+    #[test]
+    fn a_repository_answered_partly_is_left_out_whole() {
+        let body = r#"{"data":{
+          "r0":{"planningStatuses":{"nodes":[]},"issueFields":{"nodes":[]}},
+          "r1":{"planningStatuses":{"nodes":[{"id":"IS_1","name":"Backlog","category":{"key":"backlog"}}]},
+                "issueFields":null},
+          "rateLimit":{"cost":1}},
+          "errors":[{"type":"FORBIDDEN","path":["r1","issueFields"],"message":"no access"}]}"#;
+        let repos = [RepoRef::new("a", "x"), RepoRef::new("b", "y")];
+
+        let parsed = parse_definitions(body, &repos).unwrap();
+
+        assert_eq!(parsed.value.len(), 1);
+        assert_eq!(parsed.value[0].repo, repos[0]);
+    }
+
+    /// An answer that is not GraphQL, or that does not say what it cost, is an error, not an
+    /// empty list of definitions.
+    #[test]
+    fn an_answer_that_is_not_readable_is_an_error() {
+        let repos = [RepoRef::new("a", "x")];
+        for body in [
+            "not json",
+            r#"{"data":{"r0":{"planningStatuses":{"nodes":[]},"issueFields":{"nodes":[]}}}}"#,
+            r#"{"data":{"r0":{"planningStatuses":{"nodes":[]},"issueFields":{"nodes":[]}},"rateLimit":"free"}}"#,
+        ] {
+            assert!(
+                matches!(
+                    parse_definitions(body, &repos),
+                    Err(GithubError::Unexpected(_))
+                ),
+                "{body}"
+            );
+        }
+    }
+
     /// A rate limit, an error that names no alias and an answer without data are not about one
     /// repository: they fail the whole read.
     #[test]

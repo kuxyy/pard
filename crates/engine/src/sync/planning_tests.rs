@@ -757,3 +757,34 @@ async fn a_cache_error_while_looking_for_unknown_options_fails_the_issues_read()
         advanced.failed
     );
 }
+
+/// A confirmed answer that no build could read is an error on open, not a silent loss.
+#[tokio::test]
+async fn an_unreadable_stored_answer_fails_the_open() {
+    let w = world(1, 0).await;
+    let World {
+        dir,
+        github,
+        clock,
+        engine,
+    } = w;
+    drop(engine);
+    leave_in_state_db(
+        &dir,
+        "confirmed",
+        r#"{"kind":"set_issue_text","issue_id":"I_r0_1","field":"title","target":"x","base":"y"}"#,
+        Some("{\"nothing\": true}"),
+    );
+
+    let opened = Engine::open(
+        Config {
+            data_dir: dir.path().to_path_buf(),
+        },
+        Deps {
+            github: github.clone(),
+            clock: clock.clone(),
+        },
+    );
+
+    assert!(opened.is_err());
+}
