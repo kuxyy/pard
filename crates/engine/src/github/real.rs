@@ -21,6 +21,7 @@ mod files;
 pub(crate) mod issue_fields;
 mod notifications;
 mod planning;
+mod project_copy;
 mod project_writes;
 mod prs;
 mod releases;
@@ -42,6 +43,7 @@ use super::{
     RateResource, Usage, Viewer, links_batch_usage,
 };
 use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
+use super::{CopyAnswer, CopyQuery, CopyableProjects};
 use super::{
     CreatedProject, CreatedProjectQuery, DeleteRefRequest, FieldOptions, MergePrRequest, NewField,
     NewPrReview, NewProject, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
@@ -2511,6 +2513,19 @@ impl Github for RealGithub {
             let answer = self.graphql(AVAILABLE_QUERY, variables).await?;
             read_graphql(&answer, "the viewer", parse_available)
         })
+    }
+
+    fn list_copyable_projects(
+        &self,
+    ) -> BoxFuture<'_, Result<Metered<CopyableProjects>, GithubError>> {
+        Box::pin(self.copyable_projects())
+    }
+
+    fn read_project_for_copy(
+        &self,
+        query: CopyQuery,
+    ) -> BoxFuture<'_, Result<Metered<CopyAnswer>, GithubError>> {
+        Box::pin(self.copy_page(query))
     }
 
     fn list_project_items(

@@ -2,6 +2,7 @@
 //!
 //! Two adapters: the real one (`github::real`, the only module allowed to use the HTTP client) and [`FakeGithub`], which keeps state in memory and counts what each call costs.
 
+pub mod copy;
 pub(crate) mod fake;
 pub mod prs;
 pub mod real;
@@ -17,6 +18,10 @@ pub use releases::{
 use std::future::Future;
 use std::pin::Pin;
 
+pub use copy::{
+    COPY_ITEMS_PER_PAGE, COPY_PAGE_POINTS, CopyAnswer, CopyHead, CopyItem, CopyItemKind, CopyPage,
+    CopyQuery, CopyValue, CopyableProject, CopyableProjects,
+};
 pub use fake::FakeGithub;
 pub use fake::files::HoldPoint;
 pub use prs::{
@@ -754,6 +759,21 @@ pub trait Github: Send + Sync {
         &self,
         after: Option<String>,
     ) -> BoxFuture<'_, Result<Metered<AvailablePage>, GithubError>>;
+
+    /// The Projects the user can copy planning from: their own and their organizations'. GraphQL,
+    /// 1 point. The answer says when the token lacks `project` and `read:project`, as the
+    /// `X-OAuth-Scopes` header of the same answer tells (ADR-0012).
+    fn list_copyable_projects(
+        &self,
+    ) -> BoxFuture<'_, Result<Metered<CopyableProjects>, GithubError>>;
+
+    /// One page of a Project's items with their field values, for the planning copy. GraphQL,
+    /// [`COPY_PAGE_POINTS`] per page of [`COPY_ITEMS_PER_PAGE`]. The first page (no `after`) also
+    /// names the Project and its fields.
+    fn read_project_for_copy(
+        &self,
+        query: CopyQuery,
+    ) -> BoxFuture<'_, Result<Metered<CopyAnswer>, GithubError>>;
 
     /// One page of a repository's open issues with their sub-issues and dependencies.
     fn list_issue_links(

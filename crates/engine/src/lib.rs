@@ -16,6 +16,7 @@ mod mapping;
 pub mod model;
 pub mod pard_projects;
 pub mod planning;
+pub mod planning_copy;
 pub mod project_sync;
 pub mod prs;
 pub mod releases;
@@ -277,6 +278,8 @@ pub struct Engine {
     /// When the user last saved, deleted or reordered a pard project here: project sync sends
     /// about the settle time of project sync after it.
     project_changed_at: Arc<AtomicI64>,
+    /// The Projects the planning copy read, kept in memory only (`planning_copy`).
+    copy_reads: planning_copy::CopyReads,
 }
 
 impl Engine {
@@ -316,6 +319,7 @@ impl Engine {
             release_demands: sync::releases::ReleaseDemands::default(),
             actions_demands: actions::sync::ActionsDemandHub::default(),
             project_changed_at,
+            copy_reads: planning_copy::CopyReads::default(),
         })
     }
 

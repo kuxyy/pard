@@ -15,11 +15,14 @@ use super::{
     Usage, Viewer,
 };
 use super::{
+    CopyAnswer, CopyQuery, CopyableProjects, FileQuery, FileRead, FileWrite, FileWritten,
+    RepoAccess,
+};
+use super::{
     CreatedProject, CreatedProjectQuery, DeleteRefRequest, FieldOptions, MergePrRequest, NewField,
     NewPrReview, NewProject, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
     PullRequestsQuery, ReadmeChange, RepositoryLink, SubmittedPrReview,
 };
-use super::{FileQuery, FileRead, FileWrite, FileWritten, RepoAccess};
 use crate::clock::Clock;
 use crate::model::{
     Assignee, Comment, IssueState, Label, ProjectField, RemoteIssue, RemoteIssueLinks,
@@ -27,6 +30,7 @@ use crate::model::{
 };
 
 pub mod actions;
+mod copy;
 pub mod files;
 mod notifications;
 pub mod planning;
@@ -105,6 +109,8 @@ struct State {
     planning_writes: Vec<crate::github::IssuePlanningChange>,
     /// How many mutations each `batch_issue_writes` call carried.
     issue_batch_sizes: Vec<usize>,
+    /// Projects the planning copy reads (`fake::copy`).
+    copy: copy::FakeCopy,
     /// Project writes (`fake::projects`).
     project_writes: projects::ProjectWrites,
     /// Notification threads (`fake::notifications`).
@@ -981,6 +987,19 @@ impl Github for FakeGithub {
                 usage,
             })
         })
+    }
+
+    fn list_copyable_projects(
+        &self,
+    ) -> BoxFuture<'_, Result<Metered<CopyableProjects>, GithubError>> {
+        Box::pin(async move { self.copyable_projects() })
+    }
+
+    fn read_project_for_copy(
+        &self,
+        query: CopyQuery,
+    ) -> BoxFuture<'_, Result<Metered<CopyAnswer>, GithubError>> {
+        Box::pin(async move { self.copy_page(&query) })
     }
 
     fn list_project_items(
