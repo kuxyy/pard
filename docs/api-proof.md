@@ -299,3 +299,20 @@ Consequences for issue #31:
 - **Project layout refresh:** probe both `GET …/projectsV2/{n}` (items + `title`, parsing `"title"` directly from the `200` JSON at 0 GraphQL cost) and `GET …/projectsV2/{n}/fields` (`Fields` + `options`) with `If-None-Match` on the short **25 s focused / 5 min background** interval (free `304` when idle), and keep a slow workflow-only GraphQL layout fallback (60 min focused / 6 h background), cutting idle layout spend from `6 / 1` to **`1 / 0`** GraphQL points/h per Project while detecting both `Fields` and `title` edits within 30 s. Issue #35 replaced that per-Project fallback with one batched `nodes(ids:)` workflows-only query across every chosen Project (1 GraphQL point, 10 min focused / 60 min background), also run at once on focus return from a Project's Workflows page and from Sources ([polling.md](polling.md)).
 - **Links (`list_issue_links`):** batch chosen repositories with open issues into aliased GraphQL queries sized to each repository's cached open-issue count (paging follow-up cursors if `hasNextPage` is true), cutting 10×20-issue idle spend from `120 / 20` to **`24 / 4`** GraphQL points/h.
 - **Large `/releases`, `/tags`, `/milestones` lists (>100 items):** keep per-page `ETag`s whenever the last page has `< 100` items (dropping ETags only on exact multiples of 100), making multi-page lists free (`304`) when idle without risking `422` on trailing empty pages.
+
+## Native issue planning
+
+Groundwork for the [ADR-0012](adr/0012-issue-carries-its-own-planning.md) draft. Done on 2026-12-16 with `scripts/proof/native-issue-planning.sh`, run once in `kuxyy/pard` (public, personal account) with the token of `gh` (`gist`, `read:org`, `repo`, `workflow`; no `project`). The script created one issue, one milestone and two labels and deleted them. The status was also changed on test issue #1 and put back to Backlog.
+
+| Question | Answer |
+|---|---|
+| Is the status there without a Project? | Yes. REST issues carry `status { id, name, category }`, GraphQL has `Issue.status`, and `GET /repos/{o}/{r}/planning-statuses` lists Draft, Backlog, Todo, In progress, In review, Done, Not planned and Duplicate. The status API is in public preview. |
+| What status does an issue get when its creator sets none? | Backlog, already in the create's response. |
+| Can a token with only `repo` access change it? | Yes: `setIssueStatus(input: { issueId, statusId })`, with no `project` scope. The response carries the status, labels, milestone and the new `updatedAt`. |
+| Does the issues read notice a status, label or milestone change? | Yes. Each one moved `updated_at`, and the `If-None-Match` probe went from `304` to `200`. `since` missed a status change 1 s after it and showed it about 5 s after. |
+| And when a milestone's date moves? | The issue's `updated_at` does **not** move, so `since` cannot bring it. Milestones need their own read. The probe answered `200` in this run. |
+| Can the server filter by label and by milestone? | Yes, both filters returned exactly the created issue. |
+| What does one read of everything cost? | 2 GraphQL points for `issues(first: 100)` with status, milestone, 20 labels and 25 field values each. |
+| Can priority be an issue field? | **Not proven.** The repository answered zero issue fields. Listing the account's fields was refused without `read:user`. No value was set. |
+
+Not run: a private or an organization repository, pard's own OAuth token, and setting Done.

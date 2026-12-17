@@ -83,6 +83,10 @@ The integration branch `kuxyy/contracts-m7-m10` brings together PRs, checks, Inb
 
 - Sources rebuilt: a card per section, each source on one line, and a chosen Project's settings in a panel that folds ([design.md](docs/design.md#component-measurements)). Awaits the owner's visual check.
 
+## Planning on the issue itself (draft)
+
+- [ADR-0012](docs/adr/0012-issue-carries-its-own-planning.md) is **Proposed**: GitHub's native issue status instead of GitHub Projects, and pard projects as local groupings. Nothing is implemented; it waits for the owner's decision. Proof in [api-proof.md](docs/api-proof.md#native-issue-planning).
+
 ## Next step
 
 The owner's visual check of the visual foundation in `tauri dev`, then fine-tuning the light themes. After that, exercise the PR, Actions and Releases workflows in the app and use the Inbox and board for a week. See the user checks in each milestone file.
