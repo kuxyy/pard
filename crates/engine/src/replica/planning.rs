@@ -116,17 +116,24 @@ pub(crate) fn read_one(
     .optional()
 }
 
-/// The milestone of `repo` titled `title`: its `node_id` and number. An open one first.
+/// The milestone of `repo` titled `title`, ignoring case: its `node_id`, number and own title. An
+/// open one first.
 pub(crate) fn milestone_titled(
     conn: &Connection,
     repo: &RepoRef,
     title: &str,
-) -> rusqlite::Result<Option<(String, u64)>> {
+) -> rusqlite::Result<Option<(String, u64, String)>> {
     conn.query_row(
-        "SELECT node_id, number FROM milestone WHERE repo = ?1 AND title = ?2
-         ORDER BY state = 'open' DESC LIMIT 1",
+        "SELECT node_id, number, title FROM milestone WHERE repo = ?1 AND title = ?2 COLLATE NOCASE
+         ORDER BY state = 'open' DESC, title = ?2 DESC LIMIT 1",
         params![repo.full_name(), title],
-        |r| Ok((r.get(0)?, u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0))),
+        |r| {
+            Ok((
+                r.get(0)?,
+                u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                r.get(2)?,
+            ))
+        },
     )
     .optional()
 }

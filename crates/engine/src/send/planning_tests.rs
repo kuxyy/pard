@@ -513,6 +513,37 @@ async fn one_bad_alias_refuses_only_its_issue() {
     );
 }
 
+/// One milestone over two repositories that spell it differently is one choice on screen, so it
+/// is one here too; each issue gets its own repository's.
+#[tokio::test]
+async fn a_milestone_is_found_in_each_repository_whatever_its_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    let clock = Arc::new(FakeClock::at(START));
+    github.set_clock(clock.clone());
+    let (one, two) = (RepoRef::new("alice", "x"), RepoRef::new("bob", "y"));
+    github.put_milestone(milestone(&one, 1, "Beta"));
+    github.put_milestone(milestone(&two, 7, "beta"));
+    for (n, repo) in [(1u64, &one), (2, &two)] {
+        let mut i = issue(n, 0);
+        i.repo = repo.clone();
+        github.put_issue(i);
+    }
+    let engine = open(&dir, &github, &clock);
+    set_repos(&engine, vec![one, two]).await;
+
+    change(
+        &engine,
+        &["I_1", "I_2"],
+        PlanningChange::Milestone(Some("Beta".into())),
+    )
+    .unwrap();
+
+    let of = |id: &str| shown(&engine, id).unwrap().planning.milestone.unwrap();
+    assert_eq!((of("I_1").number, of("I_1").title.as_str()), (1, "Beta"));
+    assert_eq!((of("I_2").number, of("I_2").title.as_str()), (7, "beta"));
+}
+
 /// Clearing has nothing to ask of a repository without the field, so it does not stop the others.
 #[tokio::test]
 async fn clearing_skips_an_issue_whose_repository_lacks_the_field() {

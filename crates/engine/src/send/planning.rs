@@ -321,13 +321,13 @@ fn option_target(
 
 fn milestone_target(storage: &Storage, repo: &RepoRef, title: &str) -> Result<Target, ActionError> {
     let (repo_owned, title_owned) = (repo.clone(), title.to_string());
-    let (id, number) = storage
+    let (id, number, name) = storage
         .cache_reader
         .call(move |c| definitions::milestone_titled(c, &repo_owned, &title_owned))?
         .ok_or_else(|| missing(repo, format!("milestone {title}")))?;
     Ok(Target {
         id,
-        name: title.to_string(),
+        name,
         category: None,
         number: Some(number),
     })
