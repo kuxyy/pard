@@ -34,6 +34,8 @@ interface Props {
   onSaved: (sources: SourcesView) => void;
   /** Null on the first run, when there is nothing to go back to. */
   onBack: (() => void) | null;
+  /** Opens the copy of a GitHub Project's planning; offered only once repositories are saved. */
+  onCopy?: (() => void) | undefined;
 }
 
 /**
@@ -43,7 +45,7 @@ interface Props {
  * saves, `/` searches and Esc goes back (or leaves the search). Saving keeps the GitHub Projects
  * the sources already had, which the engine still reads, without showing them.
  */
-export function Sources({ initial, viewer, pardProjects, onSaved, onBack }: Props) {
+export function Sources({ initial, viewer, pardProjects, onSaved, onBack, onCopy }: Props) {
   const [load, setLoad] = useState<Load>({ name: "loading" });
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => chosenKeys(initial));
   const [query, setQuery] = useState("");
@@ -200,6 +202,11 @@ export function Sources({ initial, viewer, pardProjects, onSaved, onBack }: Prop
           </span>
         )}
         <span className="spacer" />
+        {onBack !== null && onCopy !== undefined && (
+          <button type="button" className="button tertiary" onClick={onCopy}>
+            Copy from a GitHub Project
+          </button>
+        )}
         {onBack && (
           <Tooltip label="Back" keys={chips("sources.back")}>
             {(trigger) => (
