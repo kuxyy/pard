@@ -2,7 +2,7 @@
 
 Session summary: current milestone, what is in progress, next step. The official status lives in the GitHub issues; milestones live in the [roadmap](docs/roadmap/README.md). Whoever closes the session updates this file.
 
-Updated on 2026-12-16.
+Updated on 2026-12-17.
 
 ## Current milestone
 
@@ -17,17 +17,17 @@ The integration branch is `kuxyy/project-scope-2`, local only. It holds the Sour
 | Branch | Slice |
 |---|---|
 | `kuxyy/planning-engine` | 1. Planning in the engine |
-| `kuxyy/project-screens` | 4, first half. Sidebar, project editor, Sources as a list of repositories |
+| `kuxyy/project-sync` | 7. Sync through a private repository, engine and IPC |
 
-Merged: slice 2 (projects in the engine) and slice 3 (pull request state, centered pills).
+Merged: slice 2 (projects in the engine) and slice 3 (pull request state, centered pills) and the first half of slice 4 (sidebar, project editor, Sources as a list of repositories).
 
 ## Next step
 
-Audit and merge these two, then the other half of slice 4: status, priority, cycle and new issue on the native planning.
+Audit and merge these two, then the other half of slice 4: status, priority, estimate, milestone and new issue on the native planning. After that, slices 5 and 6, an architecture review, the new sign-in screen (`kuxyy/login-page`), and the pull request (the owner authorized its merge once green, 2026-12-17).
 
 ## Waiting for the owner
 
-- A look at the Sources redesign, the sidebar and the light themes in `tauri dev`.
+- A look at the projects, Sources, the sidebar and the light themes in `tauri dev`.
 - A week of daily use of the board and the Inbox, and the live checks of pull requests, Actions and releases.
 
 ## Notes for the next session
