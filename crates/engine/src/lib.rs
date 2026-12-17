@@ -879,15 +879,25 @@ impl Engine {
         // Fulfill on-demand release comparisons and generate-notes requests inside `advance`
         // (shared contract: only `advance` performs network work).
         if self.release_demands.has_pending() {
-            let (demand_usage, demand_changed) = self
+            let holds = scheduler.holds(self.clock.now());
+            let fulfilled = self
                 .release_demands
-                .fulfill(self.github.as_ref(), &self.storage, self.clock.as_ref())
+                .fulfill(
+                    self.github.as_ref(),
+                    &self.storage,
+                    self.clock.as_ref(),
+                    &holds,
+                )
                 .await;
-            if demand_usage != Usage::NONE {
-                scheduler.record(&self.storage.cache, demand_usage);
-                advanced.spent = advanced.spent.plus(demand_usage);
+            scheduler.hold(&fulfilled.limited);
+            if fulfilled.usage != Usage::NONE {
+                scheduler.record(&self.storage.cache, fulfilled.usage);
+                advanced.spent = advanced.spent.plus(fulfilled.usage);
             }
-            advanced.changed.extend(demand_changed);
+            advanced.changed.extend(fulfilled.changed);
+            advanced.next_wake = fulfilled
+                .wake
+                .map_or(advanced.next_wake, |wake| advanced.next_wake.min(wake));
         }
         if !advanced.changed.comments.is_empty() {
             // A lost post the read just brought is settled now, not at its lookup, so it
@@ -906,20 +916,24 @@ impl Engine {
         changed.extend(advanced.changed);
         if self.actions_demands.has_pending() {
             let now = self.clock.now();
-            let (demand_usage, demand_changed) = self
+            let fulfilled = self
                 .actions_demands
                 .fulfill_pending(
                     self.github.as_ref(),
                     &self.storage,
                     now,
-                    rest_held_until(self.github.as_ref(), now),
+                    &scheduler.holds(now),
                 )
                 .await;
+            scheduler.hold(&fulfilled.limited);
             // Recorded even when nothing was spent (a 304, an error): the rate-limit readings
             // these reads brought reach the Budget either way.
-            scheduler.record(&self.storage.cache, demand_usage);
-            advanced.spent = advanced.spent.plus(demand_usage);
-            changed.extend(demand_changed);
+            scheduler.record(&self.storage.cache, fulfilled.usage);
+            advanced.spent = advanced.spent.plus(fulfilled.usage);
+            changed.extend(fulfilled.changed);
+            advanced.next_wake = fulfilled
+                .wake
+                .map_or(advanced.next_wake, |wake| advanced.next_wake.min(wake));
         }
         // M10 → M8: release drafts seen by a read or confirmed by a write raise their Inbox alert;
         // a publication or deletion retires it.
@@ -1424,18 +1438,6 @@ fn save_sources(state: &db::Writer, sources: &Sources) -> Result<(), DbError> {
         }
         tx.commit()
     })
-}
-
-/// Until when the REST rate limit holds on-demand reads: the last reading says nothing is left
-/// before its reset. The scheduled Readers wait on the same reading in the Budget.
-fn rest_held_until(github: &dyn Github, now: Timestamp) -> Option<Timestamp> {
-    github
-        .rate_limits()
-        .into_iter()
-        .filter(|r| r.resource == github::RateResource::Rest)
-        .filter(|r| r.remaining == 0 && r.reset_at > now)
-        .map(|r| r.reset_at)
-        .max()
 }
 
 #[cfg(test)]

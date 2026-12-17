@@ -23,7 +23,7 @@ use crate::model::RepoRef;
 use crate::prs::{CollectionLoadState, PrDetailCollection, PrDetailDemand};
 use crate::replica::{self, Changed};
 
-use super::budget::{self, Budget, MINUTE_MS};
+use super::budget::{self, Budget, Holds};
 use super::{
     OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, planning, prs, releases,
 };
@@ -284,8 +284,8 @@ pub(crate) struct Scheduler {
     pr_detail_demands: VecDeque<PrDetailDemand>,
     /// Per-(pr_id, collection) load state exposed to the UI.
     pr_detail_states: HashMap<(String, PrDetailCollection), CollectionLoadState>,
-    /// Until when detail reads wait after one hit a GraphQL rate limit.
-    detail_paused: Option<Timestamp>,
+    /// Until when on-demand reads of a limit wait after one of them hit that limit.
+    demand_paused: Holds,
     /// The Budget's stretch at the start of the current `advance`, for reads that space out
     /// extra requests of their own (the Runs Reader's job reads for stuck runs).
     stretch: i64,
@@ -310,7 +310,7 @@ impl Scheduler {
             visible_pr_ids: HashSet::new(),
             pr_detail_demands: VecDeque::new(),
             pr_detail_states: HashMap::new(),
-            detail_paused: None,
+            demand_paused: Holds::default(),
             stretch: 1,
             project_sync: crate::project_sync::Runtime::new(Arc::default()),
         }
@@ -707,10 +707,7 @@ impl Scheduler {
                     }) = &error
                     {
                         // GitHub: without `retry-after` or a reset to come, wait a minute.
-                        let until = retry_after_secs
-                            .map(|secs| Timestamp(now.0 + secs.max(0) * 1000))
-                            .or(reset_at.filter(|reset| *reset > now))
-                            .unwrap_or(Timestamp(now.0 + MINUTE_MS));
+                        let until = budget::rate_limit_wait(now, *retry_after_secs, *reset_at);
                         self.paused.insert(scope.clone(), until);
                     }
                     advanced.failed.push((scope, error));
@@ -720,7 +717,7 @@ impl Scheduler {
         // Drain on-demand PR detail collection requests during advance (only advance hits network).
         let mut detail_held: Option<Timestamp> = None;
         while let Some(demand) = self.pr_detail_demands.pop_front() {
-            if let Some(until) = self.detail_held_until(now) {
+            if let Some(until) = self.holds(now).of(&[RateResource::Graphql]) {
                 self.pr_detail_demands.push_front(demand);
                 detail_held = Some(until);
                 break;
@@ -775,11 +772,8 @@ impl Scheduler {
                     reset_at,
                 })) => {
                     // GraphQL waits; the demand stays first in line and keeps `Loading`.
-                    let until = retry_after_secs
-                        .map(|secs| Timestamp(now.0 + secs.max(0) * 1000))
-                        .or(reset_at.filter(|reset| *reset > now))
-                        .unwrap_or(Timestamp(now.0 + MINUTE_MS));
-                    self.detail_paused = Some(until);
+                    let until = budget::rate_limit_wait(now, retry_after_secs, reset_at);
+                    self.demand_paused.hold(RateResource::Graphql, until);
                     detail_held = Some(until);
                     self.pr_detail_demands.push_front(demand);
                     advanced.failed.push((
@@ -818,11 +812,27 @@ impl Scheduler {
         advanced
     }
 
-    /// Until when on-demand PR detail reads wait: GraphQL held by the Budget, or a rate limit a
-    /// detail read hit.
-    fn detail_held_until(&self, now: Timestamp) -> Option<Timestamp> {
-        let paused = self.detail_paused.filter(|until| *until > now);
-        paused.max(self.budget.held_until(RateResource::Graphql, now))
+    /// Until when on-demand reads wait, per limit, the same for every hub: the Budget holds it,
+    /// or an on-demand read hit its rate limit.
+    pub(crate) fn holds(&self, now: Timestamp) -> Holds {
+        let mut holds = Holds::default();
+        for resource in RateResource::ALL {
+            let paused = self
+                .demand_paused
+                .of(&[resource])
+                .filter(|until| *until > now);
+            if let Some(until) = paused.max(self.budget.held_until(resource, now)) {
+                holds.hold(resource, until);
+            }
+        }
+        holds
+    }
+
+    /// Keeps the limits that on-demand reads hit, so the next `advance` waits for them too.
+    pub(crate) fn hold(&mut self, limited: &Holds) {
+        for (resource, until) in limited.iter() {
+            self.demand_paused.hold(resource, until);
+        }
     }
 
     /// Counts what a read spent in the Budget, keeps what it changed and honors the

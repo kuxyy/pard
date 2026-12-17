@@ -17,7 +17,7 @@ use crate::db::{Storage, Writer};
 use crate::github::{
     CompareCommitsQuery, Conditional, GenerateNotesInput, Github, GithubError, MILESTONES_PER_PAGE,
     Metered, MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, RELEASES_PER_PAGE,
-    ReleasesPage, ReleasesQuery, TAGS_PER_PAGE, TagsPage, TagsQuery, Usage,
+    RateResource, ReleasesPage, ReleasesQuery, TAGS_PER_PAGE, TagsPage, TagsQuery, Usage,
 };
 use crate::model::RepoRef;
 use crate::releases::{
@@ -27,7 +27,8 @@ use crate::releases::{
 };
 use crate::replica::{self, Changed, Cursor, Newer};
 
-use super::{OnPage, PartialRead, Read, SoFar, SyncError};
+use super::budget::{Holds, rate_limit_wait};
+use super::{Fulfilled, OnPage, PartialRead, Read, SoFar, SyncError};
 
 pub(crate) const RELEASES_READER: &str = "releases";
 pub(crate) const TAGS_READER: &str = "tags";
@@ -313,6 +314,12 @@ pub(crate) async fn read_milestones(
     Ok(result)
 }
 
+/// The limits a comparison spends: the compare and the per-commit pull request reads are REST,
+/// and the issues the pull requests close are GraphQL (`github/real/releases.rs`).
+const COMPARISON_SPENDS: [RateResource; 2] = [RateResource::Rest, RateResource::Graphql];
+/// The limit a generate-notes request spends: one REST call.
+const NOTES_SPENDS: [RateResource; 1] = [RateResource::Rest];
+
 /// In-memory demand state for release comparisons and generated notes, shared between the facade
 /// (non-blocking request registration) and `advance` (network execution).
 #[derive(Debug, Default)]
@@ -491,23 +498,30 @@ impl ReleaseDemands {
         inner.pending_comparison.is_some() || inner.pending_notes.is_some()
     }
 
-    /// Runs any pending comparison or generate-notes demand inside `advance`.
+    /// Runs any pending comparison or generate-notes demand inside `advance`, unless `holds`
+    /// says the limits it spends are held: then it stays pending, its state `Loading`. A read
+    /// that answers a rate limit waits the same way instead of failing.
     pub(crate) async fn fulfill(
         &self,
         github: &dyn Github,
         storage: &Storage,
         clock: &dyn Clock,
-    ) -> (Usage, Changed) {
+        holds: &Holds,
+    ) -> Fulfilled {
+        let now = clock.now();
         let mut usage = Usage::NONE;
         let mut changed = Changed::default();
+        let mut limited = Holds::default();
 
         // 1. Comparison demand
-        let comp_req = {
-            let mut inner = self
-                .inner
+        let comp_req = if holds.of(&COMPARISON_SPENDS).is_some() {
+            None
+        } else {
+            self.inner
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inner.pending_comparison.take()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pending_comparison
+                .take()
         };
         if let Some((gen_id, req)) = comp_req {
             let key = req.key();
@@ -637,6 +651,24 @@ impl ReleaseDemands {
                         changed.release_comparisons.push(cache_key);
                     }
                 }
+                Err(GithubError::RateLimited {
+                    retry_after_secs,
+                    reset_at,
+                }) => {
+                    // The compare call is REST. The demand waits, `Loading`, unless a newer
+                    // comparison was asked for meanwhile.
+                    limited.hold(
+                        RateResource::Rest,
+                        rate_limit_wait(now, retry_after_secs, reset_at),
+                    );
+                    let mut inner = self
+                        .inner
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if inner.comparison_gen == gen_id {
+                        inner.pending_comparison = Some((gen_id, req));
+                    }
+                }
                 Err(err) => {
                     let mut inner = self
                         .inner
@@ -656,12 +688,15 @@ impl ReleaseDemands {
         }
 
         // 2. Generate-notes demand
-        let notes_req = {
-            let mut inner = self
-                .inner
+        let notes_req = if holds.of(&NOTES_SPENDS).is_some() || limited.of(&NOTES_SPENDS).is_some()
+        {
+            None
+        } else {
+            self.inner
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inner.pending_notes.take()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pending_notes
+                .take()
         };
         if let Some(req) = notes_req {
             let req_id = req.request_id.clone();
@@ -696,6 +731,16 @@ impl ReleaseDemands {
                             }),
                         });
                     }
+                    Err(GithubError::RateLimited {
+                        retry_after_secs,
+                        reset_at,
+                    }) => {
+                        limited.hold(
+                            RateResource::Rest,
+                            rate_limit_wait(now, retry_after_secs, reset_at),
+                        );
+                        inner.pending_notes = Some(req);
+                    }
                     Err(err) => {
                         inner.notes_state = Some(ReleaseNotesState {
                             request_id: req_id.clone(),
@@ -712,6 +757,29 @@ impl ReleaseDemands {
             }
         }
 
-        (usage, changed)
+        let (comparison_waits, notes_waits) = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                inner.pending_comparison.is_some(),
+                inner.pending_notes.is_some(),
+            )
+        };
+        let held = |spends: &[RateResource]| holds.of(spends).max(limited.of(spends));
+        let wake = [
+            comparison_waits.then(|| held(&COMPARISON_SPENDS)).flatten(),
+            notes_waits.then(|| held(&NOTES_SPENDS)).flatten(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        Fulfilled {
+            usage,
+            changed,
+            limited,
+            wake,
+        }
     }
 }
