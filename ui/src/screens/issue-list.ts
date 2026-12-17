@@ -65,24 +65,13 @@ export interface Filters {
   priority: string | null;
   /** Keeps issues in this cycle; `null` keeps everything, `NO_CYCLE` those without one. */
   cycle: string | null;
-  /** Keeps issues in this Project; `null` keeps all, `NO_PROJECT` those in no chosen Project. */
-  project: string | null;
   /** Keeps issues of this repository (`owner/name`); `null` keeps all. */
   repo: string | null;
 }
 
 export const NO_PRIORITY = "";
 export const NO_CYCLE = "";
-export const NO_PROJECT = "";
-export const NO_FILTERS: Filters = { text: "", label: null, priority: null, cycle: null, project: null, repo: null };
-
-/**
- * The effective Project order for display and editing: when scoped to a single Project, that
- * Project takes precedence so status, priority, cycle and edits target it (ADR-0011).
- */
-export function scopedProjectOrder(projectOrder: readonly string[], projectFilter: string | null): readonly string[] {
-  return projectFilter !== null && projectFilter !== NO_PROJECT ? [projectFilter] : projectOrder;
-}
+export const NO_FILTERS: Filters = { text: "", label: null, priority: null, cycle: null, repo: null };
 
 /**
  * A list row. An issue row carries its group's name and its place among all the issues (from 1),
@@ -183,9 +172,7 @@ export function filterIssues(issues: readonly ListIssue[], filters: Filters): Li
       (filters.label === null || i.issue.labels.some((l) => l.name === filters.label)) &&
       (filters.priority === null || (i.priority ?? NO_PRIORITY) === filters.priority) &&
       (filters.cycle === null || (i.cycle ?? NO_CYCLE) === filters.cycle) &&
-      (filters.repo === null || i.issue.repo === filters.repo) &&
-      (filters.project === null ||
-        (filters.project === NO_PROJECT ? i.projectIds.length === 0 : i.projectIds.includes(filters.project))),
+      (filters.repo === null || i.issue.repo === filters.repo),
   );
 }
 

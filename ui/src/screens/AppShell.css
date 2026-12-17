@@ -343,3 +343,89 @@
     padding: 0 16px;
   }
 }
+
+/*
+ * The Projects section scrolls on its own, so the notices and the utilities below it never move
+ * (the sidebar itself scrolls only in a window too short for everything).
+ */
+.sidebar-projects {
+  flex: 1 1 auto;
+  min-height: calc(3 * var(--size-sidebar-item));
+}
+
+.sidebar-heading-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 4px;
+}
+
+.sidebar-heading-row .sidebar-heading {
+  padding-bottom: 0;
+}
+
+/* A 20 px icon button: smaller than a control, so the heading row keeps its height. */
+.sidebar-add {
+  width: 20px;
+  height: 20px;
+}
+
+.sidebar-project-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.sidebar-project {
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-quiet {
+  color: var(--text-muted);
+}
+
+.sidebar .project-icon {
+  flex: none;
+  width: var(--size-icon-lg);
+  height: var(--size-icon-lg);
+}
+
+.sidebar .project-icon.muted {
+  color: var(--text-faint);
+}
+
+.sidebar-note {
+  margin: 0;
+  padding: 4px 8px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+/* The insertion line of a project being dragged: before this entry, or after the last one. */
+.sidebar-item[data-drop] {
+  position: relative;
+}
+
+.sidebar-item[data-drop="before"]::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  right: 0;
+  left: 0;
+  height: 2px;
+  background: var(--accent);
+}
+
+.sidebar-drop-end {
+  flex: none;
+  height: 2px;
+}
+
+.sidebar-drop-end[data-drop="end"] {
+  background: var(--accent);
+}

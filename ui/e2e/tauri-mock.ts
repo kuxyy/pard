@@ -9,6 +9,11 @@ export function failure(message: string): Failure {
   return { $error: message };
 }
 
+/** A refusal of a pard project command, as the engine sends it: a stable `code` and a message. */
+export function refused(code: string, message: string): { $error: unknown } {
+  return { $error: { code, message } };
+}
+
 /** What the preference, mapping, field and comment commands answer when a test does not say. */
 const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   appearance: { theme: "Pard Dark", ui_font: null, mono_font: null, themes: [] },
@@ -33,6 +38,11 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   post_comment: null,
   edit_comment: true,
   delete_comment: true,
+  // Pard projects (ADR-0013): saved with the id the engine made, deleted and reordered; no labels known.
+  save_pard_project: "pp_made",
+  delete_pard_project: null,
+  reorder_pard_projects: null,
+  repo_issue_options: [],
   // A new Project and a field added to one: queued; the workflows page opened, and the
   // Projects' workflows asked to be read again.
   create_project: null,
@@ -265,6 +275,21 @@ export async function calls(page: Page, cmd: string): Promise<Call[]> {
 }
 
 /** What `snapshot` and `fetch` answer when the cache holds nothing. */
+/** A pard project as `snapshot` and `fetch` return it; a source is `repo` or `[repo, label]`. */
+export function pardProjectView(
+  id: string,
+  name: string,
+  sources: (string | [string, string])[],
+  icon = "Cube",
+) {
+  return {
+    id,
+    name,
+    icon,
+    sources: sources.map((s) => (typeof s === "string" ? { repo: s, label: null } : { repo: s[0], label: s[1] })),
+  };
+}
+
 export const EMPTY_SNAPSHOT = {
   issues: [],
   project_items: [],

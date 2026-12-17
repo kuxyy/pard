@@ -1,21 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
-import { calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, projectView, snap } from "./tauri-mock.ts";
+import { EMPTY_SNAPSHOT, issueView, mockIpc, pardProjectView, snap } from "./tauri-mock.ts";
 import { expectOptions, pickOption } from "./select.ts";
 
-// The Project as the scope of navigation (ADR-0011 decision 9): the sidebar lists the chosen
-// Projects, and each shows its items plus every issue of its linked repositories.
+// The pard project as the scope of navigation (ADR-0013): the sidebar lists the projects, and
+// each shows the issues its sources hold. What the editor and the sidebar do is in projects.spec.ts.
 
-const APP = projectView("PVT_app", "App", {
-  status: [
-    ["Todo", "Todo"],
-    ["Done", "Done"],
-  ],
-  repositories: ["kuxyy/pard", "kuxyy/site"],
-});
-const INFRA = projectView("PVT_infra", "Infra", {
-  status: [["Queued", "Todo"]],
-  repositories: ["acme/infra"],
-});
+const APP = pardProjectView("pp_app", "App", ["kuxyy/pard", "kuxyy/site"]);
+const INFRA = pardProjectView("pp_infra", "Infra", ["acme/infra"]);
 
 const issueIn = (number: number, repo: string, title: string) => ({ ...issueView(number, title), repo });
 
@@ -26,28 +17,16 @@ const SNAPSHOT = {
     { ...issueView(2, "Old closed task"), state: "Closed" },
     issueIn(3, "acme/infra", "Rotate the runners"),
     issueIn(4, "kuxyy/site", "Publish the site"),
-    issueIn(5, "acme/stray", "Borrowed from elsewhere"),
-    issueIn(6, "acme/stray", "In no Project"),
+    issueIn(6, "acme/docs", "In no project"),
   ],
-  project_items: [
-    itemView(1, "PVT_app", { Status: "Todo" }),
-    itemView(3, "PVT_infra", { Status: "Queued" }),
-    itemView(5, "PVT_app", { Status: "Done" }),
-  ],
-  projects: [APP, INFRA],
+  pard_projects: [APP, INFRA],
 };
 
 async function start(page: Page) {
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
-    sources: {
-      repos: ["kuxyy/pard"],
-      projects: [
-        { id: APP.id, title: APP.title },
-        { id: INFRA.id, title: INFRA.title },
-      ],
-    },
+    sources: { repos: ["kuxyy/pard", "kuxyy/site", "acme/infra", "acme/docs"], projects: [] },
     available_sources: { repos: [], projects: [] },
     snapshot: SNAPSHOT,
     fetch: EMPTY_SNAPSHOT,
@@ -57,7 +36,7 @@ async function start(page: Page) {
 }
 
 const sidebar = (page: Page) => page.locator(".sidebar");
-const entry = (page: Page, name: string) => sidebar(page).getByRole("button", { name, exact: true });
+const entry = (page: Page, name: string) => sidebar(page).getByRole("button", { name: new RegExp(`^${name}( \\d+)?$`) });
 const current = (page: Page) => sidebar(page).locator('[aria-current="page"]');
 const title = (page: Page) => page.getByRole("heading", { level: 1 });
 const list = (page: Page) => page.getByRole("listbox", { name: "Issues" });
@@ -66,24 +45,21 @@ const board = (page: Page) => page.getByRole("listbox", { name: "Issues board" }
 const shown = (page: Page, rows: string) =>
   page.locator(rows).evaluateAll((all) => all.map((row) => row.getAttribute("data-key") ?? "").sort());
 
-const APP_KEYS = ["acme/stray#5", "kuxyy/pard#1", "kuxyy/pard#2", "kuxyy/site#4"];
-const ALL_KEYS = [...APP_KEYS, "acme/infra#3", "acme/stray#6"].sort();
+const APP_KEYS = ["kuxyy/pard#1", "kuxyy/pard#2", "kuxyy/site#4"];
+const ALL_KEYS = [...APP_KEYS, "acme/infra#3", "acme/docs#6"].sort();
 
-test("the sidebar lists the Projects, and clicking one scopes the list and the board", async ({ page }) => {
+test("the sidebar lists the projects, and clicking one scopes the list and the board", async ({ page }) => {
   await start(page);
-  await expect(sidebar(page).getByRole("navigation", { name: "Projects" }).getByRole("button")).toHaveText([
+  await expect(sidebar(page).getByRole("navigation", { name: "Projects" }).locator(".sidebar-label")).toHaveText([
     "App",
     "Infra",
+    "Not in a project",
   ]);
-  // The app starts in the first chosen Project: its items and its repositories' issues.
+  // The app starts in the first project.
   await expect(current(page)).toHaveText("App");
   await expect(title(page)).toHaveText("App");
   await expect.poll(() => shown(page, ".issue-row")).toEqual(APP_KEYS);
-  await expect(page.getByRole("combobox", { name: "Filter by project" })).toHaveCount(0);
-  // Every row is in the open Project: no row repeats its name.
-  await expect(page.locator(".issue-row .row-project")).toHaveCount(0);
   await snap(page, "test-results/scope-project-list.png");
-  await snap(page, "test-results/scope-sidebar.png");
 
   await entry(page, "Infra").click();
   await expect(current(page)).toHaveText("Infra");
@@ -98,7 +74,6 @@ test("the sidebar lists the Projects, and clicking one scopes the list and the b
   await entry(page, "App").click();
   await expect(board(page)).toBeVisible();
   await expect.poll(() => shown(page, ".board-card")).toEqual(APP_KEYS);
-  await expect(page.locator(".board-col", { hasText: "Queued" })).toHaveCount(0);
   await page.keyboard.press("g");
   await page.keyboard.press("l");
   await expect(list(page)).toBeVisible();
@@ -118,41 +93,37 @@ test("All issues shows everything, and switching scope drops the filters and the
   await expect.poll(() => shown(page, ".issue-row")).toEqual(ALL_KEYS);
   await expect(page.getByRole("searchbox", { name: "Filter by title" })).toHaveValue("");
   await expect(page.locator(".selection-count")).toHaveCount(0);
-  await expect(page.getByRole("combobox", { name: "Filter by project" })).toBeVisible();
-  await expect(page.getByRole("combobox", { name: "Filter by repository" })).toHaveCount(0);
-  // Across Projects, a row names its Project again.
-  await expect(page.locator(".issue-row .row-project").first()).toBeVisible();
+  // No filter by project anymore: the sidebar is where projects are chosen.
+  await expect(page.getByRole("combobox", { name: "Filter by project" })).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Filter by repository" })).toBeVisible();
 });
 
-test("a Project of several repositories filters by repository", async ({ page }) => {
+test("Not in a project shows the issues no project holds", async ({ page }) => {
+  await start(page);
+  await entry(page, "Not in a project").click();
+  await expect(title(page)).toHaveText("Not in a project");
+  await expect.poll(() => shown(page, ".issue-row")).toEqual(["acme/docs#6"]);
+});
+
+test("a project of several repositories filters by repository", async ({ page }) => {
   await start(page);
   const filter = page.getByRole("combobox", { name: "Filter by repository" });
   await expectOptions(filter, ["All repositories", "kuxyy/pard", "kuxyy/site"]);
   await pickOption(filter, "kuxyy/site");
   await expect.poll(() => shown(page, ".issue-row")).toEqual(["kuxyy/site#4"]);
-  // A Project of one repository has no such filter.
+  // A project of one repository has no such filter.
   await entry(page, "Infra").click();
   await expect(filter).toHaveCount(0);
 });
 
-test("S on an issue of a linked repository with no item says it is not in the Project yet", async ({ page }) => {
-  await start(page);
-  await list(page).locator('[data-key="kuxyy/site#4"]').click();
-  await page.keyboard.press("s");
-  await expect(page.locator(".field-note")).toHaveText(
-    "kuxyy/site#4 is not in this Project yet, so it has no status to set.",
-  );
-  expect(await calls(page, "set_issue_field")).toHaveLength(0);
-});
-
-test("the palette opens a Project and All issues", async ({ page }) => {
+test("the palette opens a project and All issues", async ({ page }) => {
   await start(page);
   const run = async (command: string) => {
     await page.keyboard.press("Control+k");
     await page.getByRole("combobox", { name: "Search commands" }).fill(command);
     await page.keyboard.press("Enter");
   };
-  await run("Open Project: Infra");
+  await run("Go to Infra");
   await expect(current(page)).toHaveText("Infra");
   await expect.poll(() => shown(page, ".issue-row")).toEqual(["acme/infra#3"]);
   await run("Open All issues");
@@ -160,7 +131,7 @@ test("the palette opens a Project and All issues", async ({ page }) => {
   await expect.poll(() => shown(page, ".issue-row")).toEqual(ALL_KEYS);
 });
 
-test("a linked issue outside the Project opens in the Project that shows it", async ({ page }) => {
+test("a linked issue outside the project opens in the project that holds it", async ({ page }) => {
   await start(page);
   await list(page).locator('[data-key="kuxyy/pard#1"]').dblclick();
   await page.getByRole("button", { name: /Rotate the runners/ }).click();
@@ -168,7 +139,7 @@ test("a linked issue outside the Project opens in the Project that shows it", as
   await expect(current(page)).toHaveText("Infra");
 });
 
-test("C inside a Project starts on its repository", async ({ page }) => {
+test("C inside a project starts on its repository", async ({ page }) => {
   await start(page);
   await entry(page, "Infra").click();
   await expect(list(page)).toBeFocused();

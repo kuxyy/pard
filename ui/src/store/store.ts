@@ -60,8 +60,6 @@ export interface Store {
   readonly items: ReadonlyMap<string, ProjectItem>;
   /** By `id`, in source order. */
   readonly projects: ReadonlyMap<string, Project>;
-  /** Set on a Project's view of the store (`screens/scope.ts`): `items` holds only its items. */
-  readonly workflowProject?: string;
   /** By `node_id`; read them by issue with `commentsOfIssue`. */
   readonly comments: ReadonlyMap<string, Comment>;
   /** By row `key`; read them newest first with `inboxRows` (screens/inbox.ts). */
