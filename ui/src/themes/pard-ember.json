@@ -15,6 +15,7 @@
     "text/secondary": "#EAE2DF",
     "text/muted": "#AAA39F",
     "text/faint": "#5E5754",
+    "text/nav": "#928B87",
     "text/link": "#E06D2D",
     "border/subtle": "#281F1B",
     "border/default": "#332924",

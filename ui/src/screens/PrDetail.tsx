@@ -507,7 +507,7 @@ export function PrDetail({
               <Avatar assignee={pr.author} size={16} />
               <span className="pr-author-login">{pr.author.login}</span>
               <span className="branch secondary pr-branches">
-                <BranchIcon size={12} />
+                <BranchIcon />
                 {pr.base_ref_name} ← {pr.head_ref_name}
               </span>
             </p>
@@ -542,7 +542,7 @@ export function PrDetail({
                       aria-expanded={popover?.open === true && popover.kind === "reviewers"}
                       onClick={() => togglePopover("reviewers", reviewersTrigger)}
                     >
-                      <PlusIcon size={12} />
+                      <PlusIcon />
                       Add reviewer
                     </button>
                   )}
@@ -568,7 +568,7 @@ export function PrDetail({
               <div className="pr-meta-item">
                 <dt>Branch</dt>
                 <dd>
-                  <BranchIcon size={12} className={`pr-branch-icon ${pr.merge_eligibility}`} />
+                  <BranchIcon className={`pr-branch-icon ${pr.merge_eligibility}`} />
                   <span className="pr-meta-text">{branchStatusText(pr)}</span>
                 </dd>
               </div>
@@ -1087,7 +1087,7 @@ function ReviewerPopover({
       label: `Request @${typed}`,
       content: (
         <>
-          <PlusIcon size={12} className="pr-popover-plus" />
+          <PlusIcon className="pr-popover-plus" />
           <span className="option-label">Request @{typed}</span>
         </>
       ),

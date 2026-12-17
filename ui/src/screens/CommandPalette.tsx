@@ -13,6 +13,8 @@ import {
   type PaletteIconName,
   type PaletteNavigation,
 } from "./command-palette.ts";
+import { Icon } from "../icons/Icon.tsx";
+import { KEYLINE } from "../icons/keyline.ts";
 import { useDialogPresence } from "./use-dialog-presence.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import "./CommandPalette.css";
@@ -343,6 +345,8 @@ function OpenCommandPalette({
 
 /** 16 px grid icons with 1.5 px stroke and rounded joins (docs/design.md › Icons). */
 function PaletteIcon({ name, className }: { name: PaletteIconName; className?: string }) {
+  // The sync icon is the sidebar's: one drawing for one meaning.
+  if (name === "cloud") return <Icon drawing={KEYLINE.cloud} {...(className === undefined ? {} : { className })} />;
   return (
     <svg
       className={className}
@@ -365,9 +369,6 @@ function IconPaths({ name }: { name: PaletteIconName }) {
   switch (name) {
     case "plus":
       return <path d="M8 3.25v9.5M3.25 8h9.5" />;
-    case "cloud":
-      // Lucide `cloud`, scaled from its 24 px grid with the same 1.5 px stroke.
-      return <path transform="scale(.6667)" strokeWidth="2.25" d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />;
     case "status":
       return (
         <>

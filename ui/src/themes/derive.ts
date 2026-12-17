@@ -1,6 +1,6 @@
 // Tokens added after themes could already be written by hand: bg/menu, bg/active, bg/selected-rest,
 // bg/hover-menu,
-// border/subtle, text/faint, text/link, accent/hover and overlay. A theme without them gets them
+// border/subtle, text/faint, text/nav, text/link, accent/hover and overlay. A theme without them gets them
 // from the tokens it has, by the rule below. The same rule wrote them into the Ayu and Gruvbox
 // files (a test compares), and upgrades a stored or imported user theme (appearance.ts).
 //
@@ -14,6 +14,8 @@
 //   bg/hover-menu  bg/hover
 //   border/subtle  halfway from bg/panel to border/default
 //   text/faint     text/muted, a quarter of the way to bg/app (decoration, never text to read)
+//   text/nav       text/muted, 16% of the way to bg/app, and where that reads under 4.5:1 on bg/app the
+//                  nearest lightness that does; never stronger than text/muted (the sidebar's resting text)
 //   text/link      accent, lightness moved until 4.5:1 on bg/app and bg/panel
 //   accent/hover   accent, lighter in dark themes and darker in light ones
 //   overlay        black behind dialogs, weaker in light themes
@@ -36,6 +38,13 @@ export function readableText(color: Lch, backgrounds: readonly string[]): string
   return found ? found.hex : lchToHex(color);
 }
 
+/** The sidebar's resting text: quieter than `muted`, still 4.5:1 on `app`, never stronger than `muted`. */
+export function navText(muted: string, app: string): string {
+  const mixed = mixHex(muted, app, 0.16);
+  const nav = contrast(mixed, app) >= 4.5 ? mixed : readableText(hexToLch(mixed), [app]);
+  return contrast(nav, app) > contrast(muted, app) ? muted : nav;
+}
+
 interface Derivation {
   from: readonly ColorToken[];
   to: (sources: string[], kind: Kind) => string;
@@ -48,6 +57,7 @@ const DERIVATIONS = {
   "bg/hover-menu": { from: ["bg/hover"], to: ([hover]) => hover as string },
   "border/subtle": { from: ["bg/panel", "border/default"], to: ([panel, border]) => mixHex(panel as string, border as string, 0.5) },
   "text/faint": { from: ["text/muted", "bg/app"], to: ([muted, app]) => mixHex(muted as string, app as string, 0.25) },
+  "text/nav": { from: ["text/muted", "bg/app"], to: ([muted, app]) => navText(muted as string, app as string) },
   "text/link": { from: ["accent", "bg/app", "bg/panel"], to: ([accent, app, panel]) => readableText(hexToLch(accent as string), [app as string, panel as string]) },
   "accent/hover": { from: ["accent"], to: ([accent], kind) => accentHover(hexToLch(accent as string), kind) },
   overlay: { from: [], to: (_, kind) => OVERLAY[kind] },

@@ -1,173 +1,84 @@
-// Navigation and action icons of the app shell, 16 px in `currentColor` (docs/design.md › Icons).
-// Path data copied from the libraries, without a dependency on them:
-// - Octicons (@primer/octicons 19.43.0), MIT License, Copyright (c) GitHub Inc.
-//   https://github.com/primer/octicons/blob/main/LICENSE
-// - Lucide (lucide-static 1.91.0), ISC License, Copyright (c) Lucide Contributors.
-//   https://github.com/lucide-icons/lucide/blob/main/LICENSE
+// Navigation and action icons of the app shell, 14 px in `currentColor` (docs/design.md › Icons).
+// Every one is a Keyline drawing (keyline.ts) on the shared base (Icon.tsx), but the pard mark.
 
-import type { ReactNode } from "react";
+import { Icon } from "./Icon.tsx";
+import { KEYLINE, type Drawing } from "./keyline.ts";
 
-/** An Octicon: filled shapes on its 16 px grid. */
-function Octicon({ children }: { children: ReactNode }) {
-  return (
-    <svg className="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-      {children}
-    </svg>
-  );
-}
+const NAV = "nav-icon";
 
-/** A Lucide icon: a stroke that comes out 1.5 px at 16 px, as the app's own drawings. */
-function Lucide({ children }: { children: ReactNode }) {
-  return (
-    <svg
-      className="nav-icon"
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.25"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {children}
-    </svg>
-  );
-}
-
-/** Octicons `inbox`. */
+/** Keyline `inbox`. */
 export function InboxIcon() {
-  return (
-    <Octicon>
-      <path d="M2.8 2.06A1.75 1.75 0 0 1 4.41 1h7.18c.7 0 1.333.417 1.61 1.06l2.74 6.395c.04.093.06.194.06.295v4.5A1.75 1.75 0 0 1 14.25 15H1.75A1.75 1.75 0 0 1 0 13.25v-4.5c0-.101.02-.202.06-.295Zm1.61.44a.25.25 0 0 0-.23.152L1.887 8H4.75a.75.75 0 0 1 .6.3L6.625 10h2.75l1.275-1.7a.75.75 0 0 1 .6-.3h2.863L11.82 2.652a.25.25 0 0 0-.23-.152Zm10.09 7h-2.875l-1.275 1.7a.75.75 0 0 1-.6.3h-3.5a.75.75 0 0 1-.6-.3L4.375 9.5H1.5v3.75c0 .138.112.25.25.25h12.5a.25.25 0 0 0 .25-.25Z" />
-    </Octicon>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.inbox} />;
 }
 
-/** Octicons `issue-opened`. */
+/**
+ * The Issues page's drawing: change this one constant to change the icon. Keyline
+ * `circle-progress-half`, unscaled, plus a filled center dot (`r` 2) that is our addition
+ * (2026-12-17, owner). The open and closed issue state icons stay `circle-dot` and `circle-check`.
+ */
+const ISSUES_DRAWING: Drawing = {
+  paths: KEYLINE.circleProgressHalf.paths,
+  fills: ["M10 12A2 2 0 1 0 14 12A2 2 0 1 0 10 12Z"],
+};
+
+/** The Issues page. */
 export function IssuesIcon() {
-  return (
-    <Octicon>
-      <path d="M8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z" />
-      <path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Z" />
-    </Octicon>
-  );
+  return <Icon className={NAV} drawing={ISSUES_DRAWING} />;
 }
 
-/** Octicons `git-pull-request`. */
+/** Keyline `git-pull-request`. */
 export function PullRequestsIcon() {
-  return (
-    <Octicon>
-      <path d="M1.5 3.25a2.25 2.25 0 1 1 3 2.122v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.25 2.25 0 0 1 1.5 3.25Zm5.677-.177L9.573.677A.25.25 0 0 1 10 .854V2.5h1A2.5 2.5 0 0 1 13.5 5v5.628a2.251 2.251 0 1 1-1.5 0V5a1 1 0 0 0-1-1h-1v1.646a.25.25 0 0 1-.427.177L7.177 3.427a.25.25 0 0 1 0-.354ZM3.75 2.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm0 9.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm8.25.75a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Z" />
-    </Octicon>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.gitPullRequest} />;
 }
 
-/** Octicons `package`. */
+/** Keyline `package`: what ships. */
 export function ReleasesIcon() {
-  return (
-    <Octicon>
-      <path d="m8.878.392 5.25 3.045c.54.314.872.89.872 1.514v6.098a1.75 1.75 0 0 1-.872 1.514l-5.25 3.045a1.75 1.75 0 0 1-1.756 0l-5.25-3.045A1.75 1.75 0 0 1 1 11.049V4.951c0-.624.332-1.201.872-1.514L7.122.392a1.75 1.75 0 0 1 1.756 0ZM7.875 1.69l-4.63 2.685L8 7.133l4.755-2.758-4.63-2.685a.248.248 0 0 0-.25 0ZM2.5 5.677v5.372c0 .09.047.171.125.216l4.625 2.683V8.432Zm6.25 8.271 4.625-2.683a.25.25 0 0 0 .125-.216V5.677L8.75 8.432Z" />
-    </Octicon>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.package} />;
 }
 
-/** Octicons `workflow`. */
+/** Keyline `workflow`. */
 export function ActionsIcon() {
-  return (
-    <Octicon>
-      <path d="M0 1.75C0 .784.784 0 1.75 0h3.5C6.216 0 7 .784 7 1.75v3.5A1.75 1.75 0 0 1 5.25 7H4v4a1 1 0 0 0 1 1h4v-1.25C9 9.784 9.784 9 10.75 9h3.5c.966 0 1.75.784 1.75 1.75v3.5A1.75 1.75 0 0 1 14.25 16h-3.5A1.75 1.75 0 0 1 9 14.25v-.75H5A2.5 2.5 0 0 1 2.5 11V7h-.75A1.75 1.75 0 0 1 0 5.25Zm1.75-.25a.25.25 0 0 0-.25.25v3.5c0 .138.112.25.25.25h3.5a.25.25 0 0 0 .25-.25v-3.5a.25.25 0 0 0-.25-.25Zm9 9a.25.25 0 0 0-.25.25v3.5c0 .138.112.25.25.25h3.5a.25.25 0 0 0 .25-.25v-3.5a.25.25 0 0 0-.25-.25Z" />
-    </Octicon>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.workflow} />;
 }
 
-/** Octicons `repo`. */
+/** Keyline `database-cog`: where the issues come from. */
 export function SourcesIcon() {
-  return (
-    <Octicon>
-      <path d="M2 2.5A2.5 2.5 0 0 1 4.5 0h8.75a.75.75 0 0 1 .75.75v12.5a.75.75 0 0 1-.75.75h-2.5a.75.75 0 0 1 0-1.5h1.75v-2h-8a1 1 0 0 0-.714 1.7.75.75 0 1 1-1.072 1.05A2.495 2.495 0 0 1 2 11.5Zm10.5-1h-8a1 1 0 0 0-1 1v6.708A2.486 2.486 0 0 1 4.5 9h8ZM5 12.25a.25.25 0 0 1 .25-.25h3.5a.25.25 0 0 1 .25.25v3.25a.25.25 0 0 1-.4.2l-1.45-1.087a.249.249 0 0 0-.3 0L5.4 15.7a.25.25 0 0 1-.4-.2Z" />
-    </Octicon>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.databaseCog} />;
 }
 
-/** Lucide `file-text`. */
+/** Keyline `file-text`. */
 export function DocumentsIcon() {
-  return (
-    <Lucide>
-      <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
-      <path d="M14 2v5a1 1 0 0 0 1 1h5" />
-      <path d="M10 9H8" />
-      <path d="M16 13H8" />
-      <path d="M16 17H8" />
-    </Lucide>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.fileText} />;
 }
 
-/** Lucide `palette`. */
+/** Keyline `palette`. */
 export function AppearanceIcon() {
-  return (
-    <Lucide>
-      <path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z" />
-      <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
-      <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
-      <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
-      <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
-    </Lucide>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.palette} />;
 }
 
-/** Lucide `command`. */
+/** Keyline `command`. */
 export function CommandsIcon() {
-  return (
-    <Lucide>
-      <path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3" />
-    </Lucide>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.command} />;
 }
 
-/** Lucide `refresh-cw`. */
+/** Keyline `refresh-cw`. */
 export function SyncIcon() {
-  return (
-    <Lucide>
-      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-      <path d="M21 3v5h-5" />
-      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-      <path d="M8 16H3v5" />
-    </Lucide>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.refreshCw} />;
 }
 
-/** Lucide `log-out`. */
+/** Keyline `log-out`. */
 export function SignOutIcon() {
-  return (
-    <Lucide>
-      <path d="m16 17 5-5-5-5" />
-      <path d="M21 12H9" />
-      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-    </Lucide>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.logOut} />;
 }
 
-/** Lucide `info`. */
+/** Keyline `info`. */
 export function InfoIcon() {
-  return (
-    <Lucide>
-      <circle cx="12" cy="12" r="10" />
-      <path d="M12 16v-4" />
-      <path d="M12 8h.01" />
-    </Lucide>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.info} />;
 }
 
-/** Lucide `x`. */
+/** Keyline `x`. */
 export function CloseIcon() {
-  return (
-    <Lucide>
-      <path d="M18 6 6 18" />
-      <path d="m6 6 12 12" />
-    </Lucide>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.x} />;
 }
 
 /** The pard mark (assets/brand/mark.svg), in the color of its text. */
@@ -179,33 +90,17 @@ export function PardMark() {
   );
 }
 
-/** Lucide `cloud`: the projects are kept in a private repository. */
+/** Keyline `cloud`: the projects are kept in a private repository. */
 export function CloudIcon() {
-  return (
-    <Lucide>
-      <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
-    </Lucide>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.cloud} />;
 }
 
-/** Lucide `cloud-off`: the projects stay on this computer. */
+/** Keyline `cloud-off`: the projects stay on this computer. */
 export function CloudOffIcon() {
-  return (
-    <Lucide>
-      <path d="m2 2 20 20" />
-      <path d="M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193" />
-      <path d="M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07" />
-    </Lucide>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.cloudOff} />;
 }
 
-/** Lucide `cloud-alert`: the sync stopped. */
+/** Keyline `cloud-alert`: the sync stopped. */
 export function CloudAlertIcon() {
-  return (
-    <Lucide>
-      <path d="M12 12v4" />
-      <path d="M12 20h.01" />
-      <path d="M8.128 16.949A7 7 0 1 1 15.71 8h1.79a1 1 0 0 1 0 9h-1.5" />
-    </Lucide>
-  );
+  return <Icon className={NAV} drawing={KEYLINE.cloudAlert} />;
 }

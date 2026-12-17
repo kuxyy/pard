@@ -390,7 +390,7 @@ function RunRow({ run, store, now, active, onOpen, onCommand }: {
       onClick={onOpen}
     >
       <span className="actions-run-icon">
-        <StatusMark status={run.status} conclusion={run.conclusion} size={16} />
+        <StatusMark status={run.status} conclusion={run.conclusion} size={14} />
       </span>
       <span className="actions-run-main">
         <Tooltip label={title} truncated>
@@ -409,11 +409,11 @@ function RunRow({ run, store, now, active, onOpen, onCommand }: {
       </span>
       <span className="actions-run-timing">
         <span className="actions-run-when">
-          <CalendarIcon size={13} />
+          <CalendarIcon />
           <span>{formatRunTimestamp(run.created_at, now)}</span>
         </span>
         <span className={running ? "actions-run-duration running" : "actions-run-duration"}>
-          <ClockIcon size={13} />
+          <ClockIcon />
           <span>{running ? "In progress" : formatElapsed(run, now)}</span>
         </span>
       </span>
@@ -506,7 +506,7 @@ function ActionMenu({ label, items }: { label: string; items: readonly MenuItem[
             }}
             {...trigger}
           >
-            <EllipsisIcon size={16} />
+            <EllipsisIcon />
           </button>
         )}
       </Tooltip>
@@ -748,7 +748,7 @@ function RunDetail({
                 aria-current={j.id === jobId ? "true" : undefined}
                 onClick={() => setChosenJobId(j.id)}
               >
-                <StatusMark status={j.status} conclusion={j.conclusion} size={15} />
+                <StatusMark status={j.status} conclusion={j.conclusion} size={14} />
                 <span className="actions-job-name">{j.name}</span>
                 <span className="actions-duration">{formatStepDuration(j.started_at, j.completed_at, now)}</span>
               </button>
@@ -772,7 +772,7 @@ function RunDetail({
           <Tooltip label="Close run" keys={chips("row.back")}>
             {(trigger) => (
               <button type="button" className="actions-icon-button hoverable" aria-label="Close run" onClick={onClose} {...trigger}>
-                <CrossMarkIcon size={16} />
+                <CrossMarkIcon />
               </button>
             )}
           </Tooltip>

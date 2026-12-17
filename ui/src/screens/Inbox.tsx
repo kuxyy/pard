@@ -519,7 +519,7 @@ function InboxRow({
         </Tooltip>
         <span className="inbox-actions">
           <RowAction label="Done" shortcut="inbox.done" onClick={onDone}>
-            <CheckMarkIcon size={16} />
+            <CheckMarkIcon />
           </RowAction>
           {item.unread && (
             <RowAction label="Mark read" shortcut="inbox.read" onClick={onRead}>
@@ -531,10 +531,10 @@ function InboxRow({
             shortcut="inbox.snooze"
             onClick={onSnooze}
           >
-            <ClockIcon size={16} />
+            <ClockIcon />
           </RowAction>
           <RowAction label={item.visibility.kind === "Muted" ? "Unmute" : "Mute"} shortcut="inbox.mute" onClick={onMute}>
-            <CheckIcon tone="skipped" size={16} />
+            <CheckIcon tone="skipped" />
           </RowAction>
         </span>
       </span>
@@ -580,13 +580,13 @@ function RowAction({
 function SubjectGlyph({ icon }: { icon: SubjectIcon }) {
   switch (icon.kind) {
     case "pr":
-      return <PrStateIcon state={icon.state} size={16} />;
+      return <PrStateIcon state={icon.state} />;
     case "issue":
-      return <IssueStateIcon state={icon.state} size={16} className={`issue-state-${icon.state}`} />;
+      return <IssueStateIcon state={icon.state} className={`issue-state-${icon.state}`} />;
     case "check":
-      return icon.tone === "failure" ? <CrossMarkIcon size={16} className="check-failed" /> : <CheckIcon tone={icon.tone} size={16} />;
+      return icon.tone === "failure" ? <CrossMarkIcon className="check-failed" /> : <CheckIcon tone={icon.tone} />;
     case "release":
-      return <ReleaseTagIcon size={16} />;
+      return <ReleaseTagIcon />;
     case "other":
       return null;
   }

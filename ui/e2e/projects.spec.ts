@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { answer, byArg, calls, deferred, emit, EMPTY_SNAPSHOT, issueView, mockIpc, pardProjectView, refused, settle, snap } from "./tauri-mock.ts";
+import { PROJECT_ICON_DRAWINGS, UNFILED_DRAWING } from "../src/icons/project-icons.ts";
 import { pickOption } from "./select.ts";
 import { expectHint } from "./tooltip.ts";
 
@@ -582,8 +583,10 @@ test("Not in a project, once nothing is left in it, says every issue is in a pro
   await emit(page, "sync-status", { rest_requests: 1, graphql_points: 0, failures: [] });
   await entry(page, "Not in a project").click();
   await expect.poll(() => shown(page)).toEqual(["acme/docs#6"]);
-  // Its own drawing (twelve strokes), not the cube of Releases or of a new project.
-  await expect(entry(page, "Not in a project").locator("svg path")).toHaveCount(12);
+  // Its own drawing (the dashed box), not the cube of a new project.
+  const drawn = await entry(page, "Not in a project").locator("svg path").evaluateAll((paths) => paths.map((p) => p.getAttribute("d")));
+  expect(drawn).toEqual([...UNFILED_DRAWING.paths]);
+  expect(drawn).not.toEqual([...PROJECT_ICON_DRAWINGS.Cube.paths]);
   await answer(page, "fetch", { ...EMPTY_SNAPSHOT, pard_projects: [BACKEND, pardProjectView("pp_docs", "Docs", ["acme/docs"])] });
   await emit(page, "changed", { entity: "PardProjects", ids: ["pp_docs"] });
   await expect(page.getByRole("region", { name: "No issues" })).toContainText("Every issue is in a project.");

@@ -24,7 +24,7 @@
 
 import { CHECK_ICON_BACKGROUNDS, MUTED_BACKGROUNDS, contrast } from "./contrast.ts";
 import { hexToLch, lchToHex, mixHex, nearestLightness, type Lch } from "./color-space.ts";
-import { OVERLAY, accentHover, readableText } from "./derive.ts";
+import { OVERLAY, accentHover, navText, readableText } from "./derive.ts";
 import type { ColorToken, ThemeFile } from "./tokens.ts";
 
 /** `#RRGGBB`, or `[lightness, chroma, hue]` when hex would lose the hue of a near grey. */
@@ -163,6 +163,7 @@ export function generateTheme(inputs: ThemeInputs): ThemeFile {
   colors["text/secondary"] = readable(text("text/secondary"), everywhere, 4.5);
   colors["text/muted"] = readable(text("text/muted"), MUTED_BACKGROUNDS.map((bg) => colors[bg]), 4.5);
   colors["text/faint"] = lchToHex(text("text/faint"));
+  colors["text/nav"] = navText(colors["text/muted"], colors["bg/app"]);
 
   const primary = solid(accent, [colors["bg/app"]], 3);
   colors.accent = primary.fill;

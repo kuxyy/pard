@@ -12,6 +12,8 @@ import {
   type RefObject,
 } from "react";
 import { flushSync } from "react-dom";
+import { BackArrowIcon, CheckMarkIcon } from "../icons/GitHubIcons.tsx";
+import { CloseIcon } from "../icons/NavIcons.tsx";
 import { ALPHA_TOKENS, BUILT_IN_THEMES, COLOR_TOKENS, DEFAULT_THEME, type ColorToken, type ThemeFile } from "../themes/tokens.ts";
 import { isValidColor } from "../themes/contrast.ts";
 import {
@@ -438,7 +440,7 @@ function OpenAppearance({
                 aria-label="Back to appearance"
                 onClick={() => setMode({ kind: "main" })}
               >
-                <BackIcon />
+                <BackArrowIcon />
               </button>
             )}
             <div>
@@ -531,7 +533,7 @@ function OpenAppearance({
                           <ThemeMiniPreview theme={theme} />
                           <div className="appearance-theme-meta">
                             <span className="appearance-theme-name">
-                              {selected && <CheckIcon className="appearance-theme-check" />}
+                              {selected && <CheckMarkIcon className="appearance-theme-check" />}
                               <span>{theme.name}</span>
                             </span>
                             <span className="appearance-kind-badge">{theme.kind}</span>
@@ -578,7 +580,7 @@ function OpenAppearance({
                               <ThemeMiniPreview theme={theme} />
                               <div className="appearance-theme-meta">
                                 <span className="appearance-theme-name">
-                                  {selected && <CheckIcon className="appearance-theme-check" />}
+                                  {selected && <CheckMarkIcon className="appearance-theme-check" />}
                                   <span>{theme.name}</span>
                                 </span>
                                 <span className="appearance-kind-badge">{theme.kind}</span>
@@ -745,7 +747,7 @@ function OpenAppearance({
                 <div className="appearance-banner-title">
                   {editAudit.valid ? (
                     <>
-                      <CheckIcon />
+                      <CheckMarkIcon />
                       <span>All {COLOR_TOKENS.length} tokens valid and WCAG AA contrast checks pass.</span>
                     </>
                   ) : (
@@ -915,7 +917,7 @@ function OpenAppearance({
                   <div className="appearance-input-group">
                     <div className="appearance-theme-meta">
                       <span className="appearance-theme-name">
-                        <CheckIcon className="appearance-theme-check" />
+                        <CheckMarkIcon className="appearance-theme-check" />
                         <span>{importResult.theme.name}</span>
                       </span>
                       <span className="appearance-kind-badge">{importResult.theme.kind}</span>
@@ -1181,60 +1183,5 @@ function ThemeMiniPreview({ theme, fallback }: { theme: Pick<UserThemeView, "col
         </div>
       </div>
     </div>
-  );
-}
-
-function CloseIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M4 4l8 8M12 4l-8 8" />
-    </svg>
-  );
-}
-
-function BackIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M12.5 8H3.75M7.25 4.5 3.75 8l3.5 3.5" />
-    </svg>
-  );
-}
-
-function CheckIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      className={className}
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
-    </svg>
   );
 }

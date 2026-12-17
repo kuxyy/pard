@@ -59,7 +59,7 @@ import { commands } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
-import { ChevronIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
+import { BoardViewIcon, ChevronIcon, ListViewIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
 import { labelColor } from "./issue-detail.ts";
 import { writeNote } from "./field-edit.ts";
 import { isRefusedNew } from "./new-issue.ts";
@@ -887,19 +887,7 @@ export function IssueList({
               aria-pressed={!isBoard}
               onClick={() => setBoardMode(false)}
             >
-              <svg
-                className="view-switch-icon"
-                width="14"
-                height="14"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
-              </svg>
+              <ListViewIcon className="view-switch-icon" />
               List
             </button>
             <button
@@ -908,22 +896,7 @@ export function IssueList({
               aria-pressed={isBoard}
               onClick={() => setBoardMode(true)}
             >
-              <svg
-                className="view-switch-icon"
-                width="14"
-                height="14"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="2" y="2.5" width="3.5" height="11" rx="1" />
-                <rect x="6.5" y="2.5" width="3.5" height="7.5" rx="1" />
-                <rect x="11" y="2.5" width="3" height="9.5" rx="1" />
-              </svg>
+              <BoardViewIcon className="view-switch-icon" />
               Board
             </button>
         </div>
@@ -1179,7 +1152,7 @@ function GroupRow({
         onMouseDown={(e) => e.preventDefault()}
         onClick={onToggle}
       >
-        <ChevronIcon direction={collapsed ? "right" : "down"} size={12} className="group-chevron" />
+        <ChevronIcon direction={collapsed ? "right" : "down"} className="group-chevron" />
         <StatusIcon tone={tone} />
         <span className="group-name">{name}</span>
         <span className="group-count">{count}</span>
@@ -1433,7 +1406,7 @@ function PrBadge({ prs }: { prs: readonly LinkedPr[] }) {
     <Tooltip lines={prs.map((pr) => ({ label: `#${pr.number} ${pr.title} (${PR_STATE_NAME[pr.state]})` }))}>
       {(trigger) => (
         <span className="pill row-pill row-pr" data-own-hint {...trigger}>
-          <PrStateIcon state={first.state} size={12} />
+          <PrStateIcon state={first.state} />
           <span className="pill-text num">#{first.number}</span>
           {prs.length > 1 && <span className="pill-text row-pr-more">+{prs.length - 1}</span>}
         </span>

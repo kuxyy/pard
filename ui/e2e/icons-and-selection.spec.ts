@@ -43,7 +43,31 @@ function sidebarIcons(page: Page) {
   );
 }
 
-test("every icon in the sidebar has one size, a few px above its text", async ({ page }) => {
+/** The first path of the drawings that are flat or small by design: `terminal` and `plus`. */
+const FLAT_DRAWINGS = ["M4 5L10.5571", "M5 12H19"];
+
+/**
+ * The drawn ink of each sidebar icon, in CSS px: the largest side of its drawing's bounding box,
+ * plus the stroke, at the scale the icon is shown. A wide, flat drawing (the terminal) counts by
+ * its largest side.
+ */
+function sidebarInk(page: Page) {
+  return page.locator(".sidebar svg:visible").evaluateAll((svgs) =>
+    svgs
+      .filter((svg) => !svg.closest(".brand-mark") && !svg.parentElement?.closest("svg"))
+      .map((svg) => {
+        const graphic = svg as unknown as SVGGraphicsElement;
+        const box = graphic.getBBox();
+        const view = (svg as unknown as SVGSVGElement).viewBox.baseVal;
+        const scale = svg.getBoundingClientRect().width / view.width;
+        const stroke = parseFloat(getComputedStyle(svg).strokeWidth) || 0;
+        const first = svg.querySelector("path")?.getAttribute("d") ?? "";
+        return { icon: svg.getAttribute("class") ?? svg.outerHTML.slice(0, 60), first, ink: (Math.max(box.width, box.height) + stroke) * scale };
+      }),
+  );
+}
+
+test("every icon in the sidebar has one size, the size of its text", async ({ page }) => {
   await start(page);
   const text = await page
     .locator(".sidebar")
@@ -54,9 +78,21 @@ test("every icon in the sidebar has one size, a few px above its text", async ({
   // The pages, the Projects (the Roadmap cube) and the footer's utilities.
   expect(icons.length).toBeGreaterThan(8);
   const size = icons[0]?.width ?? 0;
-  expect(size - text, `icons ${size}px beside ${text}px text`).toBeGreaterThanOrEqual(2);
-  expect(size - text).toBeLessThanOrEqual(4);
+  // A 14 px box beside the 13 px text; the drawing inside is about as large as the text.
+  expect(size, `icons ${size}px beside ${text}px text`).toBe(14);
   for (const box of icons) expect(box, box.icon).toMatchObject({ width: size, height: size });
+
+  const inks = await sidebarInk(page);
+  expect(inks.length).toBe(icons.length);
+  for (const { icon, first, ink } of inks) {
+    const note = `${icon} draws ${ink.toFixed(1)}px beside ${text}px text`;
+    // Keyline draws a pull request or a workflow 11.7 px, a circle 12.8 px: about the text.
+    // A flat drawing is shorter by its largest side: the terminal's prompt and the plus of the
+    // Projects heading (a small control, not a page icon) are 9 to 11 px.
+    const flat = FLAT_DRAWINGS.some((start) => first.startsWith(start));
+    expect(ink, note).toBeGreaterThanOrEqual(flat ? 9 : 11);
+    expect(ink, note).toBeLessThanOrEqual(13.5);
+  }
 });
 
 /** The highlight a row draws behind itself, and how it moves. */

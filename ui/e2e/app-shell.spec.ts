@@ -185,14 +185,17 @@ test("sidebar items are muted, the current one neutral and primary, and hover is
   await expect(inbox).toHaveCSS("height", await computedFor(page, "height", "--size-sidebar-item"));
   await expect(inbox).toHaveCSS("border-radius", await computedFor(page, "border-radius", "--radius-row"));
   await expect(inbox).toHaveCSS("font-weight", await computedFor(page, "font-weight", "--type-ui-strong-weight"));
-  await expect(inbox).toHaveCSS("color", await tokenRgb(page, "--text-muted"));
+  // At rest the sidebar's own level, text/nav; hovered, text/muted; the current one, text/primary.
+  await expect(inbox).toHaveCSS("color", await tokenRgb(page, "--text-nav"));
   await expect(issues).toHaveCSS("color", await tokenRgb(page, "--text-primary"));
   const active = await tokenRgb(page, "--bg-active");
   await expect(issues).toHaveCSS("background-color", active);
 
   await inbox.hover();
   await expect(inbox).toHaveCSS("background-color", await tokenRgb(page, "--bg-hover"));
+  await expect(inbox).toHaveCSS("color", await tokenRgb(page, "--text-muted"));
   await issues.hover();
+  await expect(issues).toHaveCSS("color", await tokenRgb(page, "--text-primary"));
   await expect(issues).toHaveCSS("background-color", active);
 });
 

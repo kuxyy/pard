@@ -122,13 +122,19 @@
 .sidebar-heading {
   margin: 0;
   padding: 0 8px 4px;
-  color: var(--text-muted);
+  color: var(--text-nav);
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
   font-weight: var(--type-meta-weight);
 }
 
-/* Sidebar item: the hover is `.hoverable` (base.css); the current page is neutral, not tinted. */
+/*
+ * Sidebar item: the hover is `.hoverable` (base.css); the current page is neutral, not tinted.
+ * Text at rest is `text/nav`, the sidebar's own quieter level, read on `bg/app` only (docs/design.md
+ * › Sidebar item, 2026-12-17). Wherever the row sits on another surface (hovered, current, an open
+ * "..." button) it goes back to `text/muted` or `text/primary`, which hold AA there; `text/nav` is
+ * not held to those surfaces. A disabled or "soon" item keeps its background, so it keeps `text/nav`.
+ */
 .sidebar-item {
   box-sizing: border-box;
   display: flex;
@@ -141,7 +147,7 @@
   border: none;
   border-radius: var(--radius-row);
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-nav);
   font-family: var(--font-ui);
   font-size: var(--type-ui-strong-size);
   line-height: var(--type-ui-strong-line);
@@ -151,9 +157,18 @@
   cursor: pointer;
 }
 
+.sidebar-item.hoverable:hover:not(:disabled, .soon, [aria-current]),
+.sidebar-item.hoverable:hover:not(:disabled, .soon) .sidebar-count {
+  color: var(--text-muted);
+}
+
 .sidebar-item.hoverable[aria-current] {
   background: var(--bg-active);
   color: var(--text-primary);
+}
+
+.sidebar-item.hoverable[aria-current] .sidebar-count {
+  color: var(--text-muted);
 }
 
 .sidebar-item:disabled,
@@ -175,11 +190,16 @@
   flex: none;
 }
 
-/* Every icon in the sidebar is one size, 3 px above its 13 px text (the brand mark is a logo). */
+/*
+ * Every icon in the sidebar is one size: a 14 px box, whose drawing is about as large as the 13 px
+ * text beside it (the brand mark is a logo). The 1 px margins keep the 16 px slot the labels line
+ * up with.
+ */
 .sidebar .nav-icon,
 .sidebar .gh-icon {
-  width: var(--size-icon-lg);
-  height: var(--size-icon-lg);
+  width: var(--size-icon);
+  height: var(--size-icon);
+  margin: 0 1px;
 }
 
 .sidebar-label {
@@ -191,7 +211,7 @@
 
 .sidebar-count,
 .sidebar-soon {
-  color: var(--text-muted);
+  color: var(--text-nav);
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
   font-weight: var(--type-meta-weight);
@@ -233,6 +253,17 @@
 
 .icon-button.failed {
   color: var(--danger);
+}
+
+/* In the sidebar an icon button rests on `bg/app`, so it takes `text/nav`; hovered or open it sits
+   on `bg/hover` or `bg/active` and goes back to `text/muted`. Outside the sidebar nothing changes. */
+.sidebar .icon-button:not(.failed) {
+  color: var(--text-nav);
+}
+
+.sidebar .icon-button.hoverable:not(.failed):hover,
+.sidebar .icon-button.hoverable:not(.failed)[aria-expanded="true"] {
+  color: var(--text-muted);
 }
 
 /* The first read's ring: the arc starts at twelve o'clock. */
@@ -370,13 +401,14 @@
 }
 
 .sidebar-quiet {
-  color: var(--text-muted);
+  color: var(--text-nav);
 }
 
 .sidebar .project-icon {
   flex: none;
-  width: var(--size-icon-lg);
-  height: var(--size-icon-lg);
+  width: var(--size-icon);
+  height: var(--size-icon);
+  margin: 0 1px;
 }
 
 .sidebar .project-icon.muted {

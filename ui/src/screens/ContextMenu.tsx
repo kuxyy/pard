@@ -232,7 +232,7 @@ function Menu({
                       <KeyChips keys={chips(entry.shortcut)} />
                     </span>
                   )}
-                  {entry.children !== undefined && <ChevronIcon direction="right" size={12} className="context-menu-chevron" />}
+                  {entry.children !== undefined && <ChevronIcon direction="right" className="context-menu-chevron" />}
                 </div>
               ) : (
                 <div key={index} className="context-menu-separator" role="separator" />

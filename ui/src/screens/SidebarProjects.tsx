@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { PlusIcon } from "../icons/GitHubIcons.tsx";
 import { CloudAlertIcon, CloudIcon, CloudOffIcon } from "../icons/NavIcons.tsx";
 import { ProjectIcon, UnfiledIcon } from "../icons/ProjectIcons.tsx";
 import { pressed } from "../shortcuts/registry.ts";
@@ -229,14 +230,3 @@ export function SidebarProjects({
     </nav>
   );
 }
-
-/** Lucide `plus`, 16 px. */
-function PlusIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M5 12h14" />
-      <path d="M12 5v14" />
-    </svg>
-  );
-}
-
