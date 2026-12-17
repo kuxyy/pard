@@ -222,3 +222,17 @@ Groundwork for [ADR-0012](adr/0012-issue-carries-its-own-planning.md). Done on 2
 | What do the definitions cost? | 1 point for the statuses and issue fields of several repositories in one query. |
 
 Not run: writes on a private or an organization repository, and pard's own OAuth token.
+
+## Projects sync file
+
+Groundwork for the sync of [ADR-0013](adr/0013-pard-projects-group-issues.md). Done on 2026-12-17 with `scripts/proof/projects-sync-file.sh` on a throwaway branch of `kuxyy/pard`, deleted at the end, with the token of `gh` (`repo`).
+
+| Question | Answer |
+|---|---|
+| Does an unchanged file cost anything to read? | No. `GET /repos/{o}/{r}/contents/{path}` has an `ETag`; the same read with `If-None-Match` answered `304` and spent nothing. After a change it answered `200`. |
+| Can one computer overwrite another's change by accident? | No. `PUT …/contents/{path}` carries the `sha` of the version it replaces. An old `sha` answered `409`, and a create of a file that already exists, with no `sha`, answered `422`. |
+| And two writes at the same instant? | One answered `200` and the other `409`. |
+| Writing the same content again? | Accepted, with one more commit, so pard compares before writing. |
+| A missing file? | `404`. |
+
+Not run: creating the private repository (the token of `gh` could not delete it after).
