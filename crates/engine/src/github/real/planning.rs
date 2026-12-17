@@ -368,3 +368,380 @@ pub(crate) fn create_input(
     }
     input
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        create_issue_mutation, edit_issue_mutation, issue_fields, issue_state_mutation,
+        parse_issue_mutation, parse_issues,
+    };
+    use super::*;
+    use crate::github::{FieldChoice, IssueEdit, NewIssuePicks};
+    use crate::model::IssueState;
+    use issue_fields::{ResolvedIssueMutation, build_batch_request, parse_batch_response};
+
+    fn repo() -> RepoRef {
+        RepoRef::new("kuxyy", "pard")
+    }
+
+    /// REST issues as GitHub answered them (api-proof.md › Native issue planning): a status, a
+    /// milestone and field values of every type; a bare issue; the field name in another case.
+    const REST: &str = r#"[
+      {"node_id":"I_1","number":1,"title":"Full","body":null,"state":"open","labels":[],
+       "updated_at":"2026-12-08T17:51:58Z",
+       "status":{"id":"IS_kgAI","name":"In review","category":"started"},
+       "milestone":{"number":4,"title":"v4","state":"open"},
+       "issue_field_values":[
+         {"data_type":"single_select","issue_field_name":"Priority",
+          "single_select_option":{"id":"O_1","name":"Urgent","color":"red"}},
+         {"data_type":"single_select","issue_field_name":"effort",
+          "single_select_option":{"id":"O_2","name":"Large","color":"blue"}},
+         {"data_type":"date","issue_field_name":"Due","value":"2026-12-31"},
+         {"data_type":"text","issue_field_name":"Notes","value":"x"}
+       ]},
+      {"node_id":"I_2","number":2,"title":"Bare","body":null,"state":"open","labels":[],
+       "updated_at":"2026-12-08T17:51:58Z","status":null,"milestone":null,
+       "issue_field_values":[]},
+      {"node_id":"I_3","number":3,"title":"Old","body":null,"state":"closed","labels":[],
+       "updated_at":"2026-12-08T17:51:58Z"},
+      {"node_id":"I_4","number":4,"title":"Odd","body":null,"state":"open","labels":[],
+       "updated_at":"2026-12-08T17:51:58Z",
+       "status":{"id":"IS_x","name":"Someday"},
+       "issue_field_values":[{"data_type":"single_select","issue_field_name":"Priority"}]}
+    ]"#;
+
+    #[test]
+    fn a_rest_issue_carries_status_priority_effort_and_milestone() {
+        let issues = parse_issues(REST, &repo()).unwrap().issues;
+
+        assert_eq!(
+            issues[0].planning,
+            IssuePlanning {
+                status: Some(IssueStatus {
+                    name: "In review".into(),
+                    category: StatusCategory::Started
+                }),
+                priority: Some("Urgent".into()),
+                effort: Some("Large".into()),
+                milestone: Some(IssueMilestone {
+                    number: 4,
+                    title: "v4".into()
+                }),
+            },
+            "a date and a text field are ignored; `effort` is found in any case"
+        );
+        assert_eq!(
+            issues[1].planning,
+            IssuePlanning::default(),
+            "null is empty"
+        );
+        assert_eq!(
+            issues[2].planning,
+            IssuePlanning::default(),
+            "missing is empty"
+        );
+        assert_eq!(
+            issues[3].planning,
+            IssuePlanning {
+                status: Some(IssueStatus {
+                    name: "Someday".into(),
+                    category: StatusCategory::Other
+                }),
+                ..IssuePlanning::default()
+            },
+            "no category is `other`; a field with no option is empty"
+        );
+    }
+
+    const GRAPHQL_ISSUE: &str = r#"{
+        "id":"I_7","number":7,"title":"Crash","body":null,"state":"CLOSED",
+        "updatedAt":"2026-12-11T10:00:00Z","repository":{"nameWithOwner":"kuxyy/pard"},
+        "labels":{"nodes":[]},"assignees":{"nodes":[]},
+        "status":{"id":"IS_kgAF","name":"Done","category":{"key":"completed","state":"CLOSED"}},
+        "milestone":{"id":"M_1","number":2,"title":"v2"},
+        "issueFieldValues":{"nodes":[
+          {"optionId":"O_9","name":"High","field":{"id":"F_1","name":"Priority"}},
+          {},
+          {"optionId":"O_8","name":"Small","field":{"id":"F_2","name":"EFFORT"}}
+        ]}
+    }"#;
+
+    #[test]
+    fn a_mutation_answer_carries_the_planning_too() {
+        let body = format!(r#"{{"data":{{"answer":{{"issue":{GRAPHQL_ISSUE}}}}}}}"#);
+
+        let answered = parse_issue_mutation(&body, "setIssueStatus").unwrap().value;
+
+        assert_eq!(
+            answered.planning.status.unwrap().category,
+            StatusCategory::Completed
+        );
+        assert_eq!(answered.planning.priority.as_deref(), Some("High"));
+        assert_eq!(answered.planning.effort.as_deref(), Some("Small"));
+        assert_eq!(answered.planning.milestone.unwrap().number, 2);
+        assert_eq!(answered.state, IssueState::Closed);
+    }
+
+    /// A write that answers an issue and does not ask for its planning would erase the planning
+    /// from the cache (the answer lands there): every issue-answering mutation asks for it.
+    #[test]
+    fn every_mutation_that_answers_an_issue_asks_for_its_planning() {
+        let change = |op| IssuePlanningChange {
+            issue_id: "I_7".into(),
+            repo: repo(),
+            op,
+        };
+        let new = NewIssue {
+            repo: repo(),
+            title: "T".into(),
+            body: String::new(),
+            picks: NewIssuePicks::default(),
+        };
+        let asks = |query: &str| {
+            for part in ["status {", "milestone {", "issueFieldValues(first: 25)"] {
+                assert!(query.contains(part), "`{part}` missing in {query}");
+            }
+        };
+        asks(
+            &edit_issue_mutation(&IssueEdit {
+                issue_id: "I_7".into(),
+                title: Some("T".into()),
+                body: None,
+            })
+            .0,
+        );
+        asks(&issue_state_mutation("I_7", IssueState::Closed).0);
+        asks(&issue_state_mutation("I_7", IssueState::Open).0);
+        asks(&create_issue_mutation("R_1", &new, &[]).0);
+        asks(&issue_fields::add_labels_mutation("I_7", &[]).0);
+        asks(&issue_fields::remove_labels_mutation("I_7", &[]).0);
+        asks(&issue_fields::add_assignees_mutation("I_7", &[]).0);
+        asks(&issue_fields::remove_assignees_mutation("I_7", &[]).0);
+        asks(
+            &set_planning_mutation(&change(PlanningOp::Status {
+                status_id: "IS_1".into(),
+            }))
+            .0,
+        );
+        let batch = build_batch_request(&[ResolvedIssueMutation::SetPlanning(change(
+            PlanningOp::Milestone { milestone_id: None },
+        ))]);
+        asks(&batch.0);
+        assert!(!batch.0.contains("projectV2Ids"));
+    }
+
+    #[test]
+    fn a_title_edit_does_not_erase_the_planning_in_the_answer() {
+        let body = format!(r#"{{"data":{{"answer":{{"issue":{GRAPHQL_ISSUE}}}}}}}"#);
+        let after_edit = parse_issue_mutation(&body, "updateIssue").unwrap().value;
+        assert_ne!(after_edit.planning, IssuePlanning::default());
+    }
+
+    #[test]
+    fn the_three_planning_mutations_name_their_inputs() {
+        let call = |op| {
+            set_planning_mutation(&IssuePlanningChange {
+                issue_id: "I_7".into(),
+                repo: repo(),
+                op,
+            })
+        };
+
+        let (status, vars) = call(PlanningOp::Status {
+            status_id: "IS_kgAF".into(),
+        });
+        assert!(status.contains("setIssueStatus(input: { issueId: $ii, statusId: $is })"));
+        assert_eq!(vars, serde_json::json!({ "ii": "I_7", "is": "IS_kgAF" }));
+
+        let (set, vars) = call(PlanningOp::Field {
+            field_id: "F_1".into(),
+            option_id: Some("O_9".into()),
+        });
+        assert!(set.contains("setIssueFieldValue"));
+        assert!(set.contains("singleSelectOptionId: $io"));
+        assert_eq!(
+            vars,
+            serde_json::json!({ "ii": "I_7", "if": "F_1", "io": "O_9" })
+        );
+
+        let (clear, vars) = call(PlanningOp::Field {
+            field_id: "F_1".into(),
+            option_id: None,
+        });
+        assert!(clear.contains("delete: true"));
+        assert!(!clear.contains("singleSelectOptionId"));
+        assert_eq!(vars, serde_json::json!({ "ii": "I_7", "if": "F_1" }));
+
+        let (milestone, vars) = call(PlanningOp::Milestone {
+            milestone_id: Some("M_1".into()),
+        });
+        assert!(milestone.contains("updateIssue(input: { id: $ii, milestoneId: $im })"));
+        assert_eq!(vars, serde_json::json!({ "ii": "I_7", "im": "M_1" }));
+        let (_, cleared) = call(PlanningOp::Milestone { milestone_id: None });
+        assert_eq!(cleared, serde_json::json!({ "ii": "I_7", "im": null }));
+    }
+
+    /// 45 issues of two owners go in aliases of their own, each with its own ids and variables.
+    #[test]
+    fn a_batch_names_every_alias_with_its_own_ids_and_parses_each_answer() {
+        let change = |i: usize, op| {
+            ResolvedIssueMutation::SetPlanning(IssuePlanningChange {
+                issue_id: format!("I_{i}"),
+                repo: repo(),
+                op,
+            })
+        };
+        let mutations = vec![
+            change(
+                1,
+                PlanningOp::Status {
+                    status_id: "IS_1".into(),
+                },
+            ),
+            change(
+                2,
+                PlanningOp::Field {
+                    field_id: "F_b".into(),
+                    option_id: Some("O_b".into()),
+                },
+            ),
+            change(
+                3,
+                PlanningOp::Milestone {
+                    milestone_id: Some("M_3".into()),
+                },
+            ),
+        ];
+
+        let (query, vars) = build_batch_request(&mutations);
+
+        assert!(query.contains("m0: setIssueStatus"), "{query}");
+        assert!(query.contains("m1: setIssueFieldValue"), "{query}");
+        assert!(query.contains("m2: updateIssue"), "{query}");
+        assert_eq!(vars["p0i"], "I_1");
+        assert_eq!(vars["p1f"], "F_b");
+        assert_eq!(vars["p1o"], "O_b");
+        assert_eq!(vars["p2m"], "M_3");
+
+        let body = format!(
+            r#"{{"data":{{"m0":{{"issue":{GRAPHQL_ISSUE}}},"m1":null,"m2":{{"issue":{GRAPHQL_ISSUE}}}}},
+            "errors":[{{"type":"UNPROCESSABLE","path":["m1"],"message":"Option not found"}}]}}"#
+        );
+        let parsed = parse_batch_response(&body, &mutations).unwrap();
+        assert_eq!(parsed.usage, Usage::graphql(1));
+        assert_eq!(
+            parsed.value[0]
+                .as_ref()
+                .unwrap()
+                .planning
+                .priority
+                .as_deref(),
+            Some("High")
+        );
+        assert!(parsed.value[1].is_err(), "one alias refused");
+        assert!(parsed.value[2].is_ok());
+    }
+
+    #[test]
+    fn the_definitions_of_many_repositories_are_one_aliased_query() {
+        let repos = [
+            RepoRef::new("a", "x"),
+            RepoRef::new("b", "y"),
+            RepoRef::new("c", "z"),
+        ];
+
+        let (query, vars) = definitions_query(&repos);
+
+        assert!(query.contains("r0: repository(owner: $o0, name: $n0)"));
+        assert!(query.contains("r2: repository(owner: $o2, name: $n2)"));
+        assert!(query.contains("planningStatuses(first: 20)"));
+        assert!(query.contains("rateLimit { cost }"));
+        assert_eq!(vars["o1"], "b");
+        assert_eq!(vars["n2"], "z");
+    }
+
+    /// Recorded answer: the first repository offers fields, the second is an owner without
+    /// them, the third GitHub answered `null` for.
+    #[test]
+    fn the_definitions_answer_is_parsed_per_repository() {
+        let repos = [
+            RepoRef::new("a", "x"),
+            RepoRef::new("b", "y"),
+            RepoRef::new("c", "z"),
+        ];
+        let body = r#"{"data":{
+          "r0":{"planningStatuses":{"nodes":[
+                  {"id":"IS_kgAC","name":"Backlog","category":{"key":"backlog"}},
+                  {"id":"IS_kgAH","name":"Duplicate","category":{"key":"duplicate"}}]},
+                "issueFields":{"nodes":[
+                  {"id":"F_p","name":"priority","options":[
+                     {"id":"O_1","name":"Urgent","color":"RED"},{"id":"O_2","name":"Low","color":"GRAY"}]},
+                  {},
+                  {"id":"F_e","name":"Effort","options":[{"id":"O_3","name":"Small","color":"BLUE"}]},
+                  {"id":"F_d","name":"Due"}]}},
+          "r1":{"planningStatuses":{"nodes":[]},"issueFields":{"nodes":[]}},
+          "r2":null,
+          "rateLimit":{"cost":1}}}"#;
+
+        let parsed = parse_definitions(body, &repos).unwrap();
+
+        assert_eq!(parsed.usage, Usage::graphql(1));
+        assert_eq!(
+            parsed.value.len(),
+            2,
+            "the repository answered null is left out"
+        );
+        let first = &parsed.value[0];
+        assert_eq!(first.repo, repos[0]);
+        assert_eq!(first.statuses[1].category, StatusCategory::Duplicate);
+        assert_eq!(first.priority.as_ref().unwrap().id, "F_p");
+        assert_eq!(first.priority.as_ref().unwrap().options[0].color, "RED");
+        assert_eq!(first.effort.as_ref().unwrap().options[0].name, "Small");
+        let owner_without_fields = &parsed.value[1];
+        assert_eq!(owner_without_fields.repo, repos[1]);
+        assert_eq!(owner_without_fields.priority, None);
+        assert_eq!(owner_without_fields.effort, None);
+    }
+
+    #[test]
+    fn a_create_sends_every_pick_in_the_one_input() {
+        let new = NewIssue {
+            repo: repo(),
+            title: "T".into(),
+            body: "B".into(),
+            picks: NewIssuePicks {
+                status_id: Some("IS_kgAE".into()),
+                milestone_id: Some("M_1".into()),
+                fields: vec![FieldChoice {
+                    field_id: "F_p".into(),
+                    option_id: "O_1".into(),
+                }],
+                labels: vec![],
+            },
+        };
+
+        let input = create_input("R_1", &new, &["LA_1".into()]);
+
+        assert_eq!(
+            input,
+            serde_json::json!({
+                "repositoryId": "R_1", "title": "T", "body": "B",
+                "statusId": "IS_kgAE", "milestoneId": "M_1", "labelIds": ["LA_1"],
+                "issueFields": [{ "fieldId": "F_p", "singleSelectOptionId": "O_1" }],
+            })
+        );
+        let bare = create_input(
+            "R_1",
+            &NewIssue {
+                picks: NewIssuePicks::default(),
+                ..new
+            },
+            &[],
+        );
+        assert_eq!(
+            bare,
+            serde_json::json!({ "repositoryId": "R_1", "title": "T", "body": "B" }),
+            "nothing picked sends no status: GitHub answers Backlog"
+        );
+    }
+}

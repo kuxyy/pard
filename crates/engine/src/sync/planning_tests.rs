@@ -1,0 +1,374 @@
+//! Reading an issue's planning and the definitions it is chosen from (ADR-0012): the issues
+//! Reader stores them from the answer it already has, one batched read brings every chosen
+//! repository's definitions, and an issue that shows what they lack asks for them at once.
+
+use std::sync::Arc;
+
+use crate::clock::{FakeClock, Timestamp};
+use crate::github::FakeGithub;
+use crate::github::fake::planning::default_statuses;
+use crate::model::{Issue, RemoteIssue, RepoRef};
+use crate::planning::{
+    IssueMilestone, IssueStatus, PlanningField, PlanningOption, RepoPlanning, StatusCategory,
+};
+use crate::{Attention, Config, Deps, Engine, Sources};
+
+/// 2026-12-13T10:00:00Z.
+const START: Timestamp = Timestamp(1_796_774_400_000 + 10 * 3_600_000);
+
+struct World {
+    dir: tempfile::TempDir,
+    github: Arc<FakeGithub>,
+    clock: Arc<FakeClock>,
+    engine: Engine,
+}
+
+fn repo_n(n: usize) -> RepoRef {
+    RepoRef::new("acme", &format!("r{n}"))
+}
+
+fn field(name: &str, options: &[&str]) -> PlanningField {
+    PlanningField {
+        id: format!("F_{name}"),
+        options: options
+            .iter()
+            .map(|o| PlanningOption {
+                id: format!("O_{name}_{o}"),
+                name: (*o).into(),
+                color: "RED".into(),
+            })
+            .collect(),
+    }
+}
+
+fn offers(repo: &RepoRef) -> RepoPlanning {
+    RepoPlanning {
+        repo: repo.clone(),
+        statuses: default_statuses(),
+        priority: Some(field("Priority", &["High", "Low"])),
+        effort: Some(field("Effort", &["Small", "Large"])),
+    }
+}
+
+fn issue_in(repo: &RepoRef, number: u64, minute: i64) -> RemoteIssue {
+    RemoteIssue {
+        node_id: format!("I_{}_{number}", repo.name),
+        repo: repo.clone(),
+        number,
+        title: format!("Issue {number}"),
+        body: String::new(),
+        state: crate::model::IssueState::Open,
+        labels: vec![],
+        assignees: vec![],
+        updated_at: Timestamp(START.0 - 3_600_000 + minute * 60_000).to_iso(),
+        planning: Default::default(),
+    }
+}
+
+fn open_engine(
+    dir: &tempfile::TempDir,
+    github: &Arc<FakeGithub>,
+    clock: &Arc<FakeClock>,
+) -> Engine {
+    Engine::open(
+        Config {
+            data_dir: dir.path().to_path_buf(),
+        },
+        Deps {
+            github: github.clone(),
+            clock: clock.clone(),
+        },
+    )
+    .unwrap()
+}
+
+/// `repos` repositories with `per_repo` issues each, read once.
+async fn world(repos: usize, per_repo: u64) -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    let clock = Arc::new(FakeClock::at(START));
+    github.set_clock(clock.clone());
+    let chosen: Vec<RepoRef> = (0..repos).map(repo_n).collect();
+    for repo in &chosen {
+        github.put_repo(repo.clone());
+        github.set_repo_planning(offers(repo));
+        for n in 1..=per_repo {
+            github.put_issue(issue_in(repo, n, n as i64));
+        }
+    }
+    let engine = open_engine(&dir, &github, &clock);
+    engine
+        .set_sources(Sources {
+            repos: chosen,
+            projects: vec![],
+        })
+        .await
+        .unwrap();
+    let first = engine.advance(Attention::Focused).await;
+    assert_eq!(first.failed, []);
+    World {
+        dir,
+        github,
+        clock,
+        engine,
+    }
+}
+
+fn definitions_reads(github: &FakeGithub) -> usize {
+    github
+        .calls()
+        .iter()
+        .filter(|c| **c == "list_planning")
+        .count()
+}
+
+fn issue(engine: &Engine, id: &str) -> Issue {
+    engine
+        .snapshot()
+        .unwrap()
+        .issues
+        .into_iter()
+        .find(|i| i.node_id == id)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_issue_carries_the_planning_github_answered_with_it() {
+    let w = world(1, 2).await;
+    let repo = repo_n(0);
+    let mut planned = issue_in(&repo, 1, 5);
+    planned.planning.status = Some(IssueStatus {
+        name: "In review".into(),
+        category: StatusCategory::Started,
+    });
+    planned.planning.priority = Some("High".into());
+    planned.planning.effort = Some("Large".into());
+    planned.planning.milestone = Some(IssueMilestone {
+        number: 3,
+        title: "v3".into(),
+    });
+    w.github.put_issue(planned.clone());
+    w.clock.advance(60_000);
+
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(issue(&w.engine, "I_r0_1").planning, planned.planning);
+    assert_eq!(
+        issue(&w.engine, "I_r0_2").planning,
+        Default::default(),
+        "an issue with none shows none"
+    );
+}
+
+/// ADR-0012: an agent changing one issue's planning on GitHub moves its `updated_at`, so the
+/// issues Reader brings that issue only, for the one REST request it already spends.
+#[tokio::test]
+async fn an_agent_change_brings_only_that_issue_for_one_request() {
+    let w = world(1, 3).await;
+    let mut theirs = w.github.issue_by_id("I_r0_2").unwrap();
+    theirs.planning.priority = Some("Low".into());
+    theirs.updated_at = Timestamp(START.0 + 30_000).to_iso();
+    w.github.put_issue(theirs);
+    w.clock.advance(60_000);
+
+    let advanced = w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(advanced.changed.issues, ["I_r0_2"]);
+    assert_eq!(advanced.spent.rest_requests, 1);
+    assert_eq!(
+        issue(&w.engine, "I_r0_2").planning.priority.as_deref(),
+        Some("Low")
+    );
+}
+
+#[tokio::test]
+async fn the_definitions_of_ten_repositories_are_one_read() {
+    let w = world(10, 1).await;
+
+    assert_eq!(definitions_reads(&w.github), 1);
+    let planning = w.engine.snapshot().unwrap().planning;
+    assert_eq!(planning.len(), 10);
+    assert_eq!(planning[0], offers(&repo_n(0)));
+    let fetched = w
+        .engine
+        .fetch(
+            crate::Entity::Planning,
+            &["acme/r3".to_string(), "acme/r7".to_string()],
+        )
+        .unwrap()
+        .planning;
+    assert_eq!(fetched, [offers(&repo_n(3)), offers(&repo_n(7))]);
+}
+
+#[tokio::test]
+async fn a_refresh_reads_the_definitions_again_and_names_only_what_changed() {
+    let w = world(3, 1).await;
+    // Nothing changed on GitHub: the answer is read, and no event names a repository.
+    w.engine.refresh_now().await;
+    let same = w.engine.advance(Attention::Focused).await;
+    assert_eq!(definitions_reads(&w.github), 2);
+    assert!(same.changed.planning.is_empty(), "{:?}", same.changed);
+
+    let mut edited = offers(&repo_n(1));
+    edited.priority = Some(field("Priority", &["High", "Medium", "Low"]));
+    w.github.set_repo_planning(edited.clone());
+    w.engine.refresh_now().await;
+    let changed = w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(changed.changed.planning, ["acme/r1"]);
+    let stored = w.engine.snapshot().unwrap().planning;
+    assert_eq!(stored[1], edited);
+    assert_eq!(stored[0], offers(&repo_n(0)));
+}
+
+#[tokio::test]
+async fn the_definitions_are_read_every_hour_focused_and_every_six_background() {
+    let w = world(1, 1).await;
+    assert_eq!(definitions_reads(&w.github), 1);
+
+    w.clock.advance(59 * 60_000);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(definitions_reads(&w.github), 1, "not before the hour");
+    w.clock.advance(2 * 60_000);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(definitions_reads(&w.github), 2, "every hour focused");
+
+    w.clock.advance(5 * 60 * 60_000);
+    w.engine.advance(Attention::Background).await;
+    assert_eq!(definitions_reads(&w.github), 2, "not yet in the background");
+    w.clock.advance(60 * 60_000 + 60_000);
+    w.engine.advance(Attention::Background).await;
+    assert_eq!(
+        definitions_reads(&w.github),
+        3,
+        "every 6 hours in the background"
+    );
+}
+
+/// An issue that shows an option the stored definitions lack asks for them at once: one read,
+/// however many issues show it, and not again at the next advance.
+#[tokio::test]
+async fn an_unknown_option_asks_for_the_definitions_once() {
+    let w = world(1, 3).await;
+    // GitHub gained the option and an agent used it on every issue.
+    let mut edited = offers(&repo_n(0));
+    edited.priority = Some(field("Priority", &["High", "Low", "Critical"]));
+    w.github.set_repo_planning(edited.clone());
+    for n in 1..=3 {
+        let mut theirs = w.github.issue_by_id(&format!("I_r0_{n}")).unwrap();
+        theirs.planning.priority = Some("Critical".into());
+        theirs.updated_at = Timestamp(START.0 + 30_000).to_iso();
+        w.github.put_issue(theirs);
+    }
+    w.clock.advance(60_000);
+    let before = definitions_reads(&w.github);
+
+    let advanced = w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(definitions_reads(&w.github), before + 1);
+    assert_eq!(advanced.changed.planning, ["acme/r0"]);
+    assert_eq!(w.engine.snapshot().unwrap().planning[0], edited);
+
+    w.clock.advance(60_000);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(definitions_reads(&w.github), before + 1, "not again");
+}
+
+/// An option GitHub still does not offer after the read is not asked for again and again.
+#[tokio::test]
+async fn an_option_the_definitions_still_lack_is_not_read_for_again_and_again() {
+    let w = world(1, 1).await;
+    let mut theirs = w.github.issue_by_id("I_r0_1").unwrap();
+    theirs.planning.priority = Some("Ghost".into());
+    theirs.updated_at = Timestamp(START.0 + 30_000).to_iso();
+    w.github.put_issue(theirs);
+    w.clock.advance(60_000);
+    let before = definitions_reads(&w.github);
+
+    w.engine.advance(Attention::Focused).await;
+    w.clock.advance(60_000);
+    w.engine.advance(Attention::Focused).await;
+    w.clock.advance(60_000);
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(definitions_reads(&w.github), before + 1);
+}
+
+#[tokio::test]
+async fn an_owner_without_issue_fields_has_status_and_milestone_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    let clock = Arc::new(FakeClock::at(START));
+    github.set_clock(clock.clone());
+    let repo = repo_n(0);
+    github.put_repo(repo.clone());
+    let mut bare = offers(&repo);
+    bare.priority = None;
+    bare.effort = None;
+    github.set_repo_planning(bare.clone());
+    github.put_issue(issue_in(&repo, 1, 1));
+    let engine = open_engine(&dir, &github, &clock);
+    engine
+        .set_sources(Sources {
+            repos: vec![repo],
+            projects: vec![],
+        })
+        .await
+        .unwrap();
+
+    let first = engine.advance(Attention::Focused).await;
+
+    assert_eq!(first.failed, []);
+    assert_eq!(engine.snapshot().unwrap().planning, [bare]);
+    assert_eq!(engine.snapshot().unwrap().issues.len(), 1);
+}
+
+#[tokio::test]
+async fn a_repository_no_longer_chosen_loses_its_definitions() {
+    let w = world(3, 1).await;
+
+    w.engine
+        .set_sources(Sources {
+            repos: vec![repo_n(0), repo_n(2)],
+            projects: vec![],
+        })
+        .await
+        .unwrap();
+
+    let kept: Vec<String> = w
+        .engine
+        .snapshot()
+        .unwrap()
+        .planning
+        .iter()
+        .map(|p| p.repo.full_name())
+        .collect();
+    assert_eq!(kept, ["acme/r0", "acme/r2"]);
+
+    w.engine
+        .set_sources(Sources {
+            repos: vec![],
+            projects: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(w.engine.snapshot().unwrap().planning, []);
+}
+
+#[tokio::test]
+async fn the_definitions_survive_a_restart_without_another_read() {
+    let w = world(2, 1).await;
+    let World {
+        dir,
+        github,
+        clock,
+        engine,
+    } = w;
+    drop(engine);
+    let engine = open_engine(&dir, &github, &clock);
+
+    let planning = engine.snapshot().unwrap().planning;
+
+    assert_eq!(planning.len(), 2);
+    assert_eq!(definitions_reads(&github), 1);
+}

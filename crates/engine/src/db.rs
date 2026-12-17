@@ -957,6 +957,34 @@ mod tests {
         assert_eq!(user_version(&conn).unwrap(), CACHE_SCHEMA_VERSION);
     }
 
+    /// ADR-0012 added the planning columns and the definitions table: a cache from before has
+    /// neither, so it is rebuilt (and read again) rather than patched.
+    #[test]
+    fn a_cache_from_before_the_planning_columns_is_rebuilt_with_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.db");
+        {
+            let conn = open_cache(&path).unwrap();
+            conn.execute_batch("DROP TABLE repo_planning; ALTER TABLE issue DROP COLUMN planning;")
+                .unwrap();
+            conn.pragma_update(None, "user_version", CACHE_SCHEMA_VERSION - 1)
+                .unwrap();
+        }
+
+        let conn = open_cache(&path).unwrap();
+
+        let has = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(
+            has("SELECT count(*) FROM pragma_table_info('issue') WHERE name = 'planning'"),
+            1
+        );
+        assert_eq!(
+            has("SELECT count(*) FROM sqlite_schema WHERE name = 'repo_planning'"),
+            1
+        );
+        assert_eq!(user_version(&conn).unwrap(), CACHE_SCHEMA_VERSION);
+    }
+
     #[test]
     fn cache_with_the_same_schema_version_is_kept() {
         let dir = tempfile::tempdir().unwrap();

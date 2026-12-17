@@ -9,6 +9,8 @@ pub(crate) mod issues;
 mod links;
 pub(crate) mod notifications;
 mod planning;
+#[cfg(test)]
+mod planning_tests;
 pub(crate) mod project_items;
 mod project_workflows;
 pub(crate) mod prs;
