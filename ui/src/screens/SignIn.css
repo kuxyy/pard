@@ -1,0 +1,165 @@
+.sign-in {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 100%;
+  padding: 24px;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  text-align: center;
+}
+
+.sign-in-landscape {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 32% 32%;
+  pointer-events: none;
+}
+
+/* Darkens the edges so the eye stays on the middle of the scene. */
+.sign-in-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  box-shadow: var(--shadow-vignette);
+  pointer-events: none;
+}
+
+/* In tall windows the two subjects no longer fit together. Keep the panther in view. */
+@media (max-aspect-ratio: 6/5) {
+  .sign-in-landscape {
+    object-position: 76% center;
+  }
+}
+
+/* Leave the river and the panther clear. The spacers shrink for the device code. */
+.sign-in::before,
+.sign-in::after {
+  content: "";
+  flex: 1;
+}
+
+.sign-in::after {
+  flex: 2;
+}
+
+.sign-in-content {
+  width: min(100%, 380px);
+  overflow-wrap: anywhere;
+}
+
+.sign-in-name {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2em;
+  margin: 0;
+  font-size: var(--type-wordmark-size);
+  font-weight: var(--type-wordmark-weight);
+  line-height: var(--type-wordmark-line);
+  letter-spacing: var(--type-wordmark-tracking);
+}
+
+.sign-in-name img {
+  height: 0.74em;
+}
+
+.sign-in-header {
+  margin: 14px 0 32px;
+  color: var(--text-secondary);
+  font-size: var(--type-tagline-size);
+  font-weight: var(--weight-regular);
+  line-height: var(--type-body-line);
+  letter-spacing: var(--type-body-tracking);
+}
+
+.button.sign-in-button {
+  height: 48px;
+  gap: 10px;
+  padding: 0 28px;
+  background: var(--text-primary);
+  color: var(--bg-app);
+  border-radius: var(--radius-full);
+  box-shadow: var(--shadow-dialog);
+  font-size: var(--type-body-size);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--type-body-tracking);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sign-in-button {
+    transition: transform var(--speed-quick) var(--ease-out-quad);
+  }
+
+  .sign-in-button:enabled:hover {
+    transform: translateY(-2px);
+  }
+
+  .sign-in-button:enabled:active {
+    transform: scale(var(--scale-from-surface));
+  }
+}
+
+.sign-in .problem,
+.device {
+  padding: 20px 24px;
+  border-radius: var(--radius-surface);
+  background: var(--overlay);
+  box-shadow: var(--shadow-on-image);
+  font-size: var(--type-ui-multiline-size);
+  line-height: var(--type-ui-multiline-line);
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  .sign-in .problem,
+  .device {
+    backdrop-filter: blur(10px);
+  }
+}
+
+.sign-in .problem {
+  margin-bottom: 24px;
+  color: inherit;
+}
+
+.device {
+  display: grid;
+  gap: 6px;
+}
+
+@supports (text-wrap: balance) {
+  .device {
+    text-wrap: balance;
+  }
+}
+
+.device-url {
+  margin-bottom: 8px;
+  font-weight: var(--weight-semibold);
+}
+
+@media (max-height: 600px) {
+  .sign-in-header {
+    margin: 10px 0 22px;
+  }
+
+  .device {
+    margin: 0 auto;
+    max-width: 280px;
+    padding: 16px 20px;
+  }
+}
+
+@supports (user-select: all) {
+  .device-url,
+  .user-code {
+    user-select: all;
+  }
+}

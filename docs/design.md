@@ -234,9 +234,10 @@ Each style has four variables, `--type-<style>-size`, `-line`, `-weight` and `-t
 | `body` | Reading text: descriptions and comments |
 | `section` | Section headings, the brand, empty-state titles |
 | `title` | Page and issue titles |
+| `wordmark` | App name on the sign-in screen |
 | `h1`, `h2`, `h3` | Headings inside rendered Markdown only |
 
-Two single-property tokens sit outside the styles: `--type-glyph-line` (a glyph centered in its box) and `--type-device-code-tracking` (the sign-in code).
+Single-property tokens include `--type-glyph-line` (a glyph centered in its box), `--type-tagline-size` (the sign-in header) and `--type-device-code-tracking` (the sign-in code).
 
 Weights: `--weight-regular` 450, `--weight-medium` 500, `--weight-semibold` 600 (titles and section headings). Numbers that align take `.num`, ids take `.id`. ESLint `pard/no-literal-type` flags a size, weight, line height, tracking or `font` shorthand not taken from these tokens.
 
@@ -313,7 +314,7 @@ Path data copied into `ui/src/icons/NavIcons.tsx`, with no dependency on the lib
 | Sync now, Sign out | Lucide `refresh-cw`, `log-out` |
 | Sync info, close | Lucide `info`, `x` |
 
-The brand is `assets/brand/mark.svg` in `accent`.
+The sidebar uses `assets/brand/mark.svg` in `accent`. Sign-in keeps the mark's original gold. The wordmark and header sit directly on the night illustration above the river. The GitHub button uses `shadow/dialog` and shows the focus ring on keyboard navigation. The device code and error panels blur only the scene inside their edges. Only this screen uses Pard Dark colors regardless of the workspace theme.
 
 #### Proposal (2026-12-09)
 
@@ -396,6 +397,8 @@ Elevation tokens. The values are in `ui/src/themes/shadows.json`, one set for da
 | `shadow/tooltip` | Tooltips |
 | `shadow/menu` | Menus, popovers, select lists, the note in a menu's place |
 | `shadow/dialog` | Command palette, Appearance, new-issue and discard dialogs |
+| `shadow/on-image` | Device code and error panels over the same night illustration in both theme families |
+| `shadow/vignette` | Inset shadow that darkens the sign-in illustration toward its edges, to keep focus on the center |
 | `shadow/ring` | The 1 px gap around overlapping avatars, in the content card's color |
 
 ## Component measurements

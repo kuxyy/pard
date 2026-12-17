@@ -100,7 +100,7 @@ The Project is the home of the workflow ([ADR-0011](adr/0011-project-is-the-home
 - **Auto-add.** Always on. An issue created in pard goes into the Project at once. A new issue created elsewhere (on github.com, by an agent) in a linked repository is added by pard on the next sync, whether or not GitHub's own "Auto-add to project" workflow covers it ([ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md)); GitHub's is optional and only helps issues enter while pard is closed. Closed issues are not added: they already show in the Project's scope.
 - **Agents.** On request, pard shows a snippet for a repository's agent instructions so agents add their issues to the Project with status and priority. pard never writes it on its own.
 
-Sign-in uses GitHub's device flow: the app copies the one-time code to the clipboard and opens `github.com/login/device` in the browser, so the user only pastes it and approves. The app renews the token by itself; the user signs in again only after six months without opening the app.
+Sign-in uses GitHub's device flow. The app copies the one-time code to the clipboard and opens `github.com/login/device` in the browser, so the user only pastes it and approves. If copying fails, clicking the code selects it for manual copying. The app renews the token by itself. The user signs in again only after six months without opening the app.
 
 The same rich editor serves the issue description, comments and documents.
 
