@@ -493,18 +493,6 @@ pub(crate) fn retry_later(
     })
 }
 
-/// Replaces an entry's payload, in whatever state it is: the Sender's note of when it sent a
-/// create, before sending it.
-pub(crate) fn rewrite(state: &Writer, id: MutationId, payload: String) -> Result<(), DbError> {
-    state.call(move |c| {
-        c.execute(
-            "UPDATE write_queue SET payload = ?2 WHERE id = ?1",
-            params![id.0, payload],
-        )?;
-        Ok(())
-    })
-}
-
 /// No answer came for an entry that must not be sent twice blindly (a create): it becomes, or
 /// stays, `unknown` with `payload`, is looked up at `not_before`, and keeps `error` for the UI.
 pub(crate) fn look_up_later(
@@ -715,7 +703,7 @@ pub(crate) fn reject_and(
 }
 
 /// Gives an entry a new payload, whatever its state: the Sender keeps there what it learns
-/// about a post (when it was first sent, how many lookups found nothing).
+/// about a send (when a post or a create was first sent, how many lookups found nothing).
 pub(crate) fn set_payload(state: &Writer, id: MutationId, payload: String) -> Result<(), DbError> {
     state.call(move |c| {
         c.execute(
@@ -758,7 +746,7 @@ pub(crate) fn mark_confirmed(
 }
 
 /// Step 1, and in the same transaction later entries get a new payload: those that named a
-/// created issue or item by its temporary id now name GitHub's, so they never wait on an id
+/// created issue by its temporary id now name GitHub's, so they never wait on an id
 /// that is gone, even after a crash.
 pub(crate) fn mark_confirmed_and_rewrite(
     state: &Writer,

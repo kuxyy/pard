@@ -118,7 +118,7 @@ CREATE TABLE release_comparison (
     updated_at TEXT NOT NULL
 ) STRICT;
 
--- Where each Reader stopped, per scope (a repository, a Project). It lives in the cache on
+-- Where each Reader stopped, per scope (a repository, say). It lives in the cache on
 -- purpose: when the cache is rebuilt, the Readers start over with a full read.
 CREATE TABLE read_cursor (
     reader TEXT NOT NULL,

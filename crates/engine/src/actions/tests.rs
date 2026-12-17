@@ -534,7 +534,7 @@ async fn stuck_threshold_just_before_at_threshold_stalled_reader_and_clearing() 
     clock.advance(STUCK_RUN_THRESHOLD_MS - 1);
     engine.advance(Attention::Focused).await;
     assert!(
-        engine.actions_transitions().unwrap().is_empty(),
+        engine.snapshot().unwrap().actions_transitions.is_empty(),
         "must not emit stuck before 30 min threshold"
     );
 
@@ -543,14 +543,14 @@ async fn stuck_threshold_just_before_at_threshold_stalled_reader_and_clearing() 
     github.fail_next_actions_read(GithubError::Network("offline".into()));
     engine.advance(Attention::Focused).await;
     assert!(
-        engine.actions_transitions().unwrap().is_empty(),
+        engine.snapshot().unwrap().actions_transitions.is_empty(),
         "a stalled Reader alone cannot establish a stuck run"
     );
 
     // Next fresh active observation establishes the stuck transition once.
     clock.advance(10_000);
     engine.advance(Attention::Focused).await;
-    let transitions = engine.actions_transitions().unwrap();
+    let transitions = engine.snapshot().unwrap().actions_transitions;
     assert_eq!(transitions.len(), 1);
     assert_eq!(transitions[0].kind, RunTransitionKind::Stuck);
     assert!(transitions[0].active);
@@ -567,7 +567,7 @@ async fn stuck_threshold_just_before_at_threshold_stalled_reader_and_clearing() 
         "2026-12-12T10:31:00Z",
     ));
     engine.advance(Attention::Focused).await;
-    let transitions = engine.actions_transitions().unwrap();
+    let transitions = engine.snapshot().unwrap().actions_transitions;
     let stuck = transitions
         .iter()
         .find(|t| t.kind == RunTransitionKind::Stuck)
@@ -1095,8 +1095,9 @@ fn advancing_job(id: u64, run_id: u64, done: u32, started_minute: i64) -> Workfl
 
 fn stuck_transitions(engine: &Engine) -> Vec<(u64, bool)> {
     engine
-        .actions_transitions()
+        .snapshot()
         .unwrap()
+        .actions_transitions
         .into_iter()
         .filter(|t| t.kind == RunTransitionKind::Stuck)
         .map(|t| (t.run_id, t.active))
@@ -1826,8 +1827,9 @@ async fn completing_attempt_2_retires_the_stuck_alert_of_attempt_1() {
     let stuck_key = super::model::RunTransition::key_for(&repo(), 801, 1, RunTransitionKind::Stuck);
     assert!(
         engine
-            .actions_transitions()
+            .snapshot()
             .unwrap()
+            .actions_transitions
             .iter()
             .any(|t| t.key == stuck_key && t.active),
         "attempt 1 is stuck"
@@ -1849,8 +1851,9 @@ async fn completing_attempt_2_retires_the_stuck_alert_of_attempt_1() {
     );
     assert!(
         !engine
-            .actions_transitions()
+            .snapshot()
             .unwrap()
+            .actions_transitions
             .iter()
             .any(|t| t.key == stuck_key && t.active)
     );
@@ -1963,8 +1966,9 @@ async fn an_old_failed_run_read_for_the_first_time_keeps_its_completed_at_in_the
 
     let failed_at = |run_id: u64| {
         engine
-            .actions_transitions()
+            .snapshot()
             .unwrap()
+            .actions_transitions
             .into_iter()
             .find(|t| t.run_id == run_id && t.kind == RunTransitionKind::Failed)
             .map(|t| t.occurred_at)

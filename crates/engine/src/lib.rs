@@ -691,21 +691,6 @@ impl Engine {
         send::releases::save_local_draft(&self.storage.state, draft)
     }
 
-    /// Deletes an unsent local release draft from `state.db`.
-    pub fn delete_local_release_draft(
-        &self,
-        repo: &RepoRef,
-        draft_id: &str,
-    ) -> Result<(), DbError> {
-        send::releases::delete_local_draft(&self.storage.state, repo, draft_id)
-    }
-
-    /// Ingests typed producer inputs from M7 (PRs & checks), M9 (Actions runs) and M10 (draft
-    /// releases) into the Inbox projection without waiting for the `/notifications` poll.
-    pub fn ingest_inbox_inputs(&self, inputs: Vec<inbox::InboxInput>) -> Result<Changed, DbError> {
-        inbox::store::ingest_inputs(&self.storage, inputs)
-    }
-
     /// A new issue GitHub refused, as it was made, for the new-issue form; `None` unless GitHub
     /// refused its create (decision log 2026-12-11, a refused create).
     pub fn refused_create(&self, issue_id: &str) -> Result<Option<RefusedCreate>, DbError> {
@@ -824,14 +809,6 @@ impl Engine {
         replica::prs::apply_detail_overlays(&self.storage.state, &mut detail)?;
         detail.load_states = self.scheduler.lock().await.pr_detail_load_states(pr_id);
         Ok(Some(detail))
-    }
-
-    /// Returns PRs linked to an issue (`closing_issue_ids`), joined to their current summaries.
-    pub fn linked_prs(&self, issue_id: &str) -> Result<Vec<prs::PullRequestSummary>, DbError> {
-        let mut prs =
-            replica::prs::read_linked_prs_for_issue(&self.storage.cache_reader, issue_id)?;
-        replica::prs::apply_summary_overlays(&self.storage.state, &mut prs)?;
-        Ok(prs)
     }
 
     /// Returns check contexts for a specific `(repo, head_oid)` from `cache.db`.
@@ -1355,12 +1332,6 @@ impl Engine {
         Ok((id.0, changed))
     }
 
-    /// Returns typed run failure and stuck transitions for M8 Inbox.
-    pub fn actions_transitions(&self) -> Result<Vec<actions::RunTransition>, DbError> {
-        let sources = self.sources()?;
-        actions::storage::read_run_transitions(&self.storage.cache_reader, &sources.repos)
-    }
-
     /// Returns the isolated M7 integration adapter for job step lookup and failed-job retry.
     pub fn m7_actions_bridge(&self) -> actions::M7ActionsBridge<'_> {
         actions::M7ActionsBridge::new(&self.storage, self.clock.as_ref(), &self.actions_demands)
@@ -1401,12 +1372,11 @@ fn failure_cause(error: sync::SyncError) -> FailureCause {
 
 fn load_sources(state: &db::Writer) -> Result<Sources, DbError> {
     state.call(|c| {
-        let mut statement = c.prepare("SELECT kind, key FROM source ORDER BY kind, key")?;
-        let rows =
-            statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut statement = c.prepare("SELECT key FROM source ORDER BY kind, key")?;
+        let rows = statement.query_map([], |r| r.get::<_, String>(0))?;
         let mut sources = Sources::default();
         for row in rows {
-            let (_, key) = row?;
+            let key = row?;
             if let Some((owner, name)) = key.split_once('/') {
                 sources.repos.push(RepoRef::new(owner, name));
             }

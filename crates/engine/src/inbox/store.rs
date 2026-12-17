@@ -17,11 +17,13 @@ use crate::replica::Changed;
 use crate::replica::write_queue::{self, EntryState};
 use crate::send::Mutation;
 
+#[cfg(test)]
+use super::model::InboxInput;
 use super::model::{
-    CheckSignalState, FailedCheckDetail, InboxInput, InboxItem, InboxReason, InboxSource,
-    InboxTarget, InboxVisibility, InboxWrite, PrAlertInput, PrCheckAlertInput,
-    ReleaseDraftAlertInput, RemoteNotification, RunAlertInput, RunAlertKind, local_row_key,
-    local_state_key, parse_subject_number, thread_state_key,
+    CheckSignalState, FailedCheckDetail, InboxItem, InboxReason, InboxSource, InboxTarget,
+    InboxVisibility, InboxWrite, PrAlertInput, PrCheckAlertInput, ReleaseDraftAlertInput,
+    RemoteNotification, RunAlertInput, RunAlertKind, local_row_key, local_state_key,
+    parse_subject_number, thread_state_key,
 };
 
 /// Local visibility row from `state.db`'s `notification_state`.
@@ -195,7 +197,10 @@ pub(crate) fn read_alert_revision(
 }
 
 /// Ingests typed producer inputs from M7 (PRs & checks), M9 (Actions runs) and M10 (draft
-/// releases) into `cache.db`, preserving occurrence identity across replays and restarts.
+/// releases) into `cache.db`, preserving occurrence identity across replays and restarts. The
+/// producers reach the same rows through `advance` (`inbox::producers`); the tests of the Inbox
+/// hand inputs in directly.
+#[cfg(test)]
 pub(crate) fn ingest_inputs(
     storage: &Storage,
     inputs: Vec<InboxInput>,
