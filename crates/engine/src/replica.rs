@@ -65,6 +65,8 @@ pub struct Changed {
     pub actions_commands: Vec<String>,
     /// Actions run transitions (failed / stuck) for M8 Inbox.
     pub actions_transitions: Vec<String>,
+    /// Pard projects saved, deleted or reordered (ADR-0013).
+    pub pard_projects: Vec<String>,
 }
 
 /// An issue created in pard took GitHub's `node_id` (ADR-0008 decision 2).
@@ -110,6 +112,8 @@ pub enum Entity {
     ActionsTransitions,
     /// Pull request `node_id`s read or updated: fetch them as pull requests.
     PullRequests,
+    /// Pard project ids saved, deleted or reordered: the answer is the whole list, in order.
+    PardProjects,
 }
 
 impl Changed {
@@ -138,6 +142,7 @@ impl Changed {
                 self.actions_transitions.as_slice(),
             ),
             (Entity::PullRequests, self.pull_requests.as_slice()),
+            (Entity::PardProjects, self.pard_projects.as_slice()),
         ]
         .into_iter()
         .filter(|(_, ids)| !ids.is_empty())
@@ -164,6 +169,7 @@ impl Changed {
             && self.actions_runs.is_empty()
             && self.actions_commands.is_empty()
             && self.actions_transitions.is_empty()
+            && self.pard_projects.is_empty()
     }
 
     /// Keeps each id once per entity, in first-seen order.
@@ -185,6 +191,7 @@ impl Changed {
             &mut self.actions_commands,
             &mut self.actions_transitions,
             &mut self.pull_requests,
+            &mut self.pard_projects,
         ] {
             let mut seen = std::collections::HashSet::new();
             ids.retain(|id| seen.insert(id.clone()));
@@ -1124,6 +1131,7 @@ mod tests {
             comments: twice(&["IC_1", "IC_2"]),
             inbox: twice(&["101"]),
             pull_requests: twice(&["PR_1"]),
+            pard_projects: twice(&["pp_1"]),
             ..Changed::default()
         };
 
@@ -1139,6 +1147,7 @@ mod tests {
                 comments: vec!["IC_1".into(), "IC_2".into()],
                 inbox: vec!["101".into()],
                 pull_requests: vec!["PR_1".into()],
+                pard_projects: vec!["pp_1".into()],
                 ..Changed::default()
             }
         );
