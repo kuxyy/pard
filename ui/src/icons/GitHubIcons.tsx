@@ -1,15 +1,14 @@
-// Shared GitHub & UI icons on a 16 px grid in `currentColor` (docs/design.md › Icons).
-// Path data copied from the libraries, without a runtime dependency on them:
-// - Octicons (@primer/octicons 19.43.0), MIT License, Copyright (c) GitHub Inc.
-// - Lucide (lucide-static 1.91.0), ISC License, Copyright (c) Lucide Contributors.
+// Shared GitHub & UI icons in `currentColor` (docs/design.md › Icons). Every one is a Keyline
+// drawing (keyline.ts) on the shared base (Icon.tsx), but the GitHub mark: the one logo kept as it
+// is (Octicons 19.43.0, MIT License, Copyright (c) GitHub Inc.).
 
 import type { ReactNode } from "react";
+import { cx, Icon, type IconProps } from "./Icon.tsx";
+import { KEYLINE } from "./keyline.ts";
 
-interface IconProps {
-  size?: number;
-  className?: string;
-}
+const GH = "gh-icon";
 
+/** The GitHub mark: Octicons `mark-github`, filled, on its 16 px grid. */
 function Octicon({ size = 14, className, children }: IconProps & { children: ReactNode }) {
   return (
     <svg
@@ -33,176 +32,90 @@ export function GitHubMarkIcon({ size = 16, className }: IconProps) {
   );
 }
 
-function Lucide({ size = 14, className, children }: IconProps & { children: ReactNode }) {
-  return (
-    <svg
-      className={className ? `gh-icon ${className}` : "gh-icon"}
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {children}
-    </svg>
-  );
-}
-
 export type PrIconState = "open" | "draft" | "merged" | "closed";
 
-/** Octicons `git-pull-request`, `git-pull-request-draft`, `git-merge`, `git-pull-request-closed`. */
+const PR_DRAWINGS = {
+  open: KEYLINE.gitPullRequest,
+  draft: KEYLINE.gitPullRequestDraft,
+  merged: KEYLINE.gitMerge,
+  closed: KEYLINE.gitPullRequestClosed,
+} as const;
+
+/** Keyline `git-pull-request`, `git-pull-request-draft`, `git-merge` and `git-pull-request-closed`. */
 export function PrStateIcon({ state, size = 14, className }: IconProps & { state: PrIconState }) {
-  const cls = className ? `pr-state-icon pr-state-${state} ${className}` : `pr-state-icon pr-state-${state}`;
-  if (state === "merged") {
-    return (
-      <Octicon size={size} className={cls}>
-        <path d="M5.45 5.154A4.25 4.25 0 0 0 9.25 7.5h1.378a2.251 2.251 0 1 1 0 1.5H9.25A5.734 5.734 0 0 1 5 7.123v3.505a2.25 2.25 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.95-.218ZM4.25 13.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Zm8.5-4.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5ZM5 3.25a.75.75 0 1 0 0 .005V3.25Z" />
-      </Octicon>
-    );
-  }
-  if (state === "draft") {
-    return (
-      <Octicon size={size} className={cls}>
-        <path d="M3.25 1A2.25 2.25 0 0 1 4 5.372v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.251 2.251 0 0 1 3.25 1Zm9.5 14a2.25 2.25 0 1 1 0-4.5 2.25 2.25 0 0 1 0 4.5ZM2.5 3.25a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0ZM3.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm9.5 0a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM14 7.5a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Zm0-4.25a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Z" />
-      </Octicon>
-    );
-  }
-  if (state === "closed") {
-    return (
-      <Octicon size={size} className={cls}>
-        <path d="M3.25 1A2.25 2.25 0 0 1 4 5.372v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.251 2.251 0 0 1 3.25 1Zm9.5 5.5a.75.75 0 0 1 .75.75v3.378a2.251 2.251 0 1 1-1.5 0V7.25a.75.75 0 0 1 .75-.75Zm-2.03-5.273a.75.75 0 0 1 1.06 0l.97.97.97-.97a.748.748 0 0 1 1.265.332.75.75 0 0 1-.205.729l-.97.97.97.97a.751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018l-.97-.97-.97.97a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734l.97-.97-.97-.97a.75.75 0 0 1 0-1.06ZM2.5 3.25a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0ZM3.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm9.5 0a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z" />
-      </Octicon>
-    );
-  }
-  return (
-    <Octicon size={size} className={cls}>
-      <path d="M1.5 3.25a2.25 2.25 0 1 1 3 2.122v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.25 2.25 0 0 1 1.5 3.25Zm5.677-.177L9.573.677A.25.25 0 0 1 10 .854V2.5h1A2.5 2.5 0 0 1 13.5 5v5.628a2.251 2.251 0 1 1-1.5 0V5a1 1 0 0 0-1-1h-1v1.646a.25.25 0 0 1-.427.177L7.177 3.427a.25.25 0 0 1 0-.354ZM3.75 2.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm0 9.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm8.25.75a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Z" />
-    </Octicon>
-  );
+  return <Icon size={size} className={cx(GH, cx(`pr-state-icon pr-state-${state}`, className))} drawing={PR_DRAWINGS[state]} />;
 }
 
-/** Octicons `issue-opened` / `issue-closed`. */
+/** Keyline `circle-dot` and `circle-check`. */
 export function IssueStateIcon({ state, size = 14, className }: IconProps & { state: "open" | "closed" }) {
-  if (state === "closed") {
-    return (
-      <Octicon size={size} className={className}>
-        <path d="M11.28 6.78a.75.75 0 0 0-1.06-1.06L7.25 8.69 5.78 7.22a.75.75 0 0 0-1.06 1.06l2 2a.75.75 0 0 0 1.06 0l3.5-3.5Z" />
-        <path d="M16 8A8 8 0 1 1 0 8a8 8 0 0 1 16 0Zm-1.5 0a6.5 6.5 0 1 0-13 0 6.5 6.5 0 0 0 13 0Z" />
-      </Octicon>
-    );
-  }
-  return (
-    <Octicon size={size} className={className}>
-      <path d="M8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z" />
-      <path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Z" />
-    </Octicon>
-  );
+  return <Icon size={size} className={cx(GH, className)} drawing={state === "closed" ? KEYLINE.circleCheck : KEYLINE.circleDot} />;
 }
 
-/** Octicons `git-branch`. */
+/** Keyline `git-branch`. */
 export function BranchIcon({ size = 14, className }: IconProps) {
-  return (
-    <Octicon size={size} className={className}>
-      <path d="M9.5 3.25a2.25 2.25 0 1 1 3 2.122V6A2.5 2.5 0 0 1 10 8.5H6a1 1 0 0 0-1 1v1.128a2.251 2.251 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.5 0v1.836A2.493 2.493 0 0 1 6 7h4a1 1 0 0 0 1-1v-.628A2.25 2.25 0 0 1 9.5 3.25Zm-6 0a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Zm8.25-.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM4.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z" />
-    </Octicon>
-  );
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.gitBranch} />;
 }
 
-/** Lucide `box` (for Project origin pills). */
-export function ProjectCubeIcon({ size = 13, className }: IconProps) {
-  return (
-    <Lucide size={size} className={className}>
-      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
-      <path d="m3.3 7 8.7 5 8.7-5" />
-      <path d="M12 22V12" />
-    </Lucide>
-  );
+/** Keyline `box` (for Project origin pills). */
+export function ProjectCubeIcon({ size = 14, className }: IconProps) {
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.box} />;
 }
 
-/** Lucide `chevron-right` / `chevron-down` (disclosure arrows for groups & job steps). */
+/** Keyline `chevron-right` / `chevron-down` (disclosure arrows for groups & job steps). */
 export function ChevronIcon({
   direction = "right",
   size = 14,
   className,
 }: IconProps & { direction?: "right" | "down" }) {
-  return (
-    <Lucide size={size} className={className}>
-      {direction === "down" ? <path d="m6 9 6 6 6-6" /> : <path d="m9 18 6-6-6-6" />}
-    </Lucide>
-  );
+  return <Icon size={size} className={cx(GH, className)} drawing={direction === "down" ? KEYLINE.chevronDown : KEYLINE.chevronRight} />;
 }
 
-/** Lucide `plus`. */
+/** Keyline `plus`. */
 export function PlusIcon({ size = 14, className }: IconProps) {
-  return (
-    <Lucide size={size} className={className}>
-      <path d="M5 12h14" />
-      <path d="M12 5v14" />
-    </Lucide>
-  );
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.plus} />;
 }
 
-/** Lucide `calendar`. */
+/** Keyline `calendar`. */
 export function CalendarIcon({ size = 14, className }: IconProps) {
-  return (
-    <Lucide size={size} className={className}>
-      <path d="M8 2v4" />
-      <path d="M16 2v4" />
-      <rect width="18" height="18" x="3" y="4" rx="2" />
-      <path d="M3 10h18" />
-    </Lucide>
-  );
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.calendar} />;
 }
 
-/** Lucide `clock`. */
+/** Keyline `clock`. */
 export function ClockIcon({ size = 14, className }: IconProps) {
-  return (
-    <Lucide size={size} className={className}>
-      <circle cx="12" cy="12" r="10" />
-      <polyline points="12 6 12 12 16 14" />
-    </Lucide>
-  );
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.clock} />;
 }
 
-/** Lucide `ellipsis`. */
+/** Keyline `more-horizontal`. */
 export function EllipsisIcon({ size = 14, className }: IconProps) {
-  return (
-    <Lucide size={size} className={className}>
-      <circle cx="12" cy="12" r="1" />
-      <circle cx="19" cy="12" r="1" />
-      <circle cx="5" cy="12" r="1" />
-    </Lucide>
-  );
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.moreHorizontal} />;
 }
 
-/** Lucide `check` (for Done action and completed step marks). */
+/** Keyline `check` (for Done action and completed step marks). */
 export function CheckMarkIcon({ size = 14, className }: IconProps) {
-  return (
-    <Lucide size={size} className={className}>
-      <path d="M20 6 9 17l-5-5" />
-    </Lucide>
-  );
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.check} />;
 }
 
-/** Lucide `x` (for failed CI rows & close controls). */
+/** Keyline `x` (for failed CI rows & close controls). */
 export function CrossMarkIcon({ size = 14, className }: IconProps) {
-  return (
-    <Lucide size={size} className={className}>
-      <path d="M18 6 6 18" />
-      <path d="m6 6 12 12" />
-    </Lucide>
-  );
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.x} />;
 }
 
-/** Octicons `package` (for Releases in Inbox). */
+/** Keyline `package` (for Releases in Inbox). */
 export function ReleaseTagIcon({ size = 14, className }: IconProps) {
-  return (
-    <Octicon size={size} className={className}>
-      <path d="m8.878.392 5.25 3.045c.54.314.872.89.872 1.514v6.098a1.75 1.75 0 0 1-.872 1.514l-5.25 3.045a1.75 1.75 0 0 1-1.756 0l-5.25-3.045A1.75 1.75 0 0 1 1 11.049V4.951c0-.624.332-1.201.872-1.514L7.122.392a1.75 1.75 0 0 1 1.756 0ZM7.875 1.69l-4.63 2.685L8 7.133l4.755-2.758-4.63-2.685a.248.248 0 0 0-.25 0ZM2.5 5.677v5.372c0 .09.047.171.125.216l4.625 2.683V8.432Zm6.25 8.271 4.625-2.683a.25.25 0 0 0 .125-.216V5.677L8.75 8.432Z" />
-    </Octicon>
-  );
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.package} />;
+}
+
+/** Keyline `list` (the list view). */
+export function ListViewIcon({ size = 14, className }: IconProps) {
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.list} />;
+}
+
+/** Keyline `columns-3` (the board view). */
+export function BoardViewIcon({ size = 14, className }: IconProps) {
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.columns3} />;
+}
+
+/** Keyline `arrow-left` (back). */
+export function BackArrowIcon({ size = 14, className }: IconProps) {
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.arrowLeft} />;
 }

@@ -132,6 +132,16 @@ for (const theme of BUILT_IN_THEMES.filter((t) => !t.name.startsWith("Pard "))) 
   });
 }
 
+// The sidebar's resting text (docs/design.md › Sidebar item): AA on bg/app, and quieter than muted.
+for (const theme of BUILT_IN_THEMES) {
+  test(`${theme.name} has sidebar text that reads on bg/app and is quieter than text/muted`, () => {
+    const nav = contrast(theme.colors["text/nav"] ?? "", theme.colors["bg/app"] ?? "");
+    const muted = contrast(theme.colors["text/muted"] ?? "", theme.colors["bg/app"] ?? "");
+    assert.ok(nav >= 4.5, `${theme.name}: text/nav on bg/app is ${nav.toFixed(2)}:1, derive.ts keeps it at 4.5:1`);
+    assert.ok(nav < muted, `${theme.name}: text/nav (${nav.toFixed(2)}:1) must be quieter than text/muted (${muted.toFixed(2)}:1)`);
+  });
+}
+
 test("quiet text below AA on any surface it sits on is rejected, naming the pair", () => {
   const base = BUILT_IN_THEMES[0] as ThemeFile;
   for (const bg of ["bg/app", "bg/panel", "bg/hover", "bg/selected", "bg/menu", "bg/hover-menu"]) {

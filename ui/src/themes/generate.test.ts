@@ -22,6 +22,8 @@ function failuresOf(theme: ThemeFile): string[] {
   atLeast("text/link", "bg/menu", 4.5);
   atLeast("danger", "bg/menu", 4.5);
   atLeast("text/muted", "bg/elevated", 4.5); // key chips in the Appearance dialog
+  const nav = contrast(color("text/nav"), color("bg/app"));
+  if (nav > contrast(color("text/muted"), color("bg/app"))) failures.push(`text/nav ${color("text/nav")} is stronger than text/muted ${color("text/muted")}`);
   return failures;
 }
 

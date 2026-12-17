@@ -380,6 +380,10 @@ pub struct LocalReleaseDraft {
     pub prerelease: bool,
     pub base_tag: Option<String>,
     pub milestone_id: Option<String>,
+    /// When pard last kept it (ISO 8601, UTC), set as it is saved; empty on one kept before this
+    /// was recorded.
+    #[serde(default)]
+    pub saved_at: String,
 }
 
 /// Selects the default base release for a target in `repo`: the most recently published earlier

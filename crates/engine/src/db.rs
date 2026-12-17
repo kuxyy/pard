@@ -552,6 +552,12 @@ const STATE_MIGRATIONS: &[&str] = &[
      DELETE FROM source WHERE kind = 'project';
      DROP TABLE project_mapping;
      DELETE FROM preference WHERE key LIKE 'auto\\_add\\_%' ESCAPE '\\';",
+    // Every new release draft has its own id. The one slot they shared in a repository
+    // (`composer`) becomes a draft like the others, so the text left there is in the list.
+    "UPDATE draft SET
+        key = substr(key, 1, length(key) - length('composer')) || 'draft-release-' || rowid,
+        body = json_set(body, '$.draft_id', 'draft-release-' || rowid)
+      WHERE key LIKE 'release\\_draft:%:composer' ESCAPE '\\';",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").
@@ -1212,6 +1218,67 @@ mod tests {
             (theme.as_str(), repo.as_str(), draft.as_str(), projects),
             ("ayu-dark", "kuxyy/pard", "half written", 1)
         );
+    }
+
+    /// The text left in the one slot new release drafts shared becomes a draft like the others,
+    /// one per repository, and every other draft keeps its key.
+    #[test]
+    fn the_shared_release_draft_slot_becomes_a_draft_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let before = STATE_MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains(":composer"))
+            .unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            configure(&conn, Durability::Full).unwrap();
+            for sql in STATE_MIGRATIONS.iter().take(before) {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as i64)
+                .unwrap();
+            conn.execute_batch(
+                r#"
+                INSERT INTO draft (key, body) VALUES
+                    ('comment:composer', 'half written'),
+                    ('release_draft:kuxyy/pard:composer', '{"draft_id":"composer","body":"One"}'),
+                    ('release_draft:kuxyy/other:composer', '{"draft_id":"composer","body":"Two"}'),
+                    ('release_draft:kuxyy/pard:RE_1', '{"draft_id":"RE_1","body":"Three"}');
+                "#,
+            )
+            .unwrap();
+        }
+        let rows = || {
+            let storage = Storage::open(dir.path()).unwrap();
+            storage
+                .state
+                .call(|c| {
+                    c.prepare("SELECT key, body FROM draft ORDER BY rowid")?
+                        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<rusqlite::Result<Vec<(String, String)>>>()
+                })
+                .unwrap()
+        };
+        let seen = rows();
+        let expected = [
+            ("comment:composer", "half written"),
+            (
+                "release_draft:kuxyy/pard:draft-release-2",
+                r#"{"draft_id":"draft-release-2","body":"One"}"#,
+            ),
+            (
+                "release_draft:kuxyy/other:draft-release-3",
+                r#"{"draft_id":"draft-release-3","body":"Two"}"#,
+            ),
+            (
+                "release_draft:kuxyy/pard:RE_1",
+                r#"{"draft_id":"RE_1","body":"Three"}"#,
+            ),
+        ]
+        .map(|(key, body)| (key.to_string(), body.to_string()));
+        assert_eq!(seen, expected);
+        assert_eq!(rows(), seen, "opening again changes nothing");
     }
 
     /// The migration that removes GitHub Projects (ADR-0012) over a `state.db` the previous

@@ -51,7 +51,7 @@ const SNAPSHOT = {
 /** `E2E_SCREENSHOTS=1` keeps a picture of the screen in ui/test-results/. */
 async function shot(page: import("@playwright/test").Page, name: string) {
   if (!process.env.E2E_SCREENSHOTS) return;
-  await page.screenshot({ path: test.info().outputPath(`${name}.png`) });
+  await page.screenshot({ path: test.info().outputPath(`${name}.png`), animations: "disabled" });
 }
 
 test("both starting paths by keyboard, preview/dismiss notes without losing edits, and distinct states", async ({
@@ -169,14 +169,15 @@ test("both starting paths by keyboard, preview/dismiss notes without losing edit
   await expect(page.getByLabel("Generated notes preview")).toBeHidden();
   await expect(page.getByLabel("Release notes (Markdown)")).toHaveValue("My handcrafted release notes");
 
-  // Create draft -> verify Pending, Rejected, and Published states are distinct.
-  await page.getByRole("button", { name: "Create draft" }).click();
+  // Send the draft -> verify Pending, Rejected, and Published states are distinct.
+  await page.getByRole("button", { name: "Send draft to remote" }).click();
   const createCalls = await calls(page, "create_release_draft");
   expect(createCalls.length).toBe(1);
+  const draftId = String((createCalls[0]?.args as { temporaryId: string }).temporaryId);
 
   const pendingDraft = {
     ...SNAPSHOT.releases[0],
-    node_id: "draft-release-1",
+    node_id: draftId,
     database_id: "0",
     tag_name: "v1.1.0",
     target_commitish: "bbb2222",
@@ -187,7 +188,7 @@ test("both starting paths by keyboard, preview/dismiss notes without losing edit
     write: { state: "Pending" },
   };
   await answer(page, "fetch", { ...SNAPSHOT, releases: [pendingDraft] });
-  await emit(page, "changed", { entity: "Releases", ids: ["draft-release-1"] });
+  await emit(page, "changed", { entity: "Releases", ids: [draftId] });
   await expect(page.locator(".release-badge.pending").first()).toHaveText("Pending");
 
   // Rejected state (retains editable input and shows distinct Rejected badge + reason).
@@ -196,7 +197,7 @@ test("both starting paths by keyboard, preview/dismiss notes without losing edit
     write: { state: "Rejected", reason: "Tag already exists" },
   };
   await answer(page, "fetch", { ...SNAPSHOT, releases: [rejectedDraft] });
-  await emit(page, "changed", { entity: "Releases", ids: ["draft-release-1"] });
+  await emit(page, "changed", { entity: "Releases", ids: [draftId] });
   await expect(page.locator(".release-badge.rejected").first()).toHaveText("Rejected");
   await expect(page.getByText("Tag already exists")).toBeVisible();
   await expect(page.getByLabel("Release notes (Markdown)")).toHaveValue("My handcrafted release notes");
@@ -210,12 +211,12 @@ test("both starting paths by keyboard, preview/dismiss notes without losing edit
     write: null,
   };
   await emit(page, "release-created-event", {
-    temporary_id: "draft-release-1",
+    temporary_id: draftId,
     node_id: "RE_2",
     database_id: "2",
   });
   await answer(page, "fetch", { ...SNAPSHOT, releases: [savedDraft] });
-  await emit(page, "changed", { entity: "Releases", ids: ["draft-release-1", "RE_2"] });
+  await emit(page, "changed", { entity: "Releases", ids: [draftId, "RE_2"] });
   await expect(page.getByRole("heading", { name: "Edit release draft" })).toBeVisible();
   const composerBadge = page.locator('[aria-label="Release draft composer"] .release-badge').first();
   await expect(composerBadge).toHaveText("Draft");
@@ -518,7 +519,9 @@ test("E saves only the changed fields, Apply notes fills title and notes, and Pu
   await expect(notes).toHaveValue("Draft body");
 
   await notes.fill("Edited body");
-  await page.getByRole("button", { name: "Save draft" }).click();
+  // What was typed is not on GitHub yet: publishing now would leave it out.
+  await expect(page.getByRole("button", { name: "Publish release" })).toBeDisabled();
+  await page.getByRole("button", { name: "Send draft to remote" }).click();
   await expect.poll(async () => (await calls(page, "edit_release_draft")).map((c) => c.args)).toEqual([
     { releaseId: "RE_D", tagName: null, targetCommitish: null, name: null, body: "Edited body", prerelease: null },
   ]);
@@ -529,7 +532,7 @@ test("E saves only the changed fields, Apply notes fills title and notes, and Pu
   await expect(page.getByLabel("Generated notes preview")).toBeHidden();
   await expect(page.getByLabel("Release title")).toHaveValue("Generated v1.1.0");
   await expect(notes).toHaveValue("## What's Changed\n* Add releases screen (#12)");
-  await page.getByRole("button", { name: "Save draft" }).click();
+  await page.getByRole("button", { name: "Send draft to remote" }).click();
   await expect.poll(async () => (await calls(page, "edit_release_draft")).map((c) => c.args)[1]).toEqual({
     releaseId: "RE_D",
     tagName: null,
@@ -539,6 +542,10 @@ test("E saves only the changed fields, Apply notes fills title and notes, and Pu
     prerelease: null,
   });
 
+  // Sent: the draft shows the new text, and Publish is open again.
+  const sent = { ...DRAFT, name: "Generated v1.1.0", body: "## What's Changed\n* Add releases screen (#12)" };
+  await answer(page, "fetch", { ...SNAPSHOT, releases: [sent, SNAPSHOT.releases[0]] });
+  await emit(page, "changed", { entity: "Releases", ids: ["RE_D"] });
   await page.getByRole("button", { name: "Publish release" }).click();
   await expect.poll(async () => (await calls(page, "publish_release")).map((c) => c.args)).toEqual([
     { releaseId: "RE_D", reviewedRevision: "2026-12-11T00:00:00Z", expectedTargetOid: "bbb2222" },
@@ -736,4 +743,212 @@ test("words standing in for a missing tag stay in the UI font; code and git keep
   await expect(words).toHaveCount(2);
   for (const text of await words.all()) await expect(text).not.toHaveCSS("font-family", /Mono/);
   await expect(screen.getByText("main", { exact: true }).first()).toHaveCSS("font-family", /Mono/);
+});
+
+interface Kept {
+  draft_id: string;
+  repo: string;
+  tag_name: string;
+  target_commitish: string;
+  name: string;
+  body: string;
+  prerelease: boolean;
+  base_tag: string | null;
+  milestone_id: string | null;
+  saved_at: string;
+}
+
+const KEPT: Kept = {
+  draft_id: "draft-release-kept",
+  repo: "kuxyy/pard",
+  tag_name: "v1.1.0",
+  target_commitish: "bbb2222",
+  name: "Winter release",
+  body: "Half written notes",
+  prerelease: true,
+  base_tag: "v1.0.0",
+  milestone_id: null,
+  saved_at: "2026-12-16T10:00:00Z",
+};
+
+async function openReleases(page: import("@playwright/test").Page, kept: Kept[], releases: unknown[] = SNAPSHOT.releases) {
+  await mockIpc(page, {
+    auth_state: true,
+    sources: SOURCES,
+    snapshot: { ...SNAPSHOT, releases },
+    local_release_drafts: kept,
+    edit_release_draft: true,
+  });
+  await page.goto("/");
+  await expect(page.getByRole("region", { name: "Issue list" })).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("r");
+  const list = page.getByRole("listbox", { name: "Releases and tags" });
+  await expect(list).toBeVisible();
+  return list;
+}
+
+/** What pard was told to keep, in order. */
+async function saves(page: import("@playwright/test").Page): Promise<Kept[]> {
+  return (await calls(page, "save_local_release_draft")).map((c) => (c.args as { draft: Kept }).draft);
+}
+
+/** Answers the list as the engine would after `kept`, the last one typed in first. */
+async function engineKeeps(page: import("@playwright/test").Page, kept: Kept[]) {
+  await answer(page, "local_release_drafts", kept.map((draft) => ({ ...draft, saved_at: KEPT.saved_at })));
+}
+
+test("a draft is kept as it is typed and listed on top, and each new one is apart from the others", async ({ page }) => {
+  const list = await openReleases(page, []);
+  await page.keyboard.press("t");
+  const notes = page.getByLabel("Release notes (Markdown)");
+  // Opened and not typed in: nothing to keep yet.
+  expect(await saves(page)).toEqual([]);
+  await notes.fill("First");
+  await expect.poll(async () => (await saves(page)).length).toBe(1);
+  const [first] = await saves(page);
+  if (first === undefined) throw new Error("nothing was kept");
+  await engineKeeps(page, [first]);
+  await notes.press("End");
+  await notes.pressSequentially("!");
+  await expect.poll(async () => (await saves(page)).at(-1)).toMatchObject({ draft_id: first.draft_id, body: "First!" });
+  await expect(list.getByRole("option").first()).toContainText("Not sent to GitHub");
+  // The draft being edited is the row that is lit, and the composer says where the text is.
+  await expect(list.getByRole("option", { selected: true })).toContainText("Not sent to GitHub");
+  await expect(page.getByText("Saved in pard, not on GitHub")).toBeVisible();
+  await shot(page, "releases-unsent-composer");
+  expect(await calls(page, "create_release_draft")).toHaveLength(0);
+
+  // Closing leaves the selection on it; a second draft is another one.
+  await page.keyboard.press("Escape");
+  await expect(notes).toBeHidden();
+  await expect(list.getByRole("option", { selected: true })).toContainText("Not sent to GitHub");
+  await page.keyboard.press("m");
+  await notes.fill("Second");
+  await expect.poll(async () => (await saves(page)).at(-1)?.body).toBe("Second");
+  expect((await saves(page)).at(-1)?.draft_id).not.toBe(first.draft_id);
+});
+
+test("an unsent draft opens again with everything typed, by click or E, and is sent under its own id", async ({ page }) => {
+  const list = await openReleases(page, [KEPT]);
+  const row = list.getByRole("option", { name: /Winter release/ });
+  await expect(list.getByRole("option").first()).toContainText("Winter release");
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".release-text")).toHaveText("Half written notes");
+  await shot(page, "releases-unsent-list");
+
+  await page.keyboard.press("e");
+  const notes = page.getByLabel("Release notes (Markdown)");
+  await expect(notes).toHaveValue("Half written notes");
+  await page.keyboard.press("Escape");
+  await expect(notes).toBeHidden();
+
+  await row.click();
+  await expect(notes).toHaveValue("Half written notes");
+  await expect(page.getByLabel("Tag name")).toHaveValue("v1.1.0");
+  await expect(page.getByLabel("Release title")).toHaveValue("Winter release");
+  await expect(page.getByLabel("Mark as pre-release")).toBeChecked();
+  // A click on the row of the draft being edited leaves what was typed alone.
+  await notes.fill("Newer than the list");
+  await row.click();
+  await expect(notes).toHaveValue("Newer than the list");
+
+  await page.getByRole("button", { name: "Send draft to remote" }).click();
+  await expect.poll(async () => (await calls(page, "create_release_draft")).map((c) => c.args)).toEqual([
+    {
+      temporaryId: KEPT.draft_id,
+      repo: "kuxyy/pard",
+      tagName: "v1.1.0",
+      targetCommitish: "bbb2222",
+      name: "Winter release",
+      body: "Newer than the list",
+      prerelease: true,
+    },
+  ]);
+});
+
+test("Discard asks first: Esc keeps the draft and the composer, Discard drops only that draft", async ({ page }) => {
+  const other = { ...KEPT, draft_id: "draft-release-other", name: "Spring release" };
+  const list = await openReleases(page, [KEPT, other]);
+  await list.getByRole("option", { name: /Winter release/ }).click();
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  const ask = page.getByRole("alertdialog", { name: "Discard this draft?" });
+  await expect(ask).toContainText("Only pard has it, so its text is lost.");
+  await expect(ask.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await shot(page, "releases-discard");
+  // The question holds the app's keys: G I would leave the page.
+  await page.keyboard.press("g");
+  await page.keyboard.press("i");
+  await expect(ask).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(ask).toBeHidden();
+  await expect(page.getByLabel("Release title")).toHaveValue("Winter release");
+  expect(await calls(page, "discard_release_draft")).toHaveLength(0);
+
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await answer(page, "local_release_drafts", [other]);
+  await ask.getByRole("button", { name: "Discard" }).click();
+  await expect.poll(async () => (await calls(page, "discard_release_draft")).map((c) => c.args)).toEqual([
+    { repo: "kuxyy/pard", releaseId: KEPT.draft_id },
+  ]);
+  await expect(page.getByLabel("Release title")).toBeHidden();
+  await expect(list.getByRole("option", { name: /Winter release/ })).toHaveCount(0);
+  await expect(list.getByRole("option", { name: /Spring release/ })).toBeVisible();
+});
+
+test("text typed over a draft on GitHub and not sent is marked, opens again, and holds Publish until sent or discarded", async ({
+  page,
+}) => {
+  const typed = { ...KEPT, draft_id: "RE_D", name: DRAFT.name, body: "Typed and not sent", prerelease: false };
+  const list = await openReleases(page, [typed], [DRAFT, SNAPSHOT.releases[0]]);
+  const row = list.getByRole("option", { name: /Unsent changes/ });
+  await expect(row).toHaveCount(1);
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText("changes saved in pard that GitHub does not have")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish release" })).toBeDisabled();
+  await shot(page, "releases-unsent-changes");
+
+  await page.keyboard.press("e");
+  await expect(page.getByLabel("Release notes (Markdown)")).toHaveValue("Typed and not sent");
+  await page.getByRole("button", { name: "Discard changes" }).click();
+  const ask = page.getByRole("alertdialog", { name: "Discard your changes?" });
+  await expect(ask).toContainText("The draft on GitHub stays as it is.");
+  await answer(page, "local_release_drafts", []);
+  await ask.getByRole("button", { name: "Discard" }).click();
+  await expect(row).toHaveCount(0);
+  await expect(page.locator(".release-text")).toHaveText("Draft body");
+  await expect(page.getByRole("button", { name: "Publish release" })).toBeEnabled();
+
+  // A send GitHub answers while nothing is typed: the list follows what the engine kept.
+  await answer(page, "local_release_drafts", [typed]);
+  await emit(page, "changed", { entity: "Releases", ids: ["RE_D"] });
+  await expect(row).toHaveCount(1);
+});
+
+test("edits are kept one after the other, and one typed while the draft is sent moves to its real id", async ({ page }) => {
+  await openReleases(page, [KEPT]);
+  await page.keyboard.press("e");
+  const notes = page.getByLabel("Release notes (Markdown)");
+  await answer(page, "save_local_release_draft", deferred("save"));
+  await notes.fill("a");
+  await notes.fill("ab");
+  // The second waits for the first: they can never land in the other order.
+  await expect.poll(() => waiting(page, "save")).toBe(1);
+  expect((await saves(page)).map((d) => d.body)).toEqual(["a"]);
+  await answer(page, "save_local_release_draft", null);
+  await settle(page, "save", null);
+  await expect.poll(async () => (await saves(page)).map((d) => d.body)).toEqual(["a", "ab"]);
+
+  await page.getByRole("button", { name: "Send draft to remote" }).click();
+  const sending = { ...DRAFT, node_id: KEPT.draft_id, name: KEPT.name, body: "ab", prerelease: true, write: { state: "Pending" } };
+  await answer(page, "fetch", { ...SNAPSHOT, releases: [sending, SNAPSHOT.releases[0]] });
+  await emit(page, "changed", { entity: "Releases", ids: [KEPT.draft_id] });
+  await expect(page.locator(".release-badge.pending").first()).toBeVisible();
+  await notes.fill("ab, and more");
+  await emit(page, "release-created-event", { temporary_id: KEPT.draft_id, node_id: "RE_9", database_id: "9" });
+  await expect.poll(async () => (await saves(page)).at(-1)).toMatchObject({ draft_id: "RE_9", body: "ab, and more" });
+  await expect.poll(async () => (await calls(page, "discard_release_draft")).map((c) => c.args)).toEqual([
+    { repo: "kuxyy/pard", releaseId: KEPT.draft_id },
+  ]);
+  await expect(notes).toHaveValue("ab, and more");
 });

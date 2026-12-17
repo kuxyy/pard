@@ -230,9 +230,14 @@
   display: inline-flex;
 }
 
-/* Octicons' PR states (ui/src/icons/GitHubIcons.tsx), colored from the tokens. */
+/* The PR states (ui/src/icons/GitHubIcons.tsx), colored from the tokens. */
 .pr-state-icon {
   flex: none;
+}
+
+/* In a list row the icon keeps its 16 px slot, so the title does not move. */
+.pr-row > .pr-state-icon {
+  margin: 0 1px;
 }
 
 .pr-state-open {

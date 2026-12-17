@@ -70,6 +70,7 @@ export const TOKEN_GROUPS: readonly TokenGroup[] = [
       { token: "text/secondary", role: "Supporting text, metadata" },
       { token: "text/muted", role: "Quiet text: counts, dates, navigation" },
       { token: "text/faint", role: "Placeholder, disabled, separators" },
+      { token: "text/nav", role: "Sidebar text at rest" },
       { token: "text/link", role: "Links" },
     ],
   },

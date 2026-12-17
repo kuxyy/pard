@@ -26,6 +26,7 @@ export const COLOR_TOKENS = [
   "text/secondary",
   "text/muted",
   "text/faint",
+  "text/nav",
   "text/link",
   "border/subtle",
   "border/default",

@@ -263,7 +263,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   // A dialog over the app holds the keys: the pages, the shell and the go keys all wait for it.
   const keysOff = appearanceOpen || modal;
   const projectCommands = { ...projects.commands, onCopyPlanning: copy.show };
-  useGoKeys(!keysOff && (screen.name === "main" || screen.name === "sources" || screen.name === "actions"), jump);
+  // `busy`: a question or an editor open on the page keeps it, as it keeps the sidebar.
+  useGoKeys(!keysOff && !busy && (screen.name === "main" || screen.name === "sources" || screen.name === "actions"), jump);
   useLayoutEffect(() => {
     if (screen.name !== "sources" || keysOff) return;
     const shortcut = (event: KeyboardEvent) => {

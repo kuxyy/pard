@@ -329,6 +329,7 @@ export function Main({
   );
 
   // Delete on a new issue GitHub refused: asks, then discards it and its text.
+  const [releaseDialog, setReleaseDialog] = useState(false);
   const [discarding, setDiscarding] = useState<{ key: string; next: string | null } | null>(null);
   const askDiscard = useCallback(
     (key: string, next: string | null) => {
@@ -364,7 +365,7 @@ export function Main({
     if (from !== null && replaced !== undefined) discard(issueKey(replaced), from.next);
   };
 
-  const dialogOpen = creating !== null || discarding !== null || editingText || membership !== null || planning.plan?.kind === "menu";
+  const dialogOpen = creating !== null || discarding !== null || releaseDialog || editingText || membership !== null || planning.plan?.kind === "menu";
   const busy = dialogOpen || dialogsAbove;
   // The sidebar waits for a dialog or a menu of this screen. Appearance is not one: its modal
   // covers the sidebar by itself.
@@ -386,7 +387,7 @@ export function Main({
     <div className="page">
       <div className="workspace">
         {releasesOpen ? (
-          <Releases repos={sources.repos} store={store.store} focus={releaseFocus} keysOff={busy} />
+          <Releases repos={sources.repos} store={store.store} focus={releaseFocus} keysOff={busy} onDialog={setReleaseDialog} />
         ) : (
         <IssueList
           key={inScope}

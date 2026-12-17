@@ -37,6 +37,7 @@ export const REQUIRED_PAIRS: readonly Pair[] = [
   { fg: "text/primary", bg: "bg/menu", min: 4.5, use: "menu item" },
   { fg: "text/secondary", bg: "bg/menu", min: 4.5, use: "supporting text in a menu" },
   ...MUTED_BACKGROUNDS.map((bg): Pair => ({ fg: "text/muted", bg, min: 4.5, use: "quiet text" })),
+  { fg: "text/nav", bg: "bg/app", min: 4.5, use: "sidebar text at rest" },
   { fg: "text/link", bg: "bg/app", min: 4.5, use: "link" },
   { fg: "text/link", bg: "bg/panel", min: 4.5, use: "link in the content panel" },
   { fg: "accent/text", bg: "accent", min: 4.5, use: "primary button label" },

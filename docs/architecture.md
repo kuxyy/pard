@@ -100,7 +100,7 @@ Full-text search with FTS5 over titles, bodies, comments and documents.
 
 - `write_queue` (pending mutations with their state, attempts, error and the base value of each field they change; [ADR-0008](adr/0008-engine-facade-and-replica.md))
 - `notification_state` (snoozed until, muted) and `inbox_local_done` (dismissed local alerts)
-- `draft` (text being edited for an issue, comment or document, with the source `sha`)
+- `draft` (text being edited for an issue, comment, release or document, with the source `sha`). Each new release draft has its own key from the first letter. When GitHub confirms a send, the text goes, unless more was typed since: that stays, under the release's real id
 - `source` (chosen repositories)
 - `pard_project`, `pard_project_source` and `pard_project_order` ([ADR-0013](adr/0013-pard-projects-group-issues.md)): each project has its own `updated_at`, a deleted one stays with `deleted_at` so a later sync can tell, and the order has its own date
 - `project_sync` (one row while sync is on: the private repository, the file's text, `sha` and `ETag` as last read or written, when the projects last matched it, and the reason it stopped)

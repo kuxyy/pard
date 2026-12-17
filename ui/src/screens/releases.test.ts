@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { LocalReleaseDraftView_Serialize } from "../ipc/bindings.ts";
 import type { Release, RepoMilestone, Tag } from "../store/store.ts";
 import {
   buildReleaseRows,
+  canDiscard,
   comparisonKey,
   defaultBaseRelease,
   diffDraftFields,
+  differs,
+  draftFromKept,
   draftFromMilestone,
+  draftFromRelease,
   draftFromTag,
+  keptDraft,
+  newReleaseDraftId,
   publishTarget,
   releaseBadge,
   releaseTarget,
@@ -66,7 +73,7 @@ test("buildReleaseRows preserves tags without releases and drafts without materi
     { key: "kuxyy/pard:v1.1.0", repo: "kuxyy/pard", name: "v1.1.0", commit_oid: "bbb222" },
   ];
 
-  const rows = buildReleaseRows([untaggedDraft, published], tags, "kuxyy/pard");
+  const rows = buildReleaseRows([untaggedDraft, published], tags, "kuxyy/pard", []);
   assert.equal(rows.length, 3);
   assert.equal(rows[0]?.kind, "release");
   assert.equal(rows[2]?.kind, "tag");
@@ -119,6 +126,7 @@ test("releaseBadge distinguishes pending, publishing, rejected, conflict and pub
 test("diffDraftFields only includes fields that actually changed", () => {
   const orig = makeRelease({ draft: true, name: "v1.0.0", body: "Old body" });
   const diff = diffDraftFields(orig, {
+    draftId: orig.node_id,
     releaseId: orig.node_id,
     repo: orig.repo,
     startKind: "tag",
@@ -198,4 +206,91 @@ test("publish expects the reviewed tag commit, and a moved tag is named instead 
   const untagged = releaseTarget(draft, []);
   assert.deepEqual(publishTarget(untagged, untagged), { expectedTargetOid: null, moved: null });
   assert.deepEqual(publishTarget(untagged, reviewed).moved, { from: "main", to: "bbb" });
+});
+
+function makeKept(overrides: Partial<LocalReleaseDraftView_Serialize> = {}): LocalReleaseDraftView_Serialize {
+  return {
+    draft_id: "draft-release-a",
+    repo: "kuxyy/pard",
+    tag_name: "v2.0.0",
+    target_commitish: "main",
+    name: "Two",
+    body: "Half written",
+    prerelease: true,
+    base_tag: "v1.0.0",
+    milestone_id: "MI_2",
+    saved_at: "2026-12-17T10:00:00Z",
+    ...overrides,
+  };
+}
+
+test("every draft pard keeps has a row: the unsent ones on top, text over a GitHub draft marked on its own", () => {
+  const remote = makeRelease({ node_id: "RE_d", draft: true, published_at: null });
+  const sending = makeRelease({ node_id: "draft-release-sent", draft: true, write: { state: "Pending" } });
+  const typedOver = makeKept({ ...keptOf(remote), body: "Typed over it" });
+  const rows = buildReleaseRows([sending, remote], [], "kuxyy/pard", [
+    makeKept(),
+    makeKept({ draft_id: "draft-release-b" }),
+    // Being sent: the release row already stands for it.
+    makeKept({ ...keptOf(sending) }),
+    typedOver,
+  ]);
+  assert.deepEqual(
+    rows.map((row) => [row.kind, row.key, row.kind === "release" && row.unsentChanges]),
+    [
+      ["unsent", "release:draft-release-a", false],
+      ["unsent", "release:draft-release-b", false],
+      ["release", "release:draft-release-sent", false],
+      ["release", "release:RE_d", true],
+    ],
+  );
+});
+
+/** What pard keeps when the form is opened on `release` and nothing is changed. */
+function keptOf(release: Release): LocalReleaseDraftView_Serialize {
+  return { ...makeKept(), ...keptDraft(draftFromRelease(release, [])), saved_at: "2026-12-17T10:00:00Z" };
+}
+
+test("a kept draft opens again with everything typed, the previous tag and the milestone", () => {
+  const milestone = { node_id: "MI_2", number: 7 } as RepoMilestone;
+  const form = draftFromKept(makeKept(), null, [], [milestone]);
+  assert.deepEqual(form, {
+    draftId: "draft-release-a",
+    releaseId: null,
+    repo: "kuxyy/pard",
+    startKind: "milestone",
+    tagName: "v2.0.0",
+    targetCommitish: "main",
+    name: "Two",
+    body: "Half written",
+    prerelease: true,
+    previousTag: "v1.0.0",
+    milestoneId: "MI_2",
+    milestoneNumber: 7,
+  });
+  assert.deepEqual({ ...keptDraft(form), saved_at: makeKept().saved_at }, makeKept());
+  assert.equal(draftFromKept(makeKept({ draft_id: "RE_1" }), makeRelease(), [], []).releaseId, "RE_1");
+});
+
+test("two new drafts never share an id, so neither overwrites the other", () => {
+  assert.notEqual(newReleaseDraftId(), newReleaseDraftId());
+  assert.equal(newReleaseDraftId(() => "x"), "draft-release-x");
+});
+
+test("a sent draft has something to discard once its text was not taken, never while a write is in flight", () => {
+  const onGithub = makeRelease({ draft: true });
+  const refused = { state: "Rejected", reason: "422" } as const;
+  assert.equal(canDiscard(onGithub, false), false);
+  assert.equal(canDiscard(onGithub, true), true);
+  assert.equal(canDiscard(makeRelease({ draft: true, write: refused }), true), true);
+  assert.equal(canDiscard(makeRelease({ draft: true, write: { state: "Pending" } }), true), false);
+  // A new draft GitHub refused exists only in pard, whether or not more was typed.
+  assert.equal(canDiscard(makeRelease({ node_id: "draft-release-a", draft: true, write: refused }), false), true);
+  assert.equal(canDiscard(makeRelease({ draft: true, write: refused }), false), false);
+});
+
+test("a published release takes no edit, so nothing typed over it counts as unsent", () => {
+  const published = makeRelease({ draft: false });
+  assert.equal(differs(published, { ...draftFromRelease(published, []), body: "Other" }), false);
+  assert.equal(differs(makeRelease({ draft: true }), { ...draftFromRelease(published, []), body: "Other" }), true);
 });

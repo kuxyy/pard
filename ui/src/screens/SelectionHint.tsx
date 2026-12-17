@@ -383,7 +383,7 @@ function useHintMenu(lines: readonly SelectionLine[], checked: boolean) {
                   {entry.menu === undefined ? (
                     <span className="selection-hint-end" />
                   ) : (
-                    <ChevronIcon direction="right" size={12} className="context-menu-chevron" />
+                    <ChevronIcon direction="right" className="context-menu-chevron" />
                   )}
                 </div>
               ))}

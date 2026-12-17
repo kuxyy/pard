@@ -12,7 +12,7 @@ Milestones 1 to 4 and 6 are done. Milestones 5, 7 to 10 and 12 are implemented a
 
 ## In progress
 
-Nothing. Milestone 12 landed with the Sources redesign, the new sign-in screen and the fixes of an architecture review.
+One pull request from `kuxyy/better-icons`, both parts approved by the owner: icons from one family (Keyline) the size of their text, with a quieter sidebar, and release drafts that behave like e-mail drafts (saved as they are typed, listed until sent, one never over another). Waits for CI and the merge.
 
 ## Next step
 
@@ -22,7 +22,6 @@ The owner's checks below. Then [milestone 11](docs/roadmap/11-documents.md), or 
 
 - A look at the projects, planning, Sources, the sidebar and the light themes in `tauri dev`.
 - Running the copy for real: its preview was proven on a real Project ([api-proof.md](docs/api-proof.md#copy-from-a-github-project)), the write was not.
-- Local release drafts: the app saves an unsent draft but has no way to open or discard it again (the engine can).
 - A week of daily use of the board and the Inbox, and the live checks of pull requests, Actions and releases.
 
 ## Notes for the next session

@@ -304,7 +304,7 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
                   >
                     <span className="group-name">{g.title}</span>
                     <span className="group-count num">{g.prs.length}</span>
-                    <ChevronIcon direction={isOpen ? "down" : "right"} size={12} className="pr-group-chevron" />
+                    <ChevronIcon direction={isOpen ? "down" : "right"} size={14} className="pr-group-chevron" />
                   </button>
                   {isOpen &&
                     g.prs.map((pr) => {

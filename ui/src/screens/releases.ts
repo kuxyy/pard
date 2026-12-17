@@ -1,6 +1,7 @@
 // Pure logic for the Releases screen (Milestone 10): row building, default base selection,
 // draft starting paths (tag vs milestone), status badges and diff computation.
 
+import type { LocalReleaseDraftView_Deserialize, LocalReleaseDraftView_Serialize } from "../ipc/bindings.ts";
 import type { Release, RepoMilestone, Tag } from "../store/store.ts";
 
 export const NEW_RELEASE_PREFIX = "draft-release-";
@@ -18,13 +19,33 @@ export function releaseRowIndex(rows: readonly ReleaseListRow[], releaseId: stri
   return rows.findIndex((row) => row.kind === "release" && row.release.node_id === releaseId);
 }
 
-/** A row in the Releases & Tags list: either a release (draft or published) or an untagged/unreleased tag. */
+/** Whether GitHub never took this draft: its id is still the one pard gave it. */
+export function onlyInPard(draftId: string): boolean {
+  return draftId.startsWith(NEW_RELEASE_PREFIX);
+}
+
+/** The key of a draft's row: the same before and after it is sent, so the selection stays on it. */
+export function draftRowKey(draftId: string): string {
+  return `release:${draftId}`;
+}
+
+/**
+ * A row in the Releases & Tags list: a draft never sent, a release (draft or published), or a tag
+ * without a release.
+ */
 export type ReleaseListRow =
+  | {
+      kind: "unsent";
+      key: string;
+      draft: LocalReleaseDraftView_Serialize;
+    }
   | {
       kind: "release";
       key: string;
       release: Release;
       tag: Tag | null;
+      /** pard keeps text typed over this draft that was not sent. */
+      unsentChanges: boolean;
     }
   | {
       kind: "tag";
@@ -34,7 +55,7 @@ export type ReleaseListRow =
 
 /** Distinct visual/semantic state of a release row or editor. */
 export interface ReleaseBadge {
-  tone: "draft" | "pending" | "publishing" | "retrying" | "unconfirmed" | "conflict" | "rejected" | "prerelease" | "published";
+  tone: "unsent" | "draft" | "pending" | "publishing" | "retrying" | "unconfirmed" | "conflict" | "rejected" | "prerelease" | "published";
   label: string;
   detail: string | null;
 }
@@ -44,7 +65,9 @@ export type DraftStartKind = "tag" | "milestone";
 
 /** Editable draft form values. */
 export interface DraftFormState {
-  /** `null` when composing a brand new draft not yet queued; `release.node_id` when editing. */
+  /** What pard keeps its text under: an id of its own from the start, the release's once GitHub has it. */
+  draftId: string;
+  /** `null` while the draft was never sent; `release.node_id` after. */
   releaseId: string | null;
   repo: string;
   startKind: DraftStartKind;
@@ -88,7 +111,8 @@ export function defaultBaseRelease(
 
 /**
  * Builds the combined list of releases and tags for `repo`:
- * - Draft releases first (including drafts whose tag is not materialized yet)
+ * - Drafts never sent to GitHub first, the last one typed in on top
+ * - Draft releases (including drafts whose tag is not materialized yet)
  * - Published & prerelease releases
  * - Tags that have no release attached
  */
@@ -96,21 +120,27 @@ export function buildReleaseRows(
   releases: readonly Release[],
   tags: readonly Tag[],
   repo: string,
+  kept: readonly LocalReleaseDraftView_Serialize[],
 ): ReleaseListRow[] {
   const repoReleases = releases.filter((r) => r.repo === repo);
   const repoTags = tags.filter((t) => t.repo === repo);
   const tagByName = new Map(repoTags.map((t) => [t.name, t]));
   const releasedTags = new Set<string>();
 
-  const rows: ReleaseListRow[] = [];
+  const keptById = new Map(kept.map((draft) => [draft.draft_id, draft]));
+  const shown = new Set(repoReleases.map((r) => r.node_id));
+  const rows: ReleaseListRow[] = kept
+    .filter((draft) => onlyInPard(draft.draft_id) && !shown.has(draft.draft_id))
+    .map((draft) => ({ kind: "unsent", key: draftRowKey(draft.draft_id), draft }));
   for (const release of repoReleases) {
     const matchedTag = release.tag_name ? (tagByName.get(release.tag_name) ?? null) : null;
     if (matchedTag !== null) releasedTags.add(matchedTag.name);
     rows.push({
       kind: "release",
-      key: `release:${release.node_id}`,
+      key: draftRowKey(release.node_id),
       release,
       tag: matchedTag,
+      unsentChanges: hasUnsentChanges(release, keptById.get(release.node_id)),
     });
   }
 
@@ -126,12 +156,32 @@ export function buildReleaseRows(
   return rows;
 }
 
+/** Whether pard keeps text for the draft `release` that GitHub does not have and is not being sent. */
+export function hasUnsentChanges(release: Release, kept: LocalReleaseDraftView_Serialize | undefined): boolean {
+  return kept !== undefined && differs(release, draftFromKept(kept, release, [], []));
+}
+
+/** Whether the form says something its draft does not. A published release takes no edit here. */
+export function differs(release: Release, form: DraftFormState): boolean {
+  return release.draft && Object.values(diffDraftFields(release, form)).some((change) => change !== null);
+}
+
+/**
+ * Whether a draft that was sent has something to discard: text not sent, or a new draft GitHub
+ * refused. Never while a write is in flight, which may reach GitHub anyway.
+ */
+export function canDiscard(release: Release, unsentChanges: boolean): boolean {
+  const refused = release.write?.state === "Rejected";
+  if (release.write !== null && !refused && release.write.state !== "Conflict") return false;
+  return unsentChanges || (refused && onlyInPard(release.node_id));
+}
+
 /** Distinct badge for every write/publication state so pending, rejected and published are never conflated. */
 export function releaseBadge(release: Release): ReleaseBadge {
   if (release.write !== null) {
     switch (release.write.state) {
       case "Pending":
-        return { tone: "pending", label: "Pending", detail: "Saving draft to GitHub…" };
+        return { tone: "pending", label: "Pending", detail: "Sending draft to GitHub…" };
       case "Publishing":
         return { tone: "publishing", label: "Publishing", detail: "Publishing release on GitHub…" };
       case "Retrying":
@@ -157,21 +207,32 @@ export function releaseBadge(release: Release): ReleaseBadge {
   return { tone: "published", label: "Published", detail: null };
 }
 
-/** Initializes a draft form from an existing git tag (supplies its resolved commit OID). */
-export function draftFromTag(repo: string, tag: Tag, releases: readonly Release[]): DraftFormState {
-  const base = defaultBaseRelease(releases, repo, null, tag.name, null);
+/** A new draft with nothing in it, under an id of its own. */
+export function blankDraft(repo: string, startKind: DraftStartKind, releases: readonly Release[]): DraftFormState {
   return {
+    draftId: newReleaseDraftId(),
     releaseId: null,
     repo,
-    startKind: "tag",
+    startKind,
+    tagName: "",
+    targetCommitish: "",
+    name: "",
+    body: "",
+    prerelease: false,
+    previousTag: defaultBaseRelease(releases, repo, null, null, null)?.tag_name ?? null,
+    milestoneId: null,
+    milestoneNumber: null,
+  };
+}
+
+/** Initializes a draft form from an existing git tag (supplies its resolved commit OID). */
+export function draftFromTag(repo: string, tag: Tag, releases: readonly Release[]): DraftFormState {
+  return {
+    ...blankDraft(repo, "tag", releases),
     tagName: tag.name,
     targetCommitish: tag.commit_oid,
     name: tag.name,
-    body: "",
-    prerelease: false,
-    previousTag: base?.tag_name ?? null,
-    milestoneId: null,
-    milestoneNumber: null,
+    previousTag: defaultBaseRelease(releases, repo, null, tag.name, null)?.tag_name ?? null,
   };
 }
 
@@ -184,17 +245,9 @@ export function draftFromMilestone(
   milestone: RepoMilestone,
   releases: readonly Release[],
 ): DraftFormState {
-  const base = defaultBaseRelease(releases, repo, null, null, null);
   return {
-    releaseId: null,
-    repo,
-    startKind: "milestone",
-    tagName: "",
-    targetCommitish: "",
+    ...blankDraft(repo, "milestone", releases),
     name: milestone.title,
-    body: "",
-    prerelease: false,
-    previousTag: base?.tag_name ?? null,
     milestoneId: milestone.node_id,
     milestoneNumber: milestone.number,
   };
@@ -204,6 +257,7 @@ export function draftFromMilestone(
 export function draftFromRelease(release: Release, releases: readonly Release[]): DraftFormState {
   const base = defaultBaseRelease(releases, release.repo, release.node_id, release.tag_name, release.published_at);
   return {
+    draftId: release.node_id,
     releaseId: release.node_id,
     repo: release.repo,
     startKind: "tag",
@@ -215,6 +269,44 @@ export function draftFromRelease(release: Release, releases: readonly Release[])
     previousTag: base?.tag_name ?? null,
     milestoneId: null,
     milestoneNumber: null,
+  };
+}
+
+/** Reopens what pard keeps of a draft: one never sent, or the text typed over `release`. */
+export function draftFromKept(
+  kept: LocalReleaseDraftView_Serialize,
+  release: Release | null,
+  releases: readonly Release[],
+  milestones: readonly RepoMilestone[],
+): DraftFormState {
+  return {
+    draftId: kept.draft_id,
+    releaseId: release?.node_id ?? null,
+    repo: kept.repo,
+    startKind: kept.milestone_id === null ? "tag" : "milestone",
+    tagName: kept.tag_name,
+    targetCommitish: kept.target_commitish,
+    name: kept.name,
+    body: kept.body,
+    prerelease: kept.prerelease,
+    previousTag: kept.base_tag ?? (release === null ? null : draftFromRelease(release, releases).previousTag),
+    milestoneId: kept.milestone_id,
+    milestoneNumber: milestones.find((m) => m.node_id === kept.milestone_id)?.number ?? null,
+  };
+}
+
+/** What pard keeps of a form, for `draftFromKept` to open again. */
+export function keptDraft(form: DraftFormState): LocalReleaseDraftView_Deserialize {
+  return {
+    draft_id: form.draftId,
+    repo: form.repo,
+    tag_name: form.tagName,
+    target_commitish: form.targetCommitish,
+    name: form.name,
+    body: form.body,
+    prerelease: form.prerelease,
+    base_tag: form.previousTag,
+    milestone_id: form.milestoneId,
   };
 }
 
@@ -240,9 +332,9 @@ export function diffDraftFields(original: Release, form: DraftFormState) {
   };
 }
 
-/** Unique local temporary draft id (`draft-release-...`). */
-export function nextTemporaryReleaseId(counter: number): string {
-  return `${NEW_RELEASE_PREFIX}${counter}`;
+/** An id for a new draft, its own across restarts: pard keeps its text, and sends it, under it. */
+export function newReleaseDraftId(random: () => string = () => crypto.randomUUID()): string {
+  return `${NEW_RELEASE_PREFIX}${random()}`;
 }
 
 /** The comparison a selection shows: one per repository, base, target and milestone. */

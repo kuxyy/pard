@@ -275,6 +275,14 @@ test("an old stored theme with faint muted text is made readable, not rejected",
   assert.notEqual(resolved.theme.colors["text/faint"], resolved.theme.colors["text/muted"]);
 });
 
+test("an old stored theme gets text/nav from its lifted muted text, readable and quieter", () => {
+  const resolved = resolveAppearance({ theme: "Quiet", ui_font: null, mono_font: null, themes: [quietTheme()] });
+  const { "text/nav": nav, "text/muted": muted, "bg/app": app } = resolved.theme.colors as Record<string, string>;
+  assert.ok(nav !== undefined && muted !== undefined && app !== undefined);
+  assert.ok(contrast(nav, app) >= 4.5, `${nav} on ${app}`);
+  assert.ok(contrast(nav, app) < contrast(muted, app), "quieter than the lifted muted text, not than the old one");
+});
+
 test("an old theme JSON is upgraded on import as a stored one is", () => {
   const imported = parseThemeJson(JSON.stringify(quietTheme()));
   assert.equal(imported.ok, true, imported.ok ? "" : imported.problems.join("\n"));
