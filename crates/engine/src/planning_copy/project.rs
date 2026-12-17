@@ -66,6 +66,6 @@ pub enum PriorityLevel {
 pub struct ProjectMapping {
     pub status_field_id: Option<String>,
     pub priority_field_id: Option<String>,
-    pub cycle_field_id: Option<String>,
+    pub milestone_field_id: Option<String>,
     pub estimate_field_id: Option<String>,
 }

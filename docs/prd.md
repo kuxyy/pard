@@ -100,7 +100,7 @@ Projects group issues ([ADR-0013](adr/0013-pard-projects-group-issues.md)):
 - **Scope.** Each project is a place in the sidebar with its own list and board. Pull requests, Actions and Releases can be scoped to its repositories; the Inbox stays global. An issue created in a project that takes a label gets that label.
 - **Not in a project.** Once there is a project, the issues of chosen repositories that none holds have their own place, so nothing an agent creates is lost.
 - **Sync.** On request, projects are kept in a private repository of the user's own account and show on their other computers. Sharing that repository shares the projects with a team.
-- **Copy from a GitHub Project.** On request, once: pard shows what would change (status by name, priority, iterations to milestones) and writes it to the issues. The GitHub Project stays as it was.
+- **Copy from a GitHub Project.** On request, once: pard shows what would change (status, priority, estimate, and iterations to milestones) and what stays out and why, then writes it to the issues. What an issue already has wins, no issue is closed or reopened, and no milestone is created. It asks GitHub for the permission to read Projects only then. The GitHub Project stays as it was.
 
 Sign-in uses GitHub's device flow: the app copies the one-time code to the clipboard and opens `github.com/login/device` in the browser, so the user only pastes it and approves. The app renews the token by itself; the user signs in again only after six months without opening the app.
 

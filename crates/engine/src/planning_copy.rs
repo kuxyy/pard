@@ -15,8 +15,8 @@ mod tests;
 pub(crate) use facade::CopyReads;
 pub use facade::{CopyError, CopyOutcome};
 pub use plan::{
-    Choices, FieldCounts, FieldPick, IssueChange, LeftOut, Plan, PlannedField, Reason, StatusPick,
-    UsedFields, plan,
+    Choices, FieldCounts, IssueChange, LeftOut, Plan, PlannedField, Reason, StatusPick, UsedFields,
+    plan,
 };
 pub use project::{
     FieldIteration, FieldOption, PriorityLevel, ProjectField, ProjectFieldType, ProjectMapping,

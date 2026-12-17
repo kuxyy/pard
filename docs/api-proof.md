@@ -236,3 +236,15 @@ Groundwork for the sync of [ADR-0013](adr/0013-pard-projects-group-issues.md). D
 | A missing file? | `404`. |
 
 Not run: creating the private repository (the token of `gh` could not delete it after).
+
+## Copy from a GitHub Project
+
+The preview of [ADR-0012](adr/0012-issue-carries-its-own-planning.md) point 6, read-only, on "teste marco 0". Done on 2026-12-17 with `scripts/proof/copy_preview.rs` and the token of `gh` (`repo`, `read:org`, `read:project`).
+
+| Question | Answer |
+|---|---|
+| Do the list of Projects and a page of items read with `read:project` alone? | Yes. 1 point each; the test Project has 13 items, one page. |
+| Are the fields found by name and type? | Yes: Status, `Prioridade` as priority, the iteration `Ciclo` as milestone. |
+| Is the plan right? | Yes, checked against a separate query. 6 open issues get their status. Left out: 6 closed issues, one open issue that is Done in the Project, and `Ciclo 1`, which has no milestone of that name. |
+
+Not run: the write, more than one page, and a Project with priorities set or an estimate field.

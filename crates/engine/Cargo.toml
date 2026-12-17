@@ -38,6 +38,10 @@ name = "read_comments"
 path = "../../scripts/proof/read_comments.rs"
 
 [[example]]
+name = "copy_preview"
+path = "../../scripts/proof/copy_preview.rs"
+
+[[example]]
 name = "db_matches_site"
 path = "../../scripts/proof/db_matches_site.rs"
 

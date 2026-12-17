@@ -403,6 +403,14 @@ describe("pard project commands", () => {
     assert.deepEqual(done, ["new", "edit pp_app", "delete pp_app"]);
   });
 
+  it("offers the copy from a GitHub Project, and only with its callback", () => {
+    const done: string[] = [];
+    const commands = buildCommands(context, { onCopyPlanning: () => done.push("copy") });
+    commands.find((c) => c.label === "Copy from a GitHub Project")?.run();
+    assert.deepEqual(done, ["copy"]);
+    assert.ok(!buildCommands(context, {}).some((c) => c.id === "project-copy-planning"));
+  });
+
   it("offers the sync of the projects, and only with its callback", () => {
     const done: string[] = [];
     const commands = buildCommands(context, { onSyncProjects: () => done.push("sync") });

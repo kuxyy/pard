@@ -20,6 +20,8 @@ import { isEmpty } from "./screens/sources-list.ts";
 import { ProjectDialogs } from "./screens/ProjectDialogs.tsx";
 import { unfiledOpenCount } from "./screens/sidebar-projects.ts";
 import { useProjects } from "./screens/use-projects.ts";
+import { ProjectCopyDialog } from "./screens/ProjectCopyDialog.tsx";
+import { useProjectCopy } from "./screens/use-project-copy.ts";
 import { useStore } from "./store/use-store.ts";
 import { followKey, issueById, issueByKey, issueKey } from "./store/store.ts";
 import { PullRequests } from "./screens/PullRequests.tsx";
@@ -266,7 +268,9 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     openProject: (id) => openScopeIssues({ kind: "project", id }),
     openSources: () => jump("sources"),
   });
-  const { modal } = projects;
+  const copy = useProjectCopy();
+  const modal = projects.modal || copy.open;
+  const projectCommands = { ...projects.commands, onCopyPlanning: copy.show };
   useGoKeys(
     !appearanceOpen && !modal && (screen.name === "main" || screen.name === "sources" || screen.name === "actions"),
     jump,
@@ -342,6 +346,16 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       login={viewer}
       onOpenSources={projects.editorToSources}
     />
+    {copy.open && (
+      <ProjectCopyDialog
+        copy={copy}
+        planning={[...store.store.planning.values()]}
+        onOpenSources={() => {
+          copy.hide();
+          jump("sources");
+        }}
+      />
+    )}
     </>
   );
 
@@ -355,6 +369,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
             pardProjects={pardProjects}
             onSaved={(current) => setScreen({ name: "main", current })}
             onBack={isEmpty(screen.current) ? null : () => setScreen({ name: "main", current: screen.current })}
+            onCopy={copy.show}
           />
           <CommandPalette
             open={sourcePalette}
@@ -373,7 +388,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
               onGoToBoard: isEmpty(screen.current) ? undefined : () => jump("board"),
               onGoToReleases: isEmpty(screen.current) ? undefined : () => jump("releases"),
               onOpenScope: isEmpty(screen.current) ? undefined : openScopeIssues,
-              ...projects.commands,
+              ...projectCommands,
+              onCopyPlanning: isEmpty(screen.current) ? undefined : copy.show,
               onSyncNow: isEmpty(screen.current) ? undefined : () => void syncNow.run(),
               onSetPriorityIcons: changePriorityIcons,
               onChangeTheme: openAppearance,
@@ -474,7 +490,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           projects={pardProjects}
           unfiled={unfiled > 0}
           keysOff={modal}
-          projectCommands={projects.commands}
+          projectCommands={projectCommands}
           openIssue={openKey}
           onOpenIssue={openIssueInScope}
           onCloseIssue={closeIssue}

@@ -12,18 +12,6 @@ use crate::model::{Issue, IssueState, RepoRef};
 use crate::planning::{PlanningChange, RepoPlanning, StatusCategory};
 use crate::releases::RepoMilestone;
 
-/// Which Project field plays a role.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum FieldPick {
-    /// Guessed by name and type.
-    #[default]
-    Auto,
-    /// The Project field with this id.
-    Field(String),
-    /// Copy nothing for this role.
-    Off,
-}
-
 /// Where a Project status option goes when its name does not settle it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusPick {
@@ -33,16 +21,30 @@ pub enum StatusPick {
     Skip,
 }
 
-/// What the user chose to change in the guesses.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What the user chose: which kinds to copy (the Project fields are guessed by name and type),
+/// and where the status options with no match go.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choices {
-    pub status: FieldPick,
-    pub priority: FieldPick,
+    pub status: bool,
+    pub priority: bool,
     /// The iteration or milestone-like field.
-    pub iteration: FieldPick,
-    pub estimate: FieldPick,
+    pub milestone: bool,
+    pub estimate: bool,
     /// By the Project's option id.
     pub status_options: BTreeMap<String, StatusPick>,
+}
+
+impl Default for Choices {
+    /// Everything on, nothing pointed.
+    fn default() -> Self {
+        Choices {
+            status: true,
+            priority: true,
+            milestone: true,
+            estimate: true,
+            status_options: BTreeMap::new(),
+        }
+    }
 }
 
 /// A part of an issue's planning.
@@ -107,12 +109,12 @@ pub struct IssueChange {
     pub changes: Vec<PlanningChange>,
 }
 
-/// The Project fields the plan used, by id.
+/// The names of the Project fields each kind comes from; `None`: the Project has none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsedFields {
     pub status: Option<String>,
     pub priority: Option<String>,
-    pub iteration: Option<String>,
+    pub milestone: Option<String>,
     pub estimate: Option<String>,
 }
 
@@ -140,19 +142,6 @@ pub struct Plan {
     pub changes: Vec<IssueChange>,
     /// Sorted by reason.
     pub left_out: Vec<LeftOut>,
-}
-
-/// The Project field for a role: the user's pick, or the guess.
-fn resolve<'a>(
-    pick: &FieldPick,
-    fields: &'a [ProjectField],
-    guess: impl FnOnce() -> Option<&'a ProjectField>,
-) -> Option<&'a ProjectField> {
-    match pick {
-        FieldPick::Auto => guess(),
-        FieldPick::Field(id) => fields.iter().find(|f| f.id == *id),
-        FieldPick::Off => None,
-    }
 }
 
 /// What the item holds for `field`.
@@ -274,25 +263,22 @@ pub fn plan(
     let fields = project.fields.as_slice();
     let guessed = detect(fields);
     let by_id = |id: Option<String>| id.and_then(|id| fields.iter().find(|f| f.id == id));
-    let status_field = resolve(&choices.status, fields, || {
-        by_id(guessed.status_field_id.clone())
+    let status_found = by_id(guessed.status_field_id.clone());
+    let priority_found = by_id(guessed.priority_field_id.clone());
+    let milestone_found = detect_milestone_field(fields);
+    let estimate_found = by_id(guessed.estimate_field_id.clone()).or_else(|| {
+        let taken: Vec<&str> = [status_found, priority_found]
+            .into_iter()
+            .flatten()
+            .map(|f| f.id.as_str())
+            .collect();
+        detect_estimate_choice(fields, &taken)
     });
-    let priority_field = resolve(&choices.priority, fields, || {
-        by_id(guessed.priority_field_id.clone())
-    });
-    let milestone_field = resolve(&choices.iteration, fields, || {
-        detect_milestone_field(fields)
-    });
-    let estimate_field = resolve(&choices.estimate, fields, || {
-        by_id(guessed.estimate_field_id.clone()).or_else(|| {
-            let taken: Vec<&str> = [status_field, priority_field]
-                .into_iter()
-                .flatten()
-                .map(|f| f.id.as_str())
-                .collect();
-            detect_estimate_choice(fields, &taken)
-        })
-    });
+    // A kind turned off keeps its field in `used`, so the screen can offer to turn it on again.
+    let status_field = status_found.filter(|_| choices.status);
+    let priority_field = priority_found.filter(|_| choices.priority);
+    let milestone_field = milestone_found.filter(|_| choices.milestone);
+    let estimate_field = estimate_found.filter(|_| choices.estimate);
     let issues_by_id: HashMap<&str, &Issue> =
         issues.iter().map(|i| (i.node_id.as_str(), i)).collect();
 
@@ -301,10 +287,10 @@ pub fn plan(
         project_title: project.title.clone(),
         items: items.len(),
         used: UsedFields {
-            status: status_field.map(|f| f.id.clone()),
-            priority: priority_field.map(|f| f.id.clone()),
-            iteration: milestone_field.map(|f| f.id.clone()),
-            estimate: estimate_field.map(|f| f.id.clone()),
+            status: status_found.map(|f| f.name.clone()),
+            priority: priority_found.map(|f| f.name.clone()),
+            milestone: milestone_found.map(|f| f.name.clone()),
+            estimate: estimate_found.map(|f| f.name.clone()),
         },
         ..Plan::default()
     };

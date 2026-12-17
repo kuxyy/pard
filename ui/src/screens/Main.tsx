@@ -41,6 +41,8 @@ export interface ProjectCommands {
   onEditProject: (id: string) => void;
   onDeleteProject: (id: string) => void;
   onSyncProjects: () => void;
+  /** Copies planning from a GitHub Project, once (ADR-0012). */
+  onCopyPlanning?: () => void;
 }
 
 /**

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rusqlite::Connection;
 
 use super::project::ProjectField;
-use super::{Choices, CopyError, FieldPick, Reason};
+use super::{Choices, CopyError, Reason};
 use crate::clock::{FakeClock, Timestamp};
 use crate::github::fake::planning::default_statuses;
 use crate::github::fake::scenario::{iteration, single_select};
@@ -422,7 +422,7 @@ async fn a_changed_choice_costs_no_call_and_a_refresh_reads_again() {
     assert_eq!(copy_reads(&w.github), 2);
 
     let off = Choices {
-        priority: FieldPick::Off,
+        priority: false,
         ..Choices::default()
     };
     let plan = w

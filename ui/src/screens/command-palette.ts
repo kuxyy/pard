@@ -83,6 +83,7 @@ export interface CommandPaletteActions {
   onEditProject?: (id: string) => void;
   onDeleteProject?: (id: string) => void;
   onSyncProjects?: () => void;
+  onCopyPlanning?: () => void;
   onGoToIssues?: () => void;
   onGoToBoard?: () => void;
   onGoToReleases?: () => void;
@@ -639,6 +640,17 @@ export function buildCommands(
       icon: "cloud",
       disabled: false,
       run: sync,
+    });
+  }
+  if (actions.onCopyPlanning !== undefined) {
+    cmds.push({
+      id: "project-copy-planning",
+      group: "navigation",
+      label: "Copy from a GitHub Project",
+      keywords: ["github", "project", "copy", "import", "status", "priority", "milestone", "estimate", "planning"],
+      icon: "cloud",
+      disabled: false,
+      run: actions.onCopyPlanning,
     });
   }
   for (const project of context.projects ?? []) {
