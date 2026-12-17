@@ -626,9 +626,12 @@ pub struct FileWrite {
 pub enum FileWritten {
     /// The commit went in; the file now has this blob `sha`.
     Saved { sha: String },
-    /// `409` or `422`: the file is not at the `sha` the write named (or exists although the
-    /// write meant to create it). Nothing was written.
-    Stale,
+    /// `409` or `422`: nothing was written. Usually the file is not at the `sha` the write named
+    /// (or exists although the write meant to create it), but GitHub answers the same when a
+    /// rule of the repository refuses the commit (branch protection, a ruleset, a required
+    /// signature). `reason` is GitHub's own message, so the step can tell the two apart by
+    /// reading again and say it to the person.
+    Stale { reason: String },
 }
 
 /// The port. Methods grow with the Readers and the Sender that need them.

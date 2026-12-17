@@ -581,13 +581,13 @@ impl Scheduler {
             .max(probe)
     }
 
-    /// Takes the adapter's latest rate-limit readings. Returns those that said something new.
     /// The Budget, for tests that need other writes to have filled it.
     #[cfg(test)]
     pub(crate) fn budget_mut(&mut self) -> &mut Budget {
         &mut self.budget
     }
 
+    /// Takes the adapter's latest rate-limit readings. Returns those that said something new.
     fn observe_rate_limits(&mut self) -> Vec<RateReading> {
         self.github
             .rate_limits()

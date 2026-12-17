@@ -51,8 +51,10 @@ pub(super) struct FakeFiles {
     lost_creates: usize,
     /// Every repository create is refused with this error until cleared.
     refused_creates: Option<GithubError>,
-    /// The next this many writes are refused as stale, whatever their `sha`.
+    /// The next this many writes lose a race: another computer's commit lands just before.
     stale_writes: usize,
+    /// A rule of the repository refuses every write with this message, until cleared.
+    rule: Option<(usize, String)>,
     /// Where the next file call waits for [`FakeGithub::release_held_call`].
     armed: Option<HoldPoint>,
     gate: Arc<Notify>,
@@ -189,7 +191,20 @@ impl FakeGithub {
         self.lock().files.refused_creates = error;
     }
 
-    /// The next `count` file writes are refused as stale, whatever `sha` they carry.
+    /// A rule of the repository (a ruleset, branch protection) refuses every write with
+    /// `message`, the file untouched, until cleared with `None`. GitHub answers it as it answers
+    /// a stale `sha`.
+    pub fn refuse_file_writes_by_rule(&self, message: Option<&str>) {
+        self.lock().files.rule = message.map(|m| (usize::MAX, m.to_string()));
+    }
+
+    /// As [`FakeGithub::refuse_file_writes_by_rule`], for the next `count` writes only.
+    pub fn refuse_next_file_writes_by_rule(&self, count: usize, message: &str) {
+        self.lock().files.rule = Some((count, message.to_string()));
+    }
+
+    /// The next `count` file writes lose a race: another computer's commit lands just before
+    /// each, so the file moves (new `sha`, same content, or an empty file when it was missing).
     pub fn refuse_next_file_writes_as_stale(&self, count: usize) {
         self.lock().files.stale_writes = count;
     }
@@ -378,11 +393,35 @@ impl FakeGithub {
             .get(&key)
             .and_then(|r| r.files.get(&write.path))
             .map(|f| f.sha.clone());
-        let refused = s.files.stale_writes > 0;
-        s.files.stale_writes = s.files.stale_writes.saturating_sub(1);
-        if refused || current != write.sha {
+        if let Some((left, message)) = s.files.rule.clone() {
+            s.files.rule = (left > 1).then(|| (left.saturating_sub(1), message.clone()));
             return Ok(Metered {
-                value: FileWritten::Stale,
+                value: FileWritten::Stale { reason: message },
+                usage,
+            });
+        }
+        let raced = s.files.stale_writes > 0;
+        s.files.stale_writes = s.files.stale_writes.saturating_sub(1);
+        if raced {
+            let text = s
+                .files
+                .repos
+                .get(&key)
+                .and_then(|r| r.files.get(&write.path))
+                .map_or_else(
+                    || {
+                        r#"{"version":1,"order":{"updated_at":0,"ids":[]},"projects":[]}"#
+                            .to_string()
+                    },
+                    |f| f.text.clone(),
+                );
+            s.files.put(&write.repo, &write.path, &text);
+        }
+        if raced || current != write.sha {
+            return Ok(Metered {
+                value: FileWritten::Stale {
+                    reason: "the file is not at the sha the commit named".to_string(),
+                },
                 usage,
             });
         }
@@ -472,11 +511,14 @@ mod tests {
         let FileWritten::Saved { sha } = created.value else {
             panic!("a create goes in");
         };
-        assert_eq!(write(&fake, "again", None).value, FileWritten::Stale);
-        assert_eq!(
+        assert!(matches!(
+            write(&fake, "again", None).value,
+            FileWritten::Stale { .. }
+        ));
+        assert!(matches!(
             write(&fake, "stale", Some("old".into())).value,
-            FileWritten::Stale
-        );
+            FileWritten::Stale { .. }
+        ));
         assert!(matches!(
             write(&fake, "two", Some(sha)).value,
             FileWritten::Saved { .. }
@@ -566,7 +608,10 @@ mod tests {
     fn scripted_failures_and_stale_writes_come_first() {
         let fake = signed_in();
         fake.refuse_next_file_writes_as_stale(1);
-        assert_eq!(write(&fake, "one", None).value, FileWritten::Stale);
+        assert!(matches!(
+            write(&fake, "one", None).value,
+            FileWritten::Stale { .. }
+        ));
         assert!(matches!(
             write(&fake, "one", None).value,
             FileWritten::Saved { .. }
@@ -610,6 +655,40 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_refuses_every_write_and_leaves_the_file_alone() {
+        let fake = signed_in();
+        fake.refuse_file_writes_by_rule(Some("Changes must be made through a pull request."));
+        for _ in 0..2 {
+            assert_eq!(
+                write(&fake, "one", None).value,
+                FileWritten::Stale {
+                    reason: "Changes must be made through a pull request.".into()
+                }
+            );
+        }
+        assert_eq!(fake.repo_file(&data(), "projects.json"), None);
+        assert_eq!(fake.file_commits(&data(), "projects.json"), 0);
+        fake.refuse_file_writes_by_rule(None);
+        assert!(matches!(
+            write(&fake, "one", None).value,
+            FileWritten::Saved { .. }
+        ));
+    }
+
+    #[test]
+    fn a_lost_race_moves_the_file() {
+        let fake = signed_in();
+        fake.refuse_next_file_writes_as_stale(1);
+        assert!(matches!(
+            write(&fake, "mine", None).value,
+            FileWritten::Stale { .. }
+        ));
+        assert_eq!(fake.file_commits(&data(), "projects.json"), 1);
+        let theirs = fake.repo_file(&data(), "projects.json").unwrap();
+        assert!(theirs.contains("\"version\":1"), "{theirs}");
+    }
+
+    #[test]
     fn a_write_to_a_read_only_or_deleted_repository_is_refused() {
         let fake = signed_in();
         fake.set_file_repo_writable(&data(), false);
@@ -643,7 +722,7 @@ mod tests {
         fake.put_repo_file(&data(), "projects.json", "theirs");
         fake.release_held_call();
         let answer = held.await.unwrap().unwrap();
-        assert_eq!(answer.value, FileWritten::Stale);
+        assert!(matches!(answer.value, FileWritten::Stale { .. }));
         assert_eq!(
             fake.repo_file(&data(), "projects.json").as_deref(),
             Some("theirs")

@@ -246,12 +246,29 @@ pub(crate) fn parse_file_write(
         }
         // api-proof.md › Projects sync file: an old `sha` answers 409, and a create of a file
         // that exists answers 422.
+        // The same codes come when a rule of the repository refuses the commit, so GitHub's
+        // message is kept.
         StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY => Ok(Metered {
-            value: FileWritten::Stale,
+            value: FileWritten::Stale {
+                reason: refusal_reason(answer),
+            },
             usage: Usage::rest(1),
         }),
         _ => Err(unwritten(answer, path)),
     }
+}
+
+/// What GitHub said about a refused write: its `message`, or the status when it said none.
+fn refusal_reason(answer: &Answer) -> String {
+    #[derive(Deserialize)]
+    struct Message {
+        message: String,
+    }
+    serde_json::from_str::<Message>(&answer.body)
+        .map(|m| m.message.trim().to_string())
+        .ok()
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| format!("HTTP {}", answer.status.as_u16()))
 }
 
 /// A write that failed: GitHub's own `502` and `504` say only that it gave up waiting, not
@@ -284,6 +301,31 @@ mod tests {
             headers: HeaderMap::new(),
             body: body.to_string(),
         }
+    }
+
+    #[test]
+    fn a_refusal_by_a_rule_keeps_githubs_message() {
+        let body = r#"{"message":"Repository rule violations found\n\nChanges must be made through a pull request.\n","documentation_url":"https://docs.github.com/rest/repos/contents"}"#;
+        let refused =
+            parse_file_write(&answer(StatusCode::CONFLICT, body), "projects.json").unwrap();
+        assert_eq!(
+            refused.value,
+            FileWritten::Stale {
+                reason: "Repository rule violations found\n\nChanges must be made through a pull request."
+                    .into()
+            }
+        );
+        let blank = parse_file_write(
+            &answer(StatusCode::UNPROCESSABLE_ENTITY, r#"{"message":"  "}"#),
+            "projects.json",
+        )
+        .unwrap();
+        assert_eq!(
+            blank.value,
+            FileWritten::Stale {
+                reason: "HTTP 422".into()
+            }
+        );
     }
 
     #[test]
@@ -457,7 +499,13 @@ mod tests {
         );
         for status in [StatusCode::CONFLICT, StatusCode::UNPROCESSABLE_ENTITY] {
             let stale = parse_file_write(&answer(status, "{}"), "projects.json").unwrap();
-            assert_eq!(stale.value, FileWritten::Stale);
+            assert_eq!(
+                stale.value,
+                FileWritten::Stale {
+                    reason: format!("HTTP {}", status.as_u16())
+                },
+                "no message: the status says it"
+            );
             assert_eq!(stale.usage, Usage::rest(1));
         }
         let broken = parse_file_write(&answer(StatusCode::OK, "{}"), "projects.json");

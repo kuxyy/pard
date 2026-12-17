@@ -671,24 +671,38 @@ async fn both_write_at_the_same_instant_and_both_end_equal_with_no_change_lost()
 }
 
 #[tokio::test]
-async fn three_refused_writes_in_a_row_wait_for_the_next_interval() {
+async fn three_lost_races_in_a_row_wait_for_the_next_interval() {
     let (github, a, _b) = pair().await;
     a.make("One");
     a.clock.advance(MINUTE + SECOND);
+    // Another computer's commit lands just before each of the three writes: the file moves.
     github.refuse_next_file_writes_as_stale(3);
     let since = github.calls_len();
     a.advance().await;
     let writes = github.count_calls_since(since, |c| c == "write_file");
     assert_eq!(writes, 3, "it tried three times, no more");
-    assert_eq!(file(&github), "", "nothing went in");
+    assert!(!file(&github).contains("One"), "nothing of ours went in");
+    assert_eq!(a.reason(), None, "a race is not a refusal");
     // It waits for the next interval, not the next second.
     a.clock.advance(30 * SECOND);
     a.advance().await;
     assert_eq!(github.count_calls_since(since, |c| c == "write_file"), 3);
-    assert_eq!(file(&github), "");
     a.clock.advance(31 * SECOND);
     a.advance().await;
     assert!(file(&github).contains("One"));
+}
+
+#[tokio::test]
+async fn a_real_race_converges_with_no_problem() {
+    let (github, a, b) = pair().await;
+    a.make("One");
+    a.clock.advance(MINUTE + SECOND);
+    github.refuse_next_file_writes_as_stale(1);
+    a.advance().await;
+    assert!(file(&github).contains("One"), "the second attempt went in");
+    assert_eq!(a.reason(), None);
+    converge(&[&a, &b]).await;
+    assert_eq!(b.names(), ["One"]);
 }
 
 #[tokio::test]
@@ -1486,4 +1500,94 @@ async fn writes_wait_for_the_budgets_share_of_writes_and_none_is_lost() {
     converge(&[&a, &b]).await;
     assert_eq!(a.projects(), b.projects());
     assert_eq!(b.names().len(), 2);
+}
+
+const RULE: &str = "Repository rule violations found. Changes must be made through a pull request.";
+
+fn refused_text(repo: &str) -> String {
+    format!(
+        "GitHub refused to save your projects in {repo}: Repository rule violations found. \
+         Changes must be made through a pull request."
+    )
+}
+
+#[tokio::test]
+async fn a_rule_that_refuses_the_commit_stops_the_sync_with_githubs_message() {
+    let (github, a, _b) = pair().await;
+    github.refuse_file_writes_by_rule(Some(RULE));
+    a.make("One");
+    a.minute().await;
+    assert_eq!(a.reason(), Some(refused_text("octo/pard-data")));
+    assert_eq!(a.names(), ["One"], "local projects stay");
+    assert_eq!(file(&github), "", "the file was missing and stays missing");
+    // Two writes proved it, no more.
+    assert_eq!(github.count_calls_since(0, |c| c == "write_file"), 2);
+}
+
+#[tokio::test]
+async fn a_rule_that_refuses_an_edit_of_a_file_that_is_there_stops_the_sync_too() {
+    let (github, a, b) = pair().await;
+    let one = a.make("One");
+    converge(&[&a, &b]).await;
+    let before = commits(&github);
+    github.refuse_file_writes_by_rule(Some(RULE));
+    a.rename(&one, "Renamed");
+    a.minute().await;
+    assert_eq!(a.reason(), Some(refused_text("octo/pard-data")));
+    assert_eq!(commits(&github), before);
+    assert_eq!(a.names(), ["Renamed"]);
+}
+
+#[tokio::test]
+async fn a_refused_sync_does_not_write_again_every_interval() {
+    let (github, a, _b) = pair().await;
+    github.refuse_file_writes_by_rule(Some(RULE));
+    a.make("One");
+    a.minute().await;
+    let writes = |since: usize| github.count_calls_since(since, |c| c == "write_file");
+    let since = github.calls_len();
+    for _ in 0..5 {
+        a.minute().await;
+    }
+    assert_eq!(writes(since), 0, "intervals only read");
+    assert!(a.reason().is_some(), "and the problem stands");
+    // A change the user makes is tried.
+    a.make("Two");
+    a.clock.advance(3 * SECOND);
+    a.advance().await;
+    assert_eq!(writes(since), 2);
+    // So is "sync now".
+    let since = github.calls_len();
+    a.engine.refresh_now().await;
+    a.advance().await;
+    assert_eq!(writes(since), 2);
+}
+
+#[tokio::test]
+async fn a_refusal_lifts_by_itself_when_the_rule_goes_away() {
+    let (github, a, b) = pair().await;
+    github.refuse_file_writes_by_rule(Some(RULE));
+    a.make("One");
+    a.minute().await;
+    assert!(a.reason().is_some());
+    github.refuse_file_writes_by_rule(None);
+    a.engine.refresh_now().await;
+    a.advance().await;
+    assert_eq!(a.reason(), None);
+    assert!(matches!(a.sync().status, ProjectSyncStatus::InStep { .. }));
+    assert!(file(&github).contains("One"));
+    converge(&[&a, &b]).await;
+    assert_eq!(b.names(), ["One"]);
+}
+
+#[tokio::test]
+async fn one_unmoved_read_after_a_stale_write_is_not_proof() {
+    let (github, a, _b) = pair().await;
+    // The first write is refused, the file did not move, and the second goes in: a cache, not
+    // a rule.
+    github.refuse_next_file_writes_by_rule(1, "try again");
+    a.make("One");
+    a.minute().await;
+    assert_eq!(a.reason(), None);
+    assert!(file(&github).contains("One"));
 }

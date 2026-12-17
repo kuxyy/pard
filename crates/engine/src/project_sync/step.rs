@@ -30,6 +30,10 @@ pub(crate) const SETTLE_MS: i64 = 2_000;
 /// Reads, merges and writes tried in one step when the file keeps changing under the write.
 pub(crate) const MAX_ATTEMPTS: u32 = 3;
 
+/// Reads in a row that find the file where a refused write named it before the step calls it a
+/// refusal by a rule of the repository, not a race.
+pub(crate) const UNMOVED_PROOF: u32 = 2;
+
 /// What the step remembers between calls, in memory only: everything that must survive a
 /// restart is in `state.db`.
 pub(crate) struct Runtime {
@@ -43,6 +47,10 @@ pub(crate) struct Runtime {
     retry_at: Option<Timestamp>,
     /// A rate limit GitHub named: nothing is tried before this, whatever a refresh says.
     paused_until: Option<Timestamp>,
+    /// GitHub refused the commit for a rule of the repository, when the last local change was
+    /// made at this time (`signal`). No write is tried until the user changes something else
+    /// or asks to sync now; reading goes on, so what others write still arrives.
+    refused_at: Option<i64>,
 }
 
 impl Runtime {
@@ -52,6 +60,7 @@ impl Runtime {
             last_read: None,
             retry_at: None,
             paused_until: None,
+            refused_at: None,
         }
     }
 
@@ -59,6 +68,13 @@ impl Runtime {
     pub(crate) fn refresh(&mut self) {
         self.last_read = None;
         self.retry_at = None;
+        self.refused_at = None;
+    }
+
+    /// A refusal by a rule stands and nothing was changed since: writing again would only ask
+    /// the same question.
+    fn write_blocked(&self) -> bool {
+        self.refused_at == Some(self.signal.load(Ordering::SeqCst))
     }
 
     /// Until when nothing is tried: a failure's wait, or a rate limit.
@@ -251,7 +267,7 @@ async fn run(
     let next_read = rt.last_read.map(|at| Timestamp(at.0 + interval));
     let due = next_read.is_none_or(|at| now >= at);
     let read_now = due || config.content.is_none();
-    if !read_now && !pending(ctx, config)? {
+    if !read_now && (rt.write_blocked() || !pending(ctx, config)?) {
         out.wake = next_read;
         return Ok(false);
     }
@@ -274,6 +290,10 @@ async fn cycle(
     mut read_now: bool,
     out: &mut Outcome,
 ) -> Result<bool, SyncError> {
+    // The last write that came back `409` or `422`: the `sha` it named, and GitHub's message.
+    let mut stale: Option<(Option<String>, String)> = None;
+    // How many reads in a row found the file exactly where that write named it.
+    let mut unmoved = 0u32;
     for _ in 0..MAX_ATTEMPTS {
         let now = ctx.clock.now();
         // The step reloads the row: an earlier attempt kept what it read.
@@ -338,6 +358,29 @@ async fn cycle(
             store::record_problem(&ctx.storage.state, problem)?;
             return Ok(false);
         }
+        if rt.write_blocked() {
+            return Ok(false);
+        }
+        // A stale write is a lost race when the file moved, and a refusal when it did not.
+        // One unmoved read is no proof (a read may answer from a cache just after another
+        // computer wrote); two in a row are.
+        if let Some((named, reason)) = &stale {
+            if *named == remote.sha {
+                unmoved += 1;
+            } else {
+                unmoved = 0;
+            }
+            if unmoved >= UNMOVED_PROOF {
+                let problem = format!(
+                    "GitHub refused to save your projects in {}: {}.",
+                    repo.full_name(),
+                    reason.trim_end_matches('.')
+                );
+                store::record_problem(&ctx.storage.state, problem)?;
+                rt.refused_at = Some(rt.signal.load(Ordering::SeqCst));
+                return Ok(false);
+            }
+        }
         if let Some(until) = ctx.budget.write_held_until(now) {
             out.wake = Some(until);
             return Ok(false);
@@ -350,7 +393,7 @@ async fn cycle(
                 path: FILE_PATH.to_string(),
                 message: COMMIT_MESSAGE.to_string(),
                 text: text.clone(),
-                sha: remote.sha,
+                sha: remote.sha.clone(),
             })
             .await?;
         ctx.budget.record_write(now);
@@ -358,9 +401,13 @@ async fn cycle(
         match written.value {
             FileWritten::Saved { sha } => {
                 store::record_written(&ctx.storage.state, sha, text, now)?;
+                rt.refused_at = None;
                 return Ok(true);
             }
-            FileWritten::Stale => read_now = true,
+            FileWritten::Stale { reason } => {
+                stale = Some((remote.sha, reason));
+                read_now = true;
+            }
         }
     }
     // Three times the file moved under the write: the next interval tries again.

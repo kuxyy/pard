@@ -23,6 +23,26 @@
 //! so dragging ten projects makes one commit. A `409` or `422` reads again, merges and writes,
 //! three times at most, then waits for the next interval.
 //!
+//! # A refusal is not a race
+//!
+//! GitHub answers `409` or `422` both when the file moved and when a rule of the repository
+//! (branch protection, a ruleset, a required signature) refuses the commit, and keeps its
+//! message in the answer. So a stale write is told apart by reading again: when the read finds
+//! the file at the same `sha` the write named (or still missing, when the write meant to create
+//! it), the file did not move. One such read is not proof, since a read may answer from a cache
+//! right after another computer wrote; **two in a row are** (the second write is the proof the
+//! first was not a fluke, and costs one more request, not a loop). Then the step stops with a
+//! stored problem, "GitHub refused to save your projects in `owner/name`: GitHub's message.",
+//! and the projects here stay. A `sha` that did move is a real race and keeps the three
+//! attempts.
+//!
+//! A refused sync does not write every interval. Reading goes on (a free `304` while nothing
+//! changed, so what other computers write still arrives), but a write is tried again only when
+//! the user changes a project, asks to sync now (`refresh_now`), or restarts the app. The
+//! background interval does not retry: a rule is changed by a person, who can say "sync now",
+//! and a commit attempt a minute is noise in the repository's rule log. The problem lifts by
+//! itself when a write goes through, or when the file and the projects match again.
+//!
 //! Before each write the repository is checked: still private and still writable, or the step
 //! stops with the reason and writes nothing. A file this build cannot read is never overwritten.
 
