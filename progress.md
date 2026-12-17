@@ -16,14 +16,15 @@ The integration branch is `kuxyy/project-scope-2`, local only. It holds the Sour
 
 | Branch | Slice |
 |---|---|
-| `kuxyy/planning-engine` | 1. Planning in the engine |
-| `kuxyy/project-sync` | 7. Sync through a private repository, engine and IPC |
+| `kuxyy/planning-screens` | 4, second half. List, board, detail, menus and new issue on the native planning |
+| `kuxyy/project-sync` | 7, second half. The dialog that turns sync on |
+| `kuxyy/project-copy` | 5, first half. Copy planning from a GitHub Project, engine and IPC |
 
-Merged: slice 2 (projects in the engine) and slice 3 (pull request state, centered pills) and the first half of slice 4 (sidebar, project editor, Sources as a list of repositories).
+Merged: slices 1 (planning in the engine), 2 (projects in the engine), 3 (pull request state, centered pills), the first half of 4 (sidebar, project editor, Sources as a list of repositories) and the engine of 7 (project sync).
 
 ## Next step
 
-Audit and merge these two, then the other half of slice 4: status, priority, estimate, milestone and new issue on the native planning. After that, slices 5 and 6, an architecture review, the new sign-in screen (`kuxyy/login-page`), and the pull request (the owner authorized its merge once green, 2026-12-17).
+Audit and merge these, then the screen of the copy, then slice 6 (removal). After that an architecture review, the new sign-in screen (`kuxyy/login-page`), and the pull request (the owner authorized its merge once green, 2026-12-17).
 
 ## Waiting for the owner
 

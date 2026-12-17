@@ -27,6 +27,7 @@ Measured over **10 active repositories + 1 Project + 1 stuck Actions run** (focu
 | **Links** | Global (account) | 10 min | 60 min | Aliased GraphQL sized to cached open issues (`ceil(sum(first)/50)`) | 24 / 4 GQL | Skips repos with 0 open issues ([Proof C](api-proof.md#idle-probe-proofs-issue-31)) |
 | **Planning definitions** | Global (all chosen repositories) | 60 min | 6 h | One aliased GraphQL query, 1 pt for all; no probe a `repo` token can use; also on refresh and on an unknown option | 1 / 0.2 GQL | [ADR-0012](adr/0012-issue-carries-its-own-planning.md) |
 | **Releases / Tags / Milestones** | Per repo | 10 min | 60 min | Per-page REST `ETag` (`1..=N`, `304`) | 0 / 0 | Drops `ETag` only on exact multiples of 100 ([Proof D](api-proof.md#idle-probe-proofs-issue-31)) |
+| **Project sync** | One file, only when turned on | 60 s | 10 min | REST `ETag` on `contents/projects.json` (`304`) | 0 / 0 | [Projects sync file](api-proof.md#projects-sync-file). While the file does not exist yet each read is a `404`, 1 request |
 | **Documents** *(M11, planned)* | Per repo | — | — | REST subtree `git/trees/{sha}?recursive=1` `ETag` (`304`) | 0 / 0 | Not built yet ([Part 2](api-proof.md#part-2)) |
 
 ## Totals (10 repos + 1 Project + 1 stuck run)
