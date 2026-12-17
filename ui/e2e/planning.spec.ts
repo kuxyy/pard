@@ -1,4 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
+import { expectHint } from "./tooltip.ts";
+import { settled } from "./motion.ts";
 import {
   answer,
   calls,
@@ -10,6 +12,8 @@ import {
   planningView,
   plannedView,
   PARD_PLANNING,
+  tokenRgb,
+  snap,
 } from "./tauri-mock.ts";
 
 // S, P, M and Shift+E set an issue's own status, priority, milestone and estimate (ADR-0012):
@@ -50,6 +54,7 @@ const selected = (page: Page) => issues(page).locator('[role="option"][aria-sele
 const row = (page: Page, n: number) => issues(page).locator(`[data-key="kuxyy/pard#${n}"]`);
 const menu = (page: Page) => page.locator(".field-menu");
 const menuOptions = (page: Page) => menu(page).getByRole("option");
+const detail = (page: Page) => page.locator(".issue-detail");
 
 async function focusRow(page: Page, n: number) {
   await expect(issues(page)).toBeVisible();
@@ -153,4 +158,134 @@ test("a selection over two repositories offers what only one has, disabled with 
   await expect(menuOptions(page).filter({ hasText: "P0" })).toHaveAttribute("aria-disabled", "true");
   await menuOptions(page).filter({ hasText: "P0" }).hover();
   await expect(menu(page)).toContainText("acme/web has no Priority field");
+});
+
+test("the menu is 210 px wide with a 36 px search and 32 px options, and a click outside closes it", async ({ page }) => {
+  await start(page, SMALL);
+  await page.goto("/");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  await page.keyboard.press("s");
+  await settled(menu(page));
+  expect((await menu(page).boundingBox())?.width).toBe(210);
+  expect((await menu(page).getByRole("combobox").boundingBox())?.height).toBe(36);
+  expect((await menuOptions(page).first().boundingBox())?.height).toBe(32);
+  await expect(menu(page).getByRole("option", { name: "Todo, current value", exact: true })).toBeVisible();
+  await expect(menu(page).getByRole("option", { selected: true })).toHaveCSS("background-color", await tokenRgb(page, "--bg-hover-menu"));
+  await snap(page, "test-results/field-menu-status.png");
+  await page.locator(".filters").click({ position: { x: 4, y: 4 } });
+  await expect(menu(page)).toHaveCount(0);
+  expect(await calls(page, "set_issue_planning")).toEqual([]);
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+});
+
+test("in the detail, S P M and Shift+E and a click on a value open the menus under the field", async ({ page }) => {
+  await start(page, SMALL);
+  await page.goto("/");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  await page.keyboard.press("Enter");
+  await expect(detail(page)).toBeVisible();
+  // Status, Priority, Estimate, Milestone, in that order; an empty one says None quietly.
+  const planningFields = detail(page).locator(
+    '[data-edit="Status"], [data-edit="Priority"], [data-edit="Estimate"], [data-edit="Milestone"]',
+  );
+  await expect(planningFields).toHaveCount(4);
+  expect(await planningFields.evaluateAll((els) => els.map((e) => e.getAttribute("data-edit")))).toEqual([
+    "Status",
+    "Priority",
+    "Estimate",
+    "Milestone",
+  ]);
+  await expect(page.getByRole("button", { name: "Estimate: none. Change" })).toHaveText("None");
+
+  await page.keyboard.press("p");
+  await expect(menu(page)).toHaveAttribute("aria-label", "Set priority of kuxyy/pard#1");
+  const field = page.getByRole("button", { name: "Priority: P1. Change" });
+  const fieldBox = await field.boundingBox();
+  await settled(menu(page));
+  const menuBox = await menu(page).boundingBox();
+  expect(menuBox && fieldBox && Math.round(menuBox.y - (fieldBox.y + fieldBox.height))).toBe(4);
+  await page.keyboard.press("Escape");
+  await expect(menu(page)).toHaveCount(0);
+  await expect(detail(page)).toBeVisible();
+
+  await page.keyboard.press("m");
+  await expect(menu(page)).toHaveAttribute("aria-label", "Set milestone of kuxyy/pard#1");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Shift+E");
+  await expect(menu(page)).toHaveAttribute("aria-label", "Set estimate of kuxyy/pard#1");
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Status: Todo. Change" }).click();
+  await expect(menu(page)).toHaveAttribute("aria-label", "Set status of kuxyy/pard#1");
+  await page.keyboard.type("in pro");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Status: In progress. Change" })).toBeFocused();
+  await expect(detail(page).getByRole("status")).toHaveText("Saving to GitHub…");
+  expect((await calls(page, "set_issue_planning")).map((c) => c.args)).toEqual([
+    { issueIds: ["I_1"], change: { kind: "Status", name: "In progress" } },
+  ]);
+  await snap(page, "test-results/field-write-detail-pending.png");
+});
+
+test("a change GitHub refused goes back, and the row and the detail say why", async ({ page }) => {
+  await start(page, SMALL);
+  await page.goto("/");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  await page.keyboard.press("s");
+  await page.keyboard.type("done");
+  await page.keyboard.press("Enter");
+  await expect(selected(page)).toHaveAttribute("aria-description", /Done.*Saving to GitHub…/);
+
+  const reason = "Resource not accessible by integration";
+  await answer(page, "fetch", {
+    ...EMPTY_SNAPSHOT,
+    issues: [plannedView(1, "Fix the sync loop", { status: ["Todo", "Planned"], priority: "P1" }, { write: { state: "Rejected", reason } })],
+  });
+  await emit(page, "changed", { entity: "Issues", ids: ["I_1"] });
+  await expect(selected(page)).toHaveAttribute("aria-description", `Todo. GitHub refused the change: ${reason}`);
+  const mark = selected(page).locator(".write-mark.refused");
+  await expectHint(page, mark, `GitHub refused the change: ${reason}`);
+  expect(await mark.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(await tokenRgb(page, "--danger"));
+  await page.keyboard.press("Enter");
+  await expect(detail(page).getByRole("alert")).toHaveText(`GitHub refused the change: ${reason}`);
+  await expect(page.getByRole("button", { name: "Status: Todo. Change" })).toBeVisible();
+});
+
+test("picking the value the issue already has sends nothing and never leaves it saving", async ({ page }) => {
+  await start(page, SMALL);
+  await page.goto("/");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  await page.keyboard.press("s");
+  await expect(menu(page).getByRole("option", { selected: true })).toHaveText("Todo");
+  await page.keyboard.press("Enter");
+  expect(await calls(page, "set_issue_planning")).toEqual([]);
+  await expect(selected(page).locator(".write-mark")).toHaveCount(0);
+});
+
+test("a click inside the menu but on no option keeps the keys in the menu", async ({ page }) => {
+  await start(page, SMALL);
+  await page.goto("/");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("s");
+  await page.keyboard.type("zzz");
+  const empty = menu(page).getByText("No matches");
+  await expect(empty).toBeVisible();
+  await empty.click();
+  await expect(menu(page).getByRole("combobox")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu(page)).toHaveCount(0);
+  await expect(detail(page)).toBeVisible();
+});
+
+test("until a repository's options are read, its menus say so", async ({ page }) => {
+  await start(page, { ...SMALL, planning: [] });
+  await page.goto("/");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  await page.keyboard.press("s");
+  await expect(menu(page)).toContainText("Reading the options from GitHub…");
+  // They fill in when the options arrive, with no second key press.
+  await answer(page, "fetch", { ...EMPTY_SNAPSHOT, planning: [PARD_PLANNING] });
+  await emit(page, "changed", { entity: "Planning", ids: ["kuxyy/pard"] });
+  await expect(menuOptions(page)).toHaveText(["Backlog", "Todo", "In progress", "Done", "Not planned"]);
 });

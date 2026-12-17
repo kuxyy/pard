@@ -1,28 +1,26 @@
 import { expect, test, type Page } from "@playwright/test";
-import { calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, ROADMAP, snap, tokenRgb } from "./tauri-mock.ts";
+import { calls, EMPTY_SNAPSHOT, milestoneView, mockIpc, PARD_PLANNING, plannedView, snap, tokenRgb } from "./tauri-mock.ts";
 import { recordMotion, recordedExits, settled } from "./motion.ts";
 
 // The context menu of an issue row, in the list and on the board (docs/design.md › Context menu):
 // a right click, Shift+F10 or the menu key, then the keys of a menu.
 
 const SNAPSHOT = {
+  ...EMPTY_SNAPSHOT,
   issues: [
-    { ...issueView(1, "Fix the sync loop"), updated_at: "2026-12-08T12:00:00Z" },
-    { ...issueView(2, "Write the list docs"), updated_at: "2026-12-07T00:00:00Z" },
-    { ...issueView(3, "Not in a Project"), updated_at: "2026-12-06T00:00:00Z" },
+    plannedView(1, "Fix the sync loop", { status: ["Todo", "Planned"], priority: "P1" }, { updated_at: "2026-12-08T12:00:00Z" }),
+    plannedView(2, "Write the list docs", { status: ["Todo", "Planned"] }, { updated_at: "2026-12-07T00:00:00Z" }),
+    plannedView(3, "Third issue", {}, { updated_at: "2026-12-06T00:00:00Z" }),
   ],
-  project_items: [
-    itemView(1, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
-    itemView(2, "PVT_roadmap", { Status: "Todo" }),
-  ],
-  projects: [ROADMAP],
+  planning: [PARD_PLANNING],
+  milestones: [milestoneView("kuxyy/pard", 1, "v1", "2999-01-01")],
 };
 
 async function open(page: Page, snapshot: object = SNAPSHOT) {
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [{ id: "PVT_roadmap", title: "Roadmap" }] },
+    sources: { repos: ["kuxyy/pard", "acme/web"], projects: [] },
     available_sources: { repos: [], projects: [] },
     set_sources: null,
     sign_out: null,
@@ -42,15 +40,11 @@ const menu = (page: Page, name = "kuxyy/pard#1") => page.getByRole("menu", { nam
 const item = (page: Page, name: string) => page.getByRole("menuitem", { name, exact: true });
 const active = (page: Page) => page.locator(".context-menu-item.active");
 
-const statusWrite = (issue: number, option: number) => ({
-  cmd: "set_issue_field",
-  args: {
-    issueId: `I_${issue}`,
-    projectId: "PVT_roadmap",
-    role: "Status",
-    optionId: `PVT_roadmap_status_${option}`,
-  },
+const statusWrite = (issueIds: string[], name: string) => ({
+  cmd: "set_issue_planning",
+  args: { issueIds, change: { kind: "Status", name } },
 });
+
 
 test("a right click opens the menu at the pointer, and Esc gives the focus back to the row", async ({ page }) => {
   await open(page);
@@ -61,7 +55,7 @@ test("a right click opens the menu at the pointer, and Esc gives the focus back 
   const list = menu(page, "kuxyy/pard#2");
   await expect(list).toBeFocused();
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
-  await expect(list.getByRole("menuitem")).toHaveText([/Status/, /Priority/, "Open on GitHub", "Copy link", "Copy number"]);
+  await expect(list.getByRole("menuitem")).toHaveText([/Status/, /Priority/, /Estimate/, /Milestone/, "Open on GitHub", "Copy link", "Copy number"]);
   // The shortcuts are drawn as key chips; nothing is highlighted until the pointer or a key moves.
   await expect(item(page, "Status").locator("kbd")).toHaveText("S");
   await expect(item(page, "Priority").locator("kbd")).toHaveText("P");
@@ -131,7 +125,7 @@ test("Shift+F10 opens it under the row, and a status picked by keyboard writes w
   const submenu = page.getByRole("menu", { name: "Status", exact: true });
   await page.keyboard.press("ArrowRight");
   await expect(submenu).toBeFocused();
-  await expect(submenu.getByRole("menuitem")).toHaveText(["Backlog", "Todo", "In progress", "Done", "No status"]);
+  await expect(submenu.getByRole("menuitem")).toHaveText(["Backlog", "Todo", "In progress", "Done", "Not planned"]);
   await expect(submenu.locator(".context-menu-item.active")).toHaveText("Todo");
   await expect(submenu.getByRole("menuitem", { name: "Todo, current value" }).locator(".menu-check")).toBeVisible();
   await snap(page, "test-results/context-menu-submenu.png");
@@ -151,7 +145,7 @@ test("Shift+F10 opens it under the row, and a status picked by keyboard writes w
   await expect(menus(page)).toHaveCount(0);
   await expect(issues(page)).toBeFocused();
   await expect(selected(page)).toHaveAttribute("aria-description", "Done. Saving to GitHub…");
-  expect(await calls(page, "set_issue_field")).toEqual([statusWrite(1, 3)]);
+  expect(await calls(page, "set_issue_planning")).toEqual([statusWrite(["I_1"], "Done")]);
 });
 
 test("the menu key opens it, a hint's key opens its submenu and the list's keys stay quiet", async ({ page }) => {
@@ -177,13 +171,13 @@ test("the pointer opens a submenu, a click picks, and a press outside closes wit
   await expect(submenu).toBeVisible();
   await page.locator(".filter-count").click();
   await expect(menus(page)).toHaveCount(0);
-  expect(await calls(page, "set_issue_field")).toEqual([]);
+  expect(await calls(page, "set_issue_planning")).toEqual([]);
 
   await row(page, 1).click({ button: "right" });
   await item(page, "Status").hover();
   await submenu.getByRole("menuitem", { name: "Backlog" }).click();
   await expect(menus(page)).toHaveCount(0);
-  expect(await calls(page, "set_issue_field")).toEqual([statusWrite(1, 0)]);
+  expect(await calls(page, "set_issue_planning")).toEqual([statusWrite(["I_1"], "Backlog")]);
 });
 
 test("Copy link, Copy number and Open on GitHub ask the app for the issue's page", async ({ page }) => {
@@ -198,12 +192,14 @@ test("Copy link, Copy number and Open on GitHub ask the app for the issue's page
   expect((await calls(page, "open_on_github")).map((c) => c.args)).toEqual([{ url }]);
 });
 
-test("S on an issue in no Project says why, from the menu as from the key", async ({ page }) => {
-  await open(page);
-  await row(page, 3).click({ button: "right" });
+test("Status of an issue whose repository has no options yet says so, from the menu as from the key", async ({ page }) => {
+  // A repository GitHub's options have not been read for yet.
+  const web = { ...plannedView(3, "Not read yet", {}, { updated_at: "2026-12-06T00:00:00Z" }), repo: "acme/web", node_id: "I_w3" };
+  await open(page, { ...SNAPSHOT, issues: [...SNAPSHOT.issues.slice(0, 2), web] });
+  await issues(page).locator('[data-key="acme/web#3"]').click({ button: "right" });
   await item(page, "Status").click();
   await expect(menus(page)).toHaveCount(0);
-  await expect(page.locator(".field-note")).toBeVisible();
+  await expect(page.locator(".field-menu")).toContainText("Reading the options from GitHub…");
 });
 
 test("on a selected row it acts on the selection, as the bulk bar does; outside it, on the row", async ({ page }) => {
@@ -229,7 +225,7 @@ test("on a selected row it acts on the selection, as the bulk bar does; outside 
   await page.keyboard.press("End");
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("Enter");
-  expect(await calls(page, "set_issue_field")).toEqual([statusWrite(1, 3), statusWrite(2, 3)]);
+  expect(await calls(page, "set_issue_planning")).toEqual([statusWrite(["I_1", "I_2"], "Done")]);
 });
 
 test("the board's cards have the same menu, by mouse and by keyboard", async ({ page }) => {
@@ -247,7 +243,7 @@ test("the board's cards have the same menu, by mouse and by keyboard", async ({ 
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(board).toBeFocused();
-  expect(await calls(page, "set_issue_field")).toEqual([statusWrite(2, 2)]);
+  expect(await calls(page, "set_issue_planning")).toEqual([statusWrite(["I_2"], "In progress")]);
 });
 
 test("the menu grows in and fades out; with reduced motion it comes and goes at once", async ({ page }) => {
@@ -309,10 +305,10 @@ test("near the bottom edge the keyboard menu opens above its row, never over it"
 
 test("past ten selected issues, Open on GitHub is disabled and shows why", async ({ page }) => {
   const many = Array.from({ length: 11 }, (_, n) => ({
-    ...issueView(n + 1),
+    ...plannedView(n + 1, `Issue ${n + 1}`),
     updated_at: `2026-11-${String(28 - n).padStart(2, "0")}T00:00:00Z`,
   }));
-  await open(page, { issues: many, project_items: [], projects: [ROADMAP] });
+  await open(page, { ...EMPTY_SNAPSHOT, issues: many, planning: [PARD_PLANNING] });
   for (let n = 0; n < many.length; n++) {
     await page.keyboard.press("x");
     await page.keyboard.press("j");
@@ -331,4 +327,30 @@ test("past ten selected issues, Open on GitHub is disabled and shows why", async
   await snap(page, "test-results/context-menu-open-limit.png");
   await disabled.click({ force: true });
   expect(await calls(page, "open_on_github")).toEqual([]);
+});
+
+test("Estimate and Milestone are in the menu, for one issue and for a selection, each with a clearing choice", async ({ page }) => {
+  await open(page);
+  await row(page, 1).click({ button: "right" });
+  await item(page, "Estimate").hover();
+  const estimates = page.getByRole("menu", { name: "Estimate", exact: true });
+  await expect(estimates.getByRole("menuitem")).toHaveText(["No estimate", "S", "M", "L"]);
+  await estimates.getByRole("menuitem", { name: "L", exact: true }).click();
+  await row(page, 1).click({ button: "right" });
+  await item(page, "Milestone").hover();
+  const milestones = page.getByRole("menu", { name: "Milestone", exact: true });
+  await expect(milestones.getByRole("menuitem")).toHaveText(["No milestone", /v1/]);
+  await milestones.getByRole("menuitem", { name: /v1/ }).click();
+
+  await page.keyboard.press("x");
+  await page.keyboard.press("j");
+  await page.keyboard.press("x");
+  await row(page, 2).click({ button: "right" });
+  await item(page, "Milestone").hover();
+  await page.getByRole("menu", { name: "Milestone", exact: true }).getByRole("menuitem", { name: "No milestone" }).click();
+  expect((await calls(page, "set_issue_planning")).map((c) => c.args)).toEqual([
+    { issueIds: ["I_1"], change: { kind: "Effort", name: "L" } },
+    { issueIds: ["I_1"], change: { kind: "Milestone", title: "v1" } },
+    { issueIds: ["I_1", "I_2"], change: { kind: "Milestone", title: null } },
+  ]);
 });
