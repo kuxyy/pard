@@ -58,7 +58,7 @@ Where each concept lives for people coming from Linear ([ADR-0012](adr/0012-issu
 | Status | The issue's status on GitHub |
 | Priority | The Priority issue field |
 | Estimate | The Effort issue field |
-| Cycle, milestone | Milestone with a due date |
+| Cycle, milestone | Milestone, usually with a due date |
 | Sub-issue | Native sub-issue |
 | Label | Label |
 | Blocks / blocked by | Native issue dependency |
@@ -70,7 +70,7 @@ Where each concept lives for people coming from Linear ([ADR-0012](adr/0012-issu
 
 ## Screens
 
-1. **Issue list.** The issues of the open scope: a project, All issues or Not in a project. Grouped by status, filtered by repository, label, priority, cycle and text. The start screen.
+1. **Issue list.** The issues of the open scope: a project, All issues or Not in a project. Grouped by status, filtered by label, priority, milestone and text. The start screen.
 2. **Board.** The same issues in columns by status, moved by keyboard or by drag. A card shows the state of its open pull request.
 3. **Issue detail.** Title, description in the rich editor, fields on the side, sub-issues, linked PRs with their check status, and comments.
 4. **Command palette** (`Ctrl+K`). Every action in the app is reachable from it.
@@ -90,6 +90,8 @@ Planning needs no setup ([ADR-0012](adr/0012-issue-carries-its-own-planning.md))
 
 - **Status.** Backlog, Todo, In progress, In review, Done and Not planned, the same everywhere. An issue created anywhere is born in Backlog, with pard open or closed. GitHub moves it when someone is assigned or a pull request is linked.
 - **Priority and estimate.** The owner's Priority and Effort issue fields. An owner without them sees one hint with a link to the GitHub page where a button creates them.
+- **Milestone.** An open milestone of the issue's repository. One title in several repositories is one choice. The menu shows its date, and says when it is overdue.
+- **Several issues at once.** A change goes to all of them or to none. An option that some of their repositories lack is listed but cannot be picked, and says which repository lacks it.
 - **Pull request state.** An issue with an open linked pull request shows what it waits for: Draft, Checks failed, Changes requested, Conflicts, Checks running, Needs review, Ready to merge, Blocked or Checking. It opens the pull request.
 
 Projects group issues ([ADR-0013](adr/0013-pard-projects-group-issues.md)):
@@ -112,8 +114,8 @@ Single-letter keys, following the conventions keyboard-driven issue trackers alr
 
 - `C` creates, `E` edits, `Enter` opens, `Esc` goes back. `Shift+C` closes the open issue, or reopens a closed one.
 - `J`/`K` or arrows move the focus.
-- `S` changes status, `P` changes priority, `L` changes labels, `A` assigns.
-- A right click, `Shift+F10` or the menu key opens the context menu of an issue in the list or on the board: status, priority, open on GitHub, copy the link or the number, for the row or the selection. On a pull request row it offers request reviewer (open pull requests only), open on GitHub, copy the link or the branch name.
+- `S` changes status, `P` priority, `M` milestone, `Shift+E` estimate, `L` changes labels, `A` assigns.
+- A right click, `Shift+F10` or the menu key opens the context menu of an issue in the list or on the board: status, priority, estimate, milestone, open on GitHub, copy the link or the number, for the row or the selection. On a pull request row it offers request reviewer (open pull requests only), open on GitHub, copy the link or the branch name.
 - On a new issue GitHub refused, `Enter` opens it in the new-issue form again, with GitHub's reason, to correct and create; `Delete` discards it, after asking.
 - `R` writes a comment on the open issue. In a text box, `Ctrl+Enter` (`Cmd+Enter` on macOS) sends and `Esc` leaves, keeping the draft.
 - `G I` or `G L` opens the list, `G B` the board (both in the open scope), `G P` pull requests, `G R` Releases, `G A` Actions, `G S` Sources and `G N` the Inbox. Switching between list and board keeps filters, selection and focus.

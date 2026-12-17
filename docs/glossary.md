@@ -7,15 +7,14 @@ One name per thing: the same in code, docs, agent briefs and IPC. When talking t
 | Repository | `Repository` | Where issues, PRs, Actions, releases and documents live. |
 | Project | — | A pard project: a saved grouping with a name, an icon and sources. Holds no planning (ADR-0013). |
 | Project source | — | What a project takes in: a repository, or a repository narrowed to one label. |
-| Planning | `Issue` | What an issue says about its own work: status, priority, estimate and cycle (ADR-0012). |
+| Planning | `Issue` | What an issue says about its own work: status, priority, estimate and milestone (ADR-0012). |
 | Status | `Issue.status` | Backlog, Todo, In progress, In review, Done, Not planned. Done and Not planned close the issue. |
-| Priority, estimate | `IssueFieldSingleSelect` | The owner's Priority and Effort issue fields. |
+| Priority, estimate | `IssueFieldSingleSelect` | The owner's Priority and Effort issue fields. The screen says Estimate. |
 | GitHub Project | `ProjectV2` | A GitHub Project (v2). Not part of pard; only a place to copy planning from. |
-| Cycle | `Milestone` | A milestone with a due date; across repositories, the ones with the same title. |
+| Milestone | `Milestone` | A GitHub milestone, with or without a due date; across repositories, the ones with the same title. It plays the part of a cycle. Not a roadmap milestone of this project. |
 | Issue | `Issue` | A task, identified as `repository#number`. |
 | Sub-issue | `subIssues` | A child issue, native link. |
 | Dependency | `blockedBy` / `blocking` | "Blocks" and "blocked by", native link. |
-| GitHub milestone | `Milestone` | What a cycle is on GitHub. Not the same as a roadmap milestone of this project. |
 | PR | `PullRequest` | Pull request. |
 | Review | `PullRequestReview` | Approval, change request or comment from a reviewer. |
 | Check | `CheckRun` and `StatusContext` | Result of a verification on a PR's head commit. The summary is `statusCheckRollup`. |

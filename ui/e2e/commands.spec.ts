@@ -1,20 +1,19 @@
 import { test, expect, type Page } from "@playwright/test";
-import { calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, ROADMAP, snap } from "./tauri-mock.ts";
+import { calls, EMPTY_SNAPSHOT, mockIpc, milestoneView, snap, todoView, PARD_PLANNING } from "./tauri-mock.ts";
 import { settled } from "./motion.ts";
 
 async function start(page: Page, answers: Record<string, unknown> = {}) {
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [{ id: ROADMAP.id, title: ROADMAP.title }] },
+    sources: { repos: ["kuxyy/pard"], projects: [] },
     snapshot: {
       ...EMPTY_SNAPSHOT,
-      issues: [issueView(1, "First issue"), issueView(2, "Second issue"), issueView(3, "Third issue")],
-      project_items: [1, 2, 3].map((id) => itemView(id, ROADMAP.id, { Status: "Todo" })),
-      projects: [ROADMAP],
+      issues: [todoView(1, "First issue"), todoView(2, "Second issue"), todoView(3, "Third issue")],
+      planning: [PARD_PLANNING],
+      milestones: [milestoneView("kuxyy/pard", 1, "v1", "2999-01-01")],
     },
     fetch: EMPTY_SNAPSHOT,
-    set_issue_field: true,
     ...answers,
   });
   await page.goto("/");
@@ -57,9 +56,30 @@ test("palette selects filtered issues only and hands focus to the bulk field men
   await expect(field).toBeFocused();
   await field.fill("In progress");
   await field.press("Enter");
-  await expect.poll(async () => (await calls(page, "set_issue_field")).map((call) => call.args))
-    .toEqual(expect.arrayContaining(["I_1", "I_3"].map((issueId) => expect.objectContaining({ issueId }))));
-  expect(await calls(page, "set_issue_field")).toHaveLength(2);
+  // One call for the whole selection.
+  await expect.poll(async () => (await calls(page, "set_issue_planning")).map((call) => call.args))
+    .toEqual([{ issueIds: ["I_1", "I_3"], change: { kind: "Status", name: "In progress" } }]);
+});
+
+test("the palette changes estimate and milestone, for the focused issue and for a selection", async ({ page }) => {
+  await start(page);
+  await command(page, "change estimate");
+  await page.getByRole("option", { name: "L", exact: true }).click();
+  await command(page, "change milestone");
+  await page.getByRole("option", { name: /v1/ }).click();
+  expect((await calls(page, "set_issue_planning")).map((call) => call.args)).toEqual([
+    { issueIds: ["I_1"], change: { kind: "Effort", name: "L" } },
+    { issueIds: ["I_1"], change: { kind: "Milestone", title: "v1" } },
+  ]);
+  await page.keyboard.press("x");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("x");
+  await command(page, "change estimate for 2 issues");
+  await page.getByRole("option", { name: "M", exact: true }).click();
+  expect((await calls(page, "set_issue_planning")).at(-1)?.args).toEqual({
+    issueIds: ["I_1", "I_2"],
+    change: { kind: "Effort", name: "M" },
+  });
 });
 
 test("palette follows the open detail and hands focus to the comment editor", async ({ page }) => {

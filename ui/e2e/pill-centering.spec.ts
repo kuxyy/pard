@@ -110,13 +110,12 @@ for (const dpr of DPRS) {
     test.use({ deviceScaleFactor: dpr });
 
     for (const font of FONTS) {
-      test(`list: label, project, state chip and PR badge pills, in ${font.name}`, async ({ page }) => {
+      test(`list: label, state chip and PR badge pills, in ${font.name}`, async ({ page }) => {
         await signedIn(page, withIssues());
         await page.goto("/");
         await expect(page.getByRole("listbox", { name: "Issues" })).toBeVisible();
         await useFont(page, font.family);
         await expectCentered(page, ".issue-row .row-label");
-        await expectCentered(page, ".issue-row .row-project");
         await expectCentered(page, ".issue-row .pr-state-chip");
         await expectCentered(page, ".issue-row .row-pr");
       });

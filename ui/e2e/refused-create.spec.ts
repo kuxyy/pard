@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { calls, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, ROADMAP, snap } from "./tauri-mock.ts";
+import { calls, EMPTY_SNAPSHOT, issueView, mockIpc, milestoneView, snap, todoView, PARD_PLANNING } from "./tauri-mock.ts";
 
 // A new issue GitHub refused (decision log 2026-12-11, a refused create): Enter on it, in the
 // list or the detail, opens the new-issue form again with what it was made with and GitHub's
@@ -17,30 +17,31 @@ const REFUSED = {
 };
 const REFUSED_KEY = "kuxyy/pard#new-refused";
 
-/** What `refused_create` answers for it: Backlog and P1 in the Roadmap. */
+/** What `refused_create` answers for it: In progress, P1, estimate M, milestone v1 and the bug label. */
 const AS_MADE = {
   repo: "kuxyy/pard",
   title: "Crash on start",
   body: "Steps",
-  project_id: "PVT_roadmap",
-  status_option_id: "PVT_roadmap_status_0",
-  priority_option_id: "PVT_roadmap_priority_1",
-  planning: { status: null, priority: null, effort: null, milestone: null },
-  labels: [],
+  project_id: null,
+  status_option_id: null,
+  priority_option_id: null,
+  planning: { status: "In progress", priority: "P1", effort: "M", milestone: "v1" },
+  labels: ["bug"],
   reason: REASON,
 };
 
 const SNAPSHOT = {
-  issues: [issueView(1, "Fix the sync loop"), issueView(2, "Write the list docs"), REFUSED],
-  project_items: [itemView(1, "PVT_roadmap", { Status: "Todo" }), itemView(2, "PVT_roadmap", { Status: "Todo" })],
-  projects: [ROADMAP],
+  ...EMPTY_SNAPSHOT,
+  issues: [todoView(1, "Fix the sync loop"), todoView(2, "Write the list docs"), REFUSED],
+  planning: [PARD_PLANNING],
+  milestones: [milestoneView("kuxyy/pard", 1, "v1", "2999-01-01")],
 };
 
 function start(page: Page) {
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [{ id: "PVT_roadmap", title: "Roadmap" }] },
+    sources: { repos: ["kuxyy/pard"], projects: [] },
     available_sources: { repos: [], projects: [] },
     set_sources: null,
     sign_out: null,
@@ -80,8 +81,11 @@ test("Enter on a refused new issue opens the form with what it was made with and
   await expect(title).toHaveValue("Crash on start");
   await expect(form(page).getByRole("textbox", { name: "Description" })).toHaveValue("Steps");
   await expect(form(page).getByRole("combobox", { name: "Repository" })).toHaveAttribute("data-value", "kuxyy/pard");
-  await expect(form(page).getByRole("combobox", { name: "Status" })).toHaveText("Backlog");
+  await expect(form(page).getByRole("combobox", { name: "Status" })).toHaveText("In progress");
   await expect(form(page).getByRole("combobox", { name: "Priority" })).toHaveText("P1");
+  await expect(form(page).getByRole("combobox", { name: "Estimate" })).toHaveText("M");
+  await expect(form(page).getByRole("combobox", { name: "Milestone" })).toHaveText("v1");
+  await expect(form(page).getByRole("button", { name: "Remove label bug" })).toBeVisible();
   await expect(form(page).getByRole("alert")).toHaveText(`GitHub refused this issue: ${REASON}`);
   expect((await calls(page, "refused_create"))[0]?.args).toEqual({ issueId: "new-refused" });
   await snap(page, "test-results/refused-create-form.png");
@@ -103,7 +107,9 @@ test("Enter on a refused new issue opens the form with what it was made with and
     repo: "kuxyy/pard",
     title: "Crash on start, again",
     body: "Steps",
-    project: { project_id: "PVT_roadmap", status_option_id: "PVT_roadmap_status_0", priority_option_id: "PVT_roadmap_priority_1" },
+    planning: { status: "In progress", priority: "P1", effort: "M", milestone: "v1" },
+    labels: ["bug"],
+    project: null,
     replaces: "new-refused",
   });
   expect(await calls(page, "discard_issue")).toEqual([]);

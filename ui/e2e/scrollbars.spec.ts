@@ -18,7 +18,7 @@ async function start(page: Page, theme: string) {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
     appearance: { theme, ui_font: null, mono_font: null, themes: [] },
-    sources: { repos: ["kuxyy/pard"], projects: [{ id: "PVT_roadmap", title: "Roadmap" }] },
+    sources: { repos: ["kuxyy/pard"], projects: [] },
     snapshot: manySnapshot(40),
     fetch: EMPTY_SNAPSHOT,
   });

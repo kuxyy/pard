@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { answer, calls, deferred, EMPTY_SNAPSHOT, issueView, itemView, mockIpc, ROADMAP, settle, waiting } from "./tauri-mock.ts";
+import { answer, calls, deferred, EMPTY_SNAPSHOT, mockIpc, settle, waiting, todoView, PARD_PLANNING } from "./tauri-mock.ts";
 
 // "Sync now" (Issue #33): Ctrl+R, the sidebar button and the command palette each ask the engine
 // to run its free probes at once, and the webview never reloads the page.
@@ -8,12 +8,11 @@ async function start(page: Page) {
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [{ id: ROADMAP.id, title: ROADMAP.title }] },
+    sources: { repos: ["kuxyy/pard"], projects: [] },
     snapshot: {
       ...EMPTY_SNAPSHOT,
-      issues: [issueView(1, "First issue"), issueView(2, "Second issue")],
-      project_items: [1, 2].map((id) => itemView(id, ROADMAP.id, { Status: "Todo" })),
-      projects: [ROADMAP],
+      issues: [todoView(1, "First issue"), todoView(2, "Second issue")],
+      planning: [PARD_PLANNING],
     },
     fetch: EMPTY_SNAPSHOT,
   });

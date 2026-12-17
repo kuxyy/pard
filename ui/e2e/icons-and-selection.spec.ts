@@ -1,27 +1,23 @@
 import { expect, test, type Page } from "@playwright/test";
-import { EMPTY_SNAPSHOT, issueView, itemView, mockIpc, ROADMAP, tokenRgb } from "./tauri-mock.ts";
+import { EMPTY_SNAPSHOT, mockIpc, plannedView, PARD_PLANNING, tokenRgb } from "./tauri-mock.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
 const SNAPSHOT = {
+  ...EMPTY_SNAPSHOT,
   issues: [
-    { ...issueView(1, "Fix the sync loop"), labels: [{ name: "bug", color: "d73a4a" }] },
-    issueView(2, "Write the list docs"),
-    issueView(3, "Sync status bar"),
+    plannedView(1, "Fix the sync loop", { status: ["In progress", "Started"], priority: "P0" }, { labels: [{ name: "bug", color: "d73a4a" }] }),
+    plannedView(2, "Write the list docs", { status: ["Todo", "Planned"], priority: "P2" }),
+    plannedView(3, "Sync status bar", { status: ["Todo", "Planned"], priority: "P1" }),
   ],
-  project_items: [
-    itemView(1, "PVT_roadmap", { Status: "In progress", Priority: "P0" }),
-    itemView(2, "PVT_roadmap", { Status: "Todo", Priority: "P2" }),
-    itemView(3, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
-  ],
-  projects: [ROADMAP],
+  planning: [PARD_PLANNING],
 };
 
 async function start(page: Page) {
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [{ id: "PVT_roadmap", title: "Roadmap" }] },
+    sources: { repos: ["kuxyy/pard"], projects: [] },
     available_sources: { repos: [], projects: [] },
     set_sources: null,
     sign_out: null,

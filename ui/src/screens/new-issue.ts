@@ -1,74 +1,115 @@
-import type { NewIssueProjectView_Deserialize, ProjectSourceView, RefusedCreateView_Serialize } from "../ipc/bindings.ts";
-import { isNew, NEW_ISSUE_PREFIX, NO_PLANNING, projectById, type Issue, type Project, type ProjectItem, type Store } from "../store/store.ts";
+import type { NewIssuePlanningView_Deserialize, RefusedCreateView_Serialize } from "../ipc/bindings.ts";
+import { isNew, NEW_ISSUE_PREFIX, NO_PLANNING, type Issue, type Store } from "../store/store.ts";
+import { closesIssue, fieldOptions, milestoneOf, milestoneOptions, planningFor, same, type MilestoneOption } from "./planning.ts";
+import { inSource, labelsForNewIssue, type PardProject } from "./project-sources.ts";
 
-// The new-issue form (docs/prd.md › Keyboard: C; ADR-0011 decision 5). Pure: the form only
-// renders what these functions return.
+// The new-issue form (docs/prd.md › Keyboard: C; ADR-0012, ADR-0013). Pure: the form only
+// renders what these functions return. The issue's own planning is picked by name, and a pard
+// project's label rides on the issue so it shows in that project.
 
-/** One option of the form's status or priority menu; `id` is `null` for "No status"/"No priority". */
-export interface NewIssueChoice {
-  id: string | null;
-  name: string;
+/**
+ * The repositories a new issue can go to: those of the scope's pard project first, then every
+ * chosen one, each once.
+ */
+export function newIssueRepos(inScope: readonly string[], chosen: readonly string[]): string[] {
+  return [...new Set([...inScope, ...chosen])];
 }
 
 /**
- * The repositories a new issue can go to: the chosen repositories, then those linked to the
- * chosen Projects, each once, in that order.
+ * The repository the form starts on: the only one of the scope's project, else the one the last
+ * issue went to, else the first choice. `null` with no choice.
  */
-export function repoChoices(repos: readonly string[], projects: readonly Project[]): string[] {
-  return [...new Set([...repos, ...projects.flatMap((p) => p.repositories)])];
-}
-
-/** The chosen Projects the store holds, in source order. */
-export function chosenProjects(store: Store, sources: readonly ProjectSourceView[]): Project[] {
-  return sources.flatMap((s) => {
-    const project = projectById(store, s.id);
-    return project === undefined ? [] : [project];
-  });
-}
-
-/**
- * The repository the form starts on: the first chosen Project's only linked repository, else the
- * one the last issue went to, else the first choice (ADR-0011 decision 5). `null` with no choice.
- */
-export function defaultRepo(choices: readonly string[], projects: readonly Project[], lastUsed: string | null): string | null {
-  const only = projects[0]?.repositories.length === 1 ? projects[0].repositories[0] : undefined;
+export function defaultRepo(choices: readonly string[], scoped: readonly string[], lastUsed: string | null): string | null {
+  const only = scoped.length === 1 ? scoped[0] : undefined;
   if (only !== undefined && choices.includes(only)) return only;
   if (lastUsed !== null && choices.includes(lastUsed)) return lastUsed;
   return choices[0] ?? null;
 }
 
+/** What one repository offers a new issue; each part only when it has it. */
+export interface RepoOffer {
+  /** The statuses a person can pick, in GitHub's order. */
+  statuses: string[];
+  /** The status GitHub gives a new issue: Backlog. Shown as the default, sent only if picked. */
+  defaultStatus: string | null;
+  priorities: string[];
+  estimates: string[];
+  milestones: MilestoneOption[];
+}
+
+export function repoOffer(store: Store, repo: string): RepoOffer {
+  const planning = planningFor(store, repo);
+  const statuses = planning?.statuses ?? [];
+  const backlog = statuses.find((s) => same(s.name, "Backlog")) ?? statuses.find((s) => s.category === "Backlog");
+  return {
+    statuses: statuses.map((s) => s.name),
+    defaultStatus: backlog?.name ?? null,
+    priorities: fieldOptions(store, [repo], "priority"),
+    estimates: fieldOptions(store, [repo], "effort"),
+    milestones: milestoneOptions(store, [repo]),
+  };
+}
+
+/** What the form picked, by name; `null` leaves a field to GitHub. */
+export interface NewIssuePicks {
+  status: string | null;
+  priority: string | null;
+  effort: string | null;
+  milestone: string | null;
+  labels: readonly string[];
+}
+
+export const NO_PICKS: NewIssuePicks = { status: null, priority: null, effort: null, milestone: null, labels: [] };
+
+const inList = (names: readonly string[], name: string | null): string | null =>
+  name === null ? null : (names.find((n) => same(n, name)) ?? null);
+
 /**
- * The Project a new issue in `repo` goes into: the first chosen one, in source order, that links
- * the repository. `null`: it is created without a Project.
+ * The picks that still hold in another repository: each one whose name exists there, in that
+ * repository's spelling, and none of the others. Labels exist where `labels` names them.
  */
-export function targetProject(repo: string, projects: readonly Project[]): Project | null {
-  return projects.find((p) => p.repositories.includes(repo)) ?? null;
+export function keepPicks(picks: NewIssuePicks, offer: RepoOffer, labels: readonly string[]): NewIssuePicks {
+  return {
+    status: inList(offer.statuses, picks.status),
+    priority: inList(offer.priorities, picks.priority),
+    effort: inList(offer.estimates, picks.effort),
+    milestone: inList(offer.milestones.map((m) => m.title), picks.milestone),
+    labels: picks.labels.flatMap((label) => inList(labels, label) ?? []),
+  };
 }
 
-/** The status menu: the Project's mapped options in its order, then "No status". */
-export function statusChoices(project: Project): NewIssueChoice[] {
-  return [...project.status_options.map((o) => ({ id: o.id, name: o.name })), { id: null, name: "No status" }];
+/** The labels a new issue in `repo` starts with inside the scope's project, so it shows up there. */
+export function startLabels(project: PardProject | null, repo: string): string[] {
+  return project === null ? [] : labelsForNewIssue(project, repo);
 }
 
-/** The priority menu: "No priority", then the Project's mapped options in its order. */
-export function priorityChoices(project: Project): NewIssueChoice[] {
-  return [{ id: null, name: "No priority" }, ...project.priority_options.map((o) => ({ id: o.id, name: o.name }))];
+/** `first`, then the labels of `more` it lacks: GitHub has one label whatever its case. */
+export function mergeLabels(first: readonly string[], more: readonly string[]): string[] {
+  return [...first, ...more.filter((label) => !first.some((l) => same(l, label)))];
 }
 
 /**
- * The status a new issue starts with: the Project's initial status, from one source (owner,
- * 2026-12-11). While GitHub's "Item added to project" is on, the status it puts, as pard learned
- * it (Todo, else the first option, until then); while it is off, the one chosen in Sources, else
- * the first option.
+ * A line saying the issue will not show in the project, when the labels picked no longer let it
+ * in; `null` when it will, or when there is no project.
  */
-export function defaultStatus(project: Project): string | null {
-  const find = (id: string | null) => project.status_options.find((o) => o.id === id);
-  const first = project.status_options[0];
-  if (project.status_set_by_github) {
-    const todo = project.status_options.find((o) => o.meaning === "Todo");
-    return (find(project.github_status) ?? todo ?? first)?.id ?? null;
+export function leavesProject(project: PardProject | null, repo: string, labels: readonly string[]): string | null {
+  if (project === null) return null;
+  const asIssue = { repo, labels: labels.map((name) => ({ name, color: "" })) };
+  if (project.sources.some((source) => inSource(asIssue, source))) return null;
+  const needed = project.sources.flatMap((s) => (same(s.repo, repo) && s.label !== null ? [s.label] : []));
+  const which = needed.length === 0 ? "its repository" : needed.map((n) => `“${n}”`).join(" or ");
+  return `Without ${which} this issue will not show in ${project.name}.`;
+}
+
+/** Labels of the issues in the store for `repo`, plus `extra`, each once, by name. */
+export function knownLabels(store: Store, repo: string, extra: readonly string[]): string[] {
+  const names = new Map<string, string>();
+  for (const name of extra) names.set(name.toLowerCase(), name);
+  for (const issue of store.issues.values()) {
+    if (!same(issue.repo, repo)) continue;
+    for (const label of issue.labels) if (!names.has(label.name.toLowerCase())) names.set(label.name.toLowerCase(), label.name);
   }
-  return (find(project.initial_status) ?? first)?.id ?? null;
+  return [...names.values()].sort((a, b) => a.localeCompare(b));
 }
 
 /** What the form sends, once its title is set. */
@@ -76,41 +117,20 @@ export interface NewIssueDraft {
   repo: string;
   title: string;
   body: string;
-  /** `null`: no chosen Project links the repository. */
-  project: Project | null;
-  /** The status the form shows. */
-  statusId: string | null;
-  /** Whether the user chose the status, rather than leaving the Project's default. */
-  statusPicked: boolean;
-  priorityId: string | null;
+  /** Only what the user picked: no status unless one was chosen (GitHub starts an issue in Backlog). */
+  planning: NewIssuePlanningView_Deserialize;
+  labels: string[];
 }
 
-/** The form's status and priority for one Project, and whether the user chose the status. */
-export interface NewIssuePick {
-  status: string | null;
-  priority: string | null;
-  statusPicked: boolean;
-}
-
-/**
- * Where the form's picks start for `project`: its default status, untouched, or what a refused
- * issue was made with. A refused issue sent with no status while GitHub decides starts untouched
- * again on the default.
- */
-export function initialPick(project: Project, start: NewIssueStart | null): NewIssuePick {
-  const untouched = { status: defaultStatus(project), priority: null, statusPicked: false };
-  if (start === null || start.projectId !== project.id) return untouched;
-  if (start.statusId === null && project.status_set_by_github) return { ...untouched, priority: start.priorityId };
-  return { status: start.statusId, priority: start.priorityId, statusPicked: true };
-}
-
-/**
- * The status the new issue is sent with: none while GitHub's "Item added to project" sets it and
- * the user left the default (owner, 2026-12-11: one source for the initial status, GitHub's
- * then), else the one shown.
- */
-export function statusToSend(draft: NewIssueDraft): string | null {
-  return draft.project?.status_set_by_github === true && !draft.statusPicked ? null : draft.statusId;
+/** The draft for `picks`: by name, `null` for what was left alone. */
+export function draftOf(repo: string, title: string, body: string, picks: NewIssuePicks): NewIssueDraft {
+  return {
+    repo,
+    title,
+    body,
+    planning: { status: picks.status, priority: picks.priority, effort: picks.effort, milestone: picks.milestone },
+    labels: [...picks.labels],
+  };
 }
 
 /** Why the form cannot create the issue yet; `null` when it can. */
@@ -130,62 +150,52 @@ export function temporaryId(random: () => string = () => crypto.randomUUID()): s
   return `${NEW_ISSUE_PREFIX}${random()}`;
 }
 
-/** The temporary id of a new issue's item, as the engine gives it (`model::new_item_id`). */
-export function temporaryItemId(issueId: string): string {
-  return `${issueId}:item`;
-}
-
-/** The Project part of the `create_issue` command. */
-export function projectArgument(draft: NewIssueDraft): NewIssueProjectView_Deserialize | null {
-  return draft.project === null
-    ? null
-    : { project_id: draft.project.id, status_option_id: statusToSend(draft), priority_option_id: draft.priorityId };
-}
-
 /**
- * The store as it is once the issue is created: the new issue, number 0 and a pending write, and
- * its item in the Project with the status and priority sent, at once, before the engine answers.
- * The engine then shows the same ids until GitHub answers. A status left to GitHub shows once a
- * read brings it.
+ * The store as it is once the issue is created: the new issue, number 0 and a pending write,
+ * with every pick on it, at once, before the engine answers. A status left to GitHub shows once
+ * a read brings it.
  */
 export function withNewIssue(store: Store, issueId: string, draft: NewIssueDraft): Store {
+  const planning = planningFor(store, draft.repo);
+  const status = draft.planning.status == null ? undefined : planning?.statuses.find((s) => same(s.name, draft.planning.status ?? ""));
+  const milestone = draft.planning.milestone == null ? undefined : milestoneOf(store, draft.repo, draft.planning.milestone);
   const issue: Issue = {
     node_id: issueId,
     repo: draft.repo,
     number: 0,
     title: draft.title.trim(),
     body: draft.body,
-    state: "Open",
-    labels: [],
+    state: status !== undefined && closesIssue(status.category) ? "Closed" : "Open",
+    labels: draft.labels.map((name) => ({ name, color: labelColor(store, draft.repo, name) })),
     assignees: [],
     updated_at: "",
     sub_issues: [],
     blocked_by: [],
-    planning: NO_PLANNING,
+    planning: {
+      ...NO_PLANNING,
+      status: status === undefined ? null : { name: status.name, category: status.category },
+      priority: draft.planning.priority ?? null,
+      effort: draft.planning.effort ?? null,
+      milestone:
+        draft.planning.milestone == null
+          ? null
+          : { number: milestone?.number ?? 0, title: milestone?.title ?? draft.planning.milestone },
+    },
     write: { state: "Pending" },
   };
   const issues = new Map(store.issues);
   issues.set(issueId, issue);
-  const project = draft.project;
-  if (project === null) return { ...store, issues };
-  const fields: Record<string, string> = {};
-  const name = (options: readonly { id: string; name: string }[], id: string | null) =>
-    options.find((o) => o.id === id)?.name ?? null;
-  const status = name(project.status_options, statusToSend(draft));
-  const priority = name(project.priority_options, draft.priorityId);
-  if (project.status_field_name !== null && status !== null) fields[project.status_field_name] = status;
-  if (project.priority_field_name !== null && priority !== null) fields[project.priority_field_name] = priority;
-  const item: ProjectItem = {
-    node_id: temporaryItemId(issueId),
-    project_id: project.id,
-    content_id: issueId,
-    fields,
-    updated_at: "",
-    write: { state: "Pending" },
-  };
-  const items = new Map(store.items);
-  items.set(item.node_id, item);
-  return { ...store, issues, items };
+  return { ...store, issues };
+}
+
+/** A label's color as an issue of `repo` in the store already shows it; empty when none does. */
+function labelColor(store: Store, repo: string, name: string): string {
+  for (const issue of store.issues.values()) {
+    if (!same(issue.repo, repo)) continue;
+    const found = issue.labels.find((l) => same(l.name, name));
+    if (found !== undefined) return found.color;
+  }
+  return "";
 }
 
 /** Whether the issue is a new one GitHub refused: `Enter` makes it again, `Delete` discards it. */
@@ -204,10 +214,7 @@ export interface NewIssueStart {
   repo: string;
   title: string;
   body: string;
-  /** The Project it was going into, with the status and priority picked. */
-  projectId: string | null;
-  statusId: string | null;
-  priorityId: string | null;
+  picks: NewIssuePicks;
   reason: string;
 }
 
@@ -218,9 +225,13 @@ export function refusedStart(issueId: string, made: RefusedCreateView_Serialize)
     repo: made.repo,
     title: made.title,
     body: made.body,
-    projectId: made.project_id,
-    statusId: made.status_option_id,
-    priorityId: made.priority_option_id,
+    picks: {
+      status: made.planning.status ?? null,
+      priority: made.planning.priority ?? null,
+      effort: made.planning.effort ?? null,
+      milestone: made.planning.milestone ?? null,
+      labels: made.labels,
+    },
     reason: made.reason,
   };
 }
@@ -230,11 +241,9 @@ export function startRepos(repos: readonly string[], start: NewIssueStart | null
   return start === null || repos.includes(start.repo) ? repos : [start.repo, ...repos];
 }
 
-/** The store without the new issue `issueId` and its item: it was discarded or made again. */
+/** The store without the new issue `issueId`: it was discarded or made again. */
 export function withoutNewIssue(store: Store, issueId: string): Store {
   const issues = new Map(store.issues);
   issues.delete(issueId);
-  const items = new Map(store.items);
-  items.delete(temporaryItemId(issueId));
-  return { ...store, issues, items };
+  return { ...store, issues };
 }

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { answer, calls, emit, issueView, itemView, tokenRgb } from "./tauri-mock.ts";
+import { answer, calls, emit, issueView, plannedView, GITHUB_STATUSES, tokenRgb } from "./tauri-mock.ts";
 import { prView, signedIn, STATES, stateSnapshot } from "./pr-state-mock.ts";
 import { THEMES } from "./themes.ts";
 
@@ -63,14 +63,12 @@ for (const theme of [THEMES.find((t) => t.kind === "dark"), THEMES.find((t) => t
 
 test("an issue with no pull request has no chip, whatever its status", async ({ page }) => {
   const base = stateSnapshot();
-  const plain = ["Backlog", "Todo", "In progress", "Done"].map((status, i) => ({
-    issue: issueView(50 + i, `Plain ${status}`),
-    item: itemView(50 + i, "PVT_roadmap", { Status: status }),
+  const plain = GITHUB_STATUSES.slice(0, 4).map((status, i) => ({
+    issue: plannedView(50 + i, `Plain ${status[0]}`, { status }),
   }));
   await openList(page, {
     ...base,
     issues: [...base.issues, ...plain.map((p) => p.issue)],
-    project_items: [...base.project_items, ...plain.map((p) => p.item)],
   });
   for (const p of plain) await expect(row(page, keyOf(p.issue.number))).toBeVisible();
   await expect(page.locator(".issue-row .pr-state-chip")).toHaveCount(STATES.length);
@@ -147,9 +145,9 @@ test("a click on a failed pull request's chip opens it on its checks, from the c
 test("dragging a card still moves it, from its title and from its chip", async ({ page }) => {
   await openBoard(page, stateSnapshot());
   await card(page, keyOf(1)).locator(".board-card-title").dragTo(page.locator('.board-col[data-column="Done"]'));
-  await expect.poll(async () => (await calls(page, "set_issue_field")).length).toBe(1);
+  await expect.poll(async () => (await calls(page, "set_issue_planning")).length).toBe(1);
   await card(page, keyOf(2)).locator(".pr-state-chip").dragTo(page.locator('.board-col[data-column="Done"]'));
-  await expect.poll(async () => (await calls(page, "set_issue_field")).length).toBe(2);
+  await expect.poll(async () => (await calls(page, "set_issue_planning")).length).toBe(2);
 });
 
 test("several open pull requests show the one that needs attention most, then +N and a tooltip", async ({ page }) => {

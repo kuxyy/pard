@@ -375,6 +375,20 @@ function IconPaths({ name }: { name: PaletteIconName }) {
       );
     case "priority":
       return <path d="M3 12V9.5M8 12V6.5M13 12V3.5" />;
+    case "estimate":
+      return (
+        <>
+          <path d="M3 13V3M3 8h8M3 13h5" />
+          <path d="M11 6.5v3" />
+        </>
+      );
+    case "milestone":
+      return (
+        <>
+          <path d="M3.5 13.5V2.75" />
+          <path d="M3.5 3.5h8.5l-2 2.75 2 2.75H3.5" />
+        </>
+      );
     case "label":
       return (
         <>

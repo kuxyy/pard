@@ -4,18 +4,19 @@
 import type { ReactNode } from "react";
 import { issueByKey, type Store } from "../store/store.ts";
 import type { MenuEntry, MenuItem } from "./context-menu.ts";
-import { bulkEditPlan, type BulkEditTarget, type FieldChoice, type FieldRole } from "./field-edit.ts";
+import { planningPlan, type PlanningChoice, type PlanningField, type PlanningMenu } from "./planning.ts";
+import type { ShortcutId } from "../shortcuts/registry.ts";
 
 /** How many issue pages one choice opens: each is a browser tab. */
 export const OPEN_LIMIT = 10;
 
 export interface IssueMenuActions {
-  /** The option marker of the `S` and `P` menus. */
-  marker: (choice: FieldChoice) => ReactNode;
-  /** The same write as picking from the `S` or `P` menu. */
-  setField: (target: BulkEditTarget, choice: FieldChoice) => void;
-  /** `S` or `P` cannot change these issues: says why, as the key does. */
-  explain: (role: FieldRole) => void;
+  /** The option marker of the status and priority menus. */
+  marker: (choice: PlanningChoice) => ReactNode;
+  /** The same write as picking from the `S`, `P`, `M` or `Shift+E` menu. */
+  setField: (target: PlanningMenu, choice: PlanningChoice) => void;
+  /** The menu cannot open for these issues: says why, as the key does. */
+  explain: (field: PlanningField) => void;
   openOnGithub: (urls: string[]) => void;
   copy: (text: string) => void;
 }
@@ -28,20 +29,23 @@ export function issueUrl(repo: string, number: number): string {
 export function issueMenu(
   store: Store,
   keys: readonly string[],
-  projectOrder: readonly string[],
   actions: IssueMenuActions,
 ): MenuEntry[] {
-  const field = (role: FieldRole, shortcut: "list.status" | "list.priority"): MenuItem => {
-    const plan = bulkEditPlan(store, keys, role, projectOrder);
-    if (plan.kind === "note") return { label: role, shortcut, run: () => actions.explain(role) };
+  const field = (planned: PlanningField, shortcut: ShortcutId): MenuItem => {
+    const plan = planningPlan(store, keys, planned);
+    if (plan.kind === "note") return { label: planned, shortcut, run: () => actions.explain(planned) };
     const { target } = plan;
+    // No options yet (still reading, or no repository has the field): the item says why, as the key does.
+    if (target.choices.length === 0) return { label: planned, shortcut, run: () => actions.explain(planned) };
     return {
-      label: role,
+      label: planned,
       shortcut,
       children: target.choices.map((choice) => ({
-        label: choice.name,
+        label: choice.detail === null ? choice.name : `${choice.name} · ${choice.detail}`,
         icon: actions.marker(choice),
         checked: choice === target.current,
+        disabled: choice.disabled,
+        reason: choice.reason ?? undefined,
         run: () => actions.setField(target, choice),
       })),
     };
@@ -63,6 +67,8 @@ export function issueMenu(
   return [
     field("Status", "list.status"),
     field("Priority", "list.priority"),
+    field("Estimate", "list.estimate"),
+    field("Milestone", "list.milestone"),
     { separator: true },
     {
       ...link(several ? `Open ${confirmed.length} on GitHub` : "Open on GitHub", () => actions.openOnGithub(urls())),

@@ -69,3 +69,15 @@ test("the modifier is ⌘ on macOS and Ctrl elsewhere, in chips, text and ARIA",
   assert.equal(ariaKeys("app.sync"), mod === "⌘" ? "Meta+R" : "Control+R");
   assert.equal(ariaKeys("list.clearSelection"), "Escape");
 });
+
+test("M sets the milestone and Shift+E the estimate, on the list and in the detail; E alone still edits the text", () => {
+  for (const scope of ["list", "detail"] as const) {
+    assert.equal(pressed(press("m"), `${scope}.milestone`), true);
+    assert.equal(pressed(press("m", { shiftKey: true }), `${scope}.milestone`), false);
+    assert.equal(pressed(press("e", { shiftKey: true }), `${scope}.estimate`), true);
+    assert.equal(pressed(press("e"), `${scope}.estimate`), false);
+    assert.equal(pressed(press("e"), `${scope}.edit`), true);
+    assert.equal(pressed(press("E", { shiftKey: true }), `${scope}.edit`), false, "Shift+E is the estimate");
+    assert.deepEqual(chips(`${scope}.estimate`), ["Shift", "E"]);
+  }
+});
