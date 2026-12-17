@@ -26,8 +26,8 @@ use crate::replica::{self, Changed};
 use super::budget::{self, Budget, MINUTE_MS};
 use super::project_items::LayoutCheck;
 use super::{
-    OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, project_items,
-    project_workflows, prs, releases,
+    OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, planning,
+    project_items, project_workflows, prs, releases,
 };
 
 /// Whether the user is looking at the app (ADR-0004 point 2).
@@ -89,6 +89,9 @@ pub(crate) enum Scope {
     /// The built-in workflows of every chosen Project, in one batched `nodes(ids:)` read for 1
     /// GraphQL point (Issue #35): one scope for the account, sorted, like the links.
     ProjectWorkflows(Vec<String>),
+    /// What every chosen repository offers to plan with (ADR-0012), in one batched query for 1
+    /// GraphQL point: one scope for the account, sorted, like the links.
+    Planning(Vec<RepoRef>),
 }
 
 /// Issues, comments and Project items: an agent's change shows up within 30 s while focused (PRD), so
@@ -115,6 +118,12 @@ pub(crate) const LINKS_BACKGROUND_MS: i64 = 60 * 60_000;
 /// 25 s / 5 min interval, free while unchanged.
 pub(crate) const PROJECT_WORKFLOWS_FOCUSED_MS: i64 = 10 * 60_000;
 pub(crate) const PROJECT_WORKFLOWS_BACKGROUND_MS: i64 = 60 * 60_000;
+
+/// The planning definitions change rarely and have no free probe (a token with `repo` cannot
+/// use `GET /user/issue-fields`): every hour focused, every 6 hours in the background. A
+/// refresh, and an issue that shows something the definitions lack, read them at once.
+pub(crate) const PLANNING_FOCUSED_MS: i64 = 60 * 60_000;
+pub(crate) const PLANNING_BACKGROUND_MS: i64 = 6 * 60 * 60_000;
 
 /// PR list: 25 s focused (free REST `304` probe when unchanged, Issue #29), 10 min background.
 pub(crate) const PR_LIST_FOCUSED_MS: i64 = FOCUSED_MS;
@@ -155,6 +164,10 @@ impl Scope {
                 }
                 _ => format!("workflows of {} Projects", projects.len()),
             },
+            Scope::Planning(repos) => match repos.as_slice() {
+                [repo] => format!("planning options of {}", repo.full_name()),
+                _ => format!("planning options of {} repositories", repos.len()),
+            },
         }
     }
 
@@ -169,7 +182,7 @@ impl Scope {
                     .collect();
             }
             // Never part of the initial read: no cursor.
-            Scope::ProjectWorkflows(_) => return Vec::new(),
+            Scope::ProjectWorkflows(_) | Scope::Planning(_) => return Vec::new(),
             Scope::Issues(repo) => (issues::READER, repo.full_name()),
             Scope::ProjectItems(project) => (project_items::READER, project.clone()),
             Scope::Comments(repo) => (comments::READER, repo.full_name()),
@@ -201,6 +214,7 @@ impl Scope {
                 | Scope::ActionsRuns(_)
                 | Scope::PrChecks
                 | Scope::ProjectWorkflows(_)
+                | Scope::Planning(_)
         )
     }
 
@@ -210,7 +224,7 @@ impl Scope {
     fn probed(&self) -> bool {
         !matches!(
             self,
-            Scope::Links(_) | Scope::PrChecks | Scope::ProjectWorkflows(_)
+            Scope::Links(_) | Scope::PrChecks | Scope::ProjectWorkflows(_) | Scope::Planning(_)
         )
     }
 
@@ -229,7 +243,8 @@ impl Scope {
             Scope::Links(_)
             | Scope::PullRequests(_)
             | Scope::PrChecks
-            | Scope::ProjectWorkflows(_) => RateResource::Graphql,
+            | Scope::ProjectWorkflows(_)
+            | Scope::Planning(_) => RateResource::Graphql,
         }
     }
 
@@ -261,6 +276,8 @@ impl Scope {
             (Scope::PullRequests(_), Attention::Background) => PR_LIST_BACKGROUND_MS,
             (Scope::PrChecks, Attention::Focused) => PR_CHECKS_FOCUSED_MS,
             (Scope::PrChecks, Attention::Background) => PR_CHECKS_BACKGROUND_MS,
+            (Scope::Planning(_), Attention::Focused) => PLANNING_FOCUSED_MS,
+            (Scope::Planning(_), Attention::Background) => PLANNING_BACKGROUND_MS,
             (Scope::ProjectWorkflows(_), Attention::Focused) => PROJECT_WORKFLOWS_FOCUSED_MS,
             (Scope::ProjectWorkflows(_), Attention::Background) => PROJECT_WORKFLOWS_BACKGROUND_MS,
             (_, Attention::Focused) => FOCUSED_MS,
@@ -429,7 +446,8 @@ impl Scheduler {
             | Scope::ActionsWorkflows(_)
             | Scope::ActionsRuns(_)
             | Scope::PullRequests(_)
-            | Scope::PrChecks => None,
+            | Scope::PrChecks
+            | Scope::Planning(_) => None,
         };
         scope.describe(title)
     }
@@ -528,7 +546,9 @@ impl Scheduler {
     /// Project workflows) keep their interval, so a refresh that finds nothing new spends
     /// nothing. Holds still apply: `due` waits for the Budget and secondary limits.
     pub(crate) fn refresh_now(&mut self) {
-        self.last_read.retain(|scope, _| !scope.probed());
+        // The planning definitions have no free probe, but a refresh asks for them too.
+        self.last_read
+            .retain(|scope, _| !scope.probed() && !matches!(scope, Scope::Planning(_)));
         for probed in self.fields_probed.values_mut() {
             *probed = None;
         }
@@ -688,6 +708,7 @@ impl Scheduler {
                 project_workflows::read(github, cache, projects).await?,
                 None,
             )),
+            Scope::Planning(repos) => Ok((planning::read(github, cache, repos).await?, None)),
         }
     }
 
@@ -739,6 +760,29 @@ impl Scheduler {
         result
     }
 
+    /// An issue showed something the stored planning definitions lack: reads them in this
+    /// advance, after the scopes already due. While the Budget or a pause holds them, the
+    /// request is not forgotten: the scope's last read is dropped, so it is due the moment the
+    /// hold ends instead of an hour (or six) after its last read.
+    fn ask_for_definitions(&mut self, due: &mut Vec<Scope>, next: usize, now: Timestamp) {
+        let Some(planning) = self
+            .scopes
+            .iter()
+            .find(|s| matches!(s, Scope::Planning(_)))
+            .cloned()
+        else {
+            return;
+        };
+        if due[next..].contains(&planning) {
+            return;
+        }
+        if self.held_until(&planning, now).is_some() {
+            self.last_read.remove(&planning);
+        } else {
+            due.push(planning);
+        }
+    }
+
     pub(crate) async fn advance(&mut self, storage: &Storage, attention: Attention) -> Advanced {
         let cache = &storage.cache;
         let now = self.clock.now();
@@ -768,7 +812,10 @@ impl Scheduler {
         // Inbox waited on startup behind every repository's comments, links, releases and runs.
         due.sort_by_key(|scope| !matches!(scope, Scope::Notifications));
         let mut fresh = Vec::new();
-        for scope in due {
+        let mut next = 0;
+        let mut definitions_asked = false;
+        while let Some(scope) = due.get(next).cloned() {
+            next += 1;
             // An earlier read may have filled the minute or emptied the limit.
             if self.held_until(&scope, now).is_some() {
                 continue;
@@ -789,7 +836,22 @@ impl Scheduler {
             };
             match result {
                 Ok((read, poll_interval_secs)) => {
+                    // An issue that shows a status, priority or effort the stored definitions
+                    // lack asks for them at once: one read, whatever the number of issues.
+                    let unknown = if matches!(scope, Scope::Issues(_)) {
+                        replica::planning::any_unknown(cache, read.changed.issues.clone())
+                    } else {
+                        Ok(false)
+                    };
                     self.take_read(&mut advanced, now, read, poll_interval_secs);
+                    match unknown {
+                        Ok(true) if !definitions_asked => {
+                            definitions_asked = true;
+                            self.ask_for_definitions(&mut due, next, now);
+                        }
+                        Ok(_) => {}
+                        Err(error) => advanced.failed.push((scope, error.into())),
+                    }
                 }
                 Err(error) => {
                     if let SyncError::Github(GithubError::RateLimited {

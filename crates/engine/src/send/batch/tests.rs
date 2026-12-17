@@ -5,7 +5,7 @@ use crate::clock::Timestamp;
 use crate::github::{GithubError, MUTATION_POINTS, Usage};
 use crate::model::{IssueState, ItemWrite, new_item_id};
 use crate::replica::write_queue;
-use crate::send::tests::{START, field, item_id, queue_len, set, shown, world};
+use crate::send::tests::{START, field, forget_planning, item_id, queue_len, set, shown, world};
 use crate::send::{Action, FieldRole, Mutation, to_payload};
 use crate::{Attention, Engine};
 
@@ -181,6 +181,7 @@ async fn the_budget_counts_a_batch_as_one_write_not_one_per_alias() {
 #[tokio::test]
 async fn a_non_batchable_mutation_splits_batches_and_keeps_queue_order() {
     let w = world(4).await;
+    forget_planning(&w.engine);
     let calls = w.github.calls().len();
 
     set(&w.engine, 1, FieldRole::Priority, Some("Alta"));

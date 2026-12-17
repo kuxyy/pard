@@ -137,6 +137,16 @@ pub(super) fn writes(github: &FakeGithub) -> usize {
         .count()
 }
 
+/// Makes the engine forget what every repository offers to plan with, as before the first
+/// read of the definitions: closing and reopening then go as `closeIssue` and `reopenIssue`.
+pub(super) fn forget_planning(engine: &Engine) {
+    engine
+        .storage
+        .cache
+        .call(|c| c.execute("DELETE FROM repo_planning", []))
+        .unwrap();
+}
+
 pub(super) fn queue_len(engine: &Engine) -> i64 {
     engine
         .storage
@@ -377,6 +387,7 @@ async fn a_write_cut_by_a_crash_while_sending_is_sent_again() {
 async fn writes_are_paced_under_the_secondary_limits() {
     use crate::model::IssueState;
     let w = world(45).await;
+    forget_planning(&w.engine);
     for n in 1..=45 {
         w.engine
             .execute(Action::SetIssueState {
@@ -768,6 +779,7 @@ async fn writes_stop_when_a_write_empties_the_graphql_limit() {
     use crate::github::{RateReading, RateResource};
     use crate::model::IssueState;
     let w = world(5).await;
+    forget_planning(&w.engine);
     let reset = Timestamp(START.0 + 3_600_000);
     w.github.set_rate_limit_after_writes(
         3,

@@ -13,6 +13,7 @@ import type {
   ReleaseView_Serialize,
   RepoMilestoneView_Serialize,
   PullRequestSummaryView_Serialize,
+  RepoPlanningView_Serialize,
   SnapshotView_Serialize,
   TagView,
 } from "../ipc/bindings.ts";
@@ -22,9 +23,9 @@ export type Issue = IssueView_Serialize;
 export type ProjectItem = ProjectItemView_Serialize;
 /** A chosen Project: its fields, the mapping of status, priority and cycle, and their options. */
 export type Project = ProjectView_Serialize;
-type Optional = "inbox" | "releases" | "tags" | "milestones" | "pull_requests" | "pard_projects";
+type Optional = "inbox" | "releases" | "tags" | "milestones" | "pull_requests" | "pard_projects" | "planning";
 /**
- * What `snapshot` and `fetch` answer. `inbox`, the M10 arrays and `pull_requests` are optional here so a snapshot
+ * What `snapshot` and `fetch` answer. `inbox`, the M10 arrays, `pull_requests` and `planning` are optional here so a snapshot
  * built by a test, or a later milestone's snapshot field, does not have to name every entity.
  */
 export type Snapshot = Omit<SnapshotView_Serialize, Optional> & Partial<Pick<SnapshotView_Serialize, Optional>>;
@@ -46,6 +47,8 @@ export type ActionsRunTransition = ActionsRunTransitionView;
 export type PullRequest = PullRequestSummaryView_Serialize;
 /** A saved grouping of repositories, or of a repository narrowed to one label (ADR-0013). */
 export type PardProject = PardProjectView_Serialize;
+/** What a repository offers to plan with: its pickable statuses and the owner's Priority and Effort options. */
+export type RepoPlanning = RepoPlanningView_Serialize;
 
 /**
  * The workspace entities in memory (ADR-0006): loaded once from the engine's `snapshot`, then
@@ -82,7 +85,12 @@ export interface Store {
   readonly pullRequests: ReadonlyMap<string, PullRequest>;
   /** The pard projects, in the user's order. The engine answers the whole list, so this is replaced, never patched. */
   readonly pardProjects: readonly PardProject[];
+  /** What each chosen repository offers to plan with, by `owner/name`; read one with `planningOf`. */
+  readonly planning: ReadonlyMap<string, RepoPlanning>;
 }
+
+/** An issue with no status, priority, effort or milestone: what a new issue shows until GitHub answers. */
+export const NO_PLANNING: Issue["planning"] = { status: null, priority: null, effort: null, milestone: null };
 
 export const EMPTY_STORE: Store = {
   issues: new Map(),
@@ -99,6 +107,7 @@ export const EMPTY_STORE: Store = {
   actionsTransitions: new Map(),
   pullRequests: new Map(),
   pardProjects: [],
+  planning: new Map(),
 };
 
 /** A store with exactly what the snapshot holds. */
@@ -118,6 +127,7 @@ export function loadStore(snapshot: Snapshot): Store {
     actionsTransitions: new Map((snapshot.actions_transitions ?? []).map((t) => [t.key, t])),
     pullRequests: new Map((snapshot.pull_requests ?? []).map((p) => [p.node_id, p])),
     pardProjects: snapshot.pard_projects ?? [],
+    planning: new Map((snapshot.planning ?? []).map((p) => [p.repo, p])),
   };
 }
 
@@ -176,6 +186,8 @@ export function applyFetched(store: Store, entity: Entity, ids: readonly string[
       };
     case "PardProjects":
       return { ...store, pardProjects: fetched.pard_projects ?? [] };
+    case "Planning":
+      return { ...store, planning: patch(store.planning, ids, fetched.planning ?? [], (p) => p.repo) };
   }
 }
 
@@ -364,4 +376,9 @@ function issueComments(comments: ReadonlyMap<string, Comment>, key: string): Com
   const older = (a: Comment, b: Comment) =>
     a.created_at === b.created_at ? a.node_id.localeCompare(b.node_id) : a.created_at < b.created_at ? -1 : 1;
   return found.sort(older);
+}
+
+/** What `repo` (`owner/name`) offers to plan with, or `undefined` until its options are first read. */
+export function planningOf(store: Store, repo: string): RepoPlanning | undefined {
+  return store.planning.get(repo);
 }

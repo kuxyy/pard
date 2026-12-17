@@ -25,6 +25,8 @@ const AS_MADE = {
   project_id: "PVT_roadmap",
   status_option_id: "PVT_roadmap_status_0",
   priority_option_id: "PVT_roadmap_priority_1",
+  planning: { status: null, priority: null, effort: null, milestone: null },
+  labels: [],
   reason: REASON,
 };
 

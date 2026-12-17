@@ -33,6 +33,7 @@
 pub(crate) mod batch;
 pub(crate) mod comments;
 pub(crate) mod notifications;
+pub(crate) mod planning;
 pub(crate) mod projects;
 pub(crate) mod prs;
 pub(crate) mod releases;
@@ -51,6 +52,7 @@ use crate::model::{
     Assignee, Issue, IssueState, Label, NEW_ISSUE_PREFIX, ProjectFieldType, ProjectInfo, RepoRef,
     new_item_id,
 };
+use crate::planning::{NewIssuePlanning, PlanningChange};
 use crate::replica::write_queue::{self, MutationId, Next, Response};
 use crate::replica::{self, Changed, Created, overlay};
 use crate::sync::SyncError;
@@ -138,6 +140,8 @@ pub(crate) enum Mutation {
         target: IssueState,
         base: IssueState,
     },
+    /// Sets or clears an issue's status, priority, effort or milestone (`send::planning`).
+    SetIssuePlanning(planning::Write),
     /// Adds labels to an issue without touching its other labels.
     AddIssueLabels {
         issue_id: String,
@@ -175,6 +179,9 @@ pub(crate) enum Mutation {
         /// Lookups already made since that send that did not find it.
         #[serde(default)]
         lookups: u32,
+        /// What the form picked besides the text: status, priority, effort, milestone, labels.
+        #[serde(default)]
+        picks: Box<planning::NewPicks>,
     },
     /// Adds an issue to a Project. `item_id` is the temporary id the item is shown with until
     /// GitHub answers; `issue_id` may be a temporary id until the create before it is confirmed.
@@ -256,6 +263,7 @@ impl Mutation {
             | Mutation::AddIssueAssignees { issue_id, .. }
             | Mutation::RemoveIssueAssignees { issue_id, .. }
             | Mutation::CreateIssue { issue_id, .. } => Some(issue_id),
+            Mutation::SetIssuePlanning(write) => Some(&write.issue_id),
             _ => None,
         }
     }
@@ -320,6 +328,7 @@ impl Mutation {
                 TextField::Body => issue.body.clone_from(target),
             },
             Mutation::SetIssueState { target, .. } => issue.state = *target,
+            Mutation::SetIssuePlanning(write) => write.apply_issue(issue),
             Mutation::AddIssueLabels { labels, .. } => {
                 for label in labels {
                     if !issue
@@ -397,6 +406,7 @@ impl Mutation {
                 },
             )),
             Mutation::SetIssueState { issue_id, .. } => Some((issue_id, "state")),
+            Mutation::SetIssuePlanning(write) => Some(write.field_key()),
             _ => None,
         }
     }
@@ -407,6 +417,7 @@ impl Mutation {
             Mutation::SetItemOption { target, .. } => target.as_ref().map(|t| t.name.clone()),
             Mutation::SetIssueText { target, .. } => Some(target.clone()),
             Mutation::SetIssueState { target, .. } => Some(target.as_str().to_string()),
+            Mutation::SetIssuePlanning(write) => write.target_text(),
             _ => None,
         }
     }
@@ -417,6 +428,7 @@ impl Mutation {
             Mutation::SetItemOption { base, .. } => base.clone(),
             Mutation::SetIssueText { base, .. } => Some(base.clone()),
             Mutation::SetIssueState { base, .. } => Some(base.as_str().to_string()),
+            Mutation::SetIssuePlanning(write) => write.base_text(),
             _ => None,
         }
     }
@@ -435,6 +447,7 @@ impl Mutation {
                     IssueState::Open
                 }
             }
+            Mutation::SetIssuePlanning(write) => *write = write.with_base(base),
             _ => {}
         }
         changed
@@ -493,6 +506,7 @@ impl Mutation {
             | Mutation::AddIssueAssignees { issue_id, .. }
             | Mutation::RemoveIssueAssignees { issue_id, .. }
             | Mutation::CreateIssue { issue_id, .. } => swap(issue_id),
+            Mutation::SetIssuePlanning(write) => swap(&mut write.issue_id),
             Mutation::AddToProject {
                 item_id, issue_id, ..
             } => {
@@ -573,6 +587,10 @@ pub struct RefusedCreate {
     /// The Project it was going into, with the status and priority picked. A pick on a field the
     /// Project no longer maps to that role comes back empty.
     pub project: Option<NewIssueProject>,
+    /// The status, priority, effort and milestone picked, by name.
+    pub planning: NewIssuePlanning,
+    /// The labels picked.
+    pub labels: Vec<String>,
     /// GitHub's reason.
     pub reason: String,
 }
@@ -598,6 +616,13 @@ pub enum Action {
     },
     /// Closes or reopens an issue.
     SetIssueState { issue_id: String, state: IssueState },
+    /// Sets or clears an issue's status, priority, effort or milestone on one or many issues,
+    /// by option name or milestone title (ADR-0012). All or nothing: when a repository lacks
+    /// the status, field, option or milestone, nothing is queued and the error names it.
+    SetIssuePlanning {
+        issue_ids: Vec<String>,
+        change: PlanningChange,
+    },
     /// Adds and/or removes labels on one or many issues without touching their other labels.
     ChangeIssueLabels {
         issue_ids: Vec<String>,
@@ -621,6 +646,9 @@ pub enum Action {
         repo: RepoRef,
         title: String,
         body: String,
+        /// What the form picked besides the text, by name; sent in the same call.
+        planning: NewIssuePlanning,
+        labels: Vec<String>,
         project: Option<NewIssueProject>,
         replaces: Option<String>,
     },
@@ -790,6 +818,8 @@ pub enum ActionError {
     FieldExists(String),
     #[error("{0}")]
     Invalid(String),
+    #[error("{repo} has no {missing}")]
+    NoPlanning { repo: String, missing: String },
     #[error("the Project is not created on GitHub yet; try again once it is")]
     ProjectNotCreatedYet(String),
     #[error("{0} cannot be both added and removed in the same action")]
@@ -1067,6 +1097,7 @@ fn shown_issue(
         labels: remote.labels,
         assignees: remote.assignees,
         updated_at: remote.updated_at,
+        planning: remote.planning,
         sub_issues: vec![],
         blocked_by: vec![],
         write: None,
@@ -1115,6 +1146,9 @@ pub(crate) fn propose_state(
     let (issue, parsed) = shown_issue(storage, issue_id)?;
     let changes = if issue.state == state {
         vec![]
+    } else if let Some(write) = planning::state_as_status(storage, &issue, state)? {
+        // The repository's statuses are known: closing is Done, reopening is Backlog.
+        vec![Mutation::SetIssuePlanning(write)]
     } else {
         vec![Mutation::SetIssueState {
             issue_id: issue.node_id.clone(),
@@ -1199,6 +1233,7 @@ fn load_shown_issues(
             labels: remote.labels,
             assignees: remote.assignees,
             updated_at: remote.updated_at,
+            planning: remote.planning,
             sub_issues: vec![],
             blocked_by: vec![],
             write: None,
@@ -1416,12 +1451,17 @@ const MAX_TEMPORARY_ID: usize = 80;
 /// fields and mapping, and the options picked) the add to that Project and its status and
 /// priority, all in one transaction (ADR-0011 decision 5). The new issue shows at once with its
 /// temporary id and number 0.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per field of the action"
+)]
 pub(crate) fn propose_create(
     storage: &Storage,
     temporary_id: String,
     repo: RepoRef,
     title: String,
     body: String,
+    picks: planning::NewPicks,
     project: Option<(&ProjectInfo, Option<String>, Option<String>)>,
     replaces: Option<String>,
 ) -> Result<Changed, ActionError> {
@@ -1455,6 +1495,7 @@ pub(crate) fn propose_create(
         body,
         sent_at: None,
         lookups: 0,
+        picks: Box::new(picks),
     }];
     let mut changed = Changed {
         issues: vec![temporary_id.clone()],
@@ -1594,12 +1635,16 @@ pub(crate) fn refused_create(
                 repo,
                 title,
                 body,
+                picks,
                 ..
             } if id == issue_id => {
+                let (planning, labels) = picks.names();
                 made = Some(RefusedCreate {
                     repo: repo.clone(),
                     title: title.clone(),
                     body: body.clone(),
+                    planning,
+                    labels,
                     project: None,
                     reason: entry.error.clone().unwrap_or_default(),
                 });
@@ -1819,6 +1864,10 @@ pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Ans
             .set_issue_state(issue_id, target)
             .await
             .map(Answer::Issue),
+        Mutation::SetIssuePlanning(write) => github
+            .set_issue_planning(write.change())
+            .await
+            .map(Answer::Issue),
         Mutation::AddIssueLabels {
             issue_id,
             repo,
@@ -1868,9 +1917,18 @@ pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Ans
             .await
             .map(Answer::Issue),
         Mutation::CreateIssue {
-            repo, title, body, ..
+            repo,
+            title,
+            body,
+            picks,
+            ..
         } => github
-            .create_issue(NewIssue { repo, title, body })
+            .create_issue(NewIssue {
+                repo,
+                title,
+                body,
+                picks: picks.to_github(),
+            })
             .await
             .map(Answer::Issue),
         Mutation::AddToProject {
@@ -2316,6 +2374,7 @@ async fn look_up(
         body,
         sent_at,
         lookups,
+        ..
     } = &mutation
     else {
         // Only a create stays `unknown` (`resume` sends the rest again).
@@ -2607,6 +2666,15 @@ pub(super) fn settled_without_sending(
             };
             Some(issue.state.as_str().to_string())
         }
+        Mutation::SetIssuePlanning(write) => {
+            let Some(issue) = storage
+                .cache_reader
+                .call(|c| replica::read_issue(c, &write.issue_id))?
+            else {
+                return Ok(false);
+            };
+            write.remote_text(&issue)
+        }
         Mutation::AddIssueLabels {
             issue_id, labels, ..
         } => {
@@ -2760,12 +2828,16 @@ pub(super) fn settled_without_sending(
         Mutation::SetItemOption {
             picked: Picked::NewIssue,
             ..
-        }
+        } | Mutation::SetIssuePlanning(planning::Write {
+            on_new_issue: true,
+            ..
+        })
     );
     if remote != mutation.base_text() && !new_issue {
         let name = match mutation {
             Mutation::SetItemOption { field_name, .. } => field_name.clone(),
             Mutation::SetIssueText { field, .. } => field.name().to_string(),
+            Mutation::SetIssuePlanning(write) => write.part_name().to_string(),
             _ => "State".to_string(),
         };
         let reason = match (mutation, remote) {
@@ -2993,6 +3065,8 @@ pub(crate) fn to_payload(mutation: &Mutation) -> Result<String, DbError> {
 mod field_tests;
 #[cfg(test)]
 mod issue_tests;
+#[cfg(test)]
+mod planning_tests;
 #[cfg(test)]
 mod priority_tests;
 #[cfg(test)]

@@ -196,7 +196,7 @@ async fn read_items(
         }
         result
             .changed
-            .extend(replica::apply_issues(cache, page.issues)?);
+            .extend(replica::apply_content_issues(cache, page.issues)?);
         result
             .changed
             .extend(replica::apply_project_items(cache, page.items)?);

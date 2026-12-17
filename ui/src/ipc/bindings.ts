@@ -62,6 +62,12 @@ export const commands = {
 	/** Closes or reopens an issue. Like `set_issue_field`. */
 	setIssueState: (issueId: string, issueState: IssueStateView, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_issue_state", { issueId, issueState }, options),
 	/**
+	 * Changes one part of the planning of one or many issues at once. Fails, with nothing queued,
+	 * when a repository lacks the option, field or milestone named (the message names the
+	 * repository and what is missing). Never waits on GitHub: like `set_issue_state`.
+	 */
+	setIssuePlanning: (issueIds: string[], change: PlanningChangeView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_issue_planning", { issueIds, change }, options),
+	/**
 	 * Adds and/or removes labels on one or many issues without touching their other labels.
 	 * Never waits on GitHub: the UI hears `changed` for the affected issues at once, and the
 	 * changes are sent in the background (ADR-0005), batched up to 20 per GraphQL request.
@@ -93,7 +99,7 @@ export const commands = {
 	 * nothing queued, for an empty title, a used or malformed id, a Project not chosen, or a
 	 * `replaces` that is not a refused new issue.
 	 */
-	createIssue: (temporaryId: string, repo: string, title: string, body: string, project: NewIssueProjectView_Deserialize | null, replaces: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_issue", { temporaryId, repo, title, body, project, replaces }, options),
+	createIssue: (temporaryId: string, repo: string, title: string, body: string, planning: NewIssuePlanningView_Deserialize, labels: string[], project: NewIssueProjectView_Deserialize | null, replaces: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_issue", { temporaryId, repo, title, body, planning, labels, project, replaces }, options),
 	/** The new issue `issue_id` as it was made, if GitHub refused its create; `null` otherwise. */
 	refusedCreate: (issueId: string, options?: InvokeOptions) => __TAURI_INVOKE<RefusedCreateView_Serialize | null>("refused_create", { issueId }, options),
 	/**
@@ -797,7 +803,9 @@ export type Entity = "Issues" | "ProjectItems" |
 /**  Pull requests read or updated, or whose checks, reviews or comments changed. */
 "PullRequests" | 
 /**  Pard projects saved, deleted or reordered: fetched as the whole list, in order. */
-"PardProjects";
+"PardProjects" | 
+/**  What repositories offer to plan with, by `owner/name`. */
+"Planning";
 
 export type FailedStepView = {
 	name: string,
@@ -997,7 +1005,45 @@ export type IssueCreated = {
 	node_id: string,
 };
 
+export type IssueMilestoneView = {
+	number: number,
+	title: string,
+};
+
+/**
+ *  An issue's status, priority, effort and milestone; any can be `null`. Priority and effort are
+ *  option names of the owner's fields.
+ */
+export type IssuePlanningView = IssuePlanningView_Serialize | IssuePlanningView_Deserialize;
+
+/**
+ *  An issue's status, priority, effort and milestone; any can be `null`. Priority and effort are
+ *  option names of the owner's fields.
+ */
+export type IssuePlanningView_Deserialize = {
+	status?: IssueStatusView | null,
+	priority?: string | null,
+	effort?: string | null,
+	milestone?: IssueMilestoneView | null,
+};
+
+/**
+ *  An issue's status, priority, effort and milestone; any can be `null`. Priority and effort are
+ *  option names of the owner's fields.
+ */
+export type IssuePlanningView_Serialize = {
+	status: IssueStatusView | null,
+	priority: string | null,
+	effort: string | null,
+	milestone: IssueMilestoneView | null,
+};
+
 export type IssueStateView = "Open" | "Closed";
+
+export type IssueStatusView = {
+	name: string,
+	category: StatusCategoryView,
+};
 
 /**
  *  An issue in the UI's store, keyed by `node_id`; people know it as `repo#number`. An issue
@@ -1029,6 +1075,8 @@ export type IssueView_Deserialize = {
 	sub_issues: string[],
 	/**  `node_id`s. */
 	blocked_by: string[],
+	/**  Its status, priority, effort and milestone (ADR-0012). */
+	planning: IssuePlanningView_Deserialize,
 	/**
 	 *  The latest change made in pard to its title, body or state, or its creation, while it is
 	 *  not settled, or the last one GitHub refused.
@@ -1059,6 +1107,8 @@ export type IssueView_Serialize = {
 	sub_issues: string[],
 	/**  `node_id`s. */
 	blocked_by: string[],
+	/**  Its status, priority, effort and milestone (ADR-0012). */
+	planning: IssuePlanningView_Serialize,
 	/**
 	 *  The latest change made in pard to its title, body or state, or its creation, while it is
 	 *  not settled, or the last one GitHub refused.
@@ -1138,6 +1188,34 @@ export type MilestoneCandidateView = {
 
 /**  A field pard can add to a Project that lacks it. */
 export type MissingFieldView = "Priority" | "Cycle" | "Estimate";
+
+/**
+ *  What a new issue sets besides its text, by option name (milestone by title); `null` leaves
+ *  one unset, and with no status GitHub answers Backlog.
+ */
+export type NewIssuePlanningView = NewIssuePlanningView_Serialize | NewIssuePlanningView_Deserialize;
+
+/**
+ *  What a new issue sets besides its text, by option name (milestone by title); `null` leaves
+ *  one unset, and with no status GitHub answers Backlog.
+ */
+export type NewIssuePlanningView_Deserialize = {
+	status?: string | null,
+	priority?: string | null,
+	effort?: string | null,
+	milestone?: string | null,
+};
+
+/**
+ *  What a new issue sets besides its text, by option name (milestone by title); `null` leaves
+ *  one unset, and with no status GitHub answers Backlog.
+ */
+export type NewIssuePlanningView_Serialize = {
+	status: string | null,
+	priority: string | null,
+	effort: string | null,
+	milestone: string | null,
+};
 
 /**
  *  The Project a new issue goes into, with its status and priority (option ids of the mapped
@@ -1229,6 +1307,36 @@ export type PardProjectView_Serialize = {
 	name: string,
 	icon: ProjectIconView,
 	sources: PardProjectSourceView_Serialize[],
+};
+
+/**
+ *  One change to the planning of the issues asked for, by option name (milestone by title).
+ *  `null` clears priority, effort or milestone; a status cannot be cleared.
+ */
+export type PlanningChangeView = PlanningChangeView_Serialize | PlanningChangeView_Deserialize;
+
+/**
+ *  One change to the planning of the issues asked for, by option name (milestone by title).
+ *  `null` clears priority, effort or milestone; a status cannot be cleared.
+ */
+export type PlanningChangeView_Deserialize = { kind: "Status"; name: string } | { kind: "Priority"; name?: string | null } | { kind: "Effort"; name?: string | null } | { kind: "Milestone"; title?: string | null };
+
+/**
+ *  One change to the planning of the issues asked for, by option name (milestone by title).
+ *  `null` clears priority, effort or milestone; a status cannot be cleared.
+ */
+export type PlanningChangeView_Serialize = { kind: "Status"; name: string } | { kind: "Priority"; name: string | null } | { kind: "Effort"; name: string | null } | { kind: "Milestone"; title: string | null };
+
+export type PlanningFieldView = {
+	id: string,
+	options: PlanningOptionView[],
+};
+
+export type PlanningOptionView = {
+	id: string,
+	name: string,
+	/**  GitHub's color name in capitals (`PINK`); empty when it sent none. */
+	color: string,
 };
 
 export type PrAuthorView = {
@@ -1641,6 +1749,9 @@ export type RefusedCreateView_Deserialize = {
 	project_id?: string | null,
 	status_option_id?: string | null,
 	priority_option_id?: string | null,
+	/**  What was picked for its own planning, and its labels. */
+	planning: NewIssuePlanningView_Deserialize,
+	labels: string[],
 	/**  GitHub's reason. */
 	reason: string,
 };
@@ -1658,6 +1769,9 @@ export type RefusedCreateView_Serialize = {
 	project_id: string | null,
 	status_option_id: string | null,
 	priority_option_id: string | null,
+	/**  What was picked for its own planning, and its labels. */
+	planning: NewIssuePlanningView_Serialize,
+	labels: string[],
 	/**  GitHub's reason. */
 	reason: string,
 };
@@ -1839,6 +1953,37 @@ export type RepoMilestoneView_Serialize = {
 	updated_at: string,
 };
 
+/**
+ *  What a repository offers to plan with, keyed by `repo` (`owner/name`). `statuses` are the
+ *  ones a person can pick, in GitHub's order: not Duplicate, not Draft. `priority` and `effort`
+ *  are `null` for an owner without that field.
+ */
+export type RepoPlanningView = RepoPlanningView_Serialize | RepoPlanningView_Deserialize;
+
+/**
+ *  What a repository offers to plan with, keyed by `repo` (`owner/name`). `statuses` are the
+ *  ones a person can pick, in GitHub's order: not Duplicate, not Draft. `priority` and `effort`
+ *  are `null` for an owner without that field.
+ */
+export type RepoPlanningView_Deserialize = {
+	repo: string,
+	statuses: StatusOptionView[],
+	priority?: PlanningFieldView | null,
+	effort?: PlanningFieldView | null,
+};
+
+/**
+ *  What a repository offers to plan with, keyed by `repo` (`owner/name`). `statuses` are the
+ *  ones a person can pick, in GitHub's order: not Duplicate, not Draft. `priority` and `effort`
+ *  are `null` for an owner without that field.
+ */
+export type RepoPlanningView_Serialize = {
+	repo: string,
+	statuses: StatusOptionView[],
+	priority: PlanningFieldView | null,
+	effort: PlanningFieldView | null,
+};
+
 export type RequestedReviewerView = {
 	login: string,
 	avatar_url: string,
@@ -1882,6 +2027,8 @@ export type SnapshotView_Deserialize = {
 	pull_requests: PullRequestSummaryView_Deserialize[],
 	/**  The pard projects (ADR-0013), in the user's order. */
 	pard_projects: PardProjectView_Deserialize[],
+	/**  What each chosen repository offers to plan with, by `owner/name`. */
+	planning: RepoPlanningView_Deserialize[],
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
@@ -1912,6 +2059,8 @@ export type SnapshotView_Serialize = {
 	pull_requests: PullRequestSummaryView_Serialize[],
 	/**  The pard projects (ADR-0013), in the user's order. */
 	pard_projects: PardProjectView_Serialize[],
+	/**  What each chosen repository offers to plan with, by `owner/name`. */
+	planning: RepoPlanningView_Serialize[],
 };
 
 /**  Repositories as `owner/name`, Projects by `node_id` with their title. */
@@ -1920,7 +2069,16 @@ export type SourcesView = {
 	projects: ProjectSourceView[],
 };
 
+/**  What a status means: GitHub's category. The store reads whether an issue is open from it. */
+export type StatusCategoryView = "Backlog" | "Planned" | "Started" | "Completed" | "NotPlanned" | "Duplicate" | "Other";
+
 export type StatusMeaningView = "Backlog" | "Todo" | "InProgress" | "Done" | "Canceled";
+
+export type StatusOptionView = {
+	id: string,
+	name: string,
+	category: StatusCategoryView,
+};
 
 /**  After each `advance` that read something or failed: for the sync status in Settings. */
 export type SyncStatus = {

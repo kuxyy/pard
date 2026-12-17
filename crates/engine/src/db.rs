@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 21;
+const CACHE_SCHEMA_VERSION: i64 = 22;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -25,7 +25,16 @@ CREATE TABLE issue (
     labels TEXT NOT NULL,
     assignees TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    -- JSON of the issue's status, priority, effort and milestone (ADR-0012).
+    planning TEXT NOT NULL,
     UNIQUE (repo, number)
+) STRICT;
+
+-- What a chosen repository offers to plan with: a JSON `RepoPlanning` (statuses, and the
+-- owner's Priority and Effort fields). One row per repository, `owner/name`.
+CREATE TABLE repo_planning (
+    repo TEXT PRIMARY KEY,
+    definition TEXT NOT NULL
 ) STRICT;
 
 -- A Project whose fields were read, with its title, its linked repositories (a JSON array of
@@ -969,6 +978,34 @@ mod tests {
             )
             .unwrap();
         assert_eq!(markers, 0, "the old cache must be gone");
+        assert_eq!(user_version(&conn).unwrap(), CACHE_SCHEMA_VERSION);
+    }
+
+    /// ADR-0012 added the planning columns and the definitions table: a cache from before has
+    /// neither, so it is rebuilt (and read again) rather than patched.
+    #[test]
+    fn a_cache_from_before_the_planning_columns_is_rebuilt_with_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.db");
+        {
+            let conn = open_cache(&path).unwrap();
+            conn.execute_batch("DROP TABLE repo_planning; ALTER TABLE issue DROP COLUMN planning;")
+                .unwrap();
+            conn.pragma_update(None, "user_version", CACHE_SCHEMA_VERSION - 1)
+                .unwrap();
+        }
+
+        let conn = open_cache(&path).unwrap();
+
+        let has = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(
+            has("SELECT count(*) FROM pragma_table_info('issue') WHERE name = 'planning'"),
+            1
+        );
+        assert_eq!(
+            has("SELECT count(*) FROM sqlite_schema WHERE name = 'repo_planning'"),
+            1
+        );
         assert_eq!(user_version(&conn).unwrap(), CACHE_SCHEMA_VERSION);
     }
 

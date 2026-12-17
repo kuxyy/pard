@@ -1262,21 +1262,32 @@ pub(crate) fn finish_halfway(storage: &Storage) -> Result<(Vec<Response>, usize)
         )?;
         let rows = stmt.query_map([], |r| {
             let body: String = r.get(1)?;
-            let response: Response = serde_json::from_str(&body).map_err(|e| {
+            let unreadable = |e: serde_json::Error| {
                 rusqlite::Error::FromSqlConversionFailure(
                     1,
                     rusqlite::types::Type::Text,
                     Box::new(e),
                 )
-            })?;
-            Ok((MutationId(r.get(0)?), response))
+            };
+            let value: serde_json::Value = serde_json::from_str(&body).map_err(unreadable)?;
+            let no_planning = value.get("planning").is_none();
+            let response: Response = serde_json::from_value(value).map_err(unreadable)?;
+            Ok((MutationId(r.get(0)?), response, no_planning))
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
     })?;
     let mut finished = Vec::new();
-    for (id, response) in confirmed {
+    for (id, response, no_planning) in confirmed {
         finished.push(response.clone());
-        apply_response(&storage.cache, response)?;
+        match response {
+            // An answer stored by the build before planning existed says nothing about it.
+            Response::Issue(issue) if no_planning => {
+                super::apply_answer_without_planning(&storage.cache, issue)?;
+            }
+            response => {
+                apply_response(&storage.cache, response)?;
+            }
+        }
         remove(&storage.state, id)?;
     }
     Ok((finished, unknown))

@@ -27,6 +27,7 @@ use crate::model::{
 
 pub mod actions;
 mod notifications;
+pub mod planning;
 mod projects;
 mod prs;
 mod releases;
@@ -94,6 +95,14 @@ struct State {
     /// list lags (api-proof.md › Issue writes).
     lookup_lag_ms: i64,
     clock_behind_ms: i64,
+    /// What each repository offers to plan with, when a test set it (`fake::planning`).
+    planning_defs: BTreeMap<RepoRef, crate::planning::RepoPlanning>,
+    /// Repositories whose definitions GitHub does not show (an owner the token cannot read).
+    planning_hidden: std::collections::BTreeSet<RepoRef>,
+    /// Every planning write that went through, single or in a batch, in order.
+    planning_writes: Vec<crate::github::IssuePlanningChange>,
+    /// How many mutations each `batch_issue_writes` call carried.
+    issue_batch_sizes: Vec<usize>,
     /// Project writes (`fake::projects`).
     project_writes: projects::ProjectWrites,
     /// Notification threads (`fake::notifications`).
@@ -1164,7 +1173,12 @@ impl Github for FakeGithub {
                 .ok_or_else(|| GithubError::NotFound(issue_id.clone()))?;
             issue.state = to;
             issue.updated_at = now;
-            let issue = issue.clone();
+            let mut issue = issue.clone();
+            // GitHub's answer already shows the status closing or reopening gives.
+            state.follow_state(&mut issue);
+            if let Some(stored) = state.issue_mut(&issue_id) {
+                stored.planning = issue.planning.clone();
+            }
             state.answer(issue)
         })
     }
@@ -1294,6 +1308,7 @@ impl Github for FakeGithub {
         Box::pin(async move {
             let mut state = self.lock();
             let now = state.begin_write("batch_issue_writes")?;
+            state.issue_batch_sizes.push(mutations.len());
             let mut alias_failures = state.batch_alias_failures.pop_front().unwrap_or_default();
             let mut results = Vec::with_capacity(mutations.len());
             for (i, mutation) in mutations.iter().enumerate() {
@@ -1302,6 +1317,7 @@ impl Github for FakeGithub {
                     continue;
                 }
                 let result = match mutation {
+                    BatchIssueMutation::SetPlanning(change) => state.apply_planning(change, &now),
                     BatchIssueMutation::AddLabels(change) => state.apply_add_labels(change, &now),
                     BatchIssueMutation::RemoveLabels(change) => {
                         state.apply_remove_labels(change, &now)
@@ -1317,6 +1333,20 @@ impl Github for FakeGithub {
             }
             state.answer(results)
         })
+    }
+
+    fn set_issue_planning(
+        &self,
+        change: super::IssuePlanningChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move { self.do_set_issue_planning(&change) })
+    }
+
+    fn list_planning(
+        &self,
+        repos: Vec<RepoRef>,
+    ) -> BoxFuture<'_, Result<Metered<Vec<crate::planning::RepoPlanning>>, GithubError>> {
+        Box::pin(async move { self.do_list_planning(&repos) })
     }
 
     fn create_issue(
@@ -1357,8 +1387,14 @@ impl Github for FakeGithub {
                 labels: vec![],
                 assignees: vec![],
                 updated_at: now.clone(),
+                planning: Default::default(),
             };
-            repo.issues.insert(number, issue.clone());
+            let mut issue = issue;
+            state.apply_picks(&mut issue, &new.picks)?;
+            // The repository was found above; the lookup again is for the borrow.
+            if let Some(repo) = state.repos.get_mut(&new.repo) {
+                repo.issues.insert(number, issue.clone());
+            }
             let at = crate::clock::Timestamp(at.0 - state.clock_behind_ms);
             state.created.insert(issue.node_id.clone(), (at, login));
             state.answer(issue)
@@ -2213,44 +2249,53 @@ impl FakeGithub {
 }
 
 impl State {
+    /// The repository's labels called `names`, as the fake's catalog (or its issues) knows them.
+    pub(super) fn resolve_labels(
+        &self,
+        repo_ref: &RepoRef,
+        names: &[String],
+    ) -> Result<Vec<Label>, GithubError> {
+        let repo = self
+            .repos
+            .get(repo_ref)
+            .ok_or_else(|| GithubError::NotFound(repo_ref.full_name()))?;
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            if let Some(found) = repo
+                .labels
+                .iter()
+                .find(|l| l.name.eq_ignore_ascii_case(name))
+            {
+                out.push(found.clone());
+            } else if !repo.labels.is_empty() {
+                return Err(GithubError::NotFound(format!(
+                    "label {name} in {}",
+                    repo_ref.full_name()
+                )));
+            } else {
+                let from_issues = repo
+                    .issues
+                    .values()
+                    .flat_map(|i| &i.labels)
+                    .find(|l| l.name.eq_ignore_ascii_case(name))
+                    .cloned();
+                out.push(from_issues.unwrap_or_else(|| Label {
+                    name: name.clone(),
+                    color: String::new(),
+                }));
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl State {
     fn apply_add_labels(
         &mut self,
         change: &IssueLabelChange,
         now: &str,
     ) -> Result<RemoteIssue, GithubError> {
-        let resolved: Vec<Label> = {
-            let repo = self
-                .repos
-                .get(&change.repo)
-                .ok_or_else(|| GithubError::NotFound(change.repo.full_name()))?;
-            let mut out = Vec::with_capacity(change.labels.len());
-            for name in &change.labels {
-                if let Some(found) = repo
-                    .labels
-                    .iter()
-                    .find(|l| l.name.eq_ignore_ascii_case(name))
-                {
-                    out.push(found.clone());
-                } else if !repo.labels.is_empty() {
-                    return Err(GithubError::NotFound(format!(
-                        "label {name} in {}",
-                        change.repo.full_name()
-                    )));
-                } else {
-                    let from_issues = repo
-                        .issues
-                        .values()
-                        .flat_map(|i| &i.labels)
-                        .find(|l| l.name.eq_ignore_ascii_case(name))
-                        .cloned();
-                    out.push(from_issues.unwrap_or_else(|| Label {
-                        name: name.clone(),
-                        color: String::new(),
-                    }));
-                }
-            }
-            out
-        };
+        let resolved = self.resolve_labels(&change.repo, &change.labels)?;
         self.project_rev += 1;
         let repo = self
             .repos
@@ -2531,6 +2576,18 @@ fn hash_issue(h: &mut impl std::hash::Hasher, i: &RemoteIssue) {
         a.avatar_url.hash(h);
     }
     i.updated_at.hash(h);
+    i.planning
+        .status
+        .as_ref()
+        .map(|s| (&s.name, s.category))
+        .hash(h);
+    i.planning.priority.hash(h);
+    i.planning.effort.hash(h);
+    i.planning
+        .milestone
+        .as_ref()
+        .map(|m| (m.number, &m.title))
+        .hash(h);
 }
 
 fn hash_item(h: &mut impl std::hash::Hasher, item: &RemoteProjectItem) {
@@ -2788,6 +2845,12 @@ impl FakeGithub {
                     .flat_map(|repo| repo.issues.values())
                     .find(|issue| issue.node_id == id)
                     .cloned()
+                    // The Project's `content` carries no status, field values or milestone
+                    // (api-proof.md › Native issue planning): the issues Reader has them.
+                    .map(|issue| RemoteIssue {
+                        planning: Default::default(),
+                        ..issue
+                    })
             })
             .collect();
         Some(ProjectItemsPage {
@@ -2833,6 +2896,7 @@ pub(crate) mod scenario {
             labels: vec![],
             assignees: vec![],
             updated_at: at(minute),
+            planning: Default::default(),
         }
     }
 

@@ -140,6 +140,8 @@ test("a refused issue opens the form with what it was made with, on its reposito
     project_id: "PVT_a",
     status_option_id: "PVT_a_status_0",
     priority_option_id: null,
+    planning: { status: null, priority: null, effort: null, milestone: null },
+    labels: [],
     reason: "Issues are disabled",
   });
   assert.deepEqual(start, {

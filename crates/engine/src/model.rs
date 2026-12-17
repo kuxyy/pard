@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::planning::IssuePlanning;
+
 /// A repository, as `owner/name`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RepoRef {
@@ -52,6 +54,10 @@ pub struct RemoteIssue {
     pub labels: Vec<Label>,
     pub assignees: Vec<Assignee>,
     pub updated_at: String,
+    /// Status, priority, effort and milestone (ADR-0012). Absent in an answer stored by the build
+    /// before planning existed (`write_queue::finish_halfway` reads that case apart).
+    #[serde(default)]
+    pub planning: IssuePlanning,
 }
 
 /// An issue's label as GitHub returned it.
@@ -140,6 +146,8 @@ pub struct Issue {
     pub labels: Vec<Label>,
     pub assignees: Vec<Assignee>,
     pub updated_at: String,
+    /// Status, priority, effort and milestone (ADR-0012).
+    pub planning: IssuePlanning,
     /// `node_id`s of its sub-issues, in id order.
     pub sub_issues: Vec<String>,
     /// `node_id`s of the issues it is blocked by, in id order.

@@ -26,6 +26,7 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   set_issue_field: true,
   edit_issue: true,
   set_issue_state: true,
+  set_issue_planning: true,
   create_issue: null,
   last_issue_repo: null,
   // A refused new issue: as it was made (`null`: not refused), and its discard.
@@ -202,6 +203,7 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
               tags: [],
               milestones: [],
               pull_requests: [],
+              planning: [],
               ...obj,
             };
           }
@@ -300,6 +302,7 @@ export const EMPTY_SNAPSHOT = {
   tags: [],
   milestones: [],
   pull_requests: [],
+  planning: [],
 };
 
 /** Comment `id` on issue `number` of kuxyy/pard as `snapshot` and `fetch` return it. */
@@ -371,6 +374,12 @@ export function issueView(number: number, title = `Issue ${number}`) {
     updated_at: "2026-12-09T00:00:00Z",
     sub_issues: [] as string[],
     blocked_by: [] as string[],
+    planning: { status: null, priority: null, effort: null, milestone: null } as {
+      status: { name: string; category: string } | null;
+      priority: string | null;
+      effort: string | null;
+      milestone: { number: number; title: string } | null;
+    },
     write: null as WriteView | null,
   };
 }

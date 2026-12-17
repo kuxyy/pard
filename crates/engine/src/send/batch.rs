@@ -13,6 +13,7 @@
 
 use std::collections::BTreeSet;
 
+use super::planning;
 use super::{
     Flow, Mutation, Outcome, Sending, Sent, after_write, call, classify_idempotent, confirm_answer,
     reject, retry, settled_without_sending, spend,
@@ -248,6 +249,7 @@ pub(super) async fn send_batch(
 pub(super) fn is_issue_batchable(mutation: &Mutation) -> bool {
     match mutation {
         Mutation::AddIssueLabels { issue_id, .. }
+        | Mutation::SetIssuePlanning(planning::Write { issue_id, .. })
         | Mutation::RemoveIssueLabels { issue_id, .. }
         | Mutation::AddIssueAssignees { issue_id, .. }
         | Mutation::RemoveIssueAssignees { issue_id, .. } => {
@@ -259,6 +261,7 @@ pub(super) fn is_issue_batchable(mutation: &Mutation) -> bool {
 
 fn to_issue_batch_op(mutation: &Mutation) -> Option<BatchIssueMutation> {
     match mutation {
+        Mutation::SetIssuePlanning(write) => Some(BatchIssueMutation::SetPlanning(write.change())),
         Mutation::AddIssueLabels {
             issue_id,
             repo,
