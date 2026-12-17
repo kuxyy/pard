@@ -89,16 +89,21 @@ impl PrState {
     }
 }
 
-/// Open PR grouping in first-match order (docs/roadmap/07-prs-and-checks.md).
+/// What an open PR waits for, declared in the order the Pull requests page lists the groups.
+/// `pr_group` decides which one a PR is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrGroup {
-    Draft,
-    FailingChecks,
-    ChangesRequested,
     ReadyToMerge,
-    Approved,
-    WaitingForReview,
+    ChecksFailed,
+    ChangesRequested,
+    Conflicts,
+    NeedsReview,
+    Blocked,
+    ChecksRunning,
+    /// GitHub has not computed whether it can merge: never reads as ready.
+    Checking,
+    Draft,
 }
 
 /// Aggregated review decision from GitHub (`PullRequest.reviewDecision`).
@@ -400,9 +405,9 @@ pub struct PullRequestSummary {
     pub write: Option<ItemWrite>,
 }
 
-/// Computes the PR's open group in strict first-match order:
-/// Draft -> FailingChecks -> ChangesRequested -> ReadyToMerge -> Approved -> WaitingForReview.
-/// Closed and merged PRs return `None` (removed from open groups, kept available by ID).
+/// What an open PR waits for, first match wins:
+/// Draft, ChecksFailed, ChangesRequested, Conflicts, ChecksRunning, NeedsReview, then by merge
+/// eligibility: ReadyToMerge, Blocked, Checking. Closed and merged PRs have none.
 pub fn pr_group(pr: &PullRequestSummary) -> Option<PrGroup> {
     if pr.state != PrState::Open {
         return None;
@@ -411,28 +416,30 @@ pub fn pr_group(pr: &PullRequestSummary) -> Option<PrGroup> {
         return Some(PrGroup::Draft);
     }
     if pr.check_rollup.is_failing() {
-        return Some(PrGroup::FailingChecks);
+        return Some(PrGroup::ChecksFailed);
     }
     if pr.review_decision == ReviewDecision::ChangesRequested {
         return Some(PrGroup::ChangesRequested);
     }
-    // Ready requires confirmed merge eligibility with no outstanding required review or check.
-    // Unknown eligibility never implies ready.
-    let no_outstanding_check = !pr.check_rollup.is_failing() && !pr.check_rollup.is_pending();
-    let no_outstanding_review = matches!(
-        pr.review_decision,
-        ReviewDecision::Approved | ReviewDecision::None
-    );
-    if pr.merge_eligibility == MergeEligibility::Mergeable
-        && no_outstanding_check
-        && no_outstanding_review
-    {
-        return Some(PrGroup::ReadyToMerge);
+    if pr.merge_eligibility == MergeEligibility::Conflicting {
+        return Some(PrGroup::Conflicts);
     }
-    if pr.review_decision == ReviewDecision::Approved {
-        return Some(PrGroup::Approved);
+    if pr.check_rollup.is_pending() {
+        return Some(PrGroup::ChecksRunning);
     }
-    Some(PrGroup::WaitingForReview)
+    // A repository that requires no review has `ReviewDecision::None`: it needs one only when
+    // someone was asked and nobody approved yet.
+    let review_missing = pr.review_decision == ReviewDecision::ReviewRequired
+        || (pr.review_decision != ReviewDecision::Approved && !pr.requested_reviewers.is_empty());
+    if review_missing {
+        return Some(PrGroup::NeedsReview);
+    }
+    Some(match pr.merge_eligibility {
+        MergeEligibility::Mergeable => PrGroup::ReadyToMerge,
+        MergeEligibility::Blocked => PrGroup::Blocked,
+        // Conflicting returned above, so what is left is not computed yet.
+        _ => PrGroup::Checking,
+    })
 }
 
 /// Filters for the PR list.
@@ -886,46 +893,218 @@ mod tests {
         );
     }
 
-    #[test]
-    fn grouping_follows_strict_first_match_order_and_unknown_eligibility_never_implies_ready() {
+    fn group_of(edit: impl FnOnce(&mut PullRequestSummary)) -> Option<PrGroup> {
         let mut pr = sample_pr();
-        // Draft wins over failing checks, changes requested, and approved.
-        pr.is_draft = true;
-        pr.check_rollup = CheckRollupState::Failure;
-        pr.review_decision = ReviewDecision::ChangesRequested;
-        pr.merge_eligibility = MergeEligibility::Mergeable;
-        assert_eq!(pr_group(&pr), Some(PrGroup::Draft));
+        edit(&mut pr);
+        pr_group(&pr)
+    }
 
-        // Failing checks wins over changes requested and approved.
-        pr.is_draft = false;
-        assert_eq!(pr_group(&pr), Some(PrGroup::FailingChecks));
+    fn asked() -> Vec<RequestedReviewer> {
+        vec![RequestedReviewer {
+            login: "reviewer".into(),
+            avatar_url: String::new(),
+            is_team: false,
+        }]
+    }
 
-        // Changes requested wins over ready/approved.
-        pr.check_rollup = CheckRollupState::Success;
-        assert_eq!(pr_group(&pr), Some(PrGroup::ChangesRequested));
+    #[test]
+    fn each_group_is_reached_by_its_own_state() {
+        assert_eq!(group_of(|p| p.is_draft = true), Some(PrGroup::Draft));
+        assert_eq!(
+            group_of(|p| p.check_rollup = CheckRollupState::Failure),
+            Some(PrGroup::ChecksFailed)
+        );
+        assert_eq!(
+            group_of(|p| p.check_rollup = CheckRollupState::Error),
+            Some(PrGroup::ChecksFailed)
+        );
+        assert_eq!(
+            group_of(|p| p.review_decision = ReviewDecision::ChangesRequested),
+            Some(PrGroup::ChangesRequested)
+        );
+        assert_eq!(
+            group_of(|p| p.merge_eligibility = MergeEligibility::Conflicting),
+            Some(PrGroup::Conflicts)
+        );
+        assert_eq!(
+            group_of(|p| p.check_rollup = CheckRollupState::Pending),
+            Some(PrGroup::ChecksRunning)
+        );
+        assert_eq!(
+            group_of(|p| p.check_rollup = CheckRollupState::Expected),
+            Some(PrGroup::ChecksRunning)
+        );
+        assert_eq!(
+            group_of(|p| p.review_decision = ReviewDecision::ReviewRequired),
+            Some(PrGroup::NeedsReview)
+        );
+        assert_eq!(
+            group_of(|p| p.merge_eligibility = MergeEligibility::Mergeable),
+            Some(PrGroup::ReadyToMerge)
+        );
+        assert_eq!(
+            group_of(|p| p.merge_eligibility = MergeEligibility::Blocked),
+            Some(PrGroup::Blocked)
+        );
+        assert_eq!(group_of(|_| {}), Some(PrGroup::Checking));
+    }
 
-        // Unknown eligibility never implies ready, even when approved and checks pass.
-        pr.review_decision = ReviewDecision::Approved;
-        pr.merge_eligibility = MergeEligibility::Unknown;
-        assert_eq!(pr_group(&pr), Some(PrGroup::Approved));
+    #[test]
+    fn a_draft_wins_over_everything_else() {
+        assert_eq!(
+            group_of(|p| {
+                p.is_draft = true;
+                p.check_rollup = CheckRollupState::Failure;
+                p.review_decision = ReviewDecision::ChangesRequested;
+                p.merge_eligibility = MergeEligibility::Conflicting;
+            }),
+            Some(PrGroup::Draft)
+        );
+    }
 
-        // Confirmed mergeable + passing checks + no required review => ReadyToMerge.
-        pr.merge_eligibility = MergeEligibility::Mergeable;
-        assert_eq!(pr_group(&pr), Some(PrGroup::ReadyToMerge));
+    #[test]
+    fn failed_checks_win_over_changes_requested_and_conflicts() {
+        assert_eq!(
+            group_of(|p| {
+                p.check_rollup = CheckRollupState::Failure;
+                p.review_decision = ReviewDecision::ChangesRequested;
+                p.merge_eligibility = MergeEligibility::Conflicting;
+            }),
+            Some(PrGroup::ChecksFailed)
+        );
+    }
 
-        // Pending check prevents ReadyToMerge, falls back to Approved.
-        pr.check_rollup = CheckRollupState::Pending;
-        assert_eq!(pr_group(&pr), Some(PrGroup::Approved));
+    #[test]
+    fn changes_requested_win_over_conflicts_and_running_checks() {
+        assert_eq!(
+            group_of(|p| {
+                p.check_rollup = CheckRollupState::Pending;
+                p.review_decision = ReviewDecision::ChangesRequested;
+                p.merge_eligibility = MergeEligibility::Conflicting;
+            }),
+            Some(PrGroup::ChangesRequested)
+        );
+        assert_eq!(
+            group_of(|p| {
+                p.check_rollup = CheckRollupState::Pending;
+                p.review_decision = ReviewDecision::ChangesRequested;
+            }),
+            Some(PrGroup::ChangesRequested)
+        );
+    }
 
-        // Review required prevents ReadyToMerge, falls back to WaitingForReview.
-        pr.check_rollup = CheckRollupState::Success;
-        pr.review_decision = ReviewDecision::ReviewRequired;
-        assert_eq!(pr_group(&pr), Some(PrGroup::WaitingForReview));
+    #[test]
+    fn conflicts_win_over_running_checks_and_a_missing_review() {
+        assert_eq!(
+            group_of(|p| {
+                p.check_rollup = CheckRollupState::Pending;
+                p.review_decision = ReviewDecision::ReviewRequired;
+                p.merge_eligibility = MergeEligibility::Conflicting;
+            }),
+            Some(PrGroup::Conflicts)
+        );
+    }
 
-        // Closed and merged PRs are removed from open groups.
-        pr.state = PrState::Merged;
-        assert_eq!(pr_group(&pr), None);
-        pr.state = PrState::Closed;
-        assert_eq!(pr_group(&pr), None);
+    #[test]
+    fn approved_with_running_checks_shows_the_checks() {
+        assert_eq!(
+            group_of(|p| {
+                p.review_decision = ReviewDecision::Approved;
+                p.check_rollup = CheckRollupState::Pending;
+                p.merge_eligibility = MergeEligibility::Mergeable;
+            }),
+            Some(PrGroup::ChecksRunning)
+        );
+    }
+
+    #[test]
+    fn running_checks_win_over_a_missing_review() {
+        assert_eq!(
+            group_of(|p| {
+                p.review_decision = ReviewDecision::ReviewRequired;
+                p.check_rollup = CheckRollupState::Pending;
+            }),
+            Some(PrGroup::ChecksRunning)
+        );
+    }
+
+    #[test]
+    fn approved_but_blocked_is_blocked_not_ready() {
+        assert_eq!(
+            group_of(|p| {
+                p.review_decision = ReviewDecision::Approved;
+                p.merge_eligibility = MergeEligibility::Blocked;
+            }),
+            Some(PrGroup::Blocked)
+        );
+    }
+
+    #[test]
+    fn a_required_review_that_is_missing_needs_review_even_when_mergeable() {
+        assert_eq!(
+            group_of(|p| {
+                p.review_decision = ReviewDecision::ReviewRequired;
+                p.merge_eligibility = MergeEligibility::Mergeable;
+            }),
+            Some(PrGroup::NeedsReview)
+        );
+    }
+
+    #[test]
+    fn a_repository_that_requires_no_review_needs_one_only_when_someone_was_asked() {
+        // No required review and nobody asked: ready, never "Needs review".
+        assert_eq!(
+            group_of(|p| {
+                p.review_decision = ReviewDecision::None;
+                p.merge_eligibility = MergeEligibility::Mergeable;
+            }),
+            Some(PrGroup::ReadyToMerge)
+        );
+        // Someone was asked and nobody approved yet.
+        assert_eq!(
+            group_of(|p| {
+                p.review_decision = ReviewDecision::None;
+                p.requested_reviewers = asked();
+                p.merge_eligibility = MergeEligibility::Mergeable;
+            }),
+            Some(PrGroup::NeedsReview)
+        );
+        // The same once approved.
+        assert_eq!(
+            group_of(|p| {
+                p.review_decision = ReviewDecision::Approved;
+                p.requested_reviewers = asked();
+                p.merge_eligibility = MergeEligibility::Mergeable;
+            }),
+            Some(PrGroup::ReadyToMerge)
+        );
+    }
+
+    #[test]
+    fn no_checks_at_all_is_not_running() {
+        assert_eq!(
+            group_of(|p| {
+                p.check_rollup = CheckRollupState::None;
+                p.merge_eligibility = MergeEligibility::Mergeable;
+            }),
+            Some(PrGroup::ReadyToMerge)
+        );
+    }
+
+    #[test]
+    fn unknown_eligibility_never_reads_as_ready() {
+        assert_eq!(
+            group_of(|p| {
+                p.review_decision = ReviewDecision::Approved;
+                p.merge_eligibility = MergeEligibility::Unknown;
+            }),
+            Some(PrGroup::Checking)
+        );
+    }
+
+    #[test]
+    fn closed_and_merged_pull_requests_have_no_group() {
+        assert_eq!(group_of(|p| p.state = PrState::Merged), None);
+        assert_eq!(group_of(|p| p.state = PrState::Closed), None);
     }
 }

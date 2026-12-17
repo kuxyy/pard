@@ -177,23 +177,29 @@ pub struct PullRequestSummaryView {
 /// The PR list's groups, in the order the list shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum PrGroupView {
-    Draft,
-    FailingChecks,
-    ChangesRequested,
     ReadyToMerge,
-    Approved,
-    WaitingForReview,
+    ChecksFailed,
+    ChangesRequested,
+    Conflicts,
+    NeedsReview,
+    Blocked,
+    ChecksRunning,
+    Checking,
+    Draft,
 }
 
 impl PrGroupView {
     fn from_engine(group: engine::prs::PrGroup) -> Self {
         match group {
-            engine::prs::PrGroup::Draft => Self::Draft,
-            engine::prs::PrGroup::FailingChecks => Self::FailingChecks,
-            engine::prs::PrGroup::ChangesRequested => Self::ChangesRequested,
             engine::prs::PrGroup::ReadyToMerge => Self::ReadyToMerge,
-            engine::prs::PrGroup::Approved => Self::Approved,
-            engine::prs::PrGroup::WaitingForReview => Self::WaitingForReview,
+            engine::prs::PrGroup::ChecksFailed => Self::ChecksFailed,
+            engine::prs::PrGroup::ChangesRequested => Self::ChangesRequested,
+            engine::prs::PrGroup::Conflicts => Self::Conflicts,
+            engine::prs::PrGroup::NeedsReview => Self::NeedsReview,
+            engine::prs::PrGroup::Blocked => Self::Blocked,
+            engine::prs::PrGroup::ChecksRunning => Self::ChecksRunning,
+            engine::prs::PrGroup::Checking => Self::Checking,
+            engine::prs::PrGroup::Draft => Self::Draft,
         }
     }
 }
