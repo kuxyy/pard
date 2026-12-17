@@ -117,6 +117,13 @@
   --type-title-weight: var(--weight-semibold);
   --type-title-tracking: -0.007em;
 
+  /* Wordmark over the sign-in artwork */
+  --type-wordmark-size: clamp(52px, 8vh, 76px);
+  --type-wordmark-line: 1;
+  --type-wordmark-weight: 680;
+  --type-wordmark-tracking: -0.04em;
+  --type-tagline-size: 17px;
+
   /* Headings inside rendered Markdown only */
   --type-h1-size: 22px;
   --type-h1-line: 30px;

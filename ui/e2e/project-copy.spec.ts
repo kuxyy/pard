@@ -114,6 +114,10 @@ test("without the permission it asks, in one sentence, and the button starts the
   await expect(dialog(page).getByText("Waiting for GitHub…")).toBeVisible();
   await expect(dialog(page).getByRole("button", { name: "Cancel" })).toBeVisible();
   expect(await calls(page, "allow_project_access")).toHaveLength(1);
+  // The panel around the code belongs to the sign-in illustration: the dialog is already a surface.
+  const code = dialog(page).getByRole("region", { name: "Device code" });
+  await expect(code).toHaveCSS("box-shadow", "none");
+  await expect(code).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 });
 
 test("an approval goes on by itself, to the Project", async ({ page }) => {

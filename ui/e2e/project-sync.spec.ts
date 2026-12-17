@@ -287,6 +287,16 @@ test("on, it names the repository as a link, says when it last checked and offer
   await button(page).click();
   const d = dialog(page);
   await expect(d.getByText(/^Saved in/)).toBeVisible();
+  // The theme's link color, not the browser's own blue.
+  const colors = await d.getByRole("link", { name: "kuxyy/pard-data" }).evaluate((el) => {
+    const swatch = document.createElement("i");
+    swatch.style.color = "var(--text-link)";
+    el.after(swatch);
+    const theme = getComputedStyle(swatch).color;
+    swatch.remove();
+    return [getComputedStyle(el).color, theme];
+  });
+  expect(colors[0]).toBe(colors[1]);
   await expect(d.getByText(/Up to date, checked 2 minutes ago/)).toBeVisible();
   await expect(d.getByText("Turning it off keeps the projects here and the file on GitHub.")).toBeVisible();
   await d.getByRole("link", { name: "kuxyy/pard-data" }).click();

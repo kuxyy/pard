@@ -47,6 +47,35 @@ function signedIn(page: Page, sources: unknown) {
 
 const option = (page: Page, name: string) => page.getByRole("option", { name });
 
+test("the sign-in artwork fills the smallest window and leaves room for the device flow", async ({ page }) => {
+  const viewport = { width: 720, height: 480 };
+  await page.setViewportSize(viewport);
+  await signedOut(page);
+  await page.goto("/");
+  const landscape = page.locator(".sign-in-landscape");
+  await expect(landscape).toBeVisible();
+  await landscape.evaluate((image: HTMLImageElement) => image.decode());
+  expect(await landscape.boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
+  await expect(landscape).toHaveCSS("object-fit", "cover");
+  const button = page.getByRole("button", { name: "Sign in with GitHub" });
+  await expect(button).toBeInViewport({ ratio: 1 });
+  await button.press("Enter");
+  await expect(page.getByRole("region", { name: "Device code" })).toBeInViewport({ ratio: 1 });
+  await expect(landscape).toBeVisible();
+});
+
+test("sign-in shows the focus ring on keyboard navigation, not on launch", async ({ page }) => {
+  await signedOut(page);
+  await page.goto("/");
+  const button = page.getByRole("button", { name: "Sign in with GitHub" });
+  await expect(button).toBeFocused();
+  await expect(button).toHaveCSS("outline-style", "none");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(button).toBeFocused();
+  await expect(button).toHaveCSS("outline-style", "solid");
+});
+
 test("signing in shows the code, says it was copied and moves to the sources once approved", async ({ page }) => {
   await signedOut(page);
   await page.goto("/");
@@ -57,7 +86,7 @@ test("signing in shows the code, says it was copied and moves to the sources onc
   await page.keyboard.press("Enter");
   await expect(page.getByLabel("Your code")).toHaveText("WDJB-MJHT");
   await expect(page.getByText("Copied to the clipboard.")).toBeVisible();
-  await expect(page.getByText("github.com/login/device opened in your browser", { exact: false })).toBeVisible();
+  await expect(page.getByText("Paste it in the tab that opened in your browser and approve access.")).toBeVisible();
   await expect(page.getByText("https://github.com/login/device", { exact: true })).toBeVisible();
   await snap(page, "test-results/sign-in-code.png");
   expect(await calls(page, "sign_in")).toHaveLength(1);
@@ -75,8 +104,10 @@ test("a code the clipboard refused asks the user to copy it", async ({ page }) =
     copied: false,
   });
   await page.getByRole("button", { name: "Sign in with GitHub" }).click();
-  await expect(page.getByText("Copy it", { exact: false })).toBeVisible();
+  await expect(page.getByText("Copy this code manually.")).toBeVisible();
   await expect(page.getByText("Copied to the clipboard.")).toHaveCount(0);
+  await page.getByLabel("Your code").click();
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("WDJB-MJHT");
 });
 
 test("a sign-in problem is shown and trying again starts a new sign-in", async ({ page }) => {
@@ -85,9 +116,14 @@ test("a sign-in problem is shown and trying again starts a new sign-in", async (
   await expect(page.getByRole("button", { name: "Sign in with GitHub" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByLabel("Your code")).toBeVisible();
+  const panel = page.getByRole("region", { name: "Device code" });
+  await expect(panel).toHaveCSS("backdrop-filter", /^blur\(/);
+  await expect(panel).not.toHaveCSS("box-shadow", "none");
 
   await emit(page, "auth-changed", { signed_in: false, problem: "The code expired. Sign in again." });
   await expect(page.getByRole("alert")).toHaveText("The code expired. Sign in again.");
+  await expect(page.getByRole("alert")).toHaveCSS("backdrop-filter", /^blur\(/);
+  await expect(page.getByRole("alert")).not.toHaveCSS("box-shadow", "none");
   await expect(page.getByLabel("Your code")).toHaveCount(0);
   await snap(page, "test-results/sign-in-problem.png");
 

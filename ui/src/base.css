@@ -218,34 +218,11 @@ p {
   padding: 24px 32px;
 }
 
-.screen.center {
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-}
-
-.stack {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 16px;
-  max-width: 480px;
-}
-
 .stack-left {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-}
-
-.header {
-  margin-top: -8px;
-  color: var(--text-secondary);
-  font-size: var(--type-ui-size);
-  line-height: var(--type-ui-line);
-  font-weight: var(--type-ui-weight);
-  letter-spacing: var(--type-ui-tracking);
 }
 
 .bar {
@@ -264,7 +241,7 @@ p {
   flex: 1;
 }
 
-/* Sign-in */
+/* GitHub's one-time code: on the sign-in screen and in the copy from a GitHub Project */
 .device {
   display: flex;
   flex-direction: column;
@@ -275,14 +252,12 @@ p {
 }
 
 .user-code {
-  margin-bottom: 8px;
   /* eslint-disable-next-line pard/mono-only-for-code -- the sign-in code is a literal code, typed letter by letter */
   font-family: var(--font-mono);
   font-size: var(--type-title-size);
   line-height: var(--type-title-line);
   font-weight: var(--weight-medium);
   letter-spacing: var(--type-device-code-tracking);
-  color: var(--text-primary);
 }
 
 .link {
