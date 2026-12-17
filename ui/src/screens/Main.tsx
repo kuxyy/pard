@@ -154,18 +154,18 @@ export function Main({
       returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }, []),
   );
-  const { editing, setEditing } = planning;
+  const { editing, setEditing, say: planningSay } = planning;
   const [membership, setMembership] = useState<MembershipTarget | null>(null);
   const editMembership = useCallback((field: MembershipTarget["field"], keys: string[], anchor: Element | null) => {
     const issues = keys.flatMap((key) => issueByKey(current, key) ?? []);
     const why = issues.map(cannotWrite).find((reason) => reason !== null);
     if (why || !issues.length) {
-      planning.say(why ?? "Issue no longer available.", anchorOf(anchor));
+      planningSay(why ?? "Issue no longer available.", anchorOf(anchor));
       return;
     }
     returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setMembership({ field, issues, anchor: anchorOf(anchor) });
-  }, [current, planning]);
+  }, [current, planningSay]);
   const closeEditing = useCallback(() => {
     setEditing(null);
     setMembership(null);
@@ -174,7 +174,6 @@ export function Main({
   const dismissNote = useCallback(() => setEditing(null), [setEditing]);
 
   // A note where the menu would open: why an edit, a close or a create could not be made.
-  const { say: planningSay } = planning;
   const say = useCallback((text: string) => planningSay(text), [planningSay]);
 
   // E: the open issue's title and description in the editor (docs/prd.md › Keyboard).
@@ -222,7 +221,7 @@ export function Main({
       const anchor = anchorOf(anchorEl);
       const plan = bulkStatePlan(current, keys);
       if (plan.note !== null) {
-        planning.say(plan.note, anchor);
+        planningSay(plan.note, anchor);
         return;
       }
       if (plan.issueIds.length === 0) return;
@@ -261,7 +260,7 @@ export function Main({
         }
       });
     },
-    [current, editStore, refresh, planning, setEditing],
+    [current, editStore, refresh, planningSay, setEditing],
   );
 
   // C: the new-issue form, over the list or the detail. Opened again on a refused new issue, it

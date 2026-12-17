@@ -16,6 +16,7 @@ import {
   NO_PICKS,
   refusedStart,
   repoOffer,
+  mergeLabels,
   startLabels,
   startRepos,
   temporaryId,
@@ -81,6 +82,11 @@ test("inside a pard project the label of its source starts picked, and none when
   assert.deepEqual(startLabels(pard, "kuxyy/pard"), ["bug"]);
   assert.deepEqual(startLabels(pard, "kuxyy/site"), []);
   assert.deepEqual(startLabels(null, "kuxyy/pard"), []);
+});
+
+test("a label picked twice in another case goes out once", () => {
+  assert.deepEqual(mergeLabels(["bug"], ["Bug", "ui"]), ["bug", "ui"]);
+  assert.deepEqual(mergeLabels([], ["ui"]), ["ui"]);
 });
 
 test("removing the label that keeps the issue in the project says so, and only then", () => {

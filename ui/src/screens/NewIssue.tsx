@@ -10,6 +10,7 @@ import {
   keepPicks,
   knownLabels,
   leavesProject,
+  mergeLabels,
   repoOffer,
   startLabels,
   startRepos,
@@ -87,7 +88,7 @@ export function NewIssue({ repos: chosen, store, project, lastRepo, start, onCre
   const changeRepo = (next: string) => {
     const kept = keepPicks(picks, repoOffer(store, next), knownLabels(store, next, []));
     setRepo(next);
-    setPicks({ ...kept, labels: [...new Set([...startLabels(project, next), ...kept.labels])] });
+    setPicks({ ...kept, labels: mergeLabels(startLabels(project, next), kept.labels) });
   };
   const pick = (change: Partial<NewIssuePicks>) => setPicks((now) => ({ ...now, ...change }));
   const leaving = leavesProject(project, repo, picks.labels);

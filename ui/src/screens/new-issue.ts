@@ -83,6 +83,11 @@ export function startLabels(project: PardProject | null, repo: string): string[]
   return project === null ? [] : labelsForNewIssue(project, repo);
 }
 
+/** `first`, then the labels of `more` it lacks: GitHub has one label whatever its case. */
+export function mergeLabels(first: readonly string[], more: readonly string[]): string[] {
+  return [...first, ...more.filter((label) => !first.some((l) => same(l, label)))];
+}
+
 /**
  * A line saying the issue will not show in the project, when the labels picked no longer let it
  * in; `null` when it will, or when there is no project.

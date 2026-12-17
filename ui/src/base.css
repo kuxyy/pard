@@ -1980,6 +1980,14 @@ input.checkbox:focus-visible {
 
 .new-issue-chips {
   display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.new-issue-labels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
 }
 
@@ -2028,6 +2036,16 @@ input.checkbox:focus-visible {
 .new-issue .editor-actions {
   padding-top: 12px;
   border-top: 1px solid var(--border-default);
+}
+
+.new-issue-label {
+  background: transparent;
+  font-family: var(--font-ui);
+  cursor: pointer;
+}
+
+.new-issue-label:hover {
+  background: var(--bg-hover);
 }
 
 .new-issue-note {
