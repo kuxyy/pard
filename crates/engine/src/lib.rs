@@ -9,10 +9,12 @@ pub mod clock;
 mod db;
 mod fonts;
 pub mod github;
+pub mod ids;
 pub mod inbox;
 mod local;
 mod mapping;
 pub mod model;
+pub mod pard_projects;
 pub mod prs;
 pub mod releases;
 mod replica;
@@ -232,6 +234,8 @@ pub struct Snapshot {
     pub actions_transitions: Vec<actions::RunTransition>,
     /// Pull request summaries for the chosen repositories (including closed/merged by ID).
     pub pull_requests: Vec<prs::PullRequestSummary>,
+    /// The pard projects (ADR-0013), in the user's order.
+    pub pard_projects: Vec<pard_projects::PardProject>,
 }
 
 /// At most this many pages of repositories (100 each) are listed for the picker.
@@ -248,6 +252,7 @@ pub struct Engine {
     storage: db::Storage,
     github: Arc<dyn Github>,
     clock: Arc<dyn Clock>,
+    ids: Arc<dyn ids::IdGenerator>,
     scheduler: tokio::sync::Mutex<Scheduler>,
     release_demands: sync::releases::ReleaseDemands,
     actions_demands: actions::sync::ActionsDemandHub,
@@ -283,10 +288,43 @@ impl Engine {
             storage,
             github: deps.github,
             clock: deps.clock,
+            ids: Arc::new(ids::SystemIds),
             scheduler: tokio::sync::Mutex::new(scheduler),
             release_demands: sync::releases::ReleaseDemands::default(),
             actions_demands: actions::sync::ActionsDemandHub::default(),
         })
+    }
+
+    /// Replaces where the engine gets the ids it creates. Tests use it to know them in advance.
+    pub fn with_ids(mut self, ids: Arc<dyn ids::IdGenerator>) -> Self {
+        self.ids = ids;
+        self
+    }
+
+    /// Saves a pard project (ADR-0013): a new one at the end of the order when the draft has no
+    /// id, otherwise a replacement of that project. Nothing is stored when a rule refuses it,
+    /// and `changed` is empty when the draft changes nothing.
+    pub fn save_pard_project(
+        &self,
+        draft: pard_projects::PardProjectDraft,
+    ) -> Result<pard_projects::Saved, pard_projects::PardProjectError> {
+        pard_projects::save(&self.storage.state, self.clock.now(), &self.ids, draft)
+    }
+
+    /// Deletes a pard project. Its issues stay where they are.
+    pub fn delete_pard_project(
+        &self,
+        id: &str,
+    ) -> Result<Changed, pard_projects::PardProjectError> {
+        pard_projects::delete(&self.storage.state, self.clock.now(), id.to_string())
+    }
+
+    /// Sets the order of the pard projects. `ids` must name every project once.
+    pub fn reorder_pard_projects(
+        &self,
+        ids: Vec<String>,
+    ) -> Result<Changed, pard_projects::PardProjectError> {
+        pard_projects::reorder(&self.storage.state, self.clock.now(), ids)
     }
 
     pub fn sources(&self) -> Result<Sources, DbError> {
@@ -1161,6 +1199,7 @@ impl Engine {
             Entity::ActionsCommands => Part::ActionsCommands,
             Entity::ActionsTransitions => Part::ActionsTransitions,
             Entity::PullRequests => Part::PullRequests,
+            Entity::PardProjects => Part::PardProjects,
         };
         self.read(Some(ids), part)
     }
@@ -1221,6 +1260,7 @@ impl Engine {
                     actions_commands: Vec::new(),
                     actions_transitions: Vec::new(),
                     pull_requests: Vec::new(),
+                    pard_projects: Vec::new(),
                 },
                 remote_releases,
             ))
@@ -1291,6 +1331,9 @@ impl Engine {
             };
             replica::prs::apply_summary_overlays(&self.storage.state, &mut prs)?;
             snapshot.pull_requests = prs;
+        }
+        if matches!(part, Part::All | Part::PardProjects) {
+            snapshot.pard_projects = pard_projects::list(&self.storage.state)?;
         }
         Ok(snapshot)
     }
@@ -1623,6 +1666,7 @@ enum Part {
     ActionsCommands,
     ActionsTransitions,
     PullRequests,
+    PardProjects,
 }
 
 /// Project id → title, for every chosen Project; empty while unknown.

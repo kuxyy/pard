@@ -15,6 +15,7 @@ import {
   loadStore,
   projectById,
   type Issue,
+  type PardProject,
   type ProjectItem,
   type Snapshot,
 } from "./store.ts";
@@ -403,4 +404,29 @@ test("a failed initial load recovers on retry and stop suppresses queued fetches
   await Promise.all([first, second]);
   assert.equal(engine.pending.length, 0, "queued fetch suppressed after stop");
   assert.equal(issueById(states.at(-1)?.store ?? EMPTY_STORE, "I_1")?.title, "Issue 1", "no publish after stop");
+});
+
+const pardProject = (id: string, name = id): PardProject => ({
+  id,
+  name,
+  icon: "Cube",
+  sources: [{ repo: "kuxyy/pard", label: null }],
+});
+
+test("pard projects load in the order the engine gave", () => {
+  const store = loadStore({ ...SNAPSHOT, pard_projects: [pardProject("b"), pardProject("a")] });
+  assert.deepEqual(store.pardProjects.map((p) => p.id), ["b", "a"]);
+  assert.deepEqual(loadStore(SNAPSHOT).pardProjects, [], "a snapshot without them holds none");
+  assert.deepEqual(EMPTY_STORE.pardProjects, []);
+});
+
+test("a fetched list of pard projects replaces the old one: order, edits and deletes are right", () => {
+  const store = loadStore({ ...SNAPSHOT, pard_projects: [pardProject("a"), pardProject("b"), pardProject("c")] });
+  const reordered = applyFetched(store, "PardProjects", ["a", "b", "c"], {
+    ...SNAPSHOT,
+    pard_projects: [pardProject("c"), pardProject("a", "Renamed")],
+  });
+  assert.deepEqual(reordered.pardProjects.map((p) => [p.id, p.name]), [["c", "c"], ["a", "Renamed"]]);
+  assert.equal(reordered.issues, store.issues, "nothing else moves");
+  assert.deepEqual(applyFetched(store, "PardProjects", [], SNAPSHOT).pardProjects, [], "a fetch without them empties the list");
 });

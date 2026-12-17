@@ -7,6 +7,7 @@ mod comments;
 mod inbox;
 mod keychain;
 mod links;
+mod pard_projects;
 mod projects;
 mod prs;
 mod releases;
@@ -136,6 +137,8 @@ pub enum Entity {
     ActionsTransitions,
     /// Pull requests read or updated, or whose checks, reviews or comments changed.
     PullRequests,
+    /// Pard projects saved, deleted or reordered: fetched as the whole list, in order.
+    PardProjects,
 }
 
 impl Entity {
@@ -157,6 +160,7 @@ impl Entity {
             engine::Entity::ActionsCommands => Entity::ActionsCommands,
             engine::Entity::ActionsTransitions => Entity::ActionsTransitions,
             engine::Entity::PullRequests => Entity::PullRequests,
+            engine::Entity::PardProjects => Entity::PardProjects,
         }
     }
 
@@ -178,6 +182,7 @@ impl Entity {
             Entity::ActionsCommands => engine::Entity::ActionsCommands,
             Entity::ActionsTransitions => engine::Entity::ActionsTransitions,
             Entity::PullRequests => engine::Entity::PullRequests,
+            Entity::PardProjects => engine::Entity::PardProjects,
         }
     }
 }
@@ -796,6 +801,8 @@ pub struct SnapshotView {
     pub actions_transitions: Vec<actions::ActionsRunTransitionView>,
     /// The chosen repositories' pull request summaries, closed and merged ones included.
     pub pull_requests: Vec<prs::PullRequestSummaryView>,
+    /// The pard projects (ADR-0013), in the user's order.
+    pub pard_projects: Vec<pard_projects::PardProjectView>,
 }
 
 impl SnapshotView {
@@ -904,6 +911,11 @@ impl SnapshotView {
                 .pull_requests
                 .into_iter()
                 .map(prs::PullRequestSummaryView::from_engine)
+                .collect(),
+            pard_projects: snapshot
+                .pard_projects
+                .into_iter()
+                .map(pard_projects::PardProjectView::from_engine)
                 .collect(),
         }
     }
@@ -1712,6 +1724,9 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             actions::actions_dispatch_workflow,
             actions::actions_rerun_workflow_run,
             actions::actions_cancel_workflow_run,
+            pard_projects::save_pard_project,
+            pard_projects::delete_pard_project,
+            pard_projects::reorder_pard_projects,
             prs::pr_detail,
             prs::request_pr_detail,
             prs::set_visible_prs,
@@ -2201,6 +2216,7 @@ mod tests {
                 "tags": [],
                 "milestones": [],
                 "pull_requests": [],
+                "pard_projects": [],
             })
         );
     }
@@ -2353,7 +2369,7 @@ mod tests {
 
     /// Every IPC entity, in declaration order. `listed_at` fails to compile when a variant is
     /// added without being listed here.
-    const ALL_ENTITIES: [Entity; 16] = [
+    const ALL_ENTITIES: [Entity; 17] = [
         Entity::Issues,
         Entity::ProjectItems,
         Entity::Links,
@@ -2370,6 +2386,7 @@ mod tests {
         Entity::ActionsCommands,
         Entity::ActionsTransitions,
         Entity::PullRequests,
+        Entity::PardProjects,
     ];
 
     fn listed_at(entity: Entity) -> usize {
@@ -2390,6 +2407,7 @@ mod tests {
             Entity::ActionsCommands => 13,
             Entity::ActionsTransitions => 14,
             Entity::PullRequests => 15,
+            Entity::PardProjects => 16,
         }
     }
 

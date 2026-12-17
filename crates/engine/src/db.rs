@@ -531,6 +531,30 @@ const STATE_MIGRATIONS: &[&str] = &[
     // What a generated theme was generated from, as JSON; NULL for a theme written color by
     // color, which every theme saved before this column is.
     "ALTER TABLE theme ADD COLUMN generator TEXT;",
+    // Pard projects (ADR-0013): saved groupings that live on the user's side. `updated_at` moves
+    // only when the content changes, and a delete sets `deleted_at` instead of removing the row,
+    // so a later sync can tell a delete from a project it never saw. The order has its own
+    // `updated_at` (`pard_project_order`, one row); `position` only ranks the rows.
+    "CREATE TABLE pard_project (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        icon TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+    ) STRICT;
+     CREATE TABLE pard_project_source (
+        project_id TEXT NOT NULL REFERENCES pard_project (id),
+        position INTEGER NOT NULL,
+        owner TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        label TEXT,
+        PRIMARY KEY (project_id, position)
+    ) STRICT;
+     CREATE TABLE pard_project_order (
+        only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+        updated_at INTEGER NOT NULL
+    ) STRICT;",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").
@@ -1036,6 +1060,55 @@ mod tests {
             assert_eq!(sources, 2);
             assert_eq!(queue_row, ("{\"kind\":\"test\"}".to_string(), 0, 0));
         }
+    }
+
+    /// The migration that adds pard projects (ADR-0013) runs over a `state.db` of the version
+    /// before it, with data in it, and leaves that data alone.
+    #[test]
+    fn a_state_from_before_pard_projects_migrates_with_its_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let previous = STATE_MIGRATIONS.len() - 1;
+        {
+            let conn = Connection::open(&path).unwrap();
+            configure(&conn, Durability::Full).unwrap();
+            for sql in STATE_MIGRATIONS.iter().take(previous) {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", previous as i64)
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO preference (key, value) VALUES ('theme', 'ayu-dark');
+                 INSERT INTO source (kind, key) VALUES ('repo', 'kuxyy/pard');
+                 INSERT INTO draft (key, body) VALUES ('comment:I_1', 'half written');",
+            )
+            .unwrap();
+        }
+
+        let storage = Storage::open(dir.path()).unwrap();
+        let (version, theme, repo, draft, projects): (i64, String, String, String, i64) = storage
+            .state
+            .call(|c| {
+                c.execute_batch(
+                    "INSERT INTO pard_project (id, name, icon, position, updated_at)
+                         VALUES ('pp_1', 'Backend', 'Cube', 0, 1);
+                     INSERT INTO pard_project_source (project_id, position, owner, repo)
+                         VALUES ('pp_1', 0, 'kuxyy', 'pard');",
+                )?;
+                Ok((
+                    user_version(c)?,
+                    c.query_row("SELECT value FROM preference", [], |r| r.get(0))?,
+                    c.query_row("SELECT key FROM source", [], |r| r.get(0))?,
+                    c.query_row("SELECT body FROM draft", [], |r| r.get(0))?,
+                    c.query_row("SELECT count(*) FROM pard_project", [], |r| r.get(0))?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(version, STATE_MIGRATIONS.len() as i64);
+        assert_eq!(
+            (theme.as_str(), repo.as_str(), draft.as_str(), projects),
+            ("ayu-dark", "kuxyy/pard", "half written", 1)
+        );
     }
 
     /// A theme saved before generated themes existed stays as it was: same colors, no inputs.
