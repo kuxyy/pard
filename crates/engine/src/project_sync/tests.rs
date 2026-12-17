@@ -1127,6 +1127,56 @@ async fn the_status_follows_the_sync_and_is_announced() {
     );
 }
 
+// ---- turned off while a call is out ----
+
+/// A change of A's is due, its call stops at `point`, the sync is turned off there, and the
+/// call goes on.
+async fn turned_off_at(point: HoldPoint, github: &Arc<FakeGithub>, a: &Computer) {
+    a.make("Only here");
+    a.clock.advance(MINUTE + SECOND);
+    github.hold_next_file_call(point);
+    let held = {
+        let engine = a.engine.clone();
+        tokio::spawn(async move { engine.advance(Attention::Focused).await })
+    };
+    while !github.file_call_is_held() {
+        tokio::task::yield_now().await;
+    }
+    a.engine.disable_project_sync().unwrap();
+    github.release_held_call();
+    held.await.unwrap();
+}
+
+#[tokio::test]
+async fn turned_off_while_it_reads_it_neither_writes_nor_takes_what_the_file_holds() {
+    let (github, a, b) = pair().await;
+    b.make("From B");
+    b.minute().await;
+    let since = github.calls_len();
+    turned_off_at(HoldPoint::BeforeRead, &github, &a).await;
+    assert_eq!(github.count_calls_since(since, |c| c == "write_file"), 0);
+    assert_eq!(a.names(), ["Only here"]);
+    assert!(!file(&github).contains("Only here"));
+}
+
+#[tokio::test]
+async fn turned_off_while_it_asks_about_the_repository_it_writes_nothing() {
+    let (github, a, _b) = pair().await;
+    let since = github.calls_len();
+    turned_off_at(HoldPoint::BeforeAccess, &github, &a).await;
+    assert_eq!(github.count_calls_since(since, |c| c == "write_file"), 0);
+}
+
+#[tokio::test]
+async fn turned_off_while_a_lost_race_writes_it_does_not_try_again() {
+    let (github, a, _b) = pair().await;
+    github.refuse_next_file_writes_as_stale(1);
+    let since = github.calls_len();
+    turned_off_at(HoldPoint::BeforeWrite, &github, &a).await;
+    assert_eq!(github.count_calls_since(since, |c| c == "write_file"), 1);
+    assert!(!file(&github).contains("Only here"));
+}
+
 // ---- crashes, restarts, offline ----
 
 #[tokio::test]

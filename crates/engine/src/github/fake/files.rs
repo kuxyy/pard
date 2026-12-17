@@ -65,6 +65,8 @@ pub(super) struct FakeFiles {
 /// or drop the engine there as a crash would.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoldPoint {
+    /// A question about a repository waits before GitHub answers it.
+    BeforeAccess,
     /// A read waits before GitHub answers it.
     BeforeRead,
     /// A write waits before GitHub judges it: what happens meanwhile comes first.
@@ -259,6 +261,7 @@ impl FakeGithub {
         Box::pin(async move {
             self.require_signed_in()?;
             self.files_failure("repository_access")?;
+            self.hold_at(HoldPoint::BeforeAccess).await;
             let mut s = self.lock();
             if let Some(error) = s.files.failing_access.clone() {
                 s.calls.push(("repository_access", Usage::NONE));

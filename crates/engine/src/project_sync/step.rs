@@ -281,6 +281,12 @@ async fn run(
     Ok(wrote)
 }
 
+/// Whether the sync is still on, with `repo`: the user may turn it off, or choose another
+/// repository, while a call is out. What that call brings is then for nobody.
+fn still_on(ctx: &Ctx<'_>, repo: &RepoRef) -> Result<bool, SyncError> {
+    Ok(store::load(&ctx.storage.state)?.is_some_and(|now| now.repo == *repo))
+}
+
 /// Reads, merges and writes until the file and the projects hold the same, up to
 /// [`MAX_ATTEMPTS`] times. `true` when it wrote the file.
 async fn cycle(
@@ -334,6 +340,9 @@ async fn cycle(
                 }),
             };
         }
+        if !still_on(ctx, &repo)? {
+            return Ok(false);
+        }
         let remote = fresh.as_ref().map_or_else(
             || remote_of(&config),
             |read| Remote {
@@ -354,7 +363,11 @@ async fn cycle(
             store::record_matched(&ctx.storage.state, now)?;
             return Ok(false);
         }
-        if let Some(problem) = check_access(ctx, out, &repo).await? {
+        let refused = check_access(ctx, out, &repo).await?;
+        if !still_on(ctx, &repo)? {
+            return Ok(false);
+        }
+        if let Some(problem) = refused {
             store::record_problem(&ctx.storage.state, problem)?;
             return Ok(false);
         }
