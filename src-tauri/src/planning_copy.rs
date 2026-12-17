@@ -8,9 +8,7 @@ use std::time::Duration;
 use engine::clock::Clock;
 use engine::github::real::auth::{DeviceCode, UpgradeOutcome, scopes_with_project_read, upgrade};
 use engine::github::{CopyableProject, CopyableProjects};
-use engine::planning_copy::{
-    Choices, CopyError, FieldPick, LeftOut, Plan, PlannedField, Reason, StatusPick,
-};
+use engine::planning_copy::{Choices, CopyError, LeftOut, Plan, PlannedField, Reason, StatusPick};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, State};
@@ -78,25 +76,6 @@ impl From<CopyError> for PlanningCopyErrorView {
     }
 }
 
-/// Which Project field plays a role.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum FieldPickView {
-    Auto,
-    Field { id: String },
-    Off,
-}
-
-impl From<FieldPickView> for FieldPick {
-    fn from(pick: FieldPickView) -> Self {
-        match pick {
-            FieldPickView::Auto => FieldPick::Auto,
-            FieldPickView::Field { id } => FieldPick::Field(id),
-            FieldPickView::Off => FieldPick::Off,
-        }
-    }
-}
-
 /// Where one Project status option goes: a native status by name, or `null` to leave it out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct StatusOptionChoiceView {
@@ -106,20 +85,20 @@ pub struct StatusOptionChoiceView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CopyChoicesView {
-    pub status: FieldPickView,
-    pub priority: FieldPickView,
-    pub iteration: FieldPickView,
-    pub estimate: FieldPickView,
+    pub status: bool,
+    pub priority: bool,
+    pub milestone: bool,
+    pub estimate: bool,
     pub status_options: Vec<StatusOptionChoiceView>,
 }
 
 impl From<CopyChoicesView> for Choices {
     fn from(view: CopyChoicesView) -> Self {
         Choices {
-            status: view.status.into(),
-            priority: view.priority.into(),
-            iteration: view.iteration.into(),
-            estimate: view.estimate.into(),
+            status: view.status,
+            priority: view.priority,
+            milestone: view.milestone,
+            estimate: view.estimate,
             status_options: view
                 .status_options
                 .into_iter()
@@ -221,12 +200,12 @@ impl From<LeftOut> for LeftOutView {
     }
 }
 
-/// The Project fields the plan used, by id.
+/// The names of the Project fields each kind comes from; `null`: the Project has none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UsedFieldsView {
     pub status: Option<String>,
     pub priority: Option<String>,
-    pub iteration: Option<String>,
+    pub milestone: Option<String>,
     pub estimate: Option<String>,
 }
 
@@ -258,7 +237,7 @@ impl From<Plan> for PlanningCopyPlanView {
             used: UsedFieldsView {
                 status: plan.used.status,
                 priority: plan.used.priority,
-                iteration: plan.used.iteration,
+                milestone: plan.used.milestone,
                 estimate: plan.used.estimate,
             },
             status: count(plan.counts.status),
@@ -437,10 +416,10 @@ mod tests {
     #[test]
     fn choices_reach_the_engine_with_unmatched_options_pointed_or_left_out() {
         let json = serde_json::json!({
-            "status": { "kind": "field", "id": "F_Stage" },
-            "priority": { "kind": "off" },
-            "iteration": { "kind": "auto" },
-            "estimate": { "kind": "auto" },
+            "status": true,
+            "priority": false,
+            "milestone": true,
+            "estimate": true,
             "status_options": [
                 { "option_id": "O_a", "native": "In review" },
                 { "option_id": "O_b", "native": null }
@@ -449,9 +428,7 @@ mod tests {
         let choices: Choices = serde_json::from_value::<CopyChoicesView>(json)
             .unwrap()
             .into();
-        assert_eq!(choices.status, FieldPick::Field("F_Stage".into()));
-        assert_eq!(choices.priority, FieldPick::Off);
-        assert_eq!(choices.iteration, FieldPick::Auto);
+        assert!(choices.status && !choices.priority && choices.milestone && choices.estimate);
         assert_eq!(
             choices.status_options.get("O_a"),
             Some(&StatusPick::Native("In review".into()))
@@ -466,7 +443,7 @@ mod tests {
             project_title: "Roadmap".into(),
             items: 9,
             used: UsedFields {
-                status: Some("F_Status".into()),
+                status: Some("Stage".into()),
                 ..UsedFields::default()
             },
             counts: FieldCounts {
@@ -496,7 +473,7 @@ mod tests {
             (9, 4, 3, 2, 1)
         );
         assert_eq!(view.issues_changed, 5);
-        assert_eq!(view.used.status.as_deref(), Some("F_Status"));
+        assert_eq!(view.used.status.as_deref(), Some("Stage"));
         assert_eq!(
             serde_json::to_value(&view.left_out).unwrap(),
             serde_json::json!([

@@ -193,7 +193,7 @@ fn an_empty_project_plans_nothing() {
 }
 
 #[test]
-fn the_guessed_fields_are_named_in_the_plan() {
+fn the_guessed_fields_are_named_by_their_project_name() {
     let world = World::new(vec![
         single_select("Status", &["Todo"]),
         single_select("Prioridade", &["Alta"]),
@@ -201,10 +201,10 @@ fn the_guessed_fields_are_named_in_the_plan() {
         plain("Estimate", ProjectFieldType::Number),
     ]);
     let used = world.plan().used;
-    assert_eq!(used.status.as_deref(), Some("F_Status"));
-    assert_eq!(used.priority.as_deref(), Some("F_Prioridade"));
-    assert_eq!(used.iteration.as_deref(), Some("F_Ciclo"));
-    assert_eq!(used.estimate.as_deref(), Some("F_Estimate"));
+    assert_eq!(used.status.as_deref(), Some("Status"));
+    assert_eq!(used.priority.as_deref(), Some("Prioridade"));
+    assert_eq!(used.milestone.as_deref(), Some("Ciclo"));
+    assert_eq!(used.estimate.as_deref(), Some("Estimate"));
 }
 
 #[test]
@@ -742,47 +742,72 @@ fn a_chosen_repository_whose_options_are_unread_is_said() {
 }
 
 #[test]
-fn choices_override_the_guessed_fields_or_turn_them_off() {
+fn a_kind_turned_off_copies_nothing_but_keeps_its_field_named() {
     let mut world = World::new(vec![
         single_select("Status", &["Doing"]),
-        single_select("Stage", &["Todo"]),
         single_select("Priority", &["High"]),
     ]);
     world.add(
         1,
-        &[
-            ("F_Status", pick("Doing")),
-            ("F_Stage", pick("Todo")),
-            ("F_Priority", pick("High")),
-        ],
+        &[("F_Status", pick("Doing")), ("F_Priority", pick("High"))],
     );
-    world.choices.status = FieldPick::Field("F_Stage".into());
+    world.choices.status = false;
     let plan = world.plan();
-    assert_eq!(plan.used.status.as_deref(), Some("F_Stage"));
     assert_eq!(
         changes_of(&plan, "I_app_1"),
-        [
-            PlanningChange::Status("Todo".into()),
-            PlanningChange::Priority(Some("High".into())),
-        ]
+        [PlanningChange::Priority(Some("High".into()))]
     );
+    assert_eq!(plan.used.status.as_deref(), Some("Status"));
 
-    world.choices.status = FieldPick::Off;
-    world.choices.priority = FieldPick::Off;
+    world.choices.priority = false;
     let plan = world.plan();
     assert!(plan.changes.is_empty());
-    assert_eq!(plan.used, UsedFields::default());
     assert_eq!(plan.issues_changed, 0);
+    assert_eq!(plan.used.priority.as_deref(), Some("Priority"));
 }
 
 #[test]
-fn a_chosen_field_that_is_not_in_the_project_copies_nothing() {
-    let mut world = World::new(status_fields());
-    world.add(1, &[("F_Status", pick("Doing"))]);
-    world.choices.status = FieldPick::Field("F_Gone".into());
-    let plan = world.plan();
-    assert!(plan.changes.is_empty());
-    assert_eq!(plan.used.status, None);
+fn every_kind_can_be_turned_off_alone() {
+    let fields = vec![
+        single_select("Status", &["Doing"]),
+        single_select("Priority", &["High"]),
+        iteration("Sprint", 1),
+        single_select("Size", &["L"]),
+    ];
+    let values = [
+        ("F_Status", pick("Doing")),
+        ("F_Priority", pick("High")),
+        ("F_Sprint", CopyValue::Iteration("It 1".into())),
+        ("F_Size", pick("L")),
+    ];
+    let count_with = |off: fn(&mut Choices)| {
+        let mut world = World::new(fields.clone());
+        world.milestones = vec![milestone(&world.repo, 1, "It 1")];
+        world.add(1, &values);
+        off(&mut world.choices);
+        world
+            .plan()
+            .changes
+            .iter()
+            .map(|c| c.changes.len())
+            .sum::<usize>()
+    };
+    assert_eq!(count_with(|_| {}), 4);
+    assert_eq!(count_with(|c| c.status = false), 3);
+    assert_eq!(count_with(|c| c.priority = false), 3);
+    assert_eq!(count_with(|c| c.milestone = false), 3);
+    assert_eq!(count_with(|c| c.estimate = false), 3);
+}
+
+#[test]
+fn a_project_without_a_kind_names_none_for_it() {
+    let world = World::new(vec![single_select("Status", &["Doing"])]);
+    let used = world.plan().used;
+    assert_eq!(used.status.as_deref(), Some("Status"));
+    assert_eq!(
+        (used.priority, used.milestone, used.estimate),
+        (None, None, None)
+    );
 }
 
 #[test]

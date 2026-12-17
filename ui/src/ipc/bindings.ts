@@ -777,18 +777,18 @@ export type ComparisonRequestView_Serialize = {
 export type CopyChoicesView = CopyChoicesView_Serialize | CopyChoicesView_Deserialize;
 
 export type CopyChoicesView_Deserialize = {
-	status: FieldPickView,
-	priority: FieldPickView,
-	iteration: FieldPickView,
-	estimate: FieldPickView,
+	status: boolean,
+	priority: boolean,
+	milestone: boolean,
+	estimate: boolean,
 	status_options: StatusOptionChoiceView_Deserialize[],
 };
 
 export type CopyChoicesView_Serialize = {
-	status: FieldPickView,
-	priority: FieldPickView,
-	iteration: FieldPickView,
-	estimate: FieldPickView,
+	status: boolean,
+	priority: boolean,
+	milestone: boolean,
+	estimate: boolean,
 	status_options: StatusOptionChoiceView_Serialize[],
 };
 
@@ -877,9 +877,6 @@ export type FieldOptionView = {
 	id: string,
 	name: string,
 };
-
-/**  Which Project field plays a role. */
-export type FieldPickView = { kind: "auto" } | { kind: "field"; id: string } | { kind: "off" };
 
 /**  Which of pard's fields a change sets, through the Project's mapping. */
 export type FieldRoleView = "Status" | "Priority";
@@ -2273,22 +2270,22 @@ export type ThemeGeneratorView = {
 	contrast: number,
 };
 
-/**  The Project fields the plan used, by id. */
+/**  The names of the Project fields each kind comes from; `null`: the Project has none. */
 export type UsedFieldsView = UsedFieldsView_Serialize | UsedFieldsView_Deserialize;
 
-/**  The Project fields the plan used, by id. */
+/**  The names of the Project fields each kind comes from; `null`: the Project has none. */
 export type UsedFieldsView_Deserialize = {
 	status?: string | null,
 	priority?: string | null,
-	iteration?: string | null,
+	milestone?: string | null,
 	estimate?: string | null,
 };
 
-/**  The Project fields the plan used, by id. */
+/**  The names of the Project fields each kind comes from; `null`: the Project has none. */
 export type UsedFieldsView_Serialize = {
 	status: string | null,
 	priority: string | null,
-	iteration: string | null,
+	milestone: string | null,
 	estimate: string | null,
 };
 
