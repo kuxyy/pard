@@ -916,3 +916,119 @@ async fn planning_on_an_issue_not_created_yet_waits_for_the_create() {
     assert_eq!(real.write, None);
     assert_eq!(queue_len(&w.engine), 0);
 }
+
+/// A change to the planning of an issue whose create GitHub refused is not queued behind a
+/// create that will never happen, and an id nobody knows is refused.
+#[tokio::test]
+async fn planning_on_a_refused_or_unknown_new_issue_is_refused() {
+    let w = world(1).await;
+    w.github
+        .fail_next_writes(vec![GithubError::Unexpected("Issues are disabled".into())]);
+    w.engine
+        .execute(new_issue(NewIssuePlanning::default(), &[]))
+        .unwrap();
+    w.engine.advance(Attention::Focused).await;
+
+    assert!(matches!(
+        change(&w.engine, &["new-1"], status("Done")),
+        Err(ActionError::NotCreatedYet(_))
+    ));
+    assert!(matches!(
+        change(&w.engine, &["new-404"], status("Done")),
+        Err(ActionError::UnknownIssue(_))
+    ));
+}
+
+/// Status and effort conflicts say which part GitHub changed first.
+#[tokio::test]
+async fn a_status_or_effort_changed_on_github_first_says_which() {
+    for (mine, theirs, part) in [
+        (status("Done"), "status", "Status"),
+        (
+            PlanningChange::Effort(Some("High".into())),
+            "effort",
+            "Effort",
+        ),
+    ] {
+        let w = world(1).await;
+        w.clock.advance(30_000);
+        w.github
+            .fail_next_writes(vec![GithubError::Network("offline".into())]);
+        change(&w.engine, &["I_1"], mine).unwrap();
+        let mut remote = w.github.issue_by_id("I_1").unwrap();
+        if theirs == "status" {
+            remote.planning.status = Some(IssueStatus {
+                name: "In progress".into(),
+                category: StatusCategory::Started,
+            });
+        } else {
+            remote.planning.effort = Some("Low".into());
+        }
+        remote.updated_at = Timestamp(START.0 + 20_000).to_iso();
+        w.github.put_issue(remote);
+        w.engine.advance(Attention::Focused).await;
+        w.clock.advance(2_000);
+
+        w.engine.advance(Attention::Focused).await;
+
+        let write = shown(&w.engine, "I_1").unwrap().write;
+        assert!(
+            matches!(&write, Some(ItemWrite::Rejected { reason }) if reason.starts_with(part)),
+            "{part}: {write:?}"
+        );
+    }
+}
+
+/// The repository of a queued change left the chosen ones before it went out: its issue left
+/// the cache, and the change is still sent, with nothing to compare against.
+#[tokio::test]
+async fn a_change_whose_issue_left_the_cache_is_still_sent() {
+    let w = world(1).await;
+    change(&w.engine, &["I_1"], priority("Urgent")).unwrap();
+    w.engine
+        .set_sources(Sources {
+            repos: vec![],
+            projects: vec![],
+        })
+        .await
+        .unwrap();
+
+    w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(
+        w.github
+            .issue_by_id("I_1")
+            .unwrap()
+            .planning
+            .priority
+            .as_deref(),
+        Some("Urgent")
+    );
+    assert_eq!(queue_len(&w.engine), 0);
+}
+
+/// The owner dropped the field an issue still shows a value of: it cannot be cleared there, and
+/// the error says so.
+#[tokio::test]
+async fn clearing_a_value_of_a_field_the_owner_dropped_says_so() {
+    let w = world(1).await;
+    let mut bare = offers(&repo(), "a");
+    bare.priority = None;
+    bare.effort = None;
+    w.github.set_repo_planning(bare);
+    w.engine.refresh_now().await;
+    w.engine.advance(Attention::Focused).await;
+
+    let priority = change(&w.engine, &["I_1"], PlanningChange::Priority(None));
+    let effort = change(&w.engine, &["I_1"], PlanningChange::Effort(None));
+
+    assert_eq!(
+        priority.unwrap_err().to_string(),
+        "kuxyy/pard has no Priority field"
+    );
+    assert_eq!(
+        effort.unwrap_err().to_string(),
+        "kuxyy/pard has no Effort field"
+    );
+    assert_eq!(queue_len(&w.engine), 0);
+}

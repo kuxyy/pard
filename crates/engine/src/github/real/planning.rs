@@ -744,4 +744,174 @@ mod tests {
             "nothing picked sends no status: GitHub answers Backlog"
         );
     }
+
+    // ---- through the adapter, with scripted answers ----
+
+    use crate::github::{BatchIssueMutation, Github};
+
+    fn scripted(answers: &[String]) -> super::super::RealGithub {
+        let github = super::super::RealGithub::new("test".into());
+        *github.script.lock().unwrap() = Some(super::super::Script {
+            answers: answers.iter().cloned().collect(),
+            asked: Vec::new(),
+        });
+        github
+    }
+
+    fn asked(github: &super::super::RealGithub) -> Vec<serde_json::Value> {
+        github
+            .script
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .asked
+            .clone()
+    }
+
+    fn answer() -> String {
+        format!(r#"{{"data":{{"answer":{{"issue":{GRAPHQL_ISSUE}}}}}}}"#)
+    }
+
+    fn status_change() -> IssuePlanningChange {
+        IssuePlanningChange {
+            issue_id: "I_7".into(),
+            repo: repo(),
+            op: PlanningOp::Status {
+                status_id: "IS_kgAF".into(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_planning_write_is_one_request_and_answers_the_issue_with_its_planning() {
+        let github = scripted(&[answer()]);
+
+        let done = github.set_issue_planning(status_change()).await.unwrap();
+
+        assert_eq!(done.value.node_id, "I_7");
+        assert_eq!(done.value.planning.priority.as_deref(), Some("High"));
+        assert_eq!(done.usage, Usage::graphql(1));
+        assert_eq!(
+            asked(&github),
+            [serde_json::json!({ "ii": "I_7", "is": "IS_kgAF" })]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_definitions_of_the_chosen_repositories_are_one_request_and_none_is_free() {
+        let body = r#"{"data":{"r0":{"planningStatuses":{"nodes":[
+              {"id":"IS_kgAC","name":"Backlog","category":{"key":"backlog"}}]},
+            "issueFields":{"nodes":[]}},"rateLimit":{"cost":1}}}"#;
+        let github = scripted(&[body.to_string()]);
+
+        let nothing = github.list_planning(vec![]).await.unwrap();
+        assert_eq!((nothing.value, nothing.usage), (vec![], Usage::NONE));
+        assert!(asked(&github).is_empty(), "no repository, no request");
+
+        let read = github.list_planning(vec![repo()]).await.unwrap();
+        assert_eq!(read.value[0].statuses[0].name, "Backlog");
+        assert_eq!(read.usage, Usage::graphql(1));
+        assert_eq!(asked(&github).len(), 1);
+
+        let refused = github.list_planning(vec![repo()]).await;
+        assert!(refused.is_err(), "the script ran out: {refused:?}");
+    }
+
+    /// The labels of a new issue are resolved to ids first, and everything goes in the one
+    /// `createIssue`; with no labels there is no lookup.
+    #[tokio::test]
+    async fn a_create_resolves_its_labels_and_sends_everything_in_one_mutation() {
+        let repo_id = r#"{"data":{"repository":{"id":"R_1"},"rateLimit":{"cost":1}}}"#;
+        let catalog = r#"{"data":{"repository":{
+            "labels":{"pageInfo":{"hasNextPage":false,"endCursor":null},
+                "nodes":[{"id":"LA_1","name":"bug","color":"d73a4a"}]},
+            "assignableUsers":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}
+        },"rateLimit":{"cost":1}}}"#;
+        let github = scripted(&[repo_id.into(), catalog.into(), answer()]);
+        let new = NewIssue {
+            repo: repo(),
+            title: "T".into(),
+            body: String::new(),
+            picks: NewIssuePicks {
+                status_id: Some("IS_kgAE".into()),
+                labels: vec!["Bug".into()],
+                ..NewIssuePicks::default()
+            },
+        };
+
+        let created = github.create_issue(new.clone()).await.unwrap();
+
+        assert_eq!(created.value.node_id, "I_7");
+        assert_eq!(created.usage, Usage::graphql(3), "id, labels, create");
+        let sent = asked(&github);
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[2]["input"]["labelIds"], serde_json::json!(["LA_1"]));
+        assert_eq!(sent[2]["input"]["statusId"], "IS_kgAE");
+
+        // The repository id is remembered, and no labels means no catalog.
+        let again = scripted(&[repo_id.into(), answer(), answer()]);
+        again
+            .create_issue(NewIssue {
+                picks: NewIssuePicks::default(),
+                ..new.clone()
+            })
+            .await
+            .unwrap();
+        again
+            .create_issue(NewIssue {
+                picks: NewIssuePicks::default(),
+                ..new
+            })
+            .await
+            .unwrap();
+        assert_eq!(asked(&again).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_batch_of_planning_writes_resolves_nothing_and_answers_each_alias() {
+        let body = format!(
+            r#"{{"data":{{"m0":{{"issue":{GRAPHQL_ISSUE}}},"m1":{{"issue":null}},"m2":5}}}}"#
+        );
+        let github = scripted(&[body]);
+        let change = |n: u32| {
+            BatchIssueMutation::SetPlanning(IssuePlanningChange {
+                issue_id: format!("I_{n}"),
+                ..status_change()
+            })
+        };
+
+        let done = github
+            .batch_issue_writes(vec![change(1), change(2), change(3)])
+            .await
+            .unwrap();
+
+        assert_eq!(asked(&github).len(), 1, "one request, no lookups");
+        assert_eq!(
+            done.value[0].as_ref().unwrap().planning.priority.as_deref(),
+            Some("High")
+        );
+        assert!(
+            matches!(&done.value[1], Err(GithubError::Unexpected(m)) if m.contains("came back empty")),
+            "{:?}",
+            done.value[1]
+        );
+        assert!(
+            matches!(&done.value[2], Err(GithubError::Unexpected(_))),
+            "{:?}",
+            done.value[2]
+        );
+    }
+
+    #[test]
+    fn a_definition_of_a_shape_this_build_does_not_know_is_refused_by_repository() {
+        let body = r#"{"data":{"r0":{"planningStatuses":5},"rateLimit":{"cost":1}}}"#;
+
+        let refused = parse_definitions(body, &[repo()]);
+
+        assert!(
+            matches!(&refused, Err(GithubError::Unexpected(m)) if m.starts_with("planning of kuxyy/pard")),
+            "{refused:?}"
+        );
+    }
 }

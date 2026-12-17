@@ -372,3 +372,101 @@ async fn the_definitions_survive_a_restart_without_another_read() {
     assert_eq!(planning.len(), 2);
     assert_eq!(definitions_reads(&github), 1);
 }
+
+/// A Project item's issue comes without planning (the Project answer does not carry it): what
+/// the issues Reader stored must not be erased by it.
+#[tokio::test]
+async fn a_project_read_does_not_erase_the_planning_of_its_issue() {
+    use crate::github::fake::scenario::{project, project_item, single_select};
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    let clock = Arc::new(FakeClock::at(START));
+    github.set_clock(clock.clone());
+    let repo = crate::github::fake::scenario::repo();
+    github.set_repo_planning(offers(&repo));
+    let mut planned = crate::github::fake::scenario::issue(1, 0);
+    planned.planning.priority = Some("High".into());
+    github.put_issue(planned);
+    // Issue 2 is in a repository that is not chosen: only the Project shows it.
+    let mut elsewhere = crate::github::fake::scenario::issue(2, 0);
+    elsewhere.repo = RepoRef::new("other", "place");
+    elsewhere.planning.priority = Some("Low".into());
+    github.put_issue(elsewhere);
+    github.put_project(project(
+        "P",
+        "Roadmap",
+        vec![single_select("Status", &["Todo"])],
+    ));
+    github.put_project_item(project_item("P", 1, "Todo", 0));
+    github.put_project_item(project_item("P", 2, "Todo", 0));
+    let engine = open_engine(&dir, &github, &clock);
+    engine
+        .set_sources(Sources {
+            repos: vec![repo],
+            projects: vec!["P".into()],
+        })
+        .await
+        .unwrap();
+
+    let first = engine.advance(Attention::Focused).await;
+
+    assert_eq!(first.failed, []);
+    assert_eq!(
+        issue(&engine, "I_1").planning.priority.as_deref(),
+        Some("High"),
+        "the Project's copy did not erase it"
+    );
+    let shown = issue(&engine, "I_2");
+    assert_eq!(shown.repo.full_name(), "other/place");
+    assert_eq!(
+        shown.planning,
+        Default::default(),
+        "an issue only the Project shows has none"
+    );
+}
+
+/// What the status line says while a read of the definitions fails, for one repository and for
+/// several.
+#[tokio::test]
+async fn a_failing_definitions_read_is_named_for_people() {
+    for (repos, said) in [
+        (1, "planning options of acme/r0"),
+        (3, "planning options of 3 repositories"),
+    ] {
+        let w = world(repos, 1).await;
+        w.github.fail_reads_of(
+            &repo_n(0),
+            Some(crate::github::GithubError::Network("offline".into())),
+        );
+        w.engine.refresh_now().await;
+
+        let advanced = w.engine.advance(Attention::Focused).await;
+
+        let named: Vec<&str> = advanced.failed.iter().map(|f| f.what.as_str()).collect();
+        assert!(named.contains(&said), "{named:?}");
+    }
+}
+
+/// A stored definition this build cannot read is an error the caller sees, not a panic or a
+/// silently empty list.
+#[tokio::test]
+async fn a_damaged_stored_definition_is_an_error() {
+    let w = world(1, 1).await;
+    w.engine
+        .storage
+        .cache
+        .call(|c| c.execute("UPDATE repo_planning SET definition = '{not json'", []))
+        .unwrap();
+
+    assert!(w.engine.snapshot().is_err());
+}
+
+#[tokio::test]
+async fn an_issue_nobody_has_asks_for_nothing() {
+    let w = world(1, 1).await;
+
+    let unknown =
+        crate::replica::planning::any_unknown(&w.engine.storage.cache, vec!["I_404".into()]);
+
+    assert_eq!(unknown.unwrap(), false);
+}

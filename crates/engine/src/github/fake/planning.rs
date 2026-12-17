@@ -272,3 +272,205 @@ impl FakeGithub {
         Ok(Metered { value, usage })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::clock::{FakeClock, Timestamp};
+    use crate::github::fake::scenario::{issue, repo};
+    use crate::github::{FieldChoice, Github};
+
+    /// kuxyy/pard with issue 1, the default statuses and a Priority field.
+    fn github() -> FakeGithub {
+        let github = FakeGithub::signed_in("octo");
+        github.set_clock(Arc::new(FakeClock::at(Timestamp(1_796_774_400_000))));
+        let mut offered = RepoPlanning {
+            repo: repo(),
+            statuses: default_statuses(),
+            priority: None,
+            effort: None,
+        };
+        offered.priority = Some(crate::planning::PlanningField {
+            id: "F_p".into(),
+            options: vec![crate::planning::PlanningOption {
+                id: "O_p".into(),
+                name: "High".into(),
+                color: "RED".into(),
+            }],
+        });
+        github.set_repo_planning(offered);
+        github.put_issue(issue(1, 0));
+        github
+    }
+
+    fn change(op: PlanningOp) -> IssuePlanningChange {
+        IssuePlanningChange {
+            issue_id: "I_1".into(),
+            repo: repo(),
+            op,
+        }
+    }
+
+    fn picks() -> NewIssuePicks {
+        NewIssuePicks::default()
+    }
+
+    fn new_issue(picks: NewIssuePicks) -> crate::github::NewIssue {
+        crate::github::NewIssue {
+            repo: repo(),
+            title: "T".into(),
+            body: String::new(),
+            picks,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_write_naming_something_github_does_not_have_is_not_found() {
+        let github = github();
+        let write = |op| github.set_issue_planning(change(op));
+        let not_found = |what: Result<_, GithubError>, text: &str| {
+            assert_eq!(what.err(), Some(GithubError::NotFound(text.into())));
+        };
+
+        not_found(
+            write(PlanningOp::Status {
+                status_id: "IS_nope".into(),
+            })
+            .await,
+            "status IS_nope",
+        );
+        not_found(
+            write(PlanningOp::Field {
+                field_id: "F_nope".into(),
+                option_id: None,
+            })
+            .await,
+            "issue field F_nope",
+        );
+        not_found(
+            write(PlanningOp::Field {
+                field_id: "F_p".into(),
+                option_id: Some("O_nope".into()),
+            })
+            .await,
+            "option O_nope",
+        );
+        not_found(
+            write(PlanningOp::Milestone {
+                milestone_id: Some("M_nope".into()),
+            })
+            .await,
+            "milestone M_nope",
+        );
+        let elsewhere = IssuePlanningChange {
+            repo: RepoRef::new("other", "place"),
+            ..change(PlanningOp::Milestone { milestone_id: None })
+        };
+        not_found(github.set_issue_planning(elsewhere).await, "other/place");
+        let nobody = IssuePlanningChange {
+            issue_id: "I_404".into(),
+            ..change(PlanningOp::Milestone { milestone_id: None })
+        };
+        not_found(github.set_issue_planning(nobody).await, "I_404");
+    }
+
+    #[tokio::test]
+    async fn a_create_naming_something_github_does_not_have_is_not_found() {
+        let github = github();
+
+        let status = github
+            .create_issue(new_issue(NewIssuePicks {
+                status_id: Some("IS_nope".into()),
+                ..picks()
+            }))
+            .await;
+        let field = github
+            .create_issue(new_issue(NewIssuePicks {
+                fields: vec![FieldChoice {
+                    field_id: "F_nope".into(),
+                    option_id: "O".into(),
+                }],
+                ..picks()
+            }))
+            .await;
+        let milestone = github
+            .create_issue(new_issue(NewIssuePicks {
+                milestone_id: Some("M_nope".into()),
+                ..picks()
+            }))
+            .await;
+        github.put_repo_labels(
+            repo(),
+            vec![crate::model::Label {
+                name: "bug".into(),
+                color: "d73a4a".into(),
+            }],
+        );
+        let label = github
+            .create_issue(new_issue(NewIssuePicks {
+                labels: vec!["ghost".into()],
+                ..picks()
+            }))
+            .await;
+
+        assert_eq!(status.err(), Some(GithubError::NotFound("status".into())));
+        assert_eq!(
+            field.err(),
+            Some(GithubError::NotFound("issue field F_nope".into()))
+        );
+        assert_eq!(
+            milestone.err(),
+            Some(GithubError::NotFound("milestone M_nope".into()))
+        );
+        assert_eq!(
+            label.err(),
+            Some(GithubError::NotFound("label ghost in kuxyy/pard".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_create_in_a_repository_github_does_not_have_is_not_found() {
+        let github = github();
+        let gone = crate::github::NewIssue {
+            repo: RepoRef::new("other", "place"),
+            ..new_issue(picks())
+        };
+
+        let answer = github.create_issue(gone).await;
+
+        assert_eq!(
+            answer.err(),
+            Some(GithubError::NotFound("other/place".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_definitions_query_is_free_a_failing_one_fails_whole_and_hidden_repos_are_left_out()
+     {
+        let github = github();
+
+        let none = github.list_planning(vec![]).await.unwrap();
+        assert_eq!((none.value, none.usage), (vec![], Usage::NONE));
+
+        github.fail_reads_of(&repo(), Some(GithubError::Network("offline".into())));
+        let failed = github.list_planning(vec![repo()]).await;
+        assert_eq!(failed.err(), Some(GithubError::Network("offline".into())));
+
+        github.fail_reads_of(&repo(), None);
+        let hidden = RepoRef::new("kuxyy", "hidden");
+        github.put_repo(hidden.clone());
+        github.hide_planning(&hidden);
+        let answered = github
+            .list_planning(vec![repo(), hidden, RepoRef::new("no", "such")])
+            .await
+            .unwrap();
+        assert_eq!(
+            answered.value.len(),
+            1,
+            "hidden and unknown repos are left out"
+        );
+        assert_eq!(answered.usage, Usage::graphql(1));
+    }
+}

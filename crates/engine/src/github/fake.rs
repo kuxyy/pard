@@ -1391,11 +1391,10 @@ impl Github for FakeGithub {
             };
             let mut issue = issue;
             state.apply_picks(&mut issue, &new.picks)?;
-            let repo = state
-                .repos
-                .get_mut(&new.repo)
-                .ok_or_else(|| GithubError::NotFound(new.repo.full_name()))?;
-            repo.issues.insert(number, issue.clone());
+            // The repository was found above; the lookup again is for the borrow.
+            if let Some(repo) = state.repos.get_mut(&new.repo) {
+                repo.issues.insert(number, issue.clone());
+            }
             let at = crate::clock::Timestamp(at.0 - state.clock_behind_ms);
             state.created.insert(issue.node_id.clone(), (at, login));
             state.answer(issue)
@@ -2846,6 +2845,12 @@ impl FakeGithub {
                     .flat_map(|repo| repo.issues.values())
                     .find(|issue| issue.node_id == id)
                     .cloned()
+                    // The Project's `content` carries no status, field values or milestone
+                    // (api-proof.md › Native issue planning): the issues Reader has them.
+                    .map(|issue| RemoteIssue {
+                        planning: Default::default(),
+                        ..issue
+                    })
             })
             .collect();
         Some(ProjectItemsPage {
