@@ -292,10 +292,12 @@ mod tests {
     }
 
     fn doc() -> Doc {
-        let mut doc = Doc::default();
-        doc.order = Order {
-            updated_at: 5,
-            ids: vec!["pp_b".to_string(), "pp_a".to_string()],
+        let mut doc = Doc {
+            order: Order {
+                updated_at: 5,
+                ids: vec!["pp_b".to_string(), "pp_a".to_string()],
+            },
+            ..Doc::default()
         };
         for p in [project("pp_b", "Second"), project("pp_a", "First")] {
             doc.projects.insert(p.id.clone(), p);
@@ -359,6 +361,8 @@ mod tests {
                 r#"{{"id":"pp_3","name":"{long}","icon":"Cube","sources":[{{"repo":"a/b","label":null}}],"updated_at":1}}"#
             ),
             r#"{"id":"pp_4","name":"Fine","icon":"Cube","sources":[{"repo":"nobody","label":null}],"updated_at":1}"#.to_string(),
+            r#"{"id":"pp_6","name":"Fine","icon":"Cube","sources":[{"repo":"/api","label":null}],"updated_at":1}"#.to_string(),
+            r#"{"id":"pp_7","name":"Fine","icon":"Cube","sources":[{"repo":"a/b/c","label":null}],"updated_at":1}"#.to_string(),
             r#"{"id":"pp_5","name":"Fine","icon":"Cube","updated_at":1}"#.to_string(),
         ];
         for entry in &broken {

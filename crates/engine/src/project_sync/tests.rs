@@ -418,6 +418,36 @@ async fn the_spend_of_turning_it_on_counts_against_the_budget() {
     assert_eq!(a.engine.spent_last_hour().await.rest_requests, 2);
 }
 
+#[tokio::test]
+async fn a_create_while_signed_out_is_refused_as_a_github_error() {
+    let github = Arc::new(FakeGithub::default());
+    let a = Computer::new(&github, "a").await;
+    let error = a
+        .engine
+        .enable_project_sync(SyncTarget::Create)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "github");
+    assert!(matches!(
+        error,
+        ProjectSyncError::Github(GithubError::Unauthorized)
+    ));
+    assert_eq!(a.sync().status, ProjectSyncStatus::Off);
+}
+
+#[test]
+fn a_viewer_error_keeps_its_kind() {
+    use crate::ViewerError;
+    assert!(matches!(
+        ProjectSyncError::from(ViewerError::Github(GithubError::Unauthorized)),
+        ProjectSyncError::Github(GithubError::Unauthorized)
+    ));
+    assert!(matches!(
+        ProjectSyncError::from(ViewerError::Db(crate::DbError::WriterGone("state"))),
+        ProjectSyncError::Storage(_)
+    ));
+}
+
 #[test]
 fn every_refusal_has_a_code() {
     let codes = [
@@ -954,19 +984,22 @@ async fn a_read_waits_while_the_budget_holds_the_rest_limit() {
         used: 5_000,
         reset_at: Timestamp(a.now() + 30 * MINUTE),
     });
+    // The other readers see the reading first; the projects file is held with them.
     a.clock.advance(MINUTE + SECOND);
-    let since = github.calls_len();
-    // The reading is seen with the next answer; read once, then it is held.
     a.advance().await;
-    a.clock.advance(MINUTE + SECOND);
-    let held = a.advance().await;
-    assert!(held.next_wake.0 >= a.now());
-    let after_held = github.count_calls_since(since, |c| c == "read_file");
+    let since = github.calls_len();
     a.clock.advance(MINUTE + SECOND);
     a.advance().await;
     assert_eq!(
-        github.count_calls_since(since, |c| c == "read_file"),
-        after_held
+        file_calls_since(&github, since),
+        0,
+        "held until the limit resets"
+    );
+    a.clock.advance(31 * MINUTE);
+    a.advance().await;
+    assert!(
+        file_calls_since(&github, since) >= 1,
+        "and read again after it"
     );
 }
 
@@ -1219,6 +1252,10 @@ async fn a_repository_made_public_stops_the_sync_and_nothing_is_written() {
     assert!(reason.contains("octo/pard-data is public"), "{reason}");
     assert!(reason.contains("only in a private repository"), "{reason}");
     assert_eq!(a.names().len(), 2, "local projects stay");
+    // Still public a minute later: still stopped, still nothing written.
+    a.minute().await;
+    assert_eq!(commits(&github), before);
+    assert!(a.reason().unwrap().contains("is public"));
     // Made private again, it goes on from where it was.
     github.set_file_repo_private(&data(), true);
     a.minute().await;
@@ -1279,6 +1316,11 @@ async fn a_higher_version_is_never_overwritten_and_local_projects_stay() {
     assert_eq!(commits(&github), 1);
     assert_eq!(a.names(), ["Mine"]);
     assert!(a.reason().unwrap().contains("newer pard"));
+    // A change made now is not sent either, though no read is due.
+    a.make("Made later");
+    a.clock.advance(3 * SECOND);
+    a.advance().await;
+    assert_eq!(file(&github), newer);
     // Its `ETag` is kept, so looking again is free.
     let since = github.calls_len();
     a.minute().await;
@@ -1375,4 +1417,72 @@ async fn a_file_somebody_formatted_differently_is_not_rewritten_for_nothing() {
     assert_eq!(a.names(), ["Compact"]);
     assert_eq!(file(&github), compact);
     assert_eq!(commits(&github), 1);
+}
+
+#[tokio::test]
+async fn an_access_check_that_gets_no_answer_writes_nothing_and_is_tried_at_the_next_interval() {
+    let (github, a, _b) = pair().await;
+    a.make("One");
+    converge(&[&a]).await;
+    let before = commits(&github);
+    a.make("Two");
+    a.clock.advance(MINUTE + SECOND);
+    github.fail_access_checks(Some(GithubError::Network("down".into())));
+    let advanced = a.advance().await;
+    assert_eq!(sync_failures(&advanced), 1);
+    assert_eq!(commits(&github), before, "it did not write blind");
+    github.fail_access_checks(None);
+    assert!(
+        matches!(a.sync().status, ProjectSyncStatus::InStep { .. }),
+        "a network failure does not change the status"
+    );
+    a.minute().await;
+    assert_eq!(commits(&github), before + 1);
+    assert!(file(&github).contains("Two"));
+}
+
+#[tokio::test]
+async fn a_broken_state_database_is_reported_and_nothing_is_written() {
+    let (github, a, _b) = pair().await;
+    a.make("One");
+    converge(&[&a]).await;
+    let before = commits(&github);
+    a.engine
+        .storage
+        .state
+        .call(|c| c.execute_batch("DROP TABLE project_sync"))
+        .unwrap();
+    a.make("Two");
+    let advanced = a.minute().await;
+    assert_eq!(sync_failures(&advanced), 1);
+    assert_eq!(commits(&github), before);
+}
+
+#[tokio::test]
+async fn writes_wait_for_the_budgets_share_of_writes_and_none_is_lost() {
+    let (github, a, b) = pair().await;
+    a.make("Start");
+    converge(&[&a, &b]).await;
+    let before = commits(&github);
+    // Other writes of the app already filled the minute.
+    {
+        let mut scheduler = a.engine.scheduler.lock().await;
+        for _ in 0..40 {
+            scheduler.budget_mut().record_write(Timestamp(a.now()));
+        }
+    }
+    a.make("Waits");
+    a.clock.advance(3 * SECOND);
+    a.advance().await;
+    assert_eq!(commits(&github), before, "the minute's share is spent");
+    a.clock.advance(MINUTE);
+    a.advance().await;
+    assert_eq!(
+        commits(&github),
+        before + 1,
+        "and it goes when the minute frees"
+    );
+    converge(&[&a, &b]).await;
+    assert_eq!(a.projects(), b.projects());
+    assert_eq!(b.names().len(), 2);
 }

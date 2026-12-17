@@ -286,6 +286,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_created_repository_whose_answer_is_not_json_is_an_unexpected_answer() {
+        let error = parse_created_repository(&answer(StatusCode::CREATED, "<html>"), "pard-data")
+            .unwrap_err();
+        assert!(
+            matches!(&error, GithubError::Unexpected(m) if m.contains("invalid repository JSON")),
+            "{error:?}"
+        );
+    }
+
     fn repo() -> RepoRef {
         RepoRef::new("kuxyy", "pard-data")
     }

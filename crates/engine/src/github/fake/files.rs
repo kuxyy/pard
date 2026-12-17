@@ -45,6 +45,8 @@ pub(super) struct FakeFiles {
     blobs: u64,
     /// Every call of the next writes fails with this error until cleared.
     failing: Option<GithubError>,
+    /// Repository access checks fail with this, whatever else works.
+    failing_access: Option<GithubError>,
     /// The next this many creates are carried out, but their answer is lost.
     lost_creates: usize,
     /// Every repository create is refused with this error until cleared.
@@ -170,6 +172,12 @@ impl FakeGithub {
         self.lock().files.failing = error;
     }
 
+    /// Every repository access check fails with `error`, while reads and writes of files work,
+    /// or the checks work again with `None`.
+    pub fn fail_access_checks(&self, error: Option<GithubError>) {
+        self.lock().files.failing_access = error;
+    }
+
     /// The next `count` repository creates are carried out, but their answer is lost.
     pub fn lose_next_repository_answers(&self, count: usize) {
         self.lock().files.lost_creates = count;
@@ -237,6 +245,10 @@ impl FakeGithub {
             self.require_signed_in()?;
             self.files_failure("repository_access")?;
             let mut s = self.lock();
+            if let Some(error) = s.files.failing_access.clone() {
+                s.calls.push(("repository_access", Usage::NONE));
+                return Err(error);
+            }
             // GitHub counts a `404` too.
             s.calls.push(("repository_access", Usage::rest(1)));
             let found = s.files.repos.get(&FakeFiles::key(&repo)).cloned();
@@ -568,6 +580,32 @@ mod tests {
         assert!(futures_lite_block(fake.read_file(query)).is_err());
         fake.fail_file_calls(None);
         assert!(matches!(read(&fake, None).value, FileRead::Found { .. }));
+    }
+
+    #[test]
+    fn changing_a_repository_that_is_not_there_changes_nothing() {
+        let fake = FakeGithub::signed_in("octo");
+        fake.set_file_repo_private(&data(), false);
+        fake.set_file_repo_writable(&data(), false);
+        fake.delete_file_repo(&data());
+        assert_eq!(fake.repo_file(&data(), "projects.json"), None);
+        assert_eq!(fake.file_commits(&data(), "projects.json"), 0);
+    }
+
+    #[test]
+    fn a_failing_access_check_fails_only_the_check() {
+        let fake = FakeGithub::signed_in("octo");
+        fake.put_file_repo(data(), true);
+        fake.fail_access_checks(Some(GithubError::Network("down".into())));
+        assert!(futures_lite_block(fake.repository_access(data())).is_err());
+        let query = FileQuery {
+            repo: data(),
+            path: "projects.json".to_string(),
+            etag: None,
+        };
+        assert!(futures_lite_block(fake.read_file(query)).is_ok());
+        fake.fail_access_checks(None);
+        assert!(futures_lite_block(fake.repository_access(data())).is_ok());
     }
 
     #[test]
