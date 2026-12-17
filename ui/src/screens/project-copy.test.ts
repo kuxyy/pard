@@ -97,6 +97,7 @@ test("the button counts the issues, in the singular too, and says when there is 
   assert.equal(copyLabel(42), "Copy to 42 issues");
   assert.equal(copyLabel(1), "Copy to 1 issue");
   assert.equal(copyLabel(0), "Nothing to copy");
+  assert.equal(copyLabel(null), "Copy");
   assert.equal(doneText(42), "Copying to 42 issues. They show in the list right away.");
   assert.equal(doneText(1), "Copying to 1 issue. It shows in the list right away.");
 });

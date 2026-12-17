@@ -87,8 +87,9 @@ export function kindLines(plan: PlanningCopyPlanView, picks: Picks): KindLine[] 
   });
 }
 
-export const copyLabel = (issues: number): string =>
-  issues === 0 ? "Nothing to copy" : `Copy to ${plural(issues, "issue", "issues")}`;
+/** The primary button's words; `null`: nothing has been read yet. */
+export const copyLabel = (issues: number | null): string =>
+  issues === null ? "Copy" : issues === 0 ? "Nothing to copy" : `Copy to ${plural(issues, "issue", "issues")}`;
 
 export const doneText = (issues: number): string =>
   `Copying to ${plural(issues, "issue", "issues")}. ${issues === 1 ? "It shows" : "They show"} in the list right away.`;

@@ -41,11 +41,13 @@ export function ProjectCopyDialog({ copy, planning, onOpenSources }: Props) {
   const root = useRef<HTMLElement>(null);
 
   const projectCount = step.name === "pick" ? step.projects.length : 0;
-  // The first control of each step.
+  const read = copy.preview !== null;
+  // The first control of each step; Cancel until there is one, so Esc works from the start.
   useLayoutEffect(() => {
-    const first = root.current?.querySelector<HTMLElement>("[data-first], button.project-copy-select");
-    first?.focus();
-  }, [step.name, projectCount]);
+    const dialog = root.current;
+    const first = dialog?.querySelector<HTMLElement>("[data-first], button.project-copy-select");
+    (first ?? dialog?.querySelector<HTMLElement>("[data-cancel]"))?.focus();
+  }, [step.name, projectCount, read]);
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.defaultPrevented) return;
@@ -119,14 +121,13 @@ function Primary({ copy }: { copy: ProjectCopy }) {
       </button>
     );
   }
-  if (step.name !== "pick") return null;
-  const issues = copy.preview?.plan.issues_changed ?? 0;
-  const none = issues === 0;
+  if (step.name !== "pick" || step.projects.length === 0) return null;
+  const issues = copy.preview?.plan.issues_changed ?? null;
   return (
     <button
       type="button"
       className="button primary"
-      disabled={none || copy.copying || copy.preview?.current !== true}
+      disabled={issues === 0 || issues === null || copy.copying || copy.preview?.current !== true}
       aria-busy={copy.copying || undefined}
       onClick={copy.copy}
     >
@@ -169,6 +170,11 @@ function Pick({ copy, planning, onOpenSources }: Props) {
         <p className="problem project-copy-note" role="alert">
           {problem}
         </p>
+      )}
+      {copy.readFailed && (
+        <button type="button" className="button secondary project-copy-retry" onClick={copy.retry}>
+          Try again
+        </button>
       )}
       {copy.picked !== null && preview === null && problem === null && (
         <p className="secondary project-copy-note" role="status">

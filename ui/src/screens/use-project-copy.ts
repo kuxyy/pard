@@ -10,7 +10,7 @@ import {
   type DeviceCodeView,
   type PlanningCopyPlanView,
 } from "../ipc/bindings.ts";
-import { problemText, useEvent } from "../ipc/use-event.ts";
+import { useEvent } from "../ipc/use-event.ts";
 import { parseRefusal } from "./project-editor.ts";
 import {
   initialPicks,
@@ -49,6 +49,8 @@ export function useProjectCopy() {
   // Why the preview or the copy was refused, for the dialog to say.
   const [problem, setProblem] = useState<string | null>(null);
   const [copying, setCopying] = useState(false);
+  // The last question failed: the numbers on screen are old, and only asking again helps.
+  const [readFailed, setReadFailed] = useState(false);
   // Where the focus returns when the dialog closes.
   const opener = useRef<HTMLElement | null>(null);
   // The question that counts: an answer to an older one is dropped.
@@ -68,7 +70,7 @@ export function useProjectCopy() {
           if (only !== undefined) choose(only.id, initialPicks());
         }
       },
-      (e: unknown) => setStep({ name: "failed", message: problemText(e) }),
+      (e: unknown) => setStep({ name: "failed", message: parseRefusal(e).message }),
     );
   };
 
@@ -78,6 +80,7 @@ export function useProjectCopy() {
     const refresh = !read.current.has(id);
     read.current.add(id);
     setProblem(null);
+    setReadFailed(false);
     setPreview((p) => (p === null ? null : { ...p, current: false }));
     commands.previewPlanningCopy(id, choicesOf(with_), refresh).then(
       (plan) => {
@@ -92,7 +95,7 @@ export function useProjectCopy() {
         const refusal = parseRefusal(e);
         if (refusal.code === "needs-permission") setStep({ name: "permission", problem: null });
         else {
-          setPreview((p) => (p === null ? null : { ...p, current: false }));
+          setReadFailed(true);
           setProblem(refusal.message);
         }
       },
@@ -116,6 +119,7 @@ export function useProjectCopy() {
     setPreview(null);
     setUnmatched([]);
     setProblem(null);
+    setReadFailed(false);
     setCopying(false);
     setOpen(true);
     load();
@@ -151,6 +155,7 @@ export function useProjectCopy() {
     preview,
     unmatched,
     problem,
+    readFailed,
     copying,
     show,
     hide,
@@ -160,7 +165,7 @@ export function useProjectCopy() {
       setStep({ name: "permission", problem: null });
       commands.allowProjectAccess().then(
         (code) => setStep({ name: "code", code }),
-        (e: unknown) => setStep({ name: "permission", problem: problemText(e) }),
+        (e: unknown) => setStep({ name: "permission", problem: parseRefusal(e).message }),
       );
     },
     toggle: (kind: Kind) => change(toggled(picks, kind)),

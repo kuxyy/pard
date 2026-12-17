@@ -101,7 +101,7 @@
   overflow-wrap: anywhere;
 }
 
-.project-copy-native {
+.project-copy-status > .project-copy-native {
   flex: none;
   width: 170px;
   height: var(--size-field);
