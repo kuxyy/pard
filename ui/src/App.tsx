@@ -10,7 +10,7 @@ import { Sources } from "./screens/Sources.tsx";
 import { Main, type SyncFeed } from "./screens/Main.tsx";
 import { AppShell } from "./screens/AppShell.tsx";
 import { activePage } from "./screens/app-shell.ts";
-import { ALL_ISSUES, openScope, scopeFor, type Scope } from "./screens/scope.ts";
+import { openScope, scopeFor, type Scope } from "./screens/scope.ts";
 import { unreadCount } from "./screens/inbox.ts";
 import { Inbox } from "./screens/Inbox.tsx";
 import type { ReleaseFocus } from "./screens/releases.ts";
@@ -18,9 +18,8 @@ import { Actions } from "./screens/Actions.tsx";
 import type { RunFocus } from "./screens/actions.ts";
 import { isEmpty } from "./screens/sources-list.ts";
 import { ConfirmDeleteProject, ProjectEditor } from "./screens/ProjectEditor.tsx";
-import { parseRefusal } from "./screens/project-editor.ts";
-import { focusAfterDelete, movedProject, unfiledOpenCount, withOrder, withoutProject, withProject } from "./screens/sidebar-projects.ts";
-import type { PardProject } from "./screens/project-sources.ts";
+import { unfiledOpenCount } from "./screens/sidebar-projects.ts";
+import { useProjects } from "./screens/use-projects.ts";
 import { useStore } from "./store/use-store.ts";
 import { followKey, issueById, issueByKey, issueKey } from "./store/store.ts";
 import { PullRequests } from "./screens/PullRequests.tsx";
@@ -259,64 +258,15 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     jump(board ? "board" : "issues");
   };
 
-  // Pard projects (ADR-0013): the editor, the question before a delete, and the order. Changes
-  // show at once; the engine's `changed` brings the list back as it really is.
-  const [editor, setEditor] = useState<{ id: string | null } | null>(null);
-  const [deleting, setDeleting] = useState<string | null>(null);
-  const [projectNote, setProjectNote] = useState<string | null>(null);
-  const modal = editor !== null || deleting !== null;
-  const projectIds = pardProjects.map((p) => p.id);
-  const newProject = () => {
-    setProjectNote(null);
-    setEditor({ id: null });
-  };
-  const editProject = (id: string) => {
-    setProjectNote(null);
-    setEditor({ id });
-  };
-  const askDelete = (id: string) => {
-    setProjectNote(null);
-    setDeleting(id);
-  };
-  const projectSaved = (saved: PardProject, created: boolean) => {
-    setEditor(null);
-    store.edit((s) => ({ ...s, pardProjects: withProject(s.pardProjects, saved) }))();
-    if (created) openScopeIssues({ kind: "project", id: saved.id });
-  };
-  const reorderProjects = (order: string[]) => {
-    setProjectNote(null);
-    const engineHasIt = store.edit((s) => ({ ...s, pardProjects: withOrder(s.pardProjects, order) }));
-    commands.reorderPardProjects(order).then(
-      () => engineHasIt(),
-      (e: unknown) => {
-        engineHasIt();
-        store.refresh("PardProjects", order);
-        setProjectNote(parseRefusal(e).message);
-      },
-    );
-  };
-  const moveProject = (id: string, by: "up" | "down") => {
-    const order = movedProject(projectIds, id, by);
-    if (order !== null) reorderProjects(order);
-  };
-  const deleteProject = (id: string) => {
-    setDeleting(null);
-    // The open scope vanishes with its project: All issues, even when it was only the default one.
-    if (scope.kind === "project" && scope.id === id) setPickedScope(ALL_ISSUES);
-    const neighbour = focusAfterDelete(projectIds, id);
-    const engineHasIt = store.edit((s) => ({ ...s, pardProjects: withoutProject(s.pardProjects, id) }));
-    commands.deletePardProject(id).then(
-      () => engineHasIt(),
-      (e: unknown) => {
-        engineHasIt();
-        store.refresh("PardProjects", [id]);
-        setProjectNote(parseRefusal(e).message);
-      },
-    );
-    const entry = neighbour === null ? "all" : `project:${neighbour}`;
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(`.sidebar [data-entry="${entry}"]`)?.focus());
-  };
-  const projectCommands = { onNewProject: newProject, onEditProject: editProject, onDeleteProject: askDelete };
+  // Pard projects (ADR-0013): the editor, the delete question and the order live in one hook.
+  const projects = useProjects({
+    store,
+    scope,
+    pickScope: setPickedScope,
+    openProject: (id) => openScopeIssues({ kind: "project", id }),
+    openSources: () => jump("sources"),
+  });
+  const { modal } = projects;
   useGoKeys(
     !appearanceOpen && !modal && (screen.name === "main" || screen.name === "sources" || screen.name === "actions"),
     jump,
@@ -355,8 +305,6 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     // Once the list is up and has the keys, so closing the palette gives them back to it.
     requestAnimationFrame(() => setPalette(true));
   };
-  const editedProject = editor?.id == null ? null : (pardProjects.find((p) => p.id === editor.id) ?? null);
-  const deletedProject = deleting === null ? undefined : pardProjects.find((p) => p.id === deleting);
   const shell = (page: ReactNode) => (
     <>
     <AppShell
@@ -366,18 +314,18 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       appearanceOpen={appearanceOpen}
       unread={unread}
       busy={(screen.name === "main" && busy) || modal}
+      locked={modal}
       sources={screen.current}
       projects={pardProjects}
       unfiled={unfiled}
-      reorderNote={projectNote}
-      onNewProject={newProject}
-      onEditProject={editProject}
-      onMoveProject={moveProject}
-      onReorderProjects={reorderProjects}
-      onDeleteProject={askDelete}
+      reorderNote={projects.note}
+      onNewProject={projects.newProject}
+      onEditProject={projects.editProject}
+      onMoveProject={projects.move}
+      onReorderProjects={projects.reorder}
+      onDeleteProject={projects.askDelete}
       store={store}
       feed={feed}
-      notice={null}
       onJump={jump}
       onCommands={openCommands}
       onAppearance={openAppearance}
@@ -385,24 +333,21 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     >
       {page}
     </AppShell>
-    {editor !== null && (editor.id === null || editedProject !== null) && (
+    {projects.editor !== null && (
       <ProjectEditor
-        project={editedProject}
+        project={projects.editor.project}
         chosen={chosenRepos}
         issues={[...store.store.issues.values()]}
-        onSaved={projectSaved}
-        onClose={() => setEditor(null)}
-        onOpenSources={() => {
-          setEditor(null);
-          jump("sources");
-        }}
+        onSaved={projects.saved}
+        onClose={projects.closeEditor}
+        onOpenSources={projects.editorToSources}
       />
     )}
-    {deletedProject !== undefined && (
+    {projects.deleting !== null && (
       <ConfirmDeleteProject
-        name={deletedProject.name}
-        onDelete={() => deleteProject(deletedProject.id)}
-        onCancel={() => setDeleting(null)}
+        name={projects.deleting.name}
+        onDelete={projects.confirmDelete}
+        onCancel={projects.cancelDelete}
       />
     )}
     </>
@@ -436,7 +381,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
               onGoToBoard: isEmpty(screen.current) ? undefined : () => jump("board"),
               onGoToReleases: isEmpty(screen.current) ? undefined : () => jump("releases"),
               onOpenScope: isEmpty(screen.current) ? undefined : openScopeIssues,
-              ...projectCommands,
+              ...projects.commands,
               onSyncNow: isEmpty(screen.current) ? undefined : () => void syncNow.run(),
               onSetPriorityIcons: changePriorityIcons,
               onChangeTheme: openAppearance,
@@ -536,7 +481,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           projects={pardProjects}
           unfiled={unfiled > 0}
           keysOff={modal}
-          projectCommands={projectCommands}
+          projectCommands={projects.commands}
           openIssue={openKey}
           onOpenIssue={openIssueInScope}
           onCloseIssue={closeIssue}

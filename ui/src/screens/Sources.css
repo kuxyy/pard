@@ -1,6 +1,6 @@
 /*
- * Sources (docs/design.md): three layers, the page (bg/panel), one card per section (bg/elevated)
- * and a chosen Project's settings inset in the card.
+ * Sources (docs/design.md): the page (bg/panel) and one card per owner (bg/elevated), a row for each
+ * repository.
  */
 
 /* One column for the intro, the search, the list and the footer; centered on the first run. */
@@ -127,88 +127,17 @@
   white-space: nowrap;
 }
 
-.source-note,
-.source-status {
+.source-note {
   flex: none;
+  color: var(--text-secondary);
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
   white-space: nowrap;
 }
 
-.source-note {
-  color: var(--text-secondary);
-}
-
-.row-controls {
-  display: flex;
-  flex: 0 1 auto;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  min-width: 0;
-}
-
-.needs-project {
-  flex: none;
-  color: var(--text-primary);
-  font-weight: var(--weight-medium);
-}
-
-.row-controls .pill {
-  flex: 0 1 auto;
-  min-width: 0;
-}
-
-.row-controls .select {
-  height: var(--size-control);
-  max-width: 280px;
-}
-
-.row-controls .field {
-  flex: 0 1 200px;
-  min-width: 0;
-  height: var(--size-control);
-}
-
-.row-controls .source-toggle {
-  flex: none;
-  height: var(--size-pill);
-  padding: 0 8px;
-}
-
-/* Lined up with the source's name. */
-.source-refused {
-  padding: 0 12px 8px calc(20px + var(--size-icon));
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-line);
-  overflow-wrap: anywhere;
-}
-
-.source-settings {
-  padding: 0 12px 12px;
-}
-
 .sources-footer {
   padding-top: 16px;
   border-top: 1px solid var(--border-subtle);
-}
-
-/* Narrow windows: the controls may go under the name. */
-@media (max-width: 960px) {
-  .source-row {
-    flex-wrap: wrap;
-  }
-
-  /* As wide as its name and notes, so the controls wrap only when they do not fit beside it. */
-  .source-option {
-    flex-basis: auto;
-  }
-
-  .row-controls {
-    flex-wrap: wrap;
-    margin-left: auto;
-    padding: 8px 0;
-  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

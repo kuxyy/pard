@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, calls, emit, EMPTY_SNAPSHOT, issueView, mockIpc, pardProjectView, refused, settle, snap } from "./tauri-mock.ts";
+import { answer, byArg, calls, deferred, emit, EMPTY_SNAPSHOT, issueView, mockIpc, pardProjectView, refused, settle, snap } from "./tauri-mock.ts";
 import { pickOption } from "./select.ts";
 import { expectHint } from "./tooltip.ts";
 
@@ -475,6 +475,14 @@ test("the narrowest window keeps the whole editor in reach", async ({ page }) =>
   await expect(sidebar(page).getByRole("button", { name: "Sources", exact: true })).toBeInViewport();
 });
 
+/** A screenshot of a settled page: the mouse away, the fonts in, no fade or motion still running. */
+async function settledShot(page: Page, path: string) {
+  await page.mouse.move(1190, 790);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))).then(() => undefined));
+  await snap(page, path);
+}
+
 test.describe("review screenshots", () => {
   test.use({ deviceScaleFactor: 2 });
   for (const theme of ["Pard Dark", "Pard Light"]) {
@@ -487,8 +495,7 @@ test.describe("review screenshots", () => {
         pardProjectView("pp_4", "A very long project name that cannot fit", ["acme/api"], "Bug"),
       ];
       await start(page, many, { appearance: { theme, ui_font: null, mono_font: null, themes: [] } });
-      await page.evaluate(() => document.fonts.ready.then(() => undefined));
-      await snap(page, `test-results/projects-sidebar-${slug}.png`);
+      await settledShot(page, `test-results/projects-sidebar-${slug}.png`);
 
       await (await menuOf(page, "Web")).getByRole("menuitem", { name: "Edit" }).click();
       const dialog = editor(page);
@@ -497,13 +504,136 @@ test.describe("review screenshots", () => {
       await answer(page, "repo_issue_options", [{ ...WEB_LABELS, repo: "acme/api", labels: [{ name: "bug", color: "d73a4a" }] }]);
       await dialog.getByRole("button", { name: "Add a label from acme/api" }).click();
       await page.getByRole("dialog", { name: "Add a label from acme/api" }).getByRole("option", { name: "bug" }).click();
-      await snap(page, `test-results/projects-editor-${slug}.png`);
+      await settledShot(page, `test-results/projects-editor-${slug}.png`);
       await page.keyboard.press("Escape");
       await page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
 
       await sidebar(page).getByRole("button", { name: "Sources", exact: true }).click();
       await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
-      await snap(page, `test-results/projects-sources-${slug}.png`);
+      await settledShot(page, `test-results/projects-sources-${slug}.png`);
     });
   }
+});
+
+test("labels asked for one repository still arrive after another repository is narrowed", async ({ page }) => {
+  await start(page, [], {
+    repo_issue_options: byArg("repos", { "acme/api": deferred("api"), "acme/web": deferred("web") }),
+  });
+  await projectsNav(page).getByRole("button", { name: "New project" }).first().click();
+  const dialog = editor(page);
+  for (const repo of ["acme/api", "acme/web"]) {
+    await dialog.getByRole("checkbox", { name: repo }).check();
+    await pickOption(dialog.getByRole("combobox", { name: `What goes in from ${repo}` }), "Only some labels");
+  }
+  // The web answer comes first; the api answer, asked before web was narrowed, comes after it.
+  await settle(page, "web", [{ repo: "acme/web", labels: [{ name: "web-only", color: "0075ca" }] }]);
+  await settle(page, "api", [{ repo: "acme/api", labels: [{ name: "api-only", color: "d73a4a" }] }]);
+  await dialog.getByRole("button", { name: "Add a label from acme/api" }).click();
+  await expect(page.getByRole("dialog", { name: "Add a label from acme/api" }).getByRole("option")).toContainText(["api-only"]);
+});
+
+test("a drag that ends outside the list, or is cancelled, saves nothing", async ({ page }) => {
+  await start(page, [BACKEND, WEB]);
+  const names = () => projectsNav(page).locator(`[data-entry^="project:"] .sidebar-label`).allTextContents();
+  const target = await entry(page, "Backend").boundingBox();
+  if (target === null) throw new Error("not on screen");
+  await entry(page, "Web").hover();
+  await page.mouse.down();
+  await page.mouse.move(target.x + 40, target.y + 4, { steps: 6 });
+  await expect(entry(page, "Backend")).toHaveAttribute("data-drop", "before");
+  // Over the issues, where nothing can be dropped, then let go.
+  await page.mouse.move(700, 400, { steps: 6 });
+  await page.mouse.up();
+  await expect(entry(page, "Backend")).not.toHaveAttribute("data-drop", "before");
+  expect(await calls(page, "reorder_pard_projects")).toEqual([]);
+  expect(await names()).toEqual(["Backend", "Web"]);
+});
+
+test("an empty project and an empty Not in a project say so in plain words", async ({ page }) => {
+  const docs = pardProjectView("pp_docs", "Docs", ["acme/docs"]);
+  await start(page, [BACKEND, docs], {
+    snapshot: { ...EMPTY_SNAPSHOT, issues: [ISSUES[0], ISSUES[5]], pard_projects: [BACKEND, docs] },
+    sources: { repos: [...REPOS, "acme/empty"], projects: [] },
+  });
+  // Past the first read, an empty list is empty.
+  await emit(page, "sync-status", { rest_requests: 1, graphql_points: 0, failures: [] });
+  const empty = pardProjectView("pp_empty", "Empty", ["acme/empty"]);
+  await answer(page, "fetch", { ...EMPTY_SNAPSHOT, pard_projects: [BACKEND, docs, empty] });
+  await emit(page, "changed", { entity: "PardProjects", ids: ["pp_empty"] });
+  await entry(page, "Empty").click();
+  await expect(page.getByRole("region", { name: "No issues" })).toContainText("No issue in this project yet.");
+});
+
+test("Not in a project, once nothing is left in it, says every issue is in a project", async ({ page }) => {
+  await start(page, [BACKEND], {
+    snapshot: { ...EMPTY_SNAPSHOT, issues: [ISSUES[0], ISSUES[5]], pard_projects: [BACKEND] },
+  });
+  await emit(page, "sync-status", { rest_requests: 1, graphql_points: 0, failures: [] });
+  await entry(page, "Not in a project").click();
+  await expect.poll(() => shown(page)).toEqual(["acme/docs#6"]);
+  // Its own drawing (twelve strokes), not the cube of Releases or of a new project.
+  await expect(entry(page, "Not in a project").locator("svg path")).toHaveCount(12);
+  await answer(page, "fetch", { ...EMPTY_SNAPSHOT, pard_projects: [BACKEND, pardProjectView("pp_docs", "Docs", ["acme/docs"])] });
+  await emit(page, "changed", { entity: "PardProjects", ids: ["pp_docs"] });
+  await expect(page.getByRole("region", { name: "No issues" })).toContainText("Every issue is in a project.");
+});
+
+test("one sidebar entry is lit at a time: on Sources only Sources, behind a dialog none is brighter than the rest", async ({ page }) => {
+  await start(page, [BACKEND, WEB]);
+  // Settled, with the mouse away: the lit one is the current page, and no other.
+  const lit = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>(".sidebar-item")]
+        .filter((el) => getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)")
+        .map((el) => el.textContent),
+    );
+  await page.getByRole("button", { name: "Sources", exact: true }).click();
+  await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
+  await page.mouse.move(900, 700);
+  await expect.poll(lit).toEqual(["Sources"]);
+
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await (await menuOf(page, "Backend")).getByRole("menuitem", { name: "Edit" }).click();
+  await page.mouse.move(900, 700);
+  await expect.poll(lit).toEqual(["Backend"]);
+  // The dialog holds the keys and the sidebar: Sources and Sign out are as dim as the others.
+  const enabled = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLButtonElement>(".sidebar-item:not(.soon)")].filter((el) => !el.disabled).map((el) => el.textContent),
+  );
+  expect(enabled).toEqual([]);
+});
+
+test("a project that disappears under its open editor leaves the editor as it was, and Save says why", async ({ page }) => {
+  await start(page, [BACKEND, WEB], { save_pard_project: refused("not-found", "That project does not exist anymore.") });
+  await (await menuOf(page, "Web")).getByRole("menuitem", { name: "Edit" }).click();
+  const dialog = editor(page);
+  await dialog.getByRole("textbox", { name: "Name" }).fill("Web renamed");
+  // A sync removes the project while its editor is open.
+  await answer(page, "fetch", { ...EMPTY_SNAPSHOT, pard_projects: [BACKEND] });
+  await emit(page, "changed", { entity: "PardProjects", ids: ["pp_2"] });
+  await expect(entry(page, "Web")).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("textbox", { name: "Name" })).toHaveValue("Web renamed");
+  await expect(dialog.getByRole("checkbox", { name: "acme/web" })).toBeChecked();
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("That project does not exist anymore.");
+  expect((await saveCalls(page)).length).toBe(1);
+  // Cancel asks (it has changes), and leaving gives the app back.
+  await page.keyboard.press("Escape");
+  await page.getByRole("alertdialog", { name: "Discard your changes?" }).getByRole("button", { name: "Discard" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(entry(page, "Backend")).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Sources", exact: true })).toBeEnabled();
+});
+
+test("the delete question closes by itself when the project is already gone", async ({ page }) => {
+  await start(page, [BACKEND, WEB]);
+  await (await menuOf(page, "Web")).getByRole("menuitem", { name: "Delete" }).click();
+  const ask = page.getByRole("alertdialog", { name: "Delete Web?" });
+  await expect(ask).toBeVisible();
+  await answer(page, "fetch", { ...EMPTY_SNAPSHOT, pard_projects: [BACKEND] });
+  await emit(page, "changed", { entity: "PardProjects", ids: ["pp_2"] });
+  await expect(ask).toHaveCount(0);
+  expect(await calls(page, "delete_pard_project")).toEqual([]);
+  await expect(entry(page, "Backend")).toBeEnabled();
 });

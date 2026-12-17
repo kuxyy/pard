@@ -31,13 +31,6 @@ import { plural, syncInfoLines } from "./sync-info.ts";
 import { syncNow } from "./SyncNowButton.tsx";
 import { Tooltip, type TooltipLine } from "./Tooltip.tsx";
 
-/** The footer card's notice; a new `key` shows it again after it was closed. */
-export interface Notice {
-  key: string;
-  content: ReactNode;
-  onClose?: () => void;
-}
-
 interface Props {
   current: NavPage;
   /** The open scope: its sidebar entry is current on the issues, and names the title row. */
@@ -48,6 +41,8 @@ interface Props {
   unread: number;
   /** A dialog or a menu of the page holds the keys: leaving the page waits for it. */
   busy: boolean;
+  /** A project dialog is open: it holds the whole sidebar, Sources and Sign out too. */
+  locked: boolean;
   sources: SourcesView;
   /** The pard projects, in the user's order, and the open issues none of them holds. */
   projects: readonly PardProject[];
@@ -61,7 +56,6 @@ interface Props {
   onDeleteProject: (id: string) => void;
   store: StoreHandle;
   feed: SyncFeed;
-  notice: Notice | null;
   onJump: (to: Jump) => void;
   onCommands: () => void;
   onAppearance: () => void;
@@ -76,8 +70,8 @@ interface Props {
  * status, and beside it the page's title row, its card (scrolling on its own) and the hint bar.
  */
 export function AppShell({
-  current, scope, onOpenScope, appearanceOpen, unread, busy, sources, projects, unfiled, reorderNote,
-  onNewProject, onEditProject, onMoveProject, onReorderProjects, onDeleteProject, store, feed, notice,
+  current, scope, onOpenScope, appearanceOpen, unread, busy, locked, sources, projects, unfiled, reorderNote,
+  onNewProject, onEditProject, onMoveProject, onReorderProjects, onDeleteProject, store, feed,
   onJump, onCommands, onAppearance, onSignOut, titleActions, children,
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
@@ -174,7 +168,7 @@ export function AppShell({
         />
 
         <div className="sidebar-bottom">
-          <NoticeCard notice={notice} failures={feed.last?.failures ?? NO_FAILURES} problem={store.problem} />
+          <NoticeCard failures={feed.last?.failures ?? NO_FAILURES} problem={store.problem} />
           <nav aria-label="App" className="sidebar-nav">
             <Tooltip label="Sync now" keys={chips("app.sync")} side="right">
               {(trigger) => (
@@ -205,7 +199,7 @@ export function AppShell({
                 </button>
               )}
             </Tooltip>
-            {page("sources", "sources", "Sources", <SourcesIcon />, [{ label: "Sources", keys: chips("app.sources") }], undefined, false)}
+            {page("sources", "sources", "Sources", <SourcesIcon />, [{ label: "Sources", keys: chips("app.sources") }], undefined, locked)}
             <button
               type="button"
               className="sidebar-item hoverable"
@@ -216,7 +210,7 @@ export function AppShell({
               <AppearanceIcon />
               <span className="sidebar-label">Appearance</span>
             </button>
-            <button type="button" className="sidebar-item hoverable" onClick={onSignOut}>
+            <button type="button" className="sidebar-item hoverable" disabled={locked} onClick={onSignOut}>
               <SignOutIcon />
               <span className="sidebar-label">Sign out</span>
             </button>
@@ -257,46 +251,27 @@ export function AppShell({
 
 const NO_FAILURES: readonly string[] = [];
 
-/** The card above the utilities: the notice and the failed reads. Nothing to say, no card. */
-function NoticeCard({ notice, failures, problem }: {
-  notice: Notice | null;
+/** The card above the utilities: the failed reads. Nothing to say, no card. */
+function NoticeCard({ failures, problem }: {
   failures: readonly string[];
   /** Why the local copy could not be read. */
   problem: string | null;
 }) {
-  const [closedNotice, setClosedNotice] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
   const troubles = useMemo(() => (problem === null ? failures : [problem, ...failures]), [problem, failures]);
-  const shownNotice = notice !== null && notice.key !== closedNotice ? notice : null;
   const shownTroubles = hasNewFailure(troubles, dismissed);
-  if (shownNotice === null && !shownTroubles) return null;
+  if (!shownTroubles) return null;
   return (
-    <>
-      {shownNotice !== null && (
-        <div className="notice-card">
-          {shownNotice.content}
-          <CloseButton
-            label="Close notice"
-            onClose={() => {
-              setClosedNotice(shownNotice.key);
-              shownNotice.onClose?.();
-            }}
-          />
-        </div>
+    <div className="notice-card" role="alert">
+      {problem !== null && <p className="problem">{problem}</p>}
+      {failures.length > 0 && (
+        <>
+          <p className="problem">{plural(failures.length, "read failed", "reads failed")}</p>
+          <p className="secondary">{failures[0]}</p>
+        </>
       )}
-      {shownTroubles && (
-        <div className="notice-card" role="alert">
-          {problem !== null && <p className="problem">{problem}</p>}
-          {failures.length > 0 && (
-            <>
-              <p className="problem">{plural(failures.length, "read failed", "reads failed")}</p>
-              <p className="secondary">{failures[0]}</p>
-            </>
-          )}
-          <CloseButton label="Close failed reads" onClose={() => setDismissed(new Set(troubles))} />
-        </div>
-      )}
-    </>
+      <CloseButton label="Close failed reads" onClose={() => setDismissed(new Set(troubles))} />
+    </div>
   );
 }
 
