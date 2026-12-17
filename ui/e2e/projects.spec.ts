@@ -532,22 +532,33 @@ test("labels asked for one repository still arrive after another repository is n
   await expect(page.getByRole("dialog", { name: "Add a label from acme/api" }).getByRole("option")).toContainText(["api-only"]);
 });
 
-test("a drag that ends outside the list, or is cancelled, saves nothing", async ({ page }) => {
-  await start(page, [BACKEND, WEB]);
-  const names = () => projectsNav(page).locator(`[data-entry^="project:"] .sidebar-label`).allTextContents();
-  const target = await entry(page, "Backend").boundingBox();
-  if (target === null) throw new Error("not on screen");
-  await entry(page, "Web").hover();
-  await page.mouse.down();
-  await page.mouse.move(target.x + 40, target.y + 4, { steps: 6 });
-  await expect(entry(page, "Backend")).toHaveAttribute("data-drop", "before");
-  // Over the issues, where nothing can be dropped, then let go.
-  await page.mouse.move(700, 400, { steps: 6 });
-  await page.mouse.up();
-  await expect(entry(page, "Backend")).not.toHaveAttribute("data-drop", "before");
-  expect(await calls(page, "reorder_pard_projects")).toEqual([]);
-  expect(await names()).toEqual(["Backend", "Web"]);
-});
+for (const [how, end] of [
+  // Straight to the right, so it never crosses another project on its way out.
+  ["let go outside the list", async (page: Page, y: number) => {
+    await page.mouse.move(700, y, { steps: 6 });
+    await expect(entry(page, "Backend"), "no line once outside").not.toHaveAttribute("data-drop", "before");
+    await page.mouse.up();
+  }],
+  // Esc: the browser ends the drag where it is, with no drop.
+  ["cancelled", async (page: Page) => {
+    await entry(page, "Web").dispatchEvent("dragend");
+    await page.mouse.up();
+  }],
+] as const) {
+  test(`a drag ${how} saves nothing`, async ({ page }) => {
+    await start(page, [BACKEND, WEB]);
+    const target = await entry(page, "Backend").boundingBox();
+    if (target === null) throw new Error("not on screen");
+    await entry(page, "Web").hover();
+    await page.mouse.down();
+    await page.mouse.move(target.x + 40, target.y + 4, { steps: 6 });
+    await expect(entry(page, "Backend")).toHaveAttribute("data-drop", "before");
+    await end(page, target.y + 4);
+    await expect(entry(page, "Backend")).not.toHaveAttribute("data-drop", "before");
+    expect(await calls(page, "reorder_pard_projects")).toEqual([]);
+    await expect(projectsNav(page).locator(`[data-entry^="project:"] .sidebar-label`)).toHaveText(["Backend", "Web"]);
+  });
+}
 
 test("an empty project and an empty Not in a project say so in plain words", async ({ page }) => {
   const docs = pardProjectView("pp_docs", "Docs", ["acme/docs"]);

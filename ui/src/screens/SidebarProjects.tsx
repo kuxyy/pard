@@ -169,6 +169,10 @@ export function SidebarProjects({
               setBefore(null);
             }
           }}
+          onDragLeave={(e) => {
+            // Let go out there, nothing is saved: no line says otherwise.
+            if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setBefore(undefined);
+          }}
           onDrop={(e) => {
             if (e.target !== e.currentTarget) return;
             e.preventDefault();
