@@ -578,6 +578,20 @@ const STATE_MIGRATIONS: &[&str] = &[
         matched_at INTEGER,
         problem TEXT
     ) STRICT;",
+    // GitHub Projects leave the product (ADR-0012). Order matters: first the queued writes that
+    // only a Project understood, in every state (a `confirmed` one holds an answer this build
+    // can no longer read, which would stop `Engine::open`), then the Projects the user chose,
+    // the field mapping, and the preferences auto-add kept. A `create_issue` that went into a
+    // Project stays: it only loses the entries that chained after it. `priority` stays in
+    // `write_queue` because migrations are append-only; nothing reads it.
+    "DELETE FROM write_queue
+        WHERE json_extract(payload, '$.kind') IN (
+            'set_item_option', 'add_to_project', 'create_project', 'set_field_options',
+            'create_field', 'link_repository', 'set_project_readme'
+        );
+     DELETE FROM source WHERE kind = 'project';
+     DROP TABLE project_mapping;
+     DELETE FROM preference WHERE key LIKE 'auto\\_add\\_%' ESCAPE '\\';",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").
@@ -1108,7 +1122,7 @@ mod tests {
                 .unwrap();
             assert_eq!(ver, STATE_MIGRATIONS.len() as i64);
             assert_eq!(pref, "ayu-dark");
-            assert_eq!(sources, 2);
+            assert_eq!(sources, 1, "the repository stays, the Project goes");
             assert_eq!(queue_row, ("{\"kind\":\"test\"}".to_string(), 0, 0));
         }
     }
@@ -1160,6 +1174,200 @@ mod tests {
             (theme.as_str(), repo.as_str(), draft.as_str(), projects),
             ("ayu-dark", "kuxyy/pard", "half written", 1)
         );
+    }
+
+    /// The migration that removes GitHub Projects (ADR-0012) over a `state.db` the previous
+    /// entries built, with every Project row in every state: the Project rows go, everything
+    /// else stays, and a second open changes nothing.
+    #[test]
+    fn a_state_with_github_projects_migrates_keeping_what_is_not_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let before = STATE_MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("DROP TABLE project_mapping"))
+            .unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            configure(&conn, Durability::Full).unwrap();
+            for sql in STATE_MIGRATIONS.iter().take(before) {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as i64)
+                .unwrap();
+            for kind in [
+                "set_item_option",
+                "add_to_project",
+                "create_project",
+                "set_field_options",
+                "create_field",
+                "link_repository",
+                "set_project_readme",
+            ] {
+                for state in ["pending", "sending", "rejected", "unknown"] {
+                    conn.execute(
+                        "INSERT INTO write_queue (state, payload) VALUES (?1, ?2)",
+                        (state, format!(r#"{{"kind":"{kind}"}}"#)),
+                    )
+                    .unwrap();
+                }
+                conn.execute(
+                    "INSERT INTO write_queue (state, payload, response_body)
+                     VALUES ('confirmed', ?1, '{\"field_project\":\"P\"}')",
+                    [format!(r#"{{"kind":"{kind}"}}"#)],
+                )
+                .unwrap();
+            }
+            conn.execute_batch(
+                r#"
+                INSERT INTO write_queue (state, payload) VALUES
+                    ('pending', '{"kind":"set_issue_text","issue_id":"I_1","field":"title","target":"n","base":"o"}');
+                INSERT INTO source (kind, key, title) VALUES
+                    ('repo', 'kuxyy/pard', ''), ('project', 'PVT_1', 'Roadmap'), ('project', 'PVT_2', '');
+                INSERT INTO project_mapping (project_id, status_field_id) VALUES ('PVT_1', 'F_1');
+                INSERT INTO preference (key, value) VALUES
+                    ('theme', 'ayu-dark'), ('autoXadd', 'kept'), ('auto_add_status:PVT_1', 'Todo'),
+                    ('auto_add_watch:PVT_1', 'I_1'), ('auto_add_github_status:PVT_1', 'Todo'),
+                    ('auto_add_off:PVT_1', '1');
+                INSERT INTO draft (key, body) VALUES ('comment:I_1', 'half written');
+                INSERT INTO theme (position, name, kind, colors) VALUES (0, 'Night', 'dark', '{}');
+                INSERT INTO pard_project (id, name, icon, position, updated_at)
+                    VALUES ('pp_1', 'Backend', 'Cube', 0, 1);
+                "#,
+            )
+            .unwrap();
+        }
+
+        let counts = |storage: &Storage| {
+            storage
+                .state
+                .call(|c| {
+                    let count = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0));
+                    let kinds: Vec<String> = c
+                        .prepare("SELECT payload FROM write_queue ORDER BY id")?
+                        .query_map([], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    let preferences: Vec<String> = c
+                        .prepare("SELECT key FROM preference ORDER BY key")?
+                        .query_map([], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    let mapping_table =
+                        count("SELECT count(*) FROM sqlite_schema WHERE name = 'project_mapping'")?;
+                    Ok((
+                        user_version(c)?,
+                        kinds,
+                        count("SELECT count(*) FROM source WHERE kind = 'project'")?,
+                        count("SELECT count(*) FROM source WHERE kind = 'repo'")?,
+                        mapping_table,
+                        preferences,
+                        count("SELECT count(*) FROM draft")?
+                            + count("SELECT count(*) FROM theme")?
+                            + count("SELECT count(*) FROM pard_project")?,
+                    ))
+                })
+                .unwrap()
+        };
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            seen.push(counts(&Storage::open(dir.path()).unwrap()));
+        }
+        let (version, queue, projects, repos, mapping_table, preferences, kept) = &seen[0];
+        assert_eq!(*version, STATE_MIGRATIONS.len() as i64);
+        assert_eq!(
+            queue,
+            &[
+                r#"{"kind":"set_issue_text","issue_id":"I_1","field":"title","target":"n","base":"o"}"#
+            ],
+            "only the entry that is not a Project's stays"
+        );
+        assert_eq!((*projects, *repos, *mapping_table), (0, 1, 0));
+        assert_eq!(preferences, &["autoXadd", "theme"]);
+        assert_eq!(*kept, 3, "a draft, a theme and a pard project");
+        assert_eq!(seen[0], seen[1], "opening again changes nothing");
+    }
+
+    /// A user who closed pard with a new issue going into a GitHub Project, and an answer of
+    /// GitHub's not yet applied, opens the new build: the engine starts, the Project's entries
+    /// are gone, and the issue is still created, with what the previous build stored for it.
+    #[tokio::test]
+    async fn an_engine_opens_over_a_create_that_was_going_into_a_project() {
+        use crate::clock::{FakeClock, Timestamp};
+        use crate::github::FakeGithub;
+        use crate::model::RepoRef;
+        use crate::{Attention, Config, Deps, Engine};
+        use std::sync::Arc;
+
+        // Stored by the previous build: the create, its add to the Project, the status the
+        // auto-add put on it, and a Project item's answer GitHub confirmed before the crash.
+        const CREATE: &str = r#"{"kind":"create_issue","issue_id":"new-1","repo":{"owner":"kuxyy","name":"pard"},"title":"Crash on start","body":"Steps","sent_at":null,"lookups":0,"picks":{"status":null,"priority":null,"priority_field_id":null,"effort":null,"effort_field_id":null,"milestone":null,"labels":[]}}"#;
+        const ADD: &str = r#"{"kind":"add_to_project","project_id":"P","item_id":"new-1:item","issue_id":"new-1"}"#;
+        const SET: &str = r#"{"kind":"set_item_option","project_id":"P","item_id":"new-1:item","field_id":"F_Status","field_name":"Status","target":{"option_id":"O_Todo","name":"Todo"},"base":null,"picked":"auto_add"}"#;
+        const ITEM: &str = r#"{"node_id":"PVTI_1","project_id":"P","content_id":"I_9","fields":{"Status":"Todo"},"updated_at":"2026-12-09T00:00:00Z"}"#;
+        const CONFIRMED_EDIT: &str = r#"{"node_id":"I_1","repo":{"owner":"kuxyy","name":"pard"},"number":1,"title":"Renamed","body":"","state":"open","labels":[],"assignees":[],"updated_at":"2026-12-09T00:00:00Z","planning":{"status":null,"priority":null,"effort":null,"milestone":null}}"#;
+        const EDIT: &str = r#"{"kind":"set_issue_text","issue_id":"I_1","field":"title","target":"Renamed","base":"Issue 1"}"#;
+
+        let dir = tempfile::tempdir().unwrap();
+        let before = STATE_MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("DROP TABLE project_mapping"))
+            .unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.db")).unwrap();
+            configure(&conn, Durability::Full).unwrap();
+            for sql in STATE_MIGRATIONS.iter().take(before) {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as i64)
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO source (kind, key) VALUES ('repo', 'kuxyy/pard'), ('project', 'P');",
+            )
+            .unwrap();
+            let mut insert = conn
+                .prepare(
+                    "INSERT INTO write_queue (state, payload, response_body, priority)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )
+                .unwrap();
+            insert
+                .execute(("pending", CREATE, None::<&str>, 0))
+                .unwrap();
+            insert.execute(("pending", ADD, None::<&str>, 0)).unwrap();
+            insert.execute(("pending", SET, None::<&str>, 1)).unwrap();
+            insert.execute(("confirmed", ADD, Some(ITEM), 0)).unwrap();
+            insert
+                .execute(("confirmed", EDIT, Some(CONFIRMED_EDIT), 0))
+                .unwrap();
+        }
+
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        github.put_repo(RepoRef::new("kuxyy", "pard"));
+        let clock = Arc::new(FakeClock::at(Timestamp(1_796_774_400_000)));
+        github.set_clock(clock.clone());
+        let engine = Engine::open(
+            Config {
+                data_dir: dir.path().to_path_buf(),
+            },
+            Deps {
+                github: github.clone(),
+                clock,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            engine.snapshot().unwrap().issues.len(),
+            2,
+            "the new issue shows while it waits, and the confirmed edit's answer was applied"
+        );
+
+        let sent = engine.advance(Attention::Focused).await;
+
+        assert_eq!(sent.failed, []);
+        let created = github.issues_titled(&RepoRef::new("kuxyy", "pard"), "Crash on start");
+        assert_eq!(created.len(), 1, "created once");
+        let shown = engine.snapshot().unwrap().issues;
+        assert!(shown.iter().all(|i| !i.node_id.starts_with("new-")));
+        assert!(shown.iter().any(|i| i.node_id == created[0].node_id));
     }
 
     /// A theme saved before generated themes existed stays as it was: same colors, no inputs.
