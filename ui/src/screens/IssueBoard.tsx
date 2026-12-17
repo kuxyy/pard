@@ -426,7 +426,8 @@ function BoardCard({
   const note = writeNote(item.write);
   const labelNames = issue.labels.slice(0, CARD_LABELS);
   const prState = summarizePrState(prs);
-  const description = [columnName, prState?.description, note?.text].filter(Boolean).join(". ");
+  const labels = issue.labels.length > 0 ? `Labels: ${issue.labels.map((l) => l.name).join(", ")}` : null;
+  const description = [columnName, prState?.description, labels, note?.text].filter(Boolean).join(". ");
 
   return (
     <SelectionHint lines={selectionLines} checked={checked}>
@@ -524,15 +525,21 @@ function BoardCard({
               </Tooltip>
             )}
             {labelNames.length > 0 && (
-              <span className="board-card-labels">
-                {labelNames.map((l) => (
-                  <span key={l.name} className="pill board-card-label">
-                    <span className="label-dot" aria-hidden="true"
-                      style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }} />
-                    <span className="pill-text">{l.name}</span>
+              <Tooltip lines={issue.labels.map((l) => ({ label: l.name }))}>
+                {(trigger) => (
+                  <span className="board-card-labels" data-own-hint {...trigger}>
+                    <span className="board-card-label-line">
+                      {labelNames.map((l) => (
+                        <span key={l.name} className="pill board-card-label">
+                          <span className="label-dot" aria-hidden="true"
+                            style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }} />
+                          <span className="pill-text">{l.name}</span>
+                        </span>
+                      ))}
+                    </span>
                   </span>
-                ))}
-              </span>
+                )}
+              </Tooltip>
             )}
             <span className="board-card-date">{date}</span>
           </div>

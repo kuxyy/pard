@@ -38,6 +38,8 @@ const iconColor = (chip: Locator) => chip.locator("svg").first().evaluate((svg) 
 for (const theme of [THEMES.find((t) => t.kind === "dark"), THEMES.find((t) => t.kind === "light")]) {
   if (theme === undefined) throw new Error("the themes have a dark and a light one");
   test.describe(`in ${theme.name}`, () => {
+    // The screenshots for a person to look at are sharp: twice the pixels.
+    test.use({ deviceScaleFactor: 2 });
     for (const where of ["row", "card"] as const) {
       test(`each state shows its word, its icon and its tone on a ${where}`, async ({ page }) => {
         const appearance = { theme: theme.name, ui_font: null, mono_font: null, themes: [] };
@@ -172,7 +174,7 @@ test("several open pull requests show the one that needs attention most, then +N
 
 test("the issue's detail lists each linked pull request with its state", async ({ page }) => {
   await openList(page, stateSnapshot());
-  await page.keyboard.press("Enter");
+  await row(page, keyOf(9)).dblclick();
   const linked = page.getByRole("group", { name: "Pull requests" });
   await expect(linked.locator(".pr-state-chip")).toHaveText("Checking");
   await expect(linked.locator(".pr-state-chip")).toHaveAttribute("data-pr-state", "Checking");
@@ -233,4 +235,59 @@ test("a live update from running to ready changes the chip in place", async ({ p
   await expect(chip).toHaveText("Ready to merge");
   await expect(chip).toHaveAttribute("data-marker", "same");
   await expect(chip).toHaveAttribute("data-tone", "success");
+});
+
+for (const [n, minimumInView] of [[3, 0], [1, 1]] as const) {
+  test(`on card #${n} every label shows readable text or is left out whole, and all stay in the description`, async ({ page }) => {
+    // The column width of the board screenshots: four columns in a 1200 px window.
+    await openBoard(page, stateSnapshot());
+    const key = keyOf(n);
+    await expect(card(page, key).locator(".pr-state-chip")).toBeVisible();
+    const readings = await card(page, key).evaluate((el) => {
+      const area = el.querySelector<HTMLElement>(".board-card-labels");
+      const areaBox = area?.getBoundingClientRect();
+      const pills = [...el.querySelectorAll<HTMLElement>(".board-card-label")].map((pill) => {
+        const box = pill.getBoundingClientRect();
+        const textEl = pill.querySelector<HTMLElement>(".pill-text");
+        const text = textEl?.getBoundingClientRect();
+        const truncated = textEl !== null && textEl.scrollWidth > textEl.clientWidth;
+        // In view: inside the one-pill-high area, whole; a wrapped pill sits below it.
+        const inView =
+          areaBox !== undefined && box.width > 0 && box.top >= areaBox.top - 0.5 && box.bottom <= areaBox.bottom + 0.5;
+        const cutSideways =
+          areaBox !== undefined && (box.left < areaBox.left - 0.5 || box.right > areaBox.right + 0.5);
+        return { inView, textWidth: text?.width ?? 0, truncated, cutSideways };
+      });
+      const foot = el.querySelector<HTMLElement>(".board-card-foot");
+      return { pills, footCut: foot === null ? true : foot.scrollWidth > foot.clientWidth };
+    });
+    expect(readings.footCut).toBe(false);
+    const inView = readings.pills.filter((p) => p.inView);
+    expect(inView.length).toBeGreaterThanOrEqual(minimumInView);
+    for (const pill of inView) {
+      // At least 24 px of text, or the whole name when it is shorter than that.
+      if (pill.truncated) expect(pill.textWidth).toBeGreaterThanOrEqual(24);
+      else expect(pill.textWidth).toBeGreaterThan(0);
+      expect(pill.cutSideways).toBe(false);
+    }
+    // Nothing is lost silently: the description names every label.
+    await expect(card(page, key)).toHaveAttribute("aria-description", /Labels: bug, ui/);
+  });
+}
+
+test("on a card too narrow for any label the labels leave the line and the chip stays whole", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 800 });
+  await openBoard(page, stateSnapshot());
+  const key = keyOf(3);
+  const chip = card(page, key).locator(".pr-state-chip .pill-text");
+  expect(await chip.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+  const visible = await card(page, key).locator(".board-card-label").evaluateAll((pills) =>
+    pills.filter((p) => {
+      const area = p.closest(".board-card-labels")?.getBoundingClientRect();
+      const box = p.getBoundingClientRect();
+      return area !== undefined && box.width > 0 && box.top >= area.top - 0.5 && box.bottom <= area.bottom + 0.5;
+    }).map((p) => p.querySelector(".pill-text")?.getBoundingClientRect().width ?? 0),
+  );
+  for (const width of visible) expect(width).toBeGreaterThanOrEqual(24);
+  await expect(card(page, key)).toHaveAttribute("aria-description", /Labels: bug, ui/);
 });

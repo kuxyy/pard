@@ -75,7 +75,6 @@ async function expectCentered(page: Page, selector: string, minimum = 1) {
   expect(readings.length, `no pill matches ${selector}`).toBeGreaterThanOrEqual(minimum);
   for (const r of readings) {
     test.info().annotations.push({ type: "centering", description: numbers(r) });
-    console.log(`CENTERING ${numbers(r)}`);
     expect(Math.abs(r.capMiddle - r.pillMiddle), numbers(r)).toBeLessThan(HALF_PIXEL);
     if (r.iconMiddle !== null) expect(Math.abs(r.capMiddle - r.iconMiddle), numbers(r)).toBeLessThan(HALF_PIXEL);
   }
@@ -218,3 +217,19 @@ function prDetailView(pr: Record<string, unknown>) {
     load_states: {},
   };
 }
+
+test("a label's dot is a round 8 x 8 px, in a list row and on a card", async ({ page }) => {
+  await signedIn(page, withIssues());
+  await page.goto("/");
+  await expect(page.getByRole("listbox", { name: "Issues" })).toBeVisible();
+  const size = (selector: string) =>
+    page.locator(selector).first().evaluate((dot) => {
+      const box = dot.getBoundingClientRect();
+      return [box.width, box.height];
+    });
+  expect(await size(".issue-row .row-label .label-dot")).toEqual([8, 8]);
+  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await expect(page.getByRole("listbox", { name: "Issues board" })).toBeVisible();
+  // The card of the issue whose merged pull request leaves it with room for its labels.
+  expect(await size('.board-card[data-key="kuxyy/pard#20"] .board-card-label .label-dot')).toEqual([8, 8]);
+});

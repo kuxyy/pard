@@ -1145,11 +1145,13 @@ export function Releases({ repos, store, focus = null }: Props) {
                               <span className="id">#{cand.number}</span> {cand.title}
                             </span>
                             <span className="pill release-badge">
-                              {cand.kind === "pull_request"
-                                ? cand.merged
-                                  ? "Merged PR"
-                                  : "Unmerged PR"
-                                : cand.state}
+                              <span className="pill-text">
+                                {cand.kind === "pull_request"
+                                  ? cand.merged
+                                    ? "Merged PR"
+                                    : "Unmerged PR"
+                                  : cand.state}
+                              </span>
                             </span>
                           </li>
                         ))}

@@ -159,11 +159,6 @@
   min-width: 0;
 }
 
-.source-pill-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .row-controls .select {
   height: var(--size-control);
   max-width: 280px;

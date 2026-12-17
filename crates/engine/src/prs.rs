@@ -437,8 +437,8 @@ pub fn pr_group(pr: &PullRequestSummary) -> Option<PrGroup> {
     Some(match pr.merge_eligibility {
         MergeEligibility::Mergeable => PrGroup::ReadyToMerge,
         MergeEligibility::Blocked => PrGroup::Blocked,
-        // Conflicting returned above, so what is left is not computed yet.
-        _ => PrGroup::Checking,
+        // Conflicting returned above; Unknown is GitHub not having computed it yet.
+        MergeEligibility::Conflicting | MergeEligibility::Unknown => PrGroup::Checking,
     })
 }
 

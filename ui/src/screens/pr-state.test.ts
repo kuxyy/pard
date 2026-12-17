@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { PrGroupView } from "../ipc/bindings.ts";
-import { ATTENTION_ORDER, PR_STATE, summarizePrState, type LinkedPrState } from "./pr-state.ts";
+import { ATTENTION_ORDER, PR_STATE, summarizePrState } from "./pr-state.ts";
+import type { LinkedPr } from "./issue-list.ts";
 import { GROUP_ORDER, GROUP_TITLES } from "./pr-list.ts";
 
 const GROUPS: readonly PrGroupView[] = [
@@ -16,7 +17,7 @@ const GROUPS: readonly PrGroupView[] = [
   "Draft",
 ];
 
-function pr(number: number, group: PrGroupView | null, extra: Partial<LinkedPrState> = {}): LinkedPrState {
+function pr(number: number, group: PrGroupView | null, extra: Partial<LinkedPr> = {}): LinkedPr {
   return { key: `kuxyy/pard#${number}`, number, title: `PR ${number}`, state: "open", group, ...extra };
 }
 

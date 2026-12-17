@@ -1433,7 +1433,7 @@ function RowPills({
           />
           <Tooltip label={l.name} truncated>
             {(trigger) => (
-              <span className="row-pill-text" data-own-hint="truncated" {...trigger}>{l.name}</span>
+              <span className="pill-text" data-own-hint="truncated" {...trigger}>{l.name}</span>
             )}
           </Tooltip>
         </span>
@@ -1454,7 +1454,7 @@ function RowPills({
             // `origin-project` marks the pill where it tells Projects apart (cross-Project view).
             <span className={`pill row-pill row-project${showProjectOrigin ? " origin-project" : ""}`} data-own-hint {...trigger}>
               <ProjectCubeIcon size={12} className="row-project-icon" />
-              <span className="row-pill-text">{projectTitle}</span>
+              <span className="pill-text">{projectTitle}</span>
             </span>
           )}
         </Tooltip>
@@ -1493,8 +1493,8 @@ function PrBadge({ prs }: { prs: readonly LinkedPr[] }) {
       {(trigger) => (
         <span className="pill row-pill row-pr" data-own-hint {...trigger}>
           <PrStateIcon state={first.state} size={12} />
-          <span className="num">#{first.number}</span>
-          {prs.length > 1 && <span className="row-pr-more">+{prs.length - 1}</span>}
+          <span className="pill-text num">#{first.number}</span>
+          {prs.length > 1 && <span className="pill-text row-pr-more">+{prs.length - 1}</span>}
         </span>
       )}
     </Tooltip>

@@ -562,7 +562,7 @@ test("stacked labels spread over the title while hovered, without moving it, and
   // Spread: apart, whole, and right-anchored over the end of the title, which stays where it was.
   await expect.poll(async () => (await boxOf(pills.nth(1))).x - (await boxOf(pills.nth(0))).x - (await boxOf(pills.nth(0))).width).toBeCloseTo(4, 0);
   await expect
-    .poll(() => pills.nth(1).locator(".row-pill-text").evaluate((e) => e.scrollWidth - e.clientWidth))
+    .poll(() => pills.nth(1).locator(".pill-text").evaluate((e) => e.scrollWidth - e.clientWidth))
     .toBe(0);
   const spread = await boxOf(stack);
   expect(spread.width).toBeGreaterThan(rest + 40);

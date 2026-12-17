@@ -1,20 +1,22 @@
 import type { PrGroupView } from "../ipc/bindings.ts";
 import type { CheckTone } from "./pr-list.ts";
 import { GROUP_TITLES } from "./pr-list.ts";
+import type { LinkedPr } from "./issue-list.ts";
 
 /**
- * How a state chip draws a pull request's group (docs/design.md › Pull request state). `check`
- * icons are `CheckIcon`s in the tone named; the others are drawn in `icons/PrStateIcons.tsx`.
- * The word always says the state, so the color is only in the icon.
+ * How a state chip draws a pull request's group (docs/design.md › Pull request state). A `check`
+ * icon is a `CheckIcon` in the check tone it names; the others are drawn in
+ * `icons/PrStateIcons.tsx` (or the draft pull request icon) in the one tone they take. The word
+ * always says the state, so the color is only in the icon.
  */
-export type PrStateIconKind = "draft" | "check" | "eye" | "comment-plus" | "alert" | "ban";
-export type PrStateTone = CheckTone | "muted";
-
-export interface PrStateView {
-  label: string;
-  icon: PrStateIconKind;
-  tone: PrStateTone;
-}
+export type PrStateView = { label: string } & (
+  | { icon: "check"; tone: CheckTone }
+  | { icon: "draft"; tone: "muted" }
+  | { icon: "eye" | "ban"; tone: "queued" }
+  | { icon: "comment-plus" | "alert"; tone: "failure" }
+);
+export type PrStateIconKind = PrStateView["icon"];
+export type PrStateTone = PrStateView["tone"];
 
 /** Keyed by every group, so a new group does not compile until it has a drawing. */
 export const PR_STATE: Readonly<Record<PrGroupView, PrStateView>> = {
@@ -42,20 +44,9 @@ export const ATTENTION_ORDER: readonly PrGroupView[] = [
   "Draft",
 ];
 
-/** A pull request that closes an issue, as far as its state chip needs it. */
-export interface LinkedPrState {
-  /** `owner/name#12`. */
-  key: string;
-  number: number;
-  title: string;
-  state: "open" | "draft" | "merged" | "closed";
-  /** The engine's group; `null` once merged or closed. */
-  group: PrGroupView | null;
-}
-
 export interface PrStateSummary {
   /** The pull request the chip shows and opens. */
-  lead: LinkedPrState & { group: PrGroupView };
+  lead: LinkedPr & { group: PrGroupView };
   view: PrStateView;
   /** How many other open pull requests the issue has. */
   more: number;
@@ -68,8 +59,8 @@ export interface PrStateSummary {
 }
 
 /** The chip of an issue's open pull requests, or `null` when it has none open. */
-export function summarizePrState(prs: readonly LinkedPrState[]): PrStateSummary | null {
-  const open = prs.filter((p): p is LinkedPrState & { group: PrGroupView } => p.state !== "merged" && p.state !== "closed" && p.group !== null);
+export function summarizePrState(prs: readonly LinkedPr[]): PrStateSummary | null {
+  const open = prs.filter((p): p is LinkedPr & { group: PrGroupView } => p.state !== "merged" && p.state !== "closed" && p.group !== null);
   const ranked = [...open].sort(
     (a, b) => ATTENTION_ORDER.indexOf(a.group) - ATTENTION_ORDER.indexOf(b.group) || a.number - b.number,
   );
