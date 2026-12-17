@@ -15,7 +15,7 @@ interface Props {
    * dialog whose fields own `Esc` (the new issue's editor asks before it drops text) leaves it out.
    */
   onCancel?: () => void;
-  /** The dialog's own keys, tried before `Esc` and `Tab`: it calls `preventDefault` on one it takes. */
+  /** The dialog's own keys, besides `Esc` and `Tab`. */
   onKeyDown?: (e: KeyboardEvent) => void;
   /** Where the focus goes back to when what had it before the dialog opened is gone. */
   fallback?: string;
