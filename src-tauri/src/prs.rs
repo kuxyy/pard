@@ -817,6 +817,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_engine_group_reaches_the_ui_under_its_own_name() {
+        use engine::prs::PrGroup as G;
+        let all = [
+            (G::ReadyToMerge, PrGroupView::ReadyToMerge),
+            (G::ChecksFailed, PrGroupView::ChecksFailed),
+            (G::ChangesRequested, PrGroupView::ChangesRequested),
+            (G::Conflicts, PrGroupView::Conflicts),
+            (G::NeedsReview, PrGroupView::NeedsReview),
+            (G::Blocked, PrGroupView::Blocked),
+            (G::ChecksRunning, PrGroupView::ChecksRunning),
+            (G::Checking, PrGroupView::Checking),
+            (G::Draft, PrGroupView::Draft),
+        ];
+        for (engine_group, view) in all {
+            assert_eq!(PrGroupView::from_engine(engine_group), view);
+        }
+    }
+
+    #[test]
     fn an_id_past_i64_max_is_refused_with_a_clear_message() {
         assert_eq!(parse_id("9223372036854775807"), Ok(i64::MAX as u64));
         let err = parse_id("9223372036854775808").unwrap_err();

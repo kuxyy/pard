@@ -76,8 +76,8 @@ async function expectCentered(page: Page, selector: string, minimum = 1) {
   for (const r of readings) {
     test.info().annotations.push({ type: "centering", description: numbers(r) });
     console.log(`CENTERING ${numbers(r)}`);
-    expect(Math.abs(r.capMiddle - r.pillMiddle), numbers(r)).toBeLessThanOrEqual(HALF_PIXEL);
-    if (r.iconMiddle !== null) expect(Math.abs(r.capMiddle - r.iconMiddle), numbers(r)).toBeLessThanOrEqual(HALF_PIXEL);
+    expect(Math.abs(r.capMiddle - r.pillMiddle), numbers(r)).toBeLessThan(HALF_PIXEL);
+    if (r.iconMiddle !== null) expect(Math.abs(r.capMiddle - r.iconMiddle), numbers(r)).toBeLessThan(HALF_PIXEL);
   }
 }
 

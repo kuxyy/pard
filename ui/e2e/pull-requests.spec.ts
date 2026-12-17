@@ -127,8 +127,8 @@ test("G P lists PRs by group, filters by keyboard and opens and leaves one with 
   });
   await goToPrs(page);
   await expect(prList(page).getByRole("group")).toHaveText([
-    /Failing checks\s*1/,
-    /Waiting for review\s*1/,
+    /Checks failed\s*1/,
+    /Needs review\s*1/,
     /Draft\s*1/,
     /Merged\s*1/,
   ]);
@@ -384,7 +384,7 @@ test("D makes a draft ready and back; back in the list the focus stays on that P
 
   await page.keyboard.press("Escape");
   await expect(prList(page)).toBeFocused();
-  await expect(prList(page).getByRole("group")).toHaveText([/Waiting for review\s*1/, /Draft\s*1/]);
+  await expect(prList(page).getByRole("group")).toHaveText([/Needs review\s*1/, /Draft\s*1/]);
   await expect(focusedRow(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
 
   await page.keyboard.press("Enter");
@@ -679,12 +679,12 @@ test("open groups start expanded; Merged and Closed start collapsed and open on 
   const header = (name: RegExp) => prList(page).getByRole("button", { name });
   await expect(prList(page).getByRole("group")).toHaveText([
     /Ready to merge\s*1/,
-    /Waiting for review\s*1/,
+    /Needs review\s*1/,
     /Merged\s*2/,
     /Closed\s*1/,
   ]);
   await expect(header(/^Ready to merge/)).toHaveAttribute("aria-expanded", "true");
-  await expect(header(/^Waiting for review/)).toHaveAttribute("aria-expanded", "true");
+  await expect(header(/^Needs review/)).toHaveAttribute("aria-expanded", "true");
   await expect(header(/^Merged/)).toHaveAttribute("aria-expanded", "false");
   await expect(header(/^Closed/)).toHaveAttribute("aria-expanded", "false");
   await expect(prList(page).getByRole("option")).toHaveCount(2);

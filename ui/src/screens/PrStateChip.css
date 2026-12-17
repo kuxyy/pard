@@ -4,6 +4,8 @@
   flex: none;
   max-width: none;
   font-family: var(--font-ui);
+  /* A button brings its own face; the chip is outlined like every pill. */
+  background: transparent;
   font-size: var(--type-meta-size);
   cursor: pointer;
 }

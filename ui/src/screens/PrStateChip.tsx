@@ -33,7 +33,7 @@ export function PrStateChip({
       {summary.more > 0 && <span className="pr-state-chip-more">+{summary.more}</span>}
     </>
   );
-  const data = { "data-pr-state": summary.lead.group, "data-tone": summary.view.tone };
+  const data = { "data-pr-state": summary.lead.group, "data-icon": summary.view.icon, "data-tone": summary.view.tone };
   return (
     <Tooltip lines={summary.lines.map((label) => ({ label }))}>
       {(trigger) =>
