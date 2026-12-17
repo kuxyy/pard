@@ -1427,6 +1427,10 @@ input.checkbox:focus-visible {
 }
 
 .side-name {
+  /* As tall as the value beside it, so the two share a middle. */
+  display: flex;
+  align-items: center;
+  min-height: var(--size-avatar);
   color: var(--text-muted);
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);

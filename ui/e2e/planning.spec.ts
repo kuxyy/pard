@@ -158,6 +158,11 @@ test("a selection over two repositories offers what only one has, disabled with 
   await expect(menuOptions(page).filter({ hasText: "P0" })).toHaveAttribute("aria-disabled", "true");
   await menuOptions(page).filter({ hasText: "P0" }).hover();
   await expect(menu(page)).toContainText("acme/web has no Priority field");
+  // Picking it by key or by click does nothing: the menu stays, with its reason.
+  await page.keyboard.press("Enter");
+  await menuOptions(page).filter({ hasText: "P0" }).click({ force: true });
+  await expect(menu(page)).toContainText("acme/web has no Priority field");
+  expect(await calls(page, "set_issue_planning")).toEqual([]);
 });
 
 test("the menu is 210 px wide with a 36 px search and 32 px options, and a click outside closes it", async ({ page }) => {
@@ -196,6 +201,17 @@ test("in the detail, S P M and Shift+E and a click on a value open the menus und
     "Milestone",
   ]);
   await expect(page.getByRole("button", { name: "Estimate: none. Change" })).toHaveText("None");
+  // Each name is level with its value.
+  const offsets = await detail(page).locator(".side-field").evaluateAll((fields) =>
+    fields.map((f) => {
+      const middle = (part: string) => {
+        const box = f.querySelector(part)?.getBoundingClientRect();
+        return box === undefined ? NaN : box.top + box.height / 2;
+      };
+      return Math.abs(middle(".side-name") - middle(".side-value"));
+    }),
+  );
+  expect(Math.max(...offsets.slice(0, 4))).toBeLessThan(0.5);
 
   await page.keyboard.press("p");
   await expect(menu(page)).toHaveAttribute("aria-label", "Set priority of kuxyy/pard#1");

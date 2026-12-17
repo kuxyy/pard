@@ -504,7 +504,7 @@ export function Main({
           hints={planning.hints}
           onHint={planning.openHint}
           onPick={(choice) => {
-            if (planning.plan?.kind !== "menu" || choice.disabled) return;
+            if (planning.plan?.kind !== "menu") return;
             closeEditing();
             planning.choose(planning.plan.target, choice, editing.anchor);
           }}
