@@ -24,6 +24,15 @@ pub(crate) fn load(state: &Writer, key: String) -> Result<String, DbError> {
     })
 }
 
+/// Every draft whose key starts with `prefix`, by key.
+pub(crate) fn load_all(state: &Writer, prefix: String) -> Result<Vec<String>, DbError> {
+    state.call(move |c| {
+        c.prepare("SELECT body FROM draft WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")?
+            .query_map([prefix], |r| r.get(0))?
+            .collect()
+    })
+}
+
 /// Keeps `body` under `key`; a blank one removes the draft.
 pub(crate) fn save(state: &Writer, key: String, body: String) -> Result<(), DbError> {
     state.call(move |c| save_in(c, &key, &body))

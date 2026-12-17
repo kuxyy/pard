@@ -125,6 +125,10 @@
   color: var(--status-done);
 }
 
+.release-badge.unsent::before {
+  color: var(--text-muted);
+}
+
 .release-badge.draft::before,
 .release-badge.prerelease::before {
   color: var(--status-in-progress);

@@ -173,8 +173,8 @@ export const commands = {
 	cancelReleaseNotes: (nextRequestId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_release_notes", { nextRequestId }, options),
 	/** Reads the latest generate-notes state from memory. */
 	getReleaseNotes: (options?: InvokeOptions) => __TAURI_INVOKE<ReleaseNotesStateView_Serialize | null>("get_release_notes", undefined, options),
-	/** Loads an unsent local release draft from `state.db`. */
-	localReleaseDraft: (repo: string, draftId: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalReleaseDraftView_Serialize | null>("local_release_draft", { repo, draftId }, options),
+	/** Every local release draft of `repo`, the last one typed in first. */
+	localReleaseDrafts: (repo: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalReleaseDraftView_Serialize[]>("local_release_drafts", { repo }, options),
 	/** Saves an unsent local release draft in `state.db`. */
 	saveLocalReleaseDraft: (draft: LocalReleaseDraftView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_local_release_draft", { draft }, options),
 	/** Creates a remote release draft (`draft=true`) via the write queue. */
@@ -1123,6 +1123,8 @@ export type LocalReleaseDraftView_Deserialize = {
 	prerelease: boolean,
 	base_tag?: string | null,
 	milestone_id?: string | null,
+	/**  When pard last kept it; the engine sets it, so what a save carries here is ignored. */
+	saved_at?: string,
 };
 
 export type LocalReleaseDraftView_Serialize = {
@@ -1135,6 +1137,8 @@ export type LocalReleaseDraftView_Serialize = {
 	prerelease: boolean,
 	base_tag: string | null,
 	milestone_id: string | null,
+	/**  When pard last kept it; the engine sets it, so what a save carries here is ignored. */
+	saved_at: string,
 };
 
 export type LogTailScopeView = { kind: "failed_step"; step_name: string } | { kind: "job_tail" };

@@ -548,6 +548,7 @@ impl Engine {
                 name,
                 body,
                 prerelease,
+                self.clock.now(),
             ),
             Action::PublishRelease {
                 release_id,
@@ -683,12 +684,21 @@ impl Engine {
         send::releases::load_local_draft(&self.storage.state, repo, draft_id)
     }
 
+    /// Every local release draft of `repo`, the last one typed in first: new drafts not sent to
+    /// GitHub, and text typed over a release that GitHub does not have yet.
+    pub fn local_release_drafts(
+        &self,
+        repo: &RepoRef,
+    ) -> Result<Vec<releases::LocalReleaseDraft>, DbError> {
+        send::releases::load_local_drafts(&self.storage.state, repo)
+    }
+
     /// Saves an unsent local release draft in `state.db` across restart or refusal.
     pub fn save_local_release_draft(
         &self,
-        draft: &releases::LocalReleaseDraft,
+        draft: releases::LocalReleaseDraft,
     ) -> Result<(), DbError> {
-        send::releases::save_local_draft(&self.storage.state, draft)
+        send::releases::save_local_draft(&self.storage.state, draft, self.clock.now())
     }
 
     /// A new issue GitHub refused, as it was made, for the new-issue form; `None` unless GitHub

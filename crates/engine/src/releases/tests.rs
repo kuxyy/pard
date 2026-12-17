@@ -464,7 +464,7 @@ async fn delayed_notes_response_for_changed_selection_is_discarded_and_preserves
 
     // Save manual draft edits in state.db.
     engine
-        .save_local_release_draft(&LocalReleaseDraft {
+        .save_local_release_draft(LocalReleaseDraft {
             draft_id: "composer".into(),
             repo: repo(),
             tag_name: "v1.0.0".into(),
@@ -474,6 +474,7 @@ async fn delayed_notes_response_for_changed_selection_is_discarded_and_preserves
             prerelease: false,
             base_tag: None,
             milestone_id: None,
+            saved_at: String::new(),
         })
         .unwrap();
 
@@ -896,7 +897,7 @@ async fn target_drift_blocks_publish_and_cache_rebuild_preserves_local_drafts() 
 
         // Save a local draft in state.db.
         engine
-            .save_local_release_draft(&LocalReleaseDraft {
+            .save_local_release_draft(LocalReleaseDraft {
                 draft_id: "RE_40".into(),
                 repo: repo(),
                 tag_name: "v4.0.0".into(),
@@ -906,6 +907,7 @@ async fn target_drift_blocks_publish_and_cache_rebuild_preserves_local_drafts() 
                 prerelease: false,
                 base_tag: None,
                 milestone_id: None,
+                saved_at: String::new(),
             })
             .unwrap();
 
@@ -2328,4 +2330,206 @@ async fn a_notes_request_dismissed_while_it_was_rate_limited_is_not_put_back() {
         "a dismissed request is not asked again"
     );
     assert!(engine.release_notes().is_none());
+}
+
+// --- Drafts kept in pard: every one listed, none lost while a send is on its way ---
+
+fn typed(draft_id: &str, repo: RepoRef, body: &str) -> LocalReleaseDraft {
+    LocalReleaseDraft {
+        draft_id: draft_id.into(),
+        repo,
+        tag_name: "v5.0.0".into(),
+        target_commitish: "main".into(),
+        name: "Five".into(),
+        body: body.into(),
+        prerelease: false,
+        base_tag: Some("v4.0.0".into()),
+        milestone_id: Some("MI_5".into()),
+        saved_at: String::new(),
+    }
+}
+
+/// `(draft_id, body)` of every local draft of the test repository, in the engine's order.
+fn kept(engine: &Engine) -> Vec<(String, String)> {
+    engine
+        .local_release_drafts(&repo())
+        .unwrap()
+        .into_iter()
+        .map(|d| (d.draft_id, d.body))
+        .collect()
+}
+
+fn pair(id: &str, body: &str) -> (String, String) {
+    (id.into(), body.into())
+}
+
+#[tokio::test]
+async fn every_unsent_draft_is_listed_apart_after_a_restart_and_discard_drops_only_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    {
+        let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+        for (id, body) in [("draft-release-a", "First"), ("draft-release-b", "Second")] {
+            engine
+                .save_local_release_draft(typed(id, repo(), body))
+                .unwrap();
+            clock.advance(1_000);
+        }
+        // Another repository, and one whose name only starts the same.
+        for name in ["other", &format!("{}-site", repo().name)] {
+            let elsewhere = RepoRef::new(&repo().owner, name);
+            engine
+                .save_local_release_draft(typed("draft-release-c", elsewhere, "Elsewhere"))
+                .unwrap();
+        }
+    }
+
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    assert_eq!(
+        kept(&engine),
+        [
+            pair("draft-release-b", "Second"),
+            pair("draft-release-a", "First")
+        ]
+    );
+    // Typing in the older one brings it to the top, without touching the other.
+    engine
+        .save_local_release_draft(typed("draft-release-a", repo(), "First, longer"))
+        .unwrap();
+    assert_eq!(
+        kept(&engine),
+        [
+            pair("draft-release-a", "First, longer"),
+            pair("draft-release-b", "Second")
+        ]
+    );
+
+    engine
+        .execute(Action::DiscardReleaseDraft {
+            repo: repo(),
+            release_id: "draft-release-a".into(),
+        })
+        .unwrap();
+    assert_eq!(kept(&engine), [pair("draft-release-b", "Second")]);
+    // Nothing here was ever a write to GitHub.
+    engine.advance(Attention::Focused).await;
+    assert!(github.remote_releases(&repo()).is_empty());
+}
+
+#[tokio::test]
+async fn text_typed_while_a_new_draft_is_being_sent_follows_it_to_its_real_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+    let send = |id: &str, tag: &str| {
+        engine
+            .execute(Action::CreateReleaseDraft {
+                temporary_id: id.into(),
+                repo: repo(),
+                tag_name: tag.into(),
+                target_commitish: "main".into(),
+                name: "Five".into(),
+                body: "Sent".into(),
+                prerelease: false,
+            })
+            .unwrap();
+    };
+
+    // Nothing typed since: once GitHub has it, nothing is left in pard.
+    send("draft-release-quiet", "v4.9.0");
+    engine.advance(Attention::Focused).await;
+    assert_eq!(kept(&engine), []);
+
+    send("draft-release-typing", "v5.0.0");
+    engine
+        .save_local_release_draft(typed("draft-release-typing", repo(), "Sent, and more"))
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let release_id = engine
+        .snapshot()
+        .unwrap()
+        .releases
+        .into_iter()
+        .find(|r| r.tag_name == "v5.0.0")
+        .unwrap()
+        .node_id;
+    assert!(!super::is_temporary_release_id(&release_id));
+    assert_eq!(kept(&engine), [pair(&release_id, "Sent, and more")]);
+
+    // The same while an edit is on its way; then the last text typed is sent and settles.
+    let edit = |body: &str| {
+        engine
+            .execute(Action::EditReleaseDraft {
+                release_id: release_id.clone(),
+                tag_name: None,
+                target_commitish: None,
+                name: None,
+                body: Some(body.into()),
+                prerelease: None,
+            })
+            .unwrap();
+    };
+    edit("Sent, and more");
+    engine
+        .save_local_release_draft(typed(&release_id, repo(), "Sent, and more, and more"))
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        kept(&engine),
+        [pair(&release_id, "Sent, and more, and more")]
+    );
+    edit("Sent, and more, and more");
+    engine.advance(Attention::Focused).await;
+    assert_eq!(kept(&engine), []);
+}
+
+#[tokio::test]
+async fn a_draft_github_refused_keeps_its_text_previous_tag_and_milestone() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
+    engine.advance(Attention::Focused).await;
+    let written = typed("draft-release-refused", repo(), "Sent");
+    engine.save_local_release_draft(written.clone()).unwrap();
+    github.fail_next_writes(vec![GithubError::Unexpected("422 invalid target".into())]);
+    engine
+        .execute(Action::CreateReleaseDraft {
+            temporary_id: written.draft_id.clone(),
+            repo: repo(),
+            tag_name: written.tag_name.clone(),
+            target_commitish: written.target_commitish.clone(),
+            name: written.name.clone(),
+            body: written.body.clone(),
+            prerelease: false,
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+
+    let mut drafts = engine.local_release_drafts(&repo()).unwrap();
+    assert_eq!(drafts.len(), 1);
+    let mut left = drafts.remove(0);
+    left.saved_at = String::new();
+    assert_eq!(left, written);
+
+    // Sent again as it is: the branch it names may exist by now.
+    engine
+        .execute(Action::EditReleaseDraft {
+            release_id: written.draft_id.clone(),
+            tag_name: None,
+            target_commitish: None,
+            name: None,
+            body: None,
+            prerelease: None,
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.remote_releases(&repo()).len(), 1);
+    assert_eq!(kept(&engine), []);
 }

@@ -33,9 +33,33 @@ use crate::sync::budget::Budget;
 /// Wait before reconciling an uncertain create/publish after `NoAnswer`.
 pub(crate) const RECONCILE_WAIT_MS: i64 = 5_000;
 
-/// Key under which unsent release draft text lives in `state.db`'s `draft` table.
+/// Key under which unsent release draft text lives in `state.db`'s `draft` table; with an empty
+/// `draft_id`, the prefix every draft of `repo` shares.
 pub(crate) fn local_draft_key(repo: &RepoRef, draft_id: &str) -> String {
     format!("release_draft:{}:{draft_id}", repo.full_name())
+}
+
+fn parse_local_draft(raw: &str) -> Result<LocalReleaseDraft, DbError> {
+    serde_json::from_str(raw).map_err(|e| {
+        DbError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(e),
+        ))
+    })
+}
+
+/// Every local release draft of `repo`, the last one typed in first.
+pub(crate) fn load_local_drafts(
+    state: &Writer,
+    repo: &RepoRef,
+) -> Result<Vec<LocalReleaseDraft>, DbError> {
+    let mut drafts = draft::load_all(state, local_draft_key(repo, ""))?
+        .iter()
+        .map(|raw| parse_local_draft(raw))
+        .collect::<Result<Vec<_>, _>>()?;
+    drafts.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
+    Ok(drafts)
 }
 
 /// Loads an unsent local release draft from `state.db`.
@@ -48,18 +72,25 @@ pub(crate) fn load_local_draft(
     if raw.trim().is_empty() {
         return Ok(None);
     }
-    let parsed: LocalReleaseDraft = serde_json::from_str(&raw).map_err(|e| {
-        DbError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
-            0,
-            rusqlite::types::Type::Text,
-            Box::new(e),
-        ))
-    })?;
-    Ok(Some(parsed))
+    parse_local_draft(&raw).map(Some)
 }
 
-/// Persists an unsent local release draft in `state.db` across restart or refusal.
-pub(crate) fn save_local_draft(state: &Writer, local: &LocalReleaseDraft) -> Result<(), DbError> {
+/// Persists an unsent local release draft in `state.db` across restart or refusal, as of `now`.
+pub(crate) fn save_local_draft(
+    state: &Writer,
+    local: LocalReleaseDraft,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    put_local_draft(
+        state,
+        &LocalReleaseDraft {
+            saved_at: now.to_iso(),
+            ..local
+        },
+    )
+}
+
+fn put_local_draft(state: &Writer, local: &LocalReleaseDraft) -> Result<(), DbError> {
     let json = serde_json::to_string(local)
         .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?;
     draft::save(state, local_draft_key(&local.repo, &local.draft_id), json)
@@ -72,6 +103,81 @@ pub(crate) fn delete_local_draft(
     draft_id: &str,
 ) -> Result<(), DbError> {
     draft::save(state, local_draft_key(repo, draft_id), String::new())
+}
+
+/// The text of a draft, as a write sent it and as the editor keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DraftText {
+    tag_name: String,
+    target_commitish: String,
+    name: String,
+    body: String,
+    prerelease: bool,
+}
+
+/// Keeps the text being sent, so it survives a restart or a refusal, with the previous tag and
+/// the milestone the editor had chosen for it.
+fn keep_sent_text(
+    state: &Writer,
+    repo: &RepoRef,
+    draft_id: &str,
+    text: DraftText,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    let (base_tag, milestone_id) = load_local_draft(state, repo, draft_id)?
+        .map(|kept| (kept.base_tag, kept.milestone_id))
+        .unwrap_or_default();
+    save_local_draft(
+        state,
+        LocalReleaseDraft {
+            draft_id: draft_id.to_string(),
+            repo: repo.clone(),
+            tag_name: text.tag_name,
+            target_commitish: text.target_commitish,
+            name: text.name,
+            body: text.body,
+            prerelease: text.prerelease,
+            base_tag,
+            milestone_id,
+            saved_at: String::new(),
+        },
+        now,
+    )
+}
+
+/// GitHub took `sent`: its local copy goes. Text typed since the send is newer than what GitHub
+/// has, so it stays, under `release_id` (a new draft leaves its temporary id here).
+fn settle_local_draft(
+    state: &Writer,
+    repo: &RepoRef,
+    draft_id: &str,
+    release_id: &str,
+    sent: &DraftText,
+) -> Result<(), DbError> {
+    let Some(kept) = load_local_draft(state, repo, draft_id)? else {
+        return Ok(());
+    };
+    let typed = DraftText {
+        tag_name: kept.tag_name.clone(),
+        target_commitish: kept.target_commitish.clone(),
+        name: kept.name.clone(),
+        body: kept.body.clone(),
+        prerelease: kept.prerelease,
+    };
+    if typed == *sent {
+        return delete_local_draft(state, repo, draft_id);
+    }
+    if draft_id != release_id {
+        put_local_draft(
+            state,
+            &LocalReleaseDraft {
+                draft_id: release_id.to_string(),
+                ..kept
+            },
+        )?;
+        delete_local_draft(state, repo, draft_id)?;
+    }
+    Ok(())
 }
 
 /// Queued creation of a remote draft release (`draft=true`).
@@ -106,6 +212,22 @@ pub(crate) struct EditDraft {
     pub(crate) base_name: String,
     pub(crate) base_body: String,
     pub(crate) base_prerelease: bool,
+}
+
+impl EditDraft {
+    /// The whole text the draft has once this edit is on GitHub.
+    fn sent_text(&self) -> DraftText {
+        fn of(changed: &Option<String>, base: &str) -> String {
+            changed.clone().unwrap_or_else(|| base.to_string())
+        }
+        DraftText {
+            tag_name: of(&self.tag_name, &self.base_tag_name),
+            target_commitish: of(&self.target_commitish, &self.base_target_commitish),
+            name: of(&self.name, &self.base_name),
+            body: of(&self.body, &self.base_body),
+            prerelease: self.prerelease.unwrap_or(self.base_prerelease),
+        }
+    }
 }
 
 /// Queued explicit publication (`draft=false`) of a saved draft at a reviewed revision.
@@ -198,19 +320,18 @@ pub(crate) fn propose_create_draft(
         crate::local::viewer_login(&storage.state)?.unwrap_or_else(|| "octocat".to_string());
 
     // Persist unsent draft in state.db so text survives restart or refusal.
-    save_local_draft(
+    keep_sent_text(
         &storage.state,
-        &LocalReleaseDraft {
-            draft_id: temporary_id.clone(),
-            repo: repo.clone(),
+        &repo,
+        &temporary_id,
+        DraftText {
             tag_name: tag_name.clone(),
             target_commitish: target_commitish.clone(),
             name: name.clone(),
             body: body.clone(),
             prerelease,
-            base_tag: None,
-            milestone_id: None,
         },
+        now,
     )?;
 
     let payload = to_payload(&Mutation::CreateReleaseDraft(CreateDraft {
@@ -233,6 +354,7 @@ pub(crate) fn propose_create_draft(
 }
 
 /// Queues an edit of a saved (or pending-create) release draft, patching only changed fields.
+#[expect(clippy::too_many_arguments, reason = "explicit release draft fields")]
 pub(crate) fn propose_edit_draft(
     storage: &Storage,
     release_id: String,
@@ -241,6 +363,7 @@ pub(crate) fn propose_edit_draft(
     name: Option<String>,
     body: Option<String>,
     prerelease: Option<bool>,
+    now: Timestamp,
 ) -> Result<Changed, ActionError> {
     if tag_name.as_deref().is_some_and(|t| t.trim().is_empty()) {
         return Err(ActionError::InvalidRelease(
@@ -272,7 +395,22 @@ pub(crate) fn propose_edit_draft(
     let body_diff = body.filter(|v| v != &shown.body);
     let pre_diff = prerelease.filter(|v| *v != shown.prerelease);
 
-    if tag_diff.is_none()
+    // GitHub refused the create of this temporary draft: nothing exists to edit, so the create
+    // is queued again with the new text, or the same
+    // one (the branch it names may exist by now), under the same temporary id. A
+    // create still pending, sending or unknown takes the edit below, rebound to the real id once
+    // it is confirmed.
+    let refused_create = parsed.iter().find_map(|(entry, mutation)| match mutation {
+        Mutation::CreateReleaseDraft(create)
+            if create.temporary_id == release_id && entry.state == EntryState::Rejected =>
+        {
+            Some(create.clone())
+        }
+        _ => None,
+    });
+
+    if refused_create.is_none()
+        && tag_diff.is_none()
         && target_diff.is_none()
         && name_diff.is_none()
         && body_diff.is_none()
@@ -299,33 +437,21 @@ pub(crate) fn propose_edit_draft(
         .map(|(entry, _)| entry.id)
         .collect();
 
-    // GitHub refused the create of this temporary draft: nothing exists to edit, so the create
-    // is queued again with the new text, under the same temporary id. A create still pending,
-    // sending or unknown takes the edit below, rebound to the real id once it is confirmed.
-    let refused_create = parsed.iter().find_map(|(entry, mutation)| match mutation {
-        Mutation::CreateReleaseDraft(create)
-            if create.temporary_id == release_id && entry.state == EntryState::Rejected =>
-        {
-            Some(create.clone())
-        }
-        _ => None,
-    });
     if is_temporary_release_id(&release_id)
         && let Some(create) = refused_create
     {
-        save_local_draft(
+        keep_sent_text(
             &storage.state,
-            &LocalReleaseDraft {
-                draft_id: release_id.clone(),
-                repo: create.repo.clone(),
+            &create.repo,
+            &release_id,
+            DraftText {
                 tag_name: next_tag.clone(),
                 target_commitish: next_target.clone(),
                 name: next_name.clone(),
                 body: next_body.clone(),
                 prerelease: next_pre,
-                base_tag: None,
-                milestone_id: None,
             },
+            now,
         )?;
         let payload = to_payload(&Mutation::CreateReleaseDraft(CreateDraft {
             temporary_id: release_id.clone(),
@@ -348,19 +474,18 @@ pub(crate) fn propose_edit_draft(
     }
 
     // Keep unsent text in state.db across restart or refusal.
-    save_local_draft(
+    keep_sent_text(
         &storage.state,
-        &LocalReleaseDraft {
-            draft_id: release_id.clone(),
-            repo: shown.repo.clone(),
+        &shown.repo,
+        &release_id,
+        DraftText {
             tag_name: next_tag,
             target_commitish: next_target,
             name: next_name,
             body: next_body,
             prerelease: next_pre,
-            base_tag: None,
-            milestone_id: None,
         },
+        now,
     )?;
 
     let payload = to_payload(&Mutation::EditReleaseDraft(EditDraft {
@@ -817,8 +942,13 @@ async fn send_edit(
             write_queue::apply_response(&storage.cache, response.clone())?;
             write_queue::remove(&storage.state, entry.id)?;
             forget_older_release_refusals(storage, entry.id, &edit.release_id)?;
-            // Clean up local unsent draft once confirmed.
-            let _ = delete_local_draft(&storage.state, &edit.repo, &edit.release_id);
+            let _ = settle_local_draft(
+                &storage.state,
+                &edit.repo,
+                &edit.release_id,
+                &edit.release_id,
+                &edit.sent_text(),
+            );
             sent.changed.extend(response.changed());
             Ok(Flow::Next)
         }
@@ -1119,6 +1249,7 @@ fn confirm_create(
         created.database_id,
         &created.updated_at,
     )?;
+    let release_id = created.node_id.clone();
     let response = Response::ReleaseDraftCreated {
         temporary_id: create.temporary_id.clone(),
         created_release: created,
@@ -1126,7 +1257,19 @@ fn confirm_create(
     write_queue::mark_confirmed_and_rewrite(&storage.state, entry_id, response.clone(), rewrites)?;
     write_queue::apply_response(&storage.cache, response.clone())?;
     write_queue::remove(&storage.state, entry_id)?;
-    let _ = delete_local_draft(&storage.state, &create.repo, &create.temporary_id);
+    let _ = settle_local_draft(
+        &storage.state,
+        &create.repo,
+        &create.temporary_id,
+        &release_id,
+        &DraftText {
+            tag_name: create.tag_name.clone(),
+            target_commitish: create.target_commitish.clone(),
+            name: create.name.clone(),
+            body: create.body.clone(),
+            prerelease: create.prerelease,
+        },
+    );
     sent.changed.extend(response.changed());
     Ok(())
 }
