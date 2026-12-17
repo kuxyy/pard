@@ -6,7 +6,7 @@ import type {
   MappedStatusOptionView,
   ProjectFieldView,
 } from "../ipc/bindings.ts";
-import type { Comment, Issue, Project, ProjectItem, PullRequest } from "../store/store.ts";
+import { NO_PLANNING, type Comment, type Issue, type Project, type ProjectItem, type PullRequest } from "../store/store.ts";
 
 /** Issue `number` of kuxyy/pard, open, with nothing set. */
 export function issue(number: number, extra: Partial<Issue> = {}): Issue {
@@ -22,6 +22,7 @@ export function issue(number: number, extra: Partial<Issue> = {}): Issue {
     updated_at: "2026-12-09T00:00:00Z",
     sub_issues: [],
     blocked_by: [],
+    planning: NO_PLANNING,
     write: null,
     ...extra,
   };

@@ -1,5 +1,5 @@
 import type { NewIssueProjectView_Deserialize, ProjectSourceView, RefusedCreateView_Serialize } from "../ipc/bindings.ts";
-import { isNew, NEW_ISSUE_PREFIX, projectById, type Issue, type Project, type ProjectItem, type Store } from "../store/store.ts";
+import { isNew, NEW_ISSUE_PREFIX, NO_PLANNING, projectById, type Issue, type Project, type ProjectItem, type Store } from "../store/store.ts";
 
 // The new-issue form (docs/prd.md › Keyboard: C; ADR-0011 decision 5). Pure: the form only
 // renders what these functions return.
@@ -161,6 +161,7 @@ export function withNewIssue(store: Store, issueId: string, draft: NewIssueDraft
     updated_at: "",
     sub_issues: [],
     blocked_by: [],
+    planning: NO_PLANNING,
     write: { state: "Pending" },
   };
   const issues = new Map(store.issues);

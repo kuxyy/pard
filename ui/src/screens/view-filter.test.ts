@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ProjectGithubView } from "../ipc/bindings.ts";
+import { NO_PLANNING } from "../store/store.ts";
 import type { ListIssue } from "./issue-list.ts";
 import { localDay, viewFilter, viewNote, type ViewContext } from "./view-filter.ts";
 
@@ -43,6 +44,7 @@ function issue(
       updated_at: "",
       sub_issues: [],
       blocked_by: [],
+      planning: NO_PLANNING,
       write: null,
     },
     key: `${over.repo ?? "kuxyy/pard"}#${number}`,

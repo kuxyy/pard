@@ -51,6 +51,9 @@ import { useCommentWrites } from "./use-comment-writes.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { chips, pressed } from "../shortcuts/registry.ts";
 
+/** The new-issue form has no planning to pick yet: nothing is sent, and GitHub answers Backlog. */
+const NO_PLANNING_PICKS = { status: null, priority: null, effort: null, milestone: null };
+
 /**
  * What the sync reported since the app started: the last `syncStatus`, the ids `changed` named
  * and the last `initialReadProgress` (empty when no source needed a first full read).
@@ -432,7 +435,8 @@ export function Main({
     if (openIssue === null || replacedOpen) setCreated(key);
     // The refused issue was open in the detail: the detail shows the one made from it.
     if (replacedOpen) onOpenIssue(key);
-    commands.createIssue(id, draft.repo, title, draft.body, projectArgument(draft), replaces).then(
+    commands
+      .createIssue(id, draft.repo, title, draft.body, NO_PLANNING_PICKS, [], projectArgument(draft), replaces).then(
       () => engineHasIt(),
       (e: unknown) => {
         engineHasIt();

@@ -13,7 +13,9 @@ import {
   commentsOfIssue,
   followKey,
   loadStore,
+  planningOf,
   projectById,
+  type RepoPlanning,
   type Issue,
   type ProjectItem,
   type Snapshot,
@@ -403,4 +405,42 @@ test("a failed initial load recovers on retry and stop suppresses queued fetches
   await Promise.all([first, second]);
   assert.equal(engine.pending.length, 0, "queued fetch suppressed after stop");
   assert.equal(issueById(states.at(-1)?.store ?? EMPTY_STORE, "I_1")?.title, "Issue 1", "no publish after stop");
+});
+
+const offers = (repo: string, priority: string[]): RepoPlanning => ({
+  repo,
+  statuses: [{ id: "IS_kgAC", name: "Backlog", category: "Backlog" }],
+  priority: { id: "F_p", options: priority.map((name) => ({ id: `O_${name}`, name, color: "RED" })) },
+  effort: null,
+});
+
+test("what a repository offers to plan with is kept by repository and patched by fetch", () => {
+  const store = loadStore({
+    ...SNAPSHOT,
+    planning: [offers("kuxyy/pard", ["High"]), offers("kuxyy/other", ["Low"])],
+  });
+  assert.equal(planningOf(store, "kuxyy/pard")?.priority?.options[0]?.name, "High");
+  assert.equal(planningOf(store, "kuxyy/missing"), undefined, "until its options are first read");
+
+  const after = applyFetched(store, "Planning", ["kuxyy/pard"], {
+    ...SNAPSHOT,
+    planning: [offers("kuxyy/pard", ["High", "Medium"])],
+  });
+
+  assert.deepEqual(
+    planningOf(after, "kuxyy/pard")?.priority?.options.map((o) => o.name),
+    ["High", "Medium"],
+  );
+  assert.equal(planningOf(after, "kuxyy/other"), planningOf(store, "kuxyy/other"), "the others are untouched");
+  const dropped = applyFetched(after, "Planning", ["kuxyy/other"], { ...SNAPSHOT, planning: [] });
+  assert.equal(planningOf(dropped, "kuxyy/other"), undefined, "a repository left out is dropped");
+});
+
+test("an issue's planning rides on the issue the engine sent", () => {
+  const planned: Issue = {
+    ...issue(1),
+    planning: { status: { name: "Done", category: "Completed" }, priority: "High", effort: null, milestone: null },
+  };
+  const store = loadStore({ ...SNAPSHOT, issues: [planned] });
+  assert.equal(issueById(store, "I_1")?.planning.status?.category, "Completed");
 });
