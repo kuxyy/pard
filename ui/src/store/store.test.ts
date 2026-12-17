@@ -8,34 +8,26 @@ import {
   issueById,
   issueByKey,
   issueKey,
-  itemsOfIssue,
-  allProjects,
   commentsOfIssue,
   followKey,
   loadStore,
   planningOf,
-  projectById,
   type RepoPlanning,
   type Issue,
   type PardProject,
-  type ProjectItem,
   type Snapshot,
 } from "./store.ts";
 import { storeSync, type StoreState } from "./sync.ts";
-import { comment, issue as fixtureIssue, item as fixtureItem, project, unreadProject } from "../test/fixtures.ts";
+import { comment, issue as fixtureIssue } from "../test/fixtures.ts";
 
 function issue(number: number, title = `Issue ${number}`): Issue {
   return fixtureIssue(number, { title });
 }
 
-function item(number: number, status: string, project = "P"): ProjectItem {
-  return fixtureItem(number, project, { Status: status });
-}
-
 const SNAPSHOT: Snapshot = { pull_requests: [],
   issues: [issue(1), issue(2), issue(3)],
-  project_items: [item(1, "Todo"), item(2, "Done"), item(1, "Next", "Q")],
-  projects: [project("P", "Roadmap"), unreadProject("Q")],
+  project_items: [],
+  projects: [],
   comments: [],
 };
 
@@ -49,46 +41,7 @@ test("loading holds exactly the snapshot, in its order", () => {
   assert.equal(issueKey(issue(12)), "kuxyy/pard#12");
   assert.equal(issueByKey(store, "kuxyy/pard#3")?.node_id, "I_3");
   assert.equal(issueByKey(store, "kuxyy/other#3"), undefined);
-  assert.deepEqual(
-    itemsOfIssue(store, "I_1").map((p) => p.fields.Status),
-    ["Todo", "Next"],
-    "one item per Project the issue is in",
-  );
-  assert.deepEqual(itemsOfIssue(store, "I_3"), []);
   assert.deepEqual(allIssues(EMPTY_STORE), []);
-  assert.deepEqual(
-    allProjects(store).map((p) => p.id),
-    ["P", "Q"],
-    "Projects in source order",
-  );
-  assert.equal(projectById(store, "P")?.title, "Roadmap");
-  assert.equal(projectById(store, "Q")?.fields_loaded, false);
-  assert.equal(projectById(store, "Z"), undefined);
-  assert.deepEqual(allProjects(EMPTY_STORE), []);
-});
-
-test("a changed Project replaces its copy, a new one is added and a missing one is dropped", () => {
-  const before = loadStore(SNAPSHOT);
-  const renamed = { ...project("P", "Roadmap 2027"), priority_field_name: "Prioridade" };
-  const after = applyFetched(before, "Projects", ["P", "R", "Q"], { pull_requests: [],
-    issues: [],
-    project_items: [],
-    projects: [renamed, project("R", "Design System")],
-    comments: [],
-  });
-  assert.deepEqual(
-    allProjects(after).map((p) => [p.id, p.title]),
-    [
-      ["P", "Roadmap 2027"],
-      ["R", "Design System"],
-    ],
-  );
-  assert.equal(projectById(after, "P")?.priority_field_name, "Prioridade");
-  assert.equal(after.issues, before.issues, "Projects do not touch the issues");
-  assert.equal(after.items, before.items, "nor the items");
-  assert.equal(projectById(before, "P")?.title, "Roadmap", "the old store is not changed");
-  // Issues and items leave the Projects alone.
-  assert.equal(applyFetched(before, "Issues", ["I_1"], { issues: [], project_items: [], projects: [], comments: [], pull_requests: [] }).projects, before.projects);
 });
 
 test("a fetched issue replaces the old copy in place and leaves the rest alone", () => {
@@ -97,7 +50,6 @@ test("a fetched issue replaces the old copy in place and leaves the rest alone",
   assert.deepEqual(titles(allIssues(after)), ["Issue 1", "Renamed", "Issue 3"]);
   assert.equal(issueByKey(after, "kuxyy/pard#2")?.title, "Renamed", "the key index follows the patch");
   assert.equal(issueById(before, "I_2")?.title, "Issue 2", "the old store is not changed");
-  assert.equal(after.items, before.items, "issues do not touch the items");
 });
 
 test("a fetched id the store did not have is inserted", () => {
@@ -109,21 +61,6 @@ test("an id the fetch left out is dropped", () => {
   const store = loadStore(SNAPSHOT);
   const issues = applyFetched(store, "Issues", ["I_1", "I_3"], { issues: [issue(3)], project_items: [], projects: [], comments: [], pull_requests: [] });
   assert.deepEqual(titles(allIssues(issues)), ["Issue 2", "Issue 3"]);
-  const items = applyFetched(store, "ProjectItems", ["PVTI_P_2"], { issues: [], project_items: [], projects: [], comments: [], pull_requests: [] });
-  assert.equal(items.items.has("PVTI_P_2"), false);
-  assert.equal(items.issues, store.issues);
-});
-
-test("a moved Project item reaches its issue's items", () => {
-  const store = loadStore(SNAPSHOT);
-  assert.deepEqual(itemsOfIssue(store, "I_2").map((p) => p.fields.Status), ["Done"]);
-  const moved = applyFetched(store, "ProjectItems", ["PVTI_P_2"], { pull_requests: [],
-    issues: [],
-    project_items: [item(2, "In progress")],
-    projects: [],
-    comments: [],
-  });
-  assert.deepEqual(itemsOfIssue(moved, "I_2").map((p) => p.fields.Status), ["In progress"]);
 });
 
 test("changed links fetch the issue again", () => {
@@ -286,15 +223,15 @@ test("an edit shows at once, and once the engine holds it the engine's copy repl
   assert.equal(issueById(last, "I_1")?.title, "Issue 1!");
 });
 
-/** The user sets item 1's status, as `withChange` does: shown at once, waiting for GitHub. */
-const setStatus = (status: string) => (s: ReturnType<typeof loadStore>) => {
-  const items = new Map(s.items);
-  const old = items.get("PVTI_P_1");
-  if (old) items.set(old.node_id, { ...old, fields: { ...old.fields, Status: status }, write: { state: "Pending" } });
-  return { ...s, items };
+/** The user renames issue 1, as `withChange` does: shown at once, waiting for GitHub. */
+const setStatus = (title: string) => (s: ReturnType<typeof loadStore>) => {
+  const issues = new Map(s.issues);
+  const old = issues.get("I_1");
+  if (old) issues.set(old.node_id, { ...old, title, write: { state: "Pending" } });
+  return { ...s, issues };
 };
-const statusOf = (state: StoreState | undefined) => state?.store.items.get("PVTI_P_1")?.fields.Status;
-const itemsAnswer = (status: string): Snapshot => ({ issues: [], project_items: [item(1, status)], projects: [], comments: [], pull_requests: [] });
+const statusOf = (state: StoreState | undefined) => state?.store.issues.get("I_1")?.title;
+const itemsAnswer = (title: string): Snapshot => ({ issues: [issue(1, title)], project_items: [], projects: [], comments: [], pull_requests: [] });
 
 test("a fetch asked before an edit does not take the edit back", async () => {
   const engine = fakeEngine();
@@ -303,7 +240,7 @@ test("a fetch asked before an edit does not take the edit back", async () => {
   void sync.load();
   (await asked(engine)).resolve(SNAPSHOT);
   // A periodic read changed the item; its fetch is on the way when the user picks Done.
-  const reading = sync.changed("ProjectItems", ["PVTI_P_1"]);
+  const reading = sync.changed("Issues", ["I_1"]);
   await settle();
   const engineHasIt = sync.edit(setStatus("Done"));
   assert.equal(statusOf(state), "Done");
@@ -314,7 +251,7 @@ test("a fetch asked before an edit does not take the edit back", async () => {
 
   // Once the engine holds the change, its copy is the one shown, whatever it says.
   engineHasIt();
-  const after = sync.changed("ProjectItems", ["PVTI_P_1"]);
+  const after = sync.changed("Issues", ["I_1"]);
   (await asked(engine)).resolve(itemsAnswer("Todo"));
   await after;
   assert.equal(statusOf(state), "Todo");
@@ -328,7 +265,7 @@ test("a fetch asked after an edit but before the engine took it keeps the edit t
   (await asked(engine)).resolve(SNAPSHOT);
   await loading;
   sync.edit(setStatus("Done"));
-  const reading = sync.changed("ProjectItems", ["PVTI_P_1"]);
+  const reading = sync.changed("Issues", ["I_1"]);
   (await asked(engine)).resolve(itemsAnswer("Todo"));
   await reading;
   assert.equal(statusOf(state), "Done");
@@ -374,7 +311,7 @@ test("two overlapping edits settling out of order replay in UI order across a sn
 
   // Once the second edit also settles, the next authoritative fetch wins.
   doneSecond();
-  const refresh = sync.changed("ProjectItems", ["PVTI_P_1"]);
+  const refresh = sync.changed("Issues", ["I_1"]);
   (await asked(engine)).resolve(itemsAnswer("Todo"));
   await refresh;
   assert.equal(statusOf(state), "Todo");

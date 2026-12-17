@@ -232,11 +232,6 @@ export function pullRequestsOfIssue(store: Store, nodeId: string): readonly Pull
   return index(byClosedIssue, store.pullRequests, groupByClosedIssue).get(nodeId) ?? [];
 }
 
-/** Every chosen Project, in source order for what the snapshot loaded; new ones at the end. */
-export function allProjects(store: Store): Project[] {
-  return [...store.projects.values()];
-}
-
 /** Releases of `repo` (or all repos if omitted). */
 export function releasesOfRepo(store: Store, repo?: string): Release[] {
   const all = [...store.releases.values()];
@@ -253,11 +248,6 @@ export function tagsOfRepo(store: Store, repo?: string): Tag[] {
 export function milestonesOfRepo(store: Store, repo?: string): RepoMilestone[] {
   const all = [...store.milestones.values()];
   return repo === undefined ? all : all.filter((m) => m.repo === repo);
-}
-
-/** A Project by `id`; `undefined` until the engine sent it. */
-export function projectById(store: Store, id: string): Project | undefined {
-  return store.projects.get(id);
 }
 
 /** An issue by `node_id`, the id events carry. */
@@ -298,11 +288,6 @@ export function issueByKey(store: Store, key: string): Issue | undefined {
   return index(byKey, store.issues, (issues) => new Map([...issues.values()].map((i) => [issueKey(i), i]))).get(key);
 }
 
-/** The issue's items, one per chosen Project it is in, with Status, Priority and the rest. */
-export function itemsOfIssue(store: Store, nodeId: string): readonly ProjectItem[] {
-  return index(byIssue, store.items, groupByIssue).get(nodeId) ?? [];
-}
-
 /**
  * The comments on the issue `key` (`owner/name#12`), oldest first. A comment names its issue by
  * repository and number, so it is found whether or not the issue arrived first.
@@ -322,7 +307,6 @@ export function commentsOfIssue(store: Store, key: string): readonly Comment[] {
 // Indexes are built on first use and kept while the map they index is the same object: a patch
 // makes a new map, so they never go stale.
 const byKey = new WeakMap<ReadonlyMap<string, Issue>, Map<string, Issue>>();
-const byIssue = new WeakMap<ReadonlyMap<string, ProjectItem>, Map<string, ProjectItem[]>>();
 const byPrKey = new WeakMap<ReadonlyMap<string, PullRequest>, Map<string, PullRequest>>();
 const byClosedIssue = new WeakMap<ReadonlyMap<string, PullRequest>, Map<string, PullRequest[]>>();
 // By issue key, filled as issues are asked for.
@@ -335,17 +319,6 @@ function index<K extends object, V>(cache: WeakMap<K, V>, source: K, build: (sou
     cache.set(source, built);
   }
   return built;
-}
-
-function groupByIssue(items: ReadonlyMap<string, ProjectItem>): Map<string, ProjectItem[]> {
-  const groups = new Map<string, ProjectItem[]>();
-  for (const item of items.values()) {
-    if (item.content_id === null) continue;
-    const group = groups.get(item.content_id);
-    if (group) group.push(item);
-    else groups.set(item.content_id, [item]);
-  }
-  return groups;
 }
 
 function groupByClosedIssue(prs: ReadonlyMap<string, PullRequest>): Map<string, PullRequest[]> {
