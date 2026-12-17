@@ -14,6 +14,7 @@ import {
   followKey,
   loadStore,
   projectById,
+  SYNC_OFF,
   type Issue,
   type PardProject,
   type ProjectItem,
@@ -429,4 +430,20 @@ test("a fetched list of pard projects replaces the old one: order, edits and del
   assert.deepEqual(reordered.pardProjects.map((p) => [p.id, p.name]), [["c", "c"], ["a", "Renamed"]]);
   assert.equal(reordered.issues, store.issues, "nothing else moves");
   assert.deepEqual(applyFetched(store, "PardProjects", [], SNAPSHOT).pardProjects, [], "a fetch without them empties the list");
+});
+
+test("the projects sync loads off, and a snapshot's view is kept as it came", () => {
+  assert.deepEqual(loadStore(SNAPSHOT).projectSync, SYNC_OFF, "a snapshot without it holds it off");
+  assert.deepEqual(EMPTY_STORE.projectSync, { repo: null, status: { state: "off" } });
+  const failed = { repo: "octo/pard-data", status: { state: "failed", reason: "It is public now." } } as const;
+  assert.deepEqual(loadStore({ ...SNAPSHOT, project_sync: failed }).projectSync, failed);
+});
+
+test("a fetched projects sync replaces the old one and leaves the projects alone", () => {
+  const store = loadStore({ ...SNAPSHOT, pard_projects: [pardProject("a")] });
+  const stepped = { repo: "octo/pard-data", status: { state: "in_step", at: 5 } } as const;
+  const next = applyFetched(store, "ProjectSync", ["project_sync"], { ...SNAPSHOT, project_sync: stepped });
+  assert.deepEqual(next.projectSync, stepped);
+  assert.equal(next.pardProjects, store.pardProjects, "nothing else moves");
+  assert.deepEqual(applyFetched(next, "ProjectSync", ["project_sync"], SNAPSHOT).projectSync, SYNC_OFF, "turned off");
 });

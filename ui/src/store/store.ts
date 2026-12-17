@@ -9,6 +9,7 @@ import type {
   IssueView_Serialize,
   PardProjectView_Serialize,
   ProjectItemView_Serialize,
+  ProjectSyncView,
   ProjectView_Serialize,
   ReleaseView_Serialize,
   RepoMilestoneView_Serialize,
@@ -22,7 +23,7 @@ export type Issue = IssueView_Serialize;
 export type ProjectItem = ProjectItemView_Serialize;
 /** A chosen Project: its fields, the mapping of status, priority and cycle, and their options. */
 export type Project = ProjectView_Serialize;
-type Optional = "inbox" | "releases" | "tags" | "milestones" | "pull_requests" | "pard_projects";
+type Optional = "inbox" | "releases" | "tags" | "milestones" | "pull_requests" | "pard_projects" | "project_sync";
 /**
  * What `snapshot` and `fetch` answer. `inbox`, the M10 arrays and `pull_requests` are optional here so a snapshot
  * built by a test, or a later milestone's snapshot field, does not have to name every entity.
@@ -46,6 +47,8 @@ export type ActionsRunTransition = ActionsRunTransitionView;
 export type PullRequest = PullRequestSummaryView_Serialize;
 /** A saved grouping of repositories, or of a repository narrowed to one label (ADR-0013). */
 export type PardProject = PardProjectView_Serialize;
+/** Where the pard projects are kept in a private repository, and how that stands (ADR-0013). */
+export type ProjectSync = ProjectSyncView;
 
 /**
  * The workspace entities in memory (ADR-0006): loaded once from the engine's `snapshot`, then
@@ -84,7 +87,12 @@ export interface Store {
   readonly pullRequests: ReadonlyMap<string, PullRequest>;
   /** The pard projects, in the user's order. The engine answers the whole list, so this is replaced, never patched. */
   readonly pardProjects: readonly PardProject[];
+  /** The projects file's repository and status; replaced whole, like the projects. */
+  readonly projectSync: ProjectSync;
 }
+
+/** Sync turned off: what the store holds until the engine says otherwise. */
+export const SYNC_OFF: ProjectSync = { repo: null, status: { state: "off" } };
 
 export const EMPTY_STORE: Store = {
   issues: new Map(),
@@ -101,6 +109,7 @@ export const EMPTY_STORE: Store = {
   actionsTransitions: new Map(),
   pullRequests: new Map(),
   pardProjects: [],
+  projectSync: SYNC_OFF,
 };
 
 /** A store with exactly what the snapshot holds. */
@@ -120,6 +129,7 @@ export function loadStore(snapshot: Snapshot): Store {
     actionsTransitions: new Map((snapshot.actions_transitions ?? []).map((t) => [t.key, t])),
     pullRequests: new Map((snapshot.pull_requests ?? []).map((p) => [p.node_id, p])),
     pardProjects: snapshot.pard_projects ?? [],
+    projectSync: snapshot.project_sync ?? SYNC_OFF,
   };
 }
 
@@ -178,6 +188,8 @@ export function applyFetched(store: Store, entity: Entity, ids: readonly string[
       };
     case "PardProjects":
       return { ...store, pardProjects: fetched.pard_projects ?? [] };
+    case "ProjectSync":
+      return { ...store, projectSync: fetched.project_sync ?? SYNC_OFF };
   }
 }
 
