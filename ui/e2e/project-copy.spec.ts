@@ -461,7 +461,11 @@ test("a preview that fails says why and Try again reads the Project again", asyn
   await openFromPalette(page);
   await expect(dialog(page).getByRole("alert")).toHaveText("GitHub could not be reached.");
   await answer(page, "preview_planning_copy", plan());
+  // Pressed, it goes away; the focus stays in the dialog, so Esc still works.
+  await answer(page, "preview_planning_copy", deferred("again"));
   await dialog(page).getByRole("button", { name: "Try again" }).click();
+  await expect(dialog(page).getByRole("button", { name: "Cancel" })).toBeFocused();
+  await settle(page, "again", plan());
   await expect(copyButton(page)).toHaveText("Copy to 42 issues");
   expect((await previews(page)).map((p) => (p as { refresh: boolean }).refresh)).toEqual([true, true]);
 });
@@ -528,4 +532,49 @@ test("it opens a second time from clean: nothing of the last opening stays", asy
   await expect(copyButton(page)).toBeVisible();
   expect((await previews(page)).at(-1)).toEqual({ projectId: "PVT_1", choices: ALL_ON, refresh: true });
   await openSelect(dialog(page).getByRole("combobox", { name: "Where “Blocked” goes" }));
+});
+
+test("closed while GitHub still answers, the next opening never shows the old answer", async ({ page }) => {
+  // The code: it comes after the dialog closed, so the wait for GitHub is cancelled.
+  await start(page, { copyable_projects: { needs_permission: true, projects: [] }, allow_project_access: deferred("code") });
+  await openFromPalette(page);
+  await dialog(page).getByRole("button", { name: "Allow on GitHub" }).click();
+  await page.keyboard.press("Escape");
+  await settle(page, "code", CODE);
+  await expect.poll(async () => (await calls(page, "cancel_project_access")).length).toBe(1);
+
+  // The list: an old one that arrives late reads no Project.
+  await answer(page, "copyable_projects", deferred("list"));
+  await openFromPalette(page);
+  await page.keyboard.press("Escape");
+  await settle(page, "list", { needs_permission: false, projects: [ROADMAP] });
+  expect(await previews(page)).toHaveLength(0);
+
+  // The copy: its end says nothing in a dialog opened again meanwhile.
+  await answer(page, "copyable_projects", { needs_permission: false, projects: [ROADMAP] });
+  await answer(page, "copy_planning", deferred("copy"));
+  await openFromPalette(page);
+  await copyButton(page).click();
+  await page.keyboard.press("Escape");
+  await openFromPalette(page);
+  await expect(copyButton(page)).toHaveText("Copy to 42 issues");
+  await settle(page, "copy", 42);
+  await expect(copyButton(page)).toBeEnabled();
+  await expect(dialog(page).getByRole("button", { name: "Close" })).toHaveCount(0);
+});
+
+test("the focus ring and the selects have room: nothing is cut at the edge or glued together", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await start(page, { preview_planning_copy: plan({ left_out: UNMATCHED }) });
+  await openFromPalette(page);
+  await expect(kind(page, /^Status/)).toBeFocused();
+  const box = (l: ReturnType<typeof kind>) => l.evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect);
+  const area = await box(dialog(page).locator(".project-copy-plan"));
+  const first = await box(kind(page, /^Status/));
+  expect(first.x - area.x).toBeGreaterThanOrEqual(4);
+  expect(first.y - area.y).toBeGreaterThanOrEqual(4);
+  const selects = dialog(page).locator(".project-copy-native");
+  expect(await selects.count()).toBeGreaterThan(1);
+  const [a, b] = [await box(selects.nth(0)), await box(selects.nth(1))];
+  expect(b.y - (a.y + a.height)).toBeGreaterThanOrEqual(8);
 });

@@ -48,6 +48,10 @@ export function ProjectCopyDialog({ copy, planning, onOpenSources }: Props) {
     const first = dialog?.querySelector<HTMLElement>("[data-first], button.project-copy-select");
     (first ?? dialog?.querySelector<HTMLElement>("[data-cancel]"))?.focus();
   }, [step.name, projectCount, read]);
+  // "Try again" goes away when pressed, and the focus with it: bring it back, so Esc still works.
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) root.current?.querySelector<HTMLElement>("[data-cancel]")?.focus();
+  });
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.defaultPrevented) return;
@@ -127,7 +131,9 @@ function Primary({ copy }: { copy: ProjectCopy }) {
     <button
       type="button"
       className="button primary"
-      disabled={issues === 0 || issues === null || copy.copying || copy.preview?.current !== true}
+      disabled={issues === 0 || issues === null || copy.preview?.current !== true}
+      // Not `disabled` while it copies: the focus would be lost, and Esc with it.
+      aria-disabled={copy.copying || undefined}
       aria-busy={copy.copying || undefined}
       onClick={copy.copy}
     >

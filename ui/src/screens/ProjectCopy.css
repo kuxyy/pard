@@ -39,6 +39,9 @@
   flex-direction: column;
   gap: 12px;
   min-height: 0;
+  /* Room for the focus rings, which a scrolling box clips at its edge. */
+  margin: -4px;
+  padding: 4px;
   overflow-y: auto;
 }
 
@@ -96,6 +99,10 @@
   justify-content: space-between;
 }
 
+.project-copy-status + .project-copy-status {
+  margin-top: 8px;
+}
+
 .project-copy-status > span {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -143,5 +150,5 @@
 
 /* In line with the words above it, not with its own padding. */
 .project-copy-out .button {
-  margin: 8px 0 0 -14px;
+  margin-left: -14px;
 }

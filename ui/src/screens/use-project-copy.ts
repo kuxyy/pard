@@ -58,19 +58,28 @@ export function useProjectCopy() {
   // Projects read again in this opening: what the engine holds may be from yesterday.
   const read = useRef(new Set<string>());
   const sending = useRef(false);
+  // The opening that counts: closing ends it, so an answer to an older one changes nothing.
+  const opening = useRef(0);
+  /** Wraps an answer's handler so that it only runs while the opening that asked is still on. */
+  const stillOpen = <T,>(then: (value: T) => void) => {
+    const mine = opening.current;
+    return (value: T) => {
+      if (mine === opening.current) then(value);
+    };
+  };
 
   const load = () => {
     setStep({ name: "loading" });
     commands.copyableProjects().then(
-      (found) => {
+      stillOpen((found) => {
         if (found.needs_permission) setStep({ name: "permission", problem: null });
         else {
           setStep({ name: "pick", projects: found.projects });
           const only = found.projects.length === 1 ? found.projects[0] : undefined;
           if (only !== undefined) choose(only.id, initialPicks());
         }
-      },
-      (e: unknown) => setStep({ name: "failed", message: parseRefusal(e).message }),
+      }),
+      stillOpen((e: unknown) => setStep({ name: "failed", message: parseRefusal(e).message })),
     );
   };
 
@@ -129,6 +138,7 @@ export function useProjectCopy() {
     // A request for the permission still waiting stops with the dialog.
     if (step.name === "code") void commands.cancelProjectAccess().catch(() => {});
     question.current++;
+    opening.current++;
     setOpen(false);
     const back = opener.current;
     opener.current = null;
@@ -163,9 +173,14 @@ export function useProjectCopy() {
     /** Starts the device flow for the permission. */
     allow: () => {
       setStep({ name: "permission", problem: null });
+      const mine = opening.current;
       commands.allowProjectAccess().then(
-        (code) => setStep({ name: "code", code }),
-        (e: unknown) => setStep({ name: "permission", problem: parseRefusal(e).message }),
+        (code) => {
+          if (mine === opening.current) setStep({ name: "code", code });
+          // Closed before the code came: nobody will see it, so stop waiting for GitHub.
+          else void commands.cancelProjectAccess().catch(() => {});
+        },
+        stillOpen((e: unknown) => setStep({ name: "permission", problem: parseRefusal(e).message })),
       );
     },
     toggle: (kind: Kind) => change(toggled(picks, kind)),
@@ -182,18 +197,18 @@ export function useProjectCopy() {
       setCopying(true);
       setProblem(null);
       commands.copyPlanning(picked, choicesOf(picks)).then(
-        (issues) => {
+        stillOpen((issues) => {
           sending.current = false;
           setCopying(false);
           setStep({ name: "done", issues });
-        },
-        (e: unknown) => {
+        }),
+        stillOpen((e: unknown) => {
           sending.current = false;
           setCopying(false);
           const refusal = parseRefusal(e);
           if (refusal.code === "needs-permission") setStep({ name: "permission", problem: null });
           else setProblem(refusal.message);
-        },
+        }),
       );
     },
   };
