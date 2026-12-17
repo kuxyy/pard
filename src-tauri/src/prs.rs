@@ -177,23 +177,29 @@ pub struct PullRequestSummaryView {
 /// The PR list's groups, in the order the list shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum PrGroupView {
-    Draft,
-    FailingChecks,
-    ChangesRequested,
     ReadyToMerge,
-    Approved,
-    WaitingForReview,
+    ChecksFailed,
+    ChangesRequested,
+    Conflicts,
+    NeedsReview,
+    Blocked,
+    ChecksRunning,
+    Checking,
+    Draft,
 }
 
 impl PrGroupView {
     fn from_engine(group: engine::prs::PrGroup) -> Self {
         match group {
-            engine::prs::PrGroup::Draft => Self::Draft,
-            engine::prs::PrGroup::FailingChecks => Self::FailingChecks,
-            engine::prs::PrGroup::ChangesRequested => Self::ChangesRequested,
             engine::prs::PrGroup::ReadyToMerge => Self::ReadyToMerge,
-            engine::prs::PrGroup::Approved => Self::Approved,
-            engine::prs::PrGroup::WaitingForReview => Self::WaitingForReview,
+            engine::prs::PrGroup::ChecksFailed => Self::ChecksFailed,
+            engine::prs::PrGroup::ChangesRequested => Self::ChangesRequested,
+            engine::prs::PrGroup::Conflicts => Self::Conflicts,
+            engine::prs::PrGroup::NeedsReview => Self::NeedsReview,
+            engine::prs::PrGroup::Blocked => Self::Blocked,
+            engine::prs::PrGroup::ChecksRunning => Self::ChecksRunning,
+            engine::prs::PrGroup::Checking => Self::Checking,
+            engine::prs::PrGroup::Draft => Self::Draft,
         }
     }
 }
@@ -809,6 +815,25 @@ pub(crate) async fn request_pr_reviewer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_engine_group_reaches_the_ui_under_its_own_name() {
+        use engine::prs::PrGroup as G;
+        let all = [
+            (G::ReadyToMerge, PrGroupView::ReadyToMerge),
+            (G::ChecksFailed, PrGroupView::ChecksFailed),
+            (G::ChangesRequested, PrGroupView::ChangesRequested),
+            (G::Conflicts, PrGroupView::Conflicts),
+            (G::NeedsReview, PrGroupView::NeedsReview),
+            (G::Blocked, PrGroupView::Blocked),
+            (G::ChecksRunning, PrGroupView::ChecksRunning),
+            (G::Checking, PrGroupView::Checking),
+            (G::Draft, PrGroupView::Draft),
+        ];
+        for (engine_group, view) in all {
+            assert_eq!(PrGroupView::from_engine(engine_group), view);
+        }
+    }
 
     #[test]
     fn an_id_past_i64_max_is_refused_with_a_clear_message() {

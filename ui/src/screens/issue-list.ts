@@ -1,4 +1,4 @@
-import type { ItemWriteView, PriorityLevelView, StatusMeaningView } from "../ipc/bindings.ts";
+import type { ItemWriteView, PriorityLevelView, PrGroupView, StatusMeaningView } from "../ipc/bindings.ts";
 import type { LabelView } from "../ipc/bindings.ts";
 import type { PrIconState } from "../icons/GitHubIcons.tsx";
 import {
@@ -382,6 +382,8 @@ export interface LinkedPr {
   number: number;
   title: string;
   state: PrIconState;
+  /** What an open pull request waits for (the engine's group); `null` once merged or closed. */
+  group: PrGroupView | null;
 }
 
 /** The icon a pull request takes: open, draft (open but a draft), merged or closed. */
@@ -400,7 +402,7 @@ const PR_STATE_RANK: Record<PrIconState, number> = { open: 0, draft: 1, merged: 
 export function linkedPrsByIssue(prs: ReadonlyMap<string, PullRequest>): ReadonlyMap<string, readonly LinkedPr[]> {
   const byIssue = new Map<string, LinkedPr[]>();
   for (const pr of prs.values()) {
-    const linked: LinkedPr = { key: `${pr.repo}#${pr.number}`, number: pr.number, title: pr.title, state: prIconState(pr) };
+    const linked: LinkedPr = { key: `${pr.repo}#${pr.number}`, number: pr.number, title: pr.title, state: prIconState(pr), group: pr.group };
     for (const issueId of pr.closing_issue_ids) {
       const list = byIssue.get(issueId);
       if (list) list.push(linked);

@@ -190,13 +190,6 @@
   min-width: 0;
 }
 
-.actions-branch {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .actions-run-timing {
   display: flex;
   flex-direction: column;

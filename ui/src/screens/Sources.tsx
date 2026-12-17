@@ -555,7 +555,7 @@ function RepoControls({
       {row.state === "linked" && (
         <span className="pill">
           <ProjectCubeIcon size={12} />
-          <span className="source-pill-text">{row.projects.map((p) => p.title).join(", ")}</span>
+          <span className="pill-text">{row.projects.map((p) => p.title).join(", ")}</span>
         </span>
       )}
       {row.state === "choose" && (

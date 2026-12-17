@@ -85,6 +85,8 @@ import {
   type BoardColumn,
 } from "./board.ts";
 import { boardCardId, IssueBoard } from "./IssueBoard.tsx";
+import { PrStateChip } from "./PrStateChip.tsx";
+import { summarizePrState } from "./pr-state.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { SelectionHint, type SelectionLine } from "./SelectionHint.tsx";
 import { usePresence } from "./use-presence.ts";
@@ -105,6 +107,8 @@ interface Props {
   onOpenScope: (scope: Scope) => void;
   /** `Enter` (or a double click) on an issue, with its key `owner/name#12`; also `J`/`K` in the detail. */
   onOpen: (key: string) => void;
+  /** Opens a pull request from its state chip, on its checks when `checks`. */
+  onOpenPr?: (key: string, checks: boolean) => void;
   /**
    * `S` or `P` on the selected issues (or the focused/open issue): opens the status or priority
    * menu under `anchor`. When scoped to a single Project, `scopeProjectOrder` names that Project
@@ -211,6 +215,7 @@ export function IssueList({
   scopes,
   onOpenScope,
   onOpen,
+  onOpenPr,
   onEditField,
   onSetField,
   view = null,
@@ -994,6 +999,8 @@ export function IssueList({
               boardRef.current?.focus();
             }}
             onOpen={onOpen}
+            linkedPrs={linkedPrs}
+            onOpenPr={onOpenPr}
             onMenu={(key, pointer) => {
               boardRef.current?.focus();
               openMenu(key, pointer);
@@ -1045,6 +1052,7 @@ export function IssueList({
                     group={row.group}
                     tone={row.tone}
                     prs={linkedPrs.get(row.item.issue.node_id) ?? NO_PRS}
+                    onOpenPr={onOpenPr}
                     position={row.position}
                     total={shown.length}
                     top={offsets[index] ?? 0}
@@ -1238,6 +1246,7 @@ interface RowProps {
   group: string;
   tone: StatusTone;
   prs: readonly LinkedPr[];
+  onOpenPr: ((key: string, checks: boolean) => void) | undefined;
   position: number;
   total: number;
   top: number;
@@ -1263,6 +1272,7 @@ function IssueRow({
   group,
   tone,
   prs,
+  onOpenPr,
   position,
   total,
   top,
@@ -1284,6 +1294,8 @@ function IssueRow({
   const { issue, priority } = item;
   const assignees = issue.assignees.map((a) => a.login).join(", ");
   const note = writeNote(item.write);
+  const prState = summarizePrState(prs);
+  const description = [group, prState?.description, note?.text].filter(Boolean).join(". ");
   return (
     <SelectionHint lines={selectionLines} checked={checked}>
       {(hint) => (
@@ -1293,7 +1305,7 @@ function IssueRow({
           role="option"
           aria-selected={selecting ? checked : active}
           aria-label={`${item.key} ${issue.title}`}
-          aria-description={note === null ? group : `${group}. ${note.text}`}
+          aria-description={description}
           aria-posinset={position}
           aria-setsize={total}
           data-key={item.key}
@@ -1357,9 +1369,11 @@ function IssueRow({
             )}
           </Tooltip>
           <span className="row-meta">
+            {prState !== null && <PrStateChip summary={prState} onOpen={onOpenPr} />}
             <RowPills
               labels={issue.labels}
-              prs={prs}
+              // The chip stands for the open ones; merged and closed keep the badge.
+              prs={prState === null ? prs : NO_PRS}
               // Inside a Project every row is in it: the pill would repeat the title row.
               projectTitle={inProject ? null : item.projectTitle}
               showProjectOrigin={showProjectOrigin}
@@ -1419,7 +1433,7 @@ function RowPills({
           />
           <Tooltip label={l.name} truncated>
             {(trigger) => (
-              <span className="row-pill-text" data-own-hint="truncated" {...trigger}>{l.name}</span>
+              <span className="pill-text" data-own-hint="truncated" {...trigger}>{l.name}</span>
             )}
           </Tooltip>
         </span>
@@ -1428,7 +1442,7 @@ function RowPills({
         <Tooltip label={labels.map((l) => l.name).join(", ")}>
           {(trigger) => (
             <span className="pill row-pill row-label-more" data-own-hint {...trigger}>
-              +{more}
+              <span className="pill-text">+{more}</span>
             </span>
           )}
         </Tooltip>
@@ -1440,7 +1454,7 @@ function RowPills({
             // `origin-project` marks the pill where it tells Projects apart (cross-Project view).
             <span className={`pill row-pill row-project${showProjectOrigin ? " origin-project" : ""}`} data-own-hint {...trigger}>
               <ProjectCubeIcon size={12} className="row-project-icon" />
-              <span className="row-pill-text">{projectTitle}</span>
+              <span className="pill-text">{projectTitle}</span>
             </span>
           )}
         </Tooltip>
@@ -1479,8 +1493,8 @@ function PrBadge({ prs }: { prs: readonly LinkedPr[] }) {
       {(trigger) => (
         <span className="pill row-pill row-pr" data-own-hint {...trigger}>
           <PrStateIcon state={first.state} size={12} />
-          <span className="num">#{first.number}</span>
-          {prs.length > 1 && <span className="row-pr-more">+{prs.length - 1}</span>}
+          <span className="pill-text num">#{first.number}</span>
+          {prs.length > 1 && <span className="pill-text row-pr-more">+{prs.length - 1}</span>}
         </span>
       )}
     </Tooltip>

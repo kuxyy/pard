@@ -397,7 +397,7 @@ function prView(number: number, extra: Record<string, unknown> = {}) {
     requested_reviewers: [],
     check_rollup: "success",
     merge_eligibility: "mergeable",
-    group: "WaitingForReview",
+    group: "NeedsReview",
     closing_issue_ids: [] as string[],
     url: `https://github.com/kuxyy/pard/pull/${number}`,
     created_at: "2026-12-08T10:00:00Z",
@@ -441,7 +441,7 @@ const COLUMNS = {
   pull_requests: [
     prView(31, { title: "Move the staging push to one owner", closing_issue_ids: ["I_1"] }),
     prView(33, { state: "merged", group: null, closing_issue_ids: ["I_1"], merged_at: "2026-12-09T00:00:00Z" }),
-    prView(14, { is_draft: true, closing_issue_ids: ["I_3"] }),
+    prView(14, { is_draft: true, group: "Draft", closing_issue_ids: ["I_3"] }),
   ],
 };
 
@@ -460,8 +460,8 @@ test("a row shows priority, key, status, title, labels, linked PR, Project, assi
     ".issue-number",
     ".row-status",
     ".issue-title",
+    ".pr-state-chip",
     ".row-label",
-    ".row-pr",
     ".row-project",
     ".row-assignees",
     ".issue-date",
@@ -485,12 +485,11 @@ test("a row shows priority, key, status, title, labels, linked PR, Project, assi
   await expect(row.locator(".row-label")).toHaveText(["Hub", "Improvement", "Bug"]);
   await expect(row.locator(".row-label-more")).toHaveText("+1");
   await expect(row.locator(".row-label .label-dot").nth(2)).toHaveAttribute("style", /var\(--text-muted\)/);
-  // The open PR first, the merged one counted; a draft PR shows as a draft.
-  await expect(row.locator(".row-pr")).toContainText("#31");
-  await expect(row.locator(".row-pr")).toContainText("+1");
-  await expect(row.locator(".row-pr .pr-state-icon")).toHaveClass(/pr-state-open/);
-  await expect(issues(page).locator('[data-key="kuxyy/pard#3"] .row-pr .pr-state-icon')).toHaveClass(/pr-state-draft/);
-  await expect(issues(page).locator('[data-key="kuxyy/pard#2"] .row-pr')).toHaveCount(0);
+  // An open PR shows its state in a chip, which replaces the number badge; the merged one is not counted.
+  await expect(row.locator(".pr-state-chip")).toHaveText("Needs review");
+  await expect(row.locator(".row-pr")).toHaveCount(0);
+  await expect(issues(page).locator('[data-key="kuxyy/pard#3"] .pr-state-chip')).toHaveAttribute("data-icon", "draft");
+  await expect(issues(page).locator('[data-key="kuxyy/pard#2"] .pr-state-chip')).toHaveCount(0);
   // The Project shows even with a single Project chosen.
   await expect(row.locator(".row-project")).toHaveText("Roadmap");
   await expect(row).toContainText("Dec 9");
@@ -541,19 +540,19 @@ test("stacked labels spread over the title while hovered, without moving it, and
   const pills = group.locator(".row-label-stack .row-pill");
   const stack = group.locator(".row-label-stack");
   const title = row.locator(".issue-title");
-  await expect(pills).toHaveText(["Hub", "Improvement", "Bug", "+1", "#31+1", "Roadmap"]);
+  await expect(pills).toHaveText(["Hub", "Improvement", "Bug", "+1", "Roadmap"]);
   const width = async () => (await boxOf(stack)).width;
 
-  // At rest: narrow pills (including linked PR and Project), each over the one before.
+  // At rest: narrow pills (including the Project), each over the one before.
   const rest = await width();
   expect(rest).toBeCloseTo((await boxOf(group)).width, 0);
   const [first, second] = [await boxOf(pills.nth(0)), await boxOf(pills.nth(1))];
   expect(second.width).toBeLessThanOrEqual(46);
   expect(second.x).toBeCloseTo(first.x + first.width - 12, 0);
-  const [prPill, projectPill] = [await boxOf(pills.nth(4)), await boxOf(pills.nth(5))];
-  expect(prPill.width).toBeLessThanOrEqual(46);
+  const [morePill, projectPill] = [await boxOf(pills.nth(3)), await boxOf(pills.nth(4))];
+  expect(morePill.width).toBeLessThanOrEqual(46);
   expect(projectPill.width).toBeLessThanOrEqual(46);
-  expect(projectPill.x).toBeCloseTo(prPill.x + prPill.width - 12, 0);
+  expect(projectPill.x).toBeCloseTo(morePill.x + morePill.width - 12, 0);
   // The later pill is the one painted where they overlap.
   expect(await pillAt(page, second.x + 2, second.y + second.height / 2)).toBe("Improvement");
   const titleAtRest = await boxOf(title);
@@ -563,7 +562,7 @@ test("stacked labels spread over the title while hovered, without moving it, and
   // Spread: apart, whole, and right-anchored over the end of the title, which stays where it was.
   await expect.poll(async () => (await boxOf(pills.nth(1))).x - (await boxOf(pills.nth(0))).x - (await boxOf(pills.nth(0))).width).toBeCloseTo(4, 0);
   await expect
-    .poll(() => pills.nth(1).locator(".row-pill-text").evaluate((e) => e.scrollWidth - e.clientWidth))
+    .poll(() => pills.nth(1).locator(".pill-text").evaluate((e) => e.scrollWidth - e.clientWidth))
     .toBe(0);
   const spread = await boxOf(stack);
   expect(spread.width).toBeGreaterThan(rest + 40);

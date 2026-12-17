@@ -247,7 +247,7 @@ test("Enter on a check alert opens the PR on its checks; on a run alert, the run
     requested_reviewers: [],
     check_rollup: "failure",
     merge_eligibility: "mergeable",
-    group: "FailingChecks",
+    group: "ChecksFailed",
     closing_issue_ids: [],
     url: "https://github.com/kuxyy/pard/pull/7",
     created_at: "2026-12-12T10:00:00Z",

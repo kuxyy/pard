@@ -345,7 +345,7 @@ function BranchPill({ branch }: { branch: string }) {
     <span className="pill actions-branch-pill">
       <Tooltip label={branch} truncated>
         {(trigger) => (
-          <span className="branch actions-branch" {...trigger}>
+          <span className="branch pill-text" {...trigger}>
             {branch}
           </span>
         )}

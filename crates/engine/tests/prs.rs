@@ -214,7 +214,7 @@ async fn failed_check_detected_with_unchanged_pr_timestamp_within_60s_and_fetche
 
     let detail = engine.pr_detail("PR_10").await.unwrap().unwrap();
     assert_eq!(detail.summary.check_rollup, CheckRollupState::Failure);
-    assert_eq!(pr_group(&detail.summary), Some(PrGroup::FailingChecks));
+    assert_eq!(pr_group(&detail.summary), Some(PrGroup::ChecksFailed));
     assert_eq!(detail.checks.len(), 2);
 
     let ci_check = detail

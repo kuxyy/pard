@@ -17,7 +17,9 @@ import { labelColor } from "./issue-detail.ts";
 import { Avatar } from "./Avatar.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { writeNote } from "./field-edit.ts";
-import { numberLabel, shortDate, type ListIssue } from "./issue-list.ts";
+import { numberLabel, shortDate, type LinkedPr, type ListIssue } from "./issue-list.ts";
+import { PrStateChip } from "./PrStateChip.tsx";
+import { summarizePrState } from "./pr-state.ts";
 import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import {
   BOARD_CARD_STRIDE,
@@ -32,6 +34,7 @@ import { SelectionHint, type SelectionLine } from "./SelectionHint.tsx";
 const CARD_OVERSCAN = 4;
 const CARD_AVATARS = 3;
 const CARD_LABELS = 2;
+const NO_PRS: readonly LinkedPr[] = [];
 
 interface BoardProps {
   boardRef: RefObject<HTMLDivElement | null>;
@@ -55,6 +58,9 @@ interface BoardProps {
   onToggle: (key: string, shift: boolean) => void;
   onRangeSelect: (key: string) => void;
   onOpen: (key: string) => void;
+  /** The pull requests that close each issue, by its node id, and opening one from its chip. */
+  linkedPrs: ReadonlyMap<string, readonly LinkedPr[]>;
+  onOpenPr: ((key: string, checks: boolean) => void) | undefined;
   onMenu: (key: string, pointer: { x: number; y: number }) => void;
   onDropColumn: (keys: string[], column: BoardColumn, primaryKey: string, anchor: Element | null) => void;
 }
@@ -88,6 +94,8 @@ export function IssueBoard({
   onToggle,
   onRangeSelect,
   onOpen,
+  linkedPrs,
+  onOpenPr,
   onMenu,
   onDropColumn,
   bottomRoom,
@@ -160,6 +168,8 @@ export function IssueBoard({
             onToggle={onToggle}
             onRangeSelect={onRangeSelect}
             onOpen={onOpen}
+            linkedPrs={linkedPrs}
+            onOpenPr={onOpenPr}
             onMenu={onMenu}
             onDragStartCard={startDrag}
             onDragEndCard={endDrag}
@@ -213,6 +223,8 @@ interface ColumnViewProps {
   onToggle: (key: string, shift: boolean) => void;
   onRangeSelect: (key: string) => void;
   onOpen: (key: string) => void;
+  linkedPrs: ReadonlyMap<string, readonly LinkedPr[]>;
+  onOpenPr: ((key: string, checks: boolean) => void) | undefined;
   onMenu: (key: string, pointer: { x: number; y: number }) => void;
   onDragStartCard: (key: string, e: DragEvent<HTMLDivElement>) => void;
   onDragEndCard: () => void;
@@ -236,6 +248,8 @@ function BoardColumnView({
   onToggle,
   onRangeSelect,
   onOpen,
+  linkedPrs,
+  onOpenPr,
   onMenu,
   onDragStartCard,
   onDragEndCard,
@@ -346,6 +360,8 @@ function BoardColumnView({
                 onToggle={(shift) => onToggle(item.key, shift)}
                 onRangeSelect={() => onRangeSelect(item.key)}
                 onOpen={() => onOpen(item.key)}
+                prs={linkedPrs.get(item.issue.node_id) ?? NO_PRS}
+                onOpenPr={onOpenPr}
                 onMenu={(pointer) => onMenu(item.key, pointer)}
                 onDragStart={(e) => onDragStartCard(item.key, e)}
                 onDragEnd={onDragEndCard}
@@ -375,6 +391,8 @@ interface CardProps {
   onToggle: (shift: boolean) => void;
   onRangeSelect: () => void;
   onOpen: () => void;
+  prs: readonly LinkedPr[];
+  onOpenPr: ((key: string, checks: boolean) => void) | undefined;
   onMenu: (pointer: { x: number; y: number }) => void;
   onDragStart: (e: DragEvent<HTMLDivElement>) => void;
   onDragEnd: () => void;
@@ -397,6 +415,8 @@ function BoardCard({
   onToggle,
   onRangeSelect,
   onOpen,
+  prs,
+  onOpenPr,
   onMenu,
   onDragStart,
   onDragEnd,
@@ -405,6 +425,9 @@ function BoardCard({
   const assignees = issue.assignees.map((a) => a.login).join(", ");
   const note = writeNote(item.write);
   const labelNames = issue.labels.slice(0, CARD_LABELS);
+  const prState = summarizePrState(prs);
+  const labels = issue.labels.length > 0 ? `Labels: ${issue.labels.map((l) => l.name).join(", ")}` : null;
+  const description = [columnName, prState?.description, labels, note?.text].filter(Boolean).join(". ");
 
   return (
     <SelectionHint lines={selectionLines} checked={checked}>
@@ -415,7 +438,7 @@ function BoardCard({
           role="option"
           aria-selected={selecting ? checked : active}
           aria-label={`${item.key} ${issue.title}`}
-          aria-description={note === null ? columnName : `${columnName}. ${note.text}`}
+          aria-description={description}
           data-key={item.key}
           data-checked={checked ? "true" : undefined}
           style={{ top, height: BOARD_CARD_HEIGHT }}
@@ -491,6 +514,7 @@ function BoardCard({
           </Tooltip>
 
           <div className="board-card-foot">
+            {prState !== null && <PrStateChip summary={prState} onOpen={onOpenPr} />}
             {showProjectOrigin && item.projectTitle !== null && (
               <Tooltip label={`Project: ${item.projectTitle}`}>
                 {(trigger) => (
@@ -501,15 +525,21 @@ function BoardCard({
               </Tooltip>
             )}
             {labelNames.length > 0 && (
-              <span className="board-card-labels">
-                {labelNames.map((l) => (
-                  <span key={l.name} className="pill board-card-label">
-                    <span className="label-dot" aria-hidden="true"
-                      style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }} />
-                    <span className="pill-text">{l.name}</span>
+              <Tooltip lines={issue.labels.map((l) => ({ label: l.name }))}>
+                {(trigger) => (
+                  <span className="board-card-labels" data-own-hint {...trigger}>
+                    <span className="board-card-label-line">
+                      {labelNames.map((l) => (
+                        <span key={l.name} className="pill board-card-label">
+                          <span className="label-dot" aria-hidden="true"
+                            style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }} />
+                          <span className="pill-text">{l.name}</span>
+                        </span>
+                      ))}
+                    </span>
                   </span>
-                ))}
-              </span>
+                )}
+              </Tooltip>
             )}
             <span className="board-card-date">{date}</span>
           </div>

@@ -2164,6 +2164,31 @@ input.checkbox:focus-visible {
   white-space: nowrap;
 }
 
+/*
+ * A pill's words sit in `.pill-text` (ESLint `pard/pill-text`), the one contract for them. The
+ * text is centered by its capitals, not by its line box: a font's ascent and descent are rarely
+ * balanced around them, so the line box leaves the text high or low next to the icon or dot,
+ * which are centered. `text-box` trims the words' box to the cap height and the baseline, so
+ * `align-items: center` centers what is seen. It reaches only a block container's own text, which
+ * is why the words have their own element and the pill, a flex container, has none. The ellipsis
+ * clip follows the trimmed box, so the element takes its room back with a matching padding and
+ * margin: descenders (g, p, y) and tall ascenders stay whole. Where `text-box` is unsupported the
+ * words keep their line box, centered as before.
+ */
+.pill-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@supports (text-box: trim-both cap alphabetic) {
+  .pill-text {
+    text-box: trim-both cap alphabetic;
+    padding-block: 0.3em;
+    margin-block: -0.3em;
+  }
+}
+
 .pill.dotted::before {
   content: "";
   flex: none;

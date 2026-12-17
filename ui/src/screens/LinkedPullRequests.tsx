@@ -7,6 +7,9 @@ import { CheckRow } from "./PrDetail.tsx";
 import { sortChecks, type Check } from "./pr-detail.ts";
 import { checkSummary } from "./pr-list.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { prIconState } from "./issue-list.ts";
+import { PrStateChip } from "./PrStateChip.tsx";
+import { summarizePrState } from "./pr-state.ts";
 
 /**
  * The pull requests that close the open issue, each with its current state and checks. A PR's
@@ -31,10 +34,12 @@ function LinkedPr({ pr, onOpen }: { pr: PullRequest; onOpen: (key: string) => vo
   const checks = useHeadChecks(open ? pr : null);
   const summary = checkSummary(pr);
   const key = prKey(pr);
+  // An open pull request says what it waits for; a merged or closed one keeps its check icon.
+  const state = summarizePrState([{ key, number: pr.number, title: pr.title, state: prIconState(pr), group: pr.group }]);
   return (
     <li className="linked-pr">
       <div className="linked-pr-head">
-        <CheckIcon tone={summary.tone} />
+        {state === null ? <CheckIcon tone={summary.tone} /> : <PrStateChip summary={state} />}
         <button type="button" className="side-link" aria-label={`Open ${key} ${pr.title}`} onClick={() => onOpen(key)}>
           <span className="id">#{pr.number}</span>
           <Tooltip label={pr.title} truncated>

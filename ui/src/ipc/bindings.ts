@@ -1275,7 +1275,7 @@ export type PrFileView = {
 };
 
 /**  The PR list's groups, in the order the list shows them. */
-export type PrGroupView = "Draft" | "FailingChecks" | "ChangesRequested" | "ReadyToMerge" | "Approved" | "WaitingForReview";
+export type PrGroupView = "ReadyToMerge" | "ChecksFailed" | "ChangesRequested" | "Conflicts" | "NeedsReview" | "Blocked" | "ChecksRunning" | "Checking" | "Draft";
 
 export type PrReviewView = PrReviewView_Serialize | PrReviewView_Deserialize;
 

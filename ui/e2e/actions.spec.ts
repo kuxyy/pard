@@ -214,7 +214,7 @@ test("the run list reads like GitHub's: status, title, origin, branch, when and 
   await expect(active.locator(".check-icon.running")).toBeVisible();
   await expect(active.locator(".actions-run-title")).toHaveText("feat(ui): app shell");
   await expect(active.locator(".actions-run-subtitle")).toHaveText("CI #104: Pull request #38 by kuxyy");
-  await expect(active.locator(".actions-branch")).toHaveText("kuxyy/app-shell");
+  await expect(active.locator(".actions-branch-pill .pill-text")).toHaveText("kuxyy/app-shell");
   await expect(active.locator(".actions-run-when")).toHaveText(/\d/);
   await expect(active.locator(".actions-run-duration")).toHaveText("In progress");
 
@@ -425,12 +425,12 @@ test("a narrow window never scrolls sideways, in the list or in an opened run", 
   // The long branch shrinks with an ellipsis inside its column; the menu stays inside the list.
   const list = await runList(page).boundingBox();
   const cell = await page.locator("#run-104 .actions-run-branch").boundingBox();
-  const pill = await page.locator("#run-104 .actions-branch").boundingBox();
+  const pill = await page.locator("#run-104 .actions-branch-pill .pill-text").boundingBox();
   const menu = await page.locator("#run-104 .actions-icon-button").boundingBox();
   if (list === null || cell === null || pill === null || menu === null) throw new Error("missing box");
   expect(pill.x + pill.width).toBeLessThanOrEqual(cell.x + cell.width + 0.5);
   expect(menu.x + menu.width).toBeLessThanOrEqual(list.x + list.width + 0.5);
-  await expectHint(page, page.locator("#run-104 .actions-branch"), long.head_branch);
+  await expectHint(page, page.locator("#run-104 .actions-branch-pill .pill-text"), long.head_branch);
 
   await openRun(page, 0);
   expect(await overflow()).toBeLessThanOrEqual(0);

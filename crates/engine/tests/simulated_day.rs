@@ -445,7 +445,7 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
             now,
             snap.pull_requests
                 .iter()
-                .any(|p| p.node_id == "PR_0" && pr_group(p) == Some(PrGroup::FailingChecks)),
+                .any(|p| p.node_id == "PR_0" && pr_group(p) == Some(PrGroup::ChecksFailed)),
         );
         run_change.observe(
             now,

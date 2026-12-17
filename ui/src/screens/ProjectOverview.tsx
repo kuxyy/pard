@@ -95,7 +95,7 @@ export function ProjectOverview({ project, editing, keysOff, onEdit, onSave, onC
           <ul className="overview-repos" aria-label="Linked repositories">
             {project.repositories.map((repo) => (
               <li key={repo} className="pill">
-                {repo}
+                <span className="pill-text">{repo}</span>
               </li>
             ))}
           </ul>

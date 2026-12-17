@@ -192,7 +192,7 @@ export function pullRequest(number: number, overrides: Partial<PullRequest> = {}
     requested_reviewers: [],
     check_rollup: "success",
     merge_eligibility: "mergeable",
-    group: "WaitingForReview",
+    group: "NeedsReview",
     closing_issue_ids: [],
     url: `https://github.com/kuxyy/pard/pull/${number}`,
     created_at: "2026-12-12T10:00:00Z",
