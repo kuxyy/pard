@@ -1,11 +1,9 @@
 //! Native issue planning on the real adapter (ADR-0012, api-proof.md › Native issue planning):
 //! what a REST or GraphQL issue carries, the definitions query, and the planning mutations.
 
-use std::collections::BTreeMap;
-
 use serde::Deserialize;
 
-use super::{ISSUE_FRAGMENT, parse_graphql};
+use super::ISSUE_FRAGMENT;
 use crate::github::{GithubError, IssuePlanningChange, Metered, NewIssue, PlanningOp, Usage};
 use crate::model::RepoRef;
 use crate::planning::{
@@ -201,26 +199,57 @@ struct GqlFieldOption {
 }
 
 /// What each repository offers, from the answer to [`definitions_query`]. A repository GitHub
-/// answered `null` for is left out.
+/// cannot show comes back as `rN: null` plus an error whose path starts with `rN` (`NOT_FOUND`,
+/// `FORBIDDEN`, whatever its type or depth): it is left out and the others are read. A rate
+/// limit, an error that names no alias, or an answer without data fails the whole read.
 pub(crate) fn parse_definitions(
     body: &str,
     repos: &[RepoRef],
 ) -> Result<Metered<Vec<RepoPlanning>>, GithubError> {
     #[derive(Deserialize)]
-    struct Data {
-        #[serde(flatten)]
-        aliases: BTreeMap<String, serde_json::Value>,
-        #[serde(rename = "rateLimit")]
-        rate_limit: Cost,
-    }
-    #[derive(Deserialize)]
     struct Cost {
         cost: u32,
     }
-    let data: Data = parse_graphql(body, "planning definitions")?;
+    let answer: super::LinksBatchAnswer = serde_json::from_str(body)
+        .map_err(|e| GithubError::Unexpected(format!("GraphQL answer: {e}")))?;
+    let errors = answer.errors.unwrap_or_default();
+    if errors
+        .iter()
+        .any(|e| e.kind.as_deref() == Some("RATE_LIMITED"))
+    {
+        return Err(GithubError::RateLimited {
+            retry_after_secs: None,
+            reset_at: None,
+        });
+    }
+    let aliases: Vec<String> = (0..repos.len()).map(|i| format!("r{i}")).collect();
+    let outside: Vec<&str> = errors
+        .iter()
+        .filter(|e| !e.alias().is_some_and(|a| aliases.iter().any(|x| x == a)))
+        .map(|e| e.message.as_str())
+        .collect();
+    if !outside.is_empty() {
+        return Err(GithubError::Unexpected(outside.join("; ")));
+    }
+    let Some(mut data) = answer.data else {
+        return Err(GithubError::Unexpected(
+            "GraphQL answer without data".into(),
+        ));
+    };
+    let cost: Cost = data
+        .remove("rateLimit")
+        .ok_or_else(|| GithubError::Unexpected("planning definitions: no rateLimit".into()))
+        .and_then(|v| {
+            serde_json::from_value(v)
+                .map_err(|e| GithubError::Unexpected(format!("planning definitions: {e}")))
+        })?;
     let mut out = Vec::new();
     for (i, repo) in repos.iter().enumerate() {
-        let Some(value) = data.aliases.get(&format!("r{i}")).filter(|v| !v.is_null()) else {
+        let alias = &aliases[i];
+        if errors.iter().any(|e| e.alias() == Some(alias.as_str())) {
+            continue;
+        }
+        let Some(value) = data.get(alias).filter(|v| !v.is_null()) else {
             continue;
         };
         let found: RepoDefinition = serde_json::from_value(value.clone()).map_err(|e| {
@@ -270,7 +299,7 @@ pub(crate) fn parse_definitions(
     }
     Ok(Metered {
         value: out,
-        usage: Usage::graphql(data.rate_limit.cost),
+        usage: Usage::graphql(cost.cost),
     })
 }
 
@@ -685,7 +714,9 @@ mod tests {
                   {"id":"F_d","name":"Due"}]}},
           "r1":{"planningStatuses":{"nodes":[]},"issueFields":{"nodes":[]}},
           "r2":null,
-          "rateLimit":{"cost":1}}}"#;
+          "rateLimit":{"cost":1}},
+          "errors":[{"type":"NOT_FOUND","path":["r2"],"locations":[{"line":9,"column":3}],
+            "message":"Could not resolve to a Repository with the name 'c/z'."}]}"#;
 
         let parsed = parse_definitions(body, &repos).unwrap();
 
@@ -705,6 +736,71 @@ mod tests {
         assert_eq!(owner_without_fields.repo, repos[1]);
         assert_eq!(owner_without_fields.priority, None);
         assert_eq!(owner_without_fields.effort, None);
+    }
+
+    /// The answer to three repositories where `error` is what GitHub says about the second.
+    fn answer_with_error(error: &str) -> String {
+        format!(
+            r#"{{"data":{{
+              "r0":{{"planningStatuses":{{"nodes":[]}},"issueFields":{{"nodes":[]}}}},
+              "r1":null,
+              "r2":{{"planningStatuses":{{"nodes":[]}},"issueFields":{{"nodes":[]}}}},
+              "rateLimit":{{"cost":1}}}},"errors":[{error}]}}"#
+        )
+    }
+
+    fn three() -> [RepoRef; 3] {
+        [
+            RepoRef::new("a", "x"),
+            RepoRef::new("b", "y"),
+            RepoRef::new("c", "z"),
+        ]
+    }
+
+    /// Whatever GitHub says about one repository, under its alias, leaves only that one out.
+    #[test]
+    fn an_error_under_one_alias_leaves_only_that_repository_out() {
+        for error in [
+            r#"{"type":"NOT_FOUND","path":["r1"],"message":"gone"}"#,
+            r#"{"type":"FORBIDDEN","path":["r1"],"message":"hidden"}"#,
+            r#"{"type":"SOMETHING_NEW","path":["r1","issueFields"],"message":"odd"}"#,
+            r#"{"path":["r1","planningStatuses"],"message":"no type at all"}"#,
+        ] {
+            let parsed = parse_definitions(&answer_with_error(error), &three()).unwrap();
+            let kept: Vec<_> = parsed.value.iter().map(|p| p.repo.name.as_str()).collect();
+            assert_eq!(kept, ["x", "z"], "{error}");
+            assert_eq!(parsed.usage, Usage::graphql(1));
+        }
+    }
+
+    /// A rate limit, an error that names no alias and an answer without data are not about one
+    /// repository: they fail the whole read.
+    #[test]
+    fn an_error_that_is_not_about_one_alias_fails_the_whole_read() {
+        let limited = r#"{"type":"RATE_LIMITED","path":["r1"],"message":"slow down"}"#;
+        assert!(matches!(
+            parse_definitions(&answer_with_error(limited), &three()),
+            Err(GithubError::RateLimited { .. })
+        ));
+        for error in [
+            r#"{"type":"INTERNAL","message":"boom"}"#,
+            r#"{"type":"NOT_FOUND","path":["viewer"],"message":"not an alias"}"#,
+            r#"{"type":"NOT_FOUND","path":[],"message":"empty path"}"#,
+            r#"{"type":"NOT_FOUND","path":["r9"],"message":"an alias not asked for"}"#,
+        ] {
+            assert!(
+                matches!(
+                    parse_definitions(&answer_with_error(error), &three()),
+                    Err(GithubError::Unexpected(_))
+                ),
+                "{error}"
+            );
+        }
+        let no_data = r#"{"errors":[{"type":"NOT_FOUND","path":["r0"],"message":"gone"}]}"#;
+        assert!(matches!(
+            parse_definitions(no_data, &three()),
+            Err(GithubError::Unexpected(_))
+        ));
     }
 
     #[test]

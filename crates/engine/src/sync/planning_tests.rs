@@ -669,3 +669,91 @@ async fn a_create_queued_by_the_build_before_planning_opens_and_is_sent() {
         .unwrap();
     assert!(!sent.node_id.starts_with("new-"), "{}", sent.node_id);
 }
+
+/// GitHub stops showing one repository (as `rN: null` with an error under its alias): the others
+/// are read as usual and the one left out keeps the definitions it had.
+#[tokio::test]
+async fn a_repository_github_stops_showing_keeps_its_definitions_and_spares_the_others() {
+    let w = world(3, 1).await;
+    let before = w.engine.snapshot().unwrap().planning;
+    assert_eq!(before.len(), 3);
+
+    w.github.hide_planning(&repo_n(1));
+    let mut edited = offers(&repo_n(2));
+    edited.priority = Some(field("Priority", &["High", "Medium", "Low"]));
+    w.github.set_repo_planning(edited.clone());
+    w.engine.refresh_now().await;
+    let advanced = w.engine.advance(Attention::Focused).await;
+
+    assert_eq!(advanced.failed, []);
+    assert_eq!(advanced.changed.planning, ["acme/r2"]);
+    let stored = w.engine.snapshot().unwrap().planning;
+    assert_eq!(stored[0], before[0]);
+    assert_eq!(stored[1], before[1], "the one left out keeps what it had");
+    assert_eq!(stored[2], edited);
+}
+
+/// The request for fresh definitions is not lost when the GraphQL limit holds the read: it runs
+/// when the hold ends, once, and not an hour or six later.
+#[tokio::test]
+async fn a_request_for_definitions_held_by_the_budget_runs_when_the_hold_ends() {
+    let w = world(1, 1).await;
+    let mut edited = offers(&repo_n(0));
+    edited.priority = Some(field("Priority", &["High", "Low", "Critical"]));
+    w.github.set_repo_planning(edited.clone());
+    let mut theirs = w.github.issue_by_id("I_r0_1").unwrap();
+    theirs.planning.priority = Some("Critical".into());
+    theirs.updated_at = Timestamp(START.0 + 30_000).to_iso();
+    w.github.put_issue(theirs);
+    // The minute's share of GraphQL points is spent: the definitions wait, the issues (REST) do not.
+    w.clock.advance(60_000);
+    w.engine.scheduler.lock().await.record(
+        &w.engine.storage.cache,
+        crate::github::Usage::graphql(crate::sync::budget::GRAPHQL_PER_MINUTE),
+    );
+    let before = definitions_reads(&w.github);
+
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(
+        definitions_reads(&w.github),
+        before,
+        "held: nothing is spent"
+    );
+
+    w.clock.advance(61_000);
+    let advanced = w.engine.advance(Attention::Focused).await;
+    assert_eq!(definitions_reads(&w.github), before + 1, "{advanced:?}");
+    assert_eq!(w.engine.snapshot().unwrap().planning[0], edited);
+
+    w.clock.advance(60_000);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(definitions_reads(&w.github), before + 1, "once");
+}
+
+/// A database error while looking for what the definitions lack is a failure of the issues read,
+/// like the other cache errors there, not "nothing is unknown".
+#[tokio::test]
+async fn a_cache_error_while_looking_for_unknown_options_fails_the_issues_read() {
+    let w = world(1, 1).await;
+    let mut theirs = w.github.issue_by_id("I_r0_1").unwrap();
+    theirs.planning.priority = Some("High".into());
+    theirs.updated_at = Timestamp(START.0 + 30_000).to_iso();
+    w.github.put_issue(theirs);
+    w.engine
+        .storage
+        .cache
+        .call(|c| c.execute("UPDATE repo_planning SET definition = 'not json'", []))
+        .unwrap();
+    w.clock.advance(60_000);
+
+    let advanced = w.engine.advance(Attention::Focused).await;
+
+    assert!(
+        advanced
+            .failed
+            .iter()
+            .any(|f| f.what == "issues of acme/r0"),
+        "{:?}",
+        advanced.failed
+    );
+}

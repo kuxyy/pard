@@ -760,6 +760,29 @@ impl Scheduler {
         result
     }
 
+    /// An issue showed something the stored planning definitions lack: reads them in this
+    /// advance, after the scopes already due. While the Budget or a pause holds them, the
+    /// request is not forgotten: the scope's last read is dropped, so it is due the moment the
+    /// hold ends instead of an hour (or six) after its last read.
+    fn ask_for_definitions(&mut self, due: &mut Vec<Scope>, next: usize, now: Timestamp) {
+        let Some(planning) = self
+            .scopes
+            .iter()
+            .find(|s| matches!(s, Scope::Planning(_)))
+            .cloned()
+        else {
+            return;
+        };
+        if due[next..].contains(&planning) {
+            return;
+        }
+        if self.held_until(&planning, now).is_some() {
+            self.last_read.remove(&planning);
+        } else {
+            due.push(planning);
+        }
+    }
+
     pub(crate) async fn advance(&mut self, storage: &Storage, attention: Attention) -> Advanced {
         let cache = &storage.cache;
         let now = self.clock.now();
@@ -790,6 +813,7 @@ impl Scheduler {
         due.sort_by_key(|scope| !matches!(scope, Scope::Notifications));
         let mut fresh = Vec::new();
         let mut next = 0;
+        let mut definitions_asked = false;
         while let Some(scope) = due.get(next).cloned() {
             next += 1;
             // An earlier read may have filled the minute or emptied the limit.
@@ -814,20 +838,20 @@ impl Scheduler {
                 Ok((read, poll_interval_secs)) => {
                     // An issue that shows a status, priority or effort the stored definitions
                     // lack asks for them at once: one read, whatever the number of issues.
-                    if matches!(scope, Scope::Issues(_))
-                        && replica::planning::any_unknown(cache, read.changed.issues.clone())
-                            .unwrap_or(false)
-                        && let Some(planning) = self
-                            .scopes
-                            .iter()
-                            .find(|s| matches!(s, Scope::Planning(_)))
-                            .cloned()
-                        && !due[next..].contains(&planning)
-                        && self.held_until(&planning, now).is_none()
-                    {
-                        due.push(planning);
-                    }
+                    let unknown = if matches!(scope, Scope::Issues(_)) {
+                        replica::planning::any_unknown(cache, read.changed.issues.clone())
+                    } else {
+                        Ok(false)
+                    };
                     self.take_read(&mut advanced, now, read, poll_interval_secs);
+                    match unknown {
+                        Ok(true) if !definitions_asked => {
+                            definitions_asked = true;
+                            self.ask_for_definitions(&mut due, next, now);
+                        }
+                        Ok(_) => {}
+                        Err(error) => advanced.failed.push((scope, error.into())),
+                    }
                 }
                 Err(error) => {
                     if let SyncError::Github(GithubError::RateLimited {
