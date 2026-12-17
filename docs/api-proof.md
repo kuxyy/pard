@@ -2,7 +2,7 @@
 
 What was checked against the real API before designing the sync engine. Every answer here comes from a real call, with a date. A hypothesis without proof goes to the open questions in the [roadmap](roadmap/README.md#open-questions).
 
-Proofs about setting up GitHub Projects were removed on 2026-12-16 with [ADR-0012](adr/0012-issue-carries-its-own-planning.md); they are in git history. The ones that remain about Projects serve code that leaves in [milestone 12](roadmap/12-planning-and-projects.md).
+Proofs about setting up GitHub Projects were removed on 2026-12-16 with [ADR-0012](adr/0012-issue-carries-its-own-planning.md); they are in git history, with the scripts that only served GitHub Projects (`issue_writes.rs`, `aliased_mutations.rs` and the `project*` ones). Answers about Projects that remain below are history: the product reads one only to copy it.
 
 ## Part 1
 
@@ -46,26 +46,6 @@ Done on 2026-12-10 with `gh api`, `scripts/proof/sign_in.rs`, `scripts/proof/db_
 | Does one REST list per repository read every issue's comments, and is it free when nothing changed? (2026-12-11) | Yes, read-only (`scripts/proof/read_comments.rs`). `GET /repos/kuxyy/pard/issues/comments?sort=updated&direction=asc&per_page=100` returned the repository's comment with its issue number (last segment of `issue_url`), oldest update first, with an `ETag`; the same page with `If-None-Match` answered `304` at no cost, and `since` set to the newest comment's `updated_at` returned that comment again (`since` is inclusive). |
 | Are pull request comments in that list, and how are they told apart? (2026-12-11) | Yes. Their `issue_url` also ends in `/issues/<n>`, but their `html_url` has `/pull/<n>` (checked on `cli/cli`'s latest 30: 28 issue comments, 2 pull request comments). The adapter leaves them out by `html_url`. A deleted comment is not in the list, so the cache cannot learn about it from this read. |
 | Any side effect to know when writing to a Project? | Setting Status to Done runs the Project's built-in workflow, which closes the issue and moves its date. The proof uses Todo and In Progress only. |
-
-## Project probe
-
-Milestone 3, after the auto-add review (finding C3). Done on 2026-12-12 (02:00 to 02:18 UTC) with `scripts/proof/project_probe.rs` (`cargo run -p engine --example project_probe`), run three times on throwaway Projects linked to `kuxyy/pard` whose six built-in workflows the proof deleted first, so no workflow wrote a field on its own. Test issues #1 and #2 were added, #1's item got Status `In Progress` (never `Done`), #1's title and body were edited and put back, #2 was closed and reopened, and #2's item was removed. After each change the proof polled `ProjectV2.updatedAt` every 2 s for up to 16 s, then asked REST `GET users/kuxyy/projectsV2/{n}` with the `ETag` from before. Each run put #1 and #2 back (checked by a final read) and deleted the throwaway Project.
-
-| Question | Answer |
-|---|---|
-| Does `ProjectV2.updatedAt` move when an item is added or removed? | Yes, at once (the next read, under a second). |
-| When an item's field changes? | Yes, at once. |
-| When the item's issue is edited (title or body), closed or reopened? | Yes, within 2 s, in all three runs: the issue's change moves its item's `updatedAt` about a second later ([issue writes](#issue-writes)), and the Project's with it. Putting a text back moves it again. |
-| Does REST `GET users/{login}/projectsV2/{n}` (the Project, not its items) answer an `ETag` that follows those changes? | Yes. Its body carries `updated_at`, equal to GraphQL's `updatedAt`, and after every change above the old `ETag` answered `200` with a new one. Once, right after a close, REST's `updated_at` was a second behind GraphQL's; the next read caught up. |
-| Is its `304` free? | Yes. Three `If-None-Match` requests answered `304` and `GET /rate_limit`'s `core.used` did not move (40 → 40); one request without it cost 1 (40 → 41). Through `RealGithub::probe_project`: the first call cost 1 GraphQL point (finding the Project) and 1 REST request, the same call with its `ETag` answered `NotModified` for nothing, and after the changes `200` for 1 request. |
-
-Consequences: the Project items Reader asks this probe before reading the items whenever it cannot keep the items page's `ETag` (the first read, or a read that spanned pages), so a Project of any size costs a free `304` per read while nothing changed, and one request plus its pages when something did. GraphQL `ProjectV2.updatedAt` would say the same for 1 point a read (144 an hour per Project while focused); per-page `ETag`s would still read every page of a Project whose day's items are an exact multiple of 100. Not tried: label, assignee or milestone changes on an item's issue, and changes to the Project's own fields; the issues Reader brings an issue's fields for chosen repositories, and the layout is found again on the links' interval, whatever the probe says.
-
-## Project views and readme
-
-Schema confirmed by introspection on 2026-12-15: `ProjectV2` has `readme`, `shortDescription` and `views(first:)`; a `ProjectV2View` has `id`, `number`, `name`, `layout` (`BOARD_LAYOUT`, `TABLE_LAYOUT` or `ROADMAP_LAYOUT`), `filter` (GitHub's filter string), `groupByFields`, `verticalGroupByFields` and `sortByFields` (`direction` and `field`). The readme is written with `updateProjectV2(input: { projectId, readme })`.
-
-**Live run pending** (`scripts/proof/project_views.rs`, `cargo run -p engine --example project_views`, needs a token with the `project` scope). Not yet proven: what a new Project's default view answers, that the readme reads back, the layout query's cost with these fields (1 point computed from GitHub's formula, not measured) and whether editing a view or the readme on github.com moves any `ETag`.
 
 ## Issue writes
 

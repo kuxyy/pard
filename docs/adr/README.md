@@ -18,14 +18,14 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 | [ADR-0002: Tauri 2 with a Rust engine and a React UI](0002-tauri-with-rust-engine.md) | Accepted (2026-12-08) | 2026-12-09 |
 | [ADR-0003: SQLite in two files: a disposable cache and local state](0003-sqlite-cache-and-local-state.md) | Accepted (2026-12-08) | 2026-12-16 |
 | [ADR-0004: GitHub's rate limit is a budget with a 30% target and secondary-limit pacing](0004-rate-limit-budget.md) | Accepted (2026-12-08) | 2026-12-13 |
-| [ADR-0005: Optimistic writes, write queue, and no re-fetch after confirmation](0005-optimistic-writes-without-refetch.md) | Accepted (2026-12-08) | 2026-12-16 |
+| [ADR-0005: Optimistic writes, write queue, and no re-fetch after confirmation](0005-optimistic-writes-without-refetch.md) | Accepted (2026-12-08) | 2026-12-17 |
 | [ADR-0006: The UI reads from an in-memory store, patched by engine events](0006-ui-reads-from-memory.md) | Accepted (2026-12-08) | 2026-12-10 |
 | [ADR-0007: Documents are Markdown files in the repository, edited in a rich editor](0007-documents-as-markdown-in-repo.md) | Accepted (2026-12-09) | 2026-12-09 |
 | [ADR-0008: A passive engine behind a small facade, and a Replica that overlays pending mutations](0008-engine-facade-and-replica.md) | Accepted (2026-12-09) | 2026-12-12 |
 | [ADR-0009: Our own visual identity, with generated themes, design tokens and user-chosen fonts](0009-visual-identity-and-themes.md) | Accepted (2026-12-09) | 2026-12-14 |
 | [ADR-0010: Open source under AGPL-3.0-only](0010-open-source-agpl.md) | Accepted (2026-12-09) | 2026-12-12 |
 | ADR-0011 | Removed (2026-12-16), replaced by ADR-0012; text in git history | — |
-| [ADR-0012: The issue carries its own planning](0012-issue-carries-its-own-planning.md) | Accepted (2026-12-16) | — |
+| [ADR-0012: The issue carries its own planning](0012-issue-carries-its-own-planning.md) | Accepted (2026-12-16) | 2026-12-17 |
 | [ADR-0013: A pard project only groups issues, on the user's side](0013-pard-projects-group-issues.md) | Accepted (2026-12-16) | — |
 
 ## Decision log

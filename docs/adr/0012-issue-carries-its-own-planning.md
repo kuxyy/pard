@@ -36,3 +36,7 @@ The goal is an app anyone can use with no setup: sign in, choose repositories, w
 - **The status API is in preview** and may change. All of it stays behind the GitHub adapter. If GitHub withdraws it, status falls back to labels, with the same screens.
 - Sign-in no longer asks for the `project` scope.
 - Priority needs one click on GitHub by each owner. pard does not do it: the API asks for the `user` scope, broader than it should request from everyone.
+
+## Amendments
+
+- **2026-12-17:** GitHub Projects left the code. Sign-in asks for `repo read:org`; the copy adds `read:project`. In the copy, each kind (status, priority, milestone, estimate) is on or off and its field is found by name and type, instead of picked from a list.

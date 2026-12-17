@@ -29,7 +29,7 @@ The app is designed to stay below **30% of each primary hourly limit** on a norm
    - The Sender paces content-generating writes under half of each secondary limit: **40 per minute and 250 per hour**.
    - On a `403` or `429` from a secondary limit, the Budget honors `retry-after` (or `x-ratelimit-reset`, else 1 minute) and pauses only the work that hit the limit.
 5. **Simulated-day test.** A deterministic test runs a full day of use against `FakeGithub` (including a 100-issue bulk action) and fails if hourly usage exceeds 30% or per-minute peaks exceed the secondary-limit caps.
-6. **Idle-reader test.** A deterministic test warms every Reader over 10 repositories and a Project against `FakeGithub`, then lets one focused and one background hour pass with nothing changing on GitHub. It fails if any call spends that is not allowlisted, or if an allowlisted call spends more per read or per hour than its entry allows (`crates/engine/tests/idle_reader_budget.rs`).
+6. **Idle-reader test.** A deterministic test warms every Reader over 10 repositories against `FakeGithub`, then lets one focused and one background hour pass with nothing changing on GitHub. It fails if any call spends that is not allowlisted, or if an allowlisted call spends more per read or per hour than its entry allows (`crates/engine/tests/idle_reader_budget.rs`).
 
 ## Alternatives considered
 

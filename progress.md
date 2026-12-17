@@ -12,17 +12,11 @@ Milestones 1 to 4 and 6 are done. Milestones 5 and 7 to 10 are implemented and w
 
 ## In progress
 
-The integration branch is `kuxyy/project-scope-2`, local only. It holds the Sources redesign and the icons and selection work from `main`. Branches that started from it:
-
-| Branch | Slice |
-|---|---|
-| `kuxyy/projects-removal` | 6. GitHub Projects leave the code |
-
-Merged: slices 1 (planning in the engine), 2 (projects in the engine), 3 (pull request state, centered pills), 4 (every screen), 5 (the copy from a GitHub Project) and 7 (project sync).
+Every slice of milestone 12 is on `kuxyy/project-scope-2`, local only, with the Sources redesign and the icons and selection work from `main`.
 
 ## Next step
 
-Audit and merge it. After that an architecture review, the new sign-in screen (`kuxyy/login-page`), and the pull request (the owner authorized its merge once green, 2026-12-17).
+An architecture review of the whole branch, then the new sign-in screen (`kuxyy/login-page`) and the pull request (the owner authorized its merge once green, 2026-12-17).
 
 ## Waiting for the owner
 
