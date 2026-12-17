@@ -175,9 +175,6 @@ test("a refused issue opens the form with everything it was made with, on its re
     repo: "kuxyy/gone",
     title: "Crash",
     body: "Steps",
-    project_id: null,
-    status_option_id: null,
-    priority_option_id: null,
     planning: { status: "Todo", priority: "High", effort: "M", milestone: "v1" },
     labels: ["bug"],
     reason: "Issues are disabled",
@@ -194,7 +191,7 @@ test("a refused issue opens the form with everything it was made with, on its re
   assert.deepEqual(startRepos(["kuxyy/gone"], start), ["kuxyy/gone"]);
   assert.deepEqual(startRepos(["kuxyy/pard"], null), ["kuxyy/pard"]);
   // A refused issue sent with nothing picked starts with nothing picked.
-  const bare = refusedStart("new-2", { ...{ repo: "a/b", title: "t", body: "", project_id: null, status_option_id: null, priority_option_id: null, reason: "x" }, planning: { status: null, priority: null, effort: null, milestone: null }, labels: [] });
+  const bare = refusedStart("new-2", { ...{ repo: "a/b", title: "t", body: "", reason: "x" }, planning: { status: null, priority: null, effort: null, milestone: null }, labels: [] });
   assert.deepEqual(bare.picks, NO_PICKS);
 });
 

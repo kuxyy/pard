@@ -11,7 +11,6 @@ const available = {
     { full_name: "kuxyy/old-site", private: true, archived: true },
     { full_name: "acme/api", private: false, archived: false },
   ],
-  projects: [{ id: "PVT_1", title: "Roadmap", owner: "kuxyy", closed: true, repositories: [] }],
 };
 const held = (name: string, ...repos: string[]): PardProject => ({
   id: name,
@@ -20,7 +19,7 @@ const held = (name: string, ...repos: string[]): PardProject => ({
   sources: repos.map((repo) => ({ repo, label: null })),
 });
 
-test("rows are repositories only, noting private and archived; GitHub Projects are not offered", () => {
+test("rows are repositories, noting private and archived", () => {
   assert.deepEqual(
     sourceItems(available).map((i) => [i.key, i.notes]),
     [
@@ -41,7 +40,7 @@ test("a repository some pard project holds names those projects in its note", ()
 });
 
 test("a chosen repository the engine no longer offers is listed last, noted, with its projects", () => {
-  const items = sourceItems(available, { repos: ["gone/repo", "acme/api"], projects: [] }, [held("Old", "gone/repo")]);
+  const items = sourceItems(available, { repos: ["gone/repo", "acme/api"] }, [held("Old", "gone/repo")]);
   assert.deepEqual(items.at(-1), { key: "repo:gone/repo", value: "gone/repo", label: "gone/repo", notes: ["not available", "In Old"] });
 });
 
@@ -72,21 +71,17 @@ test("the search keeps rows that contain every word, ignoring case, notes includ
   assert.equal(filterItems(items, "  ").length, 4);
 });
 
-test("save sends the chosen repositories and keeps the GitHub Projects the sources already had", () => {
-  const initial = { repos: ["gone/repo"], projects: [{ id: "PVT_1", title: "Roadmap" }] };
-  const chosen = chosenKeys(initial);
+test("save sends the chosen repositories, the unavailable ones included", () => {
+  const chosen = chosenKeys({ repos: ["gone/repo"] });
   chosen.add("repo:kuxyy/pard");
-  assert.deepEqual(toSourcesView(chosen, initial.projects), {
-    repos: ["gone/repo", "kuxyy/pard"],
-    projects: [{ id: "PVT_1", title: "Roadmap" }],
-  });
-  assert.deepEqual(toSourcesView(new Set(["repo:a/b"])), { repos: ["a/b"], projects: [] });
+  assert.deepEqual(toSourcesView(chosen), { repos: ["gone/repo", "kuxyy/pard"] });
+  assert.deepEqual(toSourcesView(new Set(["repo:a/b"])), { repos: ["a/b"] });
 });
 
-test("unchecking a repository removes it, and nothing chosen is empty even with Projects kept", () => {
-  const chosen = chosenKeys({ repos: ["a/b", "c/d"], projects: [] });
+test("unchecking a repository removes it, and nothing chosen is empty", () => {
+  const chosen = chosenKeys({ repos: ["a/b", "c/d"] });
   chosen.delete("repo:a/b");
   assert.deepEqual(toSourcesView(chosen).repos, ["c/d"]);
-  assert.equal(isEmpty({ repos: [], projects: [{ id: "PVT_1", title: "Roadmap" }] }), true);
-  assert.equal(isEmpty({ repos: ["a/b"], projects: [] }), false);
+  assert.equal(isEmpty({ repos: [] }), true);
+  assert.equal(isEmpty({ repos: ["a/b"] }), false);
 });

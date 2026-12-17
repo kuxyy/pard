@@ -1,5 +1,5 @@
 //! The unified simulated day (AGENTS.md: "A simulated day stays under 30% of each rate limit"):
-//! every Reader at once over 10 repositories and a Project, 8 focused hours then 16 in the
+//! every Reader at once over 10 repositories, 8 focused hours then 16 in the
 //! background, with the user's writes, against `FakeGithub`.
 //!
 //! Per-milestone days already exist (issues in the Scheduler, PRs in `tests/prs.rs`, Actions in
@@ -16,7 +16,7 @@ use engine::actions::{RerunMode, RunConclusion, RunStatus, Workflow, WorkflowRun
 use engine::clock::{Clock, FakeClock, Timestamp};
 use engine::github::{FakeGithub, Usage};
 use engine::inbox::RemoteNotification;
-use engine::model::{IssueState, RemoteIssue, RemoteProject, RemoteProjectItem, RepoRef};
+use engine::model::{IssueState, RemoteIssue, RepoRef};
 use engine::pard_projects::{PardProjectDraft, ProjectIcon, ProjectSource};
 use engine::prs::{
     ActionsJobRef, CheckContext, CheckKind, CheckRetryCapability, CheckRollupState, CheckStepInfo,
@@ -32,7 +32,6 @@ const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const REPOS: usize = 10;
 const ISSUES_PER_REPO: u64 = 20;
-const PROJECT: &str = "PVT_day";
 
 /// 30% of GitHub's hourly 5,000 REST requests and 5,000 GraphQL points.
 const HOUR_TARGET: u32 = 1_500;
@@ -43,13 +42,12 @@ const GRAPHQL_MINUTE_SHARE: u32 = 1_000;
 const WRITES_PER_MINUTE: usize = 24;
 const WRITES_PER_HOUR: usize = 150;
 
-const WRITES: [&str; 6] = [
+const WRITES: [&str; 5] = [
     "add_comment",
     "mark_notification_read",
     "set_pr_draft",
     "rerun_workflow_run",
     "rerun_failed_actions_jobs",
-    "add_to_project",
 ];
 
 fn repo(i: usize) -> RepoRef {
@@ -197,28 +195,10 @@ fn notification(id: u64, i: usize, at: i64) -> RemoteNotification {
 
 fn load(github: &FakeGithub) {
     let earlier = START.0 - HOUR;
-    github.put_project(RemoteProject {
-        id: PROJECT.into(),
-        title: "Day".into(),
-        fields: Vec::new(),
-        repositories: (0..REPOS).map(repo).collect(),
-        workflows: Vec::new(),
-        url: String::new(),
-        readme: None,
-        short_description: None,
-        views: vec![],
-    });
     for i in 0..REPOS {
         github.put_repo(repo(i));
         for n in 1..=ISSUES_PER_REPO {
             github.put_issue(issue(i, n, &format!("Issue {n}"), earlier));
-            github.put_project_item(RemoteProjectItem {
-                node_id: format!("PVTI_{i}_{n}"),
-                project_id: PROJECT.into(),
-                content_id: Some(format!("I_{i}_{n}")),
-                fields: BTreeMap::new(),
-                updated_at: iso(earlier),
-            });
         }
         github.put_pr(pr(i));
         github.put_workflow(Workflow {
@@ -332,7 +312,6 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
     engine
         .set_sources(Sources {
             repos: (0..REPOS).map(repo).collect(),
-            projects: vec![PROJECT.into()],
         })
         .await
         .unwrap();

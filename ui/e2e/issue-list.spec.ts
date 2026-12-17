@@ -21,8 +21,8 @@ function withSnapshot(page: Page, snapshot: unknown, repos: string[] = ["kuxyy/p
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos, projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
     snapshot,
@@ -194,7 +194,7 @@ test("the Display menu switches the priority icons between lines and bars and ke
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [] },
+    sources: { repos: ["kuxyy/pard"] },
     snapshot: SMALL,
     fetch: EMPTY_SNAPSHOT,
     priority_icons: "Bars",

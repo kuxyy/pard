@@ -1,12 +1,12 @@
 //! Idle Readers cost nothing unless they are allowlisted here (ADR-0004, amendment of
 //! 2026-12-13; architecture.md rule 7).
 //!
-//! Ten repositories and a Project are read until every Reader is warm, then nothing changes on
+//! Ten repositories are read until every Reader is warm, then nothing changes on
 //! GitHub for one focused hour and one background hour. Every call the engine makes goes through
 //! `Recording`, which keeps each call's name and what it spent, so each Reader's idle spend is
 //! checked on its own:
 //!
-//! - A Reader with a REST `ETag` (issues, comments, Project items, notifications, releases, tags,
+//! - A Reader with a REST `ETag` (issues, comments, notifications, releases, tags,
 //!   milestones, workflows, runs, pull requests) spends nothing once warm: its reads are free
 //!   `304`s.
 //! - A call that still spends while nothing changes is listed in `ALLOWED`, with the reason no
@@ -26,26 +26,23 @@ use engine::actions::{
 };
 use engine::clock::{Clock, FakeClock, Timestamp};
 use engine::github::{
-    AvailablePage, BatchIssueMutation, BatchIssueResults, BatchItemMutation, BatchItemResults,
-    BoxFuture, CommentEdit, CommentsPage, CommentsQuery, CompareCommitsQuery, CompareCommitsResult,
-    Conditional, CopyAnswer, CopyQuery, CopyableProjects, CreatedIssueQuery, CreatedProject,
-    CreatedProjectQuery, DeleteRefRequest, FakeGithub, FieldOptions, FileQuery, FileRead,
+    AvailablePage, BatchIssueMutation, BatchIssueResults, BoxFuture, CommentEdit, CommentsPage,
+    CommentsQuery, CompareCommitsQuery, CompareCommitsResult, Conditional, CopyAnswer, CopyQuery,
+    CopyableProjects, CreatedIssueQuery, DeleteRefRequest, FakeGithub, FileQuery, FileRead,
     FileWrite, FileWritten, GenerateNotesInput, GeneratedNotesResponse, Github, GithubError,
     IssueAssigneeChange, IssueCommentsQuery, IssueEdit, IssueLabelChange, IssuePlanningChange,
-    IssuesPage, IssuesQuery, ItemFieldChange, LinksBatch, LinksBatchItem, LinksPage, LinksQuery,
-    MergePrRequest, Metered, MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, NewComment,
-    NewField, NewIssue, NewPrReview, NewProject, NewReleaseDraft, NotificationsQuery,
-    NotificationsResponse, PostedComment, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks,
-    ProjectAdd, ProjectItemsPage, ProjectItemsQuery, ProjectWorkflowsRead, PullRequestsPage,
-    PullRequestsQuery, RateReading, ReadmeChange, ReleasePatch, ReleasesPage, ReleasesQuery,
-    RepoAccess, RepositoryLink, RerunWorkflowCall, RunJobsPage, RunJobsQuery, SignedHeadResponse,
-    SignedRangeResponse, SubmittedPrReview, TagsPage, TagsQuery, Usage, Viewer,
-    WorkflowDispatchCall, WorkflowRunsPage, WorkflowRunsQuery, WorkflowsPage, WorkflowsQuery,
+    IssuesPage, IssuesQuery, LinksBatch, LinksBatchItem, LinksPage, LinksQuery, MergePrRequest,
+    Metered, MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, NewComment, NewIssue,
+    NewPrReview, NewReleaseDraft, NotificationsQuery, NotificationsResponse, PostedComment,
+    PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage, PullRequestsQuery,
+    RateReading, ReleasePatch, ReleasesPage, ReleasesQuery, RepoAccess, RerunWorkflowCall,
+    RunJobsPage, RunJobsQuery, SignedHeadResponse, SignedRangeResponse, SubmittedPrReview,
+    TagsPage, TagsQuery, Usage, Viewer, WorkflowDispatchCall, WorkflowRunsPage, WorkflowRunsQuery,
+    WorkflowsPage, WorkflowsQuery,
 };
 use engine::inbox::RemoteNotification;
 use engine::model::{
-    Comment, IssueState, ProjectField, RemoteIssue, RemoteIssueLinks, RemoteProject,
-    RemoteProjectItem, RepoIssueOptions, RepoRef,
+    Comment, IssueState, RemoteIssue, RemoteIssueLinks, RepoIssueOptions, RepoRef,
 };
 use engine::pard_projects::{PardProjectDraft, ProjectIcon, ProjectSource};
 use engine::planning::RepoPlanning;
@@ -63,7 +60,6 @@ const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 const REPOS: usize = 10;
 const ISSUES_PER_REPO: u64 = 20;
-const PROJECT: &str = "PVT_idle";
 /// The one Actions run that stays in progress, in `repo(0)`.
 const ACTIVE_RUN: u64 = 1_000;
 
@@ -79,7 +75,7 @@ struct Allowed {
     calls: &'static [&'static str],
     /// The most one call may spend.
     max_per_call: Usage,
-    /// How many separate scopes make this call each read: repositories, Projects or runs.
+    /// How many separate scopes make this call each read: repositories or runs.
     scopes: usize,
     /// The Scheduler's interval for it, focused and in the background (`sync::scheduler`).
     focused_ms: i64,
@@ -151,29 +147,12 @@ const ALLOWED: &[Allowed] = &[
                  one aliased query for 1 point, hourly focused and every 6 hours in the \
                  background",
     },
-    Allowed {
-        calls: &["read_project_workflows"],
-        max_per_call: Usage {
-            graphql_points: 1,
-            rest_requests: 0,
-        },
-        scopes: 1,
-        focused_ms: 10 * MINUTE,
-        background_ms: 60 * MINUTE,
-        reason: "a workflow edit moves neither the Project's REST ETag nor its /fields ETag \
-                 (api-proof.md, Issue #31 Proof B), so every chosen Project's workflows are \
-                 read in one batched GraphQL nodes(ids:) query, 1 point for all of them \
-                 (ADR-0004 tier 2, issue #35); items, title and fields stay free 304 probes",
-    },
 ];
 
 /// Calls every idle hour must make, so the test cannot pass because a Reader stopped reading.
 const EXPECTED: &[&str] = &[
     "list_issues",
     "list_issue_comments",
-    "probe_project",
-    "probe_project_fields",
-    "read_project_workflows",
     "list_issue_links_batch",
     "list_notifications",
     "list_releases",
@@ -192,9 +171,6 @@ const EXPECTED: &[&str] = &[
 const FREE_WHEN_IDLE: &[&str] = &[
     "list_issues",
     "list_issue_comments",
-    "probe_project",
-    "probe_project_fields",
-    "list_project_items",
     "list_notifications",
     "list_releases",
     "list_tags",
@@ -214,8 +190,6 @@ fn reader_of(call: &str) -> &str {
     match call {
         "list_issues" => "issues",
         "list_issue_comments" => "comments",
-        "probe_project" | "probe_project_fields" | "list_project_items" => "project_items",
-        "read_project_workflows" => "project workflows",
         "list_planning" => "planning definitions",
         "list_issue_links" | "list_issue_links_batch" => "links",
         "list_notifications" => "notifications",
@@ -271,16 +245,11 @@ impl Github for Recording {
         viewer() -> Viewer;
         list_issues(query: IssuesQuery) -> Conditional<IssuesPage>;
         list_issue_comments(query: CommentsQuery) -> Conditional<CommentsPage>;
-        list_project_items(query: ProjectItemsQuery) -> Conditional<ProjectItemsPage>;
-        probe_project(project_id: String, etag: Option<String>) -> Conditional<()>;
-        probe_project_fields(project_id: String, etag: Option<String>) -> Conditional<()>;
         list_available(after: Option<String>) -> AvailablePage;
         list_copyable_projects() -> CopyableProjects;
         read_project_for_copy(query: CopyQuery) -> CopyAnswer;
         list_issue_links(query: LinksQuery) -> LinksPage;
         list_issue_links_batch(queries: Vec<LinksBatchItem>) -> LinksBatch;
-        read_project_workflows(project_ids: Vec<String>) -> ProjectWorkflowsRead;
-        set_item_field(change: ItemFieldChange) -> RemoteProjectItem;
         edit_issue(edit: IssueEdit) -> RemoteIssue;
         set_issue_state(issue_id: String, state: IssueState) -> RemoteIssue;
         set_issue_planning(change: IssuePlanningChange) -> RemoteIssue;
@@ -292,20 +261,11 @@ impl Github for Recording {
         remove_issue_assignees(change: IssueAssigneeChange) -> RemoteIssue;
         batch_issue_writes(mutations: Vec<BatchIssueMutation>) -> BatchIssueResults;
         create_issue(new: NewIssue) -> RemoteIssue;
-        add_to_project(add: ProjectAdd) -> RemoteProjectItem;
-        batch_project_item_writes(mutations: Vec<BatchItemMutation>) -> BatchItemResults;
         find_created_issue(query: CreatedIssueQuery) -> Option<RemoteIssue>;
         add_comment(comment: NewComment) -> PostedComment;
         update_comment(edit: CommentEdit) -> Comment;
         delete_comment(comment_id: String) -> ();
         list_comments_of_issue(query: IssueCommentsQuery) -> Vec<Comment>;
-        create_project(new: NewProject) -> CreatedProject;
-        set_field_options(change: FieldOptions) -> ProjectField;
-        create_field(new: NewField) -> ProjectField;
-        set_project_readme(change: ReadmeChange) -> String;
-        link_repository(link: RepositoryLink) -> RepoRef;
-        find_created_project(query: CreatedProjectQuery) -> Option<CreatedProject>;
-        read_project(project_id: String) -> Option<RemoteProject>;
         list_notifications(query: NotificationsQuery) -> NotificationsResponse;
         list_releases(query: ReleasesQuery) -> Conditional<ReleasesPage>;
         list_tags(query: TagsQuery) -> Conditional<TagsPage>;
@@ -384,14 +344,6 @@ impl Github for Recording {
     ) -> BoxFuture<'_, Result<SignedRangeResponse, GithubError>> {
         self.inner
             .get_signed_url_range(signed_url, start, end, max_bytes)
-    }
-
-    fn cached_project(&self, project_id: &str) -> Option<RemoteProject> {
-        self.inner.cached_project(project_id)
-    }
-
-    fn forget_project(&self, project_id: &str) {
-        self.inner.forget_project(project_id);
     }
 
     fn rate_limits(&self) -> Vec<RateReading> {
@@ -484,20 +436,9 @@ fn run(i: usize, id: u64, status: RunStatus, at: &str) -> WorkflowRun {
     }
 }
 
-/// Ten repositories with something for every Reader, and a Project over all their issues.
+/// Ten repositories with something for every Reader.
 fn load(github: &FakeGithub) {
     let earlier = iso(START.0 - HOUR);
-    github.put_project(RemoteProject {
-        id: PROJECT.into(),
-        title: "Idle".into(),
-        fields: Vec::new(),
-        repositories: (0..REPOS).map(repo).collect(),
-        workflows: Vec::new(),
-        url: String::new(),
-        readme: None,
-        short_description: None,
-        views: vec![],
-    });
     for i in 0..REPOS {
         github.put_repo(repo(i));
         for n in 1..=ISSUES_PER_REPO {
@@ -512,13 +453,6 @@ fn load(github: &FakeGithub) {
                 assignees: Vec::new(),
                 updated_at: earlier.clone(),
                 planning: Default::default(),
-            });
-            github.put_project_item(RemoteProjectItem {
-                node_id: format!("PVTI_{i}_{n}"),
-                project_id: PROJECT.into(),
-                content_id: Some(format!("I_{i}_{n}")),
-                fields: BTreeMap::new(),
-                updated_at: earlier.clone(),
             });
         }
         github.put_links(
@@ -775,7 +709,6 @@ async fn idle_readers_spend_nothing_unless_allowlisted() {
     engine
         .set_sources(Sources {
             repos: (0..REPOS).map(repo).collect(),
-            projects: vec![PROJECT.into()],
         })
         .await
         .unwrap();
@@ -813,7 +746,7 @@ async fn idle_readers_spend_nothing_unless_allowlisted() {
         failed.extend(run_for(&engine, &clock, attention, HOUR).await);
         let log = github.since(start);
         report(
-            &format!("idle {attention:?} hour, {REPOS} repositories and 1 Project"),
+            &format!("idle {attention:?} hour, {REPOS} repositories"),
             &by_call(&log),
         );
         for problem in violations(attention, &log) {
@@ -832,22 +765,6 @@ async fn idle_readers_spend_nothing_unless_allowlisted() {
                 reader_of(call)
             );
         }
-        // Project items: the items, title and fields probes stay free 304s, REST and GraphQL;
-        // only the batched workflows read spends (Issue #35).
-        let project_items = log
-            .iter()
-            .filter(|(c, _)| {
-                matches!(
-                    *c,
-                    "probe_project" | "probe_project_fields" | "list_project_items"
-                )
-            })
-            .fold(Usage::NONE, |total, (_, usage)| total.plus(*usage));
-        assert_eq!(
-            project_items,
-            Usage::NONE,
-            "{attention:?}: Project items spent while nothing changed. {RULE}"
-        );
     }
 
     assert_eq!(failed, Vec::<String>::new(), "no read failed");
@@ -869,7 +786,7 @@ async fn idle_readers_spend_nothing_unless_allowlisted() {
 
 /// Issue #33: "Sync now" runs every free `304` probe at once. A second after the last read, a
 /// refresh that finds nothing new spends nothing and leaves the GraphQL reads without a probe
-/// (links, head checks, Project workflows) on their interval; a refresh after an agent
+/// (links, head checks) on their interval; a refresh after an agent
 /// opened an issue and a pull request brings both at once, without waiting 25 s.
 #[tokio::test]
 async fn sync_now_probes_for_free_and_brings_new_items_at_once() {
@@ -896,7 +813,6 @@ async fn sync_now_probes_for_free_and_brings_new_items_at_once() {
     engine
         .set_sources(Sources {
             repos: (0..REPOS).map(repo).collect(),
-            projects: vec![PROJECT.into()],
         })
         .await
         .unwrap();
@@ -924,8 +840,6 @@ async fn sync_now_probes_for_free_and_brings_new_items_at_once() {
     for probe in [
         "list_issues",
         "list_issue_comments",
-        "probe_project",
-        "probe_project_fields",
         "probe_pull_requests",
         "list_workflow_runs",
         "list_workflows",
@@ -939,8 +853,6 @@ async fn sync_now_probes_for_free_and_brings_new_items_at_once() {
     for unprobed in [
         "list_issue_links_batch",
         "read_pr_head_checks",
-        "read_project_workflows",
-        "list_project_items",
         "list_pull_requests",
     ] {
         assert!(

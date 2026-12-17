@@ -26,8 +26,8 @@ function withWorkspace(
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos, projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
     snapshot,

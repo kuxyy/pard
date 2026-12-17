@@ -13,8 +13,8 @@ function withSnapshot(page: Page, snapshot: unknown, repos = ["kuxyy/pard"]) {
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos, projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
     snapshot,
@@ -151,7 +151,7 @@ test("an edit GitHub refuses goes back to GitHub's text and says why", async ({ 
   await expect(detail(page).getByRole("heading", { level: 1 })).toHaveText("Renamed");
 
   const refused = { ...SMALL.issues[0], write: { state: "Rejected", reason: "Issue is locked" } };
-  await answer(page, "fetch", { issues: [refused], project_items: [], projects: [] });
+  await answer(page, "fetch", { issues: [refused] });
   await emit(page, "changed", { entity: "Issues", ids: ["I_1"] });
 
   await expect(detail(page).getByRole("heading", { level: 1 })).toHaveText("Fix the sync loop");
@@ -236,7 +236,6 @@ test("C opens the new-issue form with Backlog shown and nothing picked; Ctrl+Ent
     body: "Steps",
     planning: { status: null, priority: null, effort: null, milestone: null },
     labels: [],
-    project: null,
     replaces: null,
   });
   expect(await created.getAttribute("data-key")).toBe(`kuxyy/pard#${String(args.temporaryId)}`);
@@ -277,7 +276,6 @@ test("a new issue with everything picked shows its picks at once and sends them 
     title: "Everything picked",
     planning: { status: "In progress", priority: "P0", effort: "M", milestone: "v1" },
     labels: ["bug"],
-    project: null,
     replaces: null,
   });
 });

@@ -143,7 +143,6 @@ async fn setup_with_agents(agents: &[&str]) -> (Engine, Arc<FakeGithub>, Arc<Fak
     engine
         .set_sources(Sources {
             repos: vec![repo()],
-            projects: vec![],
         })
         .await
         .unwrap();

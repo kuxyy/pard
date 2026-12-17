@@ -80,12 +80,12 @@ export function signedIn(page: Page, snapshot: Record<string, unknown>, extra: R
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
-    snapshot: { issues: [], project_items: [], projects: [], comments: [], planning: [PARD_PLANNING], ...snapshot },
-    fetch: { issues: [], project_items: [], projects: [], comments: [], pull_requests: [] },
+    snapshot: { issues: [], comments: [], planning: [PARD_PLANNING], ...snapshot },
+    fetch: { issues: [], comments: [], pull_requests: [] },
     ...extra,
   });
 }

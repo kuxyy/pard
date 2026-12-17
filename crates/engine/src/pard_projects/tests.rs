@@ -40,7 +40,6 @@ async fn choose(engine: &Engine, repos: &[&str]) {
     engine
         .set_sources(Sources {
             repos: repos.iter().map(|r| repo(r)).collect(),
-            projects: vec![],
         })
         .await
         .unwrap();

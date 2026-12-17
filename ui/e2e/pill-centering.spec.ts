@@ -149,8 +149,8 @@ for (const dpr of DPRS) {
         await mockIpc(page, {
           app_info: APP_INFO,
           auth_state: true,
-          sources: { repos: ["kuxyy/pard"], projects: [] },
-          available_sources: { repos: [], projects: [] },
+          sources: { repos: ["kuxyy/pard"] },
+          available_sources: { repos: [] },
           snapshot: { ...EMPTY_SNAPSHOT, issues: [issueView(1)], pard_projects: [project] },
           fetch: { ...EMPTY_SNAPSHOT, pard_projects: [project] },
           repo_issue_options: [],

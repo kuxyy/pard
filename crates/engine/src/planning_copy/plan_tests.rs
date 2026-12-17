@@ -1,10 +1,11 @@
 //! The rules of the copy, one at a time and mixed (ADR-0012).
 
 use super::plan::*;
+use super::project::{ProjectField, ProjectFieldType};
 use crate::github::fake::planning::default_statuses;
 use crate::github::fake::scenario::{iteration, plain, single_select};
 use crate::github::{CopyHead, CopyItem, CopyItemKind, CopyValue};
-use crate::model::{Issue, IssueState, ProjectField, ProjectFieldType, RepoRef};
+use crate::model::{Issue, IssueState, RepoRef};
 use crate::planning::{
     IssueMilestone, IssuePlanning, IssueStatus, PlanningChange, PlanningField, PlanningOption,
     RepoPlanning, StatusCategory,

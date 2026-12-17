@@ -11,7 +11,6 @@ mod pard_projects;
 mod planning;
 mod planning_copy;
 mod project_sync;
-mod projects;
 mod prs;
 mod releases;
 mod sync_loop;
@@ -63,19 +62,10 @@ pub struct DeviceCodeView {
     pub copied: bool,
 }
 
-/// Repositories as `owner/name`, Projects by `node_id` with their title.
+/// Repositories as `owner/name`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct SourcesView {
     pub repos: Vec<String>,
-    pub projects: Vec<ProjectSourceView>,
-}
-
-/// A chosen Project. `title` is the one the picker showed, or the one read from GitHub; empty
-/// while unknown.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct ProjectSourceView {
-    pub id: String,
-    pub title: String,
 }
 
 /// A repository the user can sync, as `owner/name`.
@@ -86,22 +76,10 @@ pub struct AvailableRepoView {
     pub archived: bool,
 }
 
-/// A Project the user can sync.
-#[derive(Debug, Clone, Serialize, Type)]
-pub struct AvailableProjectView {
-    pub id: String,
-    pub title: String,
-    pub owner: String,
-    pub closed: bool,
-    /// The first 20 repositories linked to it, `owner/name`.
-    pub repositories: Vec<String>,
-}
-
 /// Everything the sources picker offers. Nothing is chosen by default.
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct AvailableView {
     pub repos: Vec<AvailableRepoView>,
-    pub projects: Vec<AvailableProjectView>,
 }
 
 /// Sent when the user signs in or out, or when signing in fails.
@@ -115,11 +93,8 @@ pub struct AuthChanged {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum Entity {
     Issues,
-    ProjectItems,
     /// Issues whose sub-issues or dependencies changed: fetched as issues.
     Links,
-    /// Projects whose title, fields or mapping changed: fetched as Projects.
-    Projects,
     /// Issue comments written or edited: fetched as comments.
     Comments,
     /// Inbox rows whose thread, alert, read state or visibility changed.
@@ -152,9 +127,7 @@ impl Entity {
     fn from_engine(entity: engine::Entity) -> Self {
         match entity {
             engine::Entity::Issues => Entity::Issues,
-            engine::Entity::ProjectItems => Entity::ProjectItems,
             engine::Entity::Links => Entity::Links,
-            engine::Entity::Projects => Entity::Projects,
             engine::Entity::Comments => Entity::Comments,
             engine::Entity::Inbox => Entity::Inbox,
             engine::Entity::Releases => Entity::Releases,
@@ -176,9 +149,7 @@ impl Entity {
     fn to_engine(self) -> engine::Entity {
         match self {
             Entity::Issues => engine::Entity::Issues,
-            Entity::ProjectItems => engine::Entity::ProjectItems,
             Entity::Links => engine::Entity::Links,
-            Entity::Projects => engine::Entity::Projects,
             Entity::Comments => engine::Entity::Comments,
             Entity::Inbox => engine::Entity::Inbox,
             Entity::Releases => engine::Entity::Releases,
@@ -410,312 +381,7 @@ impl From<engine::model::RepoIssueOptions> for RepoIssueOptionsView {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
-pub enum ProjectFieldTypeView {
-    SingleSelect,
-    Iteration,
-    Text,
-    Number,
-    Date,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-pub struct FieldOptionView {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-pub struct FieldIterationView {
-    pub id: String,
-    pub title: String,
-    /// `YYYY-MM-DD`.
-    pub start_date: String,
-    /// In days.
-    pub duration: u32,
-}
-
-/// A Project's own field; options and iterations in the Project's order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-pub struct ProjectFieldView {
-    pub id: String,
-    pub name: String,
-    pub data_type: ProjectFieldTypeView,
-    pub options: Vec<FieldOptionView>,
-    pub iterations: Vec<FieldIterationView>,
-}
-
-/// Which field ids play status, priority, cycle and estimate; `null` when none does.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct ProjectMappingView {
-    pub status_field_id: Option<String>,
-    pub priority_field_id: Option<String>,
-    pub cycle_field_id: Option<String>,
-    /// A number field.
-    #[serde(default)]
-    pub estimate_field_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
-pub enum StatusMeaningView {
-    Backlog,
-    Todo,
-    InProgress,
-    Done,
-    Canceled,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
-pub enum PriorityLevelView {
-    Urgent,
-    High,
-    Medium,
-    Low,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-pub struct MappedStatusOptionView {
-    pub id: String,
-    pub name: String,
-    pub meaning: StatusMeaningView,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-pub struct MappedPriorityOptionView {
-    pub id: String,
-    pub name: String,
-    pub level: PriorityLevelView,
-}
-
-/// A chosen Project: its fields, the mapping and the mapped fields' options in the Project's
-/// order. `fields_loaded` is false until the fields were read: a missing field is then not
-/// known to be missing yet.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-pub struct ProjectView {
-    pub id: String,
-    /// Empty while unknown.
-    pub title: String,
-    pub fields: Vec<ProjectFieldView>,
-    pub mapping: ProjectMappingView,
-    pub status_field_name: Option<String>,
-    pub priority_field_name: Option<String>,
-    pub cycle_field_name: Option<String>,
-    pub estimate_field_name: Option<String>,
-    pub status_options: Vec<MappedStatusOptionView>,
-    pub priority_options: Vec<MappedPriorityOptionView>,
-    /// The cycle field's iterations, oldest first.
-    pub iterations: Vec<FieldIterationView>,
-    pub fields_loaded: bool,
-    /// The repositories linked to the Project (`owner/name`): a new issue in one of them goes
-    /// into it.
-    pub repositories: Vec<String>,
-    /// The Project's page on github.com (`null` while unknown); GitHub's auto-add is turned on
-    /// at `<url>/workflows`, opened with `open_workflows`.
-    pub url: Option<String>,
-    /// Its `readme` (Markdown), once read; `null` when empty.
-    pub readme: Option<String>,
-    /// Its one-line description, once read; `null` when empty.
-    pub short_description: Option<String>,
-    /// Its GitHub views, in GitHub's order (ADR-0011 decision 9).
-    pub views: Vec<ProjectGithubView>,
-    /// The status option id new issues get in it, chosen in Sources (`null`: the first option);
-    /// it applies while "Item added to project" is off (owner, 2026-12-11).
-    pub initial_status: Option<String>,
-    /// Whether GitHub's "Item added to project" is on: GitHub then decides the initial status.
-    pub status_set_by_github: bool,
-    /// The status option id that workflow puts on new items, once pard learned it.
-    pub github_status: Option<String>,
-    /// A Project created or adapted in pard and not settled yet, or the last such change
-    /// GitHub refused.
-    pub write: Option<ItemWriteView>,
-}
-
-/// How a Project view draws its items.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
-pub enum ViewLayoutView {
-    Board,
-    Table,
-    Roadmap,
-}
-
-/// One sort key of a view: a field's name and its direction.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-pub struct ViewSortView {
-    pub field: String,
-    pub descending: bool,
-}
-
-/// One of a Project's GitHub views (`ProjectV2View`), read from GitHub. Not to be confused with
-/// `ProjectView`, the Project itself as the UI sees it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-pub struct ProjectGithubView {
-    pub id: String,
-    pub number: u32,
-    pub name: String,
-    pub layout: ViewLayoutView,
-    /// GitHub's filter string, empty when the view has none.
-    pub filter: String,
-    /// The fields a table's or roadmap's rows are grouped by, by name.
-    pub group_by: Vec<String>,
-    /// The fields a board's columns are, by name.
-    pub vertical_group_by: Vec<String>,
-    pub sort_by: Vec<ViewSortView>,
-}
-
-impl ProjectGithubView {
-    fn from_engine(v: engine::model::ProjectView) -> Self {
-        use engine::model::ViewLayout;
-        ProjectGithubView {
-            id: v.id,
-            number: u32::try_from(v.number).unwrap_or(u32::MAX),
-            name: v.name,
-            layout: match v.layout {
-                ViewLayout::Board => ViewLayoutView::Board,
-                ViewLayout::Table => ViewLayoutView::Table,
-                ViewLayout::Roadmap => ViewLayoutView::Roadmap,
-            },
-            filter: v.filter,
-            group_by: v.group_by,
-            vertical_group_by: v.vertical_group_by,
-            sort_by: v
-                .sort_by
-                .into_iter()
-                .map(|s| ViewSortView {
-                    field: s.field,
-                    descending: s.descending,
-                })
-                .collect(),
-        }
-    }
-}
-
-impl ProjectMappingView {
-    fn from_engine(m: engine::model::ProjectMapping) -> Self {
-        ProjectMappingView {
-            status_field_id: m.status_field_id,
-            priority_field_id: m.priority_field_id,
-            cycle_field_id: m.cycle_field_id,
-            estimate_field_id: m.estimate_field_id,
-        }
-    }
-
-    fn into_engine(self) -> engine::model::ProjectMapping {
-        engine::model::ProjectMapping {
-            status_field_id: self.status_field_id,
-            priority_field_id: self.priority_field_id,
-            cycle_field_id: self.cycle_field_id,
-            estimate_field_id: self.estimate_field_id,
-        }
-    }
-}
-
-fn iteration_view(i: engine::model::FieldIteration) -> FieldIterationView {
-    FieldIterationView {
-        id: i.id,
-        title: i.title,
-        start_date: i.start_date,
-        duration: i.duration,
-    }
-}
-
-impl ProjectView {
-    fn from_engine(p: engine::model::ProjectInfo) -> Self {
-        use engine::model::{PriorityLevel, ProjectFieldType, StatusMeaning};
-        ProjectView {
-            id: p.id,
-            title: p.title,
-            fields: p
-                .fields
-                .into_iter()
-                .map(|f| ProjectFieldView {
-                    id: f.id,
-                    name: f.name,
-                    data_type: match f.data_type {
-                        ProjectFieldType::SingleSelect => ProjectFieldTypeView::SingleSelect,
-                        ProjectFieldType::Iteration => ProjectFieldTypeView::Iteration,
-                        ProjectFieldType::Text => ProjectFieldTypeView::Text,
-                        ProjectFieldType::Number => ProjectFieldTypeView::Number,
-                        ProjectFieldType::Date => ProjectFieldTypeView::Date,
-                    },
-                    options: f
-                        .options
-                        .into_iter()
-                        .map(|o| FieldOptionView {
-                            id: o.id,
-                            name: o.name,
-                        })
-                        .collect(),
-                    iterations: f.iterations.into_iter().map(iteration_view).collect(),
-                })
-                .collect(),
-            mapping: ProjectMappingView::from_engine(p.mapping),
-            status_field_name: p.status_field_name,
-            priority_field_name: p.priority_field_name,
-            cycle_field_name: p.cycle_field_name,
-            estimate_field_name: p.estimate_field_name,
-            status_options: p
-                .status_options
-                .into_iter()
-                .map(|o| MappedStatusOptionView {
-                    id: o.id,
-                    name: o.name,
-                    meaning: match o.meaning {
-                        StatusMeaning::Backlog => StatusMeaningView::Backlog,
-                        StatusMeaning::Todo => StatusMeaningView::Todo,
-                        StatusMeaning::InProgress => StatusMeaningView::InProgress,
-                        StatusMeaning::Done => StatusMeaningView::Done,
-                        StatusMeaning::Canceled => StatusMeaningView::Canceled,
-                    },
-                })
-                .collect(),
-            priority_options: p
-                .priority_options
-                .into_iter()
-                .map(|o| MappedPriorityOptionView {
-                    id: o.id,
-                    name: o.name,
-                    level: match o.level {
-                        PriorityLevel::Urgent => PriorityLevelView::Urgent,
-                        PriorityLevel::High => PriorityLevelView::High,
-                        PriorityLevel::Medium => PriorityLevelView::Medium,
-                        PriorityLevel::Low => PriorityLevelView::Low,
-                    },
-                })
-                .collect(),
-            iterations: p.iterations.into_iter().map(iteration_view).collect(),
-            fields_loaded: p.fields_loaded,
-            repositories: p.repositories.iter().map(RepoRef::full_name).collect(),
-            url: p.url,
-            readme: p.readme,
-            short_description: p.short_description,
-            views: p
-                .views
-                .into_iter()
-                .map(ProjectGithubView::from_engine)
-                .collect(),
-            initial_status: p.initial_status,
-            status_set_by_github: p.status_set_by_github,
-            github_status: p.github_status,
-            write: p.write.map(ItemWriteView::from_engine),
-        }
-    }
-}
-
-/// A Project item: its issue's field values (Status, Priority, ...) by field name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-pub struct ProjectItemView {
-    pub node_id: String,
-    pub project_id: String,
-    /// The issue's `node_id`; `null` for a draft item.
-    pub content_id: Option<String>,
-    /// A pending change already shows here.
-    pub fields: std::collections::BTreeMap<String, String>,
-    pub updated_at: String,
-    /// The latest change made in pard, while it is not settled, or the last one GitHub refused.
-    pub write: Option<ItemWriteView>,
-}
-
-/// Where the latest change made in pard to a Project item or an issue stands.
+/// Where the latest change made in pard to an issue stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "state")]
 pub enum ItemWriteView {
@@ -733,22 +399,6 @@ impl ItemWriteView {
             engine::model::ItemWrite::Pending => ItemWriteView::Pending,
             engine::model::ItemWrite::Retrying { error } => ItemWriteView::Retrying { error },
             engine::model::ItemWrite::Rejected { reason } => ItemWriteView::Rejected { reason },
-        }
-    }
-}
-
-/// Which of pard's fields a change sets, through the Project's mapping.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub enum FieldRoleView {
-    Status,
-    Priority,
-}
-
-impl FieldRoleView {
-    fn to_engine(self) -> engine::FieldRole {
-        match self {
-            FieldRoleView::Status => engine::FieldRole::Status,
-            FieldRoleView::Priority => engine::FieldRole::Priority,
         }
     }
 }
@@ -779,9 +429,6 @@ pub struct CommentView {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Type)]
 pub struct SnapshotView {
     pub issues: Vec<IssueView>,
-    pub project_items: Vec<ProjectItemView>,
-    /// The chosen Projects, in source order.
-    pub projects: Vec<ProjectView>,
     /// The chosen repositories' issue comments, by issue and then oldest first.
     pub comments: Vec<CommentView>,
     /// Projected Inbox rows (GitHub threads and derived alerts), newest first.
@@ -860,23 +507,6 @@ impl SnapshotView {
                     planning: i.planning.into(),
                     write: i.write.map(ItemWriteView::from_engine),
                 })
-                .collect(),
-            project_items: snapshot
-                .project_items
-                .into_iter()
-                .map(|p| ProjectItemView {
-                    node_id: p.node_id,
-                    project_id: p.project_id,
-                    content_id: p.content_id,
-                    fields: p.fields,
-                    updated_at: p.updated_at,
-                    write: p.write.map(ItemWriteView::from_engine),
-                })
-                .collect(),
-            projects: snapshot
-                .projects
-                .into_iter()
-                .map(ProjectView::from_engine)
                 .collect(),
             comments: snapshot
                 .comments
@@ -973,7 +603,7 @@ pub enum InitialPhaseView {
     Done,
 }
 
-/// The first full read of one scope: `issues of kuxyy/pard`, `items of Project …`, `links of …`.
+/// The first full read of one scope: `issues of kuxyy/pard`, `links of …`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct InitialReadView {
     pub what: String,
@@ -1024,9 +654,6 @@ pub struct App {
     focused: AtomicBool,
     /// Wakes the loop early: a focus change, a sign-in, new sources.
     wake: Notify,
-    /// Projects whose Workflows page on github.com was opened: read when the window is focused
-    /// again (Issue #35).
-    workflows_opened: projects::WorkflowsOpened,
     /// Set to stop the wait for the permission to read Projects (`planning_copy`).
     project_access: Mutex<Option<Arc<AtomicBool>>>,
 }
@@ -1154,21 +781,12 @@ async fn sign_out(app: AppHandle, state: State<'_, App>) -> Result<(), String> {
 #[tauri::command]
 async fn sources(state: State<'_, App>) -> Result<SourcesView, String> {
     let sources = state.engine.sources().map_err(|e| e.to_string())?;
-    let titles = state.engine.project_titles().map_err(|e| e.to_string())?;
     Ok(SourcesView {
         repos: sources.repos.iter().map(RepoRef::full_name).collect(),
-        projects: sources
-            .projects
-            .into_iter()
-            .map(|id| ProjectSourceView {
-                title: titles.get(&id).cloned().unwrap_or_default(),
-                id,
-            })
-            .collect(),
     })
 }
 
-/// Asks GitHub what the user can sync: repositories most recently pushed first, then Projects.
+/// Asks GitHub what the user can sync: repositories most recently pushed first.
 #[tauri::command]
 async fn available_sources(state: State<'_, App>) -> Result<AvailableView, String> {
     let available = state.engine.available().await.map_err(|e| e.to_string())?;
@@ -1180,17 +798,6 @@ async fn available_sources(state: State<'_, App>) -> Result<AvailableView, Strin
                 full_name: r.repo.full_name(),
                 private: r.private,
                 archived: r.archived,
-            })
-            .collect(),
-        projects: available
-            .projects
-            .into_iter()
-            .map(|p| AvailableProjectView {
-                id: p.id,
-                title: p.title,
-                owner: p.owner,
-                closed: p.closed,
-                repositories: p.repositories.iter().map(RepoRef::full_name).collect(),
             })
             .collect(),
     })
@@ -1277,77 +884,13 @@ async fn set_sources(state: State<'_, App>, sources: SourcesView) -> Result<(), 
             .ok_or_else(|| format!("{full_name} is not owner/name"))?;
         repos.push(RepoRef::new(owner.trim(), name.trim()));
     }
-    let titles = sources
-        .projects
-        .iter()
-        .map(|p| (p.id.clone(), p.title.clone()))
-        .collect();
     state
         .engine
-        .set_sources_with_titles(
-            Sources {
-                repos,
-                projects: sources.projects.into_iter().map(|p| p.id).collect(),
-            },
-            titles,
-        )
+        .set_sources(Sources { repos })
         .await
         .map_err(|e| e.to_string())?;
     state.wake.notify_one();
     Ok(())
-}
-
-/// Corrects which fields of a Project play status, priority and cycle. The UI hears it as a
-/// `changed` of that Project and fetches it.
-#[tauri::command]
-async fn set_project_mapping(
-    app: AppHandle,
-    state: State<'_, App>,
-    project_id: String,
-    mapping: ProjectMappingView,
-) -> Result<(), String> {
-    state
-        .engine
-        .set_project_mapping(&project_id, mapping.into_engine())
-        .map_err(|e| e.to_string())?;
-    let _sent = Changed {
-        entity: Entity::Projects,
-        ids: vec![project_id],
-    }
-    .emit(&app);
-    Ok(())
-}
-
-/// Sets an issue's status or priority in a chosen Project: an option of the mapped field, or
-/// `null` to clear it. Never waits on GitHub: the UI hears `changed` for the item at once, and
-/// the change is sent in the background (ADR-0005). Answers whether a change was queued: `false`
-/// when the engine already shows that value, and then no `changed` follows. Fails, with nothing
-/// queued, when the issue has no item in that Project or the option is not the field's.
-#[tauri::command]
-async fn set_issue_field(
-    app: AppHandle,
-    state: State<'_, App>,
-    issue_id: String,
-    project_id: String,
-    role: FieldRoleView,
-    option_id: Option<String>,
-) -> Result<bool, String> {
-    let changed = state
-        .engine
-        .execute(engine::Action::SetField {
-            issue_id,
-            project_id,
-            role: role.to_engine(),
-            option_id,
-        })
-        .map_err(|e| e.to_string())?;
-    if changed.is_empty() {
-        return Ok(false);
-    }
-    emit_changed(&app, &changed);
-    // The Sender runs in `advance`.
-    state.wake.notify_one();
-    Ok(true)
 }
 
 /// Changes an issue's title, body or both (`null` leaves one as it is). Like `set_issue_field`:
@@ -1372,7 +915,7 @@ async fn edit_issue(
     )
 }
 
-/// Closes or reopens an issue. Like `set_issue_field`.
+/// Closes or reopens an issue. Like `edit_issue`.
 #[tauri::command]
 async fn set_issue_state(
     app: AppHandle,
@@ -1463,20 +1006,11 @@ async fn repo_issue_options(
         .map_err(|e| e.to_string())
 }
 
-/// The Project a new issue goes into, with its status and priority (option ids of the mapped
-/// fields; `null` leaves one empty).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
-pub struct NewIssueProjectView {
-    pub project_id: String,
-    pub status_option_id: Option<String>,
-    pub priority_option_id: Option<String>,
-}
-
-/// Creates an issue in `repo` (`owner/name`), and puts it into `project` when given. The UI
+/// Creates an issue in `repo` (`owner/name`). The UI
 /// names it with `temporary_id` (`new-` and letters, digits, `-` or `_`): the issue shows at once
 /// under that id with number 0, and `issueCreated` tells when it has GitHub's. `replaces` names
 /// a refused new issue it is made again from: that one leaves in the same step. Fails, with
-/// nothing queued, for an empty title, a used or malformed id, a Project not chosen, or a
+/// nothing queued, for an empty title, a used or malformed id, or a
 /// `replaces` that is not a refused new issue.
 #[tauri::command]
 #[expect(clippy::too_many_arguments, reason = "one argument per IPC parameter")]
@@ -1489,7 +1023,6 @@ async fn create_issue(
     body: String,
     planning: planning::NewIssuePlanningView,
     labels: Vec<String>,
-    project: Option<NewIssueProjectView>,
     replaces: Option<String>,
 ) -> Result<(), String> {
     let (owner, name) = repo
@@ -1505,11 +1038,6 @@ async fn create_issue(
             body,
             planning: planning.into(),
             labels,
-            project: project.map(|p| engine::NewIssueProject {
-                project_id: p.project_id,
-                status: p.status_option_id,
-                priority: p.priority_option_id,
-            }),
             replaces,
         },
     )
@@ -1524,10 +1052,6 @@ pub struct RefusedCreateView {
     pub repo: String,
     pub title: String,
     pub body: String,
-    /// The Project it was going into, with the status and priority picked (option ids).
-    pub project_id: Option<String>,
-    pub status_option_id: Option<String>,
-    pub priority_option_id: Option<String>,
     /// What was picked for its own planning, and its labels.
     pub planning: planning::NewIssuePlanningView,
     pub labels: Vec<String>,
@@ -1537,14 +1061,10 @@ pub struct RefusedCreateView {
 
 impl From<engine::RefusedCreate> for RefusedCreateView {
     fn from(r: engine::RefusedCreate) -> Self {
-        let project = r.project;
         Self {
             repo: r.repo.full_name(),
             title: r.title,
             body: r.body,
-            project_id: project.as_ref().map(|p| p.project_id.clone()),
-            status_option_id: project.as_ref().and_then(|p| p.status.clone()),
-            priority_option_id: project.and_then(|p| p.priority),
             planning: r.planning.into(),
             labels: r.labels,
             reason: r.reason,
@@ -1599,7 +1119,6 @@ pub(crate) fn queued(app: &AppHandle, state: &App, action: engine::Action) -> Re
 }
 
 pub(crate) fn emit_changed(app: &AppHandle, changed: &engine::Changed) {
-    projects::emit_created(app, changed);
     releases::emit_events(app, changed);
     for created in &changed.created {
         let _sent = IssueCreated {
@@ -1703,8 +1222,6 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             appearance,
             set_appearance,
             system_fonts,
-            set_project_mapping,
-            set_issue_field,
             edit_issue,
             set_issue_state,
             planning::set_issue_planning,
@@ -1727,13 +1244,6 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             comments::post_comment,
             comments::edit_comment,
             comments::delete_comment,
-            projects::create_project,
-            projects::add_project_field,
-            projects::open_workflows,
-            projects::refresh_project_workflows,
-            projects::set_project_readme,
-            projects::link_repository,
-            projects::set_initial_status,
             links::open_on_github,
             links::copy_text,
             inbox::mark_inbox_read,
@@ -1789,7 +1299,6 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             SyncStatus,
             InitialReadProgress,
             IssueCreated,
-            projects::ProjectCreated,
             releases::ReleaseCreatedEvent,
             releases::ReleaseTransitionEvent
         ])
@@ -1817,19 +1326,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 state.focused.store(*focused, Ordering::Relaxed);
                 // Focusing makes stale sources due at once (ADR-0004 point 2).
                 if *focused {
-                    // Back from a Project's Workflows page: register the workflows refresh before
-                    // waking the loop so one `advance` runs stale probes and workflows together
-                    // (Issue #35).
-                    if let Some(ids) = state.workflows_opened.drain() {
-                        let app = window.app_handle().clone();
-                        tauri::async_runtime::spawn(async move {
-                            let state = app.state::<App>();
-                            state.engine.refresh_project_workflows(Some(ids)).await;
-                            state.wake.notify_one();
-                        });
-                    } else {
-                        state.wake.notify_one();
-                    }
+                    state.wake.notify_one();
                 }
             }
         })
@@ -1856,7 +1353,6 @@ pub fn run() -> Result<(), tauri::Error> {
                 token: Mutex::new(token),
                 focused: AtomicBool::new(true),
                 wake: Notify::new(),
-                workflows_opened: projects::WorkflowsOpened::default(),
                 project_access: Mutex::new(None),
             });
             tauri::async_runtime::spawn(run_loop(app.handle().clone()));
@@ -1885,9 +1381,6 @@ mod tests {
             "availableSources",
             "snapshot",
             "fetch",
-            "setProjectMapping",
-            "ProjectView",
-            "ProjectSourceView",
             "authChanged",
             "changed",
             "syncStatus",
@@ -1900,7 +1393,6 @@ mod tests {
             "refusedCreate",
             "discardIssue",
             "refreshNow",
-            "refreshProjectWorkflows",
         ] {
             assert!(text.contains(name), "{name} is in the bindings");
         }
@@ -1973,120 +1465,10 @@ mod tests {
         }
     }
 
-    fn item(n: u64) -> engine::model::ProjectItem {
-        engine::model::ProjectItem {
-            node_id: format!("PVTI_{n}"),
-            project_id: "PVT_roadmap".into(),
-            content_id: Some(format!("I_{n}")),
-            fields: [
-                ("Status".to_string(), "In progress".to_string()),
-                ("Priority".to_string(), "P1".to_string()),
-            ]
-            .into(),
-            updated_at: "2026-12-09T00:00:00Z".into(),
-            write: None,
-        }
-    }
-
-    fn project() -> engine::model::ProjectInfo {
-        use engine::model::{
-            FieldIteration, FieldOption, MappedPriorityOption, MappedStatusOption, PriorityLevel,
-            ProjectField, ProjectFieldType, ProjectInfo, ProjectMapping, StatusMeaning,
-        };
-        let cycle = FieldIteration {
-            id: "IT_1".into(),
-            title: "Ciclo 1".into(),
-            start_date: "2026-12-07".into(),
-            duration: 7,
-        };
-        ProjectInfo {
-            id: "PVT_roadmap".into(),
-            title: "Roadmap".into(),
-            fields: vec![
-                ProjectField {
-                    id: "F_status".into(),
-                    name: "Status".into(),
-                    data_type: ProjectFieldType::SingleSelect,
-                    options: vec![FieldOption {
-                        id: "O_done".into(),
-                        name: "Done".into(),
-                    }],
-                    iterations: vec![],
-                },
-                ProjectField {
-                    id: "F_cycle".into(),
-                    name: "Ciclo".into(),
-                    data_type: ProjectFieldType::Iteration,
-                    options: vec![],
-                    iterations: vec![cycle.clone()],
-                },
-            ],
-            mapping: ProjectMapping {
-                status_field_id: Some("F_status".into()),
-                priority_field_id: None,
-                cycle_field_id: Some("F_cycle".into()),
-                estimate_field_id: None,
-            },
-            status_field_name: Some("Status".into()),
-            priority_field_name: None,
-            cycle_field_name: Some("Ciclo".into()),
-            estimate_field_name: None,
-            status_options: vec![MappedStatusOption {
-                id: "O_done".into(),
-                name: "Done".into(),
-                meaning: StatusMeaning::Done,
-            }],
-            priority_options: vec![MappedPriorityOption {
-                id: "O_p0".into(),
-                name: "P0".into(),
-                level: PriorityLevel::Urgent,
-            }],
-            iterations: vec![cycle],
-            fields_loaded: true,
-            repositories: vec![RepoRef::new("kuxyy", "pard")],
-            url: Some("https://github.com/users/kuxyy/projects/1".into()),
-            readme: Some("# Overview".into()),
-            short_description: None,
-            views: vec![engine::model::ProjectView {
-                id: "PVTV_1".into(),
-                number: 1,
-                name: "Board".into(),
-                layout: engine::model::ViewLayout::Board,
-                filter: "is:open".into(),
-                group_by: vec![],
-                vertical_group_by: vec!["Status".into()],
-                sort_by: vec![engine::model::ViewSort {
-                    field: "Priority".into(),
-                    descending: true,
-                }],
-            }],
-            initial_status: Some("O_done".into()),
-            status_set_by_github: true,
-            github_status: Some("O_done".into()),
-            write: Some(engine::model::ItemWrite::Pending),
-        }
-    }
-
-    #[test]
-    fn a_project_mapping_maps_to_the_engine_and_back() {
-        let view = ProjectMappingView {
-            status_field_id: Some("F_status".into()),
-            priority_field_id: None,
-            cycle_field_id: Some("F_cycle".into()),
-            estimate_field_id: Some("F_estimate".into()),
-        };
-        let engine = view.clone().into_engine();
-        assert_eq!(engine.status_field_id.as_deref(), Some("F_status"));
-        assert_eq!(engine.priority_field_id, None);
-        assert_eq!(ProjectMappingView::from_engine(engine), view);
-    }
-
     #[test]
     fn the_snapshot_reaches_the_ui_as_the_engine_read_it() {
         let view = SnapshotView::from_engine(engine::Snapshot {
             issues: vec![issue(7)],
-            project_items: vec![item(7)],
-            projects: vec![project()],
             inbox: vec![engine::inbox::InboxItem {
                 key: "alert:check_failed:PR_1:abc:1".into(),
                 state_key: "local:check_failed:PR_1".into(),
@@ -2166,76 +1548,6 @@ mod tests {
                     },
                     "write": null,
                 }],
-                "project_items": [{
-                    "node_id": "PVTI_7",
-                    "project_id": "PVT_roadmap",
-                    "content_id": "I_7",
-                    "fields": {"Priority": "P1", "Status": "In progress"},
-                    "updated_at": "2026-12-09T00:00:00Z",
-                    "write": null,
-                }],
-                "projects": [{
-                    "id": "PVT_roadmap",
-                    "title": "Roadmap",
-                    "fields": [
-                        {
-                            "id": "F_status",
-                            "name": "Status",
-                            "data_type": "SingleSelect",
-                            "options": [{"id": "O_done", "name": "Done"}],
-                            "iterations": [],
-                        },
-                        {
-                            "id": "F_cycle",
-                            "name": "Ciclo",
-                            "data_type": "Iteration",
-                            "options": [],
-                            "iterations": [{
-                                "id": "IT_1",
-                                "title": "Ciclo 1",
-                                "start_date": "2026-12-07",
-                                "duration": 7,
-                            }],
-                        },
-                    ],
-                    "mapping": {
-                        "status_field_id": "F_status",
-                        "priority_field_id": null,
-                        "cycle_field_id": "F_cycle",
-                        "estimate_field_id": null,
-                    },
-                    "status_field_name": "Status",
-                    "priority_field_name": null,
-                    "cycle_field_name": "Ciclo",
-                    "estimate_field_name": null,
-                    "status_options": [{"id": "O_done", "name": "Done", "meaning": "Done"}],
-                    "priority_options": [{"id": "O_p0", "name": "P0", "level": "Urgent"}],
-                    "iterations": [{
-                        "id": "IT_1",
-                        "title": "Ciclo 1",
-                        "start_date": "2026-12-07",
-                        "duration": 7,
-                    }],
-                    "fields_loaded": true,
-                    "repositories": ["kuxyy/pard"],
-                    "url": "https://github.com/users/kuxyy/projects/1",
-                    "readme": "# Overview",
-                    "short_description": null,
-                    "views": [{
-                        "id": "PVTV_1",
-                        "number": 1,
-                        "name": "Board",
-                        "layout": "Board",
-                        "filter": "is:open",
-                        "group_by": [],
-                        "vertical_group_by": ["Status"],
-                        "sort_by": [{"field": "Priority", "descending": true}],
-                    }],
-                    "initial_status": "O_done",
-                    "status_set_by_github": true,
-                    "github_status": "O_done",
-                    "write": {"state": "Pending"},
-                }],
                 "comments": [{
                     "node_id": "IC_1",
                     "repo": "kuxyy/pard",
@@ -2291,7 +1603,7 @@ mod tests {
     }
 
     #[test]
-    fn an_items_write_state_reaches_the_ui_tagged() {
+    fn an_issues_write_state_reaches_the_ui_tagged() {
         use engine::model::ItemWrite;
         let cases = [
             (ItemWrite::Pending, serde_json::json!({"state": "Pending"})),
@@ -2309,16 +1621,13 @@ mod tests {
             ),
         ];
         for (write, json) in cases {
-            let mut written = item(7);
+            let mut written = issue(7);
             written.write = Some(write);
             let view = SnapshotView::from_engine(engine::Snapshot {
-                project_items: vec![written],
+                issues: vec![written],
                 ..engine::Snapshot::default()
             });
-            assert_eq!(
-                serde_json::to_value(&view.project_items[0].write).unwrap(),
-                json
-            );
+            assert_eq!(serde_json::to_value(&view.issues[0].write).unwrap(), json);
         }
     }
 
@@ -2328,11 +1637,6 @@ mod tests {
             repo: RepoRef::new("kuxyy", "pard"),
             title: "Crash".into(),
             body: "Steps".into(),
-            project: Some(engine::NewIssueProject {
-                project_id: "P".into(),
-                status: Some("O_Todo".into()),
-                priority: None,
-            }),
             planning: engine::NewIssuePlanning {
                 status: Some("In progress".into()),
                 effort: Some("Small".into()),
@@ -2347,9 +1651,6 @@ mod tests {
                 repo: "kuxyy/pard".into(),
                 title: "Crash".into(),
                 body: "Steps".into(),
-                project_id: Some("P".into()),
-                status_option_id: Some("O_Todo".into()),
-                priority_option_id: None,
                 planning: planning::NewIssuePlanningView {
                     status: Some("In progress".into()),
                     effort: Some("Small".into()),
@@ -2358,15 +1659,6 @@ mod tests {
                 labels: vec!["bug".into()],
                 reason: "Issues are disabled".into(),
             }
-        );
-    }
-
-    #[test]
-    fn a_field_role_maps_to_the_engine() {
-        assert_eq!(FieldRoleView::Status.to_engine(), engine::FieldRole::Status);
-        assert_eq!(
-            FieldRoleView::Priority.to_engine(),
-            engine::FieldRole::Priority
         );
     }
 
@@ -2450,11 +1742,9 @@ mod tests {
 
     /// Every IPC entity, in declaration order. `listed_at` fails to compile when a variant is
     /// added without being listed here.
-    const ALL_ENTITIES: [Entity; 19] = [
+    const ALL_ENTITIES: [Entity; 17] = [
         Entity::Issues,
-        Entity::ProjectItems,
         Entity::Links,
-        Entity::Projects,
         Entity::Comments,
         Entity::Inbox,
         Entity::Releases,
@@ -2475,24 +1765,22 @@ mod tests {
     fn listed_at(entity: Entity) -> usize {
         match entity {
             Entity::Issues => 0,
-            Entity::ProjectItems => 1,
-            Entity::Links => 2,
-            Entity::Projects => 3,
-            Entity::Comments => 4,
-            Entity::Inbox => 5,
-            Entity::Releases => 6,
-            Entity::Tags => 7,
-            Entity::Milestones => 8,
-            Entity::ReleaseComparisons => 9,
-            Entity::ReleaseNotes => 10,
-            Entity::ActionsWorkflows => 11,
-            Entity::ActionsRuns => 12,
-            Entity::ActionsCommands => 13,
-            Entity::ActionsTransitions => 14,
-            Entity::PullRequests => 15,
-            Entity::PardProjects => 16,
-            Entity::Planning => 17,
-            Entity::ProjectSync => 18,
+            Entity::Links => 1,
+            Entity::Comments => 2,
+            Entity::Inbox => 3,
+            Entity::Releases => 4,
+            Entity::Tags => 5,
+            Entity::Milestones => 6,
+            Entity::ReleaseComparisons => 7,
+            Entity::ReleaseNotes => 8,
+            Entity::ActionsWorkflows => 9,
+            Entity::ActionsRuns => 10,
+            Entity::ActionsCommands => 11,
+            Entity::ActionsTransitions => 12,
+            Entity::PullRequests => 13,
+            Entity::PardProjects => 14,
+            Entity::Planning => 15,
+            Entity::ProjectSync => 16,
         }
     }
 
@@ -2520,8 +1808,6 @@ mod tests {
     fn the_snapshot_of_2000_issues_serializes_well_under_a_second() {
         let snapshot = engine::Snapshot {
             issues: (1..=2_000).map(issue).collect(),
-            project_items: (1..=2_000).map(item).collect(),
-            projects: vec![project()],
             inbox: Vec::new(),
             comments: (1..=6_000)
                 .map(|id| engine::model::Comment {
@@ -2548,7 +1834,7 @@ mod tests {
         let json = serde_json::to_string(&SnapshotView::from_engine(snapshot)).unwrap();
         let elapsed = started.elapsed();
         println!(
-            "snapshot of 2,000 issues, 2,000 items and 6,000 comments as JSON: {} KiB in {elapsed:?}",
+            "snapshot of 2,000 issues and 6,000 comments as JSON: {} KiB in {elapsed:?}",
             json.len() / 1024
         );
         assert!(elapsed.as_millis() < 1_000, "{elapsed:?}");

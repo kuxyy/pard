@@ -90,13 +90,7 @@ async fn start(
 }
 
 async fn set_repos(engine: &Engine, repos: Vec<RepoRef>) {
-    engine
-        .set_sources(Sources {
-            repos,
-            projects: vec![],
-        })
-        .await
-        .unwrap();
+    engine.set_sources(Sources { repos }).await.unwrap();
     let first = engine.advance(Attention::Focused).await;
     assert_eq!(first.failed, []);
 }
@@ -798,7 +792,6 @@ fn new_issue(planning: NewIssuePlanning, labels: &[&str]) -> Action {
         body: "Steps".into(),
         planning,
         labels: labels.iter().map(|l| (*l).to_string()).collect(),
-        project: None,
         replaces: None,
     }
 }

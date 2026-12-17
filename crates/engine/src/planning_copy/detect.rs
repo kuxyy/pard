@@ -1,8 +1,8 @@
-//! Which of a Project's fields play status, priority, cycle and estimate, and what their
+//! Which of a Project's fields play status, priority, milestone and estimate, and what their
 //! options mean. Pure: names are compared ignoring case, diacritics and punctuation, in several
 //! languages. `mapping` and the planning copy both read a Project through it.
 
-use crate::model::{
+use super::project::{
     FieldOption, PriorityLevel, ProjectField, ProjectFieldType, ProjectMapping, StatusMeaning,
 };
 
@@ -237,12 +237,7 @@ pub(crate) fn status_meaning_known(name: &str) -> Option<StatusMeaning> {
         .map(|(meaning, _)| *meaning)
 }
 
-/// What a status option's name means; an unknown name is to do.
-pub(crate) fn status_meaning(name: &str) -> StatusMeaning {
-    status_meaning_known(name).unwrap_or(StatusMeaning::Todo)
-}
-
-/// Single-select field names that mean a milestone or a cycle, normalized.
+/// Single-select field names that mean a milestone, normalized.
 const MILESTONE_FIELD_NAMES: &[&str] = &[
     "milestone",
     "milestones",
@@ -256,7 +251,7 @@ const MILESTONE_FIELD_NAMES: &[&str] = &[
 ];
 
 /// The field that plays the milestone: the first iteration field, else the first single-select
-/// one named like a milestone or a cycle.
+/// one named like a milestone.
 pub(crate) fn detect_milestone_field(fields: &[ProjectField]) -> Option<&ProjectField> {
     fields
         .iter()
@@ -296,9 +291,9 @@ fn options_look_like_priority(field: &ProjectField) -> bool {
     named >= 2 && named * 2 >= field.options.len()
 }
 
-/// Finds the status, priority, cycle and estimate fields among a Project's fields.
+/// Finds the status, priority, milestone and estimate fields among a Project's fields.
 ///
-/// Status is the single-select field named `Status`; the cycle is the first iteration field.
+/// Status is the single-select field named `Status`; the milestone is the first iteration field.
 /// Priority is a single-select field (not the status) named priority in some language, else
 /// the first whose options name priorities (`P0`..`P4`, `Urgent`..`Low`). The estimate is the
 /// first number field named estimate, points or size.
@@ -314,7 +309,7 @@ pub(crate) fn detect(fields: &[ProjectField]) -> ProjectMapping {
         name.split(' ').any(|w| PRIORITY_FIELD_NAMES.contains(&w))
     });
     let priority = by_name.or_else(|| candidates().find(|f| options_look_like_priority(f)));
-    let cycle = fields
+    let milestone = fields
         .iter()
         .find(|f| f.data_type == ProjectFieldType::Iteration);
     let estimate = fields.iter().find(|f| {
@@ -326,7 +321,7 @@ pub(crate) fn detect(fields: &[ProjectField]) -> ProjectMapping {
     ProjectMapping {
         status_field_id: status.map(|f| f.id.clone()),
         priority_field_id: priority.map(|f| f.id.clone()),
-        cycle_field_id: cycle.map(|f| f.id.clone()),
+        milestone_field_id: milestone.map(|f| f.id.clone()),
         estimate_field_id: estimate.map(|f| f.id.clone()),
     }
 }
@@ -351,7 +346,7 @@ mod tests {
     }
 
     /// The owner's test Project "teste marco 0": Status, a priority called `Prioridade` and a
-    /// cycle called `Ciclo`, among the issue's own fields.
+    /// milestone called `Ciclo`, among the issue's own fields.
     #[test]
     fn the_test_project_is_detected() {
         let fields = vec![
@@ -366,7 +361,7 @@ mod tests {
             ProjectMapping {
                 status_field_id: Some("F_Status".into()),
                 priority_field_id: Some("F_Prioridade".into()),
-                cycle_field_id: Some("F_Ciclo".into()),
+                milestone_field_id: Some("F_Ciclo".into()),
                 estimate_field_id: Some("F_Estimate".into()),
             }
         );
@@ -456,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn status_is_the_single_select_named_status_and_the_cycle_the_first_iteration() {
+    fn status_is_the_single_select_named_status_and_the_milestone_the_first_iteration() {
         let fields = vec![
             plain("status", ProjectFieldType::Text),
             iteration("Sprint", 1),
@@ -465,7 +460,7 @@ mod tests {
         ];
         let mapping = detect(&fields);
         assert_eq!(mapping.status_field_id.as_deref(), Some("F_STATUS"));
-        assert_eq!(mapping.cycle_field_id.as_deref(), Some("F_Sprint"));
+        assert_eq!(mapping.milestone_field_id.as_deref(), Some("F_Sprint"));
         assert_eq!(detect(&[]), ProjectMapping::default());
     }
 
@@ -548,10 +543,9 @@ mod tests {
             ("Duplicate", Canceled),
             ("Cancelada", Canceled),
             ("Duplicado", Canceled),
-            ("Something else", Todo),
         ];
         for (name, meaning) in cases {
-            assert_eq!(status_meaning(name), meaning, "{name}");
+            assert_eq!(status_meaning_known(name), Some(meaning), "{name}");
         }
     }
 
@@ -562,7 +556,6 @@ mod tests {
             status_meaning_known("In review"),
             Some(StatusMeaning::InProgress)
         );
-        assert_eq!(status_meaning("Waiting on legal"), StatusMeaning::Todo);
     }
 
     #[test]

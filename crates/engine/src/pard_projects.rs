@@ -1,6 +1,6 @@
 //! Pard projects (ADR-0013): saved groupings of repositories, or of a repository narrowed to one
 //! label, that live on the user's side in `state.db`. A project holds no status, priority or
-//! cycle, so deleting one never loses work.
+//! milestone, so deleting one never loses work.
 //!
 //! The rows are ready to sync later without a migration of meaning: each project keeps an
 //! `updated_at` that moves only when its content changes, the order keeps its own, and a delete

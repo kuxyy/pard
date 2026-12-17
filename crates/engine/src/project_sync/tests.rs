@@ -85,7 +85,6 @@ impl Computer {
         engine
             .set_sources(Sources {
                 repos: vec![repo("acme/api"), repo("acme/web"), repo("acme/docs")],
-                projects: vec![],
             })
             .await
             .unwrap();

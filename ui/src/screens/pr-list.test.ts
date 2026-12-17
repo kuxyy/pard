@@ -20,8 +20,6 @@ import {
 
 const snapshot = (prs: ReturnType<typeof pullRequest>[]) => ({
   issues: [],
-  project_items: [],
-  projects: [],
   comments: [],
   pull_requests: prs,
 });

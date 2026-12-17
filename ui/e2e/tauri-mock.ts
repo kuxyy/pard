@@ -14,14 +14,13 @@ export function refused(code: string, message: string): { $error: unknown } {
   return { $error: { code, message } };
 }
 
-/** What the preference, mapping, field and comment commands answer when a test does not say. */
+/** What the preference and comment commands answer when a test does not say. */
 const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   appearance: { theme: "Pard Dark", ui_font: null, mono_font: null, themes: [] },
   system_fonts: [],
   set_appearance: null,
   priority_icons: "Lines",
   set_priority_icons: null,
-  set_project_mapping: null,
   // A change was queued; `false` when the engine already showed that value.
   edit_issue: true,
   set_issue_state: true,
@@ -43,19 +42,9 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   delete_pard_project: null,
   reorder_pard_projects: null,
   repo_issue_options: [],
-  // A new Project and a field added to one: queued; the workflows page opened, and the
-  // Projects' workflows asked to be read again.
-  create_project: null,
-  add_project_field: null,
-  open_workflows: null,
   // A row's context menu: a page opened in the browser and text put on the clipboard.
   open_on_github: null,
   copy_text: null,
-  refresh_project_workflows: null,
-  // A readme and a repository link queued, and pard's initial status per Project.
-  set_project_readme: null,
-  link_repository: null,
-  set_initial_status: null,
   // The Inbox: a read or a done queued, a snooze or a mute stored and taken back.
   mark_inbox_read: true,
   mark_inbox_done: true,
@@ -293,8 +282,6 @@ export function pardProjectView(
 
 export const EMPTY_SNAPSHOT = {
   issues: [],
-  project_items: [],
-  projects: [],
   comments: [],
   inbox: [],
   releases: [],
@@ -516,7 +503,7 @@ export function manySnapshot(count: number, commentsPerIssue = 0) {
       comments.push(commentView(id, n, AGENT_COMMENT, id % 1440));
     }
   }
-  return { issues, project_items: [], projects: [], comments, planning: [PARD_PLANNING] };
+  return { issues, comments, planning: [PARD_PLANNING] };
 }
 
 function pick(values: readonly string[], n: number): string {

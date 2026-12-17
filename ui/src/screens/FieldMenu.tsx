@@ -260,8 +260,8 @@ export function noteAnchor(element: Element | null): Anchor {
 }
 
 /**
- * A one-line note where the menu would open, when `S` or `P` cannot open it (the issue is in no
- * chosen Project, the Project has no such field) or the engine refused the change. Any key, a
+ * A one-line note where the menu would open, when a planning key cannot open it (the note says
+ * why) or the engine refused the change. Any key, a
  * click or `NOTE_MS` close it; the key still does what it does.
  */
 export function FieldNote({ text, anchor, onClose }: { text: string; anchor: Anchor; onClose: () => void }) {

@@ -15,9 +15,8 @@ async function start(page: Page) {
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [] },
-    available_sources: { repos: [], projects: [] },
-    refresh_project_workflows: null,
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
     snapshot: {
       ...EMPTY_SNAPSHOT,
       issues: [todoView(1, LONG), todoView(2, "Second issue")],

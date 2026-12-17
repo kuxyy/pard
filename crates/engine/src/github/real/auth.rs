@@ -19,9 +19,9 @@ pub use upgrade::{DeviceFlow, UpgradeOutcome, upgrade};
 /// The `pard` OAuth App.
 pub const CLIENT_ID: &str = "Ov23li0QCnpgVjhznQ5p";
 
-/// `repo` for issues, `project` for Projects (API proof, part 1), `read:org` for Projects owned
-/// by an organization.
-pub const SCOPES: &str = "repo project read:org";
+/// `repo` for issues and pull requests, `read:org` for team reviewers and for the repositories of
+/// an organization. A token that still carries `project` from an earlier sign-in keeps working.
+pub const SCOPES: &str = "repo read:org";
 
 /// What the planning copy needs on top of [`SCOPES`]: reading the user's GitHub Projects
 /// (ADR-0012). Asked only when the user chooses to copy from a Project.

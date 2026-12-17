@@ -16,7 +16,7 @@ const AVAILABLE = {
   ],
 };
 
-const NO_SOURCES = { repos: [], projects: [] };
+const NO_SOURCES = { repos: [] };
 
 function signedOut(page: Page) {
   return mockIpc(page, {
@@ -154,7 +154,7 @@ test("while the sources load, the empty state sits in the middle of the list's a
 });
 
 test("sources already chosen start checked", async ({ page }) => {
-  await signedIn(page, { repos: ["kuxyy/notes"], projects: [] });
+  await signedIn(page, { repos: ["kuxyy/notes"] });
   await page.goto("/");
   // Sources exist, so the app opens on the main screen; Ctrl+, opens the picker.
   await expectSyncInfo(page, "Syncing 1 repository and 0 projects.");
@@ -204,7 +204,7 @@ test("Space toggles with the keyboard and Enter saves exactly what was checked",
   await page.keyboard.press("Enter");
   await expectSyncInfo(page, "Syncing 1 repository and 0 projects.");
   expect(await calls(page, "set_sources")).toEqual([
-    { cmd: "set_sources", args: { sources: { repos: ["kuxyy/pard"], projects: [] } } },
+    { cmd: "set_sources", args: { sources: { repos: ["kuxyy/pard"] } } },
   ]);
 });
 
@@ -221,7 +221,7 @@ test("a failed list shows the problem and retry loads it", async ({ page }) => {
 });
 
 test("the main screen shows the sync spend, failures and changed ids", async ({ page }) => {
-  await signedIn(page, { repos: ["kuxyy/pard", "kuxyy/notes"], projects: [] });
+  await signedIn(page, { repos: ["kuxyy/pard", "kuxyy/notes"] });
   await page.goto("/");
   await expectSyncInfo(page, "Waiting for the first read.");
 
@@ -295,7 +295,7 @@ test("the main screen shows the initial read of each source, then the normal sta
 });
 
 test("with no issue after the read, the list says so in the middle and opens the sources", async ({ page }) => {
-  await signedIn(page, { repos: ["kuxyy/pard"], projects: [] });
+  await signedIn(page, { repos: ["kuxyy/pard"] });
   await page.goto("/");
   // Before any read ends, an empty list is still being read.
   const waiting = page.getByRole("listbox", { name: "Issues" }).getByRole("region", { name: "Reading your issues" });
@@ -332,13 +332,13 @@ test("with no issue after the read, the list says so in the middle and opens the
 });
 
 test("the store loads after sign-in and follows changed events", async ({ page }) => {
-  await signedIn(page, { repos: ["kuxyy/pard"], projects: [] });
-  await answerBeforeLoad(page, "snapshot", { issues: [issueView(1), issueView(2)], project_items: [], projects: [] });
+  await signedIn(page, { repos: ["kuxyy/pard"] });
+  await answerBeforeLoad(page, "snapshot", { issues: [issueView(1), issueView(2)] });
   await page.goto("/");
   await expectSyncInfo(page, "2 issues loaded.");
   expect(await calls(page, "snapshot")).toHaveLength(1);
 
-  await answer(page, "fetch", { issues: [issueView(3)], project_items: [], projects: [] });
+  await answer(page, "fetch", { issues: [issueView(3)] });
   await emit(page, "changed", { entity: "Issues", ids: ["I_3"] });
   await expectSyncInfo(page, "3 issues loaded.");
   expect(await calls(page, "fetch")).toEqual([{ cmd: "fetch", args: { entity: "Issues", ids: ["I_3"] } }]);
@@ -364,7 +364,7 @@ test("the store loads after sign-in and follows changed events", async ({ page }
 });
 
 test("a failed snapshot is shown on the main screen", async ({ page }) => {
-  await signedIn(page, { repos: ["kuxyy/pard"], projects: [] });
+  await signedIn(page, { repos: ["kuxyy/pard"] });
   await answerBeforeLoad(page, "snapshot", failure("cache.db is unreadable"));
   await page.goto("/");
   await expect(page.getByRole("alert")).toHaveText("cache.db is unreadable");
@@ -372,11 +372,11 @@ test("a failed snapshot is shown on the main screen", async ({ page }) => {
 });
 
 test("a failed fetch keeps the cached list usable and the next successful fetch clears the alert", async ({ page }) => {
-  const oneIssue = { issues: [issueView(1, "Keep working")], project_items: [], projects: [] };
+  const oneIssue = { issues: [issueView(1, "Keep working")] };
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [] },
+    sources: { repos: ["kuxyy/pard"] },
     available_sources: AVAILABLE,
     set_sources: null,
     sign_out: null,
@@ -390,7 +390,7 @@ test("a failed fetch keeps the cached list usable and the next successful fetch 
   await expect(page.getByRole("alert")).toContainText("cache.db is busy");
   await expect(page.getByRole("option", { name: "kuxyy/pard#1 Keep working" })).toBeVisible();
 
-  await answer(page, "fetch", { issues: [issueView(1, "Updated title")], project_items: [], projects: [] });
+  await answer(page, "fetch", { issues: [issueView(1, "Updated title")] });
   await emit(page, "changed", { entity: "Issues", ids: ["I_1"] });
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByRole("option", { name: "kuxyy/pard#1 Updated title" })).toBeVisible();
@@ -407,7 +407,7 @@ async function answerBeforeLoad(page: Page, cmd: string, value: unknown): Promis
 }
 
 test("the source palette can search and toggle repositories without saving", async ({ page }) => {
-  await signedIn(page, { repos: ["kuxyy/notes"], projects: [] });
+  await signedIn(page, { repos: ["kuxyy/notes"] });
   await page.goto("/");
   await page.getByRole("button", { name: "Sources", exact: true }).click();
   await expect(option(page, "kuxyy/pard")).toHaveAttribute("aria-selected", "false");

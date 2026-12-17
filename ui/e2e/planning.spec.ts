@@ -25,8 +25,8 @@ function start(page: Page, snapshot: Record<string, unknown>, extra: Record<stri
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
     snapshot: { ...EMPTY_SNAPSHOT, ...snapshot },
@@ -146,7 +146,7 @@ test("a selection over two repositories offers what only one has, disabled with 
       ],
       planning: [PARD_PLANNING, planningView("acme/web", { priority: null })],
     },
-    { sources: { repos: ["kuxyy/pard", "acme/web"], projects: [] } },
+    { sources: { repos: ["kuxyy/pard", "acme/web"] } },
   );
   await page.goto("/");
   await page.getByRole("button", { name: "All issues" }).click();

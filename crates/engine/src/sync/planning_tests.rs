@@ -98,13 +98,7 @@ async fn world(repos: usize, per_repo: u64) -> World {
         }
     }
     let engine = open_engine(&dir, &github, &clock);
-    engine
-        .set_sources(Sources {
-            repos: chosen,
-            projects: vec![],
-        })
-        .await
-        .unwrap();
+    engine.set_sources(Sources { repos: chosen }).await.unwrap();
     let first = engine.advance(Attention::Focused).await;
     assert_eq!(first.failed, []);
     World {
@@ -310,10 +304,7 @@ async fn an_owner_without_issue_fields_has_status_and_milestone_only() {
     github.put_issue(issue_in(&repo, 1, 1));
     let engine = open_engine(&dir, &github, &clock);
     engine
-        .set_sources(Sources {
-            repos: vec![repo],
-            projects: vec![],
-        })
+        .set_sources(Sources { repos: vec![repo] })
         .await
         .unwrap();
 
@@ -331,7 +322,6 @@ async fn a_repository_no_longer_chosen_loses_its_definitions() {
     w.engine
         .set_sources(Sources {
             repos: vec![repo_n(0), repo_n(2)],
-            projects: vec![],
         })
         .await
         .unwrap();
@@ -348,10 +338,7 @@ async fn a_repository_no_longer_chosen_loses_its_definitions() {
     assert_eq!(stored_definitions(&w.engine), 2, "dropped, not just hidden");
 
     w.engine
-        .set_sources(Sources {
-            repos: vec![],
-            projects: vec![],
-        })
+        .set_sources(Sources { repos: vec![] })
         .await
         .unwrap();
     assert_eq!(w.engine.snapshot().unwrap().planning, []);
@@ -382,58 +369,6 @@ async fn the_definitions_survive_a_restart_without_another_read() {
 
     assert_eq!(planning.len(), 2);
     assert_eq!(definitions_reads(&github), 1);
-}
-
-/// A Project item's issue comes without planning (the Project answer does not carry it): what
-/// the issues Reader stored must not be erased by it.
-#[tokio::test]
-async fn a_project_read_does_not_erase_the_planning_of_its_issue() {
-    use crate::github::fake::scenario::{project, project_item, single_select};
-    let dir = tempfile::tempdir().unwrap();
-    let github = Arc::new(FakeGithub::signed_in("octo"));
-    let clock = Arc::new(FakeClock::at(START));
-    github.set_clock(clock.clone());
-    let repo = crate::github::fake::scenario::repo();
-    github.set_repo_planning(offers(&repo));
-    let mut planned = crate::github::fake::scenario::issue(1, 0);
-    planned.planning.priority = Some("High".into());
-    github.put_issue(planned);
-    // Issue 2 is in a repository that is not chosen: only the Project shows it.
-    let mut elsewhere = crate::github::fake::scenario::issue(2, 0);
-    elsewhere.repo = RepoRef::new("other", "place");
-    elsewhere.planning.priority = Some("Low".into());
-    github.put_issue(elsewhere);
-    github.put_project(project(
-        "P",
-        "Roadmap",
-        vec![single_select("Status", &["Todo"])],
-    ));
-    github.put_project_item(project_item("P", 1, "Todo", 0));
-    github.put_project_item(project_item("P", 2, "Todo", 0));
-    let engine = open_engine(&dir, &github, &clock);
-    engine
-        .set_sources(Sources {
-            repos: vec![repo],
-            projects: vec!["P".into()],
-        })
-        .await
-        .unwrap();
-
-    let first = engine.advance(Attention::Focused).await;
-
-    assert_eq!(first.failed, []);
-    assert_eq!(
-        issue(&engine, "I_1").planning.priority.as_deref(),
-        Some("High"),
-        "the Project's copy did not erase it"
-    );
-    let shown = issue(&engine, "I_2");
-    assert_eq!(shown.repo.full_name(), "other/place");
-    assert_eq!(
-        shown.planning,
-        Default::default(),
-        "an issue only the Project shows has none"
-    );
 }
 
 /// What the status line says while a read of the definitions fails, for one repository and for
@@ -480,35 +415,6 @@ async fn an_issue_nobody_has_asks_for_nothing() {
         crate::replica::planning::any_unknown(&w.engine.storage.cache, vec!["I_404".into()]);
 
     assert!(!unknown.unwrap());
-}
-
-/// The Project's copy of an issue can be newer than the stored one (an agent renamed it) and
-/// has no planning: the title follows and the planning stays.
-#[tokio::test]
-async fn a_newer_project_copy_of_an_issue_keeps_the_stored_planning() {
-    let w = world(1, 1).await;
-    let mut planned = w.github.issue_by_id("I_r0_1").unwrap();
-    planned.planning.priority = Some("High".into());
-    planned.updated_at = Timestamp(START.0 + 10_000).to_iso();
-    w.github.put_issue(planned.clone());
-    w.clock.advance(60_000);
-    w.engine.advance(Attention::Focused).await;
-    assert_eq!(
-        issue(&w.engine, "I_r0_1").planning.priority.as_deref(),
-        Some("High")
-    );
-
-    let content = RemoteIssue {
-        title: "Renamed in the Project".into(),
-        updated_at: Timestamp(START.0 + 20_000).to_iso(),
-        planning: Default::default(),
-        ..planned
-    };
-    crate::replica::apply_content_issues(&w.engine.storage.cache, vec![content]).unwrap();
-
-    let shown = issue(&w.engine, "I_r0_1");
-    assert_eq!(shown.title, "Renamed in the Project");
-    assert_eq!(shown.planning.priority.as_deref(), Some("High"));
 }
 
 /// Writes one row into `state.db` the way the build before planning existed left it.
@@ -584,10 +490,7 @@ async fn an_answer_left_by_the_build_before_planning_opens_keeps_the_planning_an
 
     clock.advance(60_000);
     engine
-        .set_sources(Sources {
-            repos: vec![repo],
-            projects: vec![],
-        })
+        .set_sources(Sources { repos: vec![repo] })
         .await
         .unwrap();
     engine.advance(Attention::Focused).await;
@@ -626,10 +529,7 @@ async fn an_old_answer_for_an_issue_not_stored_yet_still_takes_the_readers_copy(
     assert_eq!(issue(&engine, "I_r0_7").planning.priority, None);
     clock.advance(60_000);
     engine
-        .set_sources(Sources {
-            repos: vec![repo],
-            projects: vec![],
-        })
+        .set_sources(Sources { repos: vec![repo] })
         .await
         .unwrap();
     engine.advance(Attention::Focused).await;

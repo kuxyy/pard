@@ -203,15 +203,12 @@ pub(crate) fn propose(
             )?;
             Ok(comments_changed(comment_id))
         }
-        Action::SetField { .. }
-        | Action::EditIssue { .. }
+        Action::EditIssue { .. }
         | Action::SetIssueState { .. }
         | Action::SetIssuePlanning { .. }
         | Action::ChangeIssueLabels { .. }
         | Action::ChangeIssueAssignees { .. }
         | Action::CreateIssue { .. }
-        | Action::CreateProject { .. }
-        | Action::AddProjectField { .. }
         | Action::DiscardCreate { .. }
         | Action::MarkInboxRead { .. }
         | Action::MarkInboxDone { .. }
@@ -229,9 +226,7 @@ pub(crate) fn propose(
         | Action::RetryFailedCheck { .. }
         | Action::MergePr { .. }
         | Action::DeletePrBranch { .. }
-        | Action::RequestPrReviewer { .. }
-        | Action::SetProjectReadme { .. }
-        | Action::LinkRepository { .. } => Ok(Changed::default()),
+        | Action::RequestPrReviewer { .. } => Ok(Changed::default()),
     }
 }
 

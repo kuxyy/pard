@@ -13,7 +13,8 @@ use crate::github::{
     CopyAnswer, CopyHead, CopyItem, CopyItemKind, CopyPage, CopyValue, CopyableProject,
     CopyableProjects, GithubError, Metered, Usage,
 };
-use crate::model::{FieldIteration, FieldOption, ProjectField, ProjectFieldType, RepoRef};
+use crate::model::RepoRef;
+use crate::planning_copy::{FieldIteration, FieldOption, ProjectField, ProjectFieldType};
 
 /// The user's Projects and their organizations'.
 pub(super) const COPYABLE_QUERY: &str = "query {

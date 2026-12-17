@@ -21,10 +21,9 @@
 //!   is confirmed with what the lookup found; not found twice, it is sent again (decision log,
 //!   2026-12-11). Nothing queued after it goes before that.
 //!
-//! Creating an issue into a Project is a chain of entries queued together: the create, the add
-//! to the Project, then status and priority. The later ones name the new issue and item by
-//! temporary ids; each confirmation hands GitHub's ids to the entries after it, in the same
-//! transaction, and a refusal refuses the entries that depended on it.
+//! Entries that name an issue still to be created carry its temporary id; the confirmation of the
+//! create hands GitHub's id to the entries after it, in the same transaction, and a refusal
+//! refuses the entries that depended on it.
 //!
 //! Before sending, the remote value is compared with the entry's base value (architecture.md ›
 //! Conflicts): if GitHub changed the field since, GitHub's value wins and the entry is rejected
@@ -34,7 +33,6 @@ pub(crate) mod batch;
 pub(crate) mod comments;
 pub(crate) mod notifications;
 pub(crate) mod planning;
-pub(crate) mod projects;
 pub(crate) mod prs;
 pub(crate) mod releases;
 
@@ -46,25 +44,14 @@ use crate::clock::Timestamp;
 use crate::db::{DbError, Storage};
 use crate::github::{
     CreatedIssueQuery, Github, GithubError, IssueAssigneeChange, IssueEdit, IssueLabelChange,
-    ItemFieldChange, Metered, NewIssue, ProjectAdd, RateReading, Usage,
+    Metered, NewIssue, RateReading, Usage,
 };
-use crate::model::{
-    Assignee, Issue, IssueState, Label, NEW_ISSUE_PREFIX, ProjectFieldType, ProjectInfo, RepoRef,
-    new_item_id,
-};
+use crate::model::{Assignee, Issue, IssueState, Label, NEW_ISSUE_PREFIX, RepoRef};
 use crate::planning::{NewIssuePlanning, PlanningChange};
 use crate::replica::write_queue::{self, MutationId, Next, Response};
 use crate::replica::{self, Changed, Created, overlay};
 use crate::sync::SyncError;
 use crate::sync::budget::Budget;
-
-/// A single-select option: its id for GitHub and its name, which the cache keeps as the
-/// field's value.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct OptionValue {
-    pub(crate) id: String,
-    pub(crate) name: String,
-}
 
 /// Which of an issue's texts a change sets. Each is its own field for conflicts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,50 +70,11 @@ impl TextField {
     }
 }
 
-/// Who picked the option a [`Mutation::SetItemOption`] sets.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Picked {
-    /// The user: compared with GitHub's value before sending (architecture.md › Conflicts).
-    #[default]
-    User,
-    /// The status auto-add sets on an issue it adds (the Project's initial status, or its
-    /// first option): pard never rewrites a status already set (owner, 2026-12-11), so when
-    /// GitHub already holds any value for the item it stays, and the change leaves the queue
-    /// without a call or a refusal.
-    AutoAdd,
-    /// The user, on an issue created in pard, in the new-issue form: the item is new, so a value
-    /// GitHub put there first (its "Item added to project" workflow) is not a change made on
-    /// GitHub, and the pick goes over it.
-    NewIssue,
-}
-
-impl Picked {
-    fn is_user(&self) -> bool {
-        *self == Picked::User
-    }
-}
-
 /// What a write queue entry asks of GitHub, kept as JSON in its `payload`. Each kind keeps the
 /// base value of every field it changes: the value shown when the user made the change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Mutation {
-    /// Sets a single-select field of a Project item to an option, or clears it.
-    SetItemOption {
-        project_id: String,
-        item_id: String,
-        field_id: String,
-        /// The field's name: the key of its value in the cached item's `fields`.
-        field_name: String,
-        /// `None` clears the field.
-        target: Option<OptionValue>,
-        /// The field's value when the change was made; `None` when it was empty.
-        base: Option<String>,
-        /// Who picked the value: the user, or auto-add for an issue it adds.
-        #[serde(default, skip_serializing_if = "Picked::is_user")]
-        picked: Picked,
-    },
     /// Sets an issue's title or body.
     SetIssueText {
         issue_id: String,
@@ -183,29 +131,12 @@ pub(crate) enum Mutation {
         #[serde(default)]
         picks: Box<planning::NewPicks>,
     },
-    /// Adds an issue to a Project. `item_id` is the temporary id the item is shown with until
-    /// GitHub answers; `issue_id` may be a temporary id until the create before it is confirmed.
-    AddToProject {
-        project_id: String,
-        item_id: String,
-        issue_id: String,
-    },
     /// Posts a comment on an issue (`send::comments`).
     PostComment(comments::Post),
     /// Replaces the body of one of the viewer's comments.
     EditComment(comments::Edit),
     /// Deletes one of the viewer's comments.
     DeleteComment(comments::Delete),
-    /// Creates pard's default Project (`send::projects`).
-    CreateProject(projects::Create),
-    /// Replaces a single-select field's options.
-    SetFieldOptions(projects::SetOptions),
-    /// Adds a field to a Project.
-    CreateField(projects::NewField),
-    /// Links a repository to a Project.
-    LinkRepository(projects::Link),
-    /// Replaces a Project's readme.
-    SetProjectReadme(projects::SetReadme),
     /// Marks a GitHub notification thread read (`PATCH /notifications/threads/{id}`).
     MarkThreadRead {
         key: String,
@@ -243,16 +174,6 @@ pub(crate) enum Mutation {
 }
 
 impl Mutation {
-    /// The Project item it changes or adds.
-    pub(crate) fn item_id(&self) -> Option<&str> {
-        match self {
-            Mutation::SetItemOption { item_id, .. } | Mutation::AddToProject { item_id, .. } => {
-                Some(item_id)
-            }
-            _ => None,
-        }
-    }
-
     /// The issue it changes or creates.
     pub(crate) fn issue_id(&self) -> Option<&str> {
         match self {
@@ -290,34 +211,6 @@ impl Mutation {
             Mutation::RequestPrReviewer(m) => Some(&m.pr_id),
             _ => None,
         }
-    }
-
-    /// Applies the change to an item's fields, as the overlay shows it.
-    pub(crate) fn apply(&self, fields: &mut BTreeMap<String, String>) {
-        if let Mutation::SetItemOption {
-            field_name, target, ..
-        } = self
-        {
-            match target {
-                Some(option) => {
-                    fields.insert(field_name.clone(), option.name.clone());
-                }
-                None => {
-                    fields.remove(field_name);
-                }
-            }
-        }
-    }
-
-    /// Whether it is pard's default status for an item whose `fields` (GitHub's, as last read)
-    /// already hold a value for its field: it leaves the queue without a call when sent
-    /// (`give_way`), and the overlay does not show it.
-    pub(crate) fn gives_way_to(&self, fields: &BTreeMap<String, String>) -> bool {
-        matches!(
-            self,
-            Mutation::SetItemOption { field_name, picked: Picked::AutoAdd, .. }
-                if fields.contains_key(field_name)
-        )
     }
 
     /// Applies the change to an issue, as the overlay shows it.
@@ -365,9 +258,8 @@ impl Mutation {
         }
     }
 
-    /// Whether sending it twice does no harm: true for every mutation that sets a value, for an
-    /// add (GitHub answers the item already there) and for a delete (a second one finds
-    /// nothing). An entry left `sending` by a crash is then simply sent again. A create or a
+    /// Whether sending it twice does no harm: true for every mutation that sets a value and for
+    /// a delete (a second one finds nothing). An entry left `sending` by a crash is then simply sent again. A create or a
     /// post is not: GitHub would make a second issue or comment, so a lost one is looked up
     /// first (`look_up`, `comments::look_up`).
     pub(crate) fn is_idempotent(&self) -> bool {
@@ -375,8 +267,6 @@ impl Mutation {
             self,
             Mutation::CreateIssue { .. }
                 | Mutation::PostComment(_)
-                | Mutation::CreateProject(_)
-                | Mutation::CreateField(_)
                 | Mutation::CreateReleaseDraft(_)
                 | Mutation::PublishRelease(_)
                 | Mutation::PostPrComment(_)
@@ -393,9 +283,6 @@ impl Mutation {
     /// The field it sets, as (object, field), for chains of changes to one field.
     fn field_key(&self) -> Option<(&str, &str)> {
         match self {
-            Mutation::SetItemOption {
-                item_id, field_id, ..
-            } => Some((item_id, field_id)),
             Mutation::SetIssueText {
                 issue_id, field, ..
             } => Some((
@@ -414,7 +301,6 @@ impl Mutation {
     /// The value it sets, as text.
     fn target_text(&self) -> Option<String> {
         match self {
-            Mutation::SetItemOption { target, .. } => target.as_ref().map(|t| t.name.clone()),
             Mutation::SetIssueText { target, .. } => Some(target.clone()),
             Mutation::SetIssueState { target, .. } => Some(target.as_str().to_string()),
             Mutation::SetIssuePlanning(write) => write.target_text(),
@@ -425,7 +311,6 @@ impl Mutation {
     /// The base value, as text.
     fn base_text(&self) -> Option<String> {
         match self {
-            Mutation::SetItemOption { base, .. } => base.clone(),
             Mutation::SetIssueText { base, .. } => Some(base.clone()),
             Mutation::SetIssueState { base, .. } => Some(base.as_str().to_string()),
             Mutation::SetIssuePlanning(write) => write.base_text(),
@@ -438,7 +323,6 @@ impl Mutation {
     fn with_base(&self, base: Option<String>) -> Mutation {
         let mut changed = self.clone();
         match &mut changed {
-            Mutation::SetItemOption { base: b, .. } => *b = base,
             Mutation::SetIssueText { base: b, .. } => *b = base.unwrap_or_default(),
             Mutation::SetIssueState { base: b, .. } => {
                 *b = if base.as_deref() == Some("closed") {
@@ -453,42 +337,18 @@ impl Mutation {
         changed
     }
 
-    /// The issue or item that must exist on GitHub before it is sent. A create's own id, and an
-    /// add's item id, are what GitHub will make.
+    /// The issue that must exist on GitHub before it is sent. A create's own id is what GitHub
+    /// will make.
     fn needs(&self) -> Option<&str> {
         match self {
             Mutation::CreateIssue { .. } => None,
-            Mutation::AddToProject { issue_id, .. } => Some(issue_id),
-            other => other.item_id().or(other.issue_id()),
-        }
-    }
-
-    /// The issue or item it makes on GitHub, by the temporary id it has until GitHub answers.
-    fn makes(&self) -> Option<&str> {
-        match self {
-            Mutation::CreateIssue { issue_id, .. } => Some(issue_id),
-            Mutation::AddToProject { item_id, .. } => Some(item_id),
-            _ => None,
-        }
-    }
-
-    /// Every id of an issue or item it names.
-    fn ids(&self) -> Vec<&str> {
-        match self {
-            Mutation::AddToProject {
-                item_id, issue_id, ..
-            } => vec![item_id, issue_id],
-            other => other
-                .item_id()
-                .into_iter()
-                .chain(other.issue_id())
-                .collect(),
+            other => other.issue_id(),
         }
     }
 
     /// The same mutation naming `to` wherever it named `from`; `None` when it never did.
     fn renamed(&self, from: &str, to: &str) -> Option<Mutation> {
-        if !self.ids().contains(&from) {
+        if self.issue_id() != Some(from) {
             return None;
         }
         let swap = |id: &mut String| {
@@ -498,7 +358,6 @@ impl Mutation {
         };
         let mut renamed = self.clone();
         match &mut renamed {
-            Mutation::SetItemOption { item_id, .. } => swap(item_id),
             Mutation::SetIssueText { issue_id, .. }
             | Mutation::SetIssueState { issue_id, .. }
             | Mutation::AddIssueLabels { issue_id, .. }
@@ -507,20 +366,9 @@ impl Mutation {
             | Mutation::RemoveIssueAssignees { issue_id, .. }
             | Mutation::CreateIssue { issue_id, .. } => swap(issue_id),
             Mutation::SetIssuePlanning(write) => swap(&mut write.issue_id),
-            Mutation::AddToProject {
-                item_id, issue_id, ..
-            } => {
-                swap(item_id);
-                swap(issue_id);
-            }
             Mutation::PostComment(_)
             | Mutation::EditComment(_)
             | Mutation::DeleteComment(_)
-            | Mutation::CreateProject(_)
-            | Mutation::SetFieldOptions(_)
-            | Mutation::CreateField(_)
-            | Mutation::LinkRepository(_)
-            | Mutation::SetProjectReadme(_)
             | Mutation::MarkThreadRead { .. }
             | Mutation::MarkThreadDone { .. }
             | Mutation::CreateReleaseDraft(_)
@@ -542,7 +390,6 @@ impl Mutation {
     fn changed(&self) -> Changed {
         Changed {
             issues: self.issue_id().into_iter().map(str::to_string).collect(),
-            project_items: self.item_id().into_iter().map(str::to_string).collect(),
             ..Changed::default()
         }
     }
@@ -552,31 +399,6 @@ impl Mutation {
     }
 }
 
-/// Which of pard's fields an action changes, through the Project's mapping (ADR-0011 decision 3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FieldRole {
-    Status,
-    Priority,
-}
-
-impl FieldRole {
-    fn name(self) -> &'static str {
-        match self {
-            FieldRole::Status => "status",
-            FieldRole::Priority => "priority",
-        }
-    }
-}
-
-/// The Project a new issue goes into, with its status and priority as option ids of the fields
-/// the Project maps to them (`None` leaves a field empty).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewIssueProject {
-    pub project_id: String,
-    pub status: Option<String>,
-    pub priority: Option<String>,
-}
-
 /// A new issue GitHub refused, as it was made: what the new-issue form needs to show it again
 /// (decision log 2026-12-11, a refused create).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -584,9 +406,6 @@ pub struct RefusedCreate {
     pub repo: RepoRef,
     pub title: String,
     pub body: String,
-    /// The Project it was going into, with the status and priority picked. A pick on a field the
-    /// Project no longer maps to that role comes back empty.
-    pub project: Option<NewIssueProject>,
     /// The status, priority, effort and milestone picked, by name.
     pub planning: NewIssuePlanning,
     /// The labels picked.
@@ -598,15 +417,6 @@ pub struct RefusedCreate {
 /// A change the user makes, for [`crate::Engine::execute`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Sets an issue's status or priority in one of the chosen Projects to an option of the
-    /// field the Project maps to that role, or clears it (`option_id: None`). Only for an issue
-    /// that already has an item in that Project.
-    SetField {
-        issue_id: String,
-        project_id: String,
-        role: FieldRole,
-        option_id: Option<String>,
-    },
     /// Changes an issue's title, body or both; `None` leaves one as it is. Each changed text is
     /// its own write, so a conflict on one keeps the other.
     EditIssue {
@@ -636,8 +446,7 @@ pub enum Action {
         add: Vec<String>,
         remove: Vec<String>,
     },
-    /// Creates an issue in `repo`, and puts it into `project` when given (ADR-0011 decision 5).
-    /// `temporary_id` names it until GitHub answers: the UI chooses it, so the issue it shows
+    /// Creates an issue in `repo`. `temporary_id` names it until GitHub answers: the UI chooses it, so the issue it shows
     /// at once is the one the engine shows; it starts with `new-`.
     /// `replaces` names a refused new issue this one is made again from: it leaves the queue in
     /// the same step.
@@ -649,7 +458,6 @@ pub enum Action {
         /// What the form picked besides the text, by name; sent in the same call.
         planning: NewIssuePlanning,
         labels: Vec<String>,
-        project: Option<NewIssueProject>,
         replaces: Option<String>,
     },
     /// Discards a new issue GitHub refused, with its text and the steps that depended on it.
@@ -666,25 +474,6 @@ pub enum Action {
     EditComment { comment_id: String, body: String },
     /// Deletes one of the viewer's comments.
     DeleteComment { comment_id: String },
-    /// Creates pard's default Project for `repos` (ADR-0011 decision 2), linked to all of them,
-    /// and makes it a chosen source at once, with its mapping set. `temporary_id` names it until
-    /// GitHub answers: the UI chooses it (`new-…`). The open issues of `repos` pard holds go
-    /// into it too (auto-add, always on).
-    CreateProject {
-        temporary_id: String,
-        title: String,
-        repos: Vec<RepoRef>,
-    },
-    /// Replaces a chosen Project's readme; an empty one clears it.
-    SetProjectReadme { project_id: String, readme: String },
-    /// Links a repository to a chosen Project.
-    LinkRepository { project_id: String, repo: RepoRef },
-    /// Adds a field a chosen Project lacks, with pard's options, and maps it at once (ADR-0011
-    /// decision 4).
-    AddProjectField {
-        project_id: String,
-        field: projects::MissingField,
-    },
     /// Marks an inbox row read: queues `PATCH /notifications/threads/{id}` for a GitHub thread,
     /// or stores the observed read revision in `state.db` for a local-only alert.
     MarkInboxRead {
@@ -779,17 +568,6 @@ pub enum Action {
 /// Why an action was not taken. Nothing was queued.
 #[derive(Debug, thiserror::Error)]
 pub enum ActionError {
-    #[error("the Project {0} is not among the chosen sources")]
-    ProjectNotChosen(String),
-    #[error("the issue is not in this Project; adding it comes later")]
-    NotInProject {
-        issue_id: String,
-        project_id: String,
-    },
-    #[error("no field plays {} in this Project", .0.name())]
-    NoField(FieldRole),
-    #[error("{option_id} is not an option of the field {field}")]
-    UnknownOption { option_id: String, field: String },
     #[error("the issue {0} is not in the local copy")]
     UnknownIssue(String),
     #[error("the issue is not created on GitHub yet; try again once it has its number")]
@@ -810,18 +588,10 @@ pub enum ActionError {
     ViewerUnknown,
     #[error("{0} is not an id pard can give a new comment")]
     BadLocalId(String),
-    #[error("a Project needs a title")]
-    EmptyProjectTitle,
-    #[error("choose at least one repository for the Project")]
-    NoRepository,
-    #[error("this Project already has a {0} field")]
-    FieldExists(String),
     #[error("{0}")]
     Invalid(String),
     #[error("{repo} has no {missing}")]
     NoPlanning { repo: String, missing: String },
-    #[error("the Project is not created on GitHub yet; try again once it is")]
-    ProjectNotCreatedYet(String),
     #[error("{0} cannot be both added and removed in the same action")]
     ConflictingChange(String),
     #[error("the release {0} is not in the local copy")]
@@ -834,230 +604,6 @@ pub enum ActionError {
     Db(#[from] DbError),
 }
 
-/// The option `option_id` of the field `project` maps to `role`.
-fn mapped_option(
-    project: &ProjectInfo,
-    role: FieldRole,
-    option_id: Option<String>,
-) -> Result<(&crate::model::ProjectField, Option<OptionValue>), ActionError> {
-    let field_id = match role {
-        FieldRole::Status => project.mapping.status_field_id.as_ref(),
-        FieldRole::Priority => project.mapping.priority_field_id.as_ref(),
-    };
-    let field = field_id
-        .and_then(|id| project.fields.iter().find(|f| &f.id == id))
-        .filter(|f| f.data_type == ProjectFieldType::SingleSelect)
-        .ok_or(ActionError::NoField(role))?;
-    let target = match option_id {
-        None => None,
-        Some(option_id) => Some(
-            field
-                .options
-                .iter()
-                .find(|o| o.id == option_id)
-                .map(|o| OptionValue {
-                    id: o.id.clone(),
-                    name: o.name.clone(),
-                })
-                .ok_or_else(|| ActionError::UnknownOption {
-                    option_id,
-                    field: field.name.clone(),
-                })?,
-        ),
-    };
-    Ok((field, target))
-}
-
-/// Queues `action` (a [`Action::SetField`]) against `project` (a chosen Project, with its fields
-/// and mapping) and says which item now shows something else. A change to the value already
-/// shown queues nothing. Worked out again when the add of its item left the queue meanwhile
-/// ([`commit`]).
-pub(crate) fn propose(
-    storage: &Storage,
-    project: &ProjectInfo,
-    issue_id: String,
-    role: FieldRole,
-    option_id: Option<String>,
-) -> Result<Changed, ActionError> {
-    // Twice is enough: once the add left the queue, its item is in the cache, or it is gone.
-    for _ in 0..3 {
-        let Some(planned) = plan(storage, project, issue_id.clone(), role, option_id.clone())?
-        else {
-            return Ok(Changed::default());
-        };
-        if let Some(changed) = commit(storage, planned)? {
-            return Ok(changed);
-        }
-    }
-    Err(ActionError::NotInProject {
-        issue_id,
-        project_id: project.id.clone(),
-    })
-}
-
-/// A change worked out against the queue and the cache as they were, for [`commit`].
-pub(crate) struct Planned {
-    mutation: Mutation,
-    promoted: Vec<MutationId>,
-    /// The entry that makes the temporary item the change names, when it does.
-    maker: Option<(MutationId, String)>,
-    project_id: String,
-    /// The issue whose watch a status change ends (`auto_add::unwatch`).
-    unwatch: Option<String>,
-}
-
-/// Works out [`propose`]'s change; `None` when it would change nothing.
-pub(crate) fn plan(
-    storage: &Storage,
-    project: &ProjectInfo,
-    issue_id: String,
-    role: FieldRole,
-    option_id: Option<String>,
-) -> Result<Option<Planned>, ActionError> {
-    let (field, target) = mapped_option(project, role, option_id)?;
-    // The queue first, then the cache: an entry settled in between shows up in the cache.
-    let entries = write_queue::entries(&storage.state)?;
-    let item = storage.cache_reader.call(|c| {
-        let Some(item_id) = replica::item_of_issue(c, &project.id, &issue_id)? else {
-            return Ok(None);
-        };
-        replica::read_item(c, &item_id)
-    })?;
-    let parsed = overlay::parse(&entries);
-    // An issue of GitHub's whose add is still queued (auto-add) shows in the Project already: the
-    // change names the add's item, and goes after it (`promoted`).
-    let item = item.or_else(|| {
-        overlay::added_items(&parsed).into_iter().find(|i| {
-            i.project_id == project.id
-                && i.content_id.as_deref() == Some(issue_id.as_str())
-                && !issue_id.starts_with(NEW_ISSUE_PREFIX)
-        })
-    });
-    let Some(mut item) = item else {
-        return Err(ActionError::NotInProject {
-            issue_id,
-            project_id: project.id.clone(),
-        });
-    };
-    overlay::apply(std::slice::from_mut(&mut item), &parsed);
-    let base = item.fields.get(&field.name).cloned();
-    if base.as_deref() == target.as_ref().map(|t| t.name.as_str()) {
-        return Ok(None);
-    }
-    forget_refusals_of(storage, &parsed, &item.node_id)?;
-    let maker = parsed.iter().find_map(|(entry, m)| {
-        (m.makes() == Some(item.node_id.as_str())).then(|| (entry.id, item.node_id.clone()))
-    });
-    let mutation = Mutation::SetItemOption {
-        project_id: project.id.clone(),
-        item_id: item.node_id.clone(),
-        field_id: field.id.clone(),
-        field_name: field.name.clone(),
-        target,
-        base,
-        picked: Picked::User,
-    };
-    let promoted = depended_on(storage, &parsed, std::slice::from_ref(&mutation))?;
-    Ok(Some(Planned {
-        mutation,
-        promoted,
-        maker,
-        project_id: project.id.clone(),
-        unwatch: (role == FieldRole::Status)
-            .then_some(item.content_id)
-            .flatten(),
-    }))
-}
-
-/// Queues a [`plan`]ned change, checking in the same transaction that the add of its item is
-/// still queued, or taking GitHub's item id when it was just confirmed. `None`: the add left the
-/// queue since the plan, so nothing was queued and the change must be worked out again.
-pub(crate) fn commit(storage: &Storage, planned: Planned) -> Result<Option<Changed>, DbError> {
-    let Planned {
-        mutation,
-        promoted,
-        maker,
-        project_id,
-        unwatch,
-    } = planned;
-    let rename = |payload: &str, from: &str, to: &str| {
-        let renamed = Mutation::parse(payload)?.renamed(from, to)?;
-        to_payload(&renamed).ok()
-    };
-    let queued = write_queue::enqueue_checked(
-        &storage.state,
-        vec![to_payload(&mutation)?],
-        promoted,
-        maker.into_iter().collect(),
-        rename,
-    )?;
-    let Some(ids) = queued else {
-        return Ok(None);
-    };
-    if let Some(issue) = unwatch {
-        // What the item shows next is the user's, not GitHub's workflow's.
-        let project = project_id.clone();
-        storage
-            .state
-            .call(move |c| crate::auto_add::unwatch(c, &project, &issue))?;
-    }
-    // The item as it was queued: GitHub's id when the add was confirmed meanwhile.
-    let entries = write_queue::entries(&storage.state)?;
-    let item = entries
-        .iter()
-        .filter(|e| ids.contains(&e.id))
-        .find_map(|e| Mutation::parse(&e.payload)?.item_id().map(str::to_string));
-    let mut project_items: Vec<String> =
-        mutation.item_id().map(str::to_string).into_iter().collect();
-    project_items.extend(item);
-    let mut changed = Changed {
-        project_items,
-        ..Changed::default()
-    };
-    changed.dedup();
-    Ok(Some(changed))
-}
-
-/// The background entries the user's `changes` depend on, which must take the user's priority so
-/// the changes never go before them (decision log, 2026-12-11): the entry that makes what a
-/// change needs (the add of its item), an earlier change of the same object (the change's base is
-/// that one's target), and, in turn, what those need.
-fn depended_on(
-    storage: &Storage,
-    parsed: &[(write_queue::Entry, Mutation)],
-    changes: &[Mutation],
-) -> Result<Vec<MutationId>, DbError> {
-    let background: BTreeSet<i64> = write_queue::background(&storage.state)?
-        .into_iter()
-        .map(|id| id.0)
-        .collect();
-    if background.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut needed: BTreeSet<&str> = changes.iter().filter_map(Mutation::needs).collect();
-    let mut promoted: Vec<MutationId> = Vec::new();
-    // Each pass can only add what an entry promoted in the last one needs.
-    loop {
-        let before = promoted.len();
-        for (entry, mutation) in parsed {
-            if !background.contains(&entry.id.0) || promoted.contains(&entry.id) {
-                continue;
-            }
-            let makes = mutation.makes().is_some_and(|id| needed.contains(id));
-            let same_object = mutation
-                .field_key()
-                .is_some_and(|(object, _)| needed.contains(object));
-            if makes || same_object {
-                promoted.push(entry.id);
-                needed.extend(mutation.needs());
-            }
-        }
-        if promoted.len() == before {
-            return Ok(promoted);
-        }
-    }
-}
-
 /// A new change replaces the last refusal shown for the object.
 fn forget_refusals_of(
     storage: &Storage,
@@ -1065,8 +611,7 @@ fn forget_refusals_of(
     object: &str,
 ) -> Result<(), DbError> {
     for (entry, mutation) in parsed {
-        let of_it = mutation.item_id() == Some(object) || mutation.issue_id() == Some(object);
-        if entry.state == write_queue::EntryState::Rejected && of_it {
+        if entry.state == write_queue::EntryState::Rejected && mutation.issue_id() == Some(object) {
             write_queue::remove(&storage.state, entry.id)?;
         }
     }
@@ -1417,8 +962,7 @@ fn queue_multi_issue_changes(
         forget_refusals_of(storage, parsed, issue_id)?;
     }
     let payloads = changes.iter().map(to_payload).collect::<Result<_, _>>()?;
-    let promoted = depended_on(storage, parsed, &changes)?;
-    write_queue::enqueue_all_promoting(&storage.state, payloads, promoted)?;
+    write_queue::enqueue_all(&storage.state, payloads)?;
     Ok(Changed {
         issues: affected,
         ..Changed::default()
@@ -1436,8 +980,7 @@ fn queue_issue_changes(
     }
     forget_refusals_of(storage, parsed, issue_id)?;
     let payloads = changes.iter().map(to_payload).collect::<Result<_, _>>()?;
-    let promoted = depended_on(storage, parsed, &changes)?;
-    write_queue::enqueue_all_promoting(&storage.state, payloads, promoted)?;
+    write_queue::enqueue_all(&storage.state, payloads)?;
     Ok(Changed {
         issues: vec![issue_id.to_string()],
         ..Changed::default()
@@ -1447,14 +990,8 @@ fn queue_issue_changes(
 /// The longest temporary id pard takes from the UI.
 const MAX_TEMPORARY_ID: usize = 80;
 
-/// Queues the creation of an issue, and when `project` is given (a chosen Project with its
-/// fields and mapping, and the options picked) the add to that Project and its status and
-/// priority, all in one transaction (ADR-0011 decision 5). The new issue shows at once with its
-/// temporary id and number 0.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one argument per field of the action"
-)]
+/// Queues the creation of an issue. The new issue shows at once with its temporary id and
+/// number 0.
 pub(crate) fn propose_create(
     storage: &Storage,
     temporary_id: String,
@@ -1462,7 +999,6 @@ pub(crate) fn propose_create(
     title: String,
     body: String,
     picks: planning::NewPicks,
-    project: Option<(&ProjectInfo, Option<String>, Option<String>)>,
     replaces: Option<String>,
 ) -> Result<Changed, ActionError> {
     if title.trim().is_empty() {
@@ -1478,17 +1014,17 @@ pub(crate) fn propose_create(
     let parsed = overlay::parse(&entries);
     let used = parsed
         .iter()
-        .any(|(_, m)| m.ids().contains(&temporary_id.as_str()));
+        .any(|(_, m)| m.issue_id() == Some(temporary_id.as_str()));
     if !well_formed || used {
         return Err(ActionError::BadTemporaryId(temporary_id));
     }
     let replaced = replaces
-        .map(|old| match refused_chain(&parsed, &old) {
-            Some(chain) => Ok((old, chain)),
+        .map(|old| match refused_create_entry(&parsed, &old) {
+            Some(entry) => Ok((old, entry)),
             None => Err(ActionError::NotRefused(old)),
         })
         .transpose()?;
-    let mut chain = vec![Mutation::CreateIssue {
+    let create = Mutation::CreateIssue {
         issue_id: temporary_id.clone(),
         repo,
         title,
@@ -1496,191 +1032,92 @@ pub(crate) fn propose_create(
         sent_at: None,
         lookups: 0,
         picks: Box::new(picks),
-    }];
+    };
     let mut changed = Changed {
-        issues: vec![temporary_id.clone()],
+        issues: vec![temporary_id],
         ..Changed::default()
     };
-    if let Some((project, status, priority)) = project {
-        let item_id = new_item_id(&temporary_id);
-        chain.push(Mutation::AddToProject {
-            project_id: project.id.clone(),
-            item_id: item_id.clone(),
-            issue_id: temporary_id.clone(),
-        });
-        for (role, option) in [(FieldRole::Status, status), (FieldRole::Priority, priority)] {
-            if option.is_none() {
-                continue;
-            }
-            let (field, target) = mapped_option(project, role, option)?;
-            chain.push(Mutation::SetItemOption {
-                project_id: project.id.clone(),
-                item_id: item_id.clone(),
-                field_id: field.id.clone(),
-                field_name: field.name.clone(),
-                target,
-                base: None,
-                picked: Picked::NewIssue,
-            });
-        }
-        changed.project_items.push(item_id);
-    }
-    let payloads = chain.iter().map(to_payload).collect::<Result<_, _>>()?;
     let removed = match replaced {
-        Some((old, refused)) => {
-            let gone = refused.changed(&old);
-            changed.issues.extend(gone.issues);
-            changed.project_items.extend(gone.project_items);
-            refused.ids
+        Some((old, entry)) => {
+            changed.issues.push(old);
+            vec![entry]
         }
         None => Vec::new(),
     };
-    write_queue::enqueue_all_and_remove(&storage.state, payloads, removed)?;
+    write_queue::enqueue_all_and_remove(&storage.state, vec![to_payload(&create)?], removed)?;
     Ok(changed)
 }
 
-/// The entries of a create GitHub refused: the create and the steps that depended on it.
-struct RefusedChain {
-    ids: Vec<MutationId>,
-    /// Whether it was going into a Project: its item shows nothing more once it leaves.
-    has_item: bool,
-}
-
-impl RefusedChain {
-    /// What its leaving changes for the UI: the issue `issue_id`, and its item.
-    fn changed(&self, issue_id: &str) -> Changed {
-        Changed {
-            issues: vec![issue_id.to_string()],
-            project_items: if self.has_item {
-                vec![new_item_id(issue_id)]
-            } else {
-                Vec::new()
-            },
-            ..Changed::default()
-        }
-    }
-}
-
-/// The create of `issue_id` GitHub refused, with its chain; `None` when that create is not
-/// refused (still queued or sent), or `issue_id` is not a new issue at all.
-fn refused_chain(
+/// The refused create of `issue_id`; `None` when that create is not refused (still queued or
+/// sent), or `issue_id` is not a new issue at all.
+fn refused_create_entry(
     parsed: &[(write_queue::Entry, Mutation)],
     issue_id: &str,
-) -> Option<RefusedChain> {
-    let refused = parsed.iter().any(|(entry, mutation)| {
-        entry.state == write_queue::EntryState::Rejected
-            && matches!(mutation, Mutation::CreateIssue { issue_id: id, .. } if id == issue_id)
-    });
-    if !refused {
-        return None;
-    }
-    let item = new_item_id(issue_id);
-    let mut chain = RefusedChain {
-        ids: Vec::new(),
-        has_item: false,
-    };
-    for (entry, mutation) in parsed {
-        let ids = mutation.ids();
-        if ids.contains(&issue_id) || ids.contains(&item.as_str()) {
-            chain.ids.push(entry.id);
-            chain.has_item |= mutation.item_id() == Some(item.as_str());
-        }
-    }
-    Some(chain)
+) -> Option<MutationId> {
+    parsed.iter().find_map(|(entry, mutation)| {
+        (entry.state == write_queue::EntryState::Rejected
+            && matches!(mutation, Mutation::CreateIssue { issue_id: id, .. } if id == issue_id))
+        .then_some(entry.id)
+    })
 }
 
-/// Every entry of a refused create's chain: kept across a restart, so the text typed is never
-/// lost (decision log 2026-12-11, a refused create). The other refusals are forgotten on open.
+/// Every refused create: kept across a restart, so the text typed is never lost (decision log
+/// 2026-12-11, a refused create). The other refusals are forgotten on open.
 pub(crate) fn refused_creates(parsed: &[(write_queue::Entry, Mutation)]) -> Vec<MutationId> {
     parsed
         .iter()
-        .filter(|(entry, _)| entry.state == write_queue::EntryState::Rejected)
-        .filter_map(|(_, mutation)| match mutation {
-            Mutation::CreateIssue { issue_id, .. } => refused_chain(parsed, issue_id),
-            _ => None,
+        .filter(|(entry, mutation)| {
+            entry.state == write_queue::EntryState::Rejected
+                && matches!(mutation, Mutation::CreateIssue { .. })
         })
-        .flat_map(|chain| chain.ids)
+        .map(|(entry, _)| entry.id)
         .collect()
 }
 
-/// Discards the refused new issue `issue_id` with its chain (Delete on it).
+/// Discards the refused new issue `issue_id` (Delete on it).
 pub(crate) fn discard_create(storage: &Storage, issue_id: &str) -> Result<Changed, ActionError> {
     let entries = write_queue::entries(&storage.state)?;
-    let chain = refused_chain(&overlay::parse(&entries), issue_id)
+    let entry = refused_create_entry(&overlay::parse(&entries), issue_id)
         .ok_or_else(|| ActionError::NotRefused(issue_id.to_string()))?;
-    write_queue::enqueue_all_and_remove(&storage.state, Vec::new(), chain.ids.clone())?;
-    Ok(chain.changed(issue_id))
+    write_queue::enqueue_all_and_remove(&storage.state, Vec::new(), vec![entry])?;
+    Ok(Changed {
+        issues: vec![issue_id.to_string()],
+        ..Changed::default()
+    })
 }
 
 /// The refused new issue `issue_id` as it was made, for the form; `None` unless GitHub refused
-/// its create. `role_of(project_id, field_id)` says which role a Project's field plays now
-/// (`None`: none, or the Project is no longer chosen).
+/// its create.
 pub(crate) fn refused_create(
     storage: &Storage,
     issue_id: &str,
-    role_of: impl Fn(&str, &str) -> Option<FieldRole>,
 ) -> Result<Option<RefusedCreate>, DbError> {
     let entries = write_queue::entries(&storage.state)?;
     let parsed = overlay::parse(&entries);
-    if refused_chain(&parsed, issue_id).is_none() {
+    if refused_create_entry(&parsed, issue_id).is_none() {
         return Ok(None);
     }
-    let item = new_item_id(issue_id);
-    let mut made = None;
-    let mut project: Option<NewIssueProject> = None;
-    for (entry, mutation) in &parsed {
-        match mutation {
-            Mutation::CreateIssue {
-                issue_id: id,
-                repo,
-                title,
-                body,
-                picks,
-                ..
-            } if id == issue_id => {
-                let (planning, labels) = picks.names();
-                made = Some(RefusedCreate {
-                    repo: repo.clone(),
-                    title: title.clone(),
-                    body: body.clone(),
-                    planning,
-                    labels,
-                    project: None,
-                    reason: entry.error.clone().unwrap_or_default(),
-                });
-            }
-            Mutation::AddToProject {
-                project_id,
-                item_id,
-                ..
-            } if *item_id == item => {
-                project = Some(NewIssueProject {
-                    project_id: project_id.clone(),
-                    status: None,
-                    priority: None,
-                });
-            }
-            Mutation::SetItemOption {
-                project_id,
-                item_id,
-                field_id,
-                target,
-                ..
-            } if *item_id == item => {
-                let Some(project) = project.as_mut() else {
-                    continue;
-                };
-                let option = target.as_ref().map(|t| t.id.clone());
-                match role_of(project_id, field_id) {
-                    Some(FieldRole::Status) => project.status = option,
-                    Some(FieldRole::Priority) => project.priority = option,
-                    None => {}
-                }
-            }
-            _ => {}
+    Ok(parsed.iter().find_map(|(entry, mutation)| match mutation {
+        Mutation::CreateIssue {
+            issue_id: id,
+            repo,
+            title,
+            body,
+            picks,
+            ..
+        } if id == issue_id => {
+            let (planning, labels) = picks.names();
+            Some(RefusedCreate {
+                repo: repo.clone(),
+                title: title.clone(),
+                body: body.clone(),
+                planning,
+                labels,
+                reason: entry.error.clone().unwrap_or_default(),
+            })
         }
-    }
-    Ok(made.map(|made| RefusedCreate { project, ..made }))
+        _ => None,
+    }))
 }
 
 /// Sends again every entry a crash or a database error left `unknown` whose mutation is
@@ -1805,154 +1242,102 @@ pub(crate) async fn send_due(
     sent
 }
 
-/// GitHub's answer to one mutation: the object it wrote, to confirm.
-pub(super) enum Answer {
-    Issue(Metered<crate::model::RemoteIssue>),
-    Item(Metered<crate::model::RemoteProjectItem>),
-}
-
-impl Answer {
-    pub(super) fn usage(&self) -> Usage {
-        match self {
-            Answer::Issue(m) => m.usage,
-            Answer::Item(m) => m.usage,
-        }
-    }
-
-    pub(super) fn into_response(self) -> Response {
-        match self {
-            Answer::Issue(m) => Response::Issue(m.value),
-            Answer::Item(m) => Response::ProjectItem(m.value),
-        }
-    }
-}
-
-/// Sends one mutation to GitHub.
-pub(super) async fn call(github: &dyn Github, mutation: &Mutation) -> Result<Answer, GithubError> {
+/// Sends one mutation to GitHub: the issue it wrote, to confirm.
+pub(super) async fn call(
+    github: &dyn Github,
+    mutation: &Mutation,
+) -> Result<Metered<crate::model::RemoteIssue>, GithubError> {
     match mutation.clone() {
-        Mutation::SetItemOption {
-            project_id,
-            item_id,
-            field_id,
-            target,
-            ..
-        } => github
-            .set_item_field(ItemFieldChange {
-                project_id,
-                item_id,
-                field_id,
-                option_id: target.map(|t| t.id),
-            })
-            .await
-            .map(Answer::Item),
         Mutation::SetIssueText {
             issue_id,
             field,
             target,
             ..
-        } => github
-            .edit_issue(IssueEdit {
-                issue_id,
-                title: (field == TextField::Title).then(|| target.clone()),
-                body: (field == TextField::Body).then_some(target),
-            })
-            .await
-            .map(Answer::Issue),
+        } => {
+            github
+                .edit_issue(IssueEdit {
+                    issue_id,
+                    title: (field == TextField::Title).then(|| target.clone()),
+                    body: (field == TextField::Body).then_some(target),
+                })
+                .await
+        }
         Mutation::SetIssueState {
             issue_id, target, ..
-        } => github
-            .set_issue_state(issue_id, target)
-            .await
-            .map(Answer::Issue),
-        Mutation::SetIssuePlanning(write) => github
-            .set_issue_planning(write.change())
-            .await
-            .map(Answer::Issue),
+        } => github.set_issue_state(issue_id, target).await,
+        Mutation::SetIssuePlanning(write) => github.set_issue_planning(write.change()).await,
         Mutation::AddIssueLabels {
             issue_id,
             repo,
             labels,
-        } => github
-            .add_issue_labels(IssueLabelChange {
-                issue_id,
-                repo,
-                labels: labels.into_iter().map(|l| l.name).collect(),
-            })
-            .await
-            .map(Answer::Issue),
+        } => {
+            github
+                .add_issue_labels(IssueLabelChange {
+                    issue_id,
+                    repo,
+                    labels: labels.into_iter().map(|l| l.name).collect(),
+                })
+                .await
+        }
         Mutation::RemoveIssueLabels {
             issue_id,
             repo,
             labels,
-        } => github
-            .remove_issue_labels(IssueLabelChange {
-                issue_id,
-                repo,
-                labels,
-            })
-            .await
-            .map(Answer::Issue),
+        } => {
+            github
+                .remove_issue_labels(IssueLabelChange {
+                    issue_id,
+                    repo,
+                    labels,
+                })
+                .await
+        }
         Mutation::AddIssueAssignees {
             issue_id,
             repo,
             assignees,
-        } => github
-            .add_issue_assignees(IssueAssigneeChange {
-                issue_id,
-                repo,
-                assignees: assignees.into_iter().map(|a| a.login).collect(),
-            })
-            .await
-            .map(Answer::Issue),
+        } => {
+            github
+                .add_issue_assignees(IssueAssigneeChange {
+                    issue_id,
+                    repo,
+                    assignees: assignees.into_iter().map(|a| a.login).collect(),
+                })
+                .await
+        }
         Mutation::RemoveIssueAssignees {
             issue_id,
             repo,
             assignees,
-        } => github
-            .remove_issue_assignees(IssueAssigneeChange {
-                issue_id,
-                repo,
-                assignees,
-            })
-            .await
-            .map(Answer::Issue),
+        } => {
+            github
+                .remove_issue_assignees(IssueAssigneeChange {
+                    issue_id,
+                    repo,
+                    assignees,
+                })
+                .await
+        }
         Mutation::CreateIssue {
             repo,
             title,
             body,
             picks,
             ..
-        } => github
-            .create_issue(NewIssue {
-                repo,
-                title,
-                body,
-                picks: picks.to_github(),
-            })
-            .await
-            .map(Answer::Issue),
-        Mutation::AddToProject {
-            project_id,
-            issue_id,
-            ..
-        } => github
-            .add_to_project(ProjectAdd {
-                project_id,
-                content_id: issue_id,
-            })
-            .await
-            .map(Answer::Item),
-        // `send_each` hands these to `send::comments` and `send::projects`.
+        } => {
+            github
+                .create_issue(NewIssue {
+                    repo,
+                    title,
+                    body,
+                    picks: picks.to_github(),
+                })
+                .await
+        }
+        // `send_each` hands these to `send::comments`.
         Mutation::PostComment(_) | Mutation::EditComment(_) | Mutation::DeleteComment(_) => Err(
             GithubError::Unexpected("a comment write is sent by send::comments".into()),
         ),
-        Mutation::CreateProject(_)
-        | Mutation::SetFieldOptions(_)
-        | Mutation::CreateField(_)
-        | Mutation::LinkRepository(_)
-        | Mutation::SetProjectReadme(_) => Err(GithubError::Unexpected(
-            "a Project write is sent by send::projects".into(),
-        )),
         Mutation::MarkThreadRead { .. } | Mutation::MarkThreadDone { .. } => Err(
             GithubError::Unexpected("a notification write is sent by send::notifications".into()),
         ),
@@ -1994,25 +1379,23 @@ async fn send_each(
             sent.next_wake = Some(until);
             return Ok(());
         }
-        let background_held = budget.background_write_held_until(now);
-        let (id, payload, attempts, unknown) =
-            match write_queue::take_next_holding(&storage.state, now, background_held)? {
-                Next::Empty => return Ok(()),
-                Next::Wait(until) => {
-                    sent.next_wake = Some(until);
-                    return Ok(());
-                }
-                Next::Unknown {
-                    id,
-                    payload,
-                    attempts,
-                } => (id, payload, attempts, true),
-                Next::Due {
-                    id,
-                    payload,
-                    attempts,
-                } => (id, payload, attempts, false),
-            };
+        let (id, payload, attempts, unknown) = match write_queue::take_next(&storage.state, now)? {
+            Next::Empty => return Ok(()),
+            Next::Wait(until) => {
+                sent.next_wake = Some(until);
+                return Ok(());
+            }
+            Next::Unknown {
+                id,
+                payload,
+                attempts,
+            } => (id, payload, attempts, true),
+            Next::Due {
+                id,
+                payload,
+                attempts,
+            } => (id, payload, attempts, false),
+        };
         let Some(mutation) = Mutation::parse(&payload) else {
             write_queue::reject(&storage.state, id, "pard cannot read this change".into())?;
             continue;
@@ -2026,10 +1409,6 @@ async fn send_each(
                 Mutation::PostPrComment(post) => {
                     let entry = Sending { id, attempts, now };
                     prs::look_up(github, storage, budget, sent, entry, post).await?
-                }
-                project @ (Mutation::CreateProject(_) | Mutation::CreateField(_)) => {
-                    let entry = Sending { id, attempts, now };
-                    projects::look_up(github, storage, budget, sent, entry, project).await?
                 }
                 rel @ (Mutation::CreateReleaseDraft(_) | Mutation::PublishRelease(_)) => {
                     let entry = Sending { id, attempts, now };
@@ -2078,13 +1457,6 @@ async fn send_each(
             }
             Mutation::DeleteComment(delete) => {
                 comments::delete(github, storage, budget, sent, entry, delete).await?
-            }
-            project @ (Mutation::CreateProject(_)
-            | Mutation::SetFieldOptions(_)
-            | Mutation::CreateField(_)
-            | Mutation::LinkRepository(_)
-            | Mutation::SetProjectReadme(_)) => {
-                projects::send(github, storage, budget, sent, entry, project).await?
             }
             Mutation::MarkThreadRead {
                 key,
@@ -2173,9 +1545,6 @@ async fn send_each(
             | Mutation::DeletePrBranch(_)
             | Mutation::RequestPrReviewer(_)) => {
                 prs::send(github, storage, budget, sent, entry, pr).await?
-            }
-            other if batch::is_batchable(&other) => {
-                batch::send_batch(github, storage, budget, sent, entry, other).await?
             }
             other if batch::is_issue_batchable(&other) => {
                 batch::send_issue_batch(github, storage, budget, sent, entry, other).await?
@@ -2276,7 +1645,7 @@ pub(crate) fn classify_idempotent(error: &GithubError, now: Timestamp, attempts:
     }
 }
 
-/// Sends an issue or Project item change: settled from the cache when it can be, else sent,
+/// Sends an issue change: settled from the cache when it can be, else sent,
 /// then confirmed, refused, tried again later or, for a create with no answer, looked up.
 async fn send_one(
     github: &dyn Github,
@@ -2291,13 +1660,12 @@ async fn send_one(
     if mutation
         .needs()
         .is_some_and(|id| id.starts_with(NEW_ISSUE_PREFIX))
-        || mutation.project_id().is_some_and(projects::is_temporary)
     {
         // Its issue was never created: nothing on GitHub to change.
         reject(storage, id, &mutation, "its issue was not created".into())?;
         return Ok(Flow::Next);
     }
-    if settled_without_sending(storage, id, &mutation, sent)? {
+    if settled_without_sending(storage, id, &mutation)? {
         return Ok(Flow::Next);
     }
     if let Mutation::CreateIssue {
@@ -2313,8 +1681,8 @@ async fn send_one(
     after_write(github, budget, now, sent);
     let error = match answer {
         Ok(answer) => {
-            spend(budget, now, sent, answer.usage());
-            confirm_answer(storage, id, &mutation, answer.into_response(), sent)?;
+            spend(budget, now, sent, answer.usage);
+            confirm_answer(storage, id, &mutation, Response::Issue(answer.value), sent)?;
             return Ok(Flow::Next);
         }
         Err(error) => error,
@@ -2490,8 +1858,7 @@ async fn look_up(
 }
 
 /// GitHub confirmed `mutation` (entry `id`) with `response`: the three confirmation steps. A
-/// created issue or added item hands GitHub's id to every later entry that named its temporary
-/// one, in step 1.
+/// created issue hands GitHub's id to every later entry that named its temporary one, in step 1.
 pub(super) fn confirm(
     storage: &Storage,
     id: MutationId,
@@ -2507,13 +1874,10 @@ pub(super) fn confirm(
             });
             vec![(issue_id.clone(), issue.node_id.clone())]
         }
-        (Mutation::AddToProject { item_id, .. }, Response::ProjectItem(item)) => {
-            vec![(item_id.clone(), item.node_id.clone())]
-        }
         _ => vec![],
     };
     // Only the later entries whose payload holds a renamed id are read and parsed: confirming
-    // hundreds of auto-adds must not read the whole queue for each one.
+    // an entry must not read the whole queue.
     let from: Vec<&str> = renames.iter().map(|(from, _)| from.as_str()).collect();
     let mut rewrites = Vec::new();
     for entry in entries_naming(storage, id, &from)? {
@@ -2535,20 +1899,14 @@ pub(super) fn confirm(
     }
     match &response {
         Response::Issue(issue) => sent.changed.issues.push(issue.node_id.clone()),
-        Response::ProjectItem(item) => {
-            sent.changed.project_items.push(item.node_id.clone());
-            // A new item may bring its issue into the chosen sources.
-            sent.changed.issues.extend(item.content_id.clone());
-        }
         other => sent.changed.extend(other.changed()),
     }
     write_queue::confirm_and_rewrite(storage, id, response, rewrites)?;
     forget_older_refusals(storage, id, mutation)
 }
 
-/// [`confirm`] for an answer GitHub gave to this very send (not an item found in the cache): an
-/// add whose status pard leaves to GitHub's "Item added to project" is watched, so its first
-/// read teaches pard the status that workflow puts (`auto_add::watch`).
+/// [`confirm`] for an answer GitHub gave to this very send: one that lacks an assignee it was
+/// asked to add is refused with the reason, its issue cached as GitHub holds it.
 pub(super) fn confirm_answer(
     storage: &Storage,
     id: MutationId,
@@ -2562,14 +1920,7 @@ pub(super) fn confirm_answer(
         write_queue::apply_response(&storage.cache, response)?;
         return reject(storage, id, mutation, reason);
     }
-    let watch = crate::auto_add::left_to_github(storage, id, mutation)?;
-    confirm(storage, id, mutation, response, sent)?;
-    if let Some((project_id, issue_id)) = watch {
-        storage
-            .state
-            .call(move |c| crate::auto_add::watch(c, &project_id, &issue_id))?;
-    }
-    Ok(())
+    confirm(storage, id, mutation, response, sent)
 }
 
 /// GitHub leaves whom it cannot assign out of an add and answers no error: the reason to show
@@ -2600,7 +1951,7 @@ fn not_assigned(mutation: &Mutation, response: &Response) -> Option<String> {
 }
 
 /// The entries after `id` whose payload holds one of `ids`, in queue order: only those are read
-/// and parsed, so settling one entry never reads the whole queue (hundreds of auto-adds).
+/// and parsed, so settling one entry never reads the whole queue.
 fn entries_naming(
     storage: &Storage,
     id: MutationId,
@@ -2626,23 +1977,8 @@ pub(super) fn settled_without_sending(
     storage: &Storage,
     id: MutationId,
     mutation: &Mutation,
-    sent: &mut Sent,
 ) -> Result<bool, DbError> {
     let remote: Option<String> = match mutation {
-        Mutation::SetItemOption {
-            item_id,
-            field_name,
-            ..
-        } => {
-            let Some(item) = storage
-                .cache_reader
-                .call(|c| replica::read_item(c, item_id))?
-            else {
-                // Not read yet: GitHub decides.
-                return Ok(false);
-            };
-            item.fields.get(field_name).cloned()
-        }
         Mutation::SetIssueText {
             issue_id, field, ..
         } => {
@@ -2759,39 +2095,10 @@ pub(super) fn settled_without_sending(
             }
             return Ok(false);
         }
-        Mutation::AddToProject {
-            project_id,
-            item_id,
-            issue_id,
-        } => {
-            if crate::auto_add::is_auto_item(item_id) {
-                let open = storage
-                    .cache_reader
-                    .call(|c| replica::read_issue(c, issue_id))?
-                    .is_some_and(|issue| issue.state == IssueState::Open);
-                if !open {
-                    // Closed (or gone) since auto-add queued it: nothing to add.
-                    drop_with_dependents(storage, id, item_id)?;
-                    return Ok(true);
-                }
-            }
-            // Already in the Project (GitHub's own auto-add, say): confirmed with the cached
-            // item, so the steps after it get its id.
-            let Some(remote) = cached_item(storage, project_id, issue_id)? else {
-                return Ok(false);
-            };
-            confirm(storage, id, mutation, Response::ProjectItem(remote), sent)?;
-            return Ok(true);
-        }
         Mutation::CreateIssue { .. }
         | Mutation::PostComment(_)
         | Mutation::EditComment(_)
         | Mutation::DeleteComment(_)
-        | Mutation::CreateProject(_)
-        | Mutation::SetFieldOptions(_)
-        | Mutation::CreateField(_)
-        | Mutation::LinkRepository(_)
-        | Mutation::SetProjectReadme(_)
         | Mutation::MarkThreadRead { .. }
         | Mutation::MarkThreadDone { .. }
         | Mutation::CreateReleaseDraft(_)
@@ -2810,32 +2117,15 @@ pub(super) fn settled_without_sending(
         write_queue::remove(&storage.state, id)?;
         return Ok(true);
     }
-    if let (
-        Mutation::SetItemOption {
-            picked: Picked::AutoAdd,
-            ..
-        },
-        Some(held),
-    ) = (mutation, &remote)
-    {
-        // pard never rewrites a status already set (owner, 2026-12-11); a change made on top
-        // of auto-add's status is made on top of GitHub's value instead.
-        give_way(storage, id, mutation, held.clone())?;
-        return Ok(true);
-    }
     let new_issue = matches!(
         mutation,
-        Mutation::SetItemOption {
-            picked: Picked::NewIssue,
-            ..
-        } | Mutation::SetIssuePlanning(planning::Write {
+        Mutation::SetIssuePlanning(planning::Write {
             on_new_issue: true,
             ..
         })
     );
     if remote != mutation.base_text() && !new_issue {
         let name = match mutation {
-            Mutation::SetItemOption { field_name, .. } => field_name.clone(),
             Mutation::SetIssueText { field, .. } => field.name().to_string(),
             Mutation::SetIssuePlanning(write) => write.part_name().to_string(),
             _ => "State".to_string(),
@@ -2849,107 +2139,6 @@ pub(super) fn settled_without_sending(
         return Ok(true);
     }
     Ok(false)
-}
-
-/// The item the cache holds for issue `issue_id` in Project `project_id`, as GitHub gave it.
-fn cached_item(
-    storage: &Storage,
-    project_id: &str,
-    issue_id: &str,
-) -> Result<Option<crate::model::RemoteProjectItem>, DbError> {
-    let item = storage.cache_reader.call(|c| {
-        let Some(item_id) = replica::item_of_issue(c, project_id, issue_id)? else {
-            return Ok(None);
-        };
-        replica::read_item(c, &item_id)
-    })?;
-    Ok(item.map(|item| crate::model::RemoteProjectItem {
-        node_id: item.node_id,
-        project_id: item.project_id,
-        content_id: item.content_id,
-        fields: item.fields,
-        updated_at: item.updated_at,
-    }))
-}
-
-/// Settles, with no call, every queued add whose issue a Project items read just found in the
-/// Project (GitHub's own auto-add, an agent): confirmed with that item, so the entries after it
-/// name it and the issue shows once, with the changes queued on it, as a lost post is settled by
-/// the comments read (`comments::settle_read`). Returns what the UI must fetch again: the add's
-/// temporary item and GitHub's.
-pub(crate) fn settle_read_adds(storage: &Storage) -> Result<Changed, DbError> {
-    let mut sent = Sent::default();
-    for entry in write_queue::entries(&storage.state)? {
-        if entry.state != write_queue::EntryState::Pending {
-            continue;
-        }
-        let Some(add @ Mutation::AddToProject { .. }) = Mutation::parse(&entry.payload) else {
-            continue;
-        };
-        let Mutation::AddToProject {
-            project_id,
-            issue_id,
-            ..
-        } = &add
-        else {
-            continue;
-        };
-        if issue_id.starts_with(NEW_ISSUE_PREFIX) || projects::is_temporary(project_id) {
-            continue;
-        }
-        let Some(remote) = cached_item(storage, project_id, issue_id)? else {
-            continue;
-        };
-        sent.changed.extend(add.changed());
-        confirm(
-            storage,
-            entry.id,
-            &add,
-            Response::ProjectItem(remote),
-            &mut sent,
-        )?;
-    }
-    sent.changed.dedup();
-    Ok(sent.changed)
-}
-
-/// Takes the entry `id` out of the queue with every later entry that names `item_id`, the item it
-/// would have made, without a call or a refusal.
-fn drop_with_dependents(storage: &Storage, id: MutationId, item_id: &str) -> Result<(), DbError> {
-    let mut gone = vec![id];
-    for entry in entries_naming(storage, id, &[item_id])? {
-        if Mutation::parse(&entry.payload).is_some_and(|later| later.ids().contains(&item_id)) {
-            gone.push(entry.id);
-        }
-    }
-    write_queue::enqueue_all_and_remove(&storage.state, Vec::new(), gone)?;
-    Ok(())
-}
-
-/// Takes pard's default ([`Picked::AutoAdd`]) out of the queue because GitHub holds `held`: the later
-/// changes to the same field made on top of it take `held` as their base.
-fn give_way(
-    storage: &Storage,
-    id: MutationId,
-    mutation: &Mutation,
-    held: String,
-) -> Result<(), DbError> {
-    let key = mutation.field_key();
-    let on_top = mutation.target_text();
-    let object: Vec<&str> = key.map(|(object, _)| object).into_iter().collect();
-    for entry in entries_naming(storage, id, &object)? {
-        if entry.state == write_queue::EntryState::Rejected {
-            continue;
-        }
-        let Some(later) = Mutation::parse(&entry.payload) else {
-            continue;
-        };
-        if later.field_key() == key && later.base_text() == on_top {
-            let rebased = later.with_base(Some(held.clone()));
-            write_queue::rewrite(&storage.state, entry.id, to_payload(&rebased)?)?;
-        }
-    }
-    write_queue::remove(&storage.state, id)
 }
 
 /// A change to a field went through: a refusal of an earlier change to the same field no longer
@@ -2973,8 +2162,7 @@ fn forget_older_refusals(
 /// Rejects the entry `id` (its `mutation`) with `reason`. The later changes to the same field
 /// that were made on top of it (their base is its target) take its base instead, so they are
 /// compared with what GitHub held before it, not with a value GitHub never had
-/// (architecture.md › Conflicts). A refused create or add refuses the later entries that name
-/// what it would have made: there is nothing on GitHub for them to change.
+/// (architecture.md › Conflicts).
 pub(super) fn reject(
     storage: &Storage,
     id: MutationId,
@@ -2983,68 +2171,17 @@ pub(super) fn reject(
 ) -> Result<(), DbError> {
     let key = mutation.field_key();
     let on_top = mutation.target_text();
-    let made: BTreeSet<String> = match mutation {
-        Mutation::CreateIssue { issue_id, .. } => [issue_id.clone()].into(),
-        Mutation::AddToProject { item_id, .. } => [item_id.clone()].into(),
-        _ => BTreeSet::new(),
-    };
-    let not_sent = match mutation {
-        Mutation::AddToProject { .. } => "not sent: the issue was not added to the Project",
-        _ => "not sent: its issue was not created",
-    };
-    // Only the entries that name what is refused are read: what it would have made, the object
-    // of its field, and, in turn, the items of the entries refused with it.
-    let mut asked: BTreeSet<String> = made.clone();
-    asked.extend(key.map(|(object, _)| object.to_string()));
-    let mut later = BTreeMap::new();
-    let mut read: BTreeSet<String> = BTreeSet::new();
-    loop {
-        let new: Vec<&str> = asked
-            .iter()
-            .filter(|i| !read.contains(*i))
-            .map(String::as_str)
-            .collect();
-        if new.is_empty() {
-            break;
-        }
-        for entry in entries_naming(storage, id, &new)? {
-            later.insert(entry.id.0, entry);
-        }
-        read.extend(new.iter().map(|i| i.to_string()));
-        // What the entries refused so far would have made names more entries.
-        let mut gone = made.clone();
-        for entry in later.values() {
-            if entry.state == write_queue::EntryState::Rejected {
-                continue;
-            }
-            let Some(m) = Mutation::parse(&entry.payload) else {
-                continue;
-            };
-            if m.ids().iter().any(|i| gone.contains(*i))
-                && let Some(item) = m.item_id()
-            {
-                gone.insert(item.to_string());
-            }
-        }
-        asked.extend(gone);
-    }
-    let mut gone = made;
-    let mut rejected = vec![(id, reason)];
+    // Only the entries that name the object of the refused field are read.
+    let asked: Vec<&str> = key.map(|(object, _)| object).into_iter().collect();
+    let rejected = vec![(id, reason)];
     let mut rewrites = Vec::new();
-    for entry in later.into_values() {
+    for entry in entries_naming(storage, id, &asked)? {
         if entry.state == write_queue::EntryState::Rejected {
             continue;
         }
         let Some(later) = Mutation::parse(&entry.payload) else {
             continue;
         };
-        if later.ids().iter().any(|i| gone.contains(*i)) {
-            if let Some(item) = later.item_id() {
-                gone.insert(item.to_string());
-            }
-            rejected.push((entry.id, not_sent.to_string()));
-            continue;
-        }
         if key.is_some() && later.field_key() == key && later.base_text() == on_top {
             rewrites.push((
                 entry.id,
@@ -3067,7 +2204,5 @@ mod field_tests;
 mod issue_tests;
 #[cfg(test)]
 mod planning_tests;
-#[cfg(test)]
-mod priority_tests;
 #[cfg(test)]
 mod tests;

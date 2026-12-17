@@ -110,7 +110,6 @@ async fn setup_engine(
     engine
         .set_sources(Sources {
             repos: vec![repo()],
-            projects: vec![],
         })
         .await
         .unwrap();
@@ -890,7 +889,6 @@ async fn simulated_day_with_10_repos_including_actions_stays_under_30_percent() 
     engine
         .set_sources(Sources {
             repos: repos.clone(),
-            projects: vec![],
         })
         .await
         .unwrap();

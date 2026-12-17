@@ -31,10 +31,7 @@ pub use prs::{
 };
 
 use crate::actions::model::{Workflow, WorkflowJob, WorkflowRun};
-use crate::model::{
-    Comment, IssueState, ProjectField, ProjectWorkflow, RemoteIssue, RemoteIssueLinks,
-    RemoteProject, RemoteProjectItem, RepoIssueOptions, RepoRef,
-};
+use crate::model::{Comment, IssueState, RemoteIssue, RemoteIssueLinks, RepoIssueOptions, RepoRef};
 use crate::planning::RepoPlanning;
 
 /// A boxed future, so `Github` can be used as `dyn Github`.
@@ -241,39 +238,6 @@ pub struct CommentsPage {
     pub last_page: Option<u32>,
 }
 
-/// Items per page of a Project read.
-pub const PROJECT_ITEMS_PER_PAGE: usize = 100;
-
-/// REST `GET /{users|orgs}/{owner}/projectsV2/{number}/items?q=updated:>=…&fields[]=…&after=…`
-/// (API proof, milestone 1 checks). The real adapter finds the owner, the number and the field
-/// ids from `project_id`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectItemsQuery {
-    pub project_id: String,
-    /// `updated:>=YYYY-MM-DD`. GitHub filters by day only: with a time it returns nothing
-    /// (API proof, part 1). `None` reads every item.
-    pub updated_since_day: Option<String>,
-    /// The `after` cursor of the previous page's `Link: rel="next"`.
-    pub after: Option<String>,
-    /// Sent as `If-None-Match`. A page's `ETag` follows its items only: a full page keeps its
-    /// `ETag` when an item lands on a new page after it (API proof, milestone 1 checks).
-    pub etag: Option<String>,
-}
-
-/// One page of Project items, oldest item first (there is no order by date).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectItemsPage {
-    pub items: Vec<RemoteProjectItem>,
-    /// The issues of the page's items, as the items' `content` carries them. They may live in a
-    /// repository the user did not choose; the Replica's newer-only upsert keeps the freshest.
-    pub issues: Vec<RemoteIssue>,
-    /// `Some` when there is another page.
-    pub end_cursor: Option<String>,
-    /// The Project's title and fields, when the adapter knows them. They come with the call
-    /// that finds the Project, so they cost nothing more.
-    pub project: Option<RemoteProject>,
-}
-
 /// Open issues per page of a links read.
 pub const LINKS_PER_PAGE: usize = 100;
 
@@ -338,37 +302,11 @@ pub struct AvailableRepo {
     pub archived: bool,
 }
 
-/// A Project the signed-in user can read: their own or one of their organizations'.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AvailableProject {
-    pub id: String,
-    pub title: String,
-    /// The user's or the organization's login.
-    pub owner: String,
-    pub closed: bool,
-    /// The first 20 repositories linked to it (`ProjectV2.repositories`): the sources picker
-    /// does not create a Project for a repository one of them already links.
-    pub repositories: Vec<RepoRef>,
-}
-
-/// One page of what the user can sync: up to 100 repositories, most recently pushed first. The
-/// first page also carries the Projects.
+/// One page of what the user can sync: up to 100 repositories, most recently pushed first.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AvailablePage {
     pub repos: Vec<AvailableRepo>,
-    pub projects: Vec<AvailableProject>,
     pub end_cursor: Option<String>,
-}
-
-/// Sets or clears a single-select field of a Project item: GraphQL
-/// `updateProjectV2ItemFieldValue` with `singleSelectOptionId`, or `clearProjectV2ItemFieldValue`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ItemFieldChange {
-    pub project_id: String,
-    pub item_id: String,
-    pub field_id: String,
-    /// `None` clears the field.
-    pub option_id: Option<String>,
 }
 
 /// Changes an issue's title, body or both: GraphQL `updateIssue`. `None` leaves a field as it is.
@@ -455,9 +393,8 @@ pub struct NewIssuePicks {
     pub labels: Vec<String>,
 }
 
-/// Creates an issue: GraphQL `createIssue`, without `projectV2Ids` (it would add the item after
-/// answering, so there would be no item to confirm; api-proof.md › Issue writes). The status,
-/// labels, milestone and issue fields go in the same call.
+/// Creates an issue: GraphQL `createIssue`. The status, labels, milestone and issue fields go in
+/// the same call (api-proof.md › Issue writes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewIssue {
     pub repo: RepoRef,
@@ -465,24 +402,6 @@ pub struct NewIssue {
     pub body: String,
     pub picks: NewIssuePicks,
 }
-
-/// Adds an issue to a Project: GraphQL `addProjectV2ItemById`, which answers the item at once.
-/// Adding an issue already in the Project answers its existing item.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectAdd {
-    pub project_id: String,
-    pub content_id: String,
-}
-
-/// One Project item mutation in an aliased GraphQL batch ([`Github::batch_project_item_writes`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BatchItemMutation {
-    Add(ProjectAdd),
-    SetField(ItemFieldChange),
-}
-
-/// Per-alias outcomes of [`Github::batch_project_item_writes`], in input order.
-pub type BatchItemResults = Vec<Result<RemoteProjectItem, GithubError>>;
 
 /// Looks for an issue a create may have made although its answer never came: one by the
 /// signed-in user, in `repo`, created at or after `created_since`, with exactly this title and
@@ -540,93 +459,6 @@ pub struct IssueCommentsQuery {
     /// Only comments updated at or after this time.
     pub since: Option<String>,
 }
-
-/// Creates a Project owned by the signed-in user, linked to `repo`: GraphQL `createProjectV2`
-/// with `repositoryId` (ADR-0011 decision 2).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewProject {
-    pub title: String,
-    pub repo: RepoRef,
-}
-
-/// A Project GitHub created, or a lookup found: its title, fields (the built-in `Status` among
-/// them) and repositories, and its page on github.com.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CreatedProject {
-    pub project: RemoteProject,
-    /// `https://github.com/users/<login>/projects/<n>`.
-    pub url: String,
-}
-
-/// A single-select option to send: with `id`, an option the field already has, kept so item
-/// values that use it stay (api-proof.md › Create and adapt Projects); without, a new one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OptionInput {
-    pub id: Option<String>,
-    pub name: String,
-    /// GitHub's color name: `GRAY`, `BLUE`, `GREEN`, `YELLOW`, `ORANGE`, `RED`, `PINK`, `PURPLE`.
-    pub color: String,
-    pub description: String,
-}
-
-/// Replaces a single-select field's options: GraphQL `updateProjectV2Field`. An existing option
-/// left out is deleted, and so are item values that used it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FieldOptions {
-    pub project_id: String,
-    pub field_id: String,
-    pub options: Vec<OptionInput>,
-}
-
-/// What kind of field [`NewField`] creates.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NewFieldKind {
-    SingleSelect(Vec<OptionInput>),
-    /// Iterations of `duration` days from `start_date` (`YYYY-MM-DD`), with these titles.
-    Iteration {
-        start_date: String,
-        duration: u32,
-        titles: Vec<String>,
-    },
-    Number,
-}
-
-/// Adds a field to a Project: GraphQL `createProjectV2Field`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewField {
-    pub project_id: String,
-    pub name: String,
-    pub kind: NewFieldKind,
-}
-
-/// Replaces a Project's readme: GraphQL `updateProjectV2(input: { projectId, readme })`. An
-/// empty readme clears it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReadmeChange {
-    pub project_id: String,
-    pub readme: String,
-}
-
-/// Links a repository to a Project: GraphQL `linkProjectV2ToRepository`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepositoryLink {
-    pub project_id: String,
-    pub repo: RepoRef,
-}
-
-/// Looks for a Project a create may have made although its answer never came: one of the
-/// signed-in user's, created at or after `created_since`, with exactly this title (the rule the
-/// owner chose for issues and comments, decision log 2026-12-11).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CreatedProjectQuery {
-    pub title: String,
-    /// GitHub's ISO 8601 UTC text.
-    pub created_since: String,
-}
-
-/// Each Project's id with its built-in workflows, as [`Github::read_project_workflows`] reads
-/// them.
-pub type ProjectWorkflowsRead = Vec<(String, Vec<ProjectWorkflow>)>;
 
 /// What GitHub says a repository allows the signed-in user: whether it is private and whether
 /// they can write to it. `repo` is spelled as GitHub spells it.
@@ -702,59 +534,8 @@ pub trait Github: Send + Sync {
         query: CommentsQuery,
     ) -> BoxFuture<'_, Result<Metered<Conditional<CommentsPage>>, GithubError>>;
 
-    /// One page of a Project's items with their field values. 1 REST request, or nothing on
-    /// `304`.
-    fn list_project_items(
-        &self,
-        query: ProjectItemsQuery,
-    ) -> BoxFuture<'_, Result<Metered<Conditional<ProjectItemsPage>>, GithubError>>;
-
-    /// Whether anything in the Project changed since `etag`: REST `GET
-    /// /{users|orgs}/{owner}/projectsV2/{number}` with `If-None-Match`. Its `ETag` follows the
-    /// Project's `updated_at`, which adding or removing an item, a field change and an edit,
-    /// close or reopen of an item's issue all move (api-proof.md › Project probe). 1 REST
-    /// request, nothing on `304`, plus finding the Project when its layout is not known.
-    fn probe_project(
-        &self,
-        project_id: String,
-        etag: Option<String>,
-    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>>;
-
-    /// Whether the Project's fields changed since `etag`: REST `GET
-    /// /{users|orgs}/{owner}/projectsV2/{number}/fields` with `If-None-Match`. Adding a field or
-    /// changing a single-select field's options moves its `ETag` while the Project's own stays
-    /// put; a workflow edit moves neither (api-proof.md › Idle probe proofs, Issue #31). 1 REST
-    /// request, nothing on `304`, plus finding the Project when its layout is not known.
-    fn probe_project_fields(
-        &self,
-        project_id: String,
-        etag: Option<String>,
-    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>>;
-
-    /// The Project's title and fields the adapter already knows, without a call. Lets a `304`
-    /// still bring a layout found during the same read. `None` when it knows none.
-    fn cached_project(&self, _project_id: &str) -> Option<RemoteProject> {
-        None
-    }
-
-    /// Forgets what the adapter knows of the Project's title, fields, repositories and
-    /// workflows, so its next items read finds them again: 1 GraphQL point then. Lets pard see a
-    /// workflow turned on or off, or a field changed, on github.com.
-    fn forget_project(&self, _project_id: &str) {}
-
-    /// The built-in workflows of each Project in `project_ids`, in one GraphQL `nodes(ids:)`
-    /// query: 1 point whatever the number of Projects (ADR-0004 tier 2). A workflow edit moves
-    /// no REST `ETag` (api-proof.md › Idle probe proofs, Issue #31 Proof B), so this is how pard
-    /// sees one. A Project GitHub no longer shows is left out of the answer. The adapter keeps
-    /// the workflows it answers in the layout it remembers, so a later `304` items read
-    /// ([`Github::cached_project`]) never brings back older ones.
-    fn read_project_workflows(
-        &self,
-        project_ids: Vec<String>,
-    ) -> BoxFuture<'_, Result<Metered<ProjectWorkflowsRead>, GithubError>>;
-
     /// What the user can sync, for the sources picker. GraphQL, 1 point per page (measured).
-    /// `after` pages through the repositories; Projects come only on the first page.
+    /// `after` pages through the repositories.
     fn list_available(
         &self,
         after: Option<String>,
@@ -797,14 +578,6 @@ pub trait Github: Send + Sync {
     /// What calls that answered an error spent, which their error cannot carry (the id lookups
     /// of a label or assignee write): each point is handed out once, for the Budget to count.
     fn take_unreported_usage(&self) -> Usage;
-
-    /// Sets or clears a single-select field of a Project item, and answers the item as it is
-    /// now, with every field the cache keeps (ADR-0005 point 3): the Sender writes it to the
-    /// cache and never reads the item again. [`MUTATION_POINTS`] GraphQL points.
-    fn set_item_field(
-        &self,
-        change: ItemFieldChange,
-    ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>>;
 
     /// Changes an issue's title or body and answers the issue with every field the cache keeps.
     /// [`MUTATION_POINTS`] GraphQL points.
@@ -894,26 +667,6 @@ pub trait Github: Send + Sync {
         new: NewIssue,
     ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>>;
 
-    /// Adds an issue to a Project and answers the item with every field the cache keeps.
-    /// [`MUTATION_POINTS`] GraphQL points.
-    fn add_to_project(
-        &self,
-        add: ProjectAdd,
-    ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>>;
-
-    /// Sends several Project item mutations (`addProjectV2ItemById`,
-    /// `updateProjectV2ItemFieldValue`, `clearProjectV2ItemFieldValue`) as aliases in one GraphQL
-    /// request. Costs [`MUTATION_POINTS`] (1 primary point and 1 content-generating request)
-    /// regardless of batch size (api-proof.md › Aliased mutations).
-    ///
-    /// A request-level failure (`Network`, `NoAnswer`, `RateLimited`, `Unauthorized`, HTTP 5xx)
-    /// returns `Err`; otherwise each entry in the returned `Vec` matches the input at the same
-    /// index (`Ok(item)` or `Err(per_alias_error)`).
-    fn batch_project_item_writes(
-        &self,
-        mutations: Vec<BatchItemMutation>,
-    ) -> BoxFuture<'_, Result<Metered<BatchItemResults>, GithubError>>;
-
     /// The issue a create left without an answer, if GitHub shows it. 1 REST request (the
     /// newest issues by the signed-in user), plus finding the user's login the first time.
     fn find_created_issue(
@@ -945,54 +698,6 @@ pub trait Github: Send + Sync {
         &self,
         query: IssueCommentsQuery,
     ) -> BoxFuture<'_, Result<Metered<Vec<Comment>>, GithubError>>;
-
-    /// Creates a Project and answers it with its fields and repositories. Not idempotent: a
-    /// second call makes a second Project. [`MUTATION_POINTS`], plus finding the user's and the
-    /// repository's ids the first time.
-    fn create_project(
-        &self,
-        new: NewProject,
-    ) -> BoxFuture<'_, Result<Metered<CreatedProject>, GithubError>>;
-
-    /// Replaces a single-select field's options and answers the field as it is now.
-    /// [`MUTATION_POINTS`].
-    fn set_field_options(
-        &self,
-        change: FieldOptions,
-    ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>>;
-
-    /// Adds a field to a Project and answers it. Not idempotent. [`MUTATION_POINTS`].
-    fn create_field(
-        &self,
-        new: NewField,
-    ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>>;
-
-    /// Sets a Project's readme and answers it as GitHub holds it (empty when cleared).
-    /// [`MUTATION_POINTS`].
-    fn set_project_readme(
-        &self,
-        change: ReadmeChange,
-    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>>;
-
-    /// Links a repository to a Project and answers the repository. [`MUTATION_POINTS`], plus
-    /// finding the repository's id the first time.
-    fn link_repository(
-        &self,
-        link: RepositoryLink,
-    ) -> BoxFuture<'_, Result<Metered<RepoRef>, GithubError>>;
-
-    /// The Project a create left without an answer, if GitHub shows it. 1 GraphQL point.
-    fn find_created_project(
-        &self,
-        query: CreatedProjectQuery,
-    ) -> BoxFuture<'_, Result<Metered<Option<CreatedProject>>, GithubError>>;
-
-    /// A Project's title, fields and repositories as they are now, to look up a field whose
-    /// create lost its answer. `None` when the Project is gone. 1 GraphQL point.
-    fn read_project(
-        &self,
-        project_id: String,
-    ) -> BoxFuture<'_, Result<Metered<Option<RemoteProject>>, GithubError>>;
 
     /// `GET /notifications?all=true&per_page=50&page=N` with `If-None-Match` (Milestone 8).
     /// Returns `304` at 0 cost when unchanged, and always reports `X-Poll-Interval` when present.

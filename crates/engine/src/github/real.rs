@@ -15,14 +15,12 @@
 
 mod actions;
 pub mod auth;
-mod batch;
 mod comment_writes;
 mod files;
 pub(crate) mod issue_fields;
 mod notifications;
 mod planning;
 mod project_copy;
-mod project_writes;
 mod prs;
 mod releases;
 
@@ -34,26 +32,22 @@ use reqwest::header::{self, HeaderMap};
 use serde::Deserialize;
 
 use super::{
-    AvailablePage, AvailableProject, AvailableRepo, BatchIssueMutation, BatchIssueResults,
-    BatchItemMutation, BatchItemResults, BoxFuture, COMMENTS_PER_PAGE, CommentsPage, CommentsQuery,
-    Conditional, CreatedIssueQuery, Github, GithubError, ISSUES_PER_PAGE, IssueAssigneeChange,
-    IssueEdit, IssueLabelChange, IssuePlanningChange, IssuesPage, IssuesQuery, ItemFieldChange,
-    LINKS_PER_PAGE, LinksBatch, LinksBatchItem, LinksPage, LinksQuery, MUTATION_POINTS, Metered,
-    NewIssue, PROJECT_ITEMS_PER_PAGE, ProjectAdd, ProjectItemsPage, ProjectItemsQuery, RateReading,
-    RateResource, Usage, Viewer, links_batch_usage,
+    AvailablePage, AvailableRepo, BatchIssueMutation, BatchIssueResults, BoxFuture,
+    COMMENTS_PER_PAGE, CommentsPage, CommentsQuery, Conditional, CreatedIssueQuery, Github,
+    GithubError, ISSUES_PER_PAGE, IssueAssigneeChange, IssueEdit, IssueLabelChange,
+    IssuePlanningChange, IssuesPage, IssuesQuery, LINKS_PER_PAGE, LinksBatch, LinksBatchItem,
+    LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewIssue, RateReading, RateResource, Usage,
+    Viewer, links_batch_usage,
 };
 use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use super::{CopyAnswer, CopyQuery, CopyableProjects};
 use super::{
-    CreatedProject, CreatedProjectQuery, DeleteRefRequest, FieldOptions, MergePrRequest, NewField,
-    NewPrReview, NewProject, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
-    PullRequestsQuery, ReadmeChange, RepositoryLink, SubmittedPrReview,
+    DeleteRefRequest, MergePrRequest, NewPrReview, PrDetailCollectionPage, PrDetailQuery,
+    PrHeadChecks, PullRequestsPage, PullRequestsQuery, SubmittedPrReview,
 };
 use crate::clock::Timestamp;
 use crate::model::{
-    Assignee, Comment, FieldIteration, FieldOption, IssuePlanning, IssueState, Label, ProjectField,
-    ProjectFieldType, ProjectView, ProjectWorkflow, RemoteIssue, RemoteIssueLinks, RemoteProject,
-    RemoteProjectItem, RepoIssueOptions, RepoRef, ViewLayout, ViewSort,
+    Assignee, Comment, IssueState, Label, RemoteIssue, RemoteIssueLinks, RepoIssueOptions, RepoRef,
 };
 
 use crate::planning::RepoPlanning;
@@ -67,8 +61,6 @@ const USER_AGENT: &str = concat!("pard/", env!("CARGO_PKG_VERSION"));
 pub struct RealGithub {
     http: reqwest::Client,
     token: RwLock<String>,
-    /// Project `node_id` → where its REST items live and which fields to ask for.
-    layouts: Mutex<HashMap<String, ProjectLayout>>,
     /// The latest `x-ratelimit-*` reading of each limit.
     rates: Mutex<BTreeMap<RateResource, RateReading>>,
     /// Repository `owner/name` → its `node_id`, which `createIssue` takes. Found once per run.
@@ -131,7 +123,6 @@ impl RealGithub {
         RealGithub {
             http: reqwest::Client::new(),
             token: RwLock::new(token),
-            layouts: Mutex::new(HashMap::new()),
             rates: Mutex::new(BTreeMap::new()),
             repo_ids: Mutex::new(HashMap::new()),
             repo_options: Mutex::new(HashMap::new()),
@@ -165,77 +156,6 @@ impl RealGithub {
         if let Ok(mut current) = self.token.write() {
             *current = token;
         }
-    }
-
-    fn known_layout(&self, project_id: &str) -> Option<ProjectLayout> {
-        self.layouts.lock().ok()?.get(project_id).cloned()
-    }
-
-    fn remember_layout(&self, project_id: &str, layout: Option<ProjectLayout>) {
-        if let Ok(mut layouts) = self.layouts.lock() {
-            match layout {
-                Some(layout) => layouts.insert(project_id.to_string(), layout),
-                None => layouts.remove(project_id),
-            };
-        }
-    }
-
-    /// The Project's REST path and field ids, from memory or from one GraphQL query.
-    async fn layout(&self, project_id: &str) -> Result<Metered<ProjectLayout>, GithubError> {
-        if let Some(layout) = self.known_layout(project_id) {
-            return Ok(Metered {
-                value: layout,
-                usage: Usage::NONE,
-            });
-        }
-        let answer = self
-            .graphql(PROJECT_QUERY, serde_json::json!({ "id": project_id }))
-            .await?;
-        let layout = read_graphql(&answer, project_id, |body| {
-            parse_project_layout(body, project_id)
-        })?;
-        self.remember_layout(project_id, Some(layout.value.clone()));
-        Ok(layout)
-    }
-
-    /// A conditional `GET` of one of the Project's REST paths, found from its layout (from
-    /// memory, or 1 GraphQL point): `304` is free, `200` costs 1 REST request. When `update_title`
-    /// is true (`GET .../projectsV2/{n}`), a `200` also refreshes the cached layout's `title` from
-    /// the JSON body at no GraphQL cost (api-proof.md, Issue #31).
-    async fn probe_project_path(
-        &self,
-        project_id: &str,
-        path: impl FnOnce(&ProjectLayout) -> String,
-        etag: Option<String>,
-        update_title: bool,
-    ) -> Result<Metered<Conditional<()>>, GithubError> {
-        let mut layout = self.layout(project_id).await?;
-        let answer = self.rest_get(&path(&layout.value), etag.as_deref()).await?;
-        if answer.status == StatusCode::NOT_MODIFIED {
-            return Ok(Metered {
-                value: Conditional::NotModified,
-                usage: layout.usage,
-            });
-        }
-        if !answer.status.is_success() {
-            // The Project may have moved or lost its access: find it again next time.
-            self.remember_layout(project_id, None);
-            return Err(error_for(answer.status, &answer.headers, project_id));
-        }
-        if update_title
-            && let Some(title) = parse_project_probe_title(&answer.body)
-            && title != layout.value.project.title
-        {
-            layout.value.project.title = title;
-            self.remember_layout(project_id, Some(layout.value));
-        }
-        Ok(Metered {
-            value: Conditional::Modified {
-                value: (),
-                etag: header_text(&answer.headers, "etag").map(str::to_string),
-            },
-            usage: layout.usage.plus(Usage::rest(1)),
-        })
     }
 
     fn token(&self) -> String {
@@ -1148,11 +1068,8 @@ fn links_page(repository: LinksRepository) -> LinksPage {
 }
 
 /// What the user can sync: repositories they own, collaborate on or reach through an
-/// organization, most recently pushed first; their Projects and their organizations' Projects,
-/// each with up to 20 linked repositories (the sources picker's plan). The first page was 1 point
-/// without those (measured on 2026-12-10); with them GitHub's formula gives up to 5 (473
-/// connections / 100), not measured live. Later pages stay at 1.
-pub(crate) const AVAILABLE_QUERY: &str = "query($after: String, $first_page: Boolean!) {
+/// organization, most recently pushed first. 1 point a page (measured on 2026-12-10).
+pub(crate) const AVAILABLE_QUERY: &str = "query($after: String) {
   viewer {
     repositories(first: 100, after: $after,
         affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER],
@@ -1160,15 +1077,6 @@ pub(crate) const AVAILABLE_QUERY: &str = "query($after: String, $first_page: Boo
         orderBy: {field: PUSHED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes { nameWithOwner isPrivate isArchived }
-    }
-    login
-    projectsV2(first: 50) @include(if: $first_page) {
-      nodes { id title closed repositories(first: 20) { nodes { nameWithOwner } } }
-    }
-    organizations(first: 20) @include(if: $first_page) {
-      nodes { login projectsV2(first: 20) {
-        nodes { id title closed repositories(first: 20) { nodes { nameWithOwner } } }
-      } }
     }
   }
   rateLimit { cost }
@@ -1184,10 +1092,7 @@ struct AvailableData {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AvailableViewer {
-    login: String,
     repositories: AvailableRepos,
-    projects_v2: Option<ProjectNodes>,
-    organizations: Option<OrgNodes>,
 }
 
 #[derive(Deserialize)]
@@ -1205,81 +1110,9 @@ struct AvailableRepoNode {
     is_archived: bool,
 }
 
-#[derive(Deserialize)]
-struct ProjectNodes {
-    nodes: Vec<Option<ProjectSummary>>,
-}
-
-#[derive(Deserialize)]
-struct ProjectSummary {
-    id: String,
-    title: String,
-    closed: bool,
-    repositories: LinkedRepos,
-}
-
-#[derive(Deserialize)]
-struct LinkedRepos {
-    nodes: Vec<Option<LinkedRepo>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LinkedRepo {
-    name_with_owner: String,
-}
-
-#[derive(Deserialize)]
-struct OrgNodes {
-    nodes: Vec<Option<OrgNode>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OrgNode {
-    login: String,
-    projects_v2: ProjectNodes,
-}
-
 pub(crate) fn parse_available(body: &str) -> Result<Metered<AvailablePage>, GithubError> {
     let data: AvailableData = parse_graphql(body, "the viewer")?;
     let viewer = data.viewer;
-    let summaries = |owner: &str, nodes: ProjectNodes| -> Vec<AvailableProject> {
-        nodes
-            .nodes
-            .into_iter()
-            .flatten()
-            .map(|p| AvailableProject {
-                id: p.id,
-                title: p.title,
-                owner: owner.to_string(),
-                closed: p.closed,
-                repositories: p
-                    .repositories
-                    .nodes
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|r| {
-                        let (owner, name) = r.name_with_owner.split_once('/')?;
-                        Some(RepoRef::new(owner, name))
-                    })
-                    .collect(),
-            })
-            .collect()
-    };
-    let mut projects = viewer
-        .projects_v2
-        .map(|nodes| summaries(&viewer.login, nodes))
-        .unwrap_or_default();
-    for org in viewer
-        .organizations
-        .map(|o| o.nodes)
-        .unwrap_or_default()
-        .into_iter()
-        .flatten()
-    {
-        projects.extend(summaries(&org.login, org.projects_v2));
-    }
     let repos = viewer.repositories;
     Ok(Metered {
         value: AvailablePage {
@@ -1295,7 +1128,6 @@ pub(crate) fn parse_available(body: &str) -> Result<Metered<AvailablePage>, Gith
                     })
                 })
                 .collect(),
-            projects,
             end_cursor: repos
                 .page_info
                 .end_cursor
@@ -1303,291 +1135,6 @@ pub(crate) fn parse_available(body: &str) -> Result<Metered<AvailablePage>, Gith
         },
         usage: Usage::graphql(data.rate_limit.cost),
     })
-}
-
-/// Where a Project's items are read with REST, and the ids of the fields to ask for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProjectLayout {
-    /// `users/{login}/projectsV2/{number}` or `orgs/{login}/projectsV2/{number}`.
-    pub(crate) path: String,
-    pub(crate) field_ids: Vec<u64>,
-    /// The Project's title and own fields, found by the same query.
-    pub(crate) project: RemoteProject,
-}
-
-/// The Project's own fields. The others (title, assignees, labels, milestone, repository and so
-/// on) belong to the issue and come from the issues Reader.
-const PROJECT_FIELD_TYPES: [&str; 5] = ["SINGLE_SELECT", "ITERATION", "TEXT", "NUMBER", "DATE"];
-
-pub(crate) const PROJECT_QUERY: &str = "query($id: ID!) {
-  node(id: $id) {
-    ... on ProjectV2 {
-      number
-      title
-      readme
-      shortDescription
-      owner { __typename ... on User { login } ... on Organization { login } }
-      repositories(first: 100) { nodes { nameWithOwner } }
-      workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }
-      fields(first: 100) {
-        nodes {
-          ... on ProjectV2FieldCommon { id databaseId name dataType }
-          ... on ProjectV2SingleSelectField { options { id name } }
-          ... on ProjectV2IterationField {
-            configuration {
-              iterations { id title startDate duration }
-              completedIterations { id title startDate duration }
-            }
-          }
-        }
-      }
-      views(first: 20) {
-        nodes {
-          id number name layout filter
-          groupByFields(first: 5) { nodes { ... on ProjectV2FieldCommon { name } } }
-          verticalGroupByFields(first: 5) { nodes { ... on ProjectV2FieldCommon { name } } }
-          sortByFields(first: 5) {
-            nodes { direction field { ... on ProjectV2FieldCommon { name } } }
-          }
-        }
-      }
-    }
-  }
-  rateLimit { cost }
-}";
-
-/// The workflows of several Projects at once (Issue #35): `nodes(ids:)` is global by node id,
-/// so one query covers every chosen Project for 1 point (ADR-0004 tier 2).
-pub(crate) const PROJECT_WORKFLOWS_QUERY: &str = "query($ids: [ID!]!) {
-  nodes(ids: $ids) {
-    ... on ProjectV2 {
-      id
-      workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }
-    }
-  }
-  rateLimit { cost }
-}";
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProjectWorkflowsData {
-    nodes: Vec<Option<ProjectWorkflowsNode>>,
-    rate_limit: Option<RateLimitCost>,
-}
-
-#[derive(Deserialize)]
-struct ProjectWorkflowsNode {
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    workflows: Option<ProjectWorkflows>,
-}
-
-/// Reads the answer of [`PROJECT_WORKFLOWS_QUERY`]. A Project GitHub no longer shows answers
-/// `null` with a `NOT_FOUND` error at its path: it is left out, and the others still count.
-pub(crate) fn parse_project_workflows(
-    body: &str,
-) -> Result<Metered<super::ProjectWorkflowsRead>, GithubError> {
-    let answer: GraphqlAnswer<ProjectWorkflowsData> = serde_json::from_str(body)
-        .map_err(|e| GithubError::Unexpected(format!("GraphQL answer: {e}")))?;
-    let errors = answer.errors.unwrap_or_default();
-    if errors
-        .iter()
-        .any(|e| e.kind.as_deref() == Some("RATE_LIMITED"))
-    {
-        return Err(GithubError::RateLimited {
-            retry_after_secs: None,
-            reset_at: None,
-        });
-    }
-    let Some(data) = answer.data else {
-        return Err(GithubError::Unexpected(if errors.is_empty() {
-            "GraphQL answer without data".into()
-        } else {
-            errors
-                .into_iter()
-                .map(|e| e.message)
-                .collect::<Vec<_>>()
-                .join("; ")
-        }));
-    };
-    if let Some(error) = errors
-        .into_iter()
-        .find(|e| e.kind.as_deref() != Some("NOT_FOUND"))
-    {
-        return Err(GithubError::Unexpected(error.message));
-    }
-    let found = data
-        .nodes
-        .into_iter()
-        .flatten()
-        .filter_map(|node| Some((node.id?, workflows(node.workflows))))
-        .collect();
-    Ok(Metered {
-        value: found,
-        usage: Usage::graphql(data.rate_limit.map_or(1, |r| r.cost.max(1))),
-    })
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProjectData {
-    node: Option<ProjectNode>,
-    rate_limit: RateLimitCost,
-}
-
-#[derive(Deserialize)]
-struct ProjectNode {
-    number: Option<u64>,
-    #[serde(default)]
-    title: Option<String>,
-    owner: Option<ProjectOwner>,
-    fields: Option<ProjectFields>,
-    #[serde(default)]
-    repositories: Option<ProjectRepositories>,
-    #[serde(default)]
-    workflows: Option<ProjectWorkflows>,
-    #[serde(default)]
-    readme: Option<String>,
-    #[serde(default, rename = "shortDescription")]
-    short_description: Option<String>,
-    #[serde(default)]
-    views: Option<GqlViews>,
-}
-
-#[derive(Deserialize)]
-struct GqlViews {
-    nodes: Vec<Option<GqlView>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GqlView {
-    id: String,
-    number: u64,
-    name: String,
-    layout: String,
-    #[serde(default)]
-    filter: Option<String>,
-    #[serde(default)]
-    group_by_fields: Option<GqlViewFields>,
-    #[serde(default)]
-    vertical_group_by_fields: Option<GqlViewFields>,
-    #[serde(default)]
-    sort_by_fields: Option<GqlViewSorts>,
-}
-
-#[derive(Deserialize)]
-struct GqlViewFields {
-    nodes: Vec<Option<GqlViewField>>,
-}
-
-#[derive(Deserialize)]
-struct GqlViewField {
-    #[serde(default)]
-    name: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct GqlViewSorts {
-    nodes: Vec<Option<GqlViewSort>>,
-}
-
-#[derive(Deserialize)]
-struct GqlViewSort {
-    direction: String,
-    field: Option<GqlViewField>,
-}
-
-fn view_fields(read: Option<GqlViewFields>) -> Vec<String> {
-    read.map(|f| f.nodes)
-        .unwrap_or_default()
-        .into_iter()
-        .flatten()
-        .filter_map(|f| f.name)
-        .collect()
-}
-
-/// A Project's views in GitHub's order. A layout pard does not know is left out rather than
-/// drawn as something it is not.
-fn views(read: Option<GqlViews>) -> Vec<ProjectView> {
-    read.map(|v| v.nodes)
-        .unwrap_or_default()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| {
-            Some(ProjectView {
-                layout: match v.layout.as_str() {
-                    "BOARD_LAYOUT" => ViewLayout::Board,
-                    "TABLE_LAYOUT" => ViewLayout::Table,
-                    "ROADMAP_LAYOUT" => ViewLayout::Roadmap,
-                    _ => return None,
-                },
-                id: v.id,
-                number: v.number,
-                name: v.name,
-                filter: v.filter.unwrap_or_default(),
-                group_by: view_fields(v.group_by_fields),
-                vertical_group_by: view_fields(v.vertical_group_by_fields),
-                sort_by: v
-                    .sort_by_fields
-                    .map(|s| s.nodes)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|s| {
-                        Some(ViewSort {
-                            field: s.field?.name?,
-                            descending: s.direction == "DESC",
-                        })
-                    })
-                    .collect(),
-            })
-        })
-        .collect()
-}
-
-/// GitHub answers an unset text as `null` or `""`: both are `None`.
-fn text_or_none(text: Option<String>) -> Option<String> {
-    text.filter(|t| !t.is_empty())
-}
-
-#[derive(Deserialize)]
-struct ProjectWorkflows {
-    nodes: Vec<Option<GqlWorkflow>>,
-}
-
-/// A Project's workflows as the model keeps them.
-fn workflows(read: Option<ProjectWorkflows>) -> Vec<ProjectWorkflow> {
-    read.map(|w| w.nodes)
-        .unwrap_or_default()
-        .into_iter()
-        .flatten()
-        .map(|w| ProjectWorkflow {
-            id: w.id,
-            name: w.name,
-            enabled: w.enabled,
-            created_at: w.created_at,
-            updated_at: w.updated_at,
-        })
-        .collect()
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GqlWorkflow {
-    #[serde(default)]
-    id: String,
-    name: String,
-    enabled: bool,
-    #[serde(default)]
-    created_at: String,
-    updated_at: String,
-}
-
-#[derive(Deserialize)]
-struct ProjectRepositories {
-    nodes: Vec<Option<GqlRepoName>>,
 }
 
 #[derive(Deserialize)]
@@ -1602,201 +1149,6 @@ fn repo_ref(name_with_owner: &str) -> Option<RepoRef> {
     (!owner.is_empty() && !name.is_empty()).then(|| RepoRef::new(owner, name))
 }
 
-#[derive(Deserialize)]
-struct ProjectOwner {
-    #[serde(rename = "__typename")]
-    typename: String,
-    login: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ProjectFields {
-    nodes: Vec<GqlField>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GqlField {
-    #[serde(default)]
-    id: Option<String>,
-    database_id: Option<u64>,
-    #[serde(default)]
-    name: Option<String>,
-    data_type: Option<String>,
-    #[serde(default)]
-    options: Option<Vec<GqlOption>>,
-    #[serde(default)]
-    configuration: Option<GqlIterations>,
-}
-
-#[derive(Deserialize)]
-struct GqlOption {
-    id: String,
-    name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GqlIterations {
-    #[serde(default)]
-    iterations: Vec<GqlIteration>,
-    #[serde(default)]
-    completed_iterations: Vec<GqlIteration>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GqlIteration {
-    id: String,
-    title: String,
-    start_date: String,
-    duration: u32,
-}
-
-/// A GraphQL field type as pard knows it; `None` for the issue's own fields.
-fn field_type(data_type: &str) -> Option<ProjectFieldType> {
-    Some(match data_type {
-        "SINGLE_SELECT" => ProjectFieldType::SingleSelect,
-        "ITERATION" => ProjectFieldType::Iteration,
-        "TEXT" => ProjectFieldType::Text,
-        "NUMBER" => ProjectFieldType::Number,
-        "DATE" => ProjectFieldType::Date,
-        _ => return None,
-    })
-}
-
-/// A Project's own field as the domain holds it. Iterations, active and completed, oldest first.
-fn project_field(field: GqlField) -> Option<ProjectField> {
-    let data_type = field_type(field.data_type.as_deref()?)?;
-    let mut iterations: Vec<FieldIteration> = field
-        .configuration
-        .map(|c| {
-            c.completed_iterations
-                .into_iter()
-                .chain(c.iterations)
-                .map(|i| FieldIteration {
-                    id: i.id,
-                    title: i.title,
-                    start_date: i.start_date,
-                    duration: i.duration,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    iterations.sort_by(|a, b| a.start_date.cmp(&b.start_date));
-    Some(ProjectField {
-        id: field.id?,
-        name: field.name.unwrap_or_default(),
-        data_type,
-        options: field
-            .options
-            .unwrap_or_default()
-            .into_iter()
-            .map(|o| FieldOption {
-                id: o.id,
-                name: o.name,
-            })
-            .collect(),
-        iterations,
-    })
-}
-
-pub(crate) fn parse_project_layout(
-    body: &str,
-    project_id: &str,
-) -> Result<Metered<ProjectLayout>, GithubError> {
-    let data: ProjectData = parse_graphql(body, project_id)?;
-    let not_found = || GithubError::NotFound(project_id.to_string());
-    // Not a Project, or not one this token can see.
-    let node = data.node.ok_or_else(not_found)?;
-    let (Some(number), Some(owner)) = (node.number, node.owner) else {
-        return Err(not_found());
-    };
-    let kind = match owner.typename.as_str() {
-        "User" => "users",
-        "Organization" => "orgs",
-        other => {
-            return Err(GithubError::Unexpected(format!(
-                "{project_id} is owned by a {other}"
-            )));
-        }
-    };
-    let login = owner.login.ok_or_else(not_found)?;
-    let own: Vec<GqlField> = node
-        .fields
-        .map(|f| f.nodes)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|f| {
-            f.data_type
-                .as_deref()
-                .is_some_and(|t| PROJECT_FIELD_TYPES.contains(&t))
-        })
-        .collect();
-    let field_ids = own.iter().filter_map(|f| f.database_id).collect();
-    Ok(Metered {
-        value: ProjectLayout {
-            path: format!("{kind}/{login}/projectsV2/{number}"),
-            field_ids,
-            project: RemoteProject {
-                id: project_id.to_string(),
-                title: node.title.unwrap_or_default(),
-                fields: own.into_iter().filter_map(project_field).collect(),
-                repositories: node
-                    .repositories
-                    .map(|r| r.nodes)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|r| repo_ref(&r.name_with_owner))
-                    .collect(),
-                workflows: workflows(node.workflows),
-                url: format!("https://github.com/{kind}/{login}/projects/{number}"),
-                readme: text_or_none(node.readme),
-                short_description: text_or_none(node.short_description),
-                views: views(node.views),
-            },
-        },
-        usage: Usage::graphql(data.rate_limit.cost),
-    })
-}
-
-/// The path and query of one page of a Project's items.
-pub(crate) fn project_items_path(layout: &ProjectLayout, query: &ProjectItemsQuery) -> String {
-    let mut path = format!("{}/items?per_page={PROJECT_ITEMS_PER_PAGE}", layout.path);
-    for id in &layout.field_ids {
-        path.push_str(&format!("&fields[]={id}"));
-    }
-    if let Some(day) = &query.updated_since_day {
-        // `updated:>=YYYY-MM-DD`, percent-encoded.
-        path.push_str(&format!("&q=updated%3A%3E%3D{day}"));
-    }
-    if let Some(after) = &query.after {
-        path.push_str("&after=");
-        path.push_str(after);
-    }
-    path
-}
-
-/// The path of the Project's fields, whose `ETag` follows the fields and their options only.
-pub(crate) fn project_fields_path(layout: &ProjectLayout) -> String {
-    format!("{}/fields", layout.path)
-}
-
-#[derive(Deserialize)]
-struct RestProjectProbe {
-    title: Option<String>,
-}
-
-/// Extracts the Project's `title` from a `200 OK` REST `GET .../{users|orgs}/{owner}/projectsV2/{n}`
-/// body, so a title rename updates the cached Project at zero GraphQL cost.
-pub(crate) fn parse_project_probe_title(body: &str) -> Option<String> {
-    serde_json::from_str::<RestProjectProbe>(body)
-        .ok()?
-        .title
-        .filter(|t| !t.is_empty())
-}
-
 /// The page number of the `Link` header's `rel="last"`, if any.
 pub(crate) fn last_page(link: Option<&str>) -> Option<u32> {
     let last = link?
@@ -1808,267 +1160,6 @@ pub(crate) fn last_page(link: Option<&str>) -> Option<u32> {
         .split('&')
         .find_map(|pair| pair.strip_prefix("page="))
         .and_then(|page| page.parse().ok())
-}
-
-/// The `after` cursor of the `Link` header's next page, as GitHub wrote it (already encoded).
-pub(crate) fn next_after(link: Option<&str>) -> Option<String> {
-    let next = link?
-        .split(',')
-        .find(|part| part.contains("rel=\"next\""))?;
-    let url = next.split(['<', '>']).nth(1)?;
-    let query = url.split_once('?')?.1;
-    query
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("after="))
-        .map(str::to_string)
-}
-
-#[derive(Deserialize)]
-struct RestProjectItem {
-    node_id: String,
-    content_type: Option<String>,
-    content: Option<RestContent>,
-    updated_at: String,
-    #[serde(default)]
-    fields: Vec<RestFieldValue>,
-}
-
-/// An item's `content`. For an issue GitHub sends the whole issue; older answers and drafts may
-/// carry less, so everything but `node_id` is optional.
-#[derive(Deserialize)]
-struct RestContent {
-    node_id: Option<String>,
-    number: Option<u64>,
-    title: Option<String>,
-    body: Option<String>,
-    state: Option<String>,
-    #[serde(default)]
-    labels: Vec<RestLabel>,
-    #[serde(default)]
-    assignees: Vec<RestAssignee>,
-    updated_at: Option<String>,
-    /// `https://api.github.com/repos/{owner}/{name}`.
-    repository_url: Option<String>,
-    /// `https://github.com/{owner}/{name}/issues/{number}`.
-    html_url: Option<String>,
-}
-
-/// `owner/name` from an issue's `repository_url`, else from its `html_url`.
-fn content_repo(content: &RestContent) -> Option<RepoRef> {
-    let from_api = content
-        .repository_url
-        .as_deref()
-        .and_then(|url| url.split_once("/repos/"))
-        .map(|(_, rest)| rest);
-    let from_site = content
-        .html_url
-        .as_deref()
-        .and_then(|url| url.split_once("://"))
-        .and_then(|(_, rest)| rest.split_once('/'))
-        .map(|(_, path)| path);
-    let mut parts = from_api.or(from_site)?.split('/');
-    let (owner, name) = (parts.next()?, parts.next()?);
-    (!owner.is_empty() && !name.is_empty()).then(|| RepoRef::new(owner, name))
-}
-
-/// The issue an item's `content` carries, when it has every field an issue needs.
-fn content_issue(content: RestContent) -> Option<RemoteIssue> {
-    let repo = content_repo(&content)?;
-    Some(RemoteIssue {
-        node_id: content.node_id?,
-        repo,
-        number: content.number?,
-        title: content.title?,
-        body: content.body.unwrap_or_default(),
-        state: issue_state(&content.state?),
-        labels: labels(content.labels),
-        assignees: assignees(content.assignees),
-        updated_at: content.updated_at?,
-        // A Project item's content carries none; the issues Reader brings it.
-        planning: IssuePlanning::default(),
-    })
-}
-
-#[derive(Deserialize)]
-struct RestFieldValue {
-    name: String,
-    data_type: String,
-    value: serde_json::Value,
-}
-
-/// A field's value as text, by its type. Shapes seen on GitHub on 2026-12-10: a single select
-/// is `{name: {raw}}`, an iteration `{title: {raw}}`, text `{raw}`, a number a JSON number and
-/// a date `2026-12-31T00:00:00+00:00`, kept as `2026-12-31`.
-fn field_text(field: &RestFieldValue) -> Option<String> {
-    let raw = |v: &serde_json::Value| v.get("raw")?.as_str().map(str::to_string);
-    let value = &field.value;
-    match field.data_type.as_str() {
-        "single_select" => raw(value.get("name")?),
-        "iteration" => raw(value.get("title")?),
-        "text" => raw(value),
-        "number" => value.as_number().map(number_text),
-        "date" => value.as_str()?.get(..10).map(str::to_string),
-        _ => None,
-    }
-}
-
-/// A Project number field as text: `3`, `2.5`. A whole number never shows `.0`, whether GitHub
-/// sent it as an integer (REST) or a float (GraphQL's `Float`), so both reads agree.
-pub(crate) fn number_text(number: &serde_json::Number) -> String {
-    match number.as_f64() {
-        Some(f) if number.is_f64() && f.fract() == 0.0 && f.abs() < 1e15 => format!("{f:.0}"),
-        _ => number.to_string(),
-    }
-}
-
-/// `updateProjectV2ItemFieldValue` with a single-select option. Sent with [`ITEM_FRAGMENTS`].
-pub(crate) const SET_OPTION_MUTATION: &str =
-    "mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
-  answer: updateProjectV2ItemFieldValue(input: {
-    projectId: $project, itemId: $item, fieldId: $field, value: { singleSelectOptionId: $option }
-  }) { projectV2Item { ...item } }
-}";
-
-/// `clearProjectV2ItemFieldValue`. Sent with [`ITEM_FRAGMENTS`].
-pub(crate) const CLEAR_FIELD_MUTATION: &str = "mutation($project: ID!, $item: ID!, $field: ID!) {
-  answer: clearProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field }) {
-    projectV2Item { ...item }
-  }
-}";
-
-/// The item as both mutations answer it: every field the cache keeps, that is its content's
-/// id, `updatedAt` and the values of the Project's own fields (those the REST read asks for with
-/// `fields[]`). 100 field values cover any Project: GitHub allows 50 fields per Project.
-pub(crate) const ITEM_FRAGMENTS: &str = "fragment item on ProjectV2Item {
-  id updatedAt
-  content { __typename ... on Issue { id } ... on PullRequest { id } }
-  fieldValues(first: 100) { nodes {
-    ... on ProjectV2ItemFieldSingleSelectValue { name field { ...common } }
-    ... on ProjectV2ItemFieldIterationValue { title field { ...common } }
-    ... on ProjectV2ItemFieldTextValue { text field { ...common } }
-    ... on ProjectV2ItemFieldNumberValue { number field { ...common } }
-    ... on ProjectV2ItemFieldDateValue { date field { ...common } }
-  } }
-}
-fragment common on ProjectV2FieldCommon { name dataType }";
-
-/// The mutation for `change`, with its variables.
-pub(crate) fn item_field_mutation(change: &ItemFieldChange) -> (String, serde_json::Value) {
-    let mut variables = serde_json::json!({
-        "project": change.project_id,
-        "item": change.item_id,
-        "field": change.field_id,
-    });
-    let mutation = match &change.option_id {
-        Some(option) => {
-            variables["option"] = serde_json::Value::String(option.clone());
-            SET_OPTION_MUTATION
-        }
-        None => CLEAR_FIELD_MUTATION,
-    };
-    (format!("{mutation}\n{ITEM_FRAGMENTS}"), variables)
-}
-
-#[derive(Deserialize)]
-struct ItemMutationData {
-    answer: Option<ItemMutationAnswer>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ItemMutationAnswer {
-    project_v2_item: Option<GqlItem>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GqlItem {
-    id: String,
-    updated_at: String,
-    content: Option<GqlContent>,
-    field_values: GqlFieldValues,
-}
-
-#[derive(Deserialize)]
-struct GqlContent {
-    #[serde(rename = "__typename")]
-    typename: String,
-    id: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct GqlFieldValues {
-    nodes: Vec<GqlFieldValue>,
-}
-
-/// One field value; the fields not asked for (title, labels, assignees...) come as `{}`.
-#[derive(Deserialize)]
-struct GqlFieldValue {
-    field: Option<GqlFieldName>,
-    name: Option<String>,
-    title: Option<String>,
-    text: Option<String>,
-    number: Option<serde_json::Number>,
-    date: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GqlFieldName {
-    name: String,
-    data_type: String,
-}
-
-/// The item a field mutation answered, with its fields as text by name, like the REST read
-/// (`field_text`): only the Project's own fields, a date as `YYYY-MM-DD`.
-pub(crate) fn parse_item_mutation(
-    body: &str,
-    change: &ItemFieldChange,
-) -> Result<Metered<RemoteProjectItem>, GithubError> {
-    let data: ItemMutationData = parse_graphql(body, &change.item_id)?;
-    let item = data
-        .answer
-        .and_then(|a| a.project_v2_item)
-        .ok_or_else(|| GithubError::Unexpected(format!("{} came back empty", change.item_id)))?;
-    Ok(Metered {
-        value: item_from_gql(item, &change.project_id),
-        usage: Usage::graphql(MUTATION_POINTS),
-    })
-}
-
-/// An item as a GraphQL mutation answered it ([`ITEM_FRAGMENTS`]), with its fields as text by
-/// name like the REST read (`field_text`): only the Project's own fields, a date as `YYYY-MM-DD`.
-fn item_from_gql(item: GqlItem, project_id: &str) -> RemoteProjectItem {
-    let fields = item
-        .field_values
-        .nodes
-        .into_iter()
-        .filter_map(|v| {
-            let field = v.field?;
-            if !PROJECT_FIELD_TYPES.contains(&field.data_type.as_str()) {
-                return None;
-            }
-            let text = match field.data_type.as_str() {
-                "SINGLE_SELECT" => v.name,
-                "ITERATION" => v.title,
-                "TEXT" => v.text,
-                "NUMBER" => v.number.as_ref().map(number_text),
-                "DATE" => v.date.and_then(|d| d.get(..10).map(str::to_string)),
-                _ => None,
-            }?;
-            Some((field.name, text))
-        })
-        .collect();
-    RemoteProjectItem {
-        node_id: item.id,
-        project_id: project_id.to_string(),
-        content_id: item
-            .content
-            .filter(|c| c.typename != "DraftIssue")
-            .and_then(|c| c.id),
-        fields,
-        updated_at: item.updated_at,
-    }
 }
 
 /// An issue as every issue mutation answers it: every column of the cache's `issue` table
@@ -2101,17 +1192,9 @@ pub(crate) const REOPEN_ISSUE_MUTATION: &str = "mutation($id: ID!) {
   answer: reopenIssue(input: { issueId: $id }) { issue { ...issue } }
 }";
 
-/// `createIssue` without `projectV2Ids`. Sent with [`ISSUE_FRAGMENT`].
+/// `createIssue`. Sent with [`ISSUE_FRAGMENT`].
 pub(crate) const CREATE_ISSUE_MUTATION: &str = "mutation($input: CreateIssueInput!) {
   answer: createIssue(input: $input) { issue { ...issue } }
-}";
-
-/// `addProjectV2ItemById`, answering the item like the field mutations. Sent with
-/// [`ITEM_FRAGMENTS`].
-pub(crate) const ADD_ITEM_MUTATION: &str = "mutation($project: ID!, $content: ID!) {
-  answer: addProjectV2ItemById(input: { projectId: $project, contentId: $content }) {
-    item { ...item }
-  }
 }";
 
 /// A repository's `node_id`, for `createIssue`.
@@ -2308,32 +1391,6 @@ pub(crate) fn parse_repo_id(body: &str, what: &str) -> Result<Metered<String>, G
     })
 }
 
-#[derive(Deserialize)]
-struct AddItemData {
-    answer: Option<AddItemAnswer>,
-}
-
-#[derive(Deserialize)]
-struct AddItemAnswer {
-    item: Option<GqlItem>,
-}
-
-/// The item `addProjectV2ItemById` answered, read like the field mutations' (`item_from_gql`).
-pub(crate) fn parse_add_item(
-    body: &str,
-    add: &ProjectAdd,
-) -> Result<Metered<RemoteProjectItem>, GithubError> {
-    let data: AddItemData = parse_graphql(body, &add.content_id)?;
-    let item = data
-        .answer
-        .and_then(|a| a.item)
-        .ok_or_else(|| GithubError::Unexpected(format!("{} came back empty", add.content_id)))?;
-    Ok(Metered {
-        value: item_from_gql(item, &add.project_id),
-        usage: Usage::graphql(MUTATION_POINTS),
-    })
-}
-
 /// The path of the newest issues the user `login` created in `query`'s repository, updated
 /// since the send: one page of 30 is enough for the few issues created in a minute.
 pub(crate) fn created_issues_path(query: &CreatedIssueQuery, login: &str) -> String {
@@ -2371,44 +1428,6 @@ pub(crate) fn find_created(
     };
     let page = parse_issues(body, &query.repo)?;
     Ok(page.issues.into_iter().find(|i| i.node_id == found.node_id))
-}
-
-/// A page's items and the issues their `content` carries.
-pub(crate) type ParsedItems = (Vec<RemoteProjectItem>, Vec<RemoteIssue>);
-
-/// A page of Project items and the issues their `content` carries.
-pub(crate) fn parse_project_items(
-    body: &str,
-    project_id: &str,
-) -> Result<ParsedItems, GithubError> {
-    let rest: Vec<RestProjectItem> = serde_json::from_str(body)
-        .map_err(|e| GithubError::Unexpected(format!("items of {project_id}: {e}")))?;
-    let mut items = Vec::with_capacity(rest.len());
-    let mut issues = Vec::new();
-    for item in rest {
-        let draft = item.content_type.as_deref() == Some("DraftIssue");
-        let is_issue = item.content_type.as_deref() == Some("Issue");
-        let content_id = item
-            .content
-            .as_ref()
-            .and_then(|c| c.node_id.clone())
-            .filter(|_| !draft);
-        if is_issue && let Some(issue) = item.content.and_then(content_issue) {
-            issues.push(issue);
-        }
-        items.push(RemoteProjectItem {
-            node_id: item.node_id,
-            project_id: project_id.to_string(),
-            content_id,
-            fields: item
-                .fields
-                .iter()
-                .filter_map(|f| Some((f.name.clone(), field_text(f)?)))
-                .collect::<BTreeMap<_, _>>(),
-            updated_at: item.updated_at,
-        });
-    }
-    Ok((items, issues))
 }
 
 impl Github for RealGithub {
@@ -2509,8 +1528,9 @@ impl Github for RealGithub {
         after: Option<String>,
     ) -> BoxFuture<'_, Result<Metered<AvailablePage>, GithubError>> {
         Box::pin(async move {
-            let variables = serde_json::json!({ "after": after, "first_page": after.is_none() });
-            let answer = self.graphql(AVAILABLE_QUERY, variables).await?;
+            let answer = self
+                .graphql(AVAILABLE_QUERY, serde_json::json!({ "after": after }))
+                .await?;
             read_graphql(&answer, "the viewer", parse_available)
         })
     }
@@ -2526,67 +1546,6 @@ impl Github for RealGithub {
         query: CopyQuery,
     ) -> BoxFuture<'_, Result<Metered<CopyAnswer>, GithubError>> {
         Box::pin(self.copy_page(query))
-    }
-
-    fn list_project_items(
-        &self,
-        query: ProjectItemsQuery,
-    ) -> BoxFuture<'_, Result<Metered<Conditional<ProjectItemsPage>>, GithubError>> {
-        Box::pin(async move {
-            let layout = self.layout(&query.project_id).await?;
-            let answer = self
-                .rest_get(
-                    &project_items_path(&layout.value, &query),
-                    query.etag.as_deref(),
-                )
-                .await?;
-            if answer.status == StatusCode::NOT_MODIFIED {
-                return Ok(Metered {
-                    value: Conditional::NotModified,
-                    usage: layout.usage,
-                });
-            }
-            if !answer.status.is_success() {
-                // The Project may have moved or lost its access: find it again next time.
-                self.remember_layout(&query.project_id, None);
-                return Err(error_for(answer.status, &answer.headers, &query.project_id));
-            }
-            let (items, issues) = parse_project_items(&answer.body, &query.project_id)?;
-            Ok(Metered {
-                value: Conditional::Modified {
-                    value: ProjectItemsPage {
-                        items,
-                        issues,
-                        end_cursor: next_after(header_text(&answer.headers, "link")),
-                        project: Some(layout.value.project),
-                    },
-                    etag: header_text(&answer.headers, "etag").map(str::to_string),
-                },
-                usage: layout.usage.plus(Usage::rest(1)),
-            })
-        })
-    }
-
-    fn probe_project(
-        &self,
-        project_id: String,
-        etag: Option<String>,
-    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
-        Box::pin(async move {
-            self.probe_project_path(&project_id, |layout| layout.path.clone(), etag, true)
-                .await
-        })
-    }
-
-    fn probe_project_fields(
-        &self,
-        project_id: String,
-        etag: Option<String>,
-    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
-        Box::pin(async move {
-            self.probe_project_path(&project_id, project_fields_path, etag, false)
-                .await
-        })
     }
 
     fn list_issue_links(
@@ -2622,19 +1581,6 @@ impl Github for RealGithub {
             let answer = self.graphql(&query, variables).await?;
             read_graphql(&answer, "the links of the chosen repositories", |body| {
                 parse_links_batch(body, &queries)
-            })
-        })
-    }
-
-    fn set_item_field(
-        &self,
-        change: ItemFieldChange,
-    ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>> {
-        Box::pin(async move {
-            let (query, variables) = item_field_mutation(&change);
-            let answer = self.graphql_write(&query, variables).await?;
-            comment_writes::read_write(&answer, &change.item_id, |body| {
-                parse_item_mutation(body, &change)
             })
         })
     }
@@ -2962,34 +1908,6 @@ impl Github for RealGithub {
         })
     }
 
-    fn add_to_project(
-        &self,
-        add: ProjectAdd,
-    ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>> {
-        Box::pin(async move {
-            let variables = serde_json::json!({
-                "project": add.project_id,
-                "content": add.content_id,
-            });
-            let query = format!("{ADD_ITEM_MUTATION}\n{ITEM_FRAGMENTS}");
-            let answer = self.graphql_write(&query, variables).await?;
-            comment_writes::read_write(&answer, &add.content_id, |body| parse_add_item(body, &add))
-        })
-    }
-
-    fn batch_project_item_writes(
-        &self,
-        mutations: Vec<BatchItemMutation>,
-    ) -> BoxFuture<'_, Result<Metered<BatchItemResults>, GithubError>> {
-        Box::pin(async move {
-            let (query, variables) = batch::build_request(&mutations);
-            let answer = self.graphql_write(&query, variables).await?;
-            comment_writes::read_write(&answer, "project item batch", |body| {
-                batch::parse_response(body, &mutations)
-            })
-        })
-    }
-
     fn find_created_issue(
         &self,
         query: CreatedIssueQuery,
@@ -3071,185 +1989,11 @@ impl Github for RealGithub {
         })
     }
 
-    fn cached_project(&self, project_id: &str) -> Option<RemoteProject> {
-        self.known_layout(project_id).map(|layout| layout.project)
-    }
-
-    fn forget_project(&self, project_id: &str) {
-        self.remember_layout(project_id, None);
-    }
-
-    fn read_project_workflows(
-        &self,
-        project_ids: Vec<String>,
-    ) -> BoxFuture<'_, Result<Metered<super::ProjectWorkflowsRead>, GithubError>> {
-        Box::pin(async move {
-            let answer = self
-                .graphql(
-                    PROJECT_WORKFLOWS_QUERY,
-                    serde_json::json!({ "ids": project_ids }),
-                )
-                .await?;
-            let read = read_graphql(&answer, "the Projects' workflows", parse_project_workflows)?;
-            // The layout kept in memory takes them too: a `304` items read hands it back
-            // (`cached_project`), and must not bring back the workflows it held before.
-            if let Ok(mut layouts) = self.layouts.lock() {
-                for (id, workflows) in &read.value {
-                    if let Some(layout) = layouts.get_mut(id) {
-                        layout.project.workflows.clone_from(workflows);
-                    }
-                }
-            }
-            Ok(read)
-        })
-    }
-
     fn rate_limits(&self) -> Vec<RateReading> {
         self.rates
             .lock()
             .map(|rates| rates.values().copied().collect())
             .unwrap_or_default()
-    }
-
-    fn create_project(
-        &self,
-        new: NewProject,
-    ) -> BoxFuture<'_, Result<Metered<CreatedProject>, GithubError>> {
-        Box::pin(async move {
-            let what = new.repo.full_name();
-            let variables = serde_json::json!({ "owner": new.repo.owner, "name": new.repo.name });
-            let ids = self
-                .graphql(project_writes::OWNER_AND_REPO_QUERY, variables)
-                .await?;
-            let ids = read_graphql(&ids, &what, |body| {
-                project_writes::parse_owner_and_repo(body, &new.repo)
-            })?;
-            let (owner, repo) = &ids.value;
-            let (query, variables) =
-                project_writes::create_project_request(owner, repo, &new.title);
-            let answer = self.graphql_write(&query, variables).await?;
-            let created = comment_writes::read_write(&answer, &new.title, |body| {
-                project_writes::parse_created_project(body, &new.title)
-            })?;
-            Ok(Metered {
-                value: created.value,
-                usage: created.usage.plus(ids.usage),
-            })
-        })
-    }
-
-    fn set_field_options(
-        &self,
-        change: FieldOptions,
-    ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>> {
-        Box::pin(async move {
-            let (query, variables) = project_writes::set_options_request(&change);
-            let answer = self.graphql_write(&query, variables).await?;
-            let field = comment_writes::read_write(&answer, &change.field_id, |body| {
-                project_writes::parse_field(body, &change.field_id)
-            })?;
-            // The items read asks for the fields it knows: find them again.
-            self.remember_layout(&change.project_id, None);
-            Ok(field)
-        })
-    }
-
-    fn create_field(
-        &self,
-        new: NewField,
-    ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>> {
-        Box::pin(async move {
-            let (query, variables) = project_writes::create_field_request(&new);
-            let answer = self.graphql_write(&query, variables).await?;
-            let field = comment_writes::read_write(&answer, &new.name, |body| {
-                project_writes::parse_field(body, &new.name)
-            })?;
-            self.remember_layout(&new.project_id, None);
-            Ok(field)
-        })
-    }
-
-    fn set_project_readme(
-        &self,
-        change: ReadmeChange,
-    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>> {
-        Box::pin(async move {
-            let (query, variables) = project_writes::set_readme_request(&change);
-            let answer = self.graphql_write(&query, variables).await?;
-            let written = comment_writes::read_write(&answer, &change.project_id, |body| {
-                project_writes::parse_set_readme(body, &change.project_id)
-            })?;
-            // The layout kept in memory takes it too: a `304` items read hands it back
-            // (`cached_project`), and must not bring back the readme it held before.
-            if let Ok(mut layouts) = self.layouts.lock()
-                && let Some(layout) = layouts.get_mut(&change.project_id)
-            {
-                layout.project.readme = Some(written.value.clone()).filter(|r| !r.is_empty());
-            }
-            Ok(written)
-        })
-    }
-
-    fn link_repository(
-        &self,
-        link: RepositoryLink,
-    ) -> BoxFuture<'_, Result<Metered<RepoRef>, GithubError>> {
-        Box::pin(async move {
-            let repo_id = self.repo_id(&link.repo).await?;
-            let variables = serde_json::json!({
-                "project": link.project_id,
-                "repo": repo_id.value,
-            });
-            let answer = self
-                .graphql_write(project_writes::LINK_MUTATION, variables)
-                .await?;
-            let linked = comment_writes::read_write(&answer, &link.repo.full_name(), |body| {
-                project_writes::parse_link(body, &link.repo)
-            })?;
-            self.remember_layout(&link.project_id, None);
-            Ok(Metered {
-                value: linked.value,
-                usage: linked.usage.plus(repo_id.usage),
-            })
-        })
-    }
-
-    fn find_created_project(
-        &self,
-        query: CreatedProjectQuery,
-    ) -> BoxFuture<'_, Result<Metered<Option<CreatedProject>>, GithubError>> {
-        Box::pin(async move {
-            let request = format!(
-                "{}\n{}\n{}",
-                project_writes::NEWEST_PROJECTS_QUERY,
-                project_writes::PROJECT_FRAGMENT,
-                project_writes::FIELD_FRAGMENT
-            );
-            let answer = self.graphql(&request, serde_json::json!({})).await?;
-            read_graphql(&answer, &query.title, |body| {
-                project_writes::parse_newest_projects(body, &query)
-            })
-        })
-    }
-
-    fn read_project(
-        &self,
-        project_id: String,
-    ) -> BoxFuture<'_, Result<Metered<Option<RemoteProject>>, GithubError>> {
-        Box::pin(async move {
-            let request = format!(
-                "{}\n{}\n{}",
-                project_writes::READ_PROJECT_QUERY,
-                project_writes::PROJECT_FRAGMENT,
-                project_writes::FIELD_FRAGMENT
-            );
-            let answer = self
-                .graphql(&request, serde_json::json!({ "id": project_id }))
-                .await?;
-            read_graphql(&answer, &project_id, |body| {
-                project_writes::parse_read_project(body, &project_id)
-            })
-        })
     }
 
     fn list_notifications(
@@ -3558,6 +2302,7 @@ impl Github for RealGithub {
 mod tests {
     use super::*;
     use crate::github::NewIssuePicks;
+    use crate::model::IssuePlanning;
     use reqwest::header::HeaderValue;
 
     fn repo() -> RepoRef {
@@ -3995,515 +2740,13 @@ mod tests {
         assert_eq!(answer.usage, Usage::NONE);
     }
 
-    /// Trimmed from GitHub's answer for the test Project on 2026-12-10, with the field names,
-    /// options and iterations the query asks for.
-    const LAYOUT: &str = r#"{"data":{"node":{"number":1,"title":"teste marco 0",
-          "owner":{"__typename":"User","login":"kuxyy"},
-          "repositories":{"nodes":[{"nameWithOwner":"kuxyy/pard"},null,{"nameWithOwner":"kuxyy/site"}]},
-          "workflows":{"nodes":[
-            {"id":"PWF_6","name":"Item added to project","enabled":true,
-             "createdAt":"2026-12-08T18:13:24Z","updatedAt":"2026-12-08T18:13:24Z"},
-            null,
-            {"id":"PWF_7","name":"Auto-add to project","enabled":false,
-             "createdAt":"2026-12-12T00:54:20Z","updatedAt":"2026-12-12T00:54:20Z"}]},
-          "fields":{"nodes":[
-            {"id":"F_title","databaseId":457776128,"name":"Title","dataType":"TITLE"},
-            {"id":"F_status","databaseId":457776130,"name":"Status","dataType":"SINGLE_SELECT",
-             "options":[{"id":"f75ad846","name":"Todo"},{"id":"47fc9ee4","name":"In Progress"},
-                        {"id":"98236657","name":"Done"}]},
-            {"id":"F_repo","databaseId":457776134,"name":"Repository","dataType":"REPOSITORY"},
-            {"id":"F_prio","databaseId":457776142,"name":"Prioridade","dataType":"SINGLE_SELECT",
-             "options":[{"id":"o1","name":"Urgente"},{"id":"o2","name":"Baixa"}]},
-            {"id":"F_cycle","databaseId":457776151,"name":"Ciclo","dataType":"ITERATION",
-             "configuration":{
-               "iterations":[{"id":"c3","title":"Ciclo 3","startDate":"2026-12-21","duration":7},
-                             {"id":"c2","title":"Ciclo 2","startDate":"2026-12-14","duration":7}],
-               "completedIterations":[{"id":"c1","title":"Ciclo 1","startDate":"2026-12-07","duration":7}]}},
-            {},
-            {"id":"F_est","databaseId":457776160,"name":"Estimate","dataType":"NUMBER"}]}},
-          "rateLimit":{"cost":1}}}"#;
-
-    /// ADR-0011 decision 6: the layout query brings the Project's workflows at no extra
-    /// cost (api-proof.md › Auto-add).
-    #[test]
-    fn a_project_layout_carries_the_workflows() {
-        let project = parse_project_layout(LAYOUT, "PVT_1").unwrap().value.project;
-        assert_eq!(
-            project.workflows,
-            [
-                ProjectWorkflow {
-                    id: "PWF_6".into(),
-                    name: "Item added to project".into(),
-                    enabled: true,
-                    created_at: "2026-12-08T18:13:24Z".into(),
-                    updated_at: "2026-12-08T18:13:24Z".into(),
-                },
-                ProjectWorkflow {
-                    id: "PWF_7".into(),
-                    name: "Auto-add to project".into(),
-                    enabled: false,
-                    created_at: "2026-12-12T00:54:20Z".into(),
-                    updated_at: "2026-12-12T00:54:20Z".into(),
-                },
-            ]
-        );
-        assert_eq!(
-            project
-                .enabled_workflow(crate::model::ITEM_ADDED_WORKFLOW)
-                .map(|w| w.id.as_str()),
-            Some("PWF_6")
-        );
-        assert_eq!(
-            project.enabled_workflow(crate::model::AUTO_ADD_WORKFLOW),
-            None
-        );
-        assert!(
-            PROJECT_QUERY
-                .contains("workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }")
-        );
-    }
-
-    /// Issue #35: one `nodes(ids:)` query brings every chosen Project's workflows for 1 point;
-    /// a Project GitHub no longer shows is left out without failing the others.
-    #[test]
-    fn the_workflows_of_several_projects_come_in_one_point() {
-        let body = r#"{"data":{"nodes":[
-            {"id":"PVT_1","workflows":{"nodes":[
-              {"id":"PWF_6","name":"Item added to project","enabled":false,
-               "createdAt":"2026-12-08T18:13:24Z","updatedAt":"2026-12-13T09:00:00Z"}]}},
-            null,
-            {"id":"PVT_3","workflows":{"nodes":[]}}],
-          "rateLimit":{"cost":1}},
-          "errors":[{"type":"NOT_FOUND","path":["nodes",1],
-            "message":"Could not resolve to a node with the global id of 'PVT_2'."}]}"#;
-        let read = parse_project_workflows(body).unwrap();
-        assert_eq!(read.usage, Usage::graphql(1));
-        assert_eq!(
-            read.value,
-            [
-                (
-                    "PVT_1".to_string(),
-                    vec![ProjectWorkflow {
-                        id: "PWF_6".into(),
-                        name: "Item added to project".into(),
-                        enabled: false,
-                        created_at: "2026-12-08T18:13:24Z".into(),
-                        updated_at: "2026-12-13T09:00:00Z".into(),
-                    }]
-                ),
-                ("PVT_3".to_string(), Vec::new()),
-            ]
-        );
-        assert!(PROJECT_WORKFLOWS_QUERY.contains("nodes(ids: $ids)"));
-        assert!(
-            PROJECT_WORKFLOWS_QUERY
-                .contains("workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }")
-        );
-        let limited = r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"limit"}]}"#;
-        assert!(matches!(
-            parse_project_workflows(limited),
-            Err(GithubError::RateLimited { .. })
-        ));
-    }
-
-    /// Issue #35: the workflows just read replace those of the layout kept in memory, so a
-    /// later `304` items read (`cached_project`) never brings back the older ones.
-    #[tokio::test]
-    async fn read_workflows_replace_those_of_the_remembered_layout() {
-        let github = RealGithub::new("test".into());
-        let layout = parse_project_layout(LAYOUT, "PVT_1").unwrap().value;
-        github.remember_layout("PVT_1", Some(layout));
-        let body = r#"{"data":{"nodes":[{"id":"PVT_1","workflows":{"nodes":[
-              {"id":"PWF_6","name":"Item added to project","enabled":false,
-               "createdAt":"2026-12-08T18:13:24Z","updatedAt":"2026-12-13T09:00:00Z"}]}}],
-          "rateLimit":{"cost":1}}}"#;
-        *github.script.lock().unwrap() = Some(Script {
-            answers: [body.to_string()].into_iter().collect(),
-            asked: Vec::new(),
-        });
-
-        let read = github
-            .read_project_workflows(vec!["PVT_1".into()])
-            .await
-            .unwrap();
-
-        assert_eq!(read.usage, Usage::graphql(1));
-        let asked = github
-            .script
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .asked
-            .clone();
-        assert_eq!(asked, [serde_json::json!({ "ids": ["PVT_1"] })]);
-        let cached = github.cached_project("PVT_1").unwrap();
-        assert_eq!(cached.workflows, read.value[0].1);
-        assert_eq!(
-            cached.enabled_workflow(crate::model::ITEM_ADDED_WORKFLOW),
-            None
-        );
-    }
-
-    /// ADR-0011 decision 9: the readme, the short description and the views, in GitHub's order.
-    #[test]
-    fn a_project_layout_carries_the_readme_and_the_views() {
-        let body = r##"{"data":{"node":{"number":1,"title":"t","readme":"# Overview",
-              "shortDescription":"","owner":{"__typename":"User","login":"kuxyy"},
-              "views":{"nodes":[
-                {"id":"PVTV_1","number":1,"name":"Board","layout":"BOARD_LAYOUT","filter":"is:open",
-                 "groupByFields":{"nodes":[]},
-                 "verticalGroupByFields":{"nodes":[{"name":"Status"}]},
-                 "sortByFields":{"nodes":[{"direction":"DESC","field":{"name":"Priority"}},
-                                          {"direction":"ASC","field":{"name":"Title"}}]}},
-                null,
-                {"id":"PVTV_2","number":2,"name":"Table","layout":"TABLE_LAYOUT","filter":null,
-                 "groupByFields":{"nodes":[{"name":"Cycle"}]},
-                 "verticalGroupByFields":{"nodes":[]},"sortByFields":{"nodes":[]}},
-                {"id":"PVTV_3","number":3,"name":"Road","layout":"ROADMAP_LAYOUT","filter":""}
-              ]}},
-            "rateLimit":{"cost":1}}}"##;
-
-        let project = parse_project_layout(body, "PVT_1").unwrap().value.project;
-
-        assert_eq!(project.readme.as_deref(), Some("# Overview"));
-        assert_eq!(project.short_description, None, "empty is unset");
-        let [board, table, road] = &project.views[..] else {
-            panic!("{:?}", project.views);
-        };
-        assert_eq!(board.layout, ViewLayout::Board);
-        assert_eq!(board.filter, "is:open");
-        assert_eq!(board.vertical_group_by, ["Status"]);
-        assert_eq!(
-            board.sort_by,
-            [
-                ViewSort {
-                    field: "Priority".into(),
-                    descending: true
-                },
-                ViewSort {
-                    field: "Title".into(),
-                    descending: false
-                },
-            ]
-        );
-        assert_eq!((table.number, table.layout), (2, ViewLayout::Table));
-        assert_eq!(table.group_by, ["Cycle"]);
-        assert_eq!(table.filter, "");
-        assert_eq!(
-            (road.name.as_str(), road.layout),
-            ("Road", ViewLayout::Roadmap)
-        );
-        assert!(PROJECT_QUERY.contains("views(first: 20)"));
-        assert!(PROJECT_QUERY.contains("readme"));
-        assert!(PROJECT_QUERY.contains("shortDescription"));
-    }
-
-    /// The readme GitHub answered replaces the remembered layout's, so a later `304` items read
-    /// (`cached_project`) never brings back the older one.
-    #[tokio::test]
-    async fn a_written_readme_replaces_that_of_the_remembered_layout() {
-        let github = RealGithub::new("test".into());
-        let layout = parse_project_layout(LAYOUT, "PVT_1").unwrap().value;
-        github.remember_layout("PVT_1", Some(layout));
-        let body = r##"{"data":{"answer":{"projectV2":{"readme":"# New"}}}}"##;
-        *github.script.lock().unwrap() = Some(Script {
-            answers: [body.to_string()].into_iter().collect(),
-            asked: Vec::new(),
-        });
-
-        let written = github
-            .set_project_readme(ReadmeChange {
-                project_id: "PVT_1".into(),
-                readme: "# New".into(),
-            })
-            .await
-            .unwrap();
-
-        assert_eq!(written.value, "# New");
-        let asked = github
-            .script
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .asked
-            .clone();
-        assert_eq!(
-            asked,
-            [serde_json::json!({ "project": "PVT_1", "readme": "# New" })]
-        );
-        let cached = github.cached_project("PVT_1").unwrap();
-        assert_eq!(cached.readme.as_deref(), Some("# New"));
-    }
-
-    #[test]
-    fn a_project_layout_keeps_only_the_projects_own_fields() {
-        let layout = parse_project_layout(LAYOUT, "PVT_1").unwrap();
-        assert_eq!(layout.usage, Usage::graphql(1));
-        assert_eq!(layout.value.path, "users/kuxyy/projectsV2/1");
-        assert_eq!(
-            layout.value.project.url, "https://github.com/users/kuxyy/projects/1",
-            "its page, where its Workflows page hangs"
-        );
-        assert_eq!(
-            layout.value.field_ids,
-            [457776130, 457776142, 457776151, 457776160]
-        );
-        let body = LAYOUT;
-        let org = body.replace("\"User\"", "\"Organization\"");
-        let org_layout = parse_project_layout(&org, "PVT_1").unwrap().value;
-        assert_eq!(org_layout.path, "orgs/kuxyy/projectsV2/1");
-        assert_eq!(
-            org_layout.project.url,
-            "https://github.com/orgs/kuxyy/projects/1"
-        );
-        let missing = r#"{"data":{"node":null,"rateLimit":{"cost":1}}}"#;
-        assert_eq!(
-            parse_project_layout(missing, "PVT_1").unwrap_err(),
-            GithubError::NotFound("PVT_1".into())
-        );
-    }
-
-    #[test]
-    fn a_project_layout_carries_the_linked_repositories() {
-        let project = parse_project_layout(LAYOUT, "PVT_1").unwrap().value.project;
-        assert_eq!(
-            project.repositories,
-            [RepoRef::new("kuxyy", "pard"), RepoRef::new("kuxyy", "site")]
-        );
-        assert!(PROJECT_QUERY.contains("repositories(first: 100) { nodes { nameWithOwner } }"));
-    }
-
-    #[test]
-    fn a_project_layout_carries_the_title_and_the_fields_in_project_order() {
-        let project = parse_project_layout(LAYOUT, "PVT_1").unwrap().value.project;
-        assert_eq!(project.id, "PVT_1");
-        assert_eq!(project.title, "teste marco 0");
-        let fields: Vec<(&str, &str, ProjectFieldType)> = project
-            .fields
-            .iter()
-            .map(|f| (f.id.as_str(), f.name.as_str(), f.data_type))
-            .collect();
-        assert_eq!(
-            fields,
-            [
-                ("F_status", "Status", ProjectFieldType::SingleSelect),
-                ("F_prio", "Prioridade", ProjectFieldType::SingleSelect),
-                ("F_cycle", "Ciclo", ProjectFieldType::Iteration),
-                ("F_est", "Estimate", ProjectFieldType::Number),
-            ]
-        );
-        let options: Vec<&str> = project.fields[0]
-            .options
-            .iter()
-            .map(|o| o.name.as_str())
-            .collect();
-        assert_eq!(options, ["Todo", "In Progress", "Done"]);
-        assert_eq!(
-            project.fields[2].iterations,
-            [
-                FieldIteration {
-                    id: "c1".into(),
-                    title: "Ciclo 1".into(),
-                    start_date: "2026-12-07".into(),
-                    duration: 7
-                },
-                FieldIteration {
-                    id: "c2".into(),
-                    title: "Ciclo 2".into(),
-                    start_date: "2026-12-14".into(),
-                    duration: 7
-                },
-                FieldIteration {
-                    id: "c3".into(),
-                    title: "Ciclo 3".into(),
-                    start_date: "2026-12-21".into(),
-                    duration: 7
-                },
-            ],
-            "completed and active, oldest first"
-        );
-        assert!(PROJECT_QUERY.contains("options { id name }"));
-        assert!(PROJECT_QUERY.contains("completedIterations"));
-    }
-
-    #[test]
-    fn the_project_fields_path_sits_under_the_project() {
-        let layout = ProjectLayout {
-            path: "orgs/acme/projectsV2/7".into(),
-            field_ids: vec![1],
-            project: RemoteProject {
-                id: "PVT_7".into(),
-                title: String::new(),
-                fields: vec![],
-                repositories: vec![],
-                workflows: vec![],
-                url: String::new(),
-                readme: None,
-                short_description: None,
-                views: vec![],
-            },
-        };
-        assert_eq!(
-            project_fields_path(&layout),
-            "orgs/acme/projectsV2/7/fields"
-        );
-    }
-
-    #[test]
-    fn the_project_items_path_asks_for_the_fields_the_day_and_the_cursor() {
-        let layout = ProjectLayout {
-            path: "users/kuxyy/projectsV2/1".into(),
-            field_ids: vec![1, 2],
-            project: RemoteProject {
-                id: "PVT_1".into(),
-                title: String::new(),
-                fields: vec![],
-                repositories: vec![],
-                workflows: vec![],
-                url: String::new(),
-                readme: None,
-                short_description: None,
-                views: vec![],
-            },
-        };
-        let query = ProjectItemsQuery {
-            project_id: "PVT_1".into(),
-            updated_since_day: Some("2026-12-10".into()),
-            after: Some("Y3Vy%3D".into()),
-            etag: None,
-        };
-        assert_eq!(
-            project_items_path(&layout, &query),
-            "users/kuxyy/projectsV2/1/items?per_page=100&fields[]=1&fields[]=2&q=updated%3A%3E%3D2026-12-10&after=Y3Vy%3D"
-        );
-    }
-
-    /// The `Link` header GitHub sent for the test Project on 2026-12-10.
-    #[test]
-    fn the_next_cursor_comes_from_the_link_header() {
-        let link = r#"<https://api.github.com/user/108819606/projectsV2/1/items?per_page=2&fields%5B%5D=457776130&after=Y3Vyc29yOnYyOpKqMDAwMDAwMDAuNc4T5mTT>; rel="next""#;
-        assert_eq!(
-            next_after(Some(link)).as_deref(),
-            Some("Y3Vyc29yOnYyOpKqMDAwMDAwMDAuNc4T5mTT")
-        );
-        // From page 2 on, `prev` comes first.
-        let middle = r#"<https://api.github.com/user/1/projectsV2/1/items?before=B1>; rel="prev", <https://api.github.com/user/1/projectsV2/1/items?after=A2>; rel="next""#;
-        assert_eq!(next_after(Some(middle)).as_deref(), Some("A2"));
-        let prev_only =
-            r#"<https://api.github.com/user/1/projectsV2/1/items?before=abc>; rel="prev""#;
-        assert_eq!(next_after(Some(prev_only)), None);
-        assert_eq!(next_after(None), None);
-    }
-
-    /// Field shapes from GitHub on 2026-12-10, trimmed.
-    #[test]
-    fn project_item_fields_become_text() {
-        let body = r#"[
-          {"node_id":"PVTI_1","content_type":"Issue","content":{"node_id":"I_1"},
-           "updated_at":"2026-12-10T03:34:21Z","fields":[
-             {"id":457776130,"name":"Status","data_type":"single_select",
-              "value":{"color":"YELLOW","id":"47fc9ee4","name":{"html":"In Progress","raw":"In Progress"}}},
-             {"id":457776151,"name":"Ciclo","data_type":"iteration",
-              "value":{"duration":7,"start_date":"2026-12-07","title":{"html":"Ciclo 1","raw":"Ciclo 1"}}},
-             {"id":3,"name":"Notes","data_type":"text","value":{"html":"hello","raw":"hello"}},
-             {"id":4,"name":"Estimate","data_type":"number","value":3.5},
-             {"id":5,"name":"Due","data_type":"date","value":"2026-12-31T00:00:00+00:00"},
-             {"id":457776142,"name":"Prioridade","data_type":"single_select","value":null}]},
-          {"node_id":"PVTI_2","content_type":"DraftIssue","content":{"node_id":"DI_2"},
-           "updated_at":"2026-12-09T00:00:00Z","fields":[]}
-        ]"#;
-        let (items, issues) = parse_project_items(body, "PVT_1").unwrap();
-        assert_eq!(issues, [], "content with only a node_id carries no issue");
-        let fields: Vec<(&str, &str)> = items[0]
-            .fields
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect();
-        assert_eq!(
-            fields,
-            [
-                ("Ciclo", "Ciclo 1"),
-                ("Due", "2026-12-31"),
-                ("Estimate", "3.5"),
-                ("Notes", "hello"),
-                ("Status", "In Progress"),
-            ]
-        );
-        assert_eq!(items[0].content_id.as_deref(), Some("I_1"));
-        assert_eq!(items[0].project_id, "PVT_1");
-        assert_eq!(items[1].content_id, None, "a draft has no issue");
-    }
-
-    /// An item's `content` as GitHub sends it for an issue (REST `projectsV2/{n}/items`),
-    /// trimmed: the issue may be in a repository the user did not choose.
-    #[test]
-    fn an_issue_items_content_becomes_an_issue() {
-        let body = r#"[
-          {"node_id":"PVTI_1","content_type":"Issue","updated_at":"2026-12-10T03:34:21Z",
-           "content":{"node_id":"I_9","number":12,"title":"Elsewhere","body":null,"state":"closed",
-             "labels":[{"name":"bug","color":"d73a4a"}],
-             "assignees":[{"login":"kuxyy","avatar_url":"https://a/u/1"}],
-             "updated_at":"2026-12-10T03:00:00Z",
-             "repository_url":"https://api.github.com/repos/acme/other",
-             "html_url":"https://github.com/acme/other/issues/12"},
-           "fields":[]},
-          {"node_id":"PVTI_2","content_type":"Issue","updated_at":"2026-12-10T03:34:21Z",
-           "content":{"node_id":"I_10","number":3,"title":"Only a site link","state":"open",
-             "updated_at":"2026-12-10T03:00:00Z",
-             "html_url":"https://github.com/acme/web/issues/3"},
-           "fields":[]},
-          {"node_id":"PVTI_3","content_type":"Issue","updated_at":"2026-12-10T03:34:21Z",
-           "content":{"node_id":"I_11","title":"No number"},"fields":[]},
-          {"node_id":"PVTI_4","content_type":"PullRequest","updated_at":"2026-12-10T03:34:21Z",
-           "content":{"node_id":"PR_1","number":4,"title":"A PR","state":"open",
-             "updated_at":"2026-12-10T03:00:00Z",
-             "repository_url":"https://api.github.com/repos/acme/other"},"fields":[]}
-        ]"#;
-        let (items, issues) = parse_project_items(body, "PVT_1").unwrap();
-        assert_eq!(items.len(), 4);
-        assert_eq!(items[2].content_id.as_deref(), Some("I_11"));
-        assert_eq!(
-            issues[0],
-            RemoteIssue {
-                node_id: "I_9".into(),
-                repo: RepoRef::new("acme", "other"),
-                number: 12,
-                title: "Elsewhere".into(),
-                body: String::new(),
-                state: IssueState::Closed,
-                labels: vec![Label {
-                    name: "bug".into(),
-                    color: "d73a4a".into()
-                }],
-                assignees: vec![Assignee {
-                    login: "kuxyy".into(),
-                    avatar_url: "https://a/u/1".into()
-                }],
-                updated_at: "2026-12-10T03:00:00Z".into(),
-                planning: IssuePlanning::default(),
-            }
-        );
-        assert_eq!(issues[1].repo, RepoRef::new("acme", "web"), "from html_url");
-        assert_eq!(
-            issues.len(),
-            2,
-            "partial content and pull requests carry no issue"
-        );
-    }
-
-    /// Trimmed from GitHub's answer on 2026-12-10, with an organization added.
+    /// Trimmed from GitHub's answer on 2026-12-10.
     #[test]
     fn what_the_user_can_sync_comes_with_owners_and_the_next_cursor() {
-        let body = r#"{"data":{"viewer":{"login":"kuxyy",
+        let body = r#"{"data":{"viewer":{
           "repositories":{"pageInfo":{"hasNextPage":true,"endCursor":"R1"},"nodes":[
             {"nameWithOwner":"kuxyy/pard","isPrivate":true,"isArchived":false},
-            {"nameWithOwner":"acme/old","isPrivate":false,"isArchived":true}]},
-          "projectsV2":{"nodes":[{"id":"PVT_1","title":"teste marco 0","closed":false,
-            "repositories":{"nodes":[{"nameWithOwner":"kuxyy/pard"},null]}}]},
-          "organizations":{"nodes":[{"login":"acme","projectsV2":{"nodes":[
-            {"id":"PVT_9","title":"Roadmap","closed":true,"repositories":{"nodes":[]}}]}}]}},
+            {"nameWithOwner":"acme/old","isPrivate":false,"isArchived":true}]}},
           "rateLimit":{"cost":1}}}"#;
         let page = parse_available(body).unwrap();
         assert_eq!(page.usage, Usage::graphql(1));
@@ -4516,27 +2759,22 @@ mod tests {
                 archived: true,
             }
         );
-        assert_eq!(
-            page.value
-                .projects
-                .iter()
-                .map(|p| (p.owner.as_str(), p.title.as_str()))
-                .collect::<Vec<_>>(),
-            [("kuxyy", "teste marco 0"), ("acme", "Roadmap")]
-        );
-        assert_eq!(
-            page.value.projects[0].repositories,
-            [RepoRef::new("kuxyy", "pard")]
-        );
-        assert!(page.value.projects[1].repositories.is_empty());
-        assert!(AVAILABLE_QUERY.contains("repositories(first: 20) { nodes { nameWithOwner } }"));
-
-        // Later pages carry no Projects.
-        let later = r#"{"data":{"viewer":{"login":"kuxyy",
+        let last = r#"{"data":{"viewer":{
           "repositories":{"pageInfo":{"hasNextPage":false,"endCursor":"R2"},"nodes":[]}},
           "rateLimit":{"cost":1}}}"#;
-        let later = parse_available(later).unwrap().value;
-        assert_eq!((later.projects.len(), later.end_cursor), (0, None));
+        assert_eq!(parse_available(last).unwrap().value.end_cursor, None);
+    }
+
+    /// The picker lists repositories only: a Project is never asked for, so no read of the
+    /// account's Projects can spend points or need a scope.
+    #[test]
+    fn the_picker_asks_for_repositories_and_nothing_else() {
+        assert!(AVAILABLE_QUERY.contains("repositories("));
+        assert!(!AVAILABLE_QUERY.contains("projectsV2"), "{AVAILABLE_QUERY}");
+        assert!(
+            !AVAILABLE_QUERY.contains("organizations"),
+            "{AVAILABLE_QUERY}"
+        );
     }
 
     #[test]
@@ -4591,91 +2829,6 @@ mod tests {
             error_for(StatusCode::UNPROCESSABLE_ENTITY, &none, "PVTI_1"),
             GithubError::Unexpected(_)
         ));
-    }
-
-    #[test]
-    fn a_whole_number_reads_the_same_from_rest_and_graphql() {
-        let number = |json: &str| number_text(&serde_json::from_str(json).unwrap());
-        assert_eq!(number("3"), "3");
-        assert_eq!(number("3.0"), "3");
-        assert_eq!(number("2.5"), "2.5");
-        assert_eq!(number("-1"), "-1");
-    }
-
-    fn change(option: Option<&str>) -> ItemFieldChange {
-        ItemFieldChange {
-            project_id: "PVT_test_1".into(),
-            item_id: "PVTI_1".into(),
-            field_id: "PVTSSF_priority".into(),
-            option_id: option.map(str::to_string),
-        }
-    }
-
-    #[test]
-    fn a_field_mutation_sets_an_option_or_clears_the_field() {
-        let (query, variables) = item_field_mutation(&change(Some("79628723")));
-        assert!(query.contains("updateProjectV2ItemFieldValue"));
-        assert!(query.contains("singleSelectOptionId: $option"));
-        assert!(query.contains("fragment item on ProjectV2Item"));
-        assert_eq!(variables["option"], "79628723");
-        assert_eq!(variables["item"], "PVTI_1");
-
-        let (query, variables) = item_field_mutation(&change(None));
-        assert!(query.contains("clearProjectV2ItemFieldValue"));
-        assert!(!query.contains("$option"));
-        assert_eq!(variables.get("option"), None);
-    }
-
-    /// The answer's shape, trimmed from `scripts/proof/set_item_field.rs` on the test Project.
-    #[test]
-    fn a_field_mutation_answers_the_item_with_the_projects_own_fields() {
-        let body = r#"{"data":{"answer":{"projectV2Item":{
-          "id":"PVTI_1","updatedAt":"2026-12-10T15:00:01Z",
-          "content":{"__typename":"Issue","id":"I_kwDOQ"},
-          "fieldValues":{"nodes":[
-            {"text":"Issue 1","field":{"name":"Title","dataType":"TITLE"}},
-            {},
-            {"name":"In Progress","field":{"name":"Status","dataType":"SINGLE_SELECT"}},
-            {"name":"Alta","field":{"name":"Prioridade","dataType":"SINGLE_SELECT"}},
-            {"title":"Ciclo 1","field":{"name":"Ciclo","dataType":"ITERATION"}},
-            {"text":"a note","field":{"name":"Notes","dataType":"TEXT"}},
-            {"number":3.0,"field":{"name":"Estimate","dataType":"NUMBER"}},
-            {"date":"2026-12-31","field":{"name":"Due","dataType":"DATE"}}
-          ]}}}}}"#;
-        let item = parse_item_mutation(body, &change(Some("x"))).unwrap();
-        assert_eq!(item.usage, Usage::graphql(MUTATION_POINTS));
-        let item = item.value;
-        assert_eq!(item.node_id, "PVTI_1");
-        assert_eq!(item.project_id, "PVT_test_1");
-        assert_eq!(item.content_id.as_deref(), Some("I_kwDOQ"));
-        assert_eq!(item.updated_at, "2026-12-10T15:00:01Z");
-        let fields: Vec<(&str, &str)> = item
-            .fields
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect();
-        assert_eq!(
-            fields,
-            [
-                ("Ciclo", "Ciclo 1"),
-                ("Due", "2026-12-31"),
-                ("Estimate", "3"),
-                ("Notes", "a note"),
-                ("Prioridade", "Alta"),
-                ("Status", "In Progress"),
-            ],
-            "the title and other issue fields are left out, as in the REST read"
-        );
-    }
-
-    #[test]
-    fn a_refused_field_mutation_says_why() {
-        let body = r#"{"data":{"answer":null},"errors":[{"type":"FORBIDDEN",
-          "message":"Resource not accessible by integration"}]}"#;
-        assert_eq!(
-            parse_item_mutation(body, &change(None)).unwrap_err(),
-            GithubError::Unexpected("Resource not accessible by integration".into())
-        );
     }
 
     fn issue_answer(name: &str) -> String {
@@ -4760,7 +2913,7 @@ mod tests {
     }
 
     #[test]
-    fn a_create_names_no_project() {
+    fn a_create_sends_the_repository_title_and_body() {
         let (query, vars) = create_issue_mutation(
             "R_1",
             &NewIssue {
@@ -4771,29 +2924,11 @@ mod tests {
             },
             &[],
         );
-        // api-proof.md › Issue writes: with projectV2Ids the item is added later, unseen.
-        assert!(!query.contains("projectV2Ids"));
+        assert!(query.contains("createIssue"));
         assert_eq!(
             vars,
             serde_json::json!({ "input": { "repositoryId": "R_1", "title": "T", "body": "B" } })
         );
-    }
-
-    #[test]
-    fn an_added_item_is_read_like_a_field_change() {
-        let body = r#"{"data":{"answer":{"item":{
-            "id":"PVTI_9","updatedAt":"2026-12-11T10:00:00Z",
-            "content":{"__typename":"Issue","id":"I_7"},
-            "fieldValues":{"nodes":[]}
-        }}}}"#;
-        let add = ProjectAdd {
-            project_id: "PVT_1".into(),
-            content_id: "I_7".into(),
-        };
-        let item = parse_add_item(body, &add).unwrap().value;
-        assert_eq!(item.node_id, "PVTI_9");
-        assert_eq!(item.project_id, "PVT_1");
-        assert_eq!(item.content_id.as_deref(), Some("I_7"));
     }
 
     #[test]
@@ -4842,17 +2977,5 @@ mod tests {
             found(listed("Crash", "", "2026-12-11T10:00:04Z", true)),
             None
         );
-    }
-
-    #[test]
-    fn project_probe_title_is_extracted_from_rest_body() {
-        assert_eq!(
-            parse_project_probe_title(r#"{"title":"Roadmap 2027","updated_at":"2026-12-13Z"}"#)
-                .as_deref(),
-            Some("Roadmap 2027")
-        );
-        assert_eq!(parse_project_probe_title(r#"{"title":""}"#), None);
-        assert_eq!(parse_project_probe_title(r#"{}"#), None);
-        assert_eq!(parse_project_probe_title("not json"), None);
     }
 }
