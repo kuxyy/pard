@@ -2,6 +2,7 @@ import "./ProjectEditor.css";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { commands, type LabelView, type ProjectIconView } from "../ipc/bindings.ts";
+import { CloseIcon } from "../icons/NavIcons.tsx";
 import { ProjectIcon } from "../icons/ProjectIcons.tsx";
 import { PROJECT_ICONS } from "../icons/project-icons.ts";
 import { chips, pressed } from "../shortcuts/registry.ts";
@@ -270,7 +271,7 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
                               aria-label={`Remove label ${label} from ${repo}`}
                               onClick={() => edit(removeLabel(draft, repo, label))}
                             >
-                              ×
+                              <CloseIcon />
                             </button>
                           </span>
                         ))}
@@ -398,23 +399,28 @@ function trap(e: KeyboardEvent, dialog: HTMLElement | null) {
 function useKnownLabels(issues: readonly Issue[], draft: Draft) {
   const [fetched, setFetched] = useState<ReadonlyMap<string, readonly LabelView[]>>(new Map());
   const asked = useRef(new Set<string>());
+  // An answer is kept while the editor is on screen, also when more repositories were narrowed
+  // after it was asked for: the repositories it names are not asked again.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const narrowedRepos = draft.repos.filter((repo) => Array.isArray(draft.picks[repo])).join("\n");
   useEffect(() => {
     const repos = narrowedRepos === "" ? [] : narrowedRepos.split("\n").filter((repo) => !asked.current.has(repo));
     if (repos.length === 0) return;
     for (const repo of repos) asked.current.add(repo);
-    let active = true;
     commands.repoIssueOptions(repos).then(
       (results) => {
-        if (active) setFetched((now) => new Map([...now, ...results.map((r) => [r.repo, r.labels] as const)]));
+        if (mounted.current) setFetched((now) => new Map([...now, ...results.map((r) => [r.repo, r.labels] as const)]));
       },
       () => {
         for (const repo of repos) asked.current.delete(repo);
       },
     );
-    return () => {
-      active = false;
-    };
   }, [narrowedRepos]);
   return useMemo(() => {
     const labels = (repo: string): LabelView[] => {

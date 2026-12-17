@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
-import { ProjectIcon } from "../icons/ProjectIcons.tsx";
+import { ProjectIcon, UnfiledIcon } from "../icons/ProjectIcons.tsx";
 import { pressed } from "../shortcuts/registry.ts";
 import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.tsx";
 import { menuAt } from "./context-menu.ts";
@@ -72,13 +72,16 @@ export function SidebarProjects({
     const next = upper ? id : (ids[ids.indexOf(id) + 1] ?? null);
     setBefore(next);
   };
+  const endDrag = () => {
+    setDragging(null);
+    setBefore(undefined);
+  };
   const finishDrag = () => {
     if (dragging !== null && before !== undefined) {
       const order = dropOrder(ids, dragging, before);
       if (order !== null) onReorder(order);
     }
-    setDragging(null);
-    setBefore(undefined);
+    endDrag();
   };
 
   const entry = (of: Scope, name: string, icon: React.ReactNode, extra?: React.ReactNode, project?: PardProject) => {
@@ -116,7 +119,8 @@ export function SidebarProjects({
                     setDragging(project.id);
                   },
                   onDragOver: (e: DragEvent<HTMLElement>) => onDragOver(e, project.id),
-                  onDragEnd: finishDrag,
+                  // Only a drop saves; a drag cancelled with Esc, or let go outside the list, just ends.
+                  onDragEnd: endDrag,
                   onDrop: (e: DragEvent<HTMLElement>) => {
                     e.preventDefault();
                     finishDrag();
@@ -181,7 +185,7 @@ export function SidebarProjects({
             entry(
               UNFILED,
               UNFILED_TITLE,
-              <ProjectIcon icon="Cube" className="muted" />,
+              <UnfiledIcon className="muted" />,
               unfiled > 0 ? <span className="sidebar-count">{unfiled}</span> : undefined,
             )}
         </div>

@@ -79,3 +79,9 @@ export function scopeFor(
 
   return isUnfiled(issue, projects, repos) ? UNFILED : ALL_ISSUES;
 }
+
+/** What the list says when the scope holds no issue. */
+export function emptyScopeText(scope: Scope): string {
+  if (scope.kind === "all") return "The chosen repositories have no issues yet.";
+  return scope.kind === "unfiled" ? "Every issue is in a project." : "No issue in this project yet.";
+}

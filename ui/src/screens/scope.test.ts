@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   ALL_ISSUES,
+  emptyScopeText,
   openScope,
   scopeFor,
   scopeIssues,
@@ -115,4 +116,10 @@ test("the repositories of a scope: a project's sources, or every chosen reposito
   assert.deepEqual(scopeRepos(ALL_ISSUES, [several], REPOS), REPOS);
   assert.deepEqual(scopeRepos(UNFILED, [several], REPOS), REPOS);
   assert.deepEqual(scopeRepos({ kind: "project", id: "gone" }, [several], REPOS), REPOS);
+});
+
+test("an empty scope says so in the words of the sidebar, never 'scope'", () => {
+  assert.equal(emptyScopeText({ kind: "all" }), "The chosen repositories have no issues yet.");
+  assert.equal(emptyScopeText({ kind: "project", id: "pp_1" }), "No issue in this project yet.");
+  assert.equal(emptyScopeText(UNFILED), "Every issue is in a project.");
 });

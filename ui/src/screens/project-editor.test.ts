@@ -206,3 +206,17 @@ test("a mode or a removal on what is not there or not narrowed changes nothing",
   assert.equal(removeLabel(draft, "acme/web", "ui"), draft);
   assert.equal(removeLabel(draft, "acme/docs", "ui"), draft);
 });
+
+test("a source spelled differently from Sources checks the line and survives Save, in the spelling of Sources", () => {
+  const draft = startDraft(held({ repo: "Acme/API", label: null }, { repo: "ACME/web", label: "ui" }), CHOSEN);
+  assert.deepEqual(draft.unchosen, []);
+  assert.deepEqual(draft.picks, { "acme/api": null, "acme/web": ["ui"] });
+  assert.deepEqual(draftSources(draft), [
+    { repo: "acme/api", label: null },
+    { repo: "acme/web", label: "ui" },
+  ]);
+  assert.equal(isDirty(draft, draft), false);
+  // The same repository spelled two ways is still one line.
+  const twice = startDraft(held({ repo: "Acme/API", label: "a" }, { repo: "acme/api", label: "b" }), CHOSEN);
+  assert.deepEqual(twice.picks, { "acme/api": ["a", "b"] });
+});

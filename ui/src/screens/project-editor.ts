@@ -32,9 +32,11 @@ export function startDraft(project: PardProject | null, chosen: readonly string[
   if (project === null) return { name: "", icon: "Cube", repos: chosen, unchosen: [], picks: {} };
   const picks: Record<string, readonly string[] | null> = {};
   for (const source of project.sources) {
-    const before = picks[source.repo];
-    if (source.label === null || before === null) picks[source.repo] = null;
-    else picks[source.repo] = [...(before ?? []), source.label];
+    // A chosen repository takes the spelling of Sources, which is what its line shows.
+    const repo = chosen.find((c) => same(c, source.repo)) ?? source.repo;
+    const before = picks[repo];
+    if (source.label === null || before === null) picks[repo] = null;
+    else picks[repo] = [...(before ?? []), source.label];
   }
   const unchosen = Object.keys(picks).filter((repo) => !chosen.some((c) => same(c, repo)));
   return { name: project.name, icon: project.icon, repos: [...chosen, ...unchosen], unchosen, picks };

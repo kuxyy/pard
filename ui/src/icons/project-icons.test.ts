@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { PROJECT_ICON_PATHS, PROJECT_ICONS } from "./project-icons.ts";
+import { PROJECT_ICON_PATHS, PROJECT_ICONS, UNFILED_ICON_PATHS } from "./project-icons.ts";
 
 // The icons the engine knows (`ProjectIcon::ALL` in crates/engine/src/pard_projects.rs).
 const ENGINE_ICONS = ["Cube", "Rocket", "Bolt", "Bug", "Book", "Globe", "Terminal", "Palette", "Wrench", "Flask", "Star", "Heart"];
@@ -19,4 +19,11 @@ test("each icon has real path data, and no two are the same drawing", () => {
     drawings.add(paths.join("|"));
   }
   assert.equal(drawings.size, ENGINE_ICONS.length);
+});
+
+test("Not in a project has a drawing of its own, apart from the twelve (and so from the cube)", () => {
+  assert.ok(UNFILED_ICON_PATHS.length > 0);
+  for (const d of UNFILED_ICON_PATHS) assert.match(d, /^[Mm][\d\s.,a-zA-Z-]+$/);
+  const own = UNFILED_ICON_PATHS.join("|");
+  for (const icon of PROJECT_ICONS) assert.notEqual(PROJECT_ICON_PATHS[icon].join("|"), own, `same as ${icon}`);
 });

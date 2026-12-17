@@ -2,9 +2,18 @@
 // `currentColor`.
 
 import type { ProjectIconView } from "../ipc/bindings.ts";
-import { PROJECT_ICON_PATHS } from "./project-icons.ts";
+import { PROJECT_ICON_PATHS, UNFILED_ICON_PATHS } from "./project-icons.ts";
 
 export function ProjectIcon({ icon, className }: { icon: ProjectIconView; className?: string }) {
+  return <Drawing paths={PROJECT_ICON_PATHS[icon]} {...(className === undefined ? {} : { className })} />;
+}
+
+/** The drawing of "Not in a project". */
+export function UnfiledIcon({ className }: { className?: string }) {
+  return <Drawing paths={UNFILED_ICON_PATHS} {...(className === undefined ? {} : { className })} />;
+}
+
+function Drawing({ paths, className }: { paths: readonly string[]; className?: string }) {
   return (
     <svg
       className={className ? `project-icon ${className}` : "project-icon"}
@@ -18,7 +27,7 @@ export function ProjectIcon({ icon, className }: { icon: ProjectIconView; classN
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      {PROJECT_ICON_PATHS[icon].map((d) => (
+      {paths.map((d) => (
         <path key={d} d={d} />
       ))}
     </svg>

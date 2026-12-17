@@ -21,7 +21,7 @@ import {
 import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
-import { scopeKey, scopeRepos, type Scope } from "./scope.ts";
+import { emptyScopeText, scopeKey, scopeRepos, type Scope } from "./scope.ts";
 import type { PardProject } from "./project-sources.ts";
 import { initialReadRunning } from "./initial-read.ts";
 import { InitialRead } from "./InitialRead.tsx";
@@ -529,11 +529,7 @@ export function Main({
             ) : (
               <EmptyState
                 title="No issues"
-                text={
-                  scope.kind === "all"
-                    ? "The chosen repositories have no issues yet."
-                    : "No issue falls in this scope yet."
-                }
+                text={emptyScopeText(scope)}
               >
                 <Tooltip label="Choose sources" keys={chips("app.sources")}>
                   {(trigger) => (

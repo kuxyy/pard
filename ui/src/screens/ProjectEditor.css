@@ -168,8 +168,6 @@
   border-radius: var(--radius-full);
   background: transparent;
   color: var(--text-muted);
-  font-size: var(--type-ui-size);
-  line-height: var(--type-glyph-line);
   cursor: pointer;
 }
 
