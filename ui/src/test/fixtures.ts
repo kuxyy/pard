@@ -2,11 +2,12 @@
 
 import type {
   CheckContextView_Serialize,
+  StatusCategoryView,
   MappedPriorityOptionView,
   MappedStatusOptionView,
   ProjectFieldView,
 } from "../ipc/bindings.ts";
-import { NO_PLANNING, type Comment, type Issue, type Project, type ProjectItem, type PullRequest } from "../store/store.ts";
+import { EMPTY_STORE, NO_PLANNING, type Comment, type Issue, type Project, type ProjectItem, type PullRequest, type RepoMilestone, type RepoPlanning } from "../store/store.ts";
 
 /** Issue `number` of kuxyy/pard, open, with nothing set. */
 export function issue(number: number, extra: Partial<Issue> = {}): Issue {
@@ -224,5 +225,104 @@ export function failedCheck(head_oid: string, overrides: Partial<CheckContextVie
     started_at: "2026-12-12T11:21:35Z",
     completed_at: "2026-12-12T11:30:00Z",
     ...overrides,
+  };
+}
+
+
+/** GitHub's statuses, in its order, as a repository with statuses on offers them. */
+export const GITHUB_STATUSES: readonly [string, StatusCategoryView][] = [
+  ["Backlog", "Backlog"],
+  ["Todo", "Planned"],
+  ["In progress", "Started"],
+  ["In review", "Started"],
+  ["Done", "Completed"],
+  ["Not planned", "NotPlanned"],
+];
+
+/**
+ * What `repo` offers to plan with: GitHub's statuses unless told otherwise, and the owner's
+ * Priority and Effort options (`null`: the owner has no such field).
+ */
+export function repoPlanning(
+  repo: string,
+  options: {
+    statuses?: readonly [string, StatusCategoryView][];
+    priority?: readonly string[] | null;
+    effort?: readonly string[] | null;
+  } = {},
+): RepoPlanning {
+  const field = (name: string, names: readonly string[] | null | undefined) =>
+    names === null || names === undefined
+      ? null
+      : { id: `F_${repo}_${name}`, options: names.map((n, at) => ({ id: `${repo}_${name}_${at}`, name: n, color: "" })) };
+  return {
+    repo,
+    statuses: (options.statuses ?? GITHUB_STATUSES).map(([name, category], at) => ({
+      id: `IS_${repo}_${at}`,
+      name,
+      category,
+    })),
+    priority: field("priority", options.priority === undefined ? ["Urgent", "High", "Medium", "Low"] : options.priority),
+    effort: field("effort", options.effort === undefined ? ["S", "M", "L"] : options.effort),
+  };
+}
+
+/** An open (or `state`) milestone of `repo`, due `due` (`2026-12-20`) or with no date. */
+export function milestone(
+  repo: string,
+  number: number,
+  title: string,
+  due: string | null = null,
+  state = "open",
+): RepoMilestone {
+  return {
+    node_id: `MI_${repo}_${number}`,
+    repo,
+    number,
+    title,
+    description: "",
+    state,
+    due_on: due === null ? null : `${due}T00:00:00Z`,
+    open_issues: 0,
+    closed_issues: 0,
+    updated_at: "2026-12-09T00:00:00Z",
+  };
+}
+
+/** Issue `number` of kuxyy/pard with its own planning: `status` as `[name, category]`. */
+export function planned(
+  number: number,
+  planning: {
+    status?: readonly [string, StatusCategoryView] | null;
+    priority?: string | null;
+    effort?: string | null;
+    milestone?: readonly [number, string] | null;
+  },
+  extra: Partial<Issue> = {},
+): Issue {
+  const { status = null, priority = null, effort = null, milestone = null } = planning;
+  return issue(number, {
+    state: status !== null && ["Completed", "NotPlanned", "Duplicate"].includes(status[1]) ? "Closed" : "Open",
+    planning: {
+      status: status === null ? null : { name: status[0], category: status[1] },
+      priority,
+      effort,
+      milestone: milestone === null ? null : { number: milestone[0], title: milestone[1] },
+    },
+    ...extra,
+  });
+}
+
+/** A store holding these issues, planning and milestones. */
+export function planningStore(
+  issues: readonly Issue[],
+  plannings: readonly RepoPlanning[],
+  milestones: readonly RepoMilestone[] = [],
+) {
+  return {
+    ...EMPTY_STORE,
+    issues: new Map(issues.map((i) => [i.node_id, i])),
+    planning: new Map(plannings.map((p) => [p.repo, p])),
+    milestones: new Map(milestones.map((m) => [m.node_id, m])),
   };
 }
