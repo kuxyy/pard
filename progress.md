@@ -12,17 +12,18 @@ Milestones 1 to 4 and 6 are done. Milestones 5 and 7 to 10 are implemented and w
 
 ## In progress
 
-The integration branch is `kuxyy/project-scope-2`, local only. It holds the Sources redesign and the icons and selection work from `main`. Three branches started from it:
+The integration branch is `kuxyy/project-scope-2`, local only. It holds the Sources redesign and the icons and selection work from `main`. Branches that started from it:
 
 | Branch | Slice |
 |---|---|
 | `kuxyy/planning-engine` | 1. Planning in the engine |
-| `kuxyy/pard-projects` | 2. Projects in the engine |
-| `kuxyy/pr-state` | 3. Pull request state, and centered text in pills |
+| `kuxyy/project-screens` | 4, first half. Sidebar, project editor, Sources as a list of repositories |
+
+Merged: slice 2 (projects in the engine) and slice 3 (pull request state, centered pills).
 
 ## Next step
 
-Audit and merge the three slices, then slice 4 (screens).
+Audit and merge these two, then the other half of slice 4: status, priority, cycle and new issue on the native planning.
 
 ## Waiting for the owner
 

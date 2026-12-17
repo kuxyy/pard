@@ -19,7 +19,8 @@ The engine spawns no task of its own. `src-tauri` calls `advance` in a loop, sle
 
 ```rust
 impl Engine {
-    pub fn open(cfg: Config, deps: Deps) -> Result<Engine, OpenError>;    // Deps { github, clock, ids }
+    pub fn open(cfg: Config, deps: Deps) -> Result<Engine, OpenError>;    // Deps { github, clock }
+    pub fn with_ids(self, ids: Arc<dyn IdGenerator>) -> Self;             // tests; random ids by default
     pub fn snapshot(&self) -> Result<Snapshot, ReadError>;
     pub fn fetch(&self, req: Fetch) -> Result<Fetched, ReadError>;        // ids, large content, full-text search
     pub fn execute(&self, action: Action) -> Result<ActionId, ActionError>;

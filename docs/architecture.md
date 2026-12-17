@@ -54,6 +54,8 @@ crates/engine/src/
   sync/        Scheduler, Budget, Readers
   send/        Sender: Mutation -> GitHub call -> settle
   github/      trait Github; real (reqwest, graphql_client) and fake
+  pard_projects.rs  pard projects in state.db: rules, order, tombstones
+  ids.rs       IdGenerator, the only place that creates ids
   local/       the rest of state.db: preferences, snooze, drafts, themes
   mapping.rs   which Project fields play status, priority and cycle (leaves in milestone 12)
   db/          connection setup, one writer thread per file, migrations
@@ -99,6 +101,7 @@ Full-text search with FTS5 over titles, bodies, comments and documents.
 - `draft` (text being edited for an issue, comment or document, with the source `sha`)
 - `source` (chosen repositories and Projects, with each Project's title)
 - `project_mapping` (per Project, which fields play status, priority and cycle; leaves in milestone 12)
+- `pard_project`, `pard_project_source` and `pard_project_order` ([ADR-0013](adr/0013-pard-projects-group-issues.md)): each project has its own `updated_at`, a deleted one stays with `deleted_at` so a later sync can tell, and the order has its own date
 - `preference` (intervals, saved views, active theme, fonts, priority icon style)
 - `theme` (themes created or imported by the user)
 
