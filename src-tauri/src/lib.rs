@@ -7,6 +7,7 @@ mod comments;
 mod inbox;
 mod keychain;
 mod links;
+mod planning;
 mod projects;
 mod prs;
 mod releases;
@@ -136,6 +137,8 @@ pub enum Entity {
     ActionsTransitions,
     /// Pull requests read or updated, or whose checks, reviews or comments changed.
     PullRequests,
+    /// What repositories offer to plan with, by `owner/name`.
+    Planning,
 }
 
 impl Entity {
@@ -157,6 +160,7 @@ impl Entity {
             engine::Entity::ActionsCommands => Entity::ActionsCommands,
             engine::Entity::ActionsTransitions => Entity::ActionsTransitions,
             engine::Entity::PullRequests => Entity::PullRequests,
+            engine::Entity::Planning => Entity::Planning,
         }
     }
 
@@ -178,6 +182,7 @@ impl Entity {
             Entity::ActionsCommands => engine::Entity::ActionsCommands,
             Entity::ActionsTransitions => engine::Entity::ActionsTransitions,
             Entity::PullRequests => engine::Entity::PullRequests,
+            Entity::Planning => engine::Entity::Planning,
         }
     }
 }
@@ -337,6 +342,8 @@ pub struct IssueView {
     pub sub_issues: Vec<String>,
     /// `node_id`s.
     pub blocked_by: Vec<String>,
+    /// Its status, priority, effort and milestone (ADR-0012).
+    pub planning: planning::IssuePlanningView,
     /// The latest change made in pard to its title, body or state, or its creation, while it is
     /// not settled, or the last one GitHub refused.
     pub write: Option<ItemWriteView>,
@@ -796,6 +803,8 @@ pub struct SnapshotView {
     pub actions_transitions: Vec<actions::ActionsRunTransitionView>,
     /// The chosen repositories' pull request summaries, closed and merged ones included.
     pub pull_requests: Vec<prs::PullRequestSummaryView>,
+    /// What each chosen repository offers to plan with, by `owner/name`.
+    pub planning: Vec<planning::RepoPlanningView>,
 }
 
 impl SnapshotView {
@@ -833,6 +842,7 @@ impl SnapshotView {
                     updated_at: i.updated_at,
                     sub_issues: i.sub_issues,
                     blocked_by: i.blocked_by,
+                    planning: i.planning.into(),
                     write: i.write.map(ItemWriteView::from_engine),
                 })
                 .collect(),
@@ -900,6 +910,7 @@ impl SnapshotView {
                 .into_iter()
                 .map(actions::ActionsRunTransitionView::from_engine)
                 .collect(),
+            planning: snapshot.planning.into_iter().map(Into::into).collect(),
             pull_requests: snapshot
                 .pull_requests
                 .into_iter()
@@ -1453,6 +1464,8 @@ async fn create_issue(
     repo: String,
     title: String,
     body: String,
+    planning: planning::NewIssuePlanningView,
+    labels: Vec<String>,
     project: Option<NewIssueProjectView>,
     replaces: Option<String>,
 ) -> Result<(), String> {
@@ -1467,6 +1480,8 @@ async fn create_issue(
             repo: RepoRef::new(owner, name),
             title,
             body,
+            planning: planning.into(),
+            labels,
             project: project.map(|p| engine::NewIssueProject {
                 project_id: p.project_id,
                 status: p.status_option_id,
@@ -1490,6 +1505,9 @@ pub struct RefusedCreateView {
     pub project_id: Option<String>,
     pub status_option_id: Option<String>,
     pub priority_option_id: Option<String>,
+    /// What was picked for its own planning, and its labels.
+    pub planning: planning::NewIssuePlanningView,
+    pub labels: Vec<String>,
     /// GitHub's reason.
     pub reason: String,
 }
@@ -1504,6 +1522,8 @@ impl From<engine::RefusedCreate> for RefusedCreateView {
             project_id: project.as_ref().map(|p| p.project_id.clone()),
             status_option_id: project.as_ref().and_then(|p| p.status.clone()),
             priority_option_id: project.and_then(|p| p.priority),
+            planning: r.planning.into(),
+            labels: r.labels,
             reason: r.reason,
         }
     }
@@ -1664,6 +1684,7 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             set_issue_field,
             edit_issue,
             set_issue_state,
+            planning::set_issue_planning,
             change_issue_labels,
             change_issue_assignees,
             repo_issue_options,
@@ -1910,6 +1931,10 @@ mod tests {
             updated_at: "2026-12-09T00:00:00Z".into(),
             sub_issues: vec![format!("I_{}", n + 1)],
             blocked_by: vec![],
+            planning: engine::planning::IssuePlanning {
+                priority: Some("High".into()),
+                ..Default::default()
+            },
             write: None,
         }
     }
@@ -2067,6 +2092,16 @@ mod tests {
                 updated_at: "2026-12-09T11:00:00Z".into(),
             }],
             comment_writes: Default::default(),
+            planning: vec![engine::planning::RepoPlanning {
+                repo: RepoRef::new("kuxyy", "pard"),
+                statuses: vec![engine::planning::StatusOption {
+                    id: "IS_kgAC".into(),
+                    name: "Backlog".into(),
+                    category: engine::planning::StatusCategory::Backlog,
+                }],
+                priority: None,
+                effort: None,
+            }],
             ..engine::Snapshot::default()
         });
         let json = serde_json::to_value(&view).unwrap();
@@ -2088,6 +2123,12 @@ mod tests {
                     "updated_at": "2026-12-09T00:00:00Z",
                     "sub_issues": ["I_8"],
                     "blocked_by": [],
+                    "planning": {
+                        "status": null,
+                        "priority": "High",
+                        "effort": null,
+                        "milestone": null,
+                    },
                     "write": null,
                 }],
                 "project_items": [{
@@ -2201,6 +2242,12 @@ mod tests {
                 "tags": [],
                 "milestones": [],
                 "pull_requests": [],
+                "planning": [{
+                    "repo": "kuxyy/pard",
+                    "statuses": [{"id": "IS_kgAC", "name": "Backlog", "category": "Backlog"}],
+                    "priority": null,
+                    "effort": null,
+                }],
             })
         );
     }
@@ -2248,6 +2295,12 @@ mod tests {
                 status: Some("O_Todo".into()),
                 priority: None,
             }),
+            planning: engine::NewIssuePlanning {
+                status: Some("In progress".into()),
+                effort: Some("Small".into()),
+                ..Default::default()
+            },
+            labels: vec!["bug".into()],
             reason: "Issues are disabled".into(),
         });
         assert_eq!(
@@ -2259,6 +2312,12 @@ mod tests {
                 project_id: Some("P".into()),
                 status_option_id: Some("O_Todo".into()),
                 priority_option_id: None,
+                planning: planning::NewIssuePlanningView {
+                    status: Some("In progress".into()),
+                    effort: Some("Small".into()),
+                    ..Default::default()
+                },
+                labels: vec!["bug".into()],
                 reason: "Issues are disabled".into(),
             }
         );
@@ -2353,7 +2412,7 @@ mod tests {
 
     /// Every IPC entity, in declaration order. `listed_at` fails to compile when a variant is
     /// added without being listed here.
-    const ALL_ENTITIES: [Entity; 16] = [
+    const ALL_ENTITIES: [Entity; 17] = [
         Entity::Issues,
         Entity::ProjectItems,
         Entity::Links,
@@ -2370,6 +2429,7 @@ mod tests {
         Entity::ActionsCommands,
         Entity::ActionsTransitions,
         Entity::PullRequests,
+        Entity::Planning,
     ];
 
     fn listed_at(entity: Entity) -> usize {
@@ -2390,6 +2450,7 @@ mod tests {
             Entity::ActionsCommands => 13,
             Entity::ActionsTransitions => 14,
             Entity::PullRequests => 15,
+            Entity::Planning => 16,
         }
     }
 
