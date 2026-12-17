@@ -16,19 +16,18 @@ The integration branch is `kuxyy/project-scope-2`, local only. It holds the Sour
 
 | Branch | Slice |
 |---|---|
-| `kuxyy/project-copy` | 5, second half. The screen that copies planning from a GitHub Project |
 | `kuxyy/projects-removal` | 6. GitHub Projects leave the code |
 
-Merged: slices 1 (planning in the engine), 2 (projects in the engine), 3 (pull request state, centered pills), 4 (every screen), 7 (project sync) and the engine of 5 (the copy).
+Merged: slices 1 (planning in the engine), 2 (projects in the engine), 3 (pull request state, centered pills), 4 (every screen), 5 (the copy from a GitHub Project) and 7 (project sync).
 
 ## Next step
 
-Audit and merge these. After that an architecture review, the new sign-in screen (`kuxyy/login-page`), and the pull request (the owner authorized its merge once green, 2026-12-17).
+Audit and merge it. After that an architecture review, the new sign-in screen (`kuxyy/login-page`), and the pull request (the owner authorized its merge once green, 2026-12-17).
 
 ## Waiting for the owner
 
 - A look at the projects, planning, Sources, the sidebar and the light themes in `tauri dev`.
-- The copy from a real GitHub Project: its queries pass GitHub's schema check, but no token with `read:project` was at hand to see a real answer.
+- Running the copy for real: its preview was proven on a real Project ([api-proof.md](docs/api-proof.md#copy-from-a-github-project)), the write was not.
 - A week of daily use of the board and the Inbox, and the live checks of pull requests, Actions and releases.
 
 ## Notes for the next session
