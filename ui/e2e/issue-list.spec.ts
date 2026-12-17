@@ -4,27 +4,25 @@ import {
   calls,
   EMPTY_SNAPSHOT,
   issueView,
-  itemView,
+  milestoneView,
   mockIpc,
   openAllIssues,
-  projectView,
+  PARD_PLANNING,
+  plannedView,
+  planningView,
   snap,
-  ROADMAP,
 } from "./tauri-mock.ts";
 import { expectOptions, pickOption } from "./select.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
-/** The chosen Projects as `sources` answers them: ids with the titles they were chosen with. */
-const chosen = (ids: string[]) => ids.map((id) => ({ id, title: id === "PVT_roadmap" ? "Roadmap" : "" }));
-
-/** Signed in with kuxyy/pard and the Projects given, with `snapshot` answering `snapshot`. */
-function withSnapshot(page: Page, snapshot: unknown, projects: string[] = ["PVT_roadmap"]) {
+/** Signed in with kuxyy/pard (and the repositories given), with `snapshot` answering `snapshot`. */
+function withSnapshot(page: Page, snapshot: unknown, repos: string[] = ["kuxyy/pard"]) {
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: chosen(projects) },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
     snapshot,
@@ -33,23 +31,17 @@ function withSnapshot(page: Page, snapshot: unknown, projects: string[] = ["PVT_
 }
 
 const SMALL = {
+  ...EMPTY_SNAPSHOT,
   issues: [
-    { ...issueView(1, "Fix the sync loop"), labels: [{ name: "bug", color: "d73a4a" }], updated_at: "2026-12-08T12:00:00Z" },
-    { ...issueView(2, "Write the list docs"), labels: [{ name: "docs", color: "0075ca" }], updated_at: "2026-12-07T00:00:00Z" },
-    { ...issueView(3, "Sync status bar"), updated_at: "2026-12-06T00:00:00Z" },
+    plannedView(1, "Fix the sync loop", { status: ["In progress", "Started"], priority: "P0", milestone: [1, "v1"] }, { labels: [{ name: "bug", color: "d73a4a" }], updated_at: "2026-12-08T12:00:00Z" }),
+    plannedView(2, "Write the list docs", { status: ["Todo", "Planned"], priority: "P2", milestone: [2, "v2"] }, { labels: [{ name: "docs", color: "0075ca" }], updated_at: "2026-12-07T00:00:00Z" }),
+    plannedView(3, "Sync status bar", { status: ["Todo", "Planned"], priority: "P1" }, { updated_at: "2026-12-06T00:00:00Z" }),
     { ...issueView(4, "Old idea"), state: "Closed" },
     issueView(5, "Untriaged"),
-    { ...issueView(6, "Shipped thing"), updated_at: "2026-12-05T00:00:00Z" },
+    plannedView(6, "Shipped thing", { status: ["Done", "Completed"] }, { updated_at: "2026-12-05T00:00:00Z" }),
   ],
-  project_items: [
-    itemView(1, "PVT_roadmap", { Status: "In progress", Priority: "P0" }),
-    // In two Projects: the first chosen one wins.
-    itemView(2, "PVT_other", { Status: "Done" }),
-    itemView(2, "PVT_roadmap", { Status: "Todo", Priority: "P2" }),
-    itemView(3, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
-    itemView(6, "PVT_roadmap", { Status: "Done" }),
-  ],
-  projects: [ROADMAP],
+  planning: [PARD_PLANNING],
+  milestones: [milestoneView("kuxyy/pard", 1, "v1", "2026-12-10"), milestoneView("kuxyy/pard", 2, "v2", "2999-01-01")],
 };
 
 const issues = (page: Page) => page.getByRole("listbox", { name: "Issues" });
@@ -60,7 +52,7 @@ const rowTexts = (page: Page) =>
     .evaluateAll((rows) => rows.map((r) => (r.classList.contains("group-row") ? `[${r.textContent}]` : r.getAttribute("data-key"))));
 
 test("the list groups issues by status, in order, with counts and hides empty groups", async ({ page }) => {
-  await withSnapshot(page, SMALL, ["PVT_roadmap", "PVT_other"]);
+  await withSnapshot(page, SMALL);
   await page.goto("/");
   await expect(issues(page)).toBeVisible();
   await expect.poll(() => rowTexts(page)).toEqual([
@@ -87,7 +79,7 @@ test("the list groups issues by status, in order, with counts and hides empty gr
 });
 
 test("a key pressed as soon as the rows show reaches the list", async ({ page }) => {
-  await withSnapshot(page, SMALL, ["PVT_roadmap", "PVT_other"]);
+  await withSnapshot(page, SMALL);
   // J in the same task that first shows a selected row, before the browser paints: a listener
   // added after paint (a passive effect) is still the one of the empty list, and J is lost.
   // On CI this showed up as a key lost now and then between an expect and the next press.
@@ -104,7 +96,7 @@ test("a key pressed as soon as the rows show reaches the list", async ({ page })
 });
 
 test("J/K and the arrows move the focus across groups, skipping headers", async ({ page }) => {
-  await withSnapshot(page, SMALL, ["PVT_roadmap", "PVT_other"]);
+  await withSnapshot(page, SMALL);
   await page.goto("/");
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
   await expect(issues(page)).toBeFocused();
@@ -123,7 +115,7 @@ test("J/K and the arrows move the focus across groups, skipping headers", async 
 });
 
 test("rapid J/K presses in the same tick move one issue per press", async ({ page }) => {
-  await withSnapshot(page, SMALL, ["PVT_roadmap", "PVT_other"]);
+  await withSnapshot(page, SMALL);
   await page.goto("/");
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
 
@@ -142,7 +134,7 @@ test("rapid J/K presses in the same tick move one issue per press", async ({ pag
 });
 
 test("/ focuses the text filter, letters type there, and Esc clears it, then leaves it", async ({ page }) => {
-  await withSnapshot(page, SMALL, ["PVT_roadmap", "PVT_other"]);
+  await withSnapshot(page, SMALL);
   await page.goto("/");
   const filter = page.getByRole("searchbox", { name: "Filter by title" });
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
@@ -174,7 +166,7 @@ test("/ focuses the text filter, letters type there, and Esc clears it, then lea
 });
 
 test("the label and priority menus filter the list", async ({ page }) => {
-  await withSnapshot(page, SMALL, ["PVT_roadmap", "PVT_other"]);
+  await withSnapshot(page, SMALL);
   await page.goto("/");
   await pickOption(page.getByRole("combobox", { name: "Filter by label" }), "bug");
   await expect.poll(() => rowTexts(page)).toEqual(["[In progress1]", "kuxyy/pard#1"]);
@@ -202,7 +194,7 @@ test("the Display menu switches the priority icons between lines and bars and ke
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: chosen(["PVT_roadmap"]) },
+    sources: { repos: ["kuxyy/pard"] },
     snapshot: SMALL,
     fetch: EMPTY_SNAPSHOT,
     priority_icons: "Bars",
@@ -246,65 +238,49 @@ test("the Display menu switches the priority icons between lines and bars and ke
 });
 
 /**
- * The owner's kind of Project: Status options deliberately not in the usual order, priority on a
- * field named Prioridade with Portuguese options, and a cycle field named Ciclo. Issue #9 is from
- * acme/elsewhere, a repository not chosen, and is in the Project.
+ * Statuses deliberately not in the usual order, priorities whose names the app knows (P0 to P3)
+ * and one it does not (Média, no marker), a milestone. Issue #9 is from acme/elsewhere, which
+ * offers the same statuses and one more of its own.
  */
 const MAPPED = {
+  ...EMPTY_SNAPSHOT,
   issues: [
-    {
-      ...issueView(1, "Review the sync"),
+    plannedView(1, "Review the sync", { status: ["Review", "Started"], priority: "P0", milestone: [2, "v2"] }, {
       updated_at: "2026-12-08T00:00:00Z",
       assignees: [
         { login: "octocat", avatar_url: AVATAR },
         { login: "kuxyy", avatar_url: "" },
       ],
-    },
-    { ...issueView(2, "Doing the list"), updated_at: "2026-12-07T00:00:00Z" },
-    { ...issueView(3, "Backlog idea"), assignees: [{ login: "hubot", avatar_url: "" }] },
-    issueView(4, "Shipped thing"),
-    { ...issueView(9, "From another repository"), node_id: "I_other_9", repo: "acme/elsewhere" },
-  ],
-  project_items: [
-    itemView(1, "PVT_pt", { Status: "Review", Prioridade: "Urgente", Ciclo: "Ciclo 2" }),
-    itemView(2, "PVT_pt", { Status: "Doing", Prioridade: "Alta", Ciclo: "Ciclo 1" }),
-    itemView(3, "PVT_pt", { Status: "Backlog", Prioridade: "Baixa" }),
-    itemView(4, "PVT_pt", { Status: "Shipped", Prioridade: "Média", Ciclo: "Ciclo 1" }),
-    { ...itemView(9, "PVT_pt", { Status: "Doing", Prioridade: "Média" }), content_id: "I_other_9" },
-  ],
-  projects: [
-    projectView("PVT_pt", "teste marco 0", {
-      status: [
-        ["Review", "InProgress"],
-        ["Doing", "InProgress"],
-        ["Backlog", "Backlog"],
-        ["Shipped", "Done"],
-      ],
-      priorityName: "Prioridade",
-      priority: [
-        ["Urgente", "Urgent"],
-        ["Alta", "High"],
-        ["Média", "Medium"],
-        ["Baixa", "Low"],
-      ],
-      cycleName: "Ciclo",
-      cycles: ["Ciclo 1", "Ciclo 2", "Ciclo 3"],
     }),
+    plannedView(2, "Doing the list", { status: ["Doing", "Started"], priority: "P1", milestone: [1, "v1"] }, { updated_at: "2026-12-07T00:00:00Z" }),
+    plannedView(3, "Backlog idea", { status: ["Backlog", "Backlog"], priority: "P3" }, { assignees: [{ login: "hubot", avatar_url: "" }] }),
+    plannedView(4, "Shipped thing", { status: ["Shipped", "Completed"], priority: "Média", milestone: [1, "v1"] }),
+    { ...plannedView(9, "From another repository", { status: ["Doing", "Started"], priority: "Média" }), node_id: "I_other_9", repo: "acme/elsewhere" },
+  ],
+  planning: [
+    planningView("kuxyy/pard", {
+      statuses: [["Review", "Started"], ["Doing", "Started"], ["Backlog", "Backlog"], ["Shipped", "Completed"]],
+      priority: ["P0", "P1", "P2", "P3", "Média"],
+    }),
+    planningView("acme/elsewhere", {
+      statuses: [["Doing", "Started"], ["Backlog", "Backlog"], ["Parked", "Other"]],
+      priority: ["P0", "Média"],
+    }),
+  ],
+  milestones: [
+    milestoneView("kuxyy/pard", 1, "v1", "2999-01-01"),
+    milestoneView("kuxyy/pard", 2, "v2", "2999-02-01"),
+    milestoneView("acme/elsewhere", 1, "v1", "2999-01-01"),
   ],
 };
 
-test("a Project's mapping drives the list: its Status order, Prioridade icons, the cycle filter and assignees", async ({
+test("the repositories' own options drive the list: status order, priority markers, the milestone filter and assignees", async ({
   page,
 }) => {
-  await mockIpc(page, {
-    app_info: APP_INFO,
-    auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [{ id: "PVT_pt", title: "teste marco 0" }] },
-    snapshot: MAPPED,
-    fetch: EMPTY_SNAPSHOT,
-  });
+  await withSnapshot(page, MAPPED, ["kuxyy/pard", "acme/elsewhere"]);
   await page.goto("/");
-  // The Project's own Status order, not the usual one; the issue from another repository is listed.
+  await openAllIssues(page);
+  // GitHub's own status order, the first repository's first; the other's new status comes after.
   await expect.poll(() => rowTexts(page)).toEqual([
     "[Review1]",
     "kuxyy/pard#1",
@@ -316,26 +292,26 @@ test("a Project's mapping drives the list: its Status order, Prioridade icons, t
     "[Shipped1]",
     "kuxyy/pard#4",
   ]);
-  // The markers follow each option's meaning and level.
+  // The markers follow each status's category and each priority's name.
   const group = (name: string) => issues(page).locator(".group-row", { hasText: name }).locator(".status-icon");
   await expect(group("Review")).toHaveClass(/in-progress/);
   await expect(group("Shipped")).toHaveClass(/done/);
   const row = (key: string) => issues(page).locator(`[data-key="${key}"]`);
-  await expect(row("kuxyy/pard#1").getByLabel("Urgente")).toBeVisible();
+  await expect(row("kuxyy/pard#1").getByLabel("P0")).toBeVisible();
   await expect(row("kuxyy/pard#1").locator(".priority-icon")).toHaveClass(/urgent/);
   await expect(row("kuxyy/pard#2").locator(".priority-icon")).toHaveClass(/high/);
   await expect(row("kuxyy/pard#3").locator(".priority-icon")).toHaveClass(/low/);
+  // A name the app does not know has no marker, and the row still says it.
+  await expect(row("kuxyy/pard#4").getByLabel("Média")).toHaveCount(1);
   await expect(row("acme/elsewhere#9")).toContainText("elsewhere#9");
   // One number column: titles start on one line whatever the repository's name.
   const titleX = async (key: string) => (await row(key).locator(".issue-title").boundingBox())?.x;
-  // Within half a pixel: `ch` and the glyphs round differently.
   expect(await titleX("kuxyy/pard#1")).toBeCloseTo((await titleX("acme/elsewhere#9")) ?? 0, 0);
   // The listbox exposes only options: headers are hidden, each option says its group and place.
   await expect(issues(page).locator(".group-row").first()).toHaveAttribute("aria-hidden", "true");
   await expect(row("acme/elsewhere#9")).toHaveAttribute("aria-description", "Doing");
   await expect(row("acme/elsewhere#9")).toHaveAttribute("aria-posinset", "2");
   await expect(row("acme/elsewhere#9")).toHaveAttribute("aria-setsize", "5");
-  await expect(row("acme/elsewhere#9").locator(".priority-icon")).toHaveClass(/medium/);
 
   // Assignees: avatars of `--size-avatar` before the date, the initial without a picture; the row stays 44 px.
   const avatars = row("kuxyy/pard#1").getByLabel("Assigned to octocat, kuxyy");
@@ -348,28 +324,30 @@ test("a Project's mapping drives the list: its Status order, Prioridade icons, t
   await expect(row("kuxyy/pard#2").locator(".row-assignees")).toHaveCount(0);
   await snap(page, "test-results/issue-list-mapped.png");
 
-  // The cycle menu lists the Project's iterations in order, and filters.
-  const cycle = page.getByRole("combobox", { name: "Filter by cycle" });
-  await expectOptions(cycle, ["Any cycle", "No cycle", "Ciclo 1", "Ciclo 2"]);
-  await pickOption(cycle, "Ciclo 1");
+  // The milestone menu lists the repositories' milestones once each, dated first, and filters.
+  const milestone = page.getByRole("combobox", { name: "Filter by milestone" });
+  await expectOptions(milestone, ["Any milestone", "No milestone", "v1", "v2"]);
+  await pickOption(milestone, "v1");
   await expect.poll(() => rowTexts(page)).toEqual(["[Doing1]", "kuxyy/pard#2", "[Shipped1]", "kuxyy/pard#4"]);
-  await pickOption(cycle, "No cycle");
+  await pickOption(milestone, "No milestone");
   await expect.poll(() => rowTexts(page)).toEqual(["[Doing1]", "acme/elsewhere#9", "[Backlog1]", "kuxyy/pard#3"]);
   // Esc gives the keys back to the list.
-  await cycle.focus();
+  await milestone.focus();
   await page.keyboard.press("Escape");
   await expect(issues(page)).toBeFocused();
-  await pickOption(cycle, "Any cycle");
+  await pickOption(milestone, "Any milestone");
   await expect(page.getByText("5", { exact: true })).toBeVisible();
-  // The priority menu offers the Portuguese values from urgent down.
+  // The priority menu offers the repositories' options in their own order.
   await expectOptions(page.getByRole("combobox", { name: "Filter by priority" }), [
     "Any priority",
     "No priority",
-    "Urgente",
-    "Alta",
+    "P0",
+    "P1",
+    "P3",
     "Média",
-    "Baixa",
   ]);
+  await pickOption(page.getByRole("combobox", { name: "Filter by priority" }), "P0");
+  await expect.poll(() => rowTexts(page)).toEqual(["[Review1]", "kuxyy/pard#1"]);
 });
 
 /** A pull request of kuxyy/pard as `snapshot` returns it. */
@@ -397,7 +375,7 @@ function prView(number: number, extra: Record<string, unknown> = {}) {
     requested_reviewers: [],
     check_rollup: "success",
     merge_eligibility: "mergeable",
-    group: "WaitingForReview",
+    group: "NeedsReview",
     closing_issue_ids: [] as string[],
     url: `https://github.com/kuxyy/pard/pull/${number}`,
     created_at: "2026-12-08T10:00:00Z",
@@ -410,9 +388,9 @@ function prView(number: number, extra: Record<string, unknown> = {}) {
 }
 
 const COLUMNS = {
+  ...EMPTY_SNAPSHOT,
   issues: [
-    {
-      ...issueView(1, "Bots: one owner for the staging push, without a shared worktree"),
+    plannedView(1, "Bots: one owner for the staging push, without a shared worktree", { status: ["Todo", "Planned"], priority: "P1" }, {
       labels: [
         { name: "Hub", color: "8b949e" },
         { name: "Improvement", color: "3b82f6" },
@@ -421,37 +399,23 @@ const COLUMNS = {
       ],
       assignees: [{ login: "octocat", avatar_url: AVATAR }],
       updated_at: "2026-12-09T12:00:00Z",
-    },
-    { ...issueView(2, "Agents: one place for delivery status"), updated_at: "2026-12-08T12:00:00Z" },
-    { ...issueView(3, "Hub: rebuild the screen when the build is stale"), updated_at: "2026-12-07T12:00:00Z" },
-  ],
-  project_items: [
-    itemView(1, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
-    itemView(2, "PVT_roadmap", { Status: "Todo" }),
-    itemView(3, "PVT_roadmap", { Status: "In progress", Priority: "P0" }),
-  ],
-  projects: [
-    projectView("PVT_roadmap", "Roadmap", {
-      status: [
-        ["Todo", "Todo"],
-        ["In progress", "InProgress"],
-      ],
     }),
+    plannedView(2, "Agents: one place for delivery status", { status: ["Todo", "Planned"] }, { updated_at: "2026-12-08T12:00:00Z" }),
+    plannedView(3, "Hub: rebuild the screen when the build is stale", { status: ["In progress", "Started"], priority: "P0" }, { updated_at: "2026-12-07T12:00:00Z" }),
   ],
+  planning: [PARD_PLANNING],
   pull_requests: [
     prView(31, { title: "Move the staging push to one owner", closing_issue_ids: ["I_1"] }),
     prView(33, { state: "merged", group: null, closing_issue_ids: ["I_1"], merged_at: "2026-12-09T00:00:00Z" }),
-    prView(14, { is_draft: true, closing_issue_ids: ["I_3"] }),
+    prView(14, { is_draft: true, group: "Draft", closing_issue_ids: ["I_3"] }),
   ],
 };
 
-test("a row shows priority, key, status, title, labels, linked PR, Project, assignee and date, in that order", async ({
+test("a row shows priority, key, status, title, labels, linked PR, assignee and date, in that order", async ({
   page,
 }) => {
   await withSnapshot(page, COLUMNS);
   await page.goto("/");
-  // Rows name their Project only across Projects.
-  await openAllIssues(page);
   const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
   await expect(row).toBeVisible();
 
@@ -460,9 +424,8 @@ test("a row shows priority, key, status, title, labels, linked PR, Project, assi
     ".issue-number",
     ".row-status",
     ".issue-title",
+    ".pr-state-chip",
     ".row-label",
-    ".row-pr",
-    ".row-project",
     ".row-assignees",
     ".issue-date",
   ];
@@ -485,14 +448,11 @@ test("a row shows priority, key, status, title, labels, linked PR, Project, assi
   await expect(row.locator(".row-label")).toHaveText(["Hub", "Improvement", "Bug"]);
   await expect(row.locator(".row-label-more")).toHaveText("+1");
   await expect(row.locator(".row-label .label-dot").nth(2)).toHaveAttribute("style", /var\(--text-muted\)/);
-  // The open PR first, the merged one counted; a draft PR shows as a draft.
-  await expect(row.locator(".row-pr")).toContainText("#31");
-  await expect(row.locator(".row-pr")).toContainText("+1");
-  await expect(row.locator(".row-pr .pr-state-icon")).toHaveClass(/pr-state-open/);
-  await expect(issues(page).locator('[data-key="kuxyy/pard#3"] .row-pr .pr-state-icon')).toHaveClass(/pr-state-draft/);
-  await expect(issues(page).locator('[data-key="kuxyy/pard#2"] .row-pr')).toHaveCount(0);
-  // The Project shows even with a single Project chosen.
-  await expect(row.locator(".row-project")).toHaveText("Roadmap");
+  // An open PR shows its state in a chip, which replaces the number badge; the merged one is not counted.
+  await expect(row.locator(".pr-state-chip")).toHaveText("Needs review");
+  await expect(row.locator(".row-pr")).toHaveCount(0);
+  await expect(issues(page).locator('[data-key="kuxyy/pard#3"] .pr-state-chip')).toHaveAttribute("data-icon", "draft");
+  await expect(issues(page).locator('[data-key="kuxyy/pard#2"] .pr-state-chip')).toHaveCount(0);
   await expect(row).toContainText("Dec 9");
   expect((await row.boundingBox())?.height).toBe(44);
   await snap(page, "test-results/issue-list-columns.png");
@@ -534,26 +494,23 @@ test("a merged linked PR is drawn in the purple token, a closed one in the dange
 test("stacked labels spread over the title while hovered, without moving it, and close again", async ({ page }) => {
   await withSnapshot(page, COLUMNS);
   await page.goto("/");
-  // Rows name their Project only across Projects.
-  await openAllIssues(page);
   const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
   const group = row.locator(".row-labels");
   const pills = group.locator(".row-label-stack .row-pill");
   const stack = group.locator(".row-label-stack");
   const title = row.locator(".issue-title");
-  await expect(pills).toHaveText(["Hub", "Improvement", "Bug", "+1", "#31+1", "Roadmap"]);
+  await expect(pills).toHaveText(["Hub", "Improvement", "Bug", "+1"]);
   const width = async () => (await boxOf(stack)).width;
 
-  // At rest: narrow pills (including linked PR and Project), each over the one before.
+  // At rest: narrow pills, each over the one before.
   const rest = await width();
   expect(rest).toBeCloseTo((await boxOf(group)).width, 0);
   const [first, second] = [await boxOf(pills.nth(0)), await boxOf(pills.nth(1))];
   expect(second.width).toBeLessThanOrEqual(46);
   expect(second.x).toBeCloseTo(first.x + first.width - 12, 0);
-  const [prPill, projectPill] = [await boxOf(pills.nth(4)), await boxOf(pills.nth(5))];
-  expect(prPill.width).toBeLessThanOrEqual(46);
-  expect(projectPill.width).toBeLessThanOrEqual(46);
-  expect(projectPill.x).toBeCloseTo(prPill.x + prPill.width - 12, 0);
+  const [thirdPill, morePill] = [await boxOf(pills.nth(2)), await boxOf(pills.nth(3))];
+  expect(morePill.width).toBeLessThanOrEqual(46);
+  expect(morePill.x).toBeCloseTo(thirdPill.x + thirdPill.width - 12, 0);
   // The later pill is the one painted where they overlap.
   expect(await pillAt(page, second.x + 2, second.y + second.height / 2)).toBe("Improvement");
   const titleAtRest = await boxOf(title);
@@ -563,7 +520,7 @@ test("stacked labels spread over the title while hovered, without moving it, and
   // Spread: apart, whole, and right-anchored over the end of the title, which stays where it was.
   await expect.poll(async () => (await boxOf(pills.nth(1))).x - (await boxOf(pills.nth(0))).x - (await boxOf(pills.nth(0))).width).toBeCloseTo(4, 0);
   await expect
-    .poll(() => pills.nth(1).locator(".row-pill-text").evaluate((e) => e.scrollWidth - e.clientWidth))
+    .poll(() => pills.nth(1).locator(".pill-text").evaluate((e) => e.scrollWidth - e.clientWidth))
     .toBe(0);
   const spread = await boxOf(stack);
   expect(spread.width).toBeGreaterThan(rest + 40);
@@ -601,8 +558,6 @@ test("a single pill keeps its natural width, unstacked", async ({ page }) => {
   await withSnapshot(page, {
     ...COLUMNS,
     issues: [{ ...issueView(1, "One label"), labels: [{ name, color: "0075ca" }] }],
-    project_items: [],
-    projects: [ROADMAP],
     pull_requests: [],
   });
   await page.goto("/");

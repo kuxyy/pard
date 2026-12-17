@@ -297,11 +297,14 @@ impl ActionsState {
     }
 
     pub(crate) fn get_workflow_file(
-        &self,
+        &mut self,
         repo: &RepoRef,
         path: &str,
         git_ref: &str,
     ) -> Result<Metered<String>, GithubError> {
+        if let Some(err) = self.next_read_errors.pop_front() {
+            return Err(err);
+        }
         let yaml = self
             .workflow_files
             .get(&(repo.clone(), path.to_string(), git_ref.to_string()))

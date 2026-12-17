@@ -36,7 +36,7 @@ function prView(number: number, extra: Record<string, unknown> = {}) {
     requested_reviewers: [],
     check_rollup: "success",
     merge_eligibility: "mergeable",
-    group: "WaitingForReview",
+    group: "NeedsReview",
     closing_issue_ids: [] as string[],
     url: `https://github.com/kuxyy/pard/pull/${number}`,
     created_at: "2026-12-12T10:00:00Z",
@@ -85,12 +85,12 @@ function signedIn(page: Page, snapshot: Record<string, unknown>, extra: Record<s
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
-    snapshot: { issues: [], project_items: [], projects: [], comments: [], ...snapshot },
-    fetch: { issues: [], project_items: [], projects: [], comments: [], pull_requests: [] },
+    snapshot: { issues: [], comments: [], ...snapshot },
+    fetch: { issues: [], comments: [], pull_requests: [] },
     ...extra,
   });
 }
@@ -121,14 +121,14 @@ test("G P lists PRs by group, filters by keyboard and opens and leaves one with 
     pull_requests: [
       prView(1, { author: ME, is_draft: true, group: "Draft", title: "Draft the inbox" }),
       prView(2, { title: "Fix the sync loop" }),
-      prView(3, { author: SOMEONE, check_rollup: "failure", group: "FailingChecks", title: "Tune the budget" }),
+      prView(3, { author: SOMEONE, check_rollup: "failure", group: "ChecksFailed", title: "Tune the budget" }),
       prView(4, { state: "merged", group: null, title: "Merged before" }),
     ],
   });
   await goToPrs(page);
   await expect(prList(page).getByRole("group")).toHaveText([
-    /Failing checks\s*1/,
-    /Waiting for review\s*1/,
+    /Checks failed\s*1/,
+    /Needs review\s*1/,
     /Draft\s*1/,
     /Merged\s*1/,
   ]);
@@ -166,7 +166,7 @@ test("G P lists PRs by group, filters by keyboard and opens and leaves one with 
 });
 
 test("a failed step shows from the linked issue, for the PR's current head", async ({ page }) => {
-  const pr = prView(7, { closing_issue_ids: ["I_1"], check_rollup: "failure", group: "FailingChecks" });
+  const pr = prView(7, { closing_issue_ids: ["I_1"], check_rollup: "failure", group: "ChecksFailed" });
   await signedIn(page, { issues: [issueView(1, "Fix the sync loop")], pull_requests: [pr] }, {
     pr_checks: [failedCheck(pr.head_oid)],
   });
@@ -304,7 +304,7 @@ test("a review GitHub refused opens again with its text", async ({ page }) => {
       },
     ],
   }));
-  await answer(page, "fetch", { issues: [], project_items: [], projects: [], comments: [], pull_requests: [pr] });
+  await answer(page, "fetch", { issues: [], comments: [], pull_requests: [pr] });
   await emit(page, "changed", { entity: "PullRequests", ids: ["PR_5"] });
   await expect(prDetail(page, 5).getByRole("alert")).toContainText("Review cannot be submitted by this user");
   await page.getByRole("button", { name: "Edit the refused review" }).click();
@@ -334,8 +334,6 @@ test("M merges after a question, then the branch delete has the focus and the li
 
   await answer(page, "fetch", {
     issues: [],
-    project_items: [],
-    projects: [],
     comments: [],
     pull_requests: [{ ...ready, state: "merged", group: null, merged_at: "2026-12-12T12:00:00Z" }],
   });
@@ -377,14 +375,14 @@ test("D makes a draft ready and back; back in the list the focus stays on that P
   await expect.poll(async () => (await calls(page, "set_pr_draft")).map((c) => c.args)).toEqual([
     { prId: "PR_3", isDraft: false },
   ]);
-  const ready = prView(3, { title: "Tune the budget", author: ME, is_draft: false, group: "WaitingForReview" });
-  await answer(page, "fetch", { issues: [], project_items: [], projects: [], comments: [], pull_requests: [ready] });
+  const ready = prView(3, { title: "Tune the budget", author: ME, is_draft: false, group: "NeedsReview" });
+  await answer(page, "fetch", { issues: [], comments: [], pull_requests: [ready] });
   await emit(page, "changed", { entity: "PullRequests", ids: ["PR_3"] });
   await expect(prDetail(page, 3).getByRole("button", { name: /Convert to draft/ })).toBeVisible();
 
   await page.keyboard.press("Escape");
   await expect(prList(page)).toBeFocused();
-  await expect(prList(page).getByRole("group")).toHaveText([/Waiting for review\s*1/, /Draft\s*1/]);
+  await expect(prList(page).getByRole("group")).toHaveText([/Needs review\s*1/, /Draft\s*1/]);
   await expect(focusedRow(page)).toHaveAttribute("data-key", "kuxyy/pard#3");
 
   await page.keyboard.press("Enter");
@@ -398,8 +396,6 @@ test("D makes a draft ready and back; back in the list the focus stays on that P
 /** The PR list's `fetch` answer, with these PRs. */
 const prFetch = (...prs: Record<string, unknown>[]) => ({
   issues: [],
-  project_items: [],
-  projects: [],
   comments: [],
   pull_requests: prs,
 });
@@ -477,7 +473,7 @@ test("a comment the engine did not take stays in the box with the reason", async
 });
 
 test("re-running a failed check asks for its run at the head shown; an external status cannot be re-run", async ({ page }) => {
-  const pr = prView(13, { check_rollup: "failure", group: "FailingChecks" });
+  const pr = prView(13, { check_rollup: "failure", group: "ChecksFailed" });
   const external = {
     ...failedCheck(pr.head_oid),
     context_key: "status:vercel",
@@ -679,12 +675,12 @@ test("open groups start expanded; Merged and Closed start collapsed and open on 
   const header = (name: RegExp) => prList(page).getByRole("button", { name });
   await expect(prList(page).getByRole("group")).toHaveText([
     /Ready to merge\s*1/,
-    /Waiting for review\s*1/,
+    /Needs review\s*1/,
     /Merged\s*2/,
     /Closed\s*1/,
   ]);
   await expect(header(/^Ready to merge/)).toHaveAttribute("aria-expanded", "true");
-  await expect(header(/^Waiting for review/)).toHaveAttribute("aria-expanded", "true");
+  await expect(header(/^Needs review/)).toHaveAttribute("aria-expanded", "true");
   await expect(header(/^Merged/)).toHaveAttribute("aria-expanded", "false");
   await expect(header(/^Closed/)).toHaveAttribute("aria-expanded", "false");
   await expect(prList(page).getByRole("option")).toHaveCount(2);
@@ -865,7 +861,7 @@ test("merged pull requests are purple and closed ones red, in the list and the b
 });
 
 test("the checks rollup opens a searchable popover: re-run failing, groups, provider / name and duration, Esc and outside click", async ({ page }) => {
-  const pr = prView(66, { check_rollup: "failure", group: "FailingChecks" });
+  const pr = prView(66, { check_rollup: "failure", group: "ChecksFailed" });
   const failed = { ...failedCheck(pr.head_oid), started_at: "2026-12-12T11:21:35Z", completed_at: "2026-12-12T11:30:00Z" };
   const lint = {
     ...failedCheck(pr.head_oid),
@@ -984,8 +980,6 @@ test("Add reviewer offers the repository's people and any typed login, and the r
   expect((await calls(page, "request_pr_reviewer")).map((c) => c.args)).toEqual([{ prId: "PR_67", reviewerLogin: "alex" }]);
   await answer(page, "fetch", {
     issues: [],
-    project_items: [],
-    projects: [],
     comments: [],
     pull_requests: [{ ...pr, requested_reviewers: [...pr.requested_reviewers, { login: "alex", avatar_url: "", is_team: false }] }],
   });

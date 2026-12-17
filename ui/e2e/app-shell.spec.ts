@@ -1,17 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import {
-  answer,
-  calls,
-  EMPTY_SNAPSHOT,
-  emit,
-  inboxView,
-  issueView,
-  itemView,
-  mockIpc,
-  snap,
-  ROADMAP,
-  tokenRgb,
-} from "./tauri-mock.ts";
+import { answer, calls, EMPTY_SNAPSHOT, emit, inboxView, mockIpc, pardProjectView, snap, tokenRgb, todoView, PARD_PLANNING } from "./tauri-mock.ts";
 import { settled } from "./motion.ts";
 
 // The app shell (docs/design.md › App shell): one sidebar for every signed-in page, with the
@@ -23,14 +11,13 @@ async function start(page: Page, given: Record<string, unknown> = {}) {
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [{ id: ROADMAP.id, title: ROADMAP.title }] },
-    available_sources: { repos: [], projects: [] },
-    refresh_project_workflows: null,
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
     snapshot: {
       ...EMPTY_SNAPSHOT,
-      issues: [issueView(1, "First issue"), issueView(2, "Second issue")],
-      project_items: [1, 2].map((id) => itemView(id, ROADMAP.id, { Status: "Todo" })),
-      projects: [ROADMAP],
+      issues: [todoView(1, "First issue"), todoView(2, "Second issue")],
+      planning: [PARD_PLANNING],
+      pard_projects: [pardProjectView("pp_roadmap", "Roadmap", ["kuxyy/pard"])],
       inbox: [inboxView("201", "Review the sidebar", "2026-12-09T10:00:00Z")],
     },
     fetch: EMPTY_SNAPSHOT,
@@ -88,7 +75,7 @@ test("every page opens from the sidebar, which marks it as current", async ({ pa
 
   await item(page, "Sources").click();
   await expect(page.getByRole("heading", { name: "Sources" })).toHaveCount(1);
-  await expect(page.getByText("Choose what to sync.")).toBeVisible();
+  await expect(page.getByText("Choose the repositories pard syncs.")).toBeVisible();
   await expect(current(page)).toHaveText("Sources");
 
   await item(page, "All issues").click();
@@ -280,7 +267,7 @@ test("the i says what is synced, turns danger on a failed read, and the card can
   await expect(info).not.toHaveClass(/failed/);
   await info.hover();
   const popover = page.getByRole("tooltip");
-  await expect(popover).toContainText("Syncing 1 repository and 1 Project.");
+  await expect(popover).toContainText("Syncing 1 repository and 1 project.");
   await expect(popover).toContainText("2 issues loaded.");
   await expect(popover).toContainText("Waiting for the first read.");
   await expect(popover).toContainText("0 ids changed since start.");
@@ -363,11 +350,11 @@ test("the first setup of the sources has the whole window, without the sidebar",
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: [], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: [] },
+    available_sources: { repos: [] },
   });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
   await expect(sidebar(page)).toHaveCount(0);
-  await answer(page, "available_sources", { repos: [], projects: [] });
+  await answer(page, "available_sources", { repos: [] });
 });

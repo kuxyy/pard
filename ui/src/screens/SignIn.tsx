@@ -1,7 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import mark from "../../../assets/brand/mark.svg";
+import { GitHubMarkIcon } from "../icons/GitHubIcons.tsx";
 import { commands, type AppInfo, type DeviceCodeView } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import { pressed } from "../shortcuts/registry.ts";
+import { themeToCssVars } from "../themes/appearance.ts";
+import { DEFAULT_THEME } from "../themes/tokens.ts";
+import landscape from "./moonlit-valley.webp";
+import "./SignIn.css";
+
+// Keep light text on the night scene without changing the workspace theme or fonts.
+const nightColors = themeToCssVars(DEFAULT_THEME) as CSSProperties;
 
 type Phase = { name: "idle" } | { name: "starting" } | { name: "waiting"; code: DeviceCodeView };
 
@@ -21,7 +30,7 @@ export function SignIn({ info, problem }: Props) {
   const button = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (phase.name === "idle") button.current?.focus();
+    if (phase.name === "idle") button.current?.focus({ focusVisible: false });
   }, [phase.name]);
 
   const signIn = async () => {
@@ -49,12 +58,17 @@ export function SignIn({ info, problem }: Props) {
   });
 
   return (
-    <main className="screen center">
-      <div className="stack">
-        <h1 className="title2">{info?.name ?? "pard"}</h1>
-        <p className="header">{info?.header ?? "less noise. more progress."}</p>
+    <main className="sign-in" style={nightColors}>
+      <img className="sign-in-landscape" src={landscape} alt="" />
+      <div className="sign-in-vignette" aria-hidden="true" />
+      <div className="sign-in-content">
+        <h1 className="sign-in-name">
+          <img src={mark} alt="" />
+          {info?.name ?? "pard"}
+        </h1>
+        <p className="sign-in-header">{info?.header ?? "less noise. more progress."}</p>
         {phase.name === "waiting" ? (
-          <Waiting code={phase.code} />
+          <DeviceCode code={phase.code} />
         ) : (
           <>
             {error && (
@@ -65,10 +79,11 @@ export function SignIn({ info, problem }: Props) {
             <button
               ref={button}
               type="button"
-              className="button primary"
+              className="button sign-in-button"
               disabled={phase.name === "starting"}
               onClick={() => void signIn()}
             >
+              <GitHubMarkIcon size={20} />
               {error ? "Try again" : "Sign in with GitHub"}
             </button>
           </>
@@ -78,24 +93,17 @@ export function SignIn({ info, problem }: Props) {
   );
 }
 
-function Waiting({ code }: { code: DeviceCodeView }) {
+export function DeviceCode({ code }: { code: DeviceCodeView }) {
   return (
     <section className="device" aria-label="Device code">
       <p className="user-code" aria-label="Your code">
         {code.user_code}
       </p>
-      <p className="secondary">
-        {code.copied ? "Copied to the clipboard. " : "Copy it: the clipboard refused it. "}
-        {`${hostAndPath(code.verification_uri)} opened in your browser; paste it there and approve.`}
-      </p>
-      <p className="link">{code.verification_uri}</p>
+      <p className="secondary">{code.copied ? "Copied to the clipboard." : "Copy this code manually."}</p>
+      <p>Paste it in the tab that opened in your browser and approve access.</p>
+      <p className="device-url">{code.verification_uri}</p>
       {/* eslint-disable-next-line pard/empty-state -- the last step of the centered sign-in, not a screen */}
       <p className="secondary">Waiting for GitHub…</p>
     </section>
   );
-}
-
-/** `https://github.com/login/device` reads as `github.com/login/device`. */
-function hostAndPath(uri: string): string {
-  return uri.replace(/^https?:\/\//, "");
 }

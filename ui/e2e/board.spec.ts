@@ -6,43 +6,28 @@ import {
   EMPTY_SNAPSHOT,
   emit,
   failure,
-  issueView,
-  itemView,
   manySnapshot,
   mockIpc,
-  projectView,
-  ROADMAP,
+  PARD_PLANNING,
+  planningView,
+  plannedView,
   snap,
   openAllIssues,
 } from "./tauri-mock.ts";
-import { pickOption } from "./select.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
-
-const INFRA = projectView("PVT_infra", "Infra", {
-  status: [
-    ["Queued", "Todo"],
-    ["Shipped", "Done"],
-  ],
-  priority: [
-    ["High", "High"],
-    ["Low", "Low"],
-  ],
-  repositories: ["acme/elsewhere"],
-});
 
 function withWorkspace(
   page: Page,
   snapshot: unknown,
-  projects: { id: string; title: string }[] = [{ id: "PVT_roadmap", title: "Roadmap" }],
   repos: string[] = ["kuxyy/pard"],
   extra: Record<string, unknown> = {},
 ) {
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos, projects },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
     snapshot,
@@ -51,66 +36,40 @@ function withWorkspace(
   });
 }
 
+const TODO = ["Todo", "Planned"] as const;
+const DOING = ["In progress", "Started"] as const;
+
 const BOARD_SMALL = {
+  ...EMPTY_SNAPSHOT,
   issues: [
-    {
-      ...issueView(1, "Fix the sync loop"),
+    plannedView(1, "Fix the sync loop", { status: [...TODO], priority: "P0" }, {
       labels: [{ name: "bug", color: "d73a4a" }],
       assignees: [{ login: "octocat", avatar_url: AVATAR }],
       updated_at: "2026-12-09T12:00:00Z",
-    },
-    {
-      ...issueView(2, "Write board shortcuts"),
+    }),
+    plannedView(2, "Write board shortcuts", { status: [...TODO], priority: "P1" }, {
       labels: [{ name: "ui", color: "0075ca" }],
       updated_at: "2026-12-08T12:00:00Z",
-    },
-    {
-      ...issueView(3, "Polish empty states"),
-      updated_at: "2026-12-07T12:00:00Z",
-    },
-    {
-      ...issueView(4, "Untriaged orphan"),
-      updated_at: "2026-12-06T12:00:00Z",
-    },
-    {
-      ...issueView(5, "Old closed task"),
-      state: "Closed",
-      updated_at: "2026-12-05T12:00:00Z",
-    },
+    }),
+    plannedView(3, "Polish empty states", { status: [...DOING], priority: "P2" }, { updated_at: "2026-12-07T12:00:00Z" }),
+    plannedView(4, "Untriaged orphan", {}, { updated_at: "2026-12-06T12:00:00Z" }),
+    { ...plannedView(5, "Old closed task", {}), state: "Closed", updated_at: "2026-12-05T12:00:00Z" },
   ],
-  project_items: [
-    itemView(1, "PVT_roadmap", { Status: "Todo", Priority: "P0" }),
-    itemView(2, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
-    itemView(3, "PVT_roadmap", { Status: "In progress", Priority: "P2" }),
-  ],
-  projects: [ROADMAP],
-};
-
-const CROSS_PROJECT = {
-  issues: [
-    { ...issueView(1, "Shared platform issue"), updated_at: "2026-12-09T12:00:00Z" },
-    {
-      ...issueView(9, "Provision build cache"),
-      node_id: "I_other_9",
-      repo: "acme/elsewhere",
-      updated_at: "2026-12-08T12:00:00Z",
-    },
-    { ...issueView(3, "Roadmap only task"), updated_at: "2026-12-07T12:00:00Z" },
-    { ...issueView(4, "No project task"), updated_at: "2026-12-06T12:00:00Z" },
-  ],
-  project_items: [
-    itemView(1, "PVT_roadmap", { Status: "In progress", Priority: "P0" }),
-    itemView(1, "PVT_infra", { Status: "Shipped", Priority: "Low" }),
-    { ...itemView(9, "PVT_infra", { Status: "Queued", Priority: "High" }), content_id: "I_other_9" },
-    itemView(3, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
-  ],
-  projects: [ROADMAP, INFRA],
+  planning: [PARD_PLANNING],
 };
 
 const board = (page: Page) => page.getByRole("listbox", { name: "Issues board" });
 const boardCard = (page: Page, key: string) => board(page).locator(`.board-card[data-key="${key}"]`);
 const boardCol = (page: Page, name: string) => board(page).locator(`.board-col[data-column="${name}"]`);
 const activeCard = (page: Page) => board(page).locator(".board-card.active");
+const planningCalls = async (page: Page) => (await calls(page, "set_issue_planning")).map((c) => c.args);
+
+async function openBoard(page: Page, snapshot: unknown = BOARD_SMALL, extra: Record<string, unknown> = {}) {
+  await withWorkspace(page, snapshot, ["kuxyy/pard"], extra);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await expect(board(page)).toBeVisible();
+}
 
 test("List/Board switch preserves filters, focus, and selection across views", async ({ page }) => {
   await withWorkspace(page, BOARD_SMALL);
@@ -121,46 +80,60 @@ test("List/Board switch preserves filters, focus, and selection across views", a
   await expect(listBtn).toHaveAttribute("aria-pressed", "true");
   await expect(boardBtn).toHaveAttribute("aria-pressed", "false");
 
-  // Select #1 and #2 in List view, move focus to #2.
   await page.keyboard.press("x");
   await page.keyboard.press("j");
   await page.keyboard.press("x");
   await expect(page.getByText("2 selected")).toBeVisible();
 
-  // Switch to Board view: focus, selection, and empty Project columns are present.
   await boardBtn.click();
-  await expect(boardBtn).toHaveAttribute("aria-pressed", "true");
   await expect(board(page)).toBeVisible();
-  await expect(boardCol(page, "Backlog")).toBeVisible();
-  await expect(boardCol(page, "Todo")).toBeVisible();
-  await expect(boardCol(page, "In progress")).toBeVisible();
-  await expect(boardCol(page, "Done")).toBeVisible();
+  // A column per status the repository offers, empty ones too; the two without a status of their own.
+  expect(await board(page).locator(".board-col").evaluateAll((cols) => cols.map((c) => c.getAttribute("data-column")))).toEqual([
+    "Backlog",
+    "Todo",
+    "In progress",
+    "Done",
+    "Not planned",
+    "No status",
+    "Closed",
+  ]);
   await expect(activeCard(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
   await expect(page.getByText("2 selected")).toBeVisible();
   await expect(boardCard(page, "kuxyy/pard#1")).toHaveAttribute("data-checked", "true");
   await expect(boardCard(page, "kuxyy/pard#2")).toHaveAttribute("data-checked", "true");
   await snap(page, "test-results/board-default.png");
 
-  // Shared filters work on the board and show EmptyState when nothing matches.
   const search = page.getByRole("searchbox", { name: "Filter by title" });
   await search.fill("nonexistent");
   await expect(board(page)).toContainText("No issues match the filters.");
   await search.fill("");
 
-  // Switch back to List view: list is visible again.
   await listBtn.click();
   await expect(page.getByRole("listbox", { name: "Issues" })).toBeVisible();
 });
 
-test("board keyboard navigation, S menu, and direct move shortcut preserve focus", async ({ page }) => {
-  await withWorkspace(page, BOARD_SMALL);
-  await page.goto("/");
-  await page.getByRole("button", { name: "Board", exact: true }).click();
-  await expect(activeCard(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+test("a board only shows No status and Closed when an issue needs them, and Duplicate only when one has it", async ({ page }) => {
+  await openBoard(page, {
+    ...EMPTY_SNAPSHOT,
+    issues: [plannedView(1, "Planned", { status: [...TODO] })],
+    planning: [PARD_PLANNING],
+  });
+  expect(await board(page).locator(".board-col").evaluateAll((cols) => cols.map((c) => c.getAttribute("data-column")))).toEqual([
+    "Backlog",
+    "Todo",
+    "In progress",
+    "Done",
+    "Not planned",
+  ]);
+  await page.getByRole("button", { name: "List", exact: true }).click();
+  await page.reload();
+});
 
+test("board keyboard navigation, S menu and the direct move shortcuts close and reopen at once", async ({ page }) => {
+  await openBoard(page);
+  await expect(activeCard(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
   await expect(activeCard(page).locator(".label-dot")).toHaveCSS("background-color", "rgb(215, 58, 74)");
 
-  // ArrowDown moves within Todo column; ArrowRight jumps to In progress; ArrowLeft returns.
   await page.keyboard.press("ArrowDown");
   await expect(activeCard(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
   await page.keyboard.press("ArrowRight");
@@ -168,28 +141,44 @@ test("board keyboard navigation, S menu, and direct move shortcut preserve focus
   await page.keyboard.press("ArrowLeft");
   await expect(activeCard(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
 
-  // Direct move shortcut `]` moves #1 from Todo -> In progress optimistically and keeps focus on #1.
+  // `]` moves #1 from Todo to In progress at once, and keeps the focus on it.
   await page.keyboard.press("]");
   await expect(boardCol(page, "In progress").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
   await expect(activeCard(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
   await expect(boardCard(page, "kuxyy/pard#1").locator(".write-mark.sending")).toBeVisible();
-  expect(await calls(page, "set_issue_field")).toEqual([
-    {
-      cmd: "set_issue_field",
-      args: { issueId: "I_1", projectId: "PVT_roadmap", role: "Status", optionId: "PVT_roadmap_status_2" },
-    },
+  expect(await planningCalls(page)).toEqual([{ issueIds: ["I_1"], change: { kind: "Status", name: "In progress" } }]);
+
+  // `]` again closes it: Done is a completed status, shown before GitHub answers.
+  await page.keyboard.press("]");
+  await expect(boardCol(page, "Done").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".issue-detail .state-badge")).toHaveText("Closed");
+  await page.keyboard.press("Escape");
+  // `]` on to Not planned also closes; `[` back to In progress reopens at once.
+  await page.keyboard.press("]");
+  await expect(boardCol(page, "Not planned").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
+  await page.keyboard.press("[");
+  await page.keyboard.press("[");
+  await expect(boardCol(page, "In progress").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".issue-detail .state-badge")).toHaveText("Open");
+  await page.keyboard.press("Escape");
+  expect((await planningCalls(page)).map((c) => (c as { change: { name: string } }).change.name)).toEqual([
+    "In progress",
+    "Done",
+    "Not planned",
+    "Done",
+    "In progress",
   ]);
 
-  // `S` opens the status field menu on the board and moves #1 to Done.
+  // `S` opens the status menu on the board and moves #1 to Done.
   await page.keyboard.press("s");
-  const menu = page.locator(".field-menu");
-  await expect(menu).toBeVisible();
+  await expect(page.locator(".field-menu")).toBeVisible();
   await page.keyboard.type("done");
   await page.keyboard.press("Enter");
   await expect(boardCol(page, "Done").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
   await expect(activeCard(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
 
-  // Enter opens detail; Esc returns to board with focus preserved.
   await page.keyboard.press("Enter");
   await expect(page.locator(".issue-detail")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -197,113 +186,113 @@ test("board keyboard navigation, S menu, and direct move shortcut preserve focus
   await expect(activeCard(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
 });
 
-test("board drag-and-drop queues optimistic write, settles on changed, and guards invalid drops", async ({ page }) => {
-  await withWorkspace(page, BOARD_SMALL);
-  await page.goto("/");
-  await page.getByRole("button", { name: "Board", exact: true }).click();
-
-  // Drag #1 from Todo to empty Done column.
+test("a drop on Done closes, settles on changed, and a drop on a status reopens a closed issue", async ({ page }) => {
+  await openBoard(page);
   await boardCard(page, "kuxyy/pard#1").dragTo(boardCol(page, "Done"));
   await expect(boardCol(page, "Done").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
   await expect(activeCard(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
   await expect(boardCard(page, "kuxyy/pard#1").locator(".write-mark.sending")).toBeVisible();
-  expect(await calls(page, "set_issue_field")).toEqual([
-    {
-      cmd: "set_issue_field",
-      args: { issueId: "I_1", projectId: "PVT_roadmap", role: "Status", optionId: "PVT_roadmap_status_3" },
-    },
-  ]);
+  expect(await planningCalls(page)).toEqual([{ issueIds: ["I_1"], change: { kind: "Status", name: "Done" } }]);
 
-  // Engine confirms: pending write mark disappears.
+  // Engine confirms: the pending write mark goes.
   await answer(page, "fetch", {
-    issues: [],
-    project_items: [itemView(1, "PVT_roadmap", { Status: "Done", Priority: "P0" })],
-    projects: [],
+    ...EMPTY_SNAPSHOT,
+    issues: [plannedView(1, "Fix the sync loop", { status: ["Done", "Completed"], priority: "P0" })],
   });
-  await emit(page, "changed", { entity: "ProjectItems", ids: ["PVTI_PVT_roadmap_1"] });
+  await emit(page, "changed", { entity: "Issues", ids: ["I_1"] });
   await expect(boardCard(page, "kuxyy/pard#1").locator(".write-mark")).toHaveCount(0);
 
-  // Invalid drop 1: orphan issue (#4, in no chosen Project) dropped on In progress is guarded.
-  await boardCard(page, "kuxyy/pard#4").dragTo(boardCol(page, "In progress"));
-  await expect(page.locator(".field-note")).toContainText("is not in this Project yet");
-  await expect(boardCol(page, "No status").locator('[data-key="kuxyy/pard#4"]')).toBeVisible();
-  expect(await calls(page, "set_issue_field")).toHaveLength(1);
-
-  // Invalid drop 2: dropping #2 onto Closed column is guarded with no IPC call.
-  await boardCard(page, "kuxyy/pard#2").dragTo(boardCol(page, "Closed"));
-  await expect(page.locator(".field-note")).toContainText("Cannot move issues into Closed");
-  await expect(boardCol(page, "Todo").locator('[data-key="kuxyy/pard#2"]')).toBeVisible();
-  expect(await calls(page, "set_issue_field")).toHaveLength(1);
+  // A closed issue dropped on an open status reopens, with no question.
+  await boardCard(page, "kuxyy/pard#1").dragTo(boardCol(page, "Backlog"));
+  await expect(boardCol(page, "Backlog").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
+  expect((await planningCalls(page)).at(-1)).toEqual({ issueIds: ["I_1"], change: { kind: "Status", name: "Backlog" } });
 });
 
-test("failed board move rolls back the optimistic card position and reports the error", async ({ page }) => {
-  await withWorkspace(page, BOARD_SMALL, [{ id: "PVT_roadmap", title: "Roadmap" }], ["kuxyy/pard"], {
-    set_issue_field: failure("rate limit exceeded"),
-    // A rejected enqueue leaves the original item in the engine's cache.
-    fetch: { ...EMPTY_SNAPSHOT, project_items: [BOARD_SMALL.project_items[0]] },
+test("No status, Closed and Duplicate take no drop and say why", async ({ page }) => {
+  // Wide enough for every column, so each is a drop target in view.
+  await page.setViewportSize({ width: 2800, height: 800 });
+  await openBoard(page, {
+    ...BOARD_SMALL,
+    issues: [
+      ...BOARD_SMALL.issues,
+      plannedView(6, "A twin", { status: ["Duplicate", "Duplicate"] }),
+    ],
+    planning: [planningView("kuxyy/pard", {
+      statuses: [["Backlog", "Backlog"], ["Todo", "Planned"], ["In progress", "Started"], ["Done", "Completed"], ["Duplicate", "Duplicate"]],
+    })],
   });
-  await page.goto("/");
-  await page.getByRole("button", { name: "Board", exact: true }).click();
+  const note = page.locator(".field-note");
+  await boardCard(page, "kuxyy/pard#2").dragTo(boardCol(page, "No status"));
+  await expect(note).toContainText("A status cannot be cleared. Drop the issue on the status it should have.");
+  await expect(boardCol(page, "Todo").locator('[data-key="kuxyy/pard#2"]')).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(note).toHaveCount(0);
+  await boardCard(page, "kuxyy/pard#3").dragTo(boardCol(page, "Closed"));
+  await expect(note).toContainText("Closed has no status of its own. Drop the issue on Done or Not planned.");
+  await page.keyboard.press("Escape");
+  await expect(note).toHaveCount(0);
+  await boardCard(page, "kuxyy/pard#1").dragTo(boardCol(page, "Duplicate"));
+  await expect(note).toContainText("Duplicate needs the other issue: set it on GitHub.");
+  await expect(boardCol(page, "Todo").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
+  expect(await calls(page, "set_issue_planning")).toEqual([]);
+});
 
+test("a mixed selection dropped on a status is one set_issue_planning call", async ({ page }) => {
+  await openBoard(page);
+  await page.keyboard.press("x");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("x");
+  await boardCard(page, "kuxyy/pard#3").dragTo(boardCol(page, "Backlog"));
+  await expect.poll(() => planningCalls(page)).toEqual([
+    { issueIds: ["I_1", "I_3"], change: { kind: "Status", name: "Backlog" } },
+  ]);
+});
+
+test("a move the engine refuses puts the card back and says why", async ({ page }) => {
+  await openBoard(page, BOARD_SMALL, {
+    set_issue_planning: failure("rate limit exceeded"),
+    // A rejected enqueue leaves the original issue in the engine's cache.
+    fetch: { ...EMPTY_SNAPSHOT, issues: [BOARD_SMALL.issues[0]] },
+  });
   await boardCard(page, "kuxyy/pard#1").dragTo(boardCol(page, "Done"));
   await expect(page.locator(".field-note")).toContainText("rate limit exceeded");
-  expect((await calls(page, "fetch")).at(-1)?.args).toEqual({
-    entity: "ProjectItems", ids: ["PVTI_PVT_roadmap_1"],
-  });
+  expect((await calls(page, "fetch")).at(-1)?.args).toEqual({ entity: "Issues", ids: ["I_1"] });
   await expect(boardCol(page, "Todo").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
 });
 
-test("cross-project view shows origin, filters by project scope, and single-Project scope edits that Project", async ({
-  page,
-}) => {
+test("two repositories offering different statuses give the columns of both, in GitHub's order", async ({ page }) => {
+  await page.setViewportSize({ width: 2800, height: 800 });
   await withWorkspace(
     page,
-    CROSS_PROJECT,
-    [
-      { id: "PVT_roadmap", title: "Roadmap" },
-      { id: "PVT_infra", title: "Infra" },
-    ],
-    ["kuxyy/pard", "acme/elsewhere"],
+    {
+      ...EMPTY_SNAPSHOT,
+      issues: [
+        plannedView(1, "Pard one", { status: [...TODO] }),
+        { ...plannedView(9, "Web one", { status: ["Review", "Started"] }), node_id: "I_w9", repo: "acme/web" },
+      ],
+      planning: [
+        PARD_PLANNING,
+        planningView("acme/web", { statuses: [["Backlog", "Backlog"], ["Review", "Started"], ["Shipped", "Completed"]] }),
+      ],
+    },
+    ["kuxyy/pard", "acme/web"],
   );
   await page.goto("/");
   await openAllIssues(page);
-
-  // All projects: shows issues from both repos and Projects with Project origin pills.
-  const list = page.getByRole("listbox", { name: "Issues" });
-  await expect(list.locator('[data-key="kuxyy/pard#1"] .origin-project')).toHaveText("Roadmap");
-  await expect(list.locator('[data-key="acme/elsewhere#9"] .origin-project')).toHaveText("Infra");
-  await expect(list.locator('[data-key="acme/elsewhere#9"]')).toContainText("elsewhere#9");
-  await snap(page, "test-results/list-cross-project.png");
-
-  // Project scope filter: No project shows only #4.
-  const projectFilter = page.getByRole("combobox", { name: "Filter by project" });
-  await pickOption(projectFilter, "No project");
-  await expect(list.locator(".issue-row")).toHaveCount(1);
-  await expect(list.locator('[data-key="kuxyy/pard#4"]')).toBeVisible();
-
-  // Single-Project scope: Infra shows #1 under Infra's status (Shipped) and #9 under Queued.
-  await pickOption(projectFilter, "Infra");
-  await expect(list.locator(".issue-row")).toHaveCount(2);
-  await expect(list.locator('[data-key="kuxyy/pard#1"]')).toHaveAttribute("aria-description", "Shipped");
-  // Project origin pill hides when scoped to a single Project.
-  await expect(list.locator(".origin-project")).toHaveCount(0);
-
-  // Switch to Board while scoped to Infra: columns are Infra's (Queued, Shipped) and moving #1 targets PVT_infra!
   await page.getByRole("button", { name: "Board", exact: true }).click();
-  await expect(boardCol(page, "Queued")).toBeVisible();
-  await expect(boardCol(page, "Shipped")).toBeVisible();
-  await expect(boardCol(page, "Backlog")).toHaveCount(0);
-  await snap(page, "test-results/board-cross-project.png");
-
-  await boardCard(page, "kuxyy/pard#1").click();
-  await page.keyboard.press("[");
-  await expect(boardCol(page, "Queued").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
-  expect(await calls(page, "set_issue_field")).toEqual([
-    {
-      cmd: "set_issue_field",
-      args: { issueId: "I_1", projectId: "PVT_infra", role: "Status", optionId: "PVT_infra_status_0" },
-    },
+  expect(await board(page).locator(".board-col").evaluateAll((cols) => cols.map((c) => c.getAttribute("data-column")))).toEqual([
+    "Backlog",
+    "Todo",
+    "In progress",
+    "Done",
+    "Not planned",
+    "Review",
+    "Shipped",
   ]);
+  // Dropping a card on a column its repository lacks says so instead of moving it.
+  await boardCard(page, "kuxyy/pard#1").dragTo(boardCol(page, "Review"));
+  await expect(page.getByText("Cannot move to Review: no repository of the selection offers it.")).toBeVisible();
+  expect(await calls(page, "set_issue_planning")).toEqual([]);
 });
 
 test("board virtualizes 2,000 issues so only visible cards stay in the DOM", async ({ page }) => {
@@ -319,38 +308,12 @@ test("board virtualizes 2,000 issues so only visible cards stay in the DOM", asy
   expect(domCards).toBeLessThan(100);
 });
 
-test("a shared issue keeps the chosen Project across list, detail, palette and board", async ({ page }) => {
-  await withWorkspace(page, CROSS_PROJECT, [
-    { id: "PVT_roadmap", title: "Roadmap" },
-    { id: "PVT_infra", title: "Infra" },
-  ], ["kuxyy/pard", "acme/elsewhere"]);
-  await page.goto("/");
-  await openAllIssues(page);
-  await pickOption(page.getByRole("combobox", { name: "Filter by project" }), "Infra");
-  await page.locator('.issue-row[data-key="kuxyy/pard#1"]').dblclick();
-  await expect(page.getByRole("button", { name: "Status: Shipped. Change" })).toBeVisible();
-  await page.keyboard.press("Control+k");
-  await page.getByRole("combobox", { name: "Search commands" }).fill("change status");
-  await page.keyboard.press("Enter");
-  await page.getByRole("option", { name: "Queued", exact: true }).click();
-  await expect.poll(async () => (await calls(page, "set_issue_field"))[0]?.args).toEqual({
-    issueId: "I_1", projectId: "PVT_infra", role: "Status", optionId: "PVT_infra_status_0",
-  });
-  await page.keyboard.type("gb");
-  await expect(boardCol(page, "Queued").locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
-  await page.keyboard.type("gi");
-  await expect(page.locator('.issue-row[data-key="kuxyy/pard#1"]')).toHaveAttribute("aria-description", /Queued/);
-});
-
 test("the filter bar fits the minimum window and four columns fit the default window", async ({ page }) => {
-  await withWorkspace(page, CROSS_PROJECT, [
-    { id: "PVT_roadmap", title: "Roadmap" },
-    { id: "PVT_infra", title: "Infra" },
-  ]);
+  await withWorkspace(page, BOARD_SMALL);
   await page.setViewportSize({ width: 720, height: 480 });
   await page.goto("/");
   await openAllIssues(page);
-  await expect(page.getByRole("combobox", { name: "Filter by project" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Filter by label" })).toBeVisible();
   const bar = page.locator(".filters");
   expect(await bar.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
   expect(await bar.locator(".filter-text").evaluate((node) => node.clientWidth)).toBeGreaterThan(130);
@@ -364,9 +327,7 @@ test("the filter bar fits the minimum window and four columns fit the default wi
 });
 
 test("board commands move cards and focus a named filter without leaking keys", async ({ page }) => {
-  await withWorkspace(page, BOARD_SMALL);
-  await page.goto("/");
-  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await openBoard(page);
   await expect(activeCard(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
   const command = async (name: string) => {
     await page.keyboard.press("Control+k");

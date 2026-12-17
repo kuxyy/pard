@@ -96,7 +96,7 @@ test("merge says why not for a conflict, a pending write and a closed PR; unknow
   assert.equal(mergeProblem(pullRequest(1, { write: { state: "Pending" } })), "A change to it is being sent.");
   assert.equal(mergeProblem(pullRequest(1, { state: "closed", group: null })), "The pull request is closed.");
   // Unknown is not a refusal: the merge carries the head precondition and GitHub decides.
-  assert.equal(mergeProblem(pullRequest(1, { merge_eligibility: "unknown", group: "WaitingForReview" })), null);
+  assert.equal(mergeProblem(pullRequest(1, { merge_eligibility: "unknown", group: "NeedsReview" })), null);
   // A refused write does not block another try.
   assert.equal(mergeProblem(pullRequest(1, { write: { state: "Rejected", reason: "Policy" } })), null);
 });

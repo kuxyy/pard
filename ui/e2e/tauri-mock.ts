@@ -9,18 +9,22 @@ export function failure(message: string): Failure {
   return { $error: message };
 }
 
-/** What the preference, mapping, field and comment commands answer when a test does not say. */
+/** A refusal of a pard project command, as the engine sends it: a stable `code` and a message. */
+export function refused(code: string, message: string): { $error: unknown } {
+  return { $error: { code, message } };
+}
+
+/** What the preference and comment commands answer when a test does not say. */
 const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   appearance: { theme: "Pard Dark", ui_font: null, mono_font: null, themes: [] },
   system_fonts: [],
   set_appearance: null,
   priority_icons: "Lines",
   set_priority_icons: null,
-  set_project_mapping: null,
   // A change was queued; `false` when the engine already showed that value.
-  set_issue_field: true,
   edit_issue: true,
   set_issue_state: true,
+  set_issue_planning: true,
   create_issue: null,
   last_issue_repo: null,
   // A refused new issue: as it was made (`null`: not refused), and its discard.
@@ -33,19 +37,14 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   post_comment: null,
   edit_comment: true,
   delete_comment: true,
-  // A new Project and a field added to one: queued; the workflows page opened, and the
-  // Projects' workflows asked to be read again.
-  create_project: null,
-  add_project_field: null,
-  open_workflows: null,
+  // Pard projects (ADR-0013): saved with the id the engine made, deleted and reordered; no labels known.
+  save_pard_project: "pp_made",
+  delete_pard_project: null,
+  reorder_pard_projects: null,
+  repo_issue_options: [],
   // A row's context menu: a page opened in the browser and text put on the clipboard.
   open_on_github: null,
   copy_text: null,
-  refresh_project_workflows: null,
-  // A readme and a repository link queued, and pard's initial status per Project.
-  set_project_readme: null,
-  link_repository: null,
-  set_initial_status: null,
   // The Inbox: a read or a done queued, a snooze or a mute stored and taken back.
   mark_inbox_read: true,
   mark_inbox_done: true,
@@ -192,6 +191,7 @@ export async function mockIpc(page: Page, given: Record<string, unknown>): Promi
               tags: [],
               milestones: [],
               pull_requests: [],
+              planning: [],
               ...obj,
             };
           }
@@ -265,16 +265,30 @@ export async function calls(page: Page, cmd: string): Promise<Call[]> {
 }
 
 /** What `snapshot` and `fetch` answer when the cache holds nothing. */
+/** A pard project as `snapshot` and `fetch` return it; a source is `repo` or `[repo, label]`. */
+export function pardProjectView(
+  id: string,
+  name: string,
+  sources: (string | [string, string])[],
+  icon = "Cube",
+) {
+  return {
+    id,
+    name,
+    icon,
+    sources: sources.map((s) => (typeof s === "string" ? { repo: s, label: null } : { repo: s[0], label: s[1] })),
+  };
+}
+
 export const EMPTY_SNAPSHOT = {
   issues: [],
-  project_items: [],
-  projects: [],
   comments: [],
   inbox: [],
   releases: [],
   tags: [],
   milestones: [],
   pull_requests: [],
+  planning: [],
 };
 
 /** Comment `id` on issue `number` of kuxyy/pard as `snapshot` and `fetch` return it. */
@@ -346,6 +360,12 @@ export function issueView(number: number, title = `Issue ${number}`) {
     updated_at: "2026-12-09T00:00:00Z",
     sub_issues: [] as string[],
     blocked_by: [] as string[],
+    planning: { status: null, priority: null, effort: null, milestone: null } as {
+      status: { name: string; category: string } | null;
+      priority: string | null;
+      effort: string | null;
+      milestone: { number: number; title: string } | null;
+    },
     write: null as WriteView | null,
   };
 }
@@ -353,174 +373,137 @@ export function issueView(number: number, title = `Issue ${number}`) {
 /** Where the latest change made in pard to an item stands, as the engine reports it. */
 export type WriteView = { state: "Pending" } | { state: "Retrying"; error: string } | { state: "Rejected"; reason: string };
 
-/** A Project item of the issue `I_${number}` as `snapshot` and `fetch` return it. */
-export function itemView(
-  number: number,
-  project: string,
-  fields: Record<string, string>,
-  write: WriteView | null = null,
-) {
-  return {
-    node_id: `PVTI_${project}_${number}`,
-    project_id: project,
-    content_id: `I_${number}`,
-    fields,
-    updated_at: "2026-12-09T00:00:00Z",
-    write,
-  };
-}
+type Category = "Backlog" | "Planned" | "Started" | "Completed" | "NotPlanned" | "Duplicate" | "Other";
 
-type Meaning = "Backlog" | "Todo" | "InProgress" | "Done" | "Canceled";
-type Level = "Urgent" | "High" | "Medium" | "Low";
+/** What GitHub offers as statuses, in its order, with each one's category. */
+export const GITHUB_STATUSES: [string, Category][] = [
+  ["Backlog", "Backlog"],
+  ["Todo", "Planned"],
+  ["In progress", "Started"],
+  ["Done", "Completed"],
+  ["Not planned", "NotPlanned"],
+];
 
 /**
- * A chosen Project as `snapshot` and `fetch` return it, with its fields read: Status options
- * (name and meaning), a priority field named `priorityName` (`null`: none found) with its options
- * (name and level), and a cycle field named `cycleName` with its iterations.
+ * What `repo` offers to plan with, as `snapshot` and `fetch` return it: statuses (name and
+ * category), a Priority field and an Effort field (`null`: the owner has not turned it on).
  */
-export function projectView(
-  id: string,
-  title: string,
+export function planningView(
+  repo: string,
   options: {
-    status?: [string, Meaning][];
-    priorityName?: string | null;
-    priority?: [string, Level][];
-    cycleName?: string | null;
-    cycles?: string[];
-    extraFields?: { id: string; name: string; data_type: string }[];
-    fieldsLoaded?: boolean;
-    initialStatus?: string | null;
-    statusSetByGithub?: boolean;
-    githubStatus?: string | null;
-    url?: string | null;
-    repositories?: string[];
-    readme?: string | null;
-    shortDescription?: string | null;
-    views?: ReturnType<typeof githubView>[];
+    statuses?: [string, Category][];
+    priority?: string[] | null;
+    effort?: string[] | null;
+    /** By default every owner but `kuxyy` is an organization. */
+    organization?: boolean;
   } = {},
 ) {
-  const status = options.status ?? [];
-  const priority = options.priority ?? [];
-  const priorityName = options.priorityName === undefined ? "Priority" : options.priorityName;
-  const cycleName = options.cycleName ?? null;
-  const iterations = (options.cycles ?? []).map((t, at) => ({
-    id: `${id}_cycle_${at}`,
-    title: t,
-    start_date: `2026-12-${String(1 + 7 * at).padStart(2, "0")}`,
-    duration: 7,
-  }));
-  const select = (fieldId: string, name: string, names: string[]) => ({
-    id: fieldId,
-    name,
-    data_type: "SingleSelect",
-    options: names.map((n, at) => ({ id: `${fieldId}_${at}`, name: n })),
-    iterations: [],
-  });
-  const fields = [
-    select(`${id}_status`, "Status", status.map(([n]) => n)),
-    ...(priorityName === null ? [] : [select(`${id}_priority`, priorityName, priority.map(([n]) => n))]),
-    ...(cycleName === null
-      ? []
-      : [{ id: `${id}_cycle`, name: cycleName, data_type: "Iteration", options: [], iterations }]),
-    ...(options.extraFields ?? []).map((f) => ({ ...f, options: [], iterations: [] })),
-  ];
+  const statuses = options.statuses ?? GITHUB_STATUSES;
+  const field = (name: string, names: string[] | null | undefined) =>
+    names == null
+      ? null
+      : {
+          id: `${repo}_${name}`,
+          options: names.map((n, at) => ({ id: `${repo}_${name}_${at}`, name: n, color: "GRAY" })),
+        };
   return {
-    id,
-    title,
-    fields,
-    mapping: {
-      status_field_id: `${id}_status`,
-      priority_field_id: priorityName === null ? null : `${id}_priority`,
-      cycle_field_id: cycleName === null ? null : `${id}_cycle`,
-      estimate_field_id: null,
-    },
-    status_field_name: "Status",
-    priority_field_name: priorityName,
-    cycle_field_name: cycleName,
-    estimate_field_name: null,
-    status_options: status.map(([name, meaning], at) => ({ id: `${id}_status_${at}`, name, meaning })),
-    priority_options: priority.map(([name, level], at) => ({ id: `${id}_priority_${at}`, name, level })),
-    iterations,
-    fields_loaded: options.fieldsLoaded ?? true,
-    repositories: options.repositories ?? ["kuxyy/pard"],
-    url: options.url === undefined ? "https://github.com/users/kuxyy/projects/1" : options.url,
-    readme: options.readme ?? null,
-    short_description: options.shortDescription ?? null,
-    views: options.views ?? [],
-    initial_status: options.initialStatus ?? null,
-    status_set_by_github: options.statusSetByGithub ?? false,
-    github_status: options.githubStatus ?? null,
-    write: null,
+    repo,
+    in_organization: options.organization ?? !repo.startsWith("kuxyy/"),
+    statuses: statuses.map(([name, category], at) => ({ id: `${repo}_status_${at}`, name, category })),
+    priority: field("priority", options.priority === undefined ? ["P0", "P1", "P2", "P3"] : options.priority),
+    effort: field("effort", options.effort === undefined ? ["S", "M", "L"] : options.effort),
   };
 }
 
-/** A Project's GitHub view as `snapshot` and `fetch` return it. */
-export function githubView(
+/** A repository milestone as `snapshot` and `fetch` return it. */
+export function milestoneView(
+  repo: string,
   number: number,
-  name: string,
-  layout: "Board" | "Table" | "Roadmap",
-  filter = "",
-  sortBy: { field: string; descending: boolean }[] = [],
+  title: string,
+  dueOn: string | null = null,
+  state: "open" | "closed" = "open",
 ) {
   return {
-    id: `PVTV_${number}`,
+    node_id: `M_${repo}_${number}`,
+    repo,
     number,
-    name,
-    layout,
-    filter,
-    group_by: [] as string[],
-    vertical_group_by: layout === "Board" ? ["Status"] : [],
-    sort_by: sortBy,
+    title,
+    description: "",
+    state,
+    due_on: dueOn === null ? null : `${dueOn}T00:00:00Z`,
+    open_issues: 0,
+    closed_issues: 0,
+    updated_at: "2026-12-09T00:00:00Z",
   };
 }
 
-/** The Project `PVT_roadmap` of the generated workspace, with the usual names. */
-export const ROADMAP = projectView("PVT_roadmap", "Roadmap", {
-  status: [
-    ["Backlog", "Backlog"],
-    ["Todo", "Todo"],
-    ["In progress", "InProgress"],
-    ["Done", "Done"],
-  ],
-  priority: [
-    ["P0", "Urgent"],
-    ["P1", "High"],
-    ["P2", "Medium"],
-    ["P3", "Low"],
-  ],
-});
+/** Issue `number` of kuxyy/pard with its own planning: `status` as `[name, category]`. */
+export function plannedView(
+  number: number,
+  title: string,
+  planning: {
+    status?: [string, Category] | null;
+    priority?: string | null;
+    effort?: string | null;
+    milestone?: [number, string] | null;
+  } = {},
+  extra: Record<string, unknown> = {},
+) {
+  const { status = null, priority = null, effort = null, milestone = null } = planning;
+  return {
+    ...issueView(number, title),
+    state: status !== null && ["Completed", "NotPlanned", "Duplicate"].includes(status[1]) ? "Closed" : "Open",
+    planning: {
+      status: status === null ? null : { name: status[0], category: status[1] },
+      priority,
+      effort,
+      milestone: milestone === null ? null : { number: milestone[0], title: milestone[1] },
+    },
+    ...extra,
+  };
+}
 
-const STATUSES = ["Backlog", "Todo", "In progress", "Done"];
+/** Issue `number` of kuxyy/pard in Todo. */
+export function todoView(number: number, title = `Issue ${number}`) {
+  return plannedView(number, title, { status: ["Todo", "Planned"] });
+}
+
+/** The planning of kuxyy/pard in the generated workspace, with the usual names. */
+export const PARD_PLANNING = planningView("kuxyy/pard");
+
+const STATUSES = ["Backlog", "Todo", "In progress", "Done"]; // the first four of GITHUB_STATUSES
 const PRIORITIES = ["P0", "P1", "P2", "P3"];
 const LABELS = ["bug", "docs", "ui", "engine"];
 
 /**
- * A large workspace for the list: `count` open issues of kuxyy/pard, each in the Project
- * `PVT_roadmap` with a Status and a Priority, every 7th without a Project. Deterministic.
+ * A large workspace for the list: `count` open issues of kuxyy/pard, each with a status and a
+ * priority, every 7th with none. Deterministic.
  */
 export function manySnapshot(count: number, commentsPerIssue = 0) {
   const issues = [];
-  const items = [];
   const comments = [];
   for (let n = 1; n <= count; n++) {
     const day = String((n % 28) + 1).padStart(2, "0");
+    const [name, category] = GITHUB_STATUSES[n % STATUSES.length] ?? GITHUB_STATUSES[0] ?? ["Backlog", "Backlog"];
+    const planned = n % 7 !== 0;
     issues.push({
-      ...issueView(n, `Generated issue ${n}`),
-      labels: [{ name: pick(LABELS, n), color: "d73a4a" }],
-      updated_at: `2026-11-${day}T00:00:00Z`,
-      body: "x".repeat(1024),
+      ...plannedView(
+        n,
+        `Generated issue ${n}`,
+        planned ? { status: [name, category], priority: pick(PRIORITIES, n) } : {},
+        {
+          labels: [{ name: pick(LABELS, n), color: "d73a4a" }],
+          updated_at: `2026-11-${day}T00:00:00Z`,
+          body: "x".repeat(1024),
+        },
+      ),
     });
     for (let k = 0; k < commentsPerIssue; k++) {
       const id = n * commentsPerIssue + k;
       comments.push(commentView(id, n, AGENT_COMMENT, id % 1440));
     }
-    if (n % 7 !== 0) {
-      items.push(
-        itemView(n, "PVT_roadmap", { Status: pick(STATUSES, n), Priority: pick(PRIORITIES, n) }),
-      );
-    }
   }
-  return { issues, project_items: items, projects: [ROADMAP], comments };
+  return { issues, comments, planning: [PARD_PLANNING] };
 }
 
 function pick(values: readonly string[], n: number): string {

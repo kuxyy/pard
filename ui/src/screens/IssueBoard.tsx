@@ -17,7 +17,9 @@ import { labelColor } from "./issue-detail.ts";
 import { Avatar } from "./Avatar.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { writeNote } from "./field-edit.ts";
-import { numberLabel, shortDate, type ListIssue } from "./issue-list.ts";
+import { numberLabel, shortDate, type LinkedPr, type ListIssue } from "./issue-list.ts";
+import { PrStateChip } from "./PrStateChip.tsx";
+import { summarizePrState } from "./pr-state.ts";
 import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import {
   BOARD_CARD_STRIDE,
@@ -32,18 +34,17 @@ import { SelectionHint, type SelectionLine } from "./SelectionHint.tsx";
 const CARD_OVERSCAN = 4;
 const CARD_AVATARS = 3;
 const CARD_LABELS = 2;
+const NO_PRS: readonly LinkedPr[] = [];
 
 interface BoardProps {
   boardRef: RefObject<HTMLDivElement | null>;
   store: Store;
   columns: readonly BoardColumn[];
-  effectiveProjectOrder: readonly string[];
   activeKey: string | null;
   selectedKeys: readonly string[];
   selectedSet: ReadonlySet<string>;
   selectionLines: readonly SelectionLine[];
   ambiguous: ReadonlySet<string>;
-  showProjectOrigin: boolean;
   hasAnyIssues: boolean;
   hasShownIssues: boolean;
   empty: ReactNode;
@@ -55,6 +56,9 @@ interface BoardProps {
   onToggle: (key: string, shift: boolean) => void;
   onRangeSelect: (key: string) => void;
   onOpen: (key: string) => void;
+  /** The pull requests that close each issue, by its node id, and opening one from its chip. */
+  linkedPrs: ReadonlyMap<string, readonly LinkedPr[]>;
+  onOpenPr: ((key: string, checks: boolean) => void) | undefined;
   onMenu: (key: string, pointer: { x: number; y: number }) => void;
   onDropColumn: (keys: string[], column: BoardColumn, primaryKey: string, anchor: Element | null) => void;
 }
@@ -72,13 +76,11 @@ export function IssueBoard({
   boardRef,
   store,
   columns,
-  effectiveProjectOrder,
   activeKey,
   selectedKeys,
   selectedSet,
   selectionLines,
   ambiguous,
-  showProjectOrigin,
   hasAnyIssues,
   hasShownIssues,
   empty,
@@ -88,6 +90,8 @@ export function IssueBoard({
   onToggle,
   onRangeSelect,
   onOpen,
+  linkedPrs,
+  onOpenPr,
   onMenu,
   onDropColumn,
   bottomRoom,
@@ -152,7 +156,6 @@ export function IssueBoard({
             draggingKeys={dragging ? new Set(dragging.keys) : null}
             dropState={dropState}
             ambiguous={ambiguous}
-            showProjectOrigin={showProjectOrigin}
             now={now}
             bottomRoom={bottomRoom}
             priorityIcons={priorityIcons}
@@ -160,13 +163,15 @@ export function IssueBoard({
             onToggle={onToggle}
             onRangeSelect={onRangeSelect}
             onOpen={onOpen}
+            linkedPrs={linkedPrs}
+            onOpenPr={onOpenPr}
             onMenu={onMenu}
             onDragStartCard={startDrag}
             onDragEndCard={endDrag}
             onDragOverCol={(e) => {
               const payload = resolveDragKeys(e);
               if (payload === null) return;
-              const disposition = dropDisposition(store, payload.keys, col, effectiveProjectOrder);
+              const disposition = dropDisposition(store, payload.keys, col);
               if (disposition === "noop") {
                 if (over?.column === col.name) setOver(null);
                 return;
@@ -205,7 +210,6 @@ interface ColumnViewProps {
   draggingKeys: ReadonlySet<string> | null;
   dropState: "valid" | "invalid" | null;
   ambiguous: ReadonlySet<string>;
-  showProjectOrigin: boolean;
   now: Date;
   priorityIcons: PriorityIconsView;
   bottomRoom: number;
@@ -213,6 +217,8 @@ interface ColumnViewProps {
   onToggle: (key: string, shift: boolean) => void;
   onRangeSelect: (key: string) => void;
   onOpen: (key: string) => void;
+  linkedPrs: ReadonlyMap<string, readonly LinkedPr[]>;
+  onOpenPr: ((key: string, checks: boolean) => void) | undefined;
   onMenu: (key: string, pointer: { x: number; y: number }) => void;
   onDragStartCard: (key: string, e: DragEvent<HTMLDivElement>) => void;
   onDragEndCard: () => void;
@@ -229,13 +235,14 @@ function BoardColumnView({
   draggingKeys,
   dropState,
   ambiguous,
-  showProjectOrigin,
   now,
   priorityIcons,
   onFocus,
   onToggle,
   onRangeSelect,
   onOpen,
+  linkedPrs,
+  onOpenPr,
   onMenu,
   onDragStartCard,
   onDragEndCard,
@@ -339,13 +346,14 @@ function BoardColumnView({
                 selecting={selectedSet.size > 0}
                 dragging={draggingKeys?.has(item.key) ?? false}
                 disambiguateRepo={ambiguous.has(item.issue.repo)}
-                showProjectOrigin={showProjectOrigin}
                 date={shortDate(item.issue.updated_at, now)}
                 priorityIcons={priorityIcons}
                 onFocus={() => onFocus(item.key)}
                 onToggle={(shift) => onToggle(item.key, shift)}
                 onRangeSelect={() => onRangeSelect(item.key)}
                 onOpen={() => onOpen(item.key)}
+                prs={linkedPrs.get(item.issue.node_id) ?? NO_PRS}
+                onOpenPr={onOpenPr}
                 onMenu={(pointer) => onMenu(item.key, pointer)}
                 onDragStart={(e) => onDragStartCard(item.key, e)}
                 onDragEnd={onDragEndCard}
@@ -368,13 +376,14 @@ interface CardProps {
   selecting: boolean;
   dragging: boolean;
   disambiguateRepo: boolean;
-  showProjectOrigin: boolean;
   date: string;
   priorityIcons: PriorityIconsView;
   onFocus: () => void;
   onToggle: (shift: boolean) => void;
   onRangeSelect: () => void;
   onOpen: () => void;
+  prs: readonly LinkedPr[];
+  onOpenPr: ((key: string, checks: boolean) => void) | undefined;
   onMenu: (pointer: { x: number; y: number }) => void;
   onDragStart: (e: DragEvent<HTMLDivElement>) => void;
   onDragEnd: () => void;
@@ -390,13 +399,14 @@ function BoardCard({
   selecting,
   dragging,
   disambiguateRepo,
-  showProjectOrigin,
   date,
   priorityIcons,
   onFocus,
   onToggle,
   onRangeSelect,
   onOpen,
+  prs,
+  onOpenPr,
   onMenu,
   onDragStart,
   onDragEnd,
@@ -405,6 +415,9 @@ function BoardCard({
   const assignees = issue.assignees.map((a) => a.login).join(", ");
   const note = writeNote(item.write);
   const labelNames = issue.labels.slice(0, CARD_LABELS);
+  const prState = summarizePrState(prs);
+  const labels = issue.labels.length > 0 ? `Labels: ${issue.labels.map((l) => l.name).join(", ")}` : null;
+  const description = [columnName, prState?.description, labels, note?.text].filter(Boolean).join(". ");
 
   return (
     <SelectionHint lines={selectionLines} checked={checked}>
@@ -415,7 +428,7 @@ function BoardCard({
           role="option"
           aria-selected={selecting ? checked : active}
           aria-label={`${item.key} ${issue.title}`}
-          aria-description={note === null ? columnName : `${columnName}. ${note.text}`}
+          aria-description={description}
           data-key={item.key}
           data-checked={checked ? "true" : undefined}
           style={{ top, height: BOARD_CARD_HEIGHT }}
@@ -491,25 +504,21 @@ function BoardCard({
           </Tooltip>
 
           <div className="board-card-foot">
-            {showProjectOrigin && item.projectTitle !== null && (
-              <Tooltip label={`Project: ${item.projectTitle}`}>
+            {prState !== null && <PrStateChip summary={prState} onOpen={onOpenPr} />}
+            {labelNames.length > 0 && (
+              <Tooltip lines={issue.labels.map((l) => ({ label: l.name }))}>
                 {(trigger) => (
-                  <span className="pill origin-project" data-own-hint {...trigger}>
-                    <span className="pill-text">{item.projectTitle}</span>
+                  <span className="board-card-labels" data-own-hint {...trigger}>
+                    {labelNames.map((l) => (
+                      <span key={l.name} className="pill board-card-label">
+                        <span className="label-dot" aria-hidden="true"
+                          style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }} />
+                        <span className="pill-text">{l.name}</span>
+                      </span>
+                    ))}
                   </span>
                 )}
               </Tooltip>
-            )}
-            {labelNames.length > 0 && (
-              <span className="board-card-labels">
-                {labelNames.map((l) => (
-                  <span key={l.name} className="pill board-card-label">
-                    <span className="label-dot" aria-hidden="true"
-                      style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }} />
-                    <span className="pill-text">{l.name}</span>
-                  </span>
-                ))}
-              </span>
             )}
             <span className="board-card-date">{date}</span>
           </div>

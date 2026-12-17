@@ -9,19 +9,19 @@
 
 <p align="center">plan your work. see what needs you next.</p>
 
-A keyboard-first GitHub client for developers with taste. Issues, Projects, Pull Requests, Actions and Releases. Your data stays on GitHub; the app keeps only a cache and its own state on disk.
+A keyboard-first GitHub client for developers with taste. Issues, pull requests, Actions and releases, with no setup: sign in, choose repositories, work. Free and without limits. Your data stays on GitHub; the app keeps only a cache and its own state on disk.
 
 ## Current status
 
-pard is under active development. Milestones 1 (read engine), 2 (issue list and detail) and 3 (optimistic writes and Project setup) are complete; milestone 4 (bulk actions) is next.
-
-The current app supports:
+pard is under active development and has no release yet. What works today:
 
 - GitHub sign-in with the device flow (token stored in the OS keychain) and a local SQLite cache.
-- An issue list grouped by status, filtered by text, label, priority and cycle, with keyboard navigation (`J`/`K`, `/`, `Enter`, `Esc`).
-- Issue details with Markdown rendering, Project fields, labels, assignees and comments.
-- Optimistic writes through a persistent write queue: create (`C`), edit (`E`), close/reopen (`Shift+C`), status (`S`), priority (`P`) and comments (`R`).
-- Project setup from Sources: create pard's default Project, map or adapt existing Projects, and auto-add open issues.
+- Issue list and board grouped by status, with filters, bulk edits, a command palette and everything on the keyboard.
+- Optimistic writes through a persistent queue: the screen changes at once and GitHub confirms later.
+- Pull requests with checks and reviews, Actions runs, releases and an inbox.
+- Generated and custom themes.
+
+In progress: planning on the issue itself and pard projects ([milestone 12](docs/roadmap/12-planning-and-projects.md)).
 
 See [progress.md](progress.md) for the latest development status, the [roadmap](docs/roadmap/README.md) for milestones, and [docs/README.md](docs/README.md) for the product and technical documentation.
 

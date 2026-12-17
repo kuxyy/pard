@@ -1,0 +1,210 @@
+/*
+ * The project editor (docs/design.md › Component measurements): a dialog on `bg/menu`, as the
+ * new-issue form, holding the icon, the name and one line per repository.
+ */
+.project-editor {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(640px, calc(100vw - 48px));
+  max-height: calc(100vh - 13vh - 24px);
+  padding: 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-surface);
+  background: var(--bg-menu);
+  box-shadow: var(--shadow-dialog);
+}
+
+.project-editor-title,
+.project-editor-heading {
+  margin: 0;
+}
+
+.project-editor-title {
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
+  font-weight: var(--type-section-weight);
+  letter-spacing: var(--type-section-tracking);
+}
+
+.project-editor-heading {
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+.project-editor-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.project-editor-input {
+  flex: 1;
+  min-width: 0;
+  height: var(--size-field);
+}
+
+.project-editor-error,
+.project-editor-lacking {
+  margin: 0;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.project-editor-icon {
+  position: relative;
+  flex: none;
+}
+
+.project-editor-icon-button {
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+}
+
+.project-editor-grid {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(4, var(--size-control));
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-surface);
+  background: var(--bg-menu);
+  box-shadow: var(--shadow-menu);
+}
+
+.project-editor-grid .icon-button {
+  color: var(--text-secondary);
+}
+
+.project-editor-grid .icon-button.chosen {
+  background: var(--bg-selected-rest);
+  color: var(--text-primary);
+}
+
+.project-editor-grid .icon-button.chosen:hover {
+  background: var(--bg-selected);
+}
+
+.project-editor-search {
+  height: var(--size-field);
+}
+
+.project-editor-lines {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-elevated);
+}
+
+.project-editor-line {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 12px;
+}
+
+.project-editor-line + .project-editor-line {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.project-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--size-menu-item);
+}
+
+.project-editor-repo {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+
+
+.project-editor-name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-editor-row .project-editor-mode {
+  flex: none;
+  width: 180px;
+}
+
+.project-editor-labels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-left: 22px;
+}
+
+.project-editor-pill {
+  padding-right: 4px;
+}
+
+.project-editor-remove {
+  display: inline-grid;
+  place-items: center;
+  width: var(--size-icon-lg);
+  height: var(--size-icon-lg);
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.project-editor-remove:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.project-editor-none {
+  margin: 0;
+  padding: 12px;
+}
+
+.project-editor-count {
+  align-self: center;
+}
+
+/* The label menu opens over the dialog, which sits above the menus' own layer. */
+.project-editor-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 36;
+  pointer-events: none;
+}
+
+.project-editor-layer > * {
+  pointer-events: auto;
+}
+
+/* The refusal of a project a sync removed, with the way to keep what was typed. */
+.project-editor-gone {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.project-editor-gone > p {
+  flex: 1;
+  min-width: 0;
+}

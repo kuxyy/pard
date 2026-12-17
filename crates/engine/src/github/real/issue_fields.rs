@@ -358,6 +358,11 @@ struct AssignableMutationData {
 }
 
 #[derive(Deserialize)]
+struct PlanningAnswer {
+    issue: Option<GqlIssue>,
+}
+
+#[derive(Deserialize)]
 struct AssignableAnswer {
     assignable: Option<GqlIssue>,
 }
@@ -397,6 +402,8 @@ pub(crate) fn parse_assignable_mutation(
 /// One resolved issue label/assignee mutation ready to travel in an aliased GraphQL batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResolvedIssueMutation {
+    /// A status, issue field or milestone change: it carries its own ids.
+    SetPlanning(crate::github::IssuePlanningChange),
     AddLabels {
         issue_id: String,
         label_ids: Vec<String>,
@@ -418,6 +425,7 @@ pub(crate) enum ResolvedIssueMutation {
 impl ResolvedIssueMutation {
     fn issue_id(&self) -> &str {
         match self {
+            ResolvedIssueMutation::SetPlanning(change) => &change.issue_id,
             ResolvedIssueMutation::AddLabels { issue_id, .. }
             | ResolvedIssueMutation::RemoveLabels { issue_id, .. }
             | ResolvedIssueMutation::AddAssignees { issue_id, .. }
@@ -436,9 +444,20 @@ pub(crate) fn build_batch_request(
     let mut vars = serde_json::Map::new();
 
     for (i, mutation) in mutations.iter().enumerate() {
+        if let ResolvedIssueMutation::SetPlanning(change) = mutation {
+            let (call, call_decls, call_vars) =
+                super::planning::planning_call(&format!("p{i}"), &format!("m{i}"), change);
+            decls.push(call_decls);
+            fields.push(call);
+            if let serde_json::Value::Object(call_vars) = call_vars {
+                vars.extend(call_vars);
+            }
+            continue;
+        }
         decls.push(format!("$i{i}: ID!"));
         decls.push(format!("$v{i}: [ID!]!"));
         match mutation {
+            ResolvedIssueMutation::SetPlanning(_) => {}
             ResolvedIssueMutation::AddLabels {
                 issue_id,
                 label_ids,
@@ -668,6 +687,13 @@ fn parse_alias_issue(
     what: &str,
 ) -> Result<RemoteIssue, GithubError> {
     let issue = match mutation {
+        ResolvedIssueMutation::SetPlanning(_) => {
+            let answer: PlanningAnswer = serde_json::from_value(value.clone())
+                .map_err(|e| GithubError::Unexpected(format!("{what}: {e}")))?;
+            answer
+                .issue
+                .ok_or_else(|| GithubError::Unexpected(format!("{what} came back empty")))?
+        }
         ResolvedIssueMutation::AddLabels { .. } | ResolvedIssueMutation::RemoveLabels { .. } => {
             let answer: LabelableAnswer = serde_json::from_value(value.clone())
                 .map_err(|e| GithubError::Unexpected(format!("{what}: {e}")))?;

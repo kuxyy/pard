@@ -102,6 +102,7 @@ async fn run_live_checks(
             repo: repo.clone(),
             title: "[pard proof] m4 live write A".into(),
             body: "Temporary proof issue A. Will be deleted automatically.".into(),
+            picks: Default::default(),
         })
         .await?;
     created_ids.push((issue_a.value.node_id.clone(), issue_a.value.number));
@@ -115,6 +116,7 @@ async fn run_live_checks(
             repo: repo.clone(),
             title: "[pard proof] m4 live write B".into(),
             body: "Temporary proof issue B. Will be deleted automatically.".into(),
+            picks: Default::default(),
         })
         .await?;
     created_ids.push((issue_b.value.node_id.clone(), issue_b.value.number));

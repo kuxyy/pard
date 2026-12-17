@@ -1,86 +1,103 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { issueByKey, loadStore } from "../store/store.ts";
-import { project } from "../test/fixtures.ts";
+import { issueByKey } from "../store/store.ts";
+import { issue, milestone, planningStore, repoPlanning } from "../test/fixtures.ts";
 import {
-  chosenProjects,
   defaultRepo,
-  defaultStatus,
+  draftOf,
   draftProblem,
   hasTypedText,
-  initialPick,
   isRefusedNew,
-  priorityChoices,
-  projectArgument,
+  keepPicks,
+  knownLabels,
+  leavesProject,
+  newIssueRepos,
+  NO_PICKS,
   refusedStart,
-  repoChoices,
+  repoOffer,
+  mergeLabels,
+  startLabels,
   startRepos,
-  statusChoices,
-  targetProject,
   temporaryId,
   withNewIssue,
   withoutNewIssue,
   type NewIssueDraft,
 } from "./new-issue.ts";
+import type { PardProject } from "./project-sources.ts";
 
-const roadmap = project("PVT_a", "Roadmap", {
-  status: [
-    ["Backlog", "Backlog"],
-    ["Todo", "Todo"],
-    ["Done", "Done"],
-  ],
-  priority: [
-    ["P0", "Urgent"],
-    ["P1", "High"],
-  ],
-  repositories: ["kuxyy/pard"],
-});
-const docs = project("PVT_b", "Docs", { repositories: ["kuxyy/site", "kuxyy/pard"] });
+const pard = { id: "pp_1", name: "Pard bugs", icon: "Cube", sources: [{ repo: "kuxyy/pard", label: "bug" }, { repo: "kuxyy/site", label: null }] } as PardProject;
 
-test("the repositories are the chosen ones, then those the chosen Projects link, once each", () => {
-  assert.deepEqual(repoChoices(["kuxyy/pard"], [roadmap, docs]), ["kuxyy/pard", "kuxyy/site"]);
+test("the repositories are the scope's own first, then the chosen ones, once each", () => {
+  assert.deepEqual(newIssueRepos(["kuxyy/site"], ["kuxyy/pard", "kuxyy/site"]), ["kuxyy/site", "kuxyy/pard"]);
+  assert.deepEqual(newIssueRepos([], ["kuxyy/pard"]), ["kuxyy/pard"]);
 });
 
-test("the form starts on the first Project's only repository, else the last one used", () => {
+test("the form starts on the scope's only repository, else the last one used, else the first", () => {
   const choices = ["kuxyy/site", "kuxyy/pard"];
-  assert.equal(defaultRepo(choices, [roadmap, docs], "kuxyy/site"), "kuxyy/pard");
-  assert.equal(defaultRepo(choices, [docs, roadmap], "kuxyy/site"), "kuxyy/site", "Docs links two");
-  assert.equal(defaultRepo(choices, [docs], "kuxyy/gone"), "kuxyy/site", "a repository no longer chosen is skipped");
+  assert.equal(defaultRepo(choices, ["kuxyy/pard"], "kuxyy/site"), "kuxyy/pard");
+  assert.equal(defaultRepo(choices, ["kuxyy/pard", "kuxyy/site"], "kuxyy/pard"), "kuxyy/pard");
+  assert.equal(defaultRepo(choices, [], "kuxyy/pard"), "kuxyy/pard");
+  assert.equal(defaultRepo(choices, ["kuxyy/gone"], "kuxyy/gone"), "kuxyy/site", "a repository no longer chosen is skipped");
   assert.equal(defaultRepo([], [], null), null);
 });
 
-test("a new issue goes into the first chosen Project that links its repository", () => {
-  assert.equal(targetProject("kuxyy/pard", [docs, roadmap])?.id, "PVT_b");
-  assert.equal(targetProject("kuxyy/site", [roadmap, docs])?.id, "PVT_b");
-  assert.equal(targetProject("kuxyy/other", [roadmap, docs]), null);
+test("a repository offers each part of the planning only when it has it, with Backlog as the default status", () => {
+  const store = planningStore(
+    [],
+    [repoPlanning("kuxyy/pard"), repoPlanning("acme/bare", { statuses: [], priority: null, effort: null })],
+    [milestone("kuxyy/pard", 1, "v1", "2026-12-20"), milestone("kuxyy/pard", 2, "Old", null, "closed")],
+  );
+  const offer = repoOffer(store, "kuxyy/pard");
+  assert.deepEqual(offer.statuses, ["Backlog", "Todo", "In progress", "In review", "Done", "Not planned"]);
+  assert.equal(offer.defaultStatus, "Backlog");
+  assert.deepEqual(offer.priorities, ["Urgent", "High", "Medium", "Low"]);
+  assert.deepEqual(offer.estimates, ["S", "M", "L"]);
+  assert.deepEqual(offer.milestones, [{ title: "v1", due: "2026-12-20" }]);
+  assert.deepEqual(repoOffer(store, "acme/bare"), { statuses: [], defaultStatus: null, priorities: [], estimates: [], milestones: [] });
+  assert.equal(repoOffer(store, "unread/repo").defaultStatus, null, "nothing is offered before its options are read");
+  // A repository whose first Backlog-category status is not named Backlog.
+  const renamed = planningStore([], [repoPlanning("a/b", { statuses: [["Icebox", "Backlog"], ["Doing", "Started"]] })]);
+  assert.equal(repoOffer(renamed, "a/b").defaultStatus, "Icebox");
 });
 
-test("the status starts on the first option, the priority on none, from the Project's mapping", () => {
-  assert.equal(defaultStatus(roadmap), "PVT_a_status_0");
-  assert.deepEqual(
-    statusChoices(roadmap).map((c) => c.name),
-    ["Backlog", "Todo", "Done", "No status"],
+test("another repository keeps each pick whose name exists there, in its spelling, and drops the others", () => {
+  const store = planningStore(
+    [],
+    [repoPlanning("acme/web", { statuses: [["Backlog", "Backlog"], ["in progress", "Started"]], priority: ["High"], effort: ["S", "XL"] })],
+    [milestone("acme/web", 1, "v2")],
   );
-  assert.deepEqual(
-    priorityChoices(roadmap).map((c) => c.name),
-    ["No priority", "P0", "P1"],
-  );
-  assert.equal(defaultStatus(docs), null, "a Project with no status options");
+  const picks = { status: "In progress", priority: "Urgent", effort: "XL", milestone: "V2", labels: ["bug", "docs", "Feature"] };
+  assert.deepEqual(keepPicks(picks, repoOffer(store, "acme/web"), ["BUG", "feature", "ui"]), {
+    status: "in progress",
+    priority: null,
+    effort: "XL",
+    milestone: "v2",
+    labels: ["BUG", "feature"],
+  });
+  assert.deepEqual(keepPicks(NO_PICKS, repoOffer(store, "acme/web"), []), NO_PICKS);
 });
 
-test("the status starts on the Project's initial status: pard's while Item added is off, GitHub's while on", () => {
-  // Off: pard decides, the initial status chosen in Sources, else the first option.
-  assert.equal(defaultStatus({ ...roadmap, initial_status: "PVT_a_status_2" }), "PVT_a_status_2");
-  assert.equal(
-    defaultStatus({ ...roadmap, initial_status: "PVT_a_gone" }),
-    "PVT_a_status_0",
-    "an option the Project no longer has: the first option",
-  );
-  // On: GitHub decides, as pard learned it, whatever was chosen in pard.
-  const byGithub = { ...roadmap, initial_status: "PVT_a_status_2", status_set_by_github: true };
-  assert.equal(defaultStatus({ ...byGithub, github_status: "PVT_a_status_0" }), "PVT_a_status_0");
-  assert.equal(defaultStatus({ ...byGithub, github_status: null }), "PVT_a_status_1", "not learned yet: Todo");
+test("inside a pard project the label of its source starts picked, and none when the whole repository is a source", () => {
+  assert.deepEqual(startLabels(pard, "kuxyy/pard"), ["bug"]);
+  assert.deepEqual(startLabels(pard, "kuxyy/site"), []);
+  assert.deepEqual(startLabels(null, "kuxyy/pard"), []);
+});
+
+test("a label picked twice in another case goes out once", () => {
+  assert.deepEqual(mergeLabels(["bug"], ["Bug", "ui"]), ["bug", "ui"]);
+  assert.deepEqual(mergeLabels([], ["ui"]), ["ui"]);
+});
+
+test("removing the label that keeps the issue in the project says so, and only then", () => {
+  assert.equal(leavesProject(pard, "kuxyy/pard", ["bug"]), null);
+  assert.equal(leavesProject(pard, "kuxyy/pard", ["BUG", "ui"]), null, "ignoring case");
+  assert.equal(leavesProject(pard, "kuxyy/pard", ["ui"]), "Without “bug” this issue will not show in Pard bugs.");
+  assert.equal(leavesProject(pard, "kuxyy/pard", []), "Without “bug” this issue will not show in Pard bugs.");
+  assert.equal(leavesProject(pard, "kuxyy/site", []), null, "the whole repository is a source");
+  assert.equal(leavesProject(null, "kuxyy/pard", []), null);
+  const elsewhere = { ...pard, sources: [{ repo: "acme/api", label: null }] } as PardProject;
+  assert.equal(leavesProject(elsewhere, "kuxyy/pard", []), "Without its repository this issue will not show in Pard bugs.");
 });
 
 test("the form needs a repository and a title, and knows when text would be lost", () => {
@@ -91,38 +108,59 @@ test("the form needs a repository and a title, and knows when text would be lost
   assert.equal(hasTypedText("", "a body"), true);
 });
 
-test("a new issue shows at once with number 0, a temporary key and its item", () => {
-  const store = loadStore({ issues: [], project_items: [], projects: [roadmap], comments: [], pull_requests: [] });
+test("the draft carries only the picks, so a status is sent only when it was picked", () => {
+  assert.deepEqual(draftOf("kuxyy/pard", "T", "B", NO_PICKS), {
+    repo: "kuxyy/pard",
+    title: "T",
+    body: "B",
+    planning: { status: null, priority: null, effort: null, milestone: null },
+    labels: [],
+  });
+  assert.deepEqual(draftOf("kuxyy/pard", "T", "B", { status: "Backlog", priority: "High", effort: "M", milestone: "v1", labels: ["bug"] }), {
+    repo: "kuxyy/pard",
+    title: "T",
+    body: "B",
+    planning: { status: "Backlog", priority: "High", effort: "M", milestone: "v1" },
+    labels: ["bug"],
+  });
+});
+
+test("a new issue shows at once with number 0, a temporary key and every pick", () => {
+  const store = planningStore(
+    [issue(5, { labels: [{ name: "bug", color: "d73a4a" }] })],
+    [repoPlanning("kuxyy/pard")],
+    [milestone("kuxyy/pard", 7, "v1")],
+  );
   const draft: NewIssueDraft = {
     repo: "kuxyy/pard",
     title: " Crash on start ",
     body: "Steps",
-    project: chosenProjects(store, [{ id: "PVT_a", title: "" }])[0] ?? null,
-    statusId: "PVT_a_status_1",
-    statusPicked: false,
-    priorityId: "PVT_a_priority_1",
+    planning: { status: "In progress", priority: "High", effort: "M", milestone: "v1" },
+    labels: ["bug", "docs"],
   };
   const id = temporaryId(() => "1");
   assert.equal(id, "new-1");
-
   const created = withNewIssue(store, id, draft);
-
   const shown = issueByKey(created, "kuxyy/pard#new-1");
   assert.equal(shown?.number, 0);
   assert.equal(shown?.title, "Crash on start");
+  assert.equal(shown?.state, "Open");
   assert.deepEqual(shown?.write, { state: "Pending" });
-  const item = created.items.get("new-1:item");
-  assert.deepEqual(item?.fields, { Status: "Todo", Priority: "P1" });
-  assert.equal(item?.content_id, "new-1");
-  assert.deepEqual(projectArgument(draft), {
-    project_id: "PVT_a",
-    status_option_id: "PVT_a_status_1",
-    priority_option_id: "PVT_a_priority_1",
+  assert.deepEqual(shown?.planning, {
+    status: { name: "In progress", category: "Started" },
+    priority: "High",
+    effort: "M",
+    milestone: { number: 7, title: "v1" },
   });
+  assert.deepEqual(shown?.labels, [{ name: "bug", color: "d73a4a" }, { name: "docs", color: "" }]);
+  assert.equal(store.issues.has(id), false, "the store it came from is untouched");
 
-  const alone = withNewIssue(store, "new-2", { ...draft, project: null });
-  assert.equal(alone.items.size, 0);
-  assert.equal(projectArgument({ ...draft, project: null }), null);
+  // Nothing picked: no status until GitHub's answer brings Backlog, and an unknown milestone shows its title.
+  const bare = withNewIssue(store, "new-2", { ...draft, planning: { status: null, priority: null, effort: null, milestone: "v9" }, labels: [] });
+  assert.deepEqual(issueByKey(bare, "kuxyy/pard#new-2")?.planning, { status: null, priority: null, effort: null, milestone: { number: 0, title: "v9" } });
+  // Done picked: the issue is closed from the start.
+  const done = withNewIssue(store, "new-3", { ...draft, planning: { status: "Done" } });
+  assert.equal(issueByKey(done, "kuxyy/pard#new-3")?.state, "Closed");
 });
 
 test("only a new issue GitHub refused is made again or discarded", () => {
@@ -132,14 +170,13 @@ test("only a new issue GitHub refused is made again or discarded", () => {
   assert.equal(isRefusedNew({ ...refused, node_id: "I_1" }), false, "an issue on GitHub");
 });
 
-test("a refused issue opens the form with what it was made with, on its repository", () => {
+test("a refused issue opens the form with everything it was made with, on its repository", () => {
   const start = refusedStart("new-1", {
     repo: "kuxyy/gone",
     title: "Crash",
     body: "Steps",
-    project_id: "PVT_a",
-    status_option_id: "PVT_a_status_0",
-    priority_option_id: null,
+    planning: { status: "Todo", priority: "High", effort: "M", milestone: "v1" },
+    labels: ["bug"],
     reason: "Issues are disabled",
   });
   assert.deepEqual(start, {
@@ -147,76 +184,32 @@ test("a refused issue opens the form with what it was made with, on its reposito
     repo: "kuxyy/gone",
     title: "Crash",
     body: "Steps",
-    projectId: "PVT_a",
-    statusId: "PVT_a_status_0",
-    priorityId: null,
+    picks: { status: "Todo", priority: "High", effort: "M", milestone: "v1", labels: ["bug"] },
     reason: "Issues are disabled",
   });
   assert.deepEqual(startRepos(["kuxyy/pard"], start), ["kuxyy/gone", "kuxyy/pard"], "no longer chosen");
   assert.deepEqual(startRepos(["kuxyy/gone"], start), ["kuxyy/gone"]);
   assert.deepEqual(startRepos(["kuxyy/pard"], null), ["kuxyy/pard"]);
+  // A refused issue sent with nothing picked starts with nothing picked.
+  const bare = refusedStart("new-2", { ...{ repo: "a/b", title: "t", body: "", reason: "x" }, planning: { status: null, priority: null, effort: null, milestone: null }, labels: [] });
+  assert.deepEqual(bare.picks, NO_PICKS);
 });
 
-test("a discarded new issue leaves the store with its item", () => {
-  const empty = loadStore({ issues: [], project_items: [], projects: [roadmap], comments: [], pull_requests: [] });
-  const draft: NewIssueDraft = {
-    repo: "kuxyy/pard",
-    title: "Crash",
-    body: "",
-    project: roadmap,
-    statusId: null,
-    statusPicked: false,
-    priorityId: null,
-  };
+test("a discarded new issue leaves the store", () => {
+  const empty = planningStore([], [repoPlanning("kuxyy/pard")]);
+  const draft: NewIssueDraft = { repo: "kuxyy/pard", title: "Crash", body: "", planning: {}, labels: [] };
   const store = withoutNewIssue(withNewIssue(empty, "new-1", draft), "new-1");
   assert.equal(store.issues.size, 0);
-  assert.equal(store.items.size, 0);
 });
 
-test("while GitHub's Item added to project is on, an untouched status is left to GitHub; a picked one is sent", () => {
-  const store = loadStore({ issues: [], project_items: [], projects: [roadmap], comments: [], pull_requests: [] });
-  const byGithub = { ...roadmap, status_set_by_github: true, github_status: "PVT_a_status_1" };
-  const draft: NewIssueDraft = {
-    repo: "kuxyy/pard",
-    title: "Crash on start",
-    body: "",
-    project: byGithub,
-    statusId: "PVT_a_status_1",
-    statusPicked: false,
-    priorityId: null,
-  };
-
-  assert.equal(projectArgument(draft)?.status_option_id, null, "GitHub decides");
-  const shown = withNewIssue(store, "new-1", draft).items.get("new-1:item");
-  assert.deepEqual(shown?.fields, {}, "nothing shown that pard does not send");
-
-  assert.equal(projectArgument({ ...draft, statusPicked: true })?.status_option_id, "PVT_a_status_1");
-  assert.equal(projectArgument({ ...draft, project: roadmap })?.status_option_id, "PVT_a_status_1", "off: pard sends it");
-});
-
-test("the form starts untouched on the Project's default, or on what a refused issue was made with", () => {
-  const byGithub = { ...roadmap, status_set_by_github: true, github_status: "PVT_a_status_0" };
-  assert.deepEqual(initialPick(byGithub, null), { status: "PVT_a_status_0", priority: null, statusPicked: false });
-  const start = {
-    replaces: "new-1",
-    repo: "kuxyy/pard",
-    title: "x",
-    body: "",
-    projectId: "PVT_a",
-    statusId: "PVT_a_status_2",
-    priorityId: "PVT_a_priority_0",
-    reason: "no",
-  };
-  assert.deepEqual(initialPick(byGithub, start), { status: "PVT_a_status_2", priority: "PVT_a_priority_0", statusPicked: true });
-  assert.deepEqual(
-    initialPick(byGithub, { ...start, statusId: null }),
-    { status: "PVT_a_status_0", priority: "PVT_a_priority_0", statusPicked: false },
-    "left to GitHub then: left to GitHub again",
+test("the labels a repository offers are those its issues already carry and the ones read, by name", () => {
+  const store = planningStore(
+    [
+      issue(1, { labels: [{ name: "bug", color: "d73a4a" }, { name: "ui", color: "" }] }),
+      issue(2, { repo: "acme/web", node_id: "I_w2", labels: [{ name: "web", color: "" }] }),
+    ],
+    [],
   );
-  assert.deepEqual(
-    initialPick(roadmap, { ...start, statusId: null }),
-    { status: null, priority: "PVT_a_priority_0", statusPicked: true },
-    "No status, picked while pard decides",
-  );
-  assert.deepEqual(initialPick(roadmap, { ...start, projectId: "PVT_b" }).statusPicked, false, "another Project");
+  assert.deepEqual(knownLabels(store, "kuxyy/pard", ["docs", "BUG"]), ["BUG", "docs", "ui"]);
+  assert.deepEqual(knownLabels(store, "ACME/WEB", []), ["web"], "ignoring case");
 });

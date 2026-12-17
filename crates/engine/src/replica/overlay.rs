@@ -2,14 +2,13 @@
 //! the pending mutations of the write queue applied in order. Nothing optimistic is written to
 //! the cache, so a rollback only takes an entry out of the overlay.
 //!
-//! It covers Project items (status and priority), issues (title, body, state) and what a create
-//! adds before GitHub confirms it: the new issue, with a temporary `node_id` and number 0, and
-//! its item in the Project.
+//! It covers issues (title, body, state, planning) and what a create adds before GitHub confirms
+//! it: the new issue, with a temporary `node_id` and number 0.
 
 use std::collections::HashMap;
 
 use super::write_queue::{Entry, EntryState};
-use crate::model::{Issue, IssueState, ItemWrite, ProjectItem};
+use crate::model::{Issue, IssuePlanning, IssueState, ItemWrite};
 use crate::send::Mutation;
 
 /// The entries whose payload pard can read, oldest first, with their mutation.
@@ -56,72 +55,9 @@ fn unsettled(entry: &Entry) -> bool {
     entry.state != EntryState::Rejected
 }
 
-/// A create or add still waiting for GitHub. A `confirmed` one is left out: GitHub's object is
-/// in the cache, or about to be, and showing both would show it twice.
-fn waiting(entry: &Entry) -> bool {
-    !matches!(entry.state, EntryState::Rejected | EntryState::Confirmed)
-}
-
-/// Applies every entry not rejected to the items it changes, and says where the item's changes
-/// stand ([`write_of`]).
-pub(crate) fn apply(items: &mut [ProjectItem], parsed: &[(Entry, Mutation)]) {
-    if parsed.is_empty() {
-        return;
-    }
-    let mut by_item: HashMap<&str, Vec<&(Entry, Mutation)>> = HashMap::new();
-    for pair in parsed {
-        if let Some(item_id) = pair.1.item_id() {
-            by_item.entry(item_id).or_default().push(pair);
-        }
-    }
-    for item in items {
-        let Some(entries) = by_item.get(item.node_id.as_str()) else {
-            continue;
-        };
-        // pard's default status gives way to any status GitHub holds (`send::give_way`): it is
-        // neither shown nor pending on such an item.
-        let remote = item.fields.clone();
-        let entries: Vec<&&(Entry, Mutation)> = entries
-            .iter()
-            .filter(|(_, mutation)| !mutation.gives_way_to(&remote))
-            .collect();
-        for (entry, mutation) in &entries {
-            if unsettled(entry) {
-                mutation.apply(&mut item.fields);
-            }
-        }
-        item.write = write_of(entries.iter().map(|(e, _)| e));
-    }
-}
-
-/// The items a create's pending add puts in a Project, before GitHub answers: no field yet, its
-/// issue as content. [`apply`] then sets the status and priority queued after it.
-pub(crate) fn added_items(parsed: &[(Entry, Mutation)]) -> Vec<ProjectItem> {
-    parsed
-        .iter()
-        .filter(|(entry, _)| waiting(entry))
-        .filter_map(|(_, mutation)| match mutation {
-            Mutation::AddToProject {
-                project_id,
-                item_id,
-                issue_id,
-            } => Some(ProjectItem {
-                node_id: item_id.clone(),
-                project_id: project_id.clone(),
-                content_id: Some(issue_id.clone()),
-                fields: Default::default(),
-                updated_at: String::new(),
-                write: None,
-            }),
-            _ => None,
-        })
-        .collect()
-}
-
 /// Issues created in pard that GitHub has not confirmed: unsettled ones, and refused ones so the
-/// UI can say why, and the text typed is not lost, until they are made again or discarded. Each comes with the
-/// Projects a pending add puts it in.
-pub(crate) fn created_issues(parsed: &[(Entry, Mutation)]) -> Vec<(Issue, Vec<String>)> {
+/// UI can say why, and the text typed is not lost, until they are made again or discarded.
+pub(crate) fn created_issues(parsed: &[(Entry, Mutation)]) -> Vec<Issue> {
     parsed
         .iter()
         .filter(|(entry, _)| entry.state != EntryState::Confirmed)
@@ -131,37 +67,26 @@ pub(crate) fn created_issues(parsed: &[(Entry, Mutation)]) -> Vec<(Issue, Vec<St
                 repo,
                 title,
                 body,
+                picks,
                 ..
             } => {
-                let projects = parsed
-                    .iter()
-                    .filter(|(entry, _)| waiting(entry))
-                    .filter_map(|(_, m)| match m {
-                        Mutation::AddToProject {
-                            project_id,
-                            issue_id: added,
-                            ..
-                        } if added == issue_id => Some(project_id.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                Some((
-                    Issue {
-                        node_id: issue_id.clone(),
-                        repo: repo.clone(),
-                        number: 0,
-                        title: title.clone(),
-                        body: body.clone(),
-                        state: IssueState::Open,
-                        labels: vec![],
-                        assignees: vec![],
-                        updated_at: String::new(),
-                        sub_issues: vec![],
-                        blocked_by: vec![],
-                        write: None,
-                    },
-                    projects,
-                ))
+                let mut issue = Issue {
+                    node_id: issue_id.clone(),
+                    repo: repo.clone(),
+                    number: 0,
+                    title: title.clone(),
+                    body: body.clone(),
+                    state: IssueState::Open,
+                    labels: vec![],
+                    assignees: vec![],
+                    updated_at: String::new(),
+                    planning: IssuePlanning::default(),
+                    sub_issues: vec![],
+                    blocked_by: vec![],
+                    write: None,
+                };
+                picks.apply_to(&mut issue);
+                Some(issue)
             }
             _ => None,
         })

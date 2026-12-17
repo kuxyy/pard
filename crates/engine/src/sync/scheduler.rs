@@ -23,11 +23,9 @@ use crate::model::RepoRef;
 use crate::prs::{CollectionLoadState, PrDetailCollection, PrDetailDemand};
 use crate::replica::{self, Changed};
 
-use super::budget::{self, Budget, MINUTE_MS};
-use super::project_items::LayoutCheck;
+use super::budget::{self, Budget, Holds};
 use super::{
-    OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, project_items,
-    project_workflows, prs, releases,
+    OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, planning, prs, releases,
 };
 
 /// Whether the user is looking at the app (ADR-0004 point 2).
@@ -65,12 +63,11 @@ pub struct InitialRead {
 pub type InitialReadListener = Arc<dyn Fn(&[InitialRead]) + Send + Sync>;
 
 /// What one Reader reads: a repository's issues, comments, links, PRs, head checks, releases,
-/// tags, milestones or Actions, a Project's items, the chosen Projects' workflows, or the
-/// account's notifications.
+/// tags, milestones or Actions, what the repositories offer to plan with, or the account's
+/// notifications.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Scope {
     Issues(RepoRef),
-    ProjectItems(String),
     Comments(RepoRef),
     /// The links of every chosen repository, in reads batched across them (Issue #31): one
     /// scope for the account, sorted. Another set of repositories is another scope, so a
@@ -86,12 +83,12 @@ pub(crate) enum Scope {
     /// The head checks of every chosen repository's open PRs, in batched reads: one scope for
     /// the account, whose repositories are those of the `PullRequests` scopes.
     PrChecks,
-    /// The built-in workflows of every chosen Project, in one batched `nodes(ids:)` read for 1
-    /// GraphQL point (Issue #35): one scope for the account, sorted, like the links.
-    ProjectWorkflows(Vec<String>),
+    /// What every chosen repository offers to plan with (ADR-0012), in one batched query for 1
+    /// GraphQL point: one scope for the account, sorted, like the links.
+    Planning(Vec<RepoRef>),
 }
 
-/// Issues, comments and Project items: an agent's change shows up within 30 s while focused (PRD), so
+/// Issues and comments: an agent's change shows up within 30 s while focused (PRD), so
 /// 25 s leaves room for the read itself. In the background, every 5 minutes.
 pub(crate) const FOCUSED_MS: i64 = 25_000;
 pub(crate) const BACKGROUND_MS: i64 = 5 * 60_000;
@@ -108,13 +105,11 @@ pub(crate) const ACTIONS_ACTIVE_FOCUSED_MS: i64 = 10_000;
 pub(crate) const LINKS_FOCUSED_MS: i64 = 10 * 60_000;
 pub(crate) const LINKS_BACKGROUND_MS: i64 = 60 * 60_000;
 
-/// The chosen Projects' workflows are read on this interval, all in one batched query (1
-/// GraphQL point, ADR-0004 tier 2), since a workflow edit moves no `ETag` (api-proof.md › Idle
-/// probe proofs, Issue #31 Proof B; Issue #35). The app also asks for them at once
-/// ([`Scheduler::refresh_project_workflows`]). Fields and title are probed on the short
-/// 25 s / 5 min interval, free while unchanged.
-pub(crate) const PROJECT_WORKFLOWS_FOCUSED_MS: i64 = 10 * 60_000;
-pub(crate) const PROJECT_WORKFLOWS_BACKGROUND_MS: i64 = 60 * 60_000;
+/// The planning definitions change rarely and have no free probe (a token with `repo` cannot
+/// use `GET /user/issue-fields`): every hour focused, every 6 hours in the background. A
+/// refresh, and an issue that shows something the definitions lack, read them at once.
+pub(crate) const PLANNING_FOCUSED_MS: i64 = 60 * 60_000;
+pub(crate) const PLANNING_BACKGROUND_MS: i64 = 6 * 60 * 60_000;
 
 /// PR list: 25 s focused (free REST `304` probe when unchanged, Issue #29), 10 min background.
 pub(crate) const PR_LIST_FOCUSED_MS: i64 = FOCUSED_MS;
@@ -126,15 +121,10 @@ pub(crate) const PR_CHECKS_FOCUSED_MS: i64 = 50_000;
 pub(crate) const PR_CHECKS_BACKGROUND_MS: i64 = 10 * 60_000;
 
 impl Scope {
-    /// For people: `issues of kuxyy/pard`, `items of Project Roadmap`. A Project is named by
-    /// `title`, or by its id while its title is unknown.
-    pub(crate) fn describe(&self, title: Option<&str>) -> String {
+    /// For people: `issues of kuxyy/pard`.
+    pub(crate) fn describe(&self) -> String {
         match self {
             Scope::Issues(repo) => format!("issues of {}", repo.full_name()),
-            Scope::ProjectItems(project) => {
-                let name = title.filter(|t| !t.is_empty()).unwrap_or(project);
-                format!("items of Project {name}")
-            }
             Scope::Comments(repo) => format!("comments of {}", repo.full_name()),
             Scope::Links(repos) => match repos.as_slice() {
                 [repo] => format!("links of {}", repo.full_name()),
@@ -148,12 +138,9 @@ impl Scope {
             Scope::ActionsRuns(repo) => format!("runs of {}", repo.full_name()),
             Scope::PullRequests(repo) => format!("pull requests of {}", repo.full_name()),
             Scope::PrChecks => "pull request checks".to_string(),
-            Scope::ProjectWorkflows(projects) => match projects.as_slice() {
-                [project] => {
-                    let name = title.filter(|t| !t.is_empty()).unwrap_or(project);
-                    format!("workflows of Project {name}")
-                }
-                _ => format!("workflows of {} Projects", projects.len()),
+            Scope::Planning(repos) => match repos.as_slice() {
+                [repo] => format!("planning options of {}", repo.full_name()),
+                _ => format!("planning options of {} repositories", repos.len()),
             },
         }
     }
@@ -169,9 +156,8 @@ impl Scope {
                     .collect();
             }
             // Never part of the initial read: no cursor.
-            Scope::ProjectWorkflows(_) => return Vec::new(),
+            Scope::Planning(_) => return Vec::new(),
             Scope::Issues(repo) => (issues::READER, repo.full_name()),
-            Scope::ProjectItems(project) => (project_items::READER, project.clone()),
             Scope::Comments(repo) => (comments::READER, repo.full_name()),
             Scope::Notifications => (notifications::READER, notifications::SCOPE_KEY.to_string()),
             Scope::Releases(repo) => (releases::RELEASES_READER, repo.full_name()),
@@ -189,8 +175,7 @@ impl Scope {
 
     /// Whether the main screen's initial read lists it. Releases, tags and milestones are
     /// long-interval background reads (milestone 10), Actions have their own screen
-    /// (milestone 9), head checks only refresh PRs the list already read and the Project items
-    /// read brings the workflows first: none holds back "Reading your issues".
+    /// (milestone 9), head checks only refresh PRs the list already read: none holds back "Reading your issues".
     fn in_initial_read(&self) -> bool {
         !matches!(
             self,
@@ -200,25 +185,21 @@ impl Scope {
                 | Scope::ActionsWorkflows(_)
                 | Scope::ActionsRuns(_)
                 | Scope::PrChecks
-                | Scope::ProjectWorkflows(_)
+                | Scope::Planning(_)
         )
     }
 
     /// Whether an unchanged read is a free conditional probe (`304`), so a manual refresh may
-    /// run it at once (Issue #33). Links, head checks and Project workflows spend GraphQL on
-    /// every read: they keep their interval.
+    /// run it at once (Issue #33). Links, head checks and the planning definitions spend GraphQL
+    /// on every read: they keep their interval.
     fn probed(&self) -> bool {
-        !matches!(
-            self,
-            Scope::Links(_) | Scope::PrChecks | Scope::ProjectWorkflows(_)
-        )
+        !matches!(self, Scope::Links(_) | Scope::PrChecks | Scope::Planning(_))
     }
 
     /// The limit its reads spend.
     fn resource(&self) -> RateResource {
         match self {
             Scope::Issues(_)
-            | Scope::ProjectItems(_)
             | Scope::Comments(_)
             | Scope::Notifications
             | Scope::Releases(_)
@@ -226,10 +207,9 @@ impl Scope {
             | Scope::Milestones(_)
             | Scope::ActionsWorkflows(_)
             | Scope::ActionsRuns(_) => RateResource::Rest,
-            Scope::Links(_)
-            | Scope::PullRequests(_)
-            | Scope::PrChecks
-            | Scope::ProjectWorkflows(_) => RateResource::Graphql,
+            Scope::Links(_) | Scope::PullRequests(_) | Scope::PrChecks | Scope::Planning(_) => {
+                RateResource::Graphql
+            }
         }
     }
 
@@ -261,8 +241,8 @@ impl Scope {
             (Scope::PullRequests(_), Attention::Background) => PR_LIST_BACKGROUND_MS,
             (Scope::PrChecks, Attention::Focused) => PR_CHECKS_FOCUSED_MS,
             (Scope::PrChecks, Attention::Background) => PR_CHECKS_BACKGROUND_MS,
-            (Scope::ProjectWorkflows(_), Attention::Focused) => PROJECT_WORKFLOWS_FOCUSED_MS,
-            (Scope::ProjectWorkflows(_), Attention::Background) => PROJECT_WORKFLOWS_BACKGROUND_MS,
+            (Scope::Planning(_), Attention::Focused) => PLANNING_FOCUSED_MS,
+            (Scope::Planning(_), Attention::Background) => PLANNING_BACKGROUND_MS,
             (_, Attention::Focused) => FOCUSED_MS,
             (_, Attention::Background) => BACKGROUND_MS,
         }
@@ -285,14 +265,7 @@ pub(crate) struct Scheduler {
     github: Arc<dyn Github>,
     clock: Arc<dyn Clock>,
     scopes: Vec<Scope>,
-    /// Project id → its title, to name its scope for people. Apart from the scopes, so a
-    /// renamed Project keeps its schedule.
-    titles: HashMap<String, String>,
     last_read: HashMap<Scope, Timestamp>,
-    /// When each Project's fields were last probed; `None` means a manual refresh marked the
-    /// fields probe due at once (Issue #33). Absent means the Project has not been read yet in
-    /// this run.
-    fields_probed: HashMap<String, Option<Timestamp>>,
     /// Scopes that hit a secondary limit, until when they wait.
     paused: HashMap<Scope, Timestamp>,
     budget: Budget,
@@ -311,22 +284,22 @@ pub(crate) struct Scheduler {
     pr_detail_demands: VecDeque<PrDetailDemand>,
     /// Per-(pr_id, collection) load state exposed to the UI.
     pr_detail_states: HashMap<(String, PrDetailCollection), CollectionLoadState>,
-    /// Until when detail reads wait after one hit a GraphQL rate limit.
-    detail_paused: Option<Timestamp>,
+    /// Until when on-demand reads of a limit wait after one of them hit that limit.
+    demand_paused: Holds,
     /// The Budget's stretch at the start of the current `advance`, for reads that space out
     /// extra requests of their own (the Runs Reader's job reads for stuck runs).
     stretch: i64,
+    /// Project sync (ADR-0013): not a scope, since it belongs to no chosen source.
+    project_sync: crate::project_sync::Runtime,
 }
 
 impl Scheduler {
     pub(crate) fn new(github: Arc<dyn Github>, clock: Arc<dyn Clock>, scopes: Vec<Scope>) -> Self {
-        let mut scheduler = Scheduler {
+        Scheduler {
             github,
             clock,
             scopes,
-            titles: HashMap::new(),
             last_read: HashMap::new(),
-            fields_probed: HashMap::new(),
             paused: HashMap::new(),
             budget: Budget::default(),
             initial: HashMap::new(),
@@ -337,11 +310,10 @@ impl Scheduler {
             visible_pr_ids: HashSet::new(),
             pr_detail_demands: VecDeque::new(),
             pr_detail_states: HashMap::new(),
-            detail_paused: None,
+            demand_paused: Holds::default(),
             stretch: 1,
-        };
-        scheduler.start_workflows_interval(None);
-        scheduler
+            project_sync: crate::project_sync::Runtime::new(Arc::default()),
+        }
     }
 
     pub(crate) fn set_viewer_login(&mut self, login: Option<String>) {
@@ -382,56 +354,6 @@ impl Scheduler {
             }
         }
         out
-    }
-
-    /// Makes the chosen Projects' workflows due at once (Issue #35): all of them with `None`, or
-    /// when one of `project_ids` is chosen. The read covers every chosen Project either way,
-    /// for the same 1 GraphQL point, and starts its interval again. It still waits while the
-    /// Budget holds GraphQL or a secondary limit pauses it. No chosen Project: nothing to do.
-    pub(crate) fn refresh_project_workflows(&mut self, project_ids: Option<Vec<String>>) {
-        let Some(scope) = self
-            .scopes
-            .iter()
-            .find(|scope| match (scope, &project_ids) {
-                (Scope::ProjectWorkflows(_), None) => true,
-                (Scope::ProjectWorkflows(chosen), Some(asked)) => {
-                    asked.iter().any(|id| chosen.contains(id))
-                }
-                _ => false,
-            })
-            .cloned()
-        else {
-            return;
-        };
-        self.last_read.remove(&scope);
-    }
-
-    /// Replaces the Project titles used to name scopes.
-    pub(crate) fn set_titles(&mut self, titles: HashMap<String, String>) {
-        self.titles = titles;
-    }
-
-    /// `scope` for people, with its Project's title when known.
-    pub(crate) fn describe(&self, scope: &Scope) -> String {
-        let title = match scope {
-            Scope::ProjectItems(project) => self.titles.get(project).map(String::as_str),
-            Scope::ProjectWorkflows(projects) => match projects.as_slice() {
-                [project] => self.titles.get(project).map(String::as_str),
-                _ => None,
-            },
-            Scope::Issues(_)
-            | Scope::Comments(_)
-            | Scope::Links(_)
-            | Scope::Releases(_)
-            | Scope::Tags(_)
-            | Scope::Milestones(_)
-            | Scope::Notifications
-            | Scope::ActionsWorkflows(_)
-            | Scope::ActionsRuns(_)
-            | Scope::PullRequests(_)
-            | Scope::PrChecks => None,
-        };
-        scope.describe(title)
     }
 
     pub(crate) fn set_listener(&mut self, listener: InitialReadListener) {
@@ -484,7 +406,7 @@ impl Scheduler {
                         .unwrap_or((InitialPhase::Waiting, SoFar::default())),
                 };
                 InitialRead {
-                    what: self.describe(scope),
+                    what: scope.describe(),
                     phase,
                     pages: so_far.pages,
                     pages_total: so_far.pages_total,
@@ -495,43 +417,22 @@ impl Scheduler {
         listener(&all);
     }
 
-    /// Replaces what is read. A scope kept from before keeps its last read, and the chosen
-    /// Projects' workflows keep their schedule when a Project is added or removed.
+    /// Replaces what is read. A scope kept from before keeps its last read.
     pub(crate) fn set_scopes(&mut self, scopes: Vec<Scope>) {
-        let workflows_read = self
-            .last_read
-            .iter()
-            .filter(|(scope, _)| matches!(scope, Scope::ProjectWorkflows(_)))
-            .map(|(_, at)| *at)
-            .max();
         self.last_read.retain(|scope, _| scopes.contains(scope));
         self.initial.retain(|scope, _| scopes.contains(scope));
         self.paused.retain(|scope, _| scopes.contains(scope));
         self.scopes = scopes;
-        self.start_workflows_interval(workflows_read);
     }
 
-    /// The first items read of each Project brings its workflows with its layout, so a new
-    /// workflows scope does not read them again at once: its interval starts at `since` (the
-    /// scope it replaces), or now. A refresh still makes it due at once.
-    fn start_workflows_interval(&mut self, since: Option<Timestamp>) {
-        let since = since.unwrap_or_else(|| self.clock.now());
-        for scope in &self.scopes {
-            if matches!(scope, Scope::ProjectWorkflows(_)) {
-                self.last_read.entry(scope.clone()).or_insert(since);
-            }
-        }
-    }
-
-    /// Makes every scope whose unchanged read is a free `304` probe due now, and the Project
-    /// fields' probe with it (Issue #33). GraphQL reads without a probe (links, head checks,
-    /// Project workflows) keep their interval, so a refresh that finds nothing new spends
+    /// Makes every scope whose unchanged read is a free `304` probe due now (Issue #33). GraphQL
+    /// reads without a probe (links, head checks, the planning definitions) keep their interval, so a refresh that finds nothing new spends
     /// nothing. Holds still apply: `due` waits for the Budget and secondary limits.
     pub(crate) fn refresh_now(&mut self) {
-        self.last_read.retain(|scope, _| !scope.probed());
-        for probed in self.fields_probed.values_mut() {
-            *probed = None;
-        }
+        self.project_sync.refresh();
+        // The planning definitions have no free probe, but a refresh asks for them too.
+        self.last_read
+            .retain(|scope, _| !scope.probed() && !matches!(scope, Scope::Planning(_)));
     }
 
     /// When `scope` is due: its last read plus its interval, stretched by the Budget, or later
@@ -577,6 +478,12 @@ impl Scheduler {
             .max(probe)
     }
 
+    /// The Budget, for tests that need other writes to have filled it.
+    #[cfg(test)]
+    pub(crate) fn budget_mut(&mut self) -> &mut Budget {
+        &mut self.budget
+    }
+
     /// Takes the adapter's latest rate-limit readings. Returns those that said something new.
     fn observe_rate_limits(&mut self) -> Vec<RateReading> {
         self.github
@@ -592,46 +499,16 @@ impl Scheduler {
         let _ = budget::save(cache, now, spent, fresh);
     }
 
-    /// What `project_id`'s read does about its layout: its fields are probed on the short
-    /// Project interval (free `304`). The first read of a run finds the layout anyway. Workflow
-    /// edits move no `ETag`: `Scope::ProjectWorkflows` reads them instead (Issue #35).
-    fn layout_check(
-        &mut self,
-        project_id: &str,
-        attention: Attention,
-        now: Timestamp,
-    ) -> LayoutCheck {
-        let probe_every = match attention {
-            Attention::Focused => FOCUSED_MS,
-            Attention::Background => BACKGROUND_MS,
-        };
-        let Some(probed) = self.fields_probed.get(project_id).copied() else {
-            self.fields_probed.insert(project_id.to_string(), Some(now));
-            return LayoutCheck::Keep;
-        };
-        if probed.is_none_or(|at| now.0 >= at.0 + probe_every) {
-            self.fields_probed.insert(project_id.to_string(), Some(now));
-            return LayoutCheck::ProbeFields;
-        }
-        LayoutCheck::Keep
-    }
-
     async fn read(
         &self,
         storage: &Storage,
         scope: &Scope,
-        layout: LayoutCheck,
         on_page: OnPage<'_>,
     ) -> Result<(Read, Option<u64>), SyncError> {
         let github = self.github.as_ref();
         let cache = &storage.cache;
         match scope {
             Scope::Issues(repo) => Ok((issues::read(github, cache, repo, on_page).await?, None)),
-            Scope::ProjectItems(project) => Ok((
-                project_items::read(github, cache, &storage.state, project, layout, on_page)
-                    .await?,
-                None,
-            )),
             Scope::Comments(repo) => {
                 Ok((comments::read(github, cache, repo, on_page).await?, None))
             }
@@ -684,10 +561,7 @@ impl Scheduler {
                 .await?,
                 None,
             )),
-            Scope::ProjectWorkflows(projects) => Ok((
-                project_workflows::read(github, cache, projects).await?,
-                None,
-            )),
+            Scope::Planning(repos) => Ok((planning::read(github, cache, repos).await?, None)),
         }
     }
 
@@ -708,15 +582,9 @@ impl Scheduler {
         &mut self,
         storage: &Storage,
         scope: &Scope,
-        attention: Attention,
     ) -> Result<(Read, Option<u64>), SyncError> {
-        let now = self.clock.now();
-        let layout = match scope {
-            Scope::ProjectItems(project) => self.layout_check(project, attention, now),
-            _ => LayoutCheck::Keep,
-        };
         if self.is_done(scope) || !scope.in_initial_read() {
-            return self.read(storage, scope, layout, &|_| {}).await;
+            return self.read(storage, scope, &|_| {}).await;
         }
         let latest = std::sync::Mutex::new(SoFar::default());
         let on_page = |so_far: SoFar| {
@@ -726,7 +594,7 @@ impl Scheduler {
             self.report(Some((scope, so_far)));
         };
         self.report(Some((scope, SoFar::default())));
-        let result = self.read(storage, scope, layout, &on_page).await;
+        let result = self.read(storage, scope, &on_page).await;
         let so_far = latest
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -737,6 +605,29 @@ impl Scheduler {
         self.initial.insert(scope.clone(), ended);
         self.report(None);
         result
+    }
+
+    /// An issue showed something the stored planning definitions lack: reads them in this
+    /// advance, after the scopes already due. While the Budget or a pause holds them, the
+    /// request is not forgotten: the scope's last read is dropped, so it is due the moment the
+    /// hold ends instead of an hour (or six) after its last read.
+    fn ask_for_definitions(&mut self, due: &mut Vec<Scope>, next: usize, now: Timestamp) {
+        let Some(planning) = self
+            .scopes
+            .iter()
+            .find(|s| matches!(s, Scope::Planning(_)))
+            .cloned()
+        else {
+            return;
+        };
+        if due[next..].contains(&planning) {
+            return;
+        }
+        if self.held_until(&planning, now).is_some() {
+            self.last_read.remove(&planning);
+        } else {
+            due.push(planning);
+        }
     }
 
     pub(crate) async fn advance(&mut self, storage: &Storage, attention: Attention) -> Advanced {
@@ -768,14 +659,17 @@ impl Scheduler {
         // Inbox waited on startup behind every repository's comments, links, releases and runs.
         due.sort_by_key(|scope| !matches!(scope, Scope::Notifications));
         let mut fresh = Vec::new();
-        for scope in due {
+        let mut next = 0;
+        let mut definitions_asked = false;
+        while let Some(scope) = due.get(next).cloned() {
+            next += 1;
             // An earlier read may have filled the minute or emptied the limit.
             if self.held_until(&scope, now).is_some() {
                 continue;
             }
             // A failed read is also a read: it waits its interval before trying again.
             self.last_read.insert(scope.clone(), now);
-            let result = self.read_reporting(storage, &scope, attention).await;
+            let result = self.read_reporting(storage, &scope).await;
             fresh.extend(self.observe_rate_limits());
             // A read that failed part way still spent, changed and advertised what its
             // earlier pages did.
@@ -789,7 +683,22 @@ impl Scheduler {
             };
             match result {
                 Ok((read, poll_interval_secs)) => {
+                    // An issue that shows a status, priority or effort the stored definitions
+                    // lack asks for them at once: one read, whatever the number of issues.
+                    let unknown = if matches!(scope, Scope::Issues(_)) {
+                        replica::planning::any_unknown(cache, read.changed.issues.clone())
+                    } else {
+                        Ok(false)
+                    };
                     self.take_read(&mut advanced, now, read, poll_interval_secs);
+                    match unknown {
+                        Ok(true) if !definitions_asked => {
+                            definitions_asked = true;
+                            self.ask_for_definitions(&mut due, next, now);
+                        }
+                        Ok(_) => {}
+                        Err(error) => advanced.failed.push((scope, error.into())),
+                    }
                 }
                 Err(error) => {
                     if let SyncError::Github(GithubError::RateLimited {
@@ -798,10 +707,7 @@ impl Scheduler {
                     }) = &error
                     {
                         // GitHub: without `retry-after` or a reset to come, wait a minute.
-                        let until = retry_after_secs
-                            .map(|secs| Timestamp(now.0 + secs.max(0) * 1000))
-                            .or(reset_at.filter(|reset| *reset > now))
-                            .unwrap_or(Timestamp(now.0 + MINUTE_MS));
+                        let until = budget::rate_limit_wait(now, *retry_after_secs, *reset_at);
                         self.paused.insert(scope.clone(), until);
                     }
                     advanced.failed.push((scope, error));
@@ -811,7 +717,7 @@ impl Scheduler {
         // Drain on-demand PR detail collection requests during advance (only advance hits network).
         let mut detail_held: Option<Timestamp> = None;
         while let Some(demand) = self.pr_detail_demands.pop_front() {
-            if let Some(until) = self.detail_held_until(now) {
+            if let Some(until) = self.holds(now).of(&[RateResource::Graphql]) {
                 self.pr_detail_demands.push_front(demand);
                 detail_held = Some(until);
                 break;
@@ -866,11 +772,8 @@ impl Scheduler {
                     reset_at,
                 })) => {
                     // GraphQL waits; the demand stays first in line and keeps `Loading`.
-                    let until = retry_after_secs
-                        .map(|secs| Timestamp(now.0 + secs.max(0) * 1000))
-                        .or(reset_at.filter(|reset| *reset > now))
-                        .unwrap_or(Timestamp(now.0 + MINUTE_MS));
-                    self.detail_paused = Some(until);
+                    let until = budget::rate_limit_wait(now, retry_after_secs, reset_at);
+                    self.demand_paused.hold(RateResource::Graphql, until);
                     detail_held = Some(until);
                     self.pr_detail_demands.push_front(demand);
                     advanced.failed.push((
@@ -909,11 +812,27 @@ impl Scheduler {
         advanced
     }
 
-    /// Until when on-demand PR detail reads wait: GraphQL held by the Budget, or a rate limit a
-    /// detail read hit.
-    fn detail_held_until(&self, now: Timestamp) -> Option<Timestamp> {
-        let paused = self.detail_paused.filter(|until| *until > now);
-        paused.max(self.budget.held_until(RateResource::Graphql, now))
+    /// Until when on-demand reads wait, per limit, the same for every hub: the Budget holds it,
+    /// or an on-demand read hit its rate limit.
+    pub(crate) fn holds(&self, now: Timestamp) -> Holds {
+        let mut holds = Holds::default();
+        for resource in RateResource::ALL {
+            let paused = self
+                .demand_paused
+                .of(&[resource])
+                .filter(|until| *until > now);
+            if let Some(until) = paused.max(self.budget.held_until(resource, now)) {
+                holds.hold(resource, until);
+            }
+        }
+        holds
+    }
+
+    /// Keeps the limits that on-demand reads hit, so the next `advance` waits for them too.
+    pub(crate) fn hold(&mut self, limited: &Holds) {
+        for (resource, until) in limited.iter() {
+            self.demand_paused.hold(resource, until);
+        }
     }
 
     /// Counts what a read spent in the Budget, keeps what it changed and honors the
@@ -947,6 +866,39 @@ impl Scheduler {
         sent
     }
 
+    /// Hands project sync the time of the user's last change to a project, which the facade
+    /// writes whenever one is saved, deleted or reordered.
+    pub(crate) fn set_project_sync_signal(&mut self, signal: Arc<std::sync::atomic::AtomicI64>) {
+        self.project_sync = crate::project_sync::Runtime::new(signal);
+    }
+
+    /// Makes the next project sync read due at once.
+    pub(crate) fn refresh_project_sync(&mut self) {
+        self.project_sync.refresh();
+    }
+
+    /// The project sync step of an `advance` (ADR-0013), paced by the same Budget as the reads
+    /// and the writes.
+    pub(crate) async fn project_sync(
+        &mut self,
+        storage: &Storage,
+        attention: Attention,
+    ) -> crate::project_sync::Outcome {
+        let now = self.clock.now();
+        let stretch = self.budget.stretch(now);
+        let ctx = crate::project_sync::Ctx {
+            github: self.github.as_ref(),
+            storage,
+            clock: self.clock.as_ref(),
+            budget: &mut self.budget,
+        };
+        let outcome =
+            crate::project_sync::step(&mut self.project_sync, ctx, attention, stretch).await;
+        let fresh = self.observe_rate_limits();
+        Self::save_usage(&storage.cache, now, outcome.spent, fresh);
+        outcome
+    }
+
     /// Counts a call made outside the Readers (the sources picker) against the Budget.
     pub(crate) fn record(&mut self, cache: &Writer, usage: Usage) {
         let now = self.clock.now();
@@ -968,7 +920,7 @@ mod tests {
     use crate::clock::FakeClock;
     use crate::db::Storage;
     use crate::github::FakeGithub;
-    use crate::github::fake::scenario::{comment, issue, project_item};
+    use crate::github::fake::scenario::{comment, issue};
     use crate::sync::budget::{HOUR_MS, MINUTE_MS};
 
     const START: Timestamp = Timestamp(1_796_774_400_000); // 2026-12-09 00:00 UTC
@@ -986,24 +938,13 @@ mod tests {
         RepoRef::new("kuxyy", &format!("repo-{n}"))
     }
 
-    /// `repos` repositories with `issues` issues each, and no Project.
+    /// `repos` repositories with `issues` issues each, and no links read.
     fn world(repos: usize, issues: u64) -> World {
-        world_with_projects(repos, issues, 0, 0, 0)
+        world_linking(repos, issues, 0)
     }
 
-    fn project(p: usize) -> String {
-        format!("PVT_{p}")
-    }
-
-    /// Plus `projects` Projects with `items` items each, and the links of the first `links_for`
-    /// repositories.
-    fn world_with_projects(
-        repos: usize,
-        issues: u64,
-        projects: usize,
-        items: u64,
-        links_for: usize,
-    ) -> World {
+    /// Plus the links of the first `links_for` repositories.
+    fn world_linking(repos: usize, issues: u64, links_for: usize) -> World {
         let storage = Storage::open_in_memory().unwrap();
         let github = Arc::new(FakeGithub::signed_in("octo"));
         for r in 0..repos {
@@ -1014,18 +955,9 @@ mod tests {
                 github.put_issue(i);
             }
         }
-        // Project items were last touched yesterday; today's changes come from the agents.
-        for p in 0..projects {
-            for n in 1..=items {
-                let mut item = project_item(&project(p), n, "Todo", 0);
-                item.updated_at = "2026-12-08T12:00:00Z".into();
-                github.put_project_item(item);
-            }
-        }
         let clock = Arc::new(FakeClock::at(START));
         let scopes = (0..repos)
             .map(|r| Scope::Issues(repo(r)))
-            .chain((0..projects).map(|p| Scope::ProjectItems(project(p))))
             .chain((links_for > 0).then(|| Scope::Links((0..links_for).map(repo).collect())))
             .collect();
         let scheduler = Scheduler::new(github.clone(), clock.clone(), scopes);
@@ -1036,17 +968,6 @@ mod tests {
             scheduler,
             spins: std::cell::Cell::new(0),
         }
-    }
-
-    /// An agent moves item `n` of Project `p` to another status now.
-    fn move_item(w: &World, p: usize, n: u64) {
-        let minute = u32::try_from((w.clock.now().0 - START.0) / 60_000).unwrap();
-        w.github.put_project_item(project_item(
-            &project(p),
-            n,
-            &format!("Moved at {minute}"),
-            minute,
-        ));
     }
 
     /// An agent edits issue `n` of repository `r` now.
@@ -1196,122 +1117,6 @@ mod tests {
         assert_eq!(focused.next_wake, Timestamp(w.clock.now().0 + FOCUSED_MS));
     }
 
-    /// Issue #35: an idle Project's items and fields are probed every 25 seconds focused for a
-    /// free `304`, and spend nothing at all. Workflow edits move no `ETag` (Issue #31, Proof B):
-    /// the batched workflows read finds them, 1 point every 10 focused minutes and every
-    /// background hour, whatever the number of Projects (was 1 point an hour per Project, 6
-    /// hours in the background).
-    #[tokio::test]
-    async fn an_idle_project_spends_nothing_and_its_workflows_one_point_per_interval() {
-        let mut w = world_with_projects(0, 0, 2, 20, 0);
-        for p in 0..2 {
-            w.github.put_project(crate::github::fake::scenario::project(
-                &project(p),
-                "Board",
-                vec![crate::github::fake::scenario::single_select(
-                    "Status",
-                    &["Todo", "Done"],
-                )],
-            ));
-        }
-        let mut scopes = w.scheduler.scopes.clone();
-        scopes.push(Scope::ProjectWorkflows(vec![project(0), project(1)]));
-        w.scheduler.set_scopes(scopes);
-        let project_calls = |c: &str| {
-            matches!(
-                c,
-                "probe_project_fields" | "probe_project" | "list_project_items"
-            )
-        };
-        let hour = async |w: &mut World, attention: Attention| {
-            let from = w.github.calls_len();
-            let end = w.clock.now().0 + HOUR_MS;
-            while w.clock.now().0 < end {
-                let advanced = w.scheduler.advance(&w.storage, attention).await;
-                assert!(advanced.failed.is_empty());
-                sleep_until(w, advanced.next_wake);
-            }
-            (
-                w.github.spent_since(from, project_calls),
-                w.github
-                    .count_calls_since(from, |c| c == "probe_project_fields"),
-                w.github
-                    .spent_since(from, |c| c == "read_project_workflows"),
-            )
-        };
-        hour(&mut w, Attention::Focused).await;
-
-        let (focused, focused_probes, focused_workflows) = hour(&mut w, Attention::Focused).await;
-        assert_eq!(focused, Usage::NONE, "items, title and fields: free 304s");
-        assert_eq!(
-            focused_probes, 288,
-            "every 25 seconds for each of the 2 Projects (free 304s)"
-        );
-        assert_eq!(
-            focused_workflows,
-            Usage::graphql(6),
-            "every 10 minutes, one point for both Projects"
-        );
-
-        let (background, background_probes, background_workflows) =
-            hour(&mut w, Attention::Background).await;
-        assert_eq!(background, Usage::NONE);
-        assert_eq!(background_probes, 24, "every 5 minutes in the background");
-        assert_eq!(background_workflows, Usage::graphql(1), "once an hour");
-    }
-
-    /// Issue #35: a refresh makes the workflows due at once, and still waits while the Budget
-    /// holds GraphQL.
-    #[tokio::test]
-    async fn a_workflows_refresh_is_due_at_once_unless_graphql_is_held() {
-        let mut w = world_with_projects(0, 0, 1, 1, 0);
-        w.scheduler.set_scopes(vec![
-            Scope::ProjectItems(project(0)),
-            Scope::ProjectWorkflows(vec![project(0)]),
-        ]);
-        w.scheduler.advance(&w.storage, Attention::Focused).await;
-        let workflows = |w: &World| {
-            w.github
-                .count_calls_since(0, |c| c == "read_project_workflows")
-        };
-        assert_eq!(
-            workflows(&w),
-            0,
-            "the items read brought the workflows with the layout"
-        );
-
-        w.clock.advance(1_000);
-        w.scheduler
-            .refresh_project_workflows(Some(vec!["other".into()]));
-        w.scheduler.advance(&w.storage, Attention::Focused).await;
-        assert_eq!(workflows(&w), 0, "a Project not chosen asks for nothing");
-
-        w.scheduler
-            .refresh_project_workflows(Some(vec![project(0)]));
-        w.scheduler.advance(&w.storage, Attention::Focused).await;
-        assert_eq!(workflows(&w), 1, "read at once");
-
-        // Another Project chosen: the new scope keeps the schedule, no read at once.
-        w.scheduler.set_scopes(vec![
-            Scope::ProjectItems(project(0)),
-            Scope::ProjectWorkflows(vec![project(0), project(1)]),
-        ]);
-        w.scheduler.advance(&w.storage, Attention::Focused).await;
-        assert_eq!(workflows(&w), 1);
-
-        let reset = Timestamp(w.clock.now().0 + 30 * MINUTE_MS);
-        w.github
-            .set_rate_limit(reading(RateResource::Graphql, 0, reset));
-        w.scheduler.observe_rate_limits();
-        w.scheduler.refresh_project_workflows(None);
-        let held = w.scheduler.advance(&w.storage, Attention::Focused).await;
-        assert_eq!(workflows(&w), 1, "GraphQL is held until its reset");
-        assert!(held.next_wake <= reset);
-        sleep_until(&w, reset);
-        w.scheduler.advance(&w.storage, Attention::Focused).await;
-        assert_eq!(workflows(&w), 2, "read once the limit is back");
-    }
-
     /// With the free REST `ETag` probe (#29), a newly opened pull request appears within 30 s
     /// while focused, matching the Issues latency target at zero idle cost.
     #[tokio::test]
@@ -1373,7 +1178,7 @@ mod tests {
 
     #[tokio::test]
     async fn links_wait_their_long_interval_while_issues_keep_up() {
-        let mut w = world_with_projects(1, 5, 0, 0, 1);
+        let mut w = world_linking(1, 5, 1);
         let links_calls = |w: &World| {
             w.github
                 .calls()
@@ -1400,7 +1205,7 @@ mod tests {
     #[tokio::test]
     async fn the_links_of_ten_repositories_cost_24_points_a_focused_hour_and_4_in_the_background() {
         for (attention, points) in [(Attention::Focused, 24), (Attention::Background, 4)] {
-            let mut w = world_with_projects(10, 20, 0, 0, 10);
+            let mut w = world_linking(10, 20, 10);
             while w.clock.now().0 < START.0 + HOUR_MS {
                 let advanced = w.scheduler.advance(&w.storage, attention).await;
                 sleep_until(&w, advanced.next_wake);
@@ -1523,7 +1328,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_empty_limit_holds_its_reads_until_the_reset_while_the_others_go_on() {
-        let mut w = world_with_projects(1, 5, 0, 0, 1);
+        let mut w = world_linking(1, 5, 1);
         let reset = Timestamp(START.0 + 30 * MINUTE_MS);
         w.github
             .set_rate_limit(reading(RateResource::Graphql, 0, reset));
@@ -1667,31 +1472,20 @@ mod tests {
         assert!(w.clock.now().0 - edited_at.0 <= 30_000);
     }
 
-    /// The user sets the status of the first `count` items of the first Project at once, as a
-    /// bulk action would (milestone 4): one write queue entry each, made on the value the cache
-    /// shows.
-    fn bulk_status_change(w: &World, count: u64) {
+    /// The user adds a label to the first `count` issues of the first repository at once, as a
+    /// bulk action would (milestone 4): one write queue entry each, which the Sender sends in
+    /// batches.
+    fn bulk_label(w: &World, count: u64) {
         use crate::replica::write_queue;
-        use crate::send::{Mutation, OptionValue};
+        use crate::send::Mutation;
         for n in 1..=count {
-            let item_id = format!("PVTI_{}_{n}", project(0));
-            let base = w
-                .storage
-                .cache_reader
-                .call(|c| crate::replica::read_item(c, &item_id))
-                .unwrap()
-                .and_then(|item| item.fields.get("Status").cloned());
-            let mutation = Mutation::SetItemOption {
-                project_id: project(0),
-                item_id,
-                field_id: "F_Status".into(),
-                field_name: "Status".into(),
-                target: Some(OptionValue {
-                    id: "O_In Progress".into(),
-                    name: "In Progress".into(),
-                }),
-                base,
-                picked: crate::send::Picked::User,
+            let mutation = Mutation::AddIssueLabels {
+                issue_id: format!("I_0_{n}"),
+                repo: repo(0),
+                labels: vec![crate::model::Label {
+                    name: "bug".into(),
+                    color: "d73a4a".into(),
+                }],
             };
             write_queue::enqueue(&w.storage.state, serde_json::to_string(&mutation).unwrap())
                 .unwrap();
@@ -1734,69 +1528,24 @@ mod tests {
     }
 
     /// ADR-0004 point 5: a day of use against FakeGithub stays under 30% of each limit.
-    /// 10 repositories of 300 open issues, with their links and 2 comments per issue, and 3
-    /// Projects of 300 items; 8 focused hours with an agent change every 2 minutes, then 16 hours
-    /// in the background with one every 10. Every other change moves a Project item; the others
-    /// rotate between editing an issue, writing a comment (which moves its issue too) and editing
-    /// a comment.
+    /// 10 repositories of 300 open issues, with their links and 2 comments per issue; 8 focused
+    /// hours with an agent change every 2 minutes, then 16 hours in the background with one every
+    /// 10. The changes rotate between editing an issue, writing a comment (which moves its issue
+    /// too) and editing a comment.
     ///
-    /// ADR-0004: two hours in, the user changes the status of 100 issues at once. The writes go
-    /// through the Sender with the same Budget as the reads, as `Engine::advance` runs them, and
-    /// every minute and hour stays under half of GitHub's secondary limits: 450 REST requests
-    /// and 1,000 GraphQL points a minute, 40 writes a minute and 250 an hour.
-    ///
-    /// ADR-0011 decision 6: a fourth Project, linked to an eleventh repository with 300 open
-    /// issues none of which it holds and with "Item added to project" off. pard's auto-add, run
-    /// after each `advance` as `Engine::advance` runs it, adds all 300 and sets their first
-    /// status, in batches under the same Budget. Each Project's layout and workflows are read
-    /// again on the links' interval (1 GraphQL point each time).
-    ///
-    /// A fifth Project holds 2,000 items all updated today, as after a bulk add: GitHub's day
-    /// filter brings every one back on every read, 20 pages. The Project probe
-    /// (`sync::project_items`) answers a free `304` while nothing changed, so it costs about
-    /// nothing; an agent moves one of its items each focused hour, and each move is read.
+    /// ADR-0004: two hours in, the user labels 100 issues at once. The writes go through the
+    /// Sender with the same Budget as the reads, as `Engine::advance` runs them, and every minute
+    /// and hour stays under half of GitHub's secondary limits: 450 REST requests and 1,000
+    /// GraphQL points a minute, 40 writes a minute and 250 an hour.
     #[tokio::test]
     async fn a_simulated_day_stays_under_30_percent_of_each_limit() {
-        use crate::github::fake::scenario::{project as project_layout, single_select};
         use crate::sync::budget::{
             GRAPHQL_PER_MINUTE, REST_PER_MINUTE, WRITES_PER_HOUR, WRITES_PER_MINUTE,
         };
-        let mut w = world_with_projects(10, 300, 3, 300, 10);
-        // The eleventh repository's issues too: see below.
-        spread_issues(&w, 11, 300);
+        let mut w = world_linking(10, 300, 10);
+        spread_issues(&w, 10, 300);
         with_comments(&mut w, 10, 300, 2);
         w.github.set_clock(w.clock.clone());
-        w.github.put_project(project_layout(
-            &project(0),
-            "Roadmap",
-            vec![single_select("Status", &["Todo", "In Progress", "Done"])],
-        ));
-        // The eleventh repository and the Project auto-add fills.
-        let lacking = repo(10);
-        let mut filled = project_layout(
-            &project(3),
-            "Intake",
-            vec![single_select("Status", &["Backlog", "Todo", "Done"])],
-        );
-        filled.repositories = vec![lacking.clone()];
-        w.github.put_project(filled);
-        // The large Project: 2,000 items, all updated today at midnight.
-        const LARGE: u64 = 2_000;
-        for n in 1..=LARGE {
-            w.github
-                .put_project_item(project_item(&project(4), n, "Todo", 0));
-        }
-        let mut scopes = w.scheduler.scopes.clone();
-        scopes.push(Scope::Issues(lacking.clone()));
-        scopes.push(Scope::ProjectItems(project(3)));
-        scopes.push(Scope::ProjectItems(project(4)));
-        w.scheduler.set_scopes(scopes);
-        let sources = crate::Sources {
-            repos: (0..=10).map(repo).collect(),
-            projects: (0..=4).map(project).collect(),
-        };
-        let mut next_large_move = START.0 + 30 * 60_000;
-        let mut large_moves = 0_u64;
         let burst_at = START.0 + 2 * HOUR_MS;
         let mut burst_done = false;
         let mut peaks = Peaks::default();
@@ -1806,10 +1555,10 @@ mod tests {
         let mut next_edit = START.0 + 60_000;
         let mut edits = 0_u64;
         let mut wake = START;
-        let mut peak = Usage::NONE;
+        let (mut peak_focused, mut peak_background) = (Usage::NONE, Usage::NONE);
         // Change events seen, and changes made, per kind.
-        let (mut issue_events, mut item_events, mut comment_events) = (0_usize, 0_usize, 0_usize);
-        let (mut issue_edits, mut item_moves) = (0_usize, 0_usize);
+        let (mut issue_events, mut comment_events) = (0_usize, 0_usize);
+        let mut issue_edits = 0_usize;
         let (mut new_comments, mut comment_edits) = (0_usize, 0_usize);
         while w.clock.now().0 < day_end {
             let now = w.clock.now();
@@ -1822,35 +1571,25 @@ mod tests {
             if now.0 >= next_edit {
                 edits += 1;
                 let (r, n) = (usize::try_from(edits % 10).unwrap(), edits % 300 + 1);
-                if !edits.is_multiple_of(2) {
-                    move_item(&w, usize::try_from(edits % 3).unwrap(), n);
-                    item_moves += 1;
-                } else {
-                    match (edits / 2) % 3 {
-                        0 => {
-                            edit(&w, r, n);
-                            issue_edits += 1;
-                        }
-                        1 => {
-                            add_comment(&w, r, 10_000 + edits, n);
-                            new_comments += 1;
-                        }
-                        _ => {
-                            // Comment `2n` is on issue `n` (`with_comments`).
-                            edit_comment(&w, r, 2 * n, n);
-                            comment_edits += 1;
-                        }
+                match edits % 3 {
+                    0 => {
+                        edit(&w, r, n);
+                        issue_edits += 1;
+                    }
+                    1 => {
+                        add_comment(&w, r, 10_000 + edits, n);
+                        new_comments += 1;
+                    }
+                    _ => {
+                        // Comment `2n` is on issue `n` (`with_comments`).
+                        edit_comment(&w, r, 2 * n, n);
+                        comment_edits += 1;
                     }
                 }
                 next_edit += if focused { 2 * 60_000 } else { 10 * 60_000 };
             }
-            if focused && now.0 >= next_large_move {
-                large_moves += 1;
-                move_item(&w, 4, large_moves * 211 % LARGE + 1);
-                next_large_move += HOUR_MS;
-            }
             if !burst_done && now.0 >= burst_at {
-                bulk_status_change(&w, 100);
+                bulk_label(&w, 100);
                 burst_done = true;
                 wake = now;
             }
@@ -1858,12 +1597,9 @@ mod tests {
                 let before = w.github.calls_len();
                 let sent = w.scheduler.send(&w.storage).await;
                 assert!(sent.failed.is_empty(), "{:?}", sent.failed);
-                let writes = w.github.count_calls_since(before, |c| {
-                    matches!(
-                        c,
-                        "set_item_field" | "add_to_project" | "batch_project_item_writes"
-                    )
-                });
+                let writes = w
+                    .github
+                    .count_calls_since(before, |c| c == "batch_issue_writes");
                 written += writes;
                 let advanced = w.scheduler.advance(&w.storage, attention).await;
                 assert!(advanced.failed.is_empty());
@@ -1871,67 +1607,37 @@ mod tests {
                 wake = sent
                     .next_wake
                     .map_or(advanced.next_wake, |w| w.min(advanced.next_wake));
-                let added = crate::auto_add::queue(&w.storage, &sources).unwrap();
-                if !added.is_empty() {
-                    wake = now;
-                }
                 issue_events += advanced.changed.issues.len();
-                item_events += advanced.changed.project_items.len();
                 comment_events += advanced.changed.comments.len();
             }
             let hour = w.scheduler.spent_last_hour();
+            let peak = if focused {
+                &mut peak_focused
+            } else {
+                &mut peak_background
+            };
             peak.rest_requests = peak.rest_requests.max(hour.rest_requests);
             peak.graphql_points = peak.graphql_points.max(hour.graphql_points);
-            sleep_until(
-                &w,
-                Timestamp(wake.0.min(next_edit).min(if focused {
-                    next_large_move
-                } else {
-                    i64::MAX
-                })),
-            );
+            sleep_until(&w, Timestamp(wake.0.min(next_edit)));
         }
         assert!(edits > 300, "the day had real activity: {edits} edits");
-        // Every change reached the cache exactly once: the first read of 3,000 issues, 2,900
-        // items and 6,000 comments, then one event per change (no two changes to one id fall in
-        // the same interval); a new comment is also an issue change.
+        // Every change reached the cache exactly once: the first read of 3,000 issues and 6,000
+        // comments, then one event per change (no two changes to one id fall in the same
+        // interval); a new comment is also an issue change.
         assert!(new_comments > 50 && comment_edits > 50);
-        assert_eq!(
-            large_moves, 8,
-            "one move of the large Project per focused hour"
-        );
-        assert_eq!(issue_events, 3_300 + issue_edits + new_comments);
-        assert_eq!(
-            item_events,
-            900 + 2_000 + item_moves + usize::try_from(large_moves).unwrap()
-        );
+        assert_eq!(issue_events, 3_000 + issue_edits + new_comments);
         assert_eq!(comment_events, 6_000 + new_comments + comment_edits);
-        assert!(
-            peak.rest_requests <= target.rest_requests
-                && peak.graphql_points <= target.graphql_points,
-            "peak hour {peak:?} is over the target {target:?}"
-        );
-        // Before auto-add the peak hour was 338 REST requests. A Project read that spans pages
-        // must cost about one free probe while unchanged, whatever its size: without the probe
-        // the filled Project alone added 432 an hour, and the large one would add 2,880.
-        assert!(
-            peak.rest_requests <= 338,
-            "peak hour {peak:?}: a Project spanning pages is read in full on every read"
-        );
-        let expected_batches = 100_usize.div_ceil(crate::send::batch::MAX_BATCH_SIZE);
-        let auto_added = 2 * 300_usize.div_ceil(crate::send::batch::MAX_BATCH_SIZE);
+        for (when, peak) in [("focused", peak_focused), ("background", peak_background)] {
+            assert!(
+                peak.rest_requests <= target.rest_requests
+                    && peak.graphql_points <= target.graphql_points,
+                "peak {when} hour {peak:?} is over the target {target:?}"
+            );
+        }
         assert_eq!(
             written,
-            expected_batches + auto_added,
-            "100 changes sent in 5 batches; 300 adds and 300 statuses in 30"
-        );
-        let filled = w.github.project_items(&project(3));
-        assert_eq!(filled.len(), 300, "every open issue was added");
-        assert!(
-            filled
-                .iter()
-                .all(|i| i.fields.get("Status").map(String::as_str) == Some("Backlog")),
-            "with the Project's first status"
+            100_usize.div_ceil(crate::send::batch::MAX_BATCH_SIZE),
+            "100 changes sent in 5 batches"
         );
         assert!(
             crate::replica::write_queue::entries(&w.storage.state)
@@ -1954,8 +1660,8 @@ mod tests {
         assert!(peaks.writes_hour <= WRITES_PER_HOUR);
         // Printed with --nocapture, to follow the margin as Readers are added.
         println!(
-            "simulated day: {edits} changes, peak hour {peak:?}, target {target:?}, peak minute \
-             {:?} and {} writes",
+            "simulated day: {edits} changes, peak focused hour {peak_focused:?}, peak background \
+             hour {peak_background:?}, target {target:?}, peak minute {:?} and {} writes",
             peaks.minute, peaks.writes_minute
         );
     }

@@ -22,8 +22,6 @@ const MINE = { ...commentView(1, 1, "My first take", 0), author_login: "kuxyy" }
 const THEIRS = commentView(2, 1, "Their take", 5);
 const SNAPSHOT = {
   issues: [issueView(1, "Fix the sync loop"), issueView(2, "Second issue")],
-  project_items: [],
-  projects: [],
   comments: [MINE, THEIRS],
 };
 
@@ -31,8 +29,8 @@ function signedIn(page: Page, snapshot: unknown = SNAPSHOT, extra: Record<string
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
     snapshot,
@@ -223,7 +221,7 @@ test("an edit or delete the engine rejects restores the comment and shows the re
   await signedIn(page, SNAPSHOT, {
     edit_comment: failure("state.db is locked"),
     delete_comment: failure("cannot delete"),
-    fetch: { issues: [], project_items: [], projects: [], comments: [MINE] },
+    fetch: { issues: [], comments: [MINE] },
   });
   await openIssue1(page);
 

@@ -218,34 +218,11 @@ p {
   padding: 24px 32px;
 }
 
-.screen.center {
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-}
-
-.stack {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 16px;
-  max-width: 480px;
-}
-
 .stack-left {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-}
-
-.header {
-  margin-top: -8px;
-  color: var(--text-secondary);
-  font-size: var(--type-ui-size);
-  line-height: var(--type-ui-line);
-  font-weight: var(--type-ui-weight);
-  letter-spacing: var(--type-ui-tracking);
 }
 
 .bar {
@@ -264,7 +241,7 @@ p {
   flex: 1;
 }
 
-/* Sign-in */
+/* GitHub's one-time code: on the sign-in screen and in the copy from a GitHub Project */
 .device {
   display: flex;
   flex-direction: column;
@@ -275,14 +252,12 @@ p {
 }
 
 .user-code {
-  margin-bottom: 8px;
   /* eslint-disable-next-line pard/mono-only-for-code -- the sign-in code is a literal code, typed letter by letter */
   font-family: var(--font-mono);
   font-size: var(--type-title-size);
   line-height: var(--type-title-line);
   font-weight: var(--weight-medium);
   letter-spacing: var(--type-device-code-tracking);
-  color: var(--text-primary);
 }
 
 .link {
@@ -373,41 +348,7 @@ p {
   outline-offset: -1px;
 }
 
-/* Sources list: menu option rows (32 px, 8 px vertical and 6 px left padding, 6 px corners). */
-.options {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  border-radius: var(--radius-row);
-  padding: 4px;
-}
-
-/* Holds an empty state where the list will be, so it is centered in the same area. */
-.options-area {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-}
-
-.group + .group {
-  margin-top: 8px;
-}
-
-.group-header {
-  padding: 8px 6px 4px;
-  color: var(--text-secondary);
-  font-size: var(--type-control-size);
-  line-height: var(--type-control-line);
-  font-weight: var(--type-control-weight);
-  letter-spacing: var(--type-control-tracking);
-}
-
-.row-note {
-  padding: 4px 6px 8px;
-  font-size: var(--type-ui-size);
-  line-height: var(--type-ui-line);
-}
-
+/* Menu option rows (32 px, 8 px vertical and 6 px left padding, 8 px corners). */
 .option {
   box-sizing: border-box;
   display: flex;
@@ -446,70 +387,6 @@ p {
   white-space: nowrap;
 }
 
-.note {
-  color: var(--text-secondary);
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-line);
-}
-
-/*
- * The line under a chosen Project: which field plays status, priority and cycle (ADR-0011).
- * Discreet: small muted text lined up with the Project's name; each role is a quiet button.
- */
-.mapping {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  padding: 0 8px 6px 30px;
-  color: var(--text-secondary);
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-line);
-}
-
-.mapping-role {
-  position: relative;
-}
-
-/* The first role's text lines up with the Project's name: the button's padding hangs outside. */
-.mapping-part:first-child .mapping-button {
-  margin-left: -3px;
-}
-
-/* A flex item drops its leading space, so the dot gets its room from padding. */
-.mapping-separator {
-  padding: 0 4px;
-  color: var(--text-faint);
-}
-
-.mapping-button {
-  padding: 1px 3px;
-  border: none;
-  border-radius: var(--radius-key);
-  background: none;
-  color: var(--text-secondary);
-  font-family: var(--font-ui);
-  font-size: inherit;
-  line-height: inherit;
-  cursor: pointer;
-}
-
-.mapping-button:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.mapping-button.missing {
-  color: var(--text-secondary);
-  text-decoration: underline dotted;
-  text-underline-offset: 2px;
-}
-
-.mapping-menu {
-  left: 0;
-  right: auto;
-  color: var(--text-primary);
-}
-
 /* Checkbox (docs/design.md › Component measurements). */
 .checkbox {
   flex: none;
@@ -536,10 +413,6 @@ p {
   border: solid var(--accent-text);
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(45deg);
-}
-
-.actions {
-  padding-top: 4px;
 }
 
 /* A native checkbox drawn as the list's. */
@@ -569,70 +442,6 @@ input.checkbox:checked::after {
 
 input.checkbox:focus-visible {
   outline-offset: 2px;
-}
-
-/* Under a chosen repository: the Project it belongs to, or the choice of one (ADR-0011). */
-.repo-project {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 0 8px 6px 30px;
-  color: var(--text-secondary);
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-line);
-}
-
-.repo-project .field {
-  flex: 1;
-  max-width: 320px;
-  height: var(--size-field);
-}
-
-.needs-project {
-  color: var(--text-primary);
-  font-weight: var(--weight-medium);
-}
-
-/* The line about a Project just created in pard, in the sidebar's card. */
-.project-hint {
-  flex-basis: 100%;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: var(--type-ui-size);
-  line-height: var(--type-ui-line);
-}
-
-.project-hint .button {
-  height: var(--size-pill);
-  padding: 0 8px;
-}
-
-/* Under the line: pard's auto-add told from GitHub's, with the link to the Workflows page. */
-.mapping-note {
-  max-width: 720px;
-  margin: -2px 0 0;
-  padding: 0 8px 8px 30px;
-  color: var(--text-secondary);
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-line);
-}
-
-.mapping-button.mapping-link {
-  color: var(--text-link);
-}
-
-/* "Add it" after a role no field plays: the same quiet button, in the link color. */
-.mapping-button.mapping-add {
-  margin-left: 4px;
-  color: var(--text-link);
-}
-
-.mapping-problem {
-  margin-left: 8px;
-  color: var(--danger);
 }
 
 /* The status line of a page (the Inbox's keys and undo). */
@@ -1577,6 +1386,10 @@ input.checkbox:focus-visible {
 }
 
 .side-name {
+  /* As tall as the value beside it, so the two share a middle. */
+  display: flex;
+  align-items: center;
+  min-height: var(--size-avatar);
   color: var(--text-muted);
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
@@ -1797,8 +1610,7 @@ input.checkbox:focus-visible {
 
 /* The menus of the issue screens highlight with the menu's own hover, keyboard or pointer. */
 .field-menu .option.active,
-.display .option.active,
-.mapping-menu .option.active {
+.display .option.active {
   background: var(--bg-hover-menu);
 }
 
@@ -1835,6 +1647,60 @@ input.checkbox:focus-visible {
   padding: 8px 6px;
   font-size: var(--type-ui-size);
   line-height: var(--type-ui-line);
+}
+
+/* An option a repository of the selection cannot take: listed, dim, and it says why below. */
+.field-menu .option.disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.option-detail {
+  flex: none;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+/* An overdue date says so in words; the colour only backs it. */
+.option-detail.overdue {
+  color: var(--danger);
+}
+
+.field-menu-reason {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  overflow-wrap: anywhere;
+}
+
+/* One line under the Priority options for an owner that has no Priority field. */
+.field-menu-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.field-menu-hint-link {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-link);
+  font-family: var(--font-ui);
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.field-menu-hint-link:hover {
+  text-decoration: underline;
 }
 
 /* Said instead of the menu when S or P cannot open it, in the same place. */
@@ -2077,6 +1943,14 @@ input.checkbox:focus-visible {
 
 .new-issue-chips {
   display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.new-issue-labels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
 }
 
@@ -2125,6 +1999,16 @@ input.checkbox:focus-visible {
 .new-issue .editor-actions {
   padding-top: 12px;
   border-top: 1px solid var(--border-default);
+}
+
+.new-issue-label {
+  background: transparent;
+  font-family: var(--font-ui);
+  cursor: pointer;
+}
+
+.new-issue-label:hover {
+  background: var(--bg-hover);
 }
 
 .new-issue-note {
@@ -2315,6 +2199,31 @@ input.checkbox:focus-visible {
   white-space: nowrap;
 }
 
+/*
+ * A pill's words sit in `.pill-text` (ESLint `pard/pill-text`), the one contract for them. The
+ * text is centered by its capitals, not by its line box: a font's ascent and descent are rarely
+ * balanced around them, so the line box leaves the text high or low next to the icon or dot,
+ * which are centered. `text-box` trims the words' box to the cap height and the baseline, so
+ * `align-items: center` centers what is seen. It reaches only a block container's own text, which
+ * is why the words have their own element and the pill, a flex container, has none. The ellipsis
+ * clip follows the trimmed box, so the element takes its room back with a matching padding and
+ * margin: descenders (g, p, y) and tall ascenders stay whole. Where `text-box` is unsupported the
+ * words keep their line box, centered as before.
+ */
+.pill-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@supports (text-box: trim-both cap alphabetic) {
+  .pill-text {
+    text-box: trim-both cap alphabetic;
+    padding-block: 0.3em;
+    margin-block: -0.3em;
+  }
+}
+
 .pill.dotted::before {
   content: "";
   flex: none;
@@ -2327,4 +2236,36 @@ input.checkbox:focus-visible {
 /* `:where` keeps a screen's own dot color stronger than this default. */
 :where(.pill.dotted)::before {
   color: var(--text-muted);
+}
+
+/* The Priority hint under the detail's priority row, and the milestone's date beside its title. */
+.side-hint {
+  margin: 0 0 0 84px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.side-hint-link {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-link);
+  font-family: var(--font-ui);
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-hint-link:hover {
+  text-decoration: underline;
+}
+
+.side-due {
+  margin-left: 6px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.side-due.overdue {
+  color: var(--danger);
 }

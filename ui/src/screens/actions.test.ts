@@ -78,8 +78,6 @@ const SCHEMA: WorkflowDispatchSchemaView_Serialize = {
 test("runs are filtered by repository and workflow, newest first", () => {
   const store = loadStore({
     issues: [],
-    project_items: [],
-    projects: [],
     comments: [],
     actions_runs: [run(1), run(2, { workflow_id: "11" }), run(3), run(4, { repo: "kuxyy/other" })],
   });
@@ -88,12 +86,10 @@ test("runs are filtered by repository and workflow, newest first", () => {
 });
 
 test("a snapshot without Actions lists loads empty ones, and fetched runs patch the store", () => {
-  const store = loadStore({ issues: [], project_items: [], projects: [], comments: [] });
+  const store = loadStore({ issues: [], comments: [] });
   assert.equal(store.actionsRuns.size, 0);
   const patched = applyFetched(store, "ActionsRuns", ["kuxyy/pard:5"], {
     issues: [],
-    project_items: [],
-    projects: [],
     comments: [],
     actions_runs: [run(5, { status: "in_progress", conclusion: null })],
   });

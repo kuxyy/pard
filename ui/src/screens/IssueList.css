@@ -146,12 +146,6 @@
   color: var(--text-primary);
 }
 
-.row-pill-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .row-pill .label-dot {
   width: 8px;
   height: 8px;
@@ -277,16 +271,6 @@
   }
 }
 
-/* Over the `origin-project` width (IssueBoard.css). */
-.issue-row .row-project {
-  max-width: 160px;
-}
-
-.row-project-icon {
-  flex: none;
-  color: var(--accent);
-}
-
 .row-pr-more {
   color: var(--text-muted);
 }
@@ -395,14 +379,4 @@
   transition: none;
   opacity: 1;
   scale: 1;
-}
-
-/* What pard does not apply of a Project's view: a quiet line above its list or board. */
-.view-note {
-  flex: none;
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-line);
-  overflow-wrap: anywhere;
 }

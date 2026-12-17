@@ -7,41 +7,25 @@ import type { StoreHandle } from "../store/use-store.ts";
 import { IssueList } from "./IssueList.tsx";
 import { Releases } from "./Releases.tsx";
 import type { ReleaseFocus } from "./releases.ts";
-import { FieldMenu, FieldNote, type Anchor } from "./FieldMenu.tsx";
-import {
-  bulkEditPlan,
-  resolveBulkChoice,
-  withBulkChanges,
-  type BulkEditPlan,
-  type BulkEditTarget,
-  type FieldChoice,
-  type FieldRole,
-  type ResolvedBulkChange,
-} from "./field-edit.ts";
+import { anchorOf, FieldMenu, FieldNote } from "./FieldMenu.tsx";
+import { usePlanningEdit } from "./use-planning-edit.ts";
 import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
-import { projectName, scopeKey, workflowStore, type Scope } from "./scope.ts";
+import { emptyScopeText, scopeKey, scopeRepos, type Scope } from "./scope.ts";
+import type { PardProject } from "./project-sources.ts";
 import { initialReadRunning } from "./initial-read.ts";
 import { InitialRead } from "./InitialRead.tsx";
 import { plural } from "./sync-info.ts";
-import { issueById, issueByKey, issueKey, projectById, pullRequestsOfIssue } from "../store/store.ts";
-import { openTab, projectTabs, type TabId } from "./project-tabs.ts";
-import { PANEL_ID, ProjectTabs, tabElementId } from "./ProjectTabs.tsx";
-import { ProjectOverview } from "./ProjectOverview.tsx";
-import { readmeText, withReadme } from "./overview.ts";
-import { localDay, viewFilter, viewNote } from "./view-filter.ts";
-import { mappedFields } from "./issue-list.ts";
+import { issueById, issueByKey, issueKey, pullRequestsOfIssue } from "../store/store.ts";
+import { priorityHints } from "./planning.ts";
 import { bulkStatePlan, cannotWrite, textChange, withBulkState, withText } from "./issue-edit.ts";
 import { ConfirmDiscard, NewIssue } from "./NewIssue.tsx";
 import {
-  chosenProjects,
   isRefusedNew,
-  projectArgument,
+  newIssueRepos,
   refusedStart,
-  repoChoices,
   temporaryId,
-  temporaryItemId,
   withNewIssue,
   withoutNewIssue,
   type NewIssueDraft,
@@ -50,6 +34,16 @@ import {
 import { useCommentWrites } from "./use-comment-writes.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { chips, pressed } from "../shortcuts/registry.ts";
+
+/** What the palette can do with pard projects; the app shows the dialogs. */
+export interface ProjectCommands {
+  onNewProject: () => void;
+  onEditProject: (id: string) => void;
+  onDeleteProject: (id: string) => void;
+  onSyncProjects: () => void;
+  /** Copies planning from a GitHub Project, once (ADR-0012). */
+  onCopyPlanning?: () => void;
+}
 
 /**
  * What the sync reported since the app started: the last `syncStatus`, the ids `changed` named
@@ -62,7 +56,6 @@ export interface SyncFeed {
 }
 
 interface Props {
-  appearanceOpen: boolean;
   onAppearance: () => void;
   themeName: string;
   board: boolean;
@@ -78,16 +71,22 @@ interface Props {
   sources: SourcesView;
   feed: SyncFeed;
   store: StoreHandle;
+  /** The signed-in account's login: which owner's settings page turns Priority on. */
+  viewer: string | null;
   onOpenSources: () => void;
+  onGoToReleases: () => void;
   onSignOut: () => void;
-  /** What the list, the board and the detail show: every Project, or one (ADR-0011). */
+  /** What the list, the board and the detail show: every issue, one pard project's, or the unfiled (ADR-0013). */
   scope: Scope;
   onOpenScope: (scope: Scope) => void;
-  /** The tab picked inside the open Project: Overview, Issues or one of its views. */
-  tab: TabId;
-  onOpenTab: (tab: TabId) => void;
-  /** The signed-in user's login, for a view's `@me`; `null` while unknown. */
-  viewer: string | null;
+  /** The pard projects, in the user's order. */
+  projects: readonly PardProject[];
+  /** Some open issue is in no project. */
+  unfiled: boolean;
+  /** A dialog of the app (the project editor) holds the keys. */
+  keysOff: boolean;
+  /** The palette's project commands: make, edit and delete a pard project. */
+  projectCommands: ProjectCommands;
   /** The issue open in the detail, by key `owner/name#12`, or `null` for the list. */
   openIssue: string | null;
   /** Opens an issue in the detail: from the list, `J`/`K` in the detail or a link. */
@@ -102,25 +101,28 @@ interface Props {
    */
   follow: (key: string) => string | undefined;
   /** Opens a pull request linked to the open issue, by key `owner/name#12`. */
-  onOpenPr?: (key: string) => void;
+  onOpenPr?: (key: string, checks?: boolean) => void;
 }
 
 /** The start screen: the issue list, or the releases, inside the app shell. */
 export function Main({
-  appearanceOpen, onAppearance, themeName,
+  onAppearance, themeName,
   board, onBoardChange,
   releasesOpen = false, releaseFocus = null,
   palette, onPaletteChange, onBusyChange,
   sources,
   feed,
   store,
+  viewer,
   onOpenSources,
+  onGoToReleases,
   onSignOut,
   scope,
   onOpenScope,
-  tab,
-  onOpenTab,
-  viewer,
+  projects: pardProjects,
+  unfiled,
+  keysOff: dialogsAbove,
+  projectCommands,
   openIssue,
   onOpenIssue,
   onCloseIssue,
@@ -141,146 +143,42 @@ export function Main({
     setFiltered(inScope);
     setFilters(NO_FILTERS);
   }
-  const scopeId = scope.kind === "project" ? scope.id : null;
-  // What the list, the board, the detail and the S and P menus read: inside a Project, its
-  // workflow alone.
-  const view = useMemo(
-    () => workflowStore(store.store, scopeId === null ? { kind: "all" } : { kind: "project", id: scopeId }),
-    [store.store, scopeId],
-  );
-  const detailProjects = useMemo(() => {
-    if (scopeId !== null) return sources.projects.filter((p) => p.id === scopeId);
-    const selected = sources.projects.find((p) => p.id === filters.project);
-    return selected ? [selected, ...sources.projects.filter((p) => p !== selected)] : sources.projects;
-  }, [filters.project, scopeId, sources.projects]);
-  const detailOrder = useMemo(() => detailProjects.map((p) => p.id), [detailProjects]);
-  const projectOrder = useMemo(
-    () => (scopeId === null ? sources.projects.map((p) => p.id) : [scopeId]),
-    [scopeId, sources.projects],
-  );
-  const detail = useMemo(
-    () => (openIssue === null ? null : issueDetail(view, openIssue, detailProjects)),
-    [view, openIssue, detailProjects],
-  );
+  const view = store.store;
+  const detail = useMemo(() => (openIssue === null ? null : issueDetail(view, openIssue)), [view, openIssue]);
 
-  // S and P (and a click on the detail's status or priority): the menu, or a note saying why not.
-  const [editing, setEditing] = useState<Editing | null>(null);
+  // S, P, M and Shift+E (and a click on the detail's fields): the menu, or a note saying why not.
   // Where the focus goes back when the menu closes: the list, or the detail's field.
   const returnTo = useRef<HTMLElement | null>(null);
   const { store: current, edit: editStore, refresh } = store;
   const commentWrites = useCommentWrites(store);
-  const editField = useCallback(
-    (keys: string[], role: FieldRole, anchor: Element | null, order: readonly string[] = detailOrder) => {
+  const planning = usePlanningEdit(
+    store,
+    viewer,
+    useCallback(() => {
       returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setEditing({ plan: bulkEditPlan(view, keys, role, order), anchor: anchorOf(anchor) });
-    },
-    [view, detailOrder],
+    }, []),
   );
+  const { editing, setEditing, say: planningSay } = planning;
   const [membership, setMembership] = useState<MembershipTarget | null>(null);
   const editMembership = useCallback((field: MembershipTarget["field"], keys: string[], anchor: Element | null) => {
     const issues = keys.flatMap((key) => issueByKey(current, key) ?? []);
     const why = issues.map(cannotWrite).find((reason) => reason !== null);
     if (why || !issues.length) {
-      setEditing({ plan: { kind: "note", text: why ?? "Issue no longer available." }, anchor: anchorOf(anchor) });
+      planningSay(why ?? "Issue no longer available.", anchorOf(anchor));
       return;
     }
     returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setMembership({ field, issues, anchor: anchorOf(anchor) });
-  }, [current]);
+  }, [current, planningSay]);
   const closeEditing = useCallback(() => {
     setEditing(null);
     setMembership(null);
     returnTo.current?.focus();
-  }, []);
-  const dismissNote = useCallback(() => setEditing(null), []);
-  const pick = (target: BulkEditTarget, choice: FieldChoice, anchor: Anchor) => {
-    closeEditing();
-    setField(target, choice, anchor);
-  };
-  // What picking an option writes, from the S or P menu and from a row's context menu.
-  const setField = (target: BulkEditTarget, choice: FieldChoice, anchor: Anchor) => {
-    const { updates, skipped } = resolveBulkChoice(target, choice);
-    submitFields(target.role, updates, skipped, anchor);
-  };
-  const submitFields = (role: FieldRole, updates: ResolvedBulkChange[], skipped: number, anchor: Anchor) => {
-    const what = role === "Status" ? "status" : "priority";
-    if (updates.length === 0) {
-      if (skipped > 0) {
-        setEditing({
-          plan: {
-            kind: "note",
-            text: `Skipped ${plural(skipped, "issue", "issues")} with no matching ${what} option.`,
-          },
-          anchor,
-        });
-      }
-      return;
-    }
-    // Single optimistic store update for all targeted issues (ADR-0005).
-    const engineHasIt = editStore((s) => withBulkChanges(s, updates));
-    void Promise.allSettled(
-      updates.map((u) => commands.setIssueField(u.issueId, u.projectId, role, u.optionId)),
-    ).then((results) => {
-      engineHasIt();
-      const refreshIds: string[] = [];
-      const errors: string[] = [];
-      results.forEach((result, idx) => {
-        const u = updates[idx];
-        if (u === undefined) return;
-        if (result.status === "fulfilled") {
-          // Engine already showed that value: no `changed` follows, so refresh to drop pending mark.
-          if (!result.value) refreshIds.push(u.itemId);
-        } else {
-          refreshIds.push(u.itemId);
-          errors.push(problemText(result.reason));
-        }
-      });
-      if (refreshIds.length > 0) refresh("ProjectItems", refreshIds);
-      if (errors.length > 0) {
-        const text =
-          updates.length === 1
-            ? (errors[0] ?? "Could not update issue.")
-            : `Could not update ${errors.length} of ${updates.length} issues: ${errors[0]}`;
-        setEditing((now) => now ?? { plan: { kind: "note", text }, anchor });
-      } else if (skipped > 0) {
-        setEditing(
-          (now) =>
-            now ?? {
-              plan: {
-                kind: "note",
-                text: `Updated ${plural(updates.length, "issue", "issues")}; ${skipped} skipped (no matching ${what}).`,
-              },
-              anchor,
-            },
-        );
-      }
-    });
-  };
-
-  // The open Project's tabs (ADR-0011 decision 9); All issues and Releases have none.
-  const project = scopeId === null ? undefined : projectById(current, scopeId);
-  const tabbed = scopeId !== null && !releasesOpen;
-  const tabs = useMemo(() => projectTabs(project?.views ?? []), [project]);
-  const activeTab = tabbed ? openTab(tab, tabs) : "issues";
-  const githubView = tabs.find((t) => t.id === activeTab)?.view ?? null;
-  const today = useToday();
-  const shownView = useMemo(() => {
-    if (githubView === null) return null;
-    const fields = mappedFields(project);
-    const filter = viewFilter(githubView, {
-      statusField: fields.status,
-      priorityField: fields.priority,
-      cycleField: fields.cycle,
-      iterations: project?.iterations ?? [],
-      viewer,
-      today,
-    });
-    return { matches: filter.matches, note: viewNote(filter) };
-  }, [githubView, project, viewer, today]);
-  const overview = activeTab === "overview";
+  }, [setEditing]);
+  const dismissNote = useCallback(() => setEditing(null), [setEditing]);
 
   // A note where the menu would open: why an edit, a close or a create could not be made.
-  const say = (text: string) => setEditing({ plan: { kind: "note", text }, anchor: anchorOf(null) });
+  const say = useCallback((text: string) => planningSay(text), [planningSay]);
 
   // E: the open issue's title and description in the editor (docs/prd.md › Keyboard).
   const [textEditing, setTextEditing] = useState<string | null>(null);
@@ -291,13 +189,13 @@ export function Main({
       if (issue === undefined) return;
       const why = cannotWrite(issue);
       if (why !== null) {
-        setEditing({ plan: { kind: "note", text: why }, anchor: anchorOf(null) });
+        say(why);
         return;
       }
       if (openIssue !== key) onOpenIssue(key);
       setTextEditing(key);
     },
-    [current, openIssue, onOpenIssue],
+    [current, openIssue, onOpenIssue, say],
   );
   const saveText = (title: string, body: string) => {
     setTextEditing(null);
@@ -320,25 +218,6 @@ export function Main({
     );
   };
 
-  // E on the Overview: the Project's readme in the editor, saved as an issue's text is.
-  const [readmeEditing, setReadmeEditing] = useState<string | null>(null);
-  const editingReadme = overview && openIssue === null && readmeEditing !== null && readmeEditing === scopeId;
-  const editReadme = useCallback(() => setReadmeEditing(scopeId), [scopeId]);
-  const saveReadme = (readme: string) => {
-    setReadmeEditing(null);
-    if (project === undefined || readme === readmeText(project)) return;
-    const { id } = project;
-    const engineHasIt = editStore((s) => withReadme(s, id, readme));
-    commands.setProjectReadme(id, readme).then(
-      () => engineHasIt(),
-      (e: unknown) => {
-        engineHasIt();
-        refresh("Projects", [id]);
-        say(problemText(e));
-      },
-    );
-  };
-
   // Shift+C on the list (selected or focused) or in the detail: closes open issues, or reopens
   // when all targeted issues are closed.
   const toggleState = useCallback(
@@ -346,7 +225,7 @@ export function Main({
       const anchor = anchorOf(anchorEl);
       const plan = bulkStatePlan(current, keys);
       if (plan.note !== null) {
-        setEditing({ plan: { kind: "note", text: plan.note }, anchor });
+        planningSay(plan.note, anchor);
         return;
       }
       if (plan.issueIds.length === 0) return;
@@ -371,23 +250,21 @@ export function Main({
             plan.issueIds.length === 1
               ? (errors[0] ?? "Could not update issue.")
               : `Could not update ${errors.length} of ${plan.issueIds.length} issues: ${errors[0]}`;
-          setEditing((now) => now ?? { plan: { kind: "note", text }, anchor });
+          setEditing((now) => now ?? { kind: "note", text, anchor });
         } else if (plan.skipped > 0) {
           const verb = plan.state === "Closed" ? "Closed" : "Reopened";
           setEditing(
             (now) =>
               now ?? {
-                plan: {
-                  kind: "note",
-                  text: `${verb} ${plural(plan.issueIds.length, "issue", "issues")}; ${plan.skipped} skipped.`,
-                },
+                kind: "note",
+                text: `${verb} ${plural(plan.issueIds.length, "issue", "issues")}; ${plan.skipped} skipped.`,
                 anchor,
               },
           );
         }
       });
     },
-    [current, editStore, refresh],
+    [current, editStore, refresh, planningSay, setEditing],
   );
 
   // C: the new-issue form, over the list or the detail. Opened again on a refused new issue, it
@@ -399,21 +276,13 @@ export function Main({
   useEffect(() => {
     commands.lastIssueRepo().then(setLastRepo, () => {});
   }, []);
-  const projects = useMemo(() => chosenProjects(current, sources.projects), [current, sources.projects]);
-  // C inside a Project creates into it: its Project and its repositories come first.
-  const formProjects = useMemo(
-    () => (scopeId === null ? projects : [...projects].sort((a, b) => Number(b.id === scopeId) - Number(a.id === scopeId))),
-    [projects, scopeId],
+  // C inside a pard project takes its repositories, and its labels ride on the new issue (ADR-0013).
+  const scopeProject = scope.kind === "project" ? (pardProjects.find((p) => p.id === scope.id) ?? null) : null;
+  const inScopeRepos = useMemo(
+    () => (scope.kind === "project" ? scopeRepos(scope, pardProjects, sources.repos) : []),
+    [scope, pardProjects, sources.repos],
   );
-  const scopeRepos = useMemo(() => projects.find((p) => p.id === scopeId)?.repositories ?? [], [projects, scopeId]);
-  const repos = useMemo(
-    () => [...new Set([...scopeRepos, ...repoChoices(sources.repos, projects)])],
-    [scopeRepos, sources.repos, projects],
-  );
-  const scopes = useMemo(
-    () => sources.projects.map((p) => ({ id: p.id, title: projectName(current, p) })),
-    [current, sources.projects],
-  );
+  const repos = useMemo(() => newIssueRepos(inScopeRepos, sources.repos), [inScopeRepos, sources.repos]);
   // The issue just created, focused in the list: its temporary key, then its real one.
   const [created, setCreated] = useState<string | null>(null);
   const reveal = created === null ? null : (follow(created) ?? null);
@@ -432,13 +301,13 @@ export function Main({
     if (openIssue === null || replacedOpen) setCreated(key);
     // The refused issue was open in the detail: the detail shows the one made from it.
     if (replacedOpen) onOpenIssue(key);
-    commands.createIssue(id, draft.repo, title, draft.body, projectArgument(draft), replaces).then(
+    commands
+      .createIssue(id, draft.repo, title, draft.body, draft.planning, draft.labels, replaces).then(
       () => engineHasIt(),
       (e: unknown) => {
         engineHasIt();
         const gone = replaces === null ? [] : [replaces];
         refresh("Issues", [id, ...gone]);
-        refresh("ProjectItems", [id, ...gone].map(temporaryItemId));
         say(problemText(e));
       },
     );
@@ -456,7 +325,7 @@ export function Main({
         (e: unknown) => say(problemText(e)),
       );
     },
-    [current],
+    [current, say],
   );
 
   // Delete on a new issue GitHub refused: asks, then discards it and its text.
@@ -465,15 +334,11 @@ export function Main({
     (key: string, next: string | null) => {
       const issue = issueByKey(current, key);
       if (issue === undefined || !isRefusedNew(issue)) return;
-      returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setDiscarding({ key, next });
     },
     [current],
   );
-  const keepIt = () => {
-    setDiscarding(null);
-    returnTo.current?.focus();
-  };
+  const keepIt = () => setDiscarding(null);
   const discard = (key: string, next: string | null) => {
     setDiscarding(null);
     const issue = issueByKey(current, key);
@@ -487,7 +352,6 @@ export function Main({
       (e: unknown) => {
         engineHasIt();
         refresh("Issues", [id]);
-        refresh("ProjectItems", [temporaryItemId(id)]);
         say(problemText(e));
       },
     );
@@ -500,8 +364,8 @@ export function Main({
     if (from !== null && replaced !== undefined) discard(issueKey(replaced), from.next);
   };
 
-  const dialogOpen = creating !== null || discarding !== null || editingText || editingReadme || membership !== null || editing?.plan.kind === "menu";
-  const busy = appearanceOpen || dialogOpen;
+  const dialogOpen = creating !== null || discarding !== null || editingText || membership !== null || planning.plan?.kind === "menu";
+  const busy = dialogOpen || dialogsAbove;
   // The sidebar waits for a dialog or a menu of this screen. Appearance is not one: its modal
   // covers the sidebar by itself.
   useEffect(() => {
@@ -520,40 +384,32 @@ export function Main({
 
   return (
     <div className="page">
-      {tabbed && detail === null && (
-        <ProjectTabs tabs={tabs} open={activeTab} disabled={busy} onOpen={onOpenTab} />
-      )}
-      <div
-        className="workspace"
-        {...(tabbed && detail === null
-          ? { id: PANEL_ID, role: "tabpanel", "aria-labelledby": tabElementId(activeTab) }
-          : {})}
-      >
+      <div className="workspace">
         {releasesOpen ? (
-          <Releases repos={sources.repos} store={store.store} focus={releaseFocus} />
+          <Releases repos={sources.repos} store={store.store} focus={releaseFocus} keysOff={busy} />
         ) : (
         <IssueList
           key={inScope}
-          scopes={scopes}
+          scope={scope}
+          pardProjects={pardProjects}
+          unfiled={unfiled}
+          repos={sources.repos}
+          projectCommands={projectCommands}
           onOpenScope={onOpenScope}
           onAppearance={onAppearance}
           themeName={themeName}
-          view={shownView}
-          overview={overview}
-          board={githubView === null ? board : githubView.layout === "Board"}
-          // A view's layout is GitHub's: going to the list or the board leaves it for Issues.
-          onBoardChange={(next) => {
-            onOpenTab("issues");
-            onBoardChange(next);
-          }}
-          onMoveStatus={(updates, anchor, skipped) => submitFields("Status", updates, skipped, anchorOf(anchor))}
+          board={board}
+          onBoardChange={onBoardChange}
+          onMoveStatus={planning.move}
           store={view}
           filters={filters}
           setFilters={setFilters}
-          projectOrder={projectOrder}
           onOpen={onOpenIssue}
-          onEditField={editField}
-          onSetField={(target, choice, element) => setField(target, choice, anchorOf(element))}
+          onOpenPr={onOpenPr}
+          onEditField={planning.open}
+          onSetField={(target, choice, element) => planning.choose(target, choice, anchorOf(element))}
+          onOpenHint={planning.openHint}
+          viewer={viewer}
           onEditLabels={(keys, el) => editMembership("labels", keys, el)}
           onEditAssignees={(keys, el) => editMembership("assignees", keys, el)}
           renderMembership={(props) => <MembershipMenu {...props} store={store} onProblem={say} />}
@@ -566,6 +422,7 @@ export function Main({
           onOpenPalette={() => onPaletteChange(true)}
           onClosePalette={() => onPaletteChange(false)}
           onOpenSources={onOpenSources}
+          onGoToReleases={onGoToReleases}
           onSignOut={onSignOut}
           onReopen={reopen}
           onDiscard={askDiscard}
@@ -589,11 +446,7 @@ export function Main({
             ) : (
               <EmptyState
                 title="No issues"
-                text={
-                  scopeId === null
-                    ? "The chosen repositories and Projects have no issues yet."
-                    : "This Project and its repositories have no issues yet."
-                }
+                text={emptyScopeText(scope)}
               >
                 <Tooltip label="Choose sources" keys={chips("app.sources")}>
                   {(trigger) => (
@@ -607,25 +460,15 @@ export function Main({
           }
         />
         )}
-        {overview && detail === null && (
-          <ProjectOverview
-            key={`overview ${inScope}`}
-            project={project}
-            editing={editingReadme}
-            keysOff={busy || palette}
-            onEdit={editReadme}
-            onSave={saveReadme}
-            onCancel={() => setReadmeEditing(null)}
-            onProblem={say}
-          />
-        )}
         {!releasesOpen && detail !== null && openIssue !== null && (
           <IssueDetail
             detail={detail}
             onOpen={onOpenIssue}
             onBack={onCloseIssue}
             onMembership={(field, anchor) => editMembership(field, [openIssue], anchor)}
-            onEdit={(role, anchor) => editField([openIssue], role, anchor)}
+            onEdit={(field, anchor) => planning.open([openIssue], field, anchor, [detail.issue.repo])}
+            hints={priorityHints(view, [detail.issue.repo], viewer)}
+            onHint={planning.openHint}
             priorityIcons={priorityIcons}
             commentWrites={commentWrites}
             editing={editingText}
@@ -639,8 +482,9 @@ export function Main({
         {creating !== null && (
           <NewIssue
             repos={repos}
-            projects={formProjects}
-            lastRepo={scopeRepos.length === 0 || (lastRepo !== null && scopeRepos.includes(lastRepo)) ? lastRepo : null}
+            store={view}
+            project={scopeProject}
+            lastRepo={inScopeRepos.length === 0 || (lastRepo !== null && inScopeRepos.includes(lastRepo)) ? lastRepo : null}
             start={creating.start}
             onCreate={create}
             onCancel={cancelCreate}
@@ -651,53 +495,26 @@ export function Main({
         )}
       </div>
       {membership && <MembershipMenu target={membership} store={store} onClose={closeEditing} onProblem={say} />}
-      {editing?.plan.kind === "menu" && (
+      {editing?.kind === "menu" && planning.plan?.kind === "menu" && (
         <FieldMenu
-          key={editing.plan.target.menuKey}
-          target={editing.plan.target}
+          key={planning.plan.target.menuKey}
+          target={planning.plan.target}
           anchor={editing.anchor}
           priorityIcons={priorityIcons}
-          onPick={(choice) => editing.plan.kind === "menu" && pick(editing.plan.target, choice, editing.anchor)}
+          hints={planning.hints}
+          onHint={planning.openHint}
+          onPick={(choice) => {
+            if (planning.plan?.kind !== "menu") return;
+            closeEditing();
+            planning.choose(planning.plan.target, choice, editing.anchor);
+          }}
           onClose={closeEditing}
         />
       )}
-      {editing?.plan.kind === "note" && (
-        <FieldNote text={editing.plan.text} anchor={editing.anchor} onClose={dismissNote} />
+      {editing?.kind === "menu" && planning.plan?.kind === "note" && (
+        <FieldNote text={planning.plan.text} anchor={editing.anchor} onClose={dismissNote} />
       )}
+      {editing?.kind === "note" && <FieldNote text={editing.text} anchor={editing.anchor} onClose={dismissNote} />}
     </div>
   );
-}
-
-/**
- * Today, kept current across midnight: looked at again when the window gets the focus and once a
- * minute (a sync that finds nothing tells the UI nothing). An unchanged day renders nothing.
- */
-function useToday(): string {
-  const [today, setToday] = useState(() => localDay());
-  useEffect(() => {
-    const look = () => setToday(localDay());
-    const timer = setInterval(look, 60_000);
-    window.addEventListener("focus", look);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", look);
-    };
-  }, []);
-  return today;
-}
-
-/** An open status or priority menu, or the note shown instead, and where it opens. */
-interface Editing {
-  plan: BulkEditPlan;
-  anchor: Anchor;
-}
-
-/** The box a menu opens under: the focused row, the detail's field, or the window's middle. */
-function anchorOf(element: Element | null): Anchor {
-  if (element !== null) {
-    const box = element.getBoundingClientRect();
-    return { left: box.left, top: box.top, bottom: box.bottom };
-  }
-  const middle = window.innerHeight / 3;
-  return { left: window.innerWidth / 2 - 105, top: middle, bottom: middle };
 }

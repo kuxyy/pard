@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { EMPTY_SNAPSHOT, inboxView, issueView, itemView, mockIpc, ROADMAP } from "./tauri-mock.ts";
+import { EMPTY_SNAPSHOT, inboxView, mockIpc, todoView, PARD_PLANNING } from "./tauri-mock.ts";
 import { settled } from "./motion.ts";
 import { rgb } from "./themes.ts";
 
@@ -15,14 +15,12 @@ async function start(page: Page) {
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [{ id: ROADMAP.id, title: ROADMAP.title }] },
-    available_sources: { repos: [], projects: [] },
-    refresh_project_workflows: null,
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
     snapshot: {
       ...EMPTY_SNAPSHOT,
-      issues: [issueView(1, LONG), issueView(2, "Second issue")],
-      project_items: [1, 2].map((id) => itemView(id, ROADMAP.id, { Status: "Todo" })),
-      projects: [ROADMAP],
+      issues: [todoView(1, LONG), todoView(2, "Second issue")],
+      planning: [PARD_PLANNING],
       inbox: [inboxView("201", "Review the sidebar", "2026-12-09T10:00:00Z")],
     },
     fetch: EMPTY_SNAPSHOT,

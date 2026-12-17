@@ -10,7 +10,8 @@ import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { IssueComments, type MarkdownSetup } from "./IssueComments.tsx";
 import type { CommentWrites } from "./use-comment-writes.ts";
 import { labelColor, longDate, type IssueDetail as Detail, type Related } from "./issue-detail.ts";
-import { writeNote, type FieldRole } from "./field-edit.ts";
+import { writeNote } from "./field-edit.ts";
+import type { PlanningField, PriorityHint } from "./planning.ts";
 import { hasEdits } from "./issue-edit.ts";
 import { IssueEditor } from "./IssueEditor.tsx";
 import { LinkedPullRequests } from "./LinkedPullRequests.tsx";
@@ -18,15 +19,19 @@ import { Tooltip } from "./Tooltip.tsx";
 import type { PullRequest } from "../store/store.ts";
 import { useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
-import { ariaKeys, chips } from "../shortcuts/registry.ts";
+import { ariaKeys, chips, keyText } from "../shortcuts/registry.ts";
 
 interface Props {
   detail: Detail;
   /** Opens a linked issue the store holds, by key. */
   onOpen: (key: string) => void;
   onBack: () => void;
-  /** A click on the status or priority value: opens its menu under it (`S` and `P` do too). */
-  onEdit: (role: FieldRole, anchor: Element) => void;
+  /** A click on a planning value: opens its menu under it (`S`, `P`, `M` and `Shift+E` do too). */
+  onEdit: (field: PlanningField, anchor: Element) => void;
+  /** Owners of the issue's repository with no Priority field: one line under the priority row. */
+  hints?: readonly PriorityHint[];
+  /** The hint's link. */
+  onHint?: (hint: PriorityHint) => void;
   onMembership: (field: "labels" | "assignees", anchor: Element) => void;
   priorityIcons: PriorityIconsView;
   /** The title and description are in the editor (`E`). */
@@ -76,6 +81,8 @@ export function IssueDetail({
   onOpen,
   onBack,
   onEdit,
+  hints = [],
+  onHint = () => {},
   onMembership,
   priorityIcons,
   editing,
@@ -86,8 +93,7 @@ export function IssueDetail({
   pullRequests = [],
   onOpenPr = () => {},
 }: Props) {
-  const { issue, key, status, priority, cycle, projects } = detail;
-  const note = writeNote(detail.write);
+  const { issue, key, status, priority, estimate, milestone } = detail;
   const issueNote = writeNote(issue.write);
   const scroller = useRef<HTMLDivElement>(null);
   // The editor has no hint line: its buttons name their keys.
@@ -192,9 +198,9 @@ export function IssueDetail({
         <div className="side-group" aria-label="Properties">
           <h2 className="side-heading">Properties</h2>
           <Field name="Status">
-            <EditButton role="Status" value={status ?? "No status"} onEdit={onEdit}>
+            <EditButton field="Status" value={status ?? "No status"} onEdit={onEdit}>
               {status === null || detail.statusTone === null ? (
-                <span className="secondary">No status</span>
+                <span className="secondary">None</span>
               ) : (
                 <>
                   <StatusIcon tone={detail.statusTone} />
@@ -204,18 +210,44 @@ export function IssueDetail({
             </EditButton>
           </Field>
           <Field name="Priority">
-            <EditButton role="Priority" value={priority ?? "No priority"} onEdit={onEdit}>
-              <PriorityIcon level={detail.priorityLevel} style={priorityIcons} />
-              {priority ?? <span className="secondary">No priority</span>}
+            <EditButton field="Priority" value={priority ?? "none"} onEdit={onEdit}>
+              {priority === null ? (
+                <span className="secondary">None</span>
+              ) : (
+                <>
+                  <PriorityIcon level={detail.priorityLevel} style={priorityIcons} />
+                  {priority}
+                </>
+              )}
             </EditButton>
           </Field>
-          {note !== null && (
-            <p className={`write-note ${note.kind}`} role={note.kind === "refused" ? "alert" : "status"}>
-              <span className={`write-mark ${note.kind}`} aria-hidden="true" />
-              {note.text}
+          {hints.map((hint) => (
+            <p key={hint.owner} className="side-hint secondary">
+              <button type="button" className="side-hint-link" onClick={() => onHint(hint)}>
+                {hint.text}
+              </button>
+              <span> then press {keyText("app.sync")}</span>
             </p>
-          )}
-          {cycle !== null && <Field name="Cycle">{cycle}</Field>}
+          ))}
+          <Field name="Estimate">
+            <EditButton field="Estimate" value={estimate ?? "none"} onEdit={onEdit}>
+              {estimate ?? <span className="secondary">None</span>}
+            </EditButton>
+          </Field>
+          <Field name="Milestone">
+            <EditButton field="Milestone" value={milestone?.title ?? "none"} onEdit={onEdit}>
+              {milestone === null ? (
+                <span className="secondary">None</span>
+              ) : (
+                <>
+                  {milestone.title}
+                  {milestone.detail !== null && (
+                    <span className={milestone.overdue ? "side-due overdue" : "side-due secondary"}>{milestone.detail}</span>
+                  )}
+                </>
+              )}
+            </EditButton>
+          </Field>
           <Field name="Assignees" edit="Assignees" onChange={(anchor) => onMembership("assignees", anchor)}>
             {issue.assignees.length === 0 ? (
               <span className="secondary">Unassigned</span>
@@ -250,18 +282,6 @@ export function IssueDetail({
           </Field>
           <Field name="Updated">{longDate(issue.updated_at)}</Field>
         </div>
-        {projects.map((p) =>
-          p.fields.length === 0 ? null : (
-            <div key={p.projectId} className="side-group" aria-label={p.title}>
-              <h2 className="side-heading">{p.title}</h2>
-              {p.fields.map((f) => (
-                <Field key={f.name} name={f.name}>
-                  {f.value}
-                </Field>
-              ))}
-            </div>
-          ),
-        )}
         <LinkedPullRequests prs={pullRequests} onOpen={onOpenPr} />
         <Links name="Sub-issues" links={detail.subIssues} onOpen={onOpen} />
         <Links name="Blocked by" links={detail.blockedBy} onOpen={onOpen} />
@@ -270,27 +290,34 @@ export function IssueDetail({
   );
 }
 
-/** The status or priority value: a quiet button that opens its menu, as `S` or `P` does. */
+const FIELD_KEYS = {
+  Status: "detail.status",
+  Priority: "detail.priority",
+  Estimate: "detail.estimate",
+  Milestone: "detail.milestone",
+} as const;
+
+/** A planning value: a quiet button that opens its menu, as `S`, `P`, `M` or `Shift+E` does. */
 function EditButton({
-  role,
+  field,
   value,
   onEdit,
   children,
 }: {
-  role: FieldRole;
+  field: PlanningField;
   value: string;
-  onEdit: (role: FieldRole, anchor: Element) => void;
+  onEdit: (field: PlanningField, anchor: Element) => void;
   children: ReactNode;
 }) {
   return (
     <button
       type="button"
       className="side-edit"
-      data-edit={role}
-      aria-label={`${role}: ${value}. Change`}
+      data-edit={field}
+      aria-label={`${field}: ${value}. Change`}
       aria-haspopup="dialog"
-      aria-keyshortcuts={ariaKeys(role === "Status" ? "detail.status" : "detail.priority")}
-      onClick={(e) => onEdit(role, e.currentTarget)}
+      aria-keyshortcuts={ariaKeys(FIELD_KEYS[field])}
+      onClick={(e) => onEdit(field, e.currentTarget)}
     >
       {children}
     </button>

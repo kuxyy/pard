@@ -26,7 +26,7 @@ Bring issues and Projects from GitHub into the cache and keep them up to date, w
 
 ## Questions and risks
 
-- Links without dates grow with the number of issues (open question 2).
+- Links without dates grow with the number of issues (open question 1).
 - Project items were first read with GraphQL, which has no `304`: each Project cost at least 144 points per focused hour. They moved to the REST API with `ETag`, where an unchanged Project is free ([API proof, milestone 1 checks](../api-proof.md#milestone-1-checks)). The simulated day now peaks at 360 GraphQL points (the links) and 235 REST requests. The open part: whether a `304` counts toward the secondary limits (900 points per minute for REST); at 25 s, 10 Projects make 24 requests per minute.
 
 ## References

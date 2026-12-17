@@ -1,5 +1,5 @@
 //! Comment writes against the real GitHub (milestone 3): `addComment`, `updateIssueComment` and
-//! `deleteIssueComment`, with the selections proven in `scripts/proof/issue_writes.rs` and
+//! `deleteIssueComment`, with the selections proven in
 //! `scripts/proof/comment_writes.rs` (api-proof.md › Issue writes), and the REST list of one
 //! issue's comments that looks up a post whose answer was lost.
 //!

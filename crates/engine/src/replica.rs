@@ -1,12 +1,12 @@
 //! The Replica: remote values in `cache.db`, pending mutations in the write queue (ADR-0008).
 //!
 //! It holds the remote side (`apply_issues`, the Readers' cursors), the reads for the UI's store
-//! (`read_issues`, `read_project_items`), the write queue and the overlay of pending mutations on
-//! Project items. The Sender (`send`) proposes and settles mutations.
+//! (`read_issues`), the write queue and the overlay of pending mutations on issues. The Sender
+//! (`send`) proposes and settles mutations.
 
 pub(crate) mod comment_overlay;
 pub(crate) mod overlay;
-pub(crate) mod projects;
+pub(crate) mod planning;
 pub(crate) mod prs;
 pub(crate) mod releases;
 pub(crate) mod write_queue;
@@ -17,54 +17,113 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::db::{DbError, Writer};
-use crate::model::{
-    Comment, Issue, IssueState, ProjectField, ProjectFieldType, ProjectItem, ProjectView,
-    ProjectWorkflow, RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
-};
+use crate::model::{Comment, Issue, IssueState, RemoteIssue, RemoteIssueLinks, RepoRef};
 
-/// What a change to the cache touched, by entity, as `node_id`s. Becomes one `changed` event
-/// per entity.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Changed {
-    pub issues: Vec<String>,
-    pub project_items: Vec<String>,
+/// Declares `Changed` from one table of its id lists, so each list is named once: the struct,
+/// `lists`, `lists_mut` and, through them, `by_entity`, `is_empty`, `dedup` and `extend` all come
+/// from it. A list added to the table cannot be forgotten by any of them.
+macro_rules! changed {
+    ($($(#[$doc:meta])* $field:ident: $entity:ident,)*) => {
+        /// What a change to the cache touched, by entity, as `node_id`s. Becomes one `changed`
+        /// event per entity.
+        #[derive(Debug, Default, Clone, PartialEq, Eq)]
+        pub struct Changed {
+            $($(#[$doc])* pub $field: Vec<String>,)*
+            /// Issues created in pard that GitHub confirmed: the temporary `node_id` they were
+            /// shown with, and GitHub's. Both are also in `issues`.
+            pub created: Vec<Created>,
+            /// Local release drafts confirmed by GitHub (temporary id -> real node_id /
+            /// database_id).
+            pub created_releases: Vec<crate::releases::ReleaseCreated>,
+            /// Typed release lifecycle transitions for M8 (Inbox).
+            pub release_transitions: Vec<crate::releases::ReleaseTransition>,
+        }
+
+        impl Changed {
+            /// Every id list with the entity it names, in a fixed order.
+            fn lists(&self) -> impl Iterator<Item = (Entity, &Vec<String>)> {
+                [$((Entity::$entity, &self.$field),)*].into_iter()
+            }
+
+            fn lists_mut(&mut self) -> impl Iterator<Item = (Entity, &mut Vec<String>)> {
+                [$((Entity::$entity, &mut self.$field),)*].into_iter()
+            }
+        }
+    };
+}
+
+changed! {
+    issues: Issues,
+    comments: Comments,
     /// Issues whose sub-issues or dependencies changed.
-    pub links: Vec<String>,
-    /// Projects whose title or fields were first read or changed.
-    pub projects: Vec<String>,
-    /// Issue comments written or edited.
-    pub comments: Vec<String>,
+    links: Links,
     /// Inbox row keys whose thread, alert, read state or visibility changed.
-    pub inbox: Vec<String>,
-    /// Pull requests read, updated, or whose checks/reviews/comments changed.
-    pub pull_requests: Vec<String>,
-    /// Issues created in pard that GitHub confirmed: the temporary `node_id` they were shown
-    /// with, and GitHub's. Both are also in `issues`.
-    pub created: Vec<Created>,
-    /// Projects created in pard that GitHub confirmed. Both ids are also in `projects`.
-    pub created_projects: Vec<crate::send::projects::ProjectCreated>,
+    inbox: Inbox,
     /// Releases created, edited, published or synced (M10).
-    pub releases: Vec<String>,
+    releases: Releases,
     /// Git tags synced or updated, as `owner/name:tag_name` keys (M10).
-    pub tags: Vec<String>,
+    tags: Tags,
     /// Repository milestones synced or updated (M10).
-    pub milestones: Vec<String>,
+    milestones: Milestones,
     /// On-demand release comparison cache keys updated (M10).
-    pub release_comparisons: Vec<String>,
+    release_comparisons: ReleaseComparisons,
     /// On-demand generate-notes request ids updated (M10).
-    pub release_notes: Vec<String>,
-    /// Local release drafts confirmed by GitHub (temporary id -> real node_id / database_id).
-    pub created_releases: Vec<crate::releases::ReleaseCreated>,
-    /// Typed release lifecycle transitions for M8 (Inbox).
-    pub release_transitions: Vec<crate::releases::ReleaseTransition>,
+    release_notes: ReleaseNotes,
     /// Actions workflows (`repo:id`) that were read or updated.
-    pub actions_workflows: Vec<String>,
+    actions_workflows: ActionsWorkflows,
     /// Actions workflow runs (`repo:run_id`) that were read or updated.
-    pub actions_runs: Vec<String>,
+    actions_runs: ActionsRuns,
     /// Actions command statuses (`action_id`) that changed.
-    pub actions_commands: Vec<String>,
+    actions_commands: ActionsCommands,
     /// Actions run transitions (failed / stuck) for M8 Inbox.
-    pub actions_transitions: Vec<String>,
+    actions_transitions: ActionsTransitions,
+    /// Pull requests read, updated, or whose checks/reviews/comments changed.
+    pull_requests: PullRequests,
+    /// Pard projects saved, deleted or reordered (ADR-0013).
+    pard_projects: PardProjects,
+    /// Repositories (`owner/name`) whose planning definitions were first read, changed or
+    /// dropped.
+    planning: Planning,
+    /// The project sync turned on or off, or its status changed (ADR-0013).
+    project_sync: ProjectSync,
+}
+
+impl Changed {
+    /// One `changed { entity, ids }` per entity that changed, in a fixed order.
+    pub fn by_entity(&self) -> impl Iterator<Item = (Entity, &[String])> {
+        self.lists()
+            .filter(|(_, ids)| !ids.is_empty())
+            .map(|(entity, ids)| (entity, ids.as_slice()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lists().all(|(_, ids)| ids.is_empty())
+            && self.created.is_empty()
+            && self.created_releases.is_empty()
+            && self.release_transitions.is_empty()
+    }
+
+    /// Keeps each id once per entity, in first-seen order.
+    pub(crate) fn dedup(&mut self) {
+        for (_, ids) in self.lists_mut() {
+            let mut seen = std::collections::HashSet::new();
+            ids.retain(|id| seen.insert(id.clone()));
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.created.retain(|c| seen.insert(c.temporary_id.clone()));
+        let mut seen = std::collections::HashSet::new();
+        self.created_releases
+            .retain(|c| seen.insert(c.temporary_id.clone()));
+    }
+
+    pub(crate) fn extend(&mut self, mut other: Changed) {
+        for ((_, ids), (_, more)) in self.lists_mut().zip(other.lists_mut()) {
+            ids.append(more);
+        }
+        self.created.extend(other.created);
+        self.created_releases.extend(other.created_releases);
+        self.release_transitions.extend(other.release_transitions);
+    }
 }
 
 /// An issue created in pard took GitHub's `node_id` (ADR-0008 decision 2).
@@ -79,13 +138,9 @@ pub struct Created {
 pub enum Entity {
     /// Issue `node_id`s: fetch them as issues.
     Issues,
-    /// Project item `node_id`s: fetch them as Project items.
-    ProjectItems,
     /// Issue `node_id`s whose sub-issues or dependencies changed: fetch them as issues, which
     /// carry their links.
     Links,
-    /// Project `node_id`s whose title or fields changed: fetch them as Projects.
-    Projects,
     /// Comment `node_id`s written or edited: fetch them as comments.
     Comments,
     /// Inbox row keys whose thread, alert, read state or visibility changed.
@@ -110,117 +165,12 @@ pub enum Entity {
     ActionsTransitions,
     /// Pull request `node_id`s read or updated: fetch them as pull requests.
     PullRequests,
-}
-
-impl Changed {
-    /// One `changed { entity, ids }` per entity that changed, in a fixed order.
-    pub fn by_entity(&self) -> impl Iterator<Item = (Entity, &[String])> {
-        [
-            (Entity::Projects, self.projects.as_slice()),
-            (Entity::Issues, self.issues.as_slice()),
-            (Entity::Comments, self.comments.as_slice()),
-            (Entity::ProjectItems, self.project_items.as_slice()),
-            (Entity::Links, self.links.as_slice()),
-            (Entity::Inbox, self.inbox.as_slice()),
-            (Entity::Releases, self.releases.as_slice()),
-            (Entity::Tags, self.tags.as_slice()),
-            (Entity::Milestones, self.milestones.as_slice()),
-            (
-                Entity::ReleaseComparisons,
-                self.release_comparisons.as_slice(),
-            ),
-            (Entity::ReleaseNotes, self.release_notes.as_slice()),
-            (Entity::ActionsWorkflows, self.actions_workflows.as_slice()),
-            (Entity::ActionsRuns, self.actions_runs.as_slice()),
-            (Entity::ActionsCommands, self.actions_commands.as_slice()),
-            (
-                Entity::ActionsTransitions,
-                self.actions_transitions.as_slice(),
-            ),
-            (Entity::PullRequests, self.pull_requests.as_slice()),
-        ]
-        .into_iter()
-        .filter(|(_, ids)| !ids.is_empty())
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.issues.is_empty()
-            && self.project_items.is_empty()
-            && self.links.is_empty()
-            && self.projects.is_empty()
-            && self.comments.is_empty()
-            && self.inbox.is_empty()
-            && self.pull_requests.is_empty()
-            && self.created.is_empty()
-            && self.created_projects.is_empty()
-            && self.releases.is_empty()
-            && self.tags.is_empty()
-            && self.milestones.is_empty()
-            && self.release_comparisons.is_empty()
-            && self.release_notes.is_empty()
-            && self.created_releases.is_empty()
-            && self.release_transitions.is_empty()
-            && self.actions_workflows.is_empty()
-            && self.actions_runs.is_empty()
-            && self.actions_commands.is_empty()
-            && self.actions_transitions.is_empty()
-    }
-
-    /// Keeps each id once per entity, in first-seen order.
-    pub(crate) fn dedup(&mut self) {
-        for ids in [
-            &mut self.issues,
-            &mut self.project_items,
-            &mut self.links,
-            &mut self.projects,
-            &mut self.comments,
-            &mut self.inbox,
-            &mut self.releases,
-            &mut self.tags,
-            &mut self.milestones,
-            &mut self.release_comparisons,
-            &mut self.release_notes,
-            &mut self.actions_workflows,
-            &mut self.actions_runs,
-            &mut self.actions_commands,
-            &mut self.actions_transitions,
-            &mut self.pull_requests,
-        ] {
-            let mut seen = std::collections::HashSet::new();
-            ids.retain(|id| seen.insert(id.clone()));
-        }
-        let mut seen = std::collections::HashSet::new();
-        self.created.retain(|c| seen.insert(c.temporary_id.clone()));
-        let mut seen = std::collections::HashSet::new();
-        self.created_projects
-            .retain(|c| seen.insert(c.temporary_id.clone()));
-        let mut seen = std::collections::HashSet::new();
-        self.created_releases
-            .retain(|c| seen.insert(c.temporary_id.clone()));
-    }
-
-    pub(crate) fn extend(&mut self, other: Changed) {
-        self.issues.extend(other.issues);
-        self.project_items.extend(other.project_items);
-        self.links.extend(other.links);
-        self.projects.extend(other.projects);
-        self.comments.extend(other.comments);
-        self.inbox.extend(other.inbox);
-        self.pull_requests.extend(other.pull_requests);
-        self.created.extend(other.created);
-        self.created_projects.extend(other.created_projects);
-        self.releases.extend(other.releases);
-        self.tags.extend(other.tags);
-        self.milestones.extend(other.milestones);
-        self.release_comparisons.extend(other.release_comparisons);
-        self.release_notes.extend(other.release_notes);
-        self.created_releases.extend(other.created_releases);
-        self.release_transitions.extend(other.release_transitions);
-        self.actions_workflows.extend(other.actions_workflows);
-        self.actions_runs.extend(other.actions_runs);
-        self.actions_commands.extend(other.actions_commands);
-        self.actions_transitions.extend(other.actions_transitions);
-    }
+    /// Pard project ids saved, deleted or reordered: the answer is the whole list, in order.
+    PardProjects,
+    /// Repositories (`owner/name`) whose planning definitions changed: fetch them.
+    Planning,
+    /// The project sync (`project_sync`): its repository and status.
+    ProjectSync,
 }
 
 /// When a copy from GitHub replaces the stored row.
@@ -249,6 +199,50 @@ pub(crate) fn apply_issues(cache: &Writer, issues: Vec<RemoteIssue>) -> Result<C
     upsert_issues(cache, issues, Newer::Strictly)
 }
 
+/// What a write's answer stored by the build before planning existed brings: the issue's fields
+/// but no word about planning, so the stored planning stays. The row keeps its stored
+/// `updated_at` (a new row gets the epoch), so the issues Reader's copy of the answer's own
+/// `updated_at` is still newer and brings the planning (`Newer::Strictly` would hide it behind a
+/// row written at that date).
+pub(crate) fn apply_answer_without_planning(
+    cache: &Writer,
+    issue: RemoteIssue,
+) -> Result<Changed, DbError> {
+    cache.call(move |c| {
+        let row: Option<String> = c
+            .query_row(
+                "INSERT INTO issue
+                     (node_id, repo, number, title, body, state, labels, assignees, updated_at,
+                      planning)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '1970-01-01T00:00:00Z', ?9)
+                 ON CONFLICT (node_id) DO UPDATE SET
+                     repo = excluded.repo, number = excluded.number, title = excluded.title,
+                     body = excluded.body, state = excluded.state, labels = excluded.labels,
+                     assignees = excluded.assignees
+                 WHERE ?10 >= issue.updated_at
+                 RETURNING node_id",
+                params![
+                    issue.node_id,
+                    issue.repo.full_name(),
+                    i64::try_from(issue.number).unwrap_or(i64::MAX),
+                    issue.title,
+                    issue.body,
+                    issue.state.as_str(),
+                    to_json(&issue.labels)?,
+                    to_json(&issue.assignees)?,
+                    to_json(&issue.planning)?,
+                    issue.updated_at,
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(Changed {
+            issues: row.into_iter().collect(),
+            ..Changed::default()
+        })
+    })
+}
+
 pub(crate) fn upsert_issues(
     cache: &Writer,
     issues: Vec<RemoteIssue>,
@@ -263,17 +257,20 @@ pub(crate) fn upsert_issues(
         {
             let mut upsert = tx.prepare_cached(&format!(
                 "INSERT INTO issue
-                     (node_id, repo, number, title, body, state, labels, assignees, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     (node_id, repo, number, title, body, state, labels, assignees, updated_at,
+                      planning)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (node_id) DO UPDATE SET
                      repo = excluded.repo, number = excluded.number, title = excluded.title,
                      body = excluded.body, state = excluded.state, labels = excluded.labels,
-                     assignees = excluded.assignees, updated_at = excluded.updated_at
+                     assignees = excluded.assignees, updated_at = excluded.updated_at,
+                     planning = excluded.planning
                  WHERE excluded.updated_at {} issue.updated_at
                  RETURNING node_id",
                 newer.operator()
             ))?;
             for issue in issues {
+                let planning = to_json(&issue.planning)?;
                 let labels = to_json(&issue.labels)?;
                 let assignees = to_json(&issue.assignees)?;
                 let row: Option<String> = upsert
@@ -288,6 +285,7 @@ pub(crate) fn upsert_issues(
                             labels,
                             assignees,
                             issue.updated_at,
+                            planning,
                         ],
                         |r| r.get(0),
                     )
@@ -501,63 +499,6 @@ fn comments_where(
     Ok(comments)
 }
 
-/// Writes Project items read from GitHub, with the same rule as [`apply_issues`]: a row changes
-/// only if the copy is newer, and only those come back.
-pub(crate) fn apply_project_items(
-    cache: &Writer,
-    items: Vec<RemoteProjectItem>,
-) -> Result<Changed, DbError> {
-    upsert_project_items(cache, items, Newer::Strictly)
-}
-
-pub(crate) fn upsert_project_items(
-    cache: &Writer,
-    items: Vec<RemoteProjectItem>,
-    newer: Newer,
-) -> Result<Changed, DbError> {
-    if items.is_empty() {
-        return Ok(Changed::default());
-    }
-    cache.call(move |c| {
-        let tx = c.transaction()?;
-        let mut changed = Vec::new();
-        {
-            let mut upsert = tx.prepare_cached(&format!(
-                "INSERT INTO project_item (node_id, project_id, content_id, fields, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (node_id) DO UPDATE SET
-                     project_id = excluded.project_id, content_id = excluded.content_id,
-                     fields = excluded.fields, updated_at = excluded.updated_at
-                 WHERE excluded.updated_at {} project_item.updated_at
-                 RETURNING node_id",
-                newer.operator()
-            ))?;
-            for item in items {
-                let fields = serde_json::to_string(&item.fields)
-                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-                let row: Option<String> = upsert
-                    .query_row(
-                        params![
-                            item.node_id,
-                            item.project_id,
-                            item.content_id,
-                            fields,
-                            item.updated_at,
-                        ],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                changed.extend(row);
-            }
-        }
-        tx.commit()?;
-        Ok(Changed {
-            project_items: changed,
-            ..Changed::default()
-        })
-    })
-}
-
 /// Replaces each issue's links with the ones read, in one transaction. Only issues whose set of
 /// links changed come back. Links have no date, so the comparison is by content.
 pub(crate) fn apply_links(
@@ -614,25 +555,19 @@ pub(crate) fn apply_links(
     })
 }
 
-/// Which issues the chosen sources hold: those of `?1`'s repositories, and those that are the
-/// content of an item of `?2`'s Projects, whatever their repository. `?3` narrows to some ids.
-const CHOSEN_ISSUES: &str = "(i.repo IN (SELECT value FROM json_each(?1))
-     OR i.node_id IN (SELECT content_id FROM project_item
-                      WHERE project_id IN (SELECT value FROM json_each(?2))
-                        AND content_id IS NOT NULL))
-    AND (?3 IS NULL OR i.node_id IN (SELECT value FROM json_each(?3)))";
+/// Which issues the chosen sources hold: those of `?1`'s repositories. `?2` narrows to some ids.
+const CHOSEN_ISSUES: &str = "i.repo IN (SELECT value FROM json_each(?1))
+    AND (?2 IS NULL OR i.node_id IN (SELECT value FROM json_each(?2)))";
 
-/// The issues of `repos` (as `owner/name`) and of the items of `projects`, with their links, in
-/// repository and number order. With `only`, just those `node_id`s; an id not in the cache or
-/// outside the chosen sources is left out.
+/// The issues of `repos` (as `owner/name`), with their links, in repository and number order.
+/// With `only`, just those `node_id`s; an id not in the cache or outside the chosen sources is
+/// left out.
 pub(crate) fn read_issues(
     conn: &Connection,
     repos: &[String],
-    projects: &[String],
     only: Option<&[String]>,
 ) -> rusqlite::Result<Vec<Issue>> {
     let repos = json(repos)?;
-    let projects = json(projects)?;
     let only = only.map(json).transpose()?;
     let mut links: HashMap<String, (Vec<String>, Vec<String>)> = HashMap::new();
     {
@@ -642,7 +577,7 @@ pub(crate) fn read_issues(
              WHERE {CHOSEN_ISSUES}
              ORDER BY l.from_id, l.kind, l.to_id"
         ))?;
-        let mut rows = stmt.query(params![repos, projects, only])?;
+        let mut rows = stmt.query(params![repos, only])?;
         while let Some(row) = rows.next()? {
             let (from, kind, to): (String, String, String) =
                 (row.get(0)?, row.get(1)?, row.get(2)?);
@@ -656,12 +591,12 @@ pub(crate) fn read_issues(
     }
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT i.node_id, i.repo, i.number, i.title, i.body, i.state, i.labels, i.assignees,
-                i.updated_at
+                i.updated_at, i.planning
          FROM issue i
          WHERE {CHOSEN_ISSUES}
          ORDER BY i.repo, i.number"
     ))?;
-    let mut rows = stmt.query(params![repos, projects, only])?;
+    let mut rows = stmt.query(params![repos, only])?;
     let mut issues = Vec::new();
     while let Some(row) = rows.next()? {
         let node_id: String = row.get(0)?;
@@ -676,6 +611,7 @@ pub(crate) fn read_issues(
         };
         let labels: String = row.get(6)?;
         let assignees: String = row.get(7)?;
+        let planning: String = row.get(9)?;
         let (sub_issues, blocked_by) = links.remove(&node_id).unwrap_or_default();
         issues.push(Issue {
             node_id,
@@ -687,6 +623,7 @@ pub(crate) fn read_issues(
             labels: serde_json::from_str(&labels).map_err(|e| bad_text(6, e))?,
             assignees: serde_json::from_str(&assignees).map_err(|e| bad_text(7, e))?,
             updated_at: row.get(8)?,
+            planning: serde_json::from_str(&planning).map_err(|e| bad_text(9, e))?,
             sub_issues,
             blocked_by,
             write: None,
@@ -702,7 +639,7 @@ pub(crate) fn read_issue(
     node_id: &str,
 ) -> rusqlite::Result<Option<RemoteIssue>> {
     conn.query_row(
-        "SELECT node_id, repo, number, title, body, state, labels, assignees, updated_at
+        "SELECT node_id, repo, number, title, body, state, labels, assignees, updated_at, planning
          FROM issue WHERE node_id = ?1",
         [node_id],
         |row| {
@@ -713,6 +650,7 @@ pub(crate) fn read_issue(
                 .ok_or_else(|| bad_text(1, format!("{repo} is not owner/name")))?;
             let labels: String = row.get(6)?;
             let assignees: String = row.get(7)?;
+            let planning: String = row.get(9)?;
             Ok(RemoteIssue {
                 node_id: row.get(0)?,
                 repo,
@@ -726,6 +664,7 @@ pub(crate) fn read_issue(
                 labels: serde_json::from_str(&labels).map_err(|e| bad_text(6, e))?,
                 assignees: serde_json::from_str(&assignees).map_err(|e| bad_text(7, e))?,
                 updated_at: row.get(8)?,
+                planning: serde_json::from_str(&planning).map_err(|e| bad_text(9, e))?,
             })
         },
     )
@@ -776,234 +715,6 @@ fn comment_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Comment> {
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
     })
-}
-
-/// The items of `projects` (by `node_id`), in Project and item order. With `only`, just those
-/// `node_id`s.
-pub(crate) fn read_project_items(
-    conn: &Connection,
-    projects: &[String],
-    only: Option<&[String]>,
-) -> rusqlite::Result<Vec<ProjectItem>> {
-    let projects = json(projects)?;
-    let only = only.map(json).transpose()?;
-    let mut stmt = conn.prepare_cached(
-        "SELECT node_id, project_id, content_id, fields, updated_at FROM project_item
-         WHERE project_id IN (SELECT value FROM json_each(?1))
-           AND (?2 IS NULL OR node_id IN (SELECT value FROM json_each(?2)))
-         ORDER BY project_id, node_id",
-    )?;
-    let mut rows = stmt.query(params![projects, only])?;
-    let mut items = Vec::new();
-    while let Some(row) = rows.next()? {
-        let fields: String = row.get(3)?;
-        items.push(ProjectItem {
-            node_id: row.get(0)?,
-            project_id: row.get(1)?,
-            content_id: row.get(2)?,
-            fields: serde_json::from_str(&fields).map_err(|e| bad_text(3, e))?,
-            updated_at: row.get(4)?,
-            write: None,
-        });
-    }
-    Ok(items)
-}
-
-/// One Project item as GitHub last gave it, whatever the chosen sources; `None` when the cache
-/// does not have it.
-pub(crate) fn read_item(conn: &Connection, node_id: &str) -> rusqlite::Result<Option<ProjectItem>> {
-    conn.query_row(
-        "SELECT node_id, project_id, content_id, fields, updated_at FROM project_item
-         WHERE node_id = ?1",
-        [node_id],
-        |row| {
-            let fields: String = row.get(3)?;
-            Ok(ProjectItem {
-                node_id: row.get(0)?,
-                project_id: row.get(1)?,
-                content_id: row.get(2)?,
-                fields: serde_json::from_str(&fields).map_err(|e| bad_text(3, e))?,
-                updated_at: row.get(4)?,
-                write: None,
-            })
-        },
-    )
-    .optional()
-}
-
-/// The `node_id` of the item of `project_id` whose content is the issue `issue_id`, if the
-/// cache has one.
-pub(crate) fn item_of_issue(
-    conn: &Connection,
-    project_id: &str,
-    issue_id: &str,
-) -> rusqlite::Result<Option<String>> {
-    conn.query_row(
-        "SELECT node_id FROM project_item WHERE project_id = ?1 AND content_id = ?2
-         ORDER BY node_id LIMIT 1",
-        [project_id, issue_id],
-        |r| r.get(0),
-    )
-    .optional()
-}
-
-/// Replaces a Project's title and fields with the ones read, in one transaction. Comes back as
-/// changed only when the Project was never read or something differs, field order included.
-pub(crate) fn apply_project(cache: &Writer, project: RemoteProject) -> Result<Changed, DbError> {
-    cache.call(move |c| {
-        let tx = c.transaction()?;
-        if read_project(&tx, &project.id)?.as_ref() == Some(&project) {
-            return Ok(Changed::default());
-        }
-        tx.execute(
-            "INSERT INTO project
-                 (id, title, repositories, workflows, url, readme, short_description, views)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT (id) DO UPDATE SET
-                 title = excluded.title, repositories = excluded.repositories,
-                 workflows = excluded.workflows, url = excluded.url, readme = excluded.readme,
-                 short_description = excluded.short_description, views = excluded.views",
-            params![
-                project.id,
-                project.title,
-                to_json(&project.repositories)?,
-                to_json(&project.workflows)?,
-                project.url,
-                project.readme,
-                project.short_description,
-                to_json(&project.views)?
-            ],
-        )?;
-        tx.execute(
-            "DELETE FROM project_field WHERE project_id = ?1",
-            [&project.id],
-        )?;
-        for (position, field) in project.fields.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO project_field
-                     (project_id, position, field_id, name, data_type, options, iterations)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    project.id,
-                    i64::try_from(position).unwrap_or(i64::MAX),
-                    field.id,
-                    field.name,
-                    field.data_type.as_str(),
-                    to_json(&field.options)?,
-                    to_json(&field.iterations)?,
-                ],
-            )?;
-        }
-        tx.commit()?;
-        Ok(Changed {
-            projects: vec![project.id],
-            ..Changed::default()
-        })
-    })
-}
-
-/// Replaces only the workflows of each Project already in the cache (Issue #35). A Project whose
-/// workflows are the same, or that was never read, is left alone; only those that differ come
-/// back as changed.
-pub(crate) fn apply_project_workflows(
-    cache: &Writer,
-    read: Vec<(String, Vec<ProjectWorkflow>)>,
-) -> Result<Changed, DbError> {
-    cache.call(move |c| {
-        let tx = c.transaction()?;
-        let mut changed = Changed::default();
-        for (id, workflows) in read {
-            let stored: Option<String> = tx
-                .query_row("SELECT workflows FROM project WHERE id = ?1", [&id], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            let Some(stored) = stored else {
-                continue;
-            };
-            let same = serde_json::from_str::<Vec<ProjectWorkflow>>(&stored)
-                .is_ok_and(|stored| stored == workflows);
-            if same {
-                continue;
-            }
-            tx.execute(
-                "UPDATE project SET workflows = ?2 WHERE id = ?1",
-                params![id, to_json(&workflows)?],
-            )?;
-            changed.projects.push(id);
-        }
-        tx.commit()?;
-        Ok(changed)
-    })
-}
-
-/// A Project's title and fields as last read, or `None` if they were never read.
-pub(crate) fn read_project(conn: &Connection, id: &str) -> rusqlite::Result<Option<RemoteProject>> {
-    type Row = (
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        String,
-    );
-    let row: Option<Row> = conn
-        .query_row(
-            "SELECT title, repositories, workflows, url, readme, short_description, views
-             FROM project WHERE id = ?1",
-            [id],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((title, repositories, workflows, url, readme, short_description, views)) = row else {
-        return Ok(None);
-    };
-    let views: Vec<ProjectView> = serde_json::from_str(&views).map_err(|e| bad_text(6, e))?;
-    let repositories: Vec<RepoRef> =
-        serde_json::from_str(&repositories).map_err(|e| bad_text(1, e))?;
-    let workflows: Vec<ProjectWorkflow> =
-        serde_json::from_str(&workflows).map_err(|e| bad_text(2, e))?;
-    let mut stmt = conn.prepare_cached(
-        "SELECT field_id, name, data_type, options, iterations FROM project_field
-         WHERE project_id = ?1 ORDER BY position",
-    )?;
-    let mut rows = stmt.query([id])?;
-    let mut fields = Vec::new();
-    while let Some(row) = rows.next()? {
-        let data_type: String = row.get(2)?;
-        let options: String = row.get(3)?;
-        let iterations: String = row.get(4)?;
-        fields.push(ProjectField {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            data_type: ProjectFieldType::parse(&data_type)
-                .ok_or_else(|| bad_text(2, format!("{data_type} is not a field type")))?,
-            options: serde_json::from_str(&options).map_err(|e| bad_text(3, e))?,
-            iterations: serde_json::from_str(&iterations).map_err(|e| bad_text(4, e))?,
-        });
-    }
-    Ok(Some(RemoteProject {
-        id: id.to_string(),
-        title,
-        fields,
-        repositories,
-        workflows,
-        url,
-        readme,
-        short_description,
-        views,
-    }))
 }
 
 /// A list of keys as a JSON array, for `json_each`.
@@ -1118,12 +829,11 @@ mod tests {
         };
         let mut changed = Changed {
             issues: twice(&["I_1", "I_2"]),
-            project_items: twice(&["PVTI_1"]),
             links: twice(&["I_3"]),
-            projects: twice(&["PVT_1"]),
             comments: twice(&["IC_1", "IC_2"]),
             inbox: twice(&["101"]),
             pull_requests: twice(&["PR_1"]),
+            pard_projects: twice(&["pp_1"]),
             ..Changed::default()
         };
 
@@ -1133,14 +843,32 @@ mod tests {
             changed,
             Changed {
                 issues: vec!["I_1".into(), "I_2".into()],
-                project_items: vec!["PVTI_1".into()],
                 links: vec!["I_3".into()],
-                projects: vec!["PVT_1".into()],
                 comments: vec!["IC_1".into(), "IC_2".into()],
                 inbox: vec!["101".into()],
                 pull_requests: vec!["PR_1".into()],
+                pard_projects: vec!["pp_1".into()],
                 ..Changed::default()
             }
+        );
+    }
+
+    #[test]
+    fn extend_carries_the_pard_projects_and_the_project_sync() {
+        let mut changed = Changed::default();
+        changed.extend(Changed {
+            pard_projects: vec!["pp_1".into()],
+            project_sync: vec!["project_sync".into()],
+            ..Changed::default()
+        });
+        assert_eq!(changed.pard_projects, ["pp_1"]);
+        assert_eq!(changed.project_sync, ["project_sync"]);
+        assert_eq!(
+            changed
+                .by_entity()
+                .map(|(entity, _)| entity)
+                .collect::<Vec<_>>(),
+            [Entity::PardProjects, Entity::ProjectSync]
         );
     }
 
@@ -1167,28 +895,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(title, "Issue 2", "the stale copy did not overwrite");
-    }
-
-    #[test]
-    fn only_new_or_newer_project_items_come_back_as_changed() {
-        use crate::github::fake::scenario::project_item;
-        let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(dir.path()).unwrap();
-        let first =
-            apply_project_items(&storage.cache, vec![project_item("P", 1, "Todo", 10)]).unwrap();
-        assert_eq!(first.project_items, ["PVTI_P_1"]);
-        let again = apply_project_items(
-            &storage.cache,
-            vec![
-                project_item("P", 1, "Todo", 10),
-                project_item("P", 1, "Stale", 5),
-            ],
-        )
-        .unwrap();
-        assert!(again.is_empty());
-        let moved =
-            apply_project_items(&storage.cache, vec![project_item("P", 1, "Done", 20)]).unwrap();
-        assert_eq!(moved.project_items, ["PVTI_P_1"]);
     }
 
     #[test]
@@ -1272,44 +978,33 @@ mod tests {
         );
     }
 
+    /// What the chosen repositories hold is all the store shows: no issue reaches it through
+    /// anything else (ADR-0012).
     #[test]
-    fn a_project_comes_back_as_changed_only_when_first_read_or_different() {
-        use crate::github::fake::scenario::{iteration, project, single_select};
+    fn only_the_issues_of_the_chosen_repositories_are_read() {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
-        let read = |storage: &Storage| storage.cache.call(|c| read_project(c, "P")).unwrap();
-        assert_eq!(read(&storage), None, "never read");
-
-        let first = project(
-            "P",
-            "Roadmap",
-            vec![
-                single_select("Status", &["Todo", "Done"]),
-                iteration("Ciclo", 2),
-            ],
-        );
-        let changed = apply_project(&storage.cache, first.clone()).unwrap();
-        assert_eq!(changed.projects, ["P"]);
-        assert_eq!(read(&storage), Some(first.clone()), "round-trips in order");
-        assert!(
-            apply_project(&storage.cache, first.clone())
+        let mut elsewhere = issue(3, 10);
+        elsewhere.repo = RepoRef::new("kuxyy", "other");
+        apply_issues(&storage.cache, vec![issue(1, 10), issue(2, 10), elsewhere]).unwrap();
+        let read = |only: Option<&[String]>| -> Vec<String> {
+            let only = only.map(<[String]>::to_vec);
+            storage
+                .cache
+                .call(move |c| read_issues(c, &["kuxyy/pard".to_string()], only.as_deref()))
                 .unwrap()
-                .is_empty()
-        );
+                .into_iter()
+                .map(|i| i.node_id)
+                .collect()
+        };
 
-        let mut reordered = first.clone();
-        reordered.fields.reverse();
+        assert_eq!(read(None), ["I_1", "I_2"]);
+        let narrowed = ["I_2".to_string(), "I_3".to_string(), "I_9".to_string()];
         assert_eq!(
-            apply_project(&storage.cache, reordered.clone())
-                .unwrap()
-                .projects,
-            ["P"]
+            read(Some(&narrowed)),
+            ["I_2"],
+            "an id outside the chosen repositories, or not in the cache, is left out"
         );
-        assert_eq!(read(&storage), Some(reordered));
-        let mut fewer = first;
-        fewer.fields.truncate(1);
-        apply_project(&storage.cache, fewer.clone()).unwrap();
-        assert_eq!(read(&storage), Some(fewer), "a removed field is gone");
     }
 
     #[test]
@@ -1340,6 +1035,118 @@ mod tests {
         assert_eq!(
             load_cursor(&storage.cache, "issues", "a/c".into()).unwrap(),
             Cursor::default()
+        );
+    }
+}
+
+#[cfg(test)]
+mod changed_tests {
+    use super::*;
+
+    /// One id, named after its entity, in every id list.
+    fn one_id_in_every_list() -> Changed {
+        let mut changed = Changed::default();
+        for (entity, ids) in changed.lists_mut() {
+            ids.push(format!("{entity:?}"));
+        }
+        changed
+    }
+
+    #[test]
+    fn every_id_list_is_named_once_by_the_table_and_reaches_all_four_methods() {
+        let lists: Vec<Entity> = Changed::default().lists().map(|(e, _)| e).collect();
+        assert_eq!(lists.len(), 17, "one list per entity");
+        let distinct: std::collections::HashSet<Entity> = lists.iter().copied().collect();
+        assert_eq!(distinct.len(), lists.len(), "no entity has two lists");
+
+        // by_entity: each list comes out under its own entity, with its id.
+        let full = one_id_in_every_list();
+        let named: Vec<(Entity, Vec<String>)> = full
+            .by_entity()
+            .map(|(entity, ids)| (entity, ids.to_vec()))
+            .collect();
+        assert_eq!(named.len(), lists.len());
+        for (entity, ids) in &named {
+            assert_eq!(ids, &vec![format!("{entity:?}")]);
+        }
+        assert!(Changed::default().by_entity().next().is_none());
+
+        // is_empty: an id in any one list is a change.
+        assert!(Changed::default().is_empty());
+        for (index, entity) in lists.iter().enumerate() {
+            let mut only_one = Changed::default();
+            if let Some((_, ids)) = only_one.lists_mut().nth(index) {
+                ids.push("x".into());
+            }
+            assert!(!only_one.is_empty(), "{entity:?} alone is a change");
+        }
+
+        // dedup: a repeated id stays once, in every list.
+        let mut twice = one_id_in_every_list();
+        twice.extend(one_id_in_every_list());
+        twice.dedup();
+        assert_eq!(twice, one_id_in_every_list());
+
+        // extend: every list takes the other's ids, after its own.
+        let mut both = one_id_in_every_list();
+        both.extend(one_id_in_every_list());
+        for (entity, ids) in both.lists() {
+            assert_eq!(ids.len(), 2, "{entity:?} took the other's id");
+        }
+    }
+
+    #[test]
+    fn the_typed_lists_count_as_changes_and_are_extended_and_deduplicated() {
+        let created = Created {
+            temporary_id: "new-1".into(),
+            node_id: "I_1".into(),
+        };
+        let draft = crate::releases::ReleaseCreated {
+            temporary_id: "draft-1".into(),
+            node_id: "RE_1".into(),
+            database_id: 1,
+        };
+        let transition = crate::releases::ReleaseTransition::DraftCreated {
+            release_id: "RE_1".into(),
+            repo: RepoRef::new("kuxyy", "pard"),
+            tag_name: "v1".into(),
+            name: "One".into(),
+            at: "2026-12-10T10:00:00Z".into(),
+        };
+        let typed = || Changed {
+            created: vec![created.clone()],
+            created_releases: vec![draft.clone()],
+            release_transitions: vec![transition.clone()],
+            ..Changed::default()
+        };
+        for alone in [
+            Changed {
+                created: vec![created.clone()],
+                ..Changed::default()
+            },
+            Changed {
+                created_releases: vec![draft.clone()],
+                ..Changed::default()
+            },
+            Changed {
+                release_transitions: vec![transition.clone()],
+                ..Changed::default()
+            },
+        ] {
+            assert!(!alone.is_empty());
+        }
+        let mut both = typed();
+        both.extend(typed());
+        assert_eq!(both.created.len(), 2);
+        assert_eq!(both.created_releases.len(), 2);
+        assert_eq!(both.release_transitions.len(), 2);
+        both.dedup();
+        assert_eq!(both.created.len(), 1);
+        assert_eq!(both.created_releases.len(), 1);
+        assert_eq!(
+            both.release_transitions.len(),
+            2,
+            "a transition is not deduplicated: two are two events"
         );
     }
 }

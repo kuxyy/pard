@@ -2,8 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
-import { filterChoices, type BulkEditTarget, type FieldChoice } from "./field-edit.ts";
-import { pressed } from "../shortcuts/registry.ts";
+import { filterChoices } from "./field-edit.ts";
+import type { PlanningChoice, PlanningMenu, PriorityHint } from "./planning.ts";
+import { keyText, pressed } from "../shortcuts/registry.ts";
 import { placeBox } from "./select-menu.ts";
 import { placeAt } from "./context-menu.ts";
 
@@ -39,42 +40,59 @@ export function placeMenu(anchor: Anchor, height: number, view: { width: number;
 }
 
 interface MenuProps {
-  target: BulkEditTarget;
+  target: PlanningMenu;
   anchor: Anchor;
   priorityIcons: PriorityIconsView;
-  onPick: (choice: FieldChoice) => void;
+  /** Owners in view with no Priority field: one line each under the priority options. */
+  hints?: readonly PriorityHint[];
+  onHint?: (hint: PriorityHint) => void;
+  onPick: (choice: PlanningChoice) => void;
   /** Esc, Tab or a click outside: closes with nothing changed. */
   onClose: () => void;
 }
 
 /**
- * The status or priority menu (Figma `75:2342`, `77:2802`): a search field on top, then the
- * Project's options in its order with their icons and a check on the current one. Typing
- * filters, `↑`/`↓` move, `Enter` picks, `Esc` closes.
+ * The status, priority, estimate or milestone menu (Figma `75:2342`, `77:2802`): a search field
+ * on top, then the options in GitHub's order with their icons and a check on the current one.
+ * Typing filters, `↑`/`↓` move, `Enter` picks, `Esc` closes. An option a repository of the
+ * selection lacks is listed but cannot be picked, and says why.
  */
-export function FieldMenu({ target, anchor, priorityIcons, onPick, onClose }: MenuProps) {
-  const what = target.role === "Status" ? "status" : "priority";
+export function FieldMenu({ target, anchor, priorityIcons, hints = [], onHint, onPick, onClose }: MenuProps) {
+  const what = target.field.toLowerCase();
   return <ChoiceMenu
     anchor={anchor}
     title={`Set ${what} of ${target.label}`}
-    search={`Find a ${what}`}
-    placeholder={target.role === "Status" ? "Change status…" : "Change priority…"}
+    search={`Find ${what === "estimate" ? "an" : "a"} ${what}`}
+    placeholder={`Change ${what}…`}
     field={target.fieldName}
     choices={target.choices}
     initial={target.current === null ? 0 : target.choices.indexOf(target.current)}
+    empty={target.empty ?? undefined}
     selected={(choice) => choice === target.current}
     marker={(choice) => fieldMarker(choice, priorityIcons)}
+    hints={target.field === "Priority" ? hints : []}
+    onHint={onHint}
     onPick={onPick}
     onClose={onClose}
   />;
 }
 
 /** The icon of a status or priority option, here and in a row's context menu. */
-export function fieldMarker(choice: FieldChoice, priorityIcons: PriorityIconsView): ReactNode {
+export function fieldMarker(choice: Pick<PlanningChoice, "tone" | "level">, priorityIcons: PriorityIconsView): ReactNode {
   return <>
     {choice.tone !== null && <StatusIcon tone={choice.tone} />}
     {choice.level !== null && <PriorityIcon level={choice.level} style={priorityIcons} />}
   </>;
+}
+
+/** What an option may say besides its name: a date, and why it cannot be picked. */
+interface Choosable {
+  name: string;
+  id: string | null;
+  detail?: string | null;
+  overdue?: boolean;
+  disabled?: boolean;
+  reason?: string | null;
 }
 
 interface ChoiceProps<T> {
@@ -88,12 +106,18 @@ interface ChoiceProps<T> {
   empty?: string;
   selected: (choice: T) => boolean;
   marker: (choice: T) => ReactNode;
+  hints?: readonly PriorityHint[];
+  onHint?: ((hint: PriorityHint) => void) | undefined;
   onPick: (choice: T) => void;
   onClose: () => void;
 }
 
-export function ChoiceMenu<T extends { name: string; id: string | null }>({
-  anchor, title, search, placeholder, field, choices, initial = 0, empty = "No matches", selected, marker, onPick, onClose,
+/** The room under the options for the reason an option cannot be picked, and the Priority hints. */
+const REASON = 40;
+const HINT = 44;
+
+export function ChoiceMenu<T extends Choosable>({
+  anchor, title, search, placeholder, field, choices, initial = 0, empty = "No matches", selected, marker, hints = [], onHint, onPick, onClose,
 }: ChoiceProps<T>) {
   const listId = `field-menu-${field.toLowerCase().replaceAll(" ", "-")}`;
   const [text, setText] = useState("");
@@ -103,7 +127,10 @@ export function ChoiceMenu<T extends { name: string; id: string | null }>({
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
 
-  const height = SEARCH + 2 * PADDING + OPTION * Math.min(Math.max(choices.length, 1), VISIBLE);
+  const anyDisabled = choices.some((c) => c.disabled === true);
+  const height =
+    SEARCH + 2 * PADDING + OPTION * Math.min(Math.max(choices.length, 1), VISIBLE) +
+    (anyDisabled ? REASON : 0) + HINT * hints.length;
   const place = placeMenu(anchor, height, { width: window.innerWidth, height: window.innerHeight });
 
   // The active option stays in view while the arrows move.
@@ -129,7 +156,7 @@ export function ChoiceMenu<T extends { name: string; id: string | null }>({
     } else if (pressed(e, "menu.choose")) {
       e.preventDefault();
       const choice = shown[active];
-      if (choice) onPick(choice);
+      if (choice && choice.disabled !== true) onPick(choice);
     } else if (pressed(e, "menu.close")) {
       e.preventDefault();
       onClose();
@@ -179,28 +206,51 @@ export function ChoiceMenu<T extends { name: string; id: string | null }>({
               aria-selected={index === active}
               // role="option" takes no aria-checked (WAI-ARIA 1.2): the current value says so
               // in its name, as the check says it on screen.
-              aria-label={selected(choice) ? `${choice.name}, current value` : undefined}
-              className={index === active ? "option active" : "option"}
+              aria-label={optionName(choice, selected(choice))}
+              aria-disabled={choice.disabled === true ? true : undefined}
+              className={`${index === active ? "option active" : "option"}${choice.disabled === true ? " disabled" : ""}`}
               onMouseEnter={() => setAt(index)}
-              onClick={() => onPick(choice)}
+              onClick={() => choice.disabled !== true && onPick(choice)}
             >
               {marker(choice)}
               <span className="option-label">{choice.name}</span>
+              {choice.detail != null && (
+                <span className={choice.overdue === true ? "option-detail overdue" : "option-detail secondary"}>{choice.detail}</span>
+              )}
               <span className="spacer" />
               {selected(choice) && <span className="menu-check" aria-hidden="true" />}
             </div>
           ))
         )}
       </div>
+      {shown[active]?.disabled === true && (
+        <p className="field-menu-reason secondary" role="status">
+          {shown[active]?.reason}
+        </p>
+      )}
+      {hints.map((hint) => (
+        <div key={hint.owner} className="field-menu-hint">
+          <button type="button" className="field-menu-hint-link" onClick={() => onHint?.(hint)}>
+            {hint.text}
+          </button>
+          <span className="secondary">then press {keyText("app.sync")}</span>
+        </div>
+      ))}
     </div>
   );
+}
+
+/** An option's accessible name: its date and its check, in words. */
+function optionName(choice: Choosable, current: boolean): string | undefined {
+  if (!current && choice.detail == null && choice.disabled !== true) return undefined;
+  return [choice.name, choice.detail, current ? "current value" : null].filter((part) => part != null).join(", ");
 }
 
 /** How long a note stays when nothing else closes it. */
 export const NOTE_MS = 4000;
 
-/** A note under `element`, or in the middle of the window when there is none. */
-export function noteAnchor(element: Element | null): Anchor {
+/** The box a menu or a note opens under `element`, or in the middle of the window when there is none. */
+export function anchorOf(element: Element | null): Anchor {
   if (element !== null) {
     const box = element.getBoundingClientRect();
     return { left: box.left, top: box.top, bottom: box.bottom };
@@ -210,8 +260,8 @@ export function noteAnchor(element: Element | null): Anchor {
 }
 
 /**
- * A one-line note where the menu would open, when `S` or `P` cannot open it (the issue is in no
- * chosen Project, the Project has no such field) or the engine refused the change. Any key, a
+ * A one-line note where the menu would open, when a planning key cannot open it (the note says
+ * why) or the engine refused the change. Any key, a
  * click or `NOTE_MS` close it; the key still does what it does.
  */
 export function FieldNote({ text, anchor, onClose }: { text: string; anchor: Anchor; onClose: () => void }) {

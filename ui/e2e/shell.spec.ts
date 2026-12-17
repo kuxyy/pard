@@ -45,6 +45,17 @@ test("the shell starts in Pard Dark with Inter and the header from the engine", 
   await expect(body).toHaveCSS("font-weight", "450");
 });
 
+test("sign-in keeps light text on the night scene without changing the saved light theme", async ({ page }) => {
+  await mockIpc(page, {
+    app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
+    auth_state: false,
+    appearance: { theme: "Pard Light", ui_font: null, mono_font: null, themes: [] },
+  });
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
+  await expect(page.getByRole("heading", { name: "pard" })).toHaveCSS("color", computed(pardDark.colors["text/primary"]));
+});
+
 test("the starting screen uses EmptyState while auth_state is pending", async ({ page }) => {
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },

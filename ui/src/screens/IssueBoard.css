@@ -1,6 +1,6 @@
 /*
  * Status board and List/Board view switch (docs/design.md, roadmap 05).
- * Scoped under `.view-switch`, `.origin-project`, and `.board*` using semantic tokens only.
+ * Scoped under `.view-switch` and `.board*` using semantic tokens only.
  */
 
 /* Segmented List / Board switch in the filter bar, as tall and round as the filter menus. */
@@ -48,19 +48,10 @@
   display: block;
 }
 
-/* The pills of a card: the Project's, where the view mixes several, and its labels. Their shape is
-   `.pill` (base.css); here the text gives way first. */
-.pill.origin-project,
+/* A label on a card is whole or absent (see .board-card-labels). */
 .pill.board-card-label {
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: none;
   max-width: 120px;
-}
-
-.pill-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* Board container: horizontal strip of status columns. */
@@ -238,9 +229,10 @@
 }
 
 .board-card-foot {
+  --card-foot-gap: 6px;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--card-foot-gap);
   min-height: var(--size-pill);
 }
 
@@ -252,12 +244,25 @@
   line-height: var(--type-meta-line);
 }
 
+/* The room the labels have between the chip and the date. It is one pill high and wraps, so a label
+   that does not fit drops to a second line, out of sight; it stays in the card's description and
+   tooltip. The empty first item holds the first line, so that even the first label can drop. */
 .board-card-labels {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: var(--card-foot-gap);
   min-width: 0;
+  height: var(--size-pill);
+  /* The gap before the empty first item is taken back: with no room, the date stays in the card. */
+  margin-left: calc(-1 * var(--card-foot-gap));
   overflow: hidden;
+}
+
+.board-card-labels::before {
+  content: "";
+  height: 100%;
 }
 
 @media (prefers-reduced-motion: no-preference) {

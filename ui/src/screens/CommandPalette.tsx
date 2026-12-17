@@ -11,6 +11,7 @@ import {
   type PaletteCommand,
   type PaletteContext,
   type PaletteIconName,
+  type PaletteNavigation,
 } from "./command-palette.ts";
 import { useDialogPresence } from "./use-dialog-presence.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -27,6 +28,8 @@ export interface CommandPaletteProps {
   context: PaletteContext;
   /** Typed callbacks invoked directly when a command runs (no simulated keystrokes). */
   actions: CommandPaletteActions;
+  /** Where it can go: every page names each place, or says it cannot go there. */
+  navigation: PaletteNavigation;
   /** Called when the palette closes (Escape, outside click, Ctrl+K, or after running a command). */
   onClose: () => void;
   /**
@@ -53,16 +56,18 @@ export function CommandPalette({ open, ...props }: CommandPaletteProps) {
 function contextualCommands(screen: PaletteContext["screen"]): PaletteCommand[] {
   const scope = screen === "sources" ? ".sources" : screen === "detail" ? ".comment-actions" : null;
   if (!scope) return [];
-  const controls = document.querySelectorAll<HTMLElement>(`${scope} [data-command]`);
-  return Array.from(controls, (control, index) => {
+  // A folded region's controls cannot take the focus: what unfolds it is offered instead.
+  const controls = Array.from(document.querySelectorAll<HTMLElement>(`${scope} [data-command]`)).filter(
+    (control) => control.closest('.collapse:not([data-state="open"])') === null,
+  );
+  return controls.map((control, index) => {
     const name = control.dataset.command ?? "";
-    const project = control.closest(".mapping, .mapping-note")?.getAttribute("aria-label");
     return {
       id: `control-${index}`,
       label: name,
       group: screen === "sources" ? "navigation" : "issue",
       icon: screen === "sources" ? "sources" : "comment",
-      subtitle: control.dataset.preview ?? project ?? undefined,
+      subtitle: control.dataset.preview,
       keywords: [name],
       disabled: control.matches(":disabled"),
       run: () => {
@@ -79,6 +84,7 @@ function OpenCommandPalette({
   dialogRef,
   context,
   actions,
+  navigation,
   onClose,
   returnFocusTo,
 }: CommandPaletteProps & { dialogRef: RefObject<HTMLElement | null> }) {
@@ -131,7 +137,7 @@ function OpenCommandPalette({
 
   // The underlying screen is mounted before the shortcut opens this dialog.
   const [controls] = useState(() => contextualCommands(context.screen));
-  const allCommands = useMemo(() => [...buildCommands(context, actions), ...controls], [context, actions, controls]);
+  const allCommands = useMemo(() => [...buildCommands(context, actions, navigation), ...controls], [context, actions, navigation, controls]);
   const searching = query.trim().length > 0;
   const filtered = useMemo(() => filterCommands(allCommands, query), [allCommands, query]);
   const groups = useMemo(() => groupCommands(filtered, searching), [filtered, searching]);
@@ -299,7 +305,6 @@ function OpenCommandPalette({
                           {cmd.subtitle && <span className="palette-option-subtitle">{cmd.subtitle}</span>}
                         </span>
                         <span className="palette-option-meta">
-                          {cmd.badge && <span className="palette-badge">{cmd.badge}</span>}
                           {cmd.shortcut && cmd.shortcut.length > 0 && (
                             <span className="palette-keys" aria-hidden="true">
                               <KeyChips keys={cmd.shortcut} />
@@ -360,6 +365,9 @@ function IconPaths({ name }: { name: PaletteIconName }) {
   switch (name) {
     case "plus":
       return <path d="M8 3.25v9.5M3.25 8h9.5" />;
+    case "cloud":
+      // Lucide `cloud`, scaled from its 24 px grid with the same 1.5 px stroke.
+      return <path transform="scale(.6667)" strokeWidth="2.25" d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />;
     case "status":
       return (
         <>
@@ -369,6 +377,20 @@ function IconPaths({ name }: { name: PaletteIconName }) {
       );
     case "priority":
       return <path d="M3 12V9.5M8 12V6.5M13 12V3.5" />;
+    case "estimate":
+      return (
+        <>
+          <path d="M3 13V3M3 8h8M3 13h5" />
+          <path d="M11 6.5v3" />
+        </>
+      );
+    case "milestone":
+      return (
+        <>
+          <path d="M3.5 13.5V2.75" />
+          <path d="M3.5 3.5h8.5l-2 2.75 2 2.75H3.5" />
+        </>
+      );
     case "label":
       return (
         <>

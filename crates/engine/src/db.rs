@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 21;
+const CACHE_SCHEMA_VERSION: i64 = 24;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -25,48 +25,17 @@ CREATE TABLE issue (
     labels TEXT NOT NULL,
     assignees TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    -- JSON of the issue's status, priority, effort and milestone (ADR-0012).
+    planning TEXT NOT NULL,
     UNIQUE (repo, number)
 ) STRICT;
 
--- A Project whose fields were read, with its title, its linked repositories (a JSON array of
--- {owner, name}), its built-in workflows (a JSON array of {name, enabled, updated_at}), its
--- readme and short description (NULL when empty) and its views (a JSON array, GitHub's order). A row
--- here means `project_field` holds every one of its own fields.
-CREATE TABLE project (
-    id TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    repositories TEXT NOT NULL DEFAULT '[]',
-    workflows TEXT NOT NULL DEFAULT '[]',
-    url TEXT NOT NULL DEFAULT '',
-    readme TEXT,
-    short_description TEXT,
-    views TEXT NOT NULL DEFAULT '[]'
+-- What a chosen repository offers to plan with: a JSON `RepoPlanning` (statuses, and the
+-- owner's Priority and Effort fields). One row per repository, `owner/name`.
+CREATE TABLE repo_planning (
+    repo TEXT PRIMARY KEY,
+    definition TEXT NOT NULL
 ) STRICT;
-
--- A Project's own fields in the Project's order (`position`). `options` and `iterations` are
--- JSON arrays in the Project's order.
-CREATE TABLE project_field (
-    project_id TEXT NOT NULL,
-    position INTEGER NOT NULL,
-    field_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    data_type TEXT NOT NULL
-        CHECK (data_type IN ('single_select', 'iteration', 'text', 'number', 'date')),
-    options TEXT NOT NULL,
-    iterations TEXT NOT NULL,
-    PRIMARY KEY (project_id, position)
-) STRICT;
-
-CREATE TABLE project_item (
-    node_id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
-    content_id TEXT,
-    fields TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-) STRICT;
-
--- By Project, and an issue's item in a Project (`item_of_issue`, auto-add).
-CREATE INDEX project_item_by_project ON project_item (project_id, content_id);
 
 -- Sub-issues and dependencies. `kind` is 'sub_issue' (to is a sub-issue of from) or
 -- 'blocked_by' (from is blocked by to).
@@ -149,7 +118,7 @@ CREATE TABLE release_comparison (
     updated_at TEXT NOT NULL
 ) STRICT;
 
--- Where each Reader stopped, per scope (a repository, a Project). It lives in the cache on
+-- Where each Reader stopped, per scope (a repository, say). It lives in the cache on
 -- purpose: when the cache is rebuilt, the Readers start over with a full read.
 CREATE TABLE read_cursor (
     reader TEXT NOT NULL,
@@ -531,6 +500,58 @@ const STATE_MIGRATIONS: &[&str] = &[
     // What a generated theme was generated from, as JSON; NULL for a theme written color by
     // color, which every theme saved before this column is.
     "ALTER TABLE theme ADD COLUMN generator TEXT;",
+    // Pard projects (ADR-0013): saved groupings that live on the user's side. `updated_at` moves
+    // only when the content changes, and a delete sets `deleted_at` instead of removing the row,
+    // so a later sync can tell a delete from a project it never saw. The order has its own
+    // `updated_at` (`pard_project_order`, one row); `position` only ranks the rows.
+    "CREATE TABLE pard_project (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        icon TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+    ) STRICT;
+     CREATE TABLE pard_project_source (
+        project_id TEXT NOT NULL REFERENCES pard_project (id),
+        position INTEGER NOT NULL,
+        owner TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        label TEXT,
+        PRIMARY KEY (project_id, position)
+    ) STRICT;
+     CREATE TABLE pard_project_order (
+        only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+        updated_at INTEGER NOT NULL
+    ) STRICT;",
+    // Project sync (ADR-0013): the private repository the pard projects are kept in, and what is
+    // known of its file. One row while the sync is on. The file's last text, `sha` and `ETag`
+    // are what the next read and write start from; nothing is queued, what is pending is the
+    // difference between that text and the projects.
+    "CREATE TABLE project_sync (
+        only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+        owner TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        sha TEXT,
+        etag TEXT,
+        content TEXT,
+        matched_at INTEGER,
+        problem TEXT
+    ) STRICT;",
+    // GitHub Projects leave the product (ADR-0012). Order matters: first the queued writes that
+    // only a Project understood, in every state (a `confirmed` one holds an answer this build
+    // can no longer read, which would stop `Engine::open`), then the Projects the user chose,
+    // the field mapping, and the preferences auto-add kept. A `create_issue` that went into a
+    // Project stays: it only loses the entries that chained after it. `priority` stays in
+    // `write_queue` because migrations are append-only; nothing reads it.
+    "DELETE FROM write_queue
+        WHERE json_extract(payload, '$.kind') IN (
+            'set_item_option', 'add_to_project', 'create_project', 'set_field_options',
+            'create_field', 'link_repository', 'set_project_readme'
+        );
+     DELETE FROM source WHERE kind = 'project';
+     DROP TABLE project_mapping;
+     DELETE FROM preference WHERE key LIKE 'auto\\_add\\_%' ESCAPE '\\';",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").
@@ -753,6 +774,21 @@ impl Reader {
         let conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(work(&conn)?)
     }
+
+    /// Runs `work` inside one read transaction: every read in it sees the file as it was when
+    /// the first one started, even if the writer commits meanwhile (WAL). `work` must not call
+    /// this reader again.
+    pub(crate) fn transaction<R>(
+        &self,
+        work: impl FnOnce(&Connection) -> rusqlite::Result<R>,
+    ) -> Result<R, DbError> {
+        self.call(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let result = work(&tx)?;
+            tx.commit()?;
+            Ok(result)
+        })
+    }
 }
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
@@ -904,24 +940,49 @@ mod tests {
         assert_eq!(count, 0);
     }
 
-    /// Review finding 7: an issue's item in a Project (`replica::item_of_issue`, auto-add's
-    /// lookups) is found through an index, not by scanning the Project's items.
     #[test]
-    fn an_issues_item_in_a_project_is_found_by_index() {
+    fn a_read_transaction_sees_one_moment_of_the_file_while_the_writer_commits() {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(dir.path()).unwrap();
-        let plan: String = storage
+        storage
             .cache
-            .call(|c| {
-                c.query_row(
-                    "EXPLAIN QUERY PLAN SELECT node_id FROM project_item
-                     WHERE project_id = 'P' AND content_id = 'I_1'",
-                    [],
-                    |r| r.get(3),
-                )
+            .call(|c| c.execute_batch("CREATE TABLE note (body TEXT) STRICT;"))
+            .unwrap();
+        let count =
+            |c: &Connection| c.query_row("SELECT count(*) FROM note", [], |r| r.get::<_, i64>(0));
+        let insert = || {
+            storage
+                .cache
+                .call(|c| c.execute("INSERT INTO note (body) VALUES ('x')", []))
+                .unwrap();
+        };
+
+        let (first, second) = storage
+            .cache_reader
+            .transaction(|c| {
+                let first = count(c)?;
+                insert();
+                Ok((first, count(c)?))
             })
             .unwrap();
-        assert!(plan.contains("project_id=? AND content_id=?"), "{plan}");
+        assert_eq!((first, second), (0, 0), "the commit in between stays out");
+
+        let (again, after) = storage
+            .cache_reader
+            .call(|c| Ok((count(c)?, count(c)?)))
+            .unwrap();
+        assert_eq!((again, after), (1, 1), "the next read sees it");
+
+        // Outside a transaction two reads can differ: that is what the transaction prevents.
+        let (first, second) = storage
+            .cache_reader
+            .call(|c| {
+                let first = count(c)?;
+                insert();
+                Ok((first, count(c)?))
+            })
+            .unwrap();
+        assert_eq!((first, second), (1, 2));
     }
 
     #[test]
@@ -945,6 +1006,72 @@ mod tests {
             )
             .unwrap();
         assert_eq!(markers, 0, "the old cache must be gone");
+        assert_eq!(user_version(&conn).unwrap(), CACHE_SCHEMA_VERSION);
+    }
+
+    /// GitHub Projects leave the product (ADR-0012): a cache of the version before still holds
+    /// their tables and their read cursors, so it is rebuilt, and read again, without them.
+    #[test]
+    fn a_cache_from_before_the_removal_of_projects_is_rebuilt_without_their_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.db");
+        {
+            let conn = open_cache(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE project (id TEXT PRIMARY KEY) STRICT;
+                 CREATE TABLE project_field (field_id TEXT PRIMARY KEY) STRICT;
+                 CREATE TABLE project_item (node_id TEXT PRIMARY KEY) STRICT;
+                 INSERT INTO read_cursor (reader, scope) VALUES ('project_items', 'P');",
+            )
+            .unwrap();
+            // The last version that had the Project tables: the bump must go past it.
+            const LAST_CACHE_WITH_PROJECTS: i64 = 23;
+            conn.pragma_update(None, "user_version", LAST_CACHE_WITH_PROJECTS)
+                .unwrap();
+        }
+
+        let conn = open_cache(&path).unwrap();
+
+        let left: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema
+                 WHERE name IN ('project', 'project_field', 'project_item')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let cursors: i64 = conn
+            .query_row("SELECT count(*) FROM read_cursor", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((left, cursors), (0, 0));
+        assert_eq!(user_version(&conn).unwrap(), CACHE_SCHEMA_VERSION);
+    }
+
+    /// ADR-0012 added the planning columns and the definitions table: a cache from before has
+    /// neither, so it is rebuilt (and read again) rather than patched.
+    #[test]
+    fn a_cache_from_before_the_planning_columns_is_rebuilt_with_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.db");
+        {
+            let conn = open_cache(&path).unwrap();
+            conn.execute_batch("DROP TABLE repo_planning; ALTER TABLE issue DROP COLUMN planning;")
+                .unwrap();
+            conn.pragma_update(None, "user_version", CACHE_SCHEMA_VERSION - 1)
+                .unwrap();
+        }
+
+        let conn = open_cache(&path).unwrap();
+
+        let has = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(
+            has("SELECT count(*) FROM pragma_table_info('issue') WHERE name = 'planning'"),
+            1
+        );
+        assert_eq!(
+            has("SELECT count(*) FROM sqlite_schema WHERE name = 'repo_planning'"),
+            1
+        );
         assert_eq!(user_version(&conn).unwrap(), CACHE_SCHEMA_VERSION);
     }
 
@@ -1033,9 +1160,252 @@ mod tests {
                 .unwrap();
             assert_eq!(ver, STATE_MIGRATIONS.len() as i64);
             assert_eq!(pref, "ayu-dark");
-            assert_eq!(sources, 2);
+            assert_eq!(sources, 1, "the repository stays, the Project goes");
             assert_eq!(queue_row, ("{\"kind\":\"test\"}".to_string(), 0, 0));
         }
+    }
+
+    /// The migration that adds pard projects (ADR-0013) runs over a `state.db` of the version
+    /// before it, with data in it, and leaves that data alone.
+    #[test]
+    fn a_state_from_before_pard_projects_migrates_with_its_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let previous = STATE_MIGRATIONS.len() - 1;
+        {
+            let conn = Connection::open(&path).unwrap();
+            configure(&conn, Durability::Full).unwrap();
+            for sql in STATE_MIGRATIONS.iter().take(previous) {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", previous as i64)
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO preference (key, value) VALUES ('theme', 'ayu-dark');
+                 INSERT INTO source (kind, key) VALUES ('repo', 'kuxyy/pard');
+                 INSERT INTO draft (key, body) VALUES ('comment:I_1', 'half written');",
+            )
+            .unwrap();
+        }
+
+        let storage = Storage::open(dir.path()).unwrap();
+        let (version, theme, repo, draft, projects): (i64, String, String, String, i64) = storage
+            .state
+            .call(|c| {
+                c.execute_batch(
+                    "INSERT INTO pard_project (id, name, icon, position, updated_at)
+                         VALUES ('pp_1', 'Backend', 'Cube', 0, 1);
+                     INSERT INTO pard_project_source (project_id, position, owner, repo)
+                         VALUES ('pp_1', 0, 'kuxyy', 'pard');",
+                )?;
+                Ok((
+                    user_version(c)?,
+                    c.query_row("SELECT value FROM preference", [], |r| r.get(0))?,
+                    c.query_row("SELECT key FROM source", [], |r| r.get(0))?,
+                    c.query_row("SELECT body FROM draft", [], |r| r.get(0))?,
+                    c.query_row("SELECT count(*) FROM pard_project", [], |r| r.get(0))?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(version, STATE_MIGRATIONS.len() as i64);
+        assert_eq!(
+            (theme.as_str(), repo.as_str(), draft.as_str(), projects),
+            ("ayu-dark", "kuxyy/pard", "half written", 1)
+        );
+    }
+
+    /// The migration that removes GitHub Projects (ADR-0012) over a `state.db` the previous
+    /// entries built, with every Project row in every state: the Project rows go, everything
+    /// else stays, and a second open changes nothing.
+    #[test]
+    fn a_state_with_github_projects_migrates_keeping_what_is_not_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let before = STATE_MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("DROP TABLE project_mapping"))
+            .unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            configure(&conn, Durability::Full).unwrap();
+            for sql in STATE_MIGRATIONS.iter().take(before) {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as i64)
+                .unwrap();
+            for kind in [
+                "set_item_option",
+                "add_to_project",
+                "create_project",
+                "set_field_options",
+                "create_field",
+                "link_repository",
+                "set_project_readme",
+            ] {
+                for state in ["pending", "sending", "rejected", "unknown"] {
+                    conn.execute(
+                        "INSERT INTO write_queue (state, payload) VALUES (?1, ?2)",
+                        (state, format!(r#"{{"kind":"{kind}"}}"#)),
+                    )
+                    .unwrap();
+                }
+                conn.execute(
+                    "INSERT INTO write_queue (state, payload, response_body)
+                     VALUES ('confirmed', ?1, '{\"field_project\":\"P\"}')",
+                    [format!(r#"{{"kind":"{kind}"}}"#)],
+                )
+                .unwrap();
+            }
+            conn.execute_batch(
+                r#"
+                INSERT INTO write_queue (state, payload) VALUES
+                    ('pending', '{"kind":"set_issue_text","issue_id":"I_1","field":"title","target":"n","base":"o"}');
+                INSERT INTO source (kind, key, title) VALUES
+                    ('repo', 'kuxyy/pard', ''), ('project', 'PVT_1', 'Roadmap'), ('project', 'PVT_2', '');
+                INSERT INTO project_mapping (project_id, status_field_id) VALUES ('PVT_1', 'F_1');
+                INSERT INTO preference (key, value) VALUES
+                    ('theme', 'ayu-dark'), ('autoXadd', 'kept'), ('auto_add_status:PVT_1', 'Todo'),
+                    ('auto_add_watch:PVT_1', 'I_1'), ('auto_add_github_status:PVT_1', 'Todo'),
+                    ('auto_add_off:PVT_1', '1');
+                INSERT INTO draft (key, body) VALUES ('comment:I_1', 'half written');
+                INSERT INTO theme (position, name, kind, colors) VALUES (0, 'Night', 'dark', '{}');
+                INSERT INTO pard_project (id, name, icon, position, updated_at)
+                    VALUES ('pp_1', 'Backend', 'Cube', 0, 1);
+                "#,
+            )
+            .unwrap();
+        }
+
+        let counts = |storage: &Storage| {
+            storage
+                .state
+                .call(|c| {
+                    let count = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0));
+                    let kinds: Vec<String> = c
+                        .prepare("SELECT payload FROM write_queue ORDER BY id")?
+                        .query_map([], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    let preferences: Vec<String> = c
+                        .prepare("SELECT key FROM preference ORDER BY key")?
+                        .query_map([], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    let mapping_table =
+                        count("SELECT count(*) FROM sqlite_schema WHERE name = 'project_mapping'")?;
+                    Ok((
+                        user_version(c)?,
+                        kinds,
+                        count("SELECT count(*) FROM source WHERE kind = 'project'")?,
+                        count("SELECT count(*) FROM source WHERE kind = 'repo'")?,
+                        mapping_table,
+                        preferences,
+                        count("SELECT count(*) FROM draft")?
+                            + count("SELECT count(*) FROM theme")?
+                            + count("SELECT count(*) FROM pard_project")?,
+                    ))
+                })
+                .unwrap()
+        };
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            seen.push(counts(&Storage::open(dir.path()).unwrap()));
+        }
+        let (version, queue, projects, repos, mapping_table, preferences, kept) = &seen[0];
+        assert_eq!(*version, STATE_MIGRATIONS.len() as i64);
+        assert_eq!(
+            queue,
+            &[
+                r#"{"kind":"set_issue_text","issue_id":"I_1","field":"title","target":"n","base":"o"}"#
+            ],
+            "only the entry that is not a Project's stays"
+        );
+        assert_eq!((*projects, *repos, *mapping_table), (0, 1, 0));
+        assert_eq!(preferences, &["autoXadd", "theme"]);
+        assert_eq!(*kept, 3, "a draft, a theme and a pard project");
+        assert_eq!(seen[0], seen[1], "opening again changes nothing");
+    }
+
+    /// A user who closed pard with a new issue going into a GitHub Project, and an answer of
+    /// GitHub's not yet applied, opens the new build: the engine starts, the Project's entries
+    /// are gone, and the issue is still created, with what the previous build stored for it.
+    #[tokio::test]
+    async fn an_engine_opens_over_a_create_that_was_going_into_a_project() {
+        use crate::clock::{FakeClock, Timestamp};
+        use crate::github::FakeGithub;
+        use crate::model::RepoRef;
+        use crate::{Attention, Config, Deps, Engine};
+        use std::sync::Arc;
+
+        // Stored by the previous build: the create, its add to the Project, the status the
+        // auto-add put on it, and a Project item's answer GitHub confirmed before the crash.
+        const CREATE: &str = r#"{"kind":"create_issue","issue_id":"new-1","repo":{"owner":"kuxyy","name":"pard"},"title":"Crash on start","body":"Steps","sent_at":null,"lookups":0,"picks":{"status":null,"priority":null,"priority_field_id":null,"effort":null,"effort_field_id":null,"milestone":null,"labels":[]}}"#;
+        const ADD: &str = r#"{"kind":"add_to_project","project_id":"P","item_id":"new-1:item","issue_id":"new-1"}"#;
+        const SET: &str = r#"{"kind":"set_item_option","project_id":"P","item_id":"new-1:item","field_id":"F_Status","field_name":"Status","target":{"option_id":"O_Todo","name":"Todo"},"base":null,"picked":"auto_add"}"#;
+        const ITEM: &str = r#"{"node_id":"PVTI_1","project_id":"P","content_id":"I_9","fields":{"Status":"Todo"},"updated_at":"2026-12-09T00:00:00Z"}"#;
+        const CONFIRMED_EDIT: &str = r#"{"node_id":"I_1","repo":{"owner":"kuxyy","name":"pard"},"number":1,"title":"Renamed","body":"","state":"open","labels":[],"assignees":[],"updated_at":"2026-12-09T00:00:00Z","planning":{"status":null,"priority":null,"effort":null,"milestone":null}}"#;
+        const EDIT: &str = r#"{"kind":"set_issue_text","issue_id":"I_1","field":"title","target":"Renamed","base":"Issue 1"}"#;
+
+        let dir = tempfile::tempdir().unwrap();
+        let before = STATE_MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("DROP TABLE project_mapping"))
+            .unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.db")).unwrap();
+            configure(&conn, Durability::Full).unwrap();
+            for sql in STATE_MIGRATIONS.iter().take(before) {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as i64)
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO source (kind, key) VALUES ('repo', 'kuxyy/pard'), ('project', 'P');",
+            )
+            .unwrap();
+            let mut insert = conn
+                .prepare(
+                    "INSERT INTO write_queue (state, payload, response_body, priority)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )
+                .unwrap();
+            insert
+                .execute(("pending", CREATE, None::<&str>, 0))
+                .unwrap();
+            insert.execute(("pending", ADD, None::<&str>, 0)).unwrap();
+            insert.execute(("pending", SET, None::<&str>, 1)).unwrap();
+            insert.execute(("confirmed", ADD, Some(ITEM), 0)).unwrap();
+            insert
+                .execute(("confirmed", EDIT, Some(CONFIRMED_EDIT), 0))
+                .unwrap();
+        }
+
+        let github = Arc::new(FakeGithub::signed_in("octo"));
+        github.put_repo(RepoRef::new("kuxyy", "pard"));
+        let clock = Arc::new(FakeClock::at(Timestamp(1_796_774_400_000)));
+        github.set_clock(clock.clone());
+        let engine = Engine::open(
+            Config {
+                data_dir: dir.path().to_path_buf(),
+            },
+            Deps {
+                github: github.clone(),
+                clock,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            engine.snapshot().unwrap().issues.len(),
+            2,
+            "the new issue shows while it waits, and the confirmed edit's answer was applied"
+        );
+
+        let sent = engine.advance(Attention::Focused).await;
+
+        assert_eq!(sent.failed, []);
+        let created = github.issues_titled(&RepoRef::new("kuxyy", "pard"), "Crash on start");
+        assert_eq!(created.len(), 1, "created once");
+        let shown = engine.snapshot().unwrap().issues;
+        assert!(shown.iter().all(|i| !i.node_id.starts_with("new-")));
+        assert!(shown.iter().any(|i| i.node_id == created[0].node_id));
     }
 
     /// A theme saved before generated themes existed stays as it was: same colors, no inputs.

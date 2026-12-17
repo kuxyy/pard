@@ -1,5 +1,5 @@
 //! The unified simulated day (AGENTS.md: "A simulated day stays under 30% of each rate limit"):
-//! every Reader at once over 10 repositories and a Project, 8 focused hours then 16 in the
+//! every Reader at once over 10 repositories, 8 focused hours then 16 in the
 //! background, with the user's writes, against `FakeGithub`.
 //!
 //! Per-milestone days already exist (issues in the Scheduler, PRs in `tests/prs.rs`, Actions in
@@ -16,14 +16,15 @@ use engine::actions::{RerunMode, RunConclusion, RunStatus, Workflow, WorkflowRun
 use engine::clock::{Clock, FakeClock, Timestamp};
 use engine::github::{FakeGithub, Usage};
 use engine::inbox::RemoteNotification;
-use engine::model::{IssueState, RemoteIssue, RemoteProject, RemoteProjectItem, RepoRef};
+use engine::model::{IssueState, RemoteIssue, RepoRef};
+use engine::pard_projects::{PardProjectDraft, ProjectIcon, ProjectSource};
 use engine::prs::{
     ActionsJobRef, CheckContext, CheckKind, CheckRetryCapability, CheckRollupState, CheckStepInfo,
     FailedStep, MergeEligibility, MergeMethod, PrAuthor, PrGroup, PrState, RemotePullRequest,
     ReviewDecision, check_run_context_key, pr_group,
 };
 use engine::releases::{RemoteRelease, RepoMilestone, Tag};
-use engine::{Action, Attention, Config, Deps, Engine, Sources};
+use engine::{Action, Attention, Config, Deps, Engine, Sources, SyncTarget};
 
 /// 2026-12-12T00:00:00Z.
 const START: Timestamp = Timestamp(1_797_033_600_000);
@@ -31,7 +32,6 @@ const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const REPOS: usize = 10;
 const ISSUES_PER_REPO: u64 = 20;
-const PROJECT: &str = "PVT_day";
 
 /// 30% of GitHub's hourly 5,000 REST requests and 5,000 GraphQL points.
 const HOUR_TARGET: u32 = 1_500;
@@ -42,13 +42,11 @@ const GRAPHQL_MINUTE_SHARE: u32 = 1_000;
 const WRITES_PER_MINUTE: usize = 24;
 const WRITES_PER_HOUR: usize = 150;
 
-const WRITES: [&str; 6] = [
+const WRITES: [&str; 4] = [
     "add_comment",
     "mark_notification_read",
     "set_pr_draft",
     "rerun_workflow_run",
-    "rerun_failed_actions_jobs",
-    "add_to_project",
 ];
 
 fn repo(i: usize) -> RepoRef {
@@ -70,6 +68,7 @@ fn issue(i: usize, n: u64, title: &str, at: i64) -> RemoteIssue {
         labels: Vec::new(),
         assignees: Vec::new(),
         updated_at: iso(at),
+        planning: Default::default(),
     }
 }
 
@@ -195,28 +194,10 @@ fn notification(id: u64, i: usize, at: i64) -> RemoteNotification {
 
 fn load(github: &FakeGithub) {
     let earlier = START.0 - HOUR;
-    github.put_project(RemoteProject {
-        id: PROJECT.into(),
-        title: "Day".into(),
-        fields: Vec::new(),
-        repositories: (0..REPOS).map(repo).collect(),
-        workflows: Vec::new(),
-        url: String::new(),
-        readme: None,
-        short_description: None,
-        views: vec![],
-    });
     for i in 0..REPOS {
         github.put_repo(repo(i));
         for n in 1..=ISSUES_PER_REPO {
             github.put_issue(issue(i, n, &format!("Issue {n}"), earlier));
-            github.put_project_item(RemoteProjectItem {
-                node_id: format!("PVTI_{i}_{n}"),
-                project_id: PROJECT.into(),
-                content_id: Some(format!("I_{i}_{n}")),
-                fields: BTreeMap::new(),
-                updated_at: iso(earlier),
-            });
         }
         github.put_pr(pr(i));
         github.put_workflow(Workflow {
@@ -330,11 +311,32 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
     engine
         .set_sources(Sources {
             repos: (0..REPOS).map(repo).collect(),
-            projects: vec![PROJECT.into()],
         })
         .await
         .unwrap();
     engine.set_known_agents(vec!["codex-bot".into()]).await;
+    // Project sync (ADR-0013): the pard projects live in a private repository, and the user
+    // renames one every 20 minutes while focused.
+    let data = RepoRef::new("kuxyy", "pard-data");
+    github.put_file_repo(data.clone(), true);
+    engine
+        .enable_project_sync(SyncTarget::Existing(data.clone()))
+        .await
+        .unwrap();
+    let project_id = engine
+        .save_pard_project(PardProjectDraft {
+            id: None,
+            name: "Backend 0".into(),
+            icon: ProjectIcon::Cube,
+            sources: vec![ProjectSource {
+                repo: repo(0),
+                label: None,
+            }],
+        })
+        .unwrap()
+        .id;
+    let mut project_edits = 0u32;
+    let mut next_project_edit = START.0 + 15 * MINUTE;
 
     let day_end = START.0 + 24 * HOUR;
     let focused_until = START.0 + 8 * HOUR;
@@ -398,6 +400,22 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
             next_notification += HOUR;
         }
 
+        if now < focused_until && now >= next_project_edit {
+            project_edits += 1;
+            engine
+                .save_pard_project(PardProjectDraft {
+                    id: Some(project_id.clone()),
+                    name: format!("Backend {project_edits}"),
+                    icon: ProjectIcon::Cube,
+                    sources: vec![ProjectSource {
+                        repo: repo(0),
+                        label: None,
+                    }],
+                })
+                .unwrap();
+            next_project_edit += 20 * MINUTE;
+        }
+
         // The user's own writes while focused: one every 20 minutes, in turn.
         if now < focused_until && now >= next_user_write {
             let i = (user_writes_queued as usize) % REPOS;
@@ -445,7 +463,7 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
             now,
             snap.pull_requests
                 .iter()
-                .any(|p| p.node_id == "PR_0" && pr_group(p) == Some(PrGroup::FailingChecks)),
+                .any(|p| p.node_id == "PR_0" && pr_group(p) == Some(PrGroup::ChecksFailed)),
         );
         run_change.observe(
             now,
@@ -498,6 +516,18 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
         "the failing check's steps are read once, not at every 50 s head-check read"
     );
     assert_eq!(user_writes_queued, 24, "eight focused hours of user writes");
+    assert_eq!(project_edits, 24, "eight focused hours of project renames");
+    // The first save and each rename are one commit apiece: no change is lost or sent twice.
+    assert_eq!(
+        github.file_commits(&data, "projects.json"),
+        1 + project_edits as usize
+    );
+    assert!(
+        github
+            .repo_file(&data, "projects.json")
+            .unwrap()
+            .contains("Backend 24")
+    );
     assert!(
         total_writes >= 20,
         "the user's writes reached GitHub: {total_writes}"

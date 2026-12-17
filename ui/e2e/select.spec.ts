@@ -15,7 +15,7 @@ async function start(page: Page, answers: Record<string, unknown> = {}) {
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [] },
+    sources: { repos: ["kuxyy/pard"] },
     snapshot: { ...EMPTY_SNAPSHOT, issues: [labelled, issueView(2, "Plain")] },
     ...answers,
   });

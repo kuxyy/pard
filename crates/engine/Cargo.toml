@@ -7,6 +7,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# Only github::real uses it: GitHub sends and takes file contents as base64.
+base64 = "0.23"
 # Only github::real may use it (architecture rule 2). TLS through rustls, certificates from the OS.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "http2"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -15,6 +17,8 @@ serde_json = "1"
 thiserror = "2"
 # Only for the facade's lock around `advance`; the engine spawns no task (ADR-0008 decision 1).
 tokio = { version = "1", features = ["sync"] }
+# Only `ids::SystemIds` may generate an id (architecture rule 9).
+uuid = { version = "1", default-features = false, features = ["v4"] }
 
 [dev-dependencies]
 tempfile = "3"
@@ -34,20 +38,12 @@ name = "read_comments"
 path = "../../scripts/proof/read_comments.rs"
 
 [[example]]
+name = "copy_preview"
+path = "../../scripts/proof/copy_preview.rs"
+
+[[example]]
 name = "db_matches_site"
 path = "../../scripts/proof/db_matches_site.rs"
-
-[[example]]
-name = "project_setup"
-path = "../../scripts/proof/project_setup.rs"
-
-[[example]]
-name = "issue_writes"
-path = "../../scripts/proof/issue_writes.rs"
-
-[[example]]
-name = "set_item_field"
-path = "../../scripts/proof/set_item_field.rs"
 
 [[example]]
 name = "comment_writes"
@@ -57,32 +53,8 @@ path = "../../scripts/proof/comment_writes.rs"
 name = "issue_edit_create"
 path = "../../scripts/proof/issue_edit_create.rs"
 
-[[example]]
-name = "project_workflow"
-path = "../../scripts/proof/project_workflow.rs"
-
-[[example]]
-name = "project_create"
-path = "../../scripts/proof/project_create.rs"
-
-[[example]]
-name = "aliased_mutations"
-path = "../../scripts/proof/aliased_mutations.rs"
-
-[[example]]
-name = "auto_add"
-path = "../../scripts/proof/auto_add.rs"
-
-[[example]]
-name = "item_added_status"
-path = "../../scripts/proof/item_added_status.rs"
-
 [lints]
 workspace = true
-
-[[example]]
-name = "project_probe"
-path = "../../scripts/proof/project_probe.rs"
 
 [[example]]
 name = "m4_live_writes"
@@ -96,6 +68,3 @@ path = "../../scripts/proof/api_proof_part2.rs"
 name = "idle_probes_proof"
 path = "../../scripts/proof/idle_probes_proof.rs"
 
-[[example]]
-name = "project_views"
-path = "../../scripts/proof/project_views.rs"

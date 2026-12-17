@@ -17,6 +17,7 @@ use crate::github::fake::actions::FakeJobLog;
 use crate::github::{FakeGithub, GithubError};
 use crate::model::RepoRef;
 use crate::sync::Attention;
+use crate::sync::held_in_tests::{Held, rate_limited};
 use crate::{Config, Deps, Engine, Sources};
 
 fn repo() -> RepoRef {
@@ -110,7 +111,6 @@ async fn setup_engine(
     engine
         .set_sources(Sources {
             repos: vec![repo()],
-            projects: vec![],
         })
         .await
         .unwrap();
@@ -534,7 +534,7 @@ async fn stuck_threshold_just_before_at_threshold_stalled_reader_and_clearing() 
     clock.advance(STUCK_RUN_THRESHOLD_MS - 1);
     engine.advance(Attention::Focused).await;
     assert!(
-        engine.actions_transitions().unwrap().is_empty(),
+        engine.snapshot().unwrap().actions_transitions.is_empty(),
         "must not emit stuck before 30 min threshold"
     );
 
@@ -543,14 +543,14 @@ async fn stuck_threshold_just_before_at_threshold_stalled_reader_and_clearing() 
     github.fail_next_actions_read(GithubError::Network("offline".into()));
     engine.advance(Attention::Focused).await;
     assert!(
-        engine.actions_transitions().unwrap().is_empty(),
+        engine.snapshot().unwrap().actions_transitions.is_empty(),
         "a stalled Reader alone cannot establish a stuck run"
     );
 
     // Next fresh active observation establishes the stuck transition once.
     clock.advance(10_000);
     engine.advance(Attention::Focused).await;
-    let transitions = engine.actions_transitions().unwrap();
+    let transitions = engine.snapshot().unwrap().actions_transitions;
     assert_eq!(transitions.len(), 1);
     assert_eq!(transitions[0].kind, RunTransitionKind::Stuck);
     assert!(transitions[0].active);
@@ -567,7 +567,7 @@ async fn stuck_threshold_just_before_at_threshold_stalled_reader_and_clearing() 
         "2026-12-12T10:31:00Z",
     ));
     engine.advance(Attention::Focused).await;
-    let transitions = engine.actions_transitions().unwrap();
+    let transitions = engine.snapshot().unwrap().actions_transitions;
     let stuck = transitions
         .iter()
         .find(|t| t.kind == RunTransitionKind::Stuck)
@@ -890,7 +890,6 @@ async fn simulated_day_with_10_repos_including_actions_stays_under_30_percent() 
     engine
         .set_sources(Sources {
             repos: repos.clone(),
-            projects: vec![],
         })
         .await
         .unwrap();
@@ -1096,8 +1095,9 @@ fn advancing_job(id: u64, run_id: u64, done: u32, started_minute: i64) -> Workfl
 
 fn stuck_transitions(engine: &Engine) -> Vec<(u64, bool)> {
     engine
-        .actions_transitions()
+        .snapshot()
         .unwrap()
+        .actions_transitions
         .into_iter()
         .filter(|t| t.kind == RunTransitionKind::Stuck)
         .map(|t| (t.run_id, t.active))
@@ -1827,8 +1827,9 @@ async fn completing_attempt_2_retires_the_stuck_alert_of_attempt_1() {
     let stuck_key = super::model::RunTransition::key_for(&repo(), 801, 1, RunTransitionKind::Stuck);
     assert!(
         engine
-            .actions_transitions()
+            .snapshot()
             .unwrap()
+            .actions_transitions
             .iter()
             .any(|t| t.key == stuck_key && t.active),
         "attempt 1 is stuck"
@@ -1850,8 +1851,9 @@ async fn completing_attempt_2_retires_the_stuck_alert_of_attempt_1() {
     );
     assert!(
         !engine
-            .actions_transitions()
+            .snapshot()
             .unwrap()
+            .actions_transitions
             .iter()
             .any(|t| t.key == stuck_key && t.active)
     );
@@ -1964,8 +1966,9 @@ async fn an_old_failed_run_read_for_the_first_time_keeps_its_completed_at_in_the
 
     let failed_at = |run_id: u64| {
         engine
-            .actions_transitions()
+            .snapshot()
             .unwrap()
+            .actions_transitions
             .into_iter()
             .find(|t| t.run_id == run_id && t.kind == RunTransitionKind::Failed)
             .map(|t| t.occurred_at)
@@ -1996,4 +1999,246 @@ async fn an_old_failed_run_read_for_the_first_time_keeps_its_completed_at_in_the
     assert_eq!(alert("950").as_deref(), Some(completed_at));
     assert_eq!(alert("951").as_deref(), Some("2026-11-20T09:10:00Z"));
     assert_ne!(alert("950"), Some(now.to_iso()));
+}
+
+/// An engine that has read everything once in the background, so the next `advance` has no
+/// scheduled read due soon: only a demand can move `next_wake` earlier.
+async fn quiet_engine_with_a_run(
+    github: &Arc<FakeGithub>,
+    clock: &Arc<FakeClock>,
+    dir: &std::path::Path,
+) -> Engine {
+    github.add_repo(repo());
+    github.put_workflow(sample_workflow(
+        10,
+        "Release",
+        ".github/workflows/release.yml",
+        true,
+    ));
+    github.put_workflow_file(
+        repo(),
+        ".github/workflows/release.yml",
+        "main",
+        "on:\n  workflow_dispatch:\n",
+    );
+    github.put_run(sample_run(
+        611,
+        10,
+        1,
+        RunStatus::Completed,
+        Some(RunConclusion::Failure),
+        "2026-12-12T10:00:00Z",
+        "2026-12-12T10:05:00Z",
+    ));
+    let engine = setup_engine(github.clone(), clock.clone(), dir).await;
+    engine.advance(Attention::Background).await;
+    engine
+}
+
+#[tokio::test]
+async fn every_on_demand_actions_read_waits_while_rest_is_held_and_goes_when_it_frees() {
+    use crate::github::RateResource::Rest;
+    for held in [Held::Hour(Rest), Held::Minute(Rest)] {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+        let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+        let engine = quiet_engine_with_a_run(&github, &clock, dir.path()).await;
+        let frees = held.put_on(&github, &engine, clock.now()).await;
+
+        engine.request_run_detail(repo(), 611, 1);
+        engine.request_log_tail(repo(), 611, 1, 9, 1_000);
+        engine.request_dispatch_schema(repo(), 10, "main".into());
+        let before = github.calls_len();
+        let waiting = engine.advance(Attention::Background).await;
+        assert!(
+            matches!(
+                engine
+                    .run_detail(&repo(), 611, 1, Some(9))
+                    .unwrap()
+                    .log_tail,
+                Some(LogTailState::Loading)
+            ),
+            "{held:?}: the log tail waits"
+        );
+
+        assert_eq!(
+            github.count_calls_since(before, |c| matches!(
+                c,
+                "list_run_jobs" | "get_job_log_redirect" | "get_workflow_file"
+            )),
+            0,
+            "{held:?}: nothing goes to the network while REST is held"
+        );
+        assert_eq!(
+            engine.run_detail(&repo(), 611, 1, None).unwrap().jobs_read,
+            super::model::ReadPhase::Loading,
+            "{held:?}: the demand waits"
+        );
+        assert_eq!(
+            engine.dispatch_schema(&repo(), 10, "main").0,
+            super::model::ReadPhase::Loading,
+            "{held:?}"
+        );
+        assert!(
+            waiting.next_wake <= frees,
+            "{held:?}: the demand wakes advance as soon as REST is free, not at the next scheduled read ({:?} after {:?})",
+            waiting.next_wake,
+            frees
+        );
+
+        clock.advance(frees.0 - clock.now().0 + 1);
+        engine.advance(Attention::Background).await;
+        assert_eq!(
+            engine.run_detail(&repo(), 611, 1, None).unwrap().jobs_read,
+            super::model::ReadPhase::Complete,
+            "{held:?}: answered once free"
+        );
+        assert_eq!(
+            engine.dispatch_schema(&repo(), 10, "main").0,
+            super::model::ReadPhase::Complete,
+            "{held:?}"
+        );
+        assert!(
+            !matches!(
+                engine
+                    .run_detail(&repo(), 611, 1, Some(9))
+                    .unwrap()
+                    .log_tail,
+                Some(LogTailState::Loading)
+            ),
+            "{held:?}: the log tail went too"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_held_graphql_limit_does_not_hold_the_rest_reads_of_actions() {
+    use crate::github::RateResource::Graphql;
+    for held in [Held::Hour(Graphql), Held::Minute(Graphql)] {
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+        let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+        let engine = quiet_engine_with_a_run(&github, &clock, dir.path()).await;
+        held.put_on(&github, &engine, clock.now()).await;
+
+        engine.request_run_detail(repo(), 611, 1);
+        engine.advance(Attention::Background).await;
+        assert_eq!(
+            engine.run_detail(&repo(), 611, 1, None).unwrap().jobs_read,
+            super::model::ReadPhase::Complete,
+            "{held:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_rate_limited_jobs_read_waits_as_loading_instead_of_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = quiet_engine_with_a_run(&github, &clock, dir.path()).await;
+    let start = clock.now();
+    engine.request_run_detail(repo(), 611, 1);
+    engine.request_run_detail(repo(), 612, 1);
+    engine.request_log_tail(repo(), 611, 1, 9, 1_000);
+    engine.request_dispatch_schema(repo(), 10, "main".into());
+    github.fail_next_actions_read(rate_limited(30));
+
+    let limited = engine.advance(Attention::Background).await;
+    assert_eq!(
+        engine.run_detail(&repo(), 611, 1, None).unwrap().jobs_read,
+        super::model::ReadPhase::Loading,
+        "the answer was a rate limit: the demand stays, nothing failed"
+    );
+    assert_eq!(
+        engine.run_detail(&repo(), 612, 1, None).unwrap().jobs_read,
+        super::model::ReadPhase::Loading,
+        "the next demand does not go either"
+    );
+    assert!(matches!(
+        engine
+            .run_detail(&repo(), 611, 1, Some(9))
+            .unwrap()
+            .log_tail,
+        Some(LogTailState::Loading)
+    ));
+    assert_eq!(
+        engine.dispatch_schema(&repo(), 10, "main").0,
+        super::model::ReadPhase::Loading
+    );
+    assert!(limited.next_wake.0 <= start.0 + 30_000);
+
+    clock.advance(10_000);
+    let before = github.calls_len();
+    engine.advance(Attention::Background).await;
+    assert_eq!(
+        github.count_calls_since(before, |c| c == "list_run_jobs"),
+        0,
+        "nothing is read while the retry-after runs"
+    );
+
+    clock.advance(21_000);
+    engine.advance(Attention::Background).await;
+    for run in [611, 612] {
+        assert_eq!(
+            engine.run_detail(&repo(), run, 1, None).unwrap().jobs_read,
+            super::model::ReadPhase::Complete,
+            "run {run}"
+        );
+    }
+    assert_eq!(
+        engine.dispatch_schema(&repo(), 10, "main").0,
+        super::model::ReadPhase::Complete
+    );
+    assert!(!matches!(
+        engine
+            .run_detail(&repo(), 611, 1, Some(9))
+            .unwrap()
+            .log_tail,
+        Some(LogTailState::Loading)
+    ));
+}
+
+#[tokio::test]
+async fn a_rate_limited_schema_read_waits_as_loading_instead_of_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = quiet_engine_with_a_run(&github, &clock, dir.path()).await;
+    engine.request_dispatch_schema(repo(), 10, "main".into());
+    github.fail_next_actions_read(rate_limited(30));
+
+    engine.advance(Attention::Background).await;
+    assert_eq!(
+        engine.dispatch_schema(&repo(), 10, "main").0,
+        super::model::ReadPhase::Loading
+    );
+
+    clock.advance(31_000);
+    engine.advance(Attention::Background).await;
+    assert_eq!(
+        engine.dispatch_schema(&repo(), 10, "main").0,
+        super::model::ReadPhase::Complete
+    );
+}
+
+#[tokio::test]
+async fn a_run_asked_again_while_its_read_waits_is_still_one_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
+    let engine = quiet_engine_with_a_run(&github, &clock, dir.path()).await;
+    engine.request_run_detail(repo(), 611, 1);
+    github.fail_next_actions_read(rate_limited(30));
+    engine.advance(Attention::Background).await;
+
+    // Asked again while it waits: still one demand, read once the limit passes.
+    engine.request_run_detail(repo(), 611, 1);
+    clock.advance(31_000);
+    let before = github.calls_len();
+    engine.advance(Attention::Background).await;
+    assert_eq!(
+        github.count_calls_since(before, |c| c == "list_run_jobs"),
+        1
+    );
 }

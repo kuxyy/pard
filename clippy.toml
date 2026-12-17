@@ -5,4 +5,5 @@ allow-expect-in-tests = true
 disallowed-methods = [
     { path = "std::time::SystemTime::now", reason = "read time through engine::clock::Clock (architecture rule 9)" },
     { path = "std::time::Instant::now", reason = "read time through engine::clock::Clock (architecture rule 9)" },
+    { path = "uuid::Uuid::new_v4", reason = "generate ids through engine::ids::IdGenerator (architecture rule 9)" },
 ]

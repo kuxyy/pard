@@ -10,6 +10,8 @@ import {
   expandedByDefault,
   filterChoices,
   groupPullRequests,
+  GROUP_ORDER,
+  GROUP_TITLES,
   prIconState,
   NO_PR_FILTERS,
   reviewSummary,
@@ -18,8 +20,6 @@ import {
 
 const snapshot = (prs: ReturnType<typeof pullRequest>[]) => ({
   issues: [],
-  project_items: [],
-  projects: [],
   comments: [],
   pull_requests: prs,
 });
@@ -37,10 +37,10 @@ test("open PRs show in the engine's group, ready to merge first, newest first; m
   const prs = [
     pullRequest(1, { group: "ReadyToMerge" }),
     pullRequest(2, { group: "Draft", is_draft: true }),
-    pullRequest(3, { group: "WaitingForReview", updated_at: "2026-12-12T09:00:00Z" }),
-    pullRequest(4, { group: "WaitingForReview", updated_at: "2026-12-12T12:00:00Z" }),
+    pullRequest(3, { group: "NeedsReview", updated_at: "2026-12-12T09:00:00Z" }),
+    pullRequest(4, { group: "NeedsReview", updated_at: "2026-12-12T12:00:00Z" }),
     pullRequest(5, { group: null, state: "merged" }),
-    pullRequest(6, { group: "FailingChecks", check_rollup: "failure", review_decision: "approved" }),
+    pullRequest(6, { group: "ChecksFailed", check_rollup: "failure", review_decision: "approved" }),
     pullRequest(7, { group: null, state: "closed" }),
   ];
   const groups = groupPullRequests(prs, NO_PR_FILTERS, "kuxyy", []);
@@ -48,8 +48,8 @@ test("open PRs show in the engine's group, ready to merge first, newest first; m
     groups.map((g) => [g.title, g.prs.map((p) => p.number)]),
     [
       ["Ready to merge", [1]],
-      ["Failing checks", [6]],
-      ["Waiting for review", [4, 3]],
+      ["Checks failed", [6]],
+      ["Needs review", [4, 3]],
       ["Draft", [2]],
       ["Merged", [5]],
       ["Closed", [7]],
@@ -113,23 +113,23 @@ test("a fetch patches pull requests and drops the ones it left out; issues find 
 });
 
 test("unknown merge eligibility is never shown as ready to merge", () => {
-  const unknown = pullRequest(1, { review_decision: "approved", merge_eligibility: "unknown", group: "Approved" });
+  const unknown = pullRequest(1, { review_decision: "approved", merge_eligibility: "unknown", group: "Checking" });
   const ready = pullRequest(2, { review_decision: "approved", merge_eligibility: "mergeable", group: "ReadyToMerge" });
   const groups = groupPullRequests([unknown, ready], NO_PR_FILTERS, "kuxyy", []);
   assert.deepEqual(
     groups.map((g) => [g.group, g.prs.map((p) => p.number)]),
     [
       ["ReadyToMerge", [2]],
-      ["Approved", [1]],
+      ["Checking", [1]],
     ],
   );
-  // The list never regroups on its own: an unknown PR the engine left ungrouped stays out of Ready.
-  const waiting = pullRequest(3, { merge_eligibility: "unknown", check_rollup: "success" });
-  assert.equal(groupPullRequests([waiting], NO_PR_FILTERS, "kuxyy", [])[0]?.group, "WaitingForReview");
+  // The list never regroups on its own: it lists the group the engine assigned.
+  const assigned = pullRequest(3, { merge_eligibility: "unknown", check_rollup: "success", group: "Checking" });
+  assert.equal(groupPullRequests([assigned], NO_PR_FILTERS, "kuxyy", [])[0]?.group, "Checking");
 });
 
 test("the open PRs' groups start expanded; merged and closed start collapsed", () => {
-  for (const g of ["ReadyToMerge", "FailingChecks", "ChangesRequested", "Approved", "WaitingForReview", "Draft"] as const) {
+  for (const g of GROUP_ORDER.filter((g) => g !== "Merged" && g !== "Closed")) {
     assert.equal(expandedByDefault(g), true, g);
   }
   assert.equal(expandedByDefault("Merged"), false);
@@ -152,5 +152,24 @@ test("diff stats add up the files' lines", () => {
       { additions: 244, deletions: 48 },
     ]),
     { files: 3, additions: 256, deletions: 58 },
+  );
+});
+
+test("the list orders and titles every group as the owner approved", () => {
+  assert.deepEqual(
+    GROUP_ORDER.map((g) => GROUP_TITLES[g]),
+    [
+      "Ready to merge",
+      "Checks failed",
+      "Changes requested",
+      "Conflicts",
+      "Needs review",
+      "Blocked",
+      "Checks running",
+      "Checking",
+      "Draft",
+      "Merged",
+      "Closed",
+    ],
   );
 });

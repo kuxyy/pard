@@ -144,7 +144,6 @@ async fn setup() -> (Engine, Arc<FakeGithub>, Arc<FakeClock>, TempDir) {
     engine
         .set_sources(Sources {
             repos: vec![repo()],
-            projects: vec![],
         })
         .await
         .unwrap();
@@ -231,11 +230,7 @@ async fn a_check_retries_the_attempt_it_failed_on_once_through_the_shared_bridge
     assert_eq!(
         github.actions_reruns().len(),
         1,
-        "one retry for the shared run"
-    );
-    assert!(
-        github.rerun_actions_calls().is_empty(),
-        "M7 sent none of its own"
+        "one retry for the shared run: M7 sent none of its own"
     );
 
     // Attempt 2 is running: no retry of it from the PR.
@@ -257,5 +252,4 @@ async fn a_check_retries_the_attempt_it_failed_on_once_through_the_shared_bridge
     let stale = retry(&engine, &pr.head_oid).unwrap_err();
     assert!(stale.to_string().contains("failed on attempt 1"), "{stale}");
     assert_eq!(github.actions_reruns().len(), 1);
-    assert!(github.rerun_actions_calls().is_empty());
 }

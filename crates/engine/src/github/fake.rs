@@ -5,29 +5,31 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use super::{
-    AvailablePage, AvailableProject, AvailableRepo, BatchIssueMutation, BatchIssueResults,
-    BatchItemMutation, BatchItemResults, BoxFuture, COMMENTS_PER_PAGE, CommentEdit, CommentsPage,
-    CommentsQuery, Conditional, CreatedIssueQuery, Github, GithubError, ISSUES_PER_PAGE,
-    IssueAssigneeChange, IssueCommentsQuery, IssueEdit, IssueLabelChange, IssuesPage, IssuesQuery,
-    ItemFieldChange, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksBatch, LinksBatchItem, LinksPage,
-    LinksQuery, MUTATION_POINTS, Metered, NewComment, NewIssue, PROJECT_ITEMS_PER_PAGE,
-    PostedComment, ProjectAdd, ProjectItemsPage, ProjectItemsQuery, RateReading, RateResource,
+    AvailablePage, AvailableRepo, BatchIssueMutation, BatchIssueResults, BoxFuture,
+    COMMENTS_PER_PAGE, CommentEdit, CommentsPage, CommentsQuery, Conditional, CreatedIssueQuery,
+    Github, GithubError, ISSUES_PER_PAGE, IssueAssigneeChange, IssueCommentsQuery, IssueEdit,
+    IssueLabelChange, IssuesPage, IssuesQuery, LinksBatch, LinksBatchItem, LinksPage,
+    MUTATION_POINTS, Metered, NewComment, NewIssue, PostedComment, RateReading, RateResource,
     Usage, Viewer,
 };
 use super::{
-    CreatedProject, CreatedProjectQuery, DeleteRefRequest, FieldOptions, MergePrRequest, NewField,
-    NewPrReview, NewProject, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
-    PullRequestsQuery, ReadmeChange, RepositoryLink, SubmittedPrReview,
+    CopyAnswer, CopyQuery, CopyableProjects, FileQuery, FileRead, FileWrite, FileWritten,
+    RepoAccess,
+};
+use super::{
+    DeleteRefRequest, MergePrRequest, NewPrReview, PrDetailCollectionPage, PrDetailQuery,
+    PrHeadChecks, PullRequestsPage, PullRequestsQuery, SubmittedPrReview,
 };
 use crate::clock::Clock;
 use crate::model::{
-    Assignee, Comment, IssueState, Label, ProjectField, RemoteIssue, RemoteIssueLinks,
-    RemoteProject, RemoteProjectItem, RepoIssueOptions, RepoRef,
+    Assignee, Comment, IssueState, Label, RemoteIssue, RemoteIssueLinks, RepoIssueOptions, RepoRef,
 };
 
 pub mod actions;
+mod copy;
+pub mod files;
 mod notifications;
-mod projects;
+pub mod planning;
 mod prs;
 mod releases;
 
@@ -48,28 +50,17 @@ struct State {
     clock: Option<Arc<dyn Clock>>,
     /// The next writes fail with these errors, in order; then writes work again.
     write_failures: VecDeque<GithubError>,
-    /// Per-alias failures for the next `batch_project_item_writes` call, keyed by alias index.
+    /// Per-alias failures for the next `batch_issue_writes` call, keyed by alias index.
     batch_alias_failures: VecDeque<BTreeMap<usize, GithubError>>,
     /// What `take_unreported_usage` hands out next.
     unreported: Usage,
     /// Lowercase logins GitHub leaves out of an add without an error.
     unassignable: std::collections::BTreeSet<String>,
-    /// The `node_id` of every issue and Project item a read returned, in order: what was read
-    /// of each object (ADR-0005 point 3: a confirmed write is never read again).
+    /// The `node_id` of every issue a read returned, in order: what was read of each object (ADR-0005 point 3: a confirmed write is never read again).
     read_ids: Vec<String>,
     viewer: Option<Viewer>,
     calls: Vec<(&'static str, Usage)>,
     repos: BTreeMap<RepoRef, Repo>,
-    /// Project id → its items, in the Project's order.
-    projects: BTreeMap<String, Vec<RemoteProjectItem>>,
-    /// Project id → its title and fields, for Projects a test registered with `put_project`.
-    project_meta: BTreeMap<String, RemoteProject>,
-    /// Projects whose layout the adapter forgot (`forget_project`): their next items read finds
-    /// it again, for 1 GraphQL point, as the real adapter does.
-    forgotten: std::collections::BTreeSet<String>,
-    /// Project id → the title, fields, repositories and workflows the adapter found, as the real
-    /// adapter keeps them in memory: a change on GitHub shows only once it finds them again.
-    known_layouts: BTreeMap<String, RemoteProject>,
     /// Pages of `list_available` hold this many repositories (GitHub: 100).
     available_page: Option<usize>,
     /// Pages of `list_repo_options` hold this many labels/assignees each (GitHub: 100).
@@ -94,10 +85,20 @@ struct State {
     /// list lags (api-proof.md › Issue writes).
     lookup_lag_ms: i64,
     clock_behind_ms: i64,
-    /// Project writes (`fake::projects`).
-    project_writes: projects::ProjectWrites,
+    /// What each repository offers to plan with, when a test set it (`fake::planning`).
+    planning_defs: BTreeMap<RepoRef, crate::planning::RepoPlanning>,
+    /// Repositories whose definitions GitHub does not show (an owner the token cannot read).
+    planning_hidden: std::collections::BTreeSet<RepoRef>,
+    /// Every planning write that went through, single or in a batch, in order.
+    planning_writes: Vec<crate::github::IssuePlanningChange>,
+    /// How many mutations each `batch_issue_writes` call carried.
+    issue_batch_sizes: Vec<usize>,
+    /// Projects the planning copy reads (`fake::copy`).
+    copy: copy::FakeCopy,
     /// Notification threads (`fake::notifications`).
     notifications: notifications::FakeNotifications,
+    /// Repositories with files (`fake::files`).
+    files: files::FakeFiles,
     /// Release, tag, milestone, comparison and notes state (`fake::releases`).
     releases: BTreeMap<RepoRef, releases::RepoReleases>,
     /// Actions state (`fake::actions`).
@@ -108,9 +109,7 @@ struct State {
     /// with that error. Then they answer as usual.
     head_checks_script: VecDeque<Option<GithubError>>,
     /// Monotonic revisions for O(1) 304 ETag caching across unchanged polls.
-    project_rev: u64,
     write_rev: u64,
-    project_etags: std::collections::HashMap<String, ((u64, u64), String)>,
 }
 
 type PageEtagCache = std::collections::HashMap<(Option<String>, u32), ((u64, u64), String)>;
@@ -260,11 +259,6 @@ impl FakeGithub {
             .insert(pr_id.to_string(), head_oid.to_string());
     }
 
-    /// Recorded `rerun_failed_actions_jobs` calls `(repo, run_id)`.
-    pub fn rerun_actions_calls(&self) -> Vec<(RepoRef, u64)> {
-        self.lock().prs.rerun_calls.clone()
-    }
-
     /// Recorded `rerequest_check_suite` calls `(repo, check_suite_id)`.
     pub fn rerequest_suite_calls(&self) -> Vec<(RepoRef, u64)> {
         self.lock().prs.rerequest_suite_calls.clone()
@@ -334,7 +328,6 @@ impl FakeGithub {
     /// Creates or replaces an issue, as if someone edited it on GitHub.
     pub fn put_issue(&self, issue: RemoteIssue) {
         let mut state = self.lock();
-        state.project_rev += 1;
         let repo = state.repos.entry(issue.repo.clone()).or_default();
         repo.issues_rev += 1;
         repo.issues.insert(issue.number, issue);
@@ -389,56 +382,6 @@ impl FakeGithub {
         repo.links.insert(links.node_id.clone(), links);
     }
 
-    /// Creates or replaces a Project item, as if someone changed a field on GitHub. A new item
-    /// goes to the end of the Project.
-    pub fn put_project_item(&self, item: RemoteProjectItem) {
-        let mut state = self.lock();
-        state.project_rev += 1;
-        let items = state.projects.entry(item.project_id.clone()).or_default();
-        match items.iter_mut().find(|i| i.node_id == item.node_id) {
-            Some(existing) => *existing = item,
-            None => items.push(item),
-        }
-    }
-
-    /// Removes a Project item, as if someone took it out of the Project on GitHub.
-    #[cfg(test)]
-    pub(crate) fn remove_project_item(&self, project_id: &str, item_id: &str) {
-        let mut state = self.lock();
-        state.project_rev += 1;
-        if let Some(items) = state.projects.get_mut(project_id) {
-            items.retain(|i| i.node_id != item_id);
-        }
-    }
-
-    /// The Project's items, in its order.
-    pub fn project_items(&self, project_id: &str) -> Vec<RemoteProjectItem> {
-        self.lock()
-            .projects
-            .get(project_id)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// Creates or replaces a Project's title and fields, as if someone renamed it or changed its
-    /// fields on GitHub. Its items are read with them from then on.
-    pub fn put_project(&self, project: RemoteProject) {
-        let mut state = self.lock();
-        state.project_rev += 1;
-        state.projects.entry(project.id.clone()).or_default();
-        state.project_meta.insert(project.id.clone(), project);
-    }
-
-    /// Removes a Project, as if it was deleted or the token lost access: its reads fail with
-    /// `NotFound`.
-    #[cfg(test)]
-    pub(crate) fn remove_project(&self, id: &str) {
-        let mut state = self.lock();
-        state.project_rev += 1;
-        state.projects.remove(id);
-        state.project_meta.remove(id);
-    }
-
     /// Writes stamp `updated_at` with this clock's time, as GitHub does with its own.
     pub fn set_clock(&self, clock: Arc<dyn Clock>) {
         self.lock().clock = Some(clock);
@@ -450,8 +393,8 @@ impl FakeGithub {
         self.lock().write_failures.extend(errors);
     }
 
-    /// Makes specific aliases (by 0-based index) fail inside the next `batch_project_item_writes`
-    /// call while the other aliases in the same batch still run.
+    /// Makes specific aliases (by 0-based index) fail inside the next `batch_issue_writes` call
+    /// while the other aliases in the same batch still run.
     #[cfg(test)]
     pub(crate) fn fail_next_batch_aliases(
         &self,
@@ -539,23 +482,13 @@ impl FakeGithub {
         self.lock().repos.get(repo)?.issues.get(&number).cloned()
     }
 
-    /// How many times a read returned the issue or Project item `node_id`.
+    /// How many times a read returned the issue `node_id`.
     pub fn reads_of(&self, node_id: &str) -> usize {
         self.lock()
             .read_ids
             .iter()
             .filter(|id| *id == node_id)
             .count()
-    }
-
-    /// A Project item as GitHub holds it now.
-    pub fn project_item(&self, project_id: &str, item_id: &str) -> Option<RemoteProjectItem> {
-        self.lock()
-            .projects
-            .get(project_id)?
-            .iter()
-            .find(|i| i.node_id == item_id)
-            .cloned()
     }
 
     /// Everything spent so far.
@@ -569,6 +502,11 @@ impl FakeGithub {
     /// The calls made so far, in order, by name.
     pub fn calls(&self) -> Vec<&'static str> {
         self.lock().calls.iter().map(|(name, _)| *name).collect()
+    }
+
+    /// The calls recorded from index `since` on, each with what it spent.
+    pub fn call_log_since(&self, since: usize) -> Vec<(&'static str, Usage)> {
+        self.lock().calls.get(since..).unwrap_or_default().to_vec()
     }
 
     /// Number of calls recorded so far, without cloning the call log.
@@ -857,21 +795,6 @@ impl Github for FakeGithub {
         })
     }
 
-    fn list_issue_links(
-        &self,
-        query: LinksQuery,
-    ) -> BoxFuture<'_, Result<Metered<LinksPage>, GithubError>> {
-        Box::pin(async move {
-            self.scripted_failure("list_issue_links", &query.repo)?;
-            let usage = Usage::graphql(LINKS_PAGE_POINTS);
-            self.charge("list_issue_links", usage);
-            let page = self
-                .links_page(&query.repo, query.after.as_deref(), LINKS_PER_PAGE)
-                .ok_or_else(|| GithubError::NotFound(query.repo.full_name()))?;
-            Ok(Metered { value: page, usage })
-        })
-    }
-
     fn list_issue_links_batch(
         &self,
         queries: Vec<LinksBatchItem>,
@@ -939,30 +862,9 @@ impl Github for FakeGithub {
                     archived: false,
                 })
                 .collect();
-            let projects = if start == 0 {
-                state
-                    .projects
-                    .keys()
-                    .map(|id| AvailableProject {
-                        id: id.clone(),
-                        title: state
-                            .project_meta
-                            .get(id)
-                            .map_or_else(|| format!("Project {id}"), |p| p.title.clone()),
-                        owner: "octo".into(),
-                        closed: false,
-                        repositories: state.project_meta.get(id).map_or_else(Vec::new, |p| {
-                            p.repositories.iter().take(20).cloned().collect()
-                        }),
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
             Ok(Metered {
                 value: AvailablePage {
                     repos,
-                    projects,
                     end_cursor: (state.repos.len() > end).then(|| end.to_string()),
                 },
                 usage,
@@ -970,163 +872,21 @@ impl Github for FakeGithub {
         })
     }
 
-    fn list_project_items(
+    fn list_copyable_projects(
         &self,
-        query: ProjectItemsQuery,
-    ) -> BoxFuture<'_, Result<Metered<Conditional<ProjectItemsPage>>, GithubError>> {
-        Box::pin(async move {
-            let layout = self.find_layout(&query.project_id);
-            let Some(page) = self.project_items_page(&query) else {
-                self.charge("list_project_items", Usage::rest(1));
-                return Err(GithubError::NotFound(query.project_id.clone()));
-            };
-            // Like GitHub's, the ETag follows the page's items and not its `Link` header.
-            let etag = content_etag(&page.items, &page.issues);
-            if query.etag.as_deref() == Some(etag.as_str()) {
-                // Authenticated `304`: free.
-                self.charge("list_project_items", layout);
-                return Ok(Metered {
-                    value: Conditional::NotModified,
-                    usage: layout,
-                });
-            }
-            let usage = Usage::rest(1).plus(layout);
-            self.charge("list_project_items", usage);
-            let ids = page.items.iter().map(|i| i.node_id.clone());
-            let ids: Vec<String> = ids
-                .chain(page.issues.iter().map(|i| i.node_id.clone()))
-                .collect();
-            self.lock().read_ids.extend(ids);
-            Ok(Metered {
-                value: Conditional::Modified {
-                    value: page,
-                    etag: Some(etag),
-                },
-                usage,
-            })
-        })
+    ) -> BoxFuture<'_, Result<Metered<CopyableProjects>, GithubError>> {
+        Box::pin(async move { self.copyable_projects() })
     }
 
-    fn probe_project(
+    fn read_project_for_copy(
         &self,
-        project_id: String,
-        etag: Option<String>,
-    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
-        Box::pin(async move {
-            let layout = self.find_layout(&project_id);
-            let Some(now) = self.project_etag(&project_id) else {
-                self.charge("probe_project", Usage::rest(1));
-                return Err(GithubError::NotFound(project_id));
-            };
-            if etag.as_deref() == Some(now.as_str()) {
-                self.charge("probe_project", layout);
-                return Ok(Metered {
-                    value: Conditional::NotModified,
-                    usage: layout,
-                });
-            }
-            // A 200 on GET .../projectsV2/{n} carries the current Project title in its JSON body,
-            // refreshing the cached title at no GraphQL cost (api-proof.md, Issue #31).
-            {
-                let mut state = self.lock();
-                if let Some(title) = state.project_meta.get(&project_id).map(|p| p.title.clone())
-                    && let Some(cached) = state.known_layouts.get_mut(&project_id)
-                {
-                    cached.title = title;
-                }
-            }
-            let usage = Usage::rest(1).plus(layout);
-            self.charge("probe_project", usage);
-            Ok(Metered {
-                value: Conditional::Modified {
-                    value: (),
-                    etag: Some(now),
-                },
-                usage,
-            })
-        })
-    }
-
-    fn probe_project_fields(
-        &self,
-        project_id: String,
-        etag: Option<String>,
-    ) -> BoxFuture<'_, Result<Metered<Conditional<()>>, GithubError>> {
-        Box::pin(async move {
-            let layout = self.find_layout(&project_id);
-            let Some(now) = self.project_fields_etag(&project_id) else {
-                self.charge("probe_project_fields", Usage::rest(1));
-                return Err(GithubError::NotFound(project_id));
-            };
-            if etag.as_deref() == Some(now.as_str()) {
-                self.charge("probe_project_fields", layout);
-                return Ok(Metered {
-                    value: Conditional::NotModified,
-                    usage: layout,
-                });
-            }
-            let usage = Usage::rest(1).plus(layout);
-            self.charge("probe_project_fields", usage);
-            Ok(Metered {
-                value: Conditional::Modified {
-                    value: (),
-                    etag: Some(now),
-                },
-                usage,
-            })
-        })
-    }
-
-    fn cached_project(&self, project_id: &str) -> Option<RemoteProject> {
-        self.lock().known_layouts.get(project_id).cloned()
-    }
-
-    fn forget_project(&self, project_id: &str) {
-        self.lock().forgotten.insert(project_id.to_string());
-    }
-
-    fn read_project_workflows(
-        &self,
-        project_ids: Vec<String>,
-    ) -> BoxFuture<'_, Result<Metered<super::ProjectWorkflowsRead>, GithubError>> {
-        Box::pin(async move {
-            let usage = Usage::graphql(1);
-            self.charge("read_project_workflows", usage);
-            let mut state = self.lock();
-            let mut found = Vec::new();
-            for id in project_ids {
-                // `nodes(ids:)` answers `null` for a Project GitHub no longer shows.
-                let Some(workflows) = state.project_meta.get(&id).map(|p| p.workflows.clone())
-                else {
-                    continue;
-                };
-                // As the real adapter: the layout it remembers takes the workflows just read.
-                if let Some(known) = state.known_layouts.get_mut(&id) {
-                    known.workflows.clone_from(&workflows);
-                }
-                found.push((id, workflows));
-            }
-            Ok(Metered {
-                value: found,
-                usage,
-            })
-        })
+        query: CopyQuery,
+    ) -> BoxFuture<'_, Result<Metered<CopyAnswer>, GithubError>> {
+        Box::pin(async move { self.copy_page(&query) })
     }
 
     fn rate_limits(&self) -> Vec<RateReading> {
         self.lock().rates.values().copied().collect()
-    }
-
-    fn set_item_field(
-        &self,
-        change: ItemFieldChange,
-    ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>> {
-        Box::pin(async move {
-            let mut state = self.lock();
-            let now = state.begin_write("set_item_field")?;
-            let item = state.apply_item_field(&change, &now)?;
-            state.answer(item)
-        })
     }
 
     fn edit_issue(
@@ -1164,7 +924,12 @@ impl Github for FakeGithub {
                 .ok_or_else(|| GithubError::NotFound(issue_id.clone()))?;
             issue.state = to;
             issue.updated_at = now;
-            let issue = issue.clone();
+            let mut issue = issue.clone();
+            // GitHub's answer already shows the status closing or reopening gives.
+            state.follow_state(&mut issue);
+            if let Some(stored) = state.issue_mut(&issue_id) {
+                stored.planning = issue.planning.clone();
+            }
             state.answer(issue)
         })
     }
@@ -1294,6 +1059,7 @@ impl Github for FakeGithub {
         Box::pin(async move {
             let mut state = self.lock();
             let now = state.begin_write("batch_issue_writes")?;
+            state.issue_batch_sizes.push(mutations.len());
             let mut alias_failures = state.batch_alias_failures.pop_front().unwrap_or_default();
             let mut results = Vec::with_capacity(mutations.len());
             for (i, mutation) in mutations.iter().enumerate() {
@@ -1302,6 +1068,7 @@ impl Github for FakeGithub {
                     continue;
                 }
                 let result = match mutation {
+                    BatchIssueMutation::SetPlanning(change) => state.apply_planning(change, &now),
                     BatchIssueMutation::AddLabels(change) => state.apply_add_labels(change, &now),
                     BatchIssueMutation::RemoveLabels(change) => {
                         state.apply_remove_labels(change, &now)
@@ -1317,6 +1084,20 @@ impl Github for FakeGithub {
             }
             state.answer(results)
         })
+    }
+
+    fn set_issue_planning(
+        &self,
+        change: super::IssuePlanningChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move { self.do_set_issue_planning(&change) })
+    }
+
+    fn list_planning(
+        &self,
+        repos: Vec<RepoRef>,
+    ) -> BoxFuture<'_, Result<Metered<Vec<crate::planning::RepoPlanning>>, GithubError>> {
+        Box::pin(async move { self.do_list_planning(&repos) })
     }
 
     fn create_issue(
@@ -1357,47 +1138,17 @@ impl Github for FakeGithub {
                 labels: vec![],
                 assignees: vec![],
                 updated_at: now.clone(),
+                planning: Default::default(),
             };
-            repo.issues.insert(number, issue.clone());
+            let mut issue = issue;
+            state.apply_picks(&mut issue, &new.picks)?;
+            // The repository was found above; the lookup again is for the borrow.
+            if let Some(repo) = state.repos.get_mut(&new.repo) {
+                repo.issues.insert(number, issue.clone());
+            }
             let at = crate::clock::Timestamp(at.0 - state.clock_behind_ms);
             state.created.insert(issue.node_id.clone(), (at, login));
             state.answer(issue)
-        })
-    }
-
-    fn add_to_project(
-        &self,
-        add: ProjectAdd,
-    ) -> BoxFuture<'_, Result<Metered<RemoteProjectItem>, GithubError>> {
-        Box::pin(async move {
-            let mut state = self.lock();
-            let now = state.begin_write("add_to_project")?;
-            let item = state.apply_add(&add, &now)?;
-            state.answer(item)
-        })
-    }
-
-    fn batch_project_item_writes(
-        &self,
-        mutations: Vec<BatchItemMutation>,
-    ) -> BoxFuture<'_, Result<Metered<BatchItemResults>, GithubError>> {
-        Box::pin(async move {
-            let mut state = self.lock();
-            let now = state.begin_write("batch_project_item_writes")?;
-            let mut alias_failures = state.batch_alias_failures.pop_front().unwrap_or_default();
-            let mut results = Vec::with_capacity(mutations.len());
-            for (i, mutation) in mutations.iter().enumerate() {
-                if let Some(error) = alias_failures.remove(&i) {
-                    results.push(Err(error));
-                    continue;
-                }
-                let result = match mutation {
-                    BatchItemMutation::Add(add) => state.apply_add(add, &now),
-                    BatchItemMutation::SetField(change) => state.apply_item_field(change, &now),
-                };
-                results.push(result);
-            }
-            state.answer(results)
         })
     }
 
@@ -1586,55 +1337,6 @@ impl Github for FakeGithub {
                 usage,
             })
         })
-    }
-
-    fn create_project(
-        &self,
-        new: NewProject,
-    ) -> BoxFuture<'_, Result<Metered<CreatedProject>, GithubError>> {
-        Box::pin(async move { self.lock().create_project(new) })
-    }
-
-    fn set_field_options(
-        &self,
-        change: FieldOptions,
-    ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>> {
-        Box::pin(async move { self.lock().set_field_options(change) })
-    }
-
-    fn create_field(
-        &self,
-        new: NewField,
-    ) -> BoxFuture<'_, Result<Metered<ProjectField>, GithubError>> {
-        Box::pin(async move { self.lock().create_field(new) })
-    }
-
-    fn set_project_readme(
-        &self,
-        change: ReadmeChange,
-    ) -> BoxFuture<'_, Result<Metered<String>, GithubError>> {
-        Box::pin(async move { self.lock().set_project_readme(change) })
-    }
-
-    fn link_repository(
-        &self,
-        link: RepositoryLink,
-    ) -> BoxFuture<'_, Result<Metered<RepoRef>, GithubError>> {
-        Box::pin(async move { self.lock().link_repository(link) })
-    }
-
-    fn find_created_project(
-        &self,
-        query: CreatedProjectQuery,
-    ) -> BoxFuture<'_, Result<Metered<Option<CreatedProject>>, GithubError>> {
-        Box::pin(async move { Ok(self.lock().find_created_project(&query)) })
-    }
-
-    fn read_project(
-        &self,
-        project_id: String,
-    ) -> BoxFuture<'_, Result<Metered<Option<RemoteProject>>, GithubError>> {
-        Box::pin(async move { Ok(self.lock().read_project(&project_id)) })
     }
 
     fn list_notifications(
@@ -1832,6 +1534,12 @@ impl Github for FakeGithub {
     ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
         Box::pin(async move {
             let mut state = self.lock();
+            // A pull request's retry of failed jobs is a write of the queue like the others: a
+            // test fails or loses its answer with `fail_next_writes`.
+            if let Some(error) = state.write_failures.pop_front() {
+                state.calls.push(("rerun_workflow_run", Usage::NONE));
+                return Err(error);
+            }
             let result = state.actions.rerun_workflow_run(rerun)?;
             state.calls.push(("rerun_workflow_run", result.usage));
             Ok(result)
@@ -2025,24 +1733,6 @@ impl Github for FakeGithub {
         })
     }
 
-    fn rerun_failed_actions_jobs(
-        &self,
-        repo: RepoRef,
-        run_id: u64,
-    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
-        Box::pin(async move {
-            self.require_signed_in()?;
-            let mut s = self.lock();
-            if let Some(error) = s.write_failures.pop_front() {
-                s.calls.push(("rerun_failed_actions_jobs", Usage::NONE));
-                return Err(error);
-            }
-            let res = s.prs.rerun_failed_actions_jobs(repo, run_id)?;
-            s.calls.push(("rerun_failed_actions_jobs", res.usage));
-            Ok(res)
-        })
-    }
-
     fn rerequest_check_suite(
         &self,
         repo: RepoRef,
@@ -2110,6 +1800,31 @@ impl Github for FakeGithub {
                 usage: res.usage,
             })
         })
+    }
+
+    fn repository_access(
+        &self,
+        repo: RepoRef,
+    ) -> BoxFuture<'_, Result<Metered<RepoAccess>, GithubError>> {
+        self.repository_access_impl(repo)
+    }
+
+    fn create_private_repository(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<Metered<RepoRef>, GithubError>> {
+        self.create_private_repository_impl(name)
+    }
+
+    fn read_file(&self, query: FileQuery) -> BoxFuture<'_, Result<Metered<FileRead>, GithubError>> {
+        self.read_file_impl(query)
+    }
+
+    fn write_file(
+        &self,
+        write: FileWrite,
+    ) -> BoxFuture<'_, Result<Metered<FileWritten>, GithubError>> {
+        self.write_file_impl(write)
     }
 }
 
@@ -2213,45 +1928,53 @@ impl FakeGithub {
 }
 
 impl State {
+    /// The repository's labels called `names`, as the fake's catalog (or its issues) knows them.
+    pub(super) fn resolve_labels(
+        &self,
+        repo_ref: &RepoRef,
+        names: &[String],
+    ) -> Result<Vec<Label>, GithubError> {
+        let repo = self
+            .repos
+            .get(repo_ref)
+            .ok_or_else(|| GithubError::NotFound(repo_ref.full_name()))?;
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            if let Some(found) = repo
+                .labels
+                .iter()
+                .find(|l| l.name.eq_ignore_ascii_case(name))
+            {
+                out.push(found.clone());
+            } else if !repo.labels.is_empty() {
+                return Err(GithubError::NotFound(format!(
+                    "label {name} in {}",
+                    repo_ref.full_name()
+                )));
+            } else {
+                let from_issues = repo
+                    .issues
+                    .values()
+                    .flat_map(|i| &i.labels)
+                    .find(|l| l.name.eq_ignore_ascii_case(name))
+                    .cloned();
+                out.push(from_issues.unwrap_or_else(|| Label {
+                    name: name.clone(),
+                    color: String::new(),
+                }));
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl State {
     fn apply_add_labels(
         &mut self,
         change: &IssueLabelChange,
         now: &str,
     ) -> Result<RemoteIssue, GithubError> {
-        let resolved: Vec<Label> = {
-            let repo = self
-                .repos
-                .get(&change.repo)
-                .ok_or_else(|| GithubError::NotFound(change.repo.full_name()))?;
-            let mut out = Vec::with_capacity(change.labels.len());
-            for name in &change.labels {
-                if let Some(found) = repo
-                    .labels
-                    .iter()
-                    .find(|l| l.name.eq_ignore_ascii_case(name))
-                {
-                    out.push(found.clone());
-                } else if !repo.labels.is_empty() {
-                    return Err(GithubError::NotFound(format!(
-                        "label {name} in {}",
-                        change.repo.full_name()
-                    )));
-                } else {
-                    let from_issues = repo
-                        .issues
-                        .values()
-                        .flat_map(|i| &i.labels)
-                        .find(|l| l.name.eq_ignore_ascii_case(name))
-                        .cloned();
-                    out.push(from_issues.unwrap_or_else(|| Label {
-                        name: name.clone(),
-                        color: String::new(),
-                    }));
-                }
-            }
-            out
-        };
-        self.project_rev += 1;
+        let resolved = self.resolve_labels(&change.repo, &change.labels)?;
         let repo = self
             .repos
             .get_mut(&change.repo)
@@ -2297,7 +2020,6 @@ impl State {
                 }
             }
         }
-        self.project_rev += 1;
         let repo = self
             .repos
             .get_mut(&change.repo)
@@ -2354,7 +2076,6 @@ impl State {
             }
             out
         };
-        self.project_rev += 1;
         let repo = self
             .repos
             .get_mut(&change.repo)
@@ -2387,7 +2108,6 @@ impl State {
         change: &IssueAssigneeChange,
         now: &str,
     ) -> Result<RemoteIssue, GithubError> {
-        self.project_rev += 1;
         let repo = self
             .repos
             .get_mut(&change.repo)
@@ -2407,76 +2127,6 @@ impl State {
         let issue = issue.clone();
         repo.issues_rev += 1;
         Ok(issue)
-    }
-
-    fn apply_item_field(
-        &mut self,
-        change: &ItemFieldChange,
-        now: &str,
-    ) -> Result<RemoteProjectItem, GithubError> {
-        let field = self
-            .project_meta
-            .get(&change.project_id)
-            .and_then(|p| p.fields.iter().find(|f| f.id == change.field_id))
-            .cloned()
-            .ok_or_else(|| GithubError::NotFound(change.field_id.clone()))?;
-        let value = match &change.option_id {
-            Some(id) => Some(
-                field
-                    .options
-                    .iter()
-                    .find(|o| &o.id == id)
-                    .map(|o| o.name.clone())
-                    // What GitHub says about an option the field does not have.
-                    .ok_or_else(|| {
-                        GithubError::Unexpected(format!(
-                            "The single select option Id does not belong to the field {}",
-                            field.name
-                        ))
-                    })?,
-            ),
-            None => None,
-        };
-        let item = self
-            .projects
-            .get_mut(&change.project_id)
-            .and_then(|items| items.iter_mut().find(|i| i.node_id == change.item_id))
-            .ok_or_else(|| GithubError::NotFound(change.item_id.clone()))?;
-        match value {
-            Some(value) => item.fields.insert(field.name, value),
-            None => item.fields.remove(&field.name),
-        };
-        item.updated_at = now.to_string();
-        Ok(item.clone())
-    }
-
-    fn apply_add(&mut self, add: &ProjectAdd, now: &str) -> Result<RemoteProjectItem, GithubError> {
-        let items = self
-            .projects
-            .get_mut(&add.project_id)
-            .ok_or_else(|| GithubError::NotFound(add.project_id.clone()))?;
-        match items
-            .iter()
-            .find(|i| i.content_id.as_deref() == Some(add.content_id.as_str()))
-        {
-            // GitHub answers the item already there.
-            Some(existing) => Ok(existing.clone()),
-            None => {
-                let item = RemoteProjectItem {
-                    node_id: format!(
-                        "PVTI_{}_{}",
-                        add.project_id,
-                        add.content_id.trim_start_matches("I_")
-                    ),
-                    project_id: add.project_id.clone(),
-                    content_id: Some(add.content_id.clone()),
-                    fields: BTreeMap::new(),
-                    updated_at: now.to_string(),
-                };
-                items.push(item.clone());
-                Ok(item)
-            }
-        }
     }
 
     /// A comment write starts ([`State::begin_write`]). Returns what it costs and whether its
@@ -2531,15 +2181,18 @@ fn hash_issue(h: &mut impl std::hash::Hasher, i: &RemoteIssue) {
         a.avatar_url.hash(h);
     }
     i.updated_at.hash(h);
-}
-
-fn hash_item(h: &mut impl std::hash::Hasher, item: &RemoteProjectItem) {
-    use std::hash::Hash;
-    item.node_id.hash(h);
-    item.project_id.hash(h);
-    item.content_id.hash(h);
-    item.fields.hash(h);
-    item.updated_at.hash(h);
+    i.planning
+        .status
+        .as_ref()
+        .map(|s| (&s.name, s.category))
+        .hash(h);
+    i.planning.priority.hash(h);
+    i.planning.effort.hash(h);
+    i.planning
+        .milestone
+        .as_ref()
+        .map(|m| (m.number, &m.title))
+        .hash(h);
 }
 
 fn hash_comment(h: &mut impl std::hash::Hasher, c: &Comment) {
@@ -2633,95 +2286,7 @@ impl State {
     }
 }
 
-/// A weak ETag over a page's items and their issues, stable across runs.
-fn content_etag(items: &[RemoteProjectItem], issues: &[RemoteIssue]) -> String {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    items.len().hash(&mut hasher);
-    for item in items {
-        hash_item(&mut hasher, item);
-    }
-    issues.len().hash(&mut hasher);
-    for issue in issues {
-        hash_issue(&mut hasher, issue);
-    }
-    format!("W/\"{:016x}\"", hasher.finish())
-}
-
 impl FakeGithub {
-    /// The `ETag` of the Project itself (REST `projectsV2/{n}`). Like GitHub's, it moves with
-    /// the Project's `updated_at`, which every item, every field value and every edit of an
-    /// item's issue moves (api-proof.md › Project probe): the fake hashes them all. `None` for
-    /// an unknown Project.
-    /// Finds the Project's layout as the real adapter does: from memory, or again after
-    /// `forget_project` for 1 GraphQL point. The fake does not charge the first find, which the
-    /// tests' budgets count apart.
-    fn find_layout(&self, project_id: &str) -> Usage {
-        let mut state = self.lock();
-        let forgotten = state.forgotten.remove(project_id);
-        if (forgotten || !state.known_layouts.contains_key(project_id))
-            && let Some(project) = state.project_meta.get(project_id).cloned()
-        {
-            state.known_layouts.insert(project_id.to_string(), project);
-        }
-        if forgotten {
-            Usage::graphql(1)
-        } else {
-            Usage::NONE
-        }
-    }
-
-    /// The `ETag` of the Project's `/fields`: it follows the fields and their options only, not
-    /// the title, the items or the workflows (api-proof.md › Idle probe proofs, Issue #31).
-    /// `None` when GitHub has no such Project.
-    fn project_fields_etag(&self, project_id: &str) -> Option<String> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let state = self.lock();
-        let fields = match state.project_meta.get(project_id) {
-            Some(project) => format!("{:?}", project.fields),
-            None if state.projects.contains_key(project_id) => String::new(),
-            None => return None,
-        };
-        let mut hasher = DefaultHasher::new();
-        fields.hash(&mut hasher);
-        Some(format!("W/\"f{:016x}\"", hasher.finish()))
-    }
-
-    fn project_etag(&self, project_id: &str) -> Option<String> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut state = self.lock();
-        let rev = (state.project_rev, state.write_rev);
-        if let Some((cached_rev, etag)) = state.project_etags.get(project_id)
-            && *cached_rev == rev
-        {
-            return Some(etag.clone());
-        }
-        let items = state.projects.get(project_id)?;
-        let by_id: std::collections::HashMap<&str, &RemoteIssue> = state
-            .repos
-            .values()
-            .flat_map(|repo| repo.issues.values())
-            .map(|issue| (issue.node_id.as_str(), issue))
-            .collect();
-        let title = state.project_meta.get(project_id).map(|p| p.title.as_str());
-        let mut hasher = DefaultHasher::new();
-        title.hash(&mut hasher);
-        items.len().hash(&mut hasher);
-        for item in items {
-            hash_item(&mut hasher, item);
-            if let Some(id) = item.content_id.as_deref()
-                && let Some(issue) = by_id.get(id)
-            {
-                hash_issue(&mut hasher, issue);
-            }
-        }
-        let etag = format!("W/\"p{:016x}\"", hasher.finish());
-        state
-            .project_etags
-            .insert(project_id.to_string(), (rev, etag.clone()));
-        Some(etag)
-    }
-
     /// `size` open issues of `repo` with their links, from the cursor `after` (an index).
     fn links_page(&self, repo: &RepoRef, after: Option<&str>, size: usize) -> Option<LinksPage> {
         let state = self.lock();
@@ -2752,60 +2317,13 @@ impl FakeGithub {
             end_cursor: (open.len() > end).then(|| end.to_string()),
         })
     }
-
-    fn project_items_page(&self, query: &ProjectItemsQuery) -> Option<ProjectItemsPage> {
-        let state = self.lock();
-        let items = state.projects.get(&query.project_id)?;
-        let matching: Vec<&RemoteProjectItem> = items
-            .iter()
-            .filter(|i| {
-                query
-                    .updated_since_day
-                    .as_deref()
-                    .is_none_or(|day| i.updated_at.get(..10).is_some_and(|d| d >= day))
-            })
-            .collect();
-        let start: usize = query
-            .after
-            .as_deref()
-            .and_then(|a| a.parse().ok())
-            .unwrap_or(0);
-        let end = start.saturating_add(PROJECT_ITEMS_PER_PAGE);
-        let items: Vec<RemoteProjectItem> = matching
-            .iter()
-            .skip(start)
-            .take(PROJECT_ITEMS_PER_PAGE)
-            .map(|i| (*i).clone())
-            .collect();
-        // Like GitHub's `content`: each item brings its issue, from whichever repository.
-        let issues = items
-            .iter()
-            .filter_map(|item| {
-                let id = item.content_id.as_deref()?;
-                state
-                    .repos
-                    .values()
-                    .flat_map(|repo| repo.issues.values())
-                    .find(|issue| issue.node_id == id)
-                    .cloned()
-            })
-            .collect();
-        Some(ProjectItemsPage {
-            items,
-            issues,
-            end_cursor: (matching.len() > end).then(|| end.to_string()),
-            project: state.known_layouts.get(&query.project_id).cloned(),
-        })
-    }
 }
 
 /// Builders for test scenarios.
 #[cfg(test)]
 pub(crate) mod scenario {
-    use crate::model::{
-        Comment, FieldIteration, FieldOption, IssueState, ProjectField, ProjectFieldType,
-        RemoteIssue, RemoteIssueLinks, RemoteProject, RemoteProjectItem, RepoRef,
-    };
+    use crate::model::{Comment, IssueState, RemoteIssue, RemoteIssueLinks, RepoRef};
+    use crate::planning_copy::{FieldIteration, FieldOption, ProjectField, ProjectFieldType};
 
     /// Issue `n` has the given sub-issues and blockers, by number.
     pub(crate) fn links(n: u64, sub_issues: &[u64], blocked_by: &[u64]) -> RemoteIssueLinks {
@@ -2833,6 +2351,7 @@ pub(crate) mod scenario {
             labels: vec![],
             assignees: vec![],
             updated_at: at(minute),
+            planning: Default::default(),
         }
     }
 
@@ -2848,37 +2367,6 @@ pub(crate) mod scenario {
             body: format!("Comment {id}"),
             created_at: at(minute),
             updated_at: at(minute),
-        }
-    }
-
-    /// Item `n` of `project`, for issue `n`, with `Status` set, updated at `minute`.
-    pub(crate) fn project_item(
-        project: &str,
-        n: u64,
-        status: &str,
-        minute: u32,
-    ) -> RemoteProjectItem {
-        RemoteProjectItem {
-            node_id: format!("PVTI_{project}_{n}"),
-            project_id: project.to_string(),
-            content_id: Some(format!("I_{n}")),
-            fields: [("Status".to_string(), status.to_string())].into(),
-            updated_at: at(minute),
-        }
-    }
-
-    /// A Project with these fields, in this order.
-    pub(crate) fn project(id: &str, title: &str, fields: Vec<ProjectField>) -> RemoteProject {
-        RemoteProject {
-            readme: None,
-            short_description: None,
-            views: vec![],
-            id: id.to_string(),
-            title: title.to_string(),
-            fields,
-            repositories: vec![repo()],
-            workflows: vec![],
-            url: String::new(),
         }
     }
 
@@ -3048,78 +2536,5 @@ mod tests {
         let github = FakeGithub::signed_in("octo");
         let error = github.list_issues(query(None, 1, None)).await.unwrap_err();
         assert_eq!(error, GithubError::NotFound("kuxyy/pard".into()));
-    }
-
-    #[tokio::test]
-    async fn project_items_filter_by_day_and_page_in_project_order() {
-        let github = FakeGithub::signed_in("octo");
-        for n in 1..=150 {
-            // Items 1 to 100 were last updated on the 8th, the rest on the 9th.
-            let mut item = scenario::project_item("P", n, "Todo", 0);
-            if n <= 100 {
-                item.updated_at = "2026-12-08T23:59:00Z".into();
-            }
-            github.put_project_item(item);
-        }
-        let query = |day: Option<&str>, after: Option<String>| ProjectItemsQuery {
-            project_id: "P".into(),
-            updated_since_day: day.map(str::to_string),
-            after,
-            etag: None,
-        };
-        let page = |answer: Metered<Conditional<ProjectItemsPage>>| match answer.value {
-            Conditional::Modified { value, .. } => value,
-            Conditional::NotModified => panic!("expected a page"),
-        };
-        let first = github.list_project_items(query(None, None)).await.unwrap();
-        assert_eq!(first.usage, Usage::rest(1));
-        let first = page(first);
-        assert_eq!(first.items.len(), 100);
-        let second = page(
-            github
-                .list_project_items(query(None, first.end_cursor))
-                .await
-                .unwrap(),
-        );
-        assert_eq!((second.items.len(), second.end_cursor), (50, None));
-
-        let today = page(
-            github
-                .list_project_items(query(Some("2026-12-09"), None))
-                .await
-                .unwrap(),
-        );
-        assert_eq!(today.items.len(), 50);
-        assert_eq!(today.items[0].node_id, "PVTI_P_101");
-    }
-
-    /// What `scripts/proof/project-items-paging.sh` saw on GitHub: a full page answers `304`
-    /// even after an item lands on a new page behind it, and a changed field changes the ETag.
-    #[tokio::test]
-    async fn a_project_page_etag_follows_its_items_only() {
-        let github = FakeGithub::signed_in("octo");
-        for n in 1..=100 {
-            github.put_project_item(scenario::project_item("P", n, "Todo", 0));
-        }
-        let ask = |etag: Option<String>| ProjectItemsQuery {
-            project_id: "P".into(),
-            updated_since_day: None,
-            after: None,
-            etag,
-        };
-        let Conditional::Modified { etag, .. } =
-            github.list_project_items(ask(None)).await.unwrap().value
-        else {
-            panic!("expected a page");
-        };
-
-        github.put_project_item(scenario::project_item("P", 101, "Todo", 1));
-        let after_add = github.list_project_items(ask(etag.clone())).await.unwrap();
-        assert_eq!(after_add.value, Conditional::NotModified);
-        assert_eq!(after_add.usage, Usage::NONE, "a 304 is free");
-
-        github.put_project_item(scenario::project_item("P", 7, "Done", 2));
-        let after_move = github.list_project_items(ask(etag)).await.unwrap();
-        assert!(matches!(after_move.value, Conditional::Modified { .. }));
     }
 }

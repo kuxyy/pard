@@ -1,4 +1,4 @@
-//! The overlay for comments (ADR-0008 decision 2), like the one for Project items: the comments
+//! The overlay for comments (ADR-0008 decision 2), like the one for issues: the comments
 //! shown are the cached ones with the write queue's comment entries applied in order. A post not
 //! confirmed yet shows as a comment under the id the UI gave it, at the end of its issue's list;
 //! an edit shows its body; a delete hides the comment. Nothing optimistic is in the cache, so a

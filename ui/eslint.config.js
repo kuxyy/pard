@@ -15,6 +15,7 @@ import { shortcutsModule } from "./eslint/shortcuts-module.js";
 import { shortcutInTooltip } from "./eslint/shortcut-in-tooltip.js";
 import { noNativeTitle } from "./eslint/no-native-title.js";
 import { noNativeSelect } from "./eslint/no-native-select.js";
+import { pillText } from "./eslint/pill-text.js";
 import { noLiteralType } from "./eslint/no-literal-type.js";
 import { noLiteralShape } from "./eslint/no-literal-shape.js";
 import { noLiteralMotion } from "./eslint/no-literal-motion.js";
@@ -36,6 +37,7 @@ const pard = {
     "shortcut-in-tooltip": shortcutInTooltip,
     "no-native-title": noNativeTitle,
     "no-native-select": noNativeSelect,
+    "pill-text": pillText,
     "no-literal-type": noLiteralType,
     "no-literal-shape": noLiteralShape,
     "no-literal-motion": noLiteralMotion,
@@ -168,6 +170,7 @@ export default tseslint.config(
       "pard/no-native-title": "error",
       // Drop-downs are <Select>: the OS draws a native one's list, ignoring the theme.
       "pard/no-native-select": "error",
+      "pard/pill-text": "error",
       // One app shell: pages render inside <AppShell> (the rule names the full-window screens).
       "pard/one-shell": "error",
     },

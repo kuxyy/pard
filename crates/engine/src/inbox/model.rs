@@ -336,7 +336,7 @@ pub struct ReleaseDraftAlertInput {
     pub observed_at: String,
 }
 
-/// Unified typed producer input accepted by `Engine::ingest_inbox_inputs`.
+/// Unified typed producer input of the Inbox projection (`inbox::store::ingest_inputs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InboxInput {
     Pr(PrAlertInput),

@@ -24,22 +24,28 @@ export type PrListGroup = PrGroupView | "Merged" | "Closed";
  */
 export const GROUP_ORDER: readonly PrListGroup[] = [
   "ReadyToMerge",
-  "FailingChecks",
+  "ChecksFailed",
   "ChangesRequested",
-  "Approved",
-  "WaitingForReview",
+  "Conflicts",
+  "NeedsReview",
+  "Blocked",
+  "ChecksRunning",
+  "Checking",
   "Draft",
   "Merged",
   "Closed",
 ];
 
 export const GROUP_TITLES: Readonly<Record<PrListGroup, string>> = {
-  Draft: "Draft",
-  WaitingForReview: "Waiting for review",
-  ChangesRequested: "Changes requested",
-  Approved: "Approved",
-  FailingChecks: "Failing checks",
   ReadyToMerge: "Ready to merge",
+  ChecksFailed: "Checks failed",
+  ChangesRequested: "Changes requested",
+  Conflicts: "Conflicts",
+  NeedsReview: "Needs review",
+  Blocked: "Blocked",
+  ChecksRunning: "Checks running",
+  Checking: "Checking",
+  Draft: "Draft",
   Merged: "Merged",
   Closed: "Closed",
 };

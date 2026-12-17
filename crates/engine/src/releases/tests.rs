@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::clock::{FakeClock, Timestamp};
+use crate::clock::{Clock, FakeClock, Timestamp};
 use crate::github::{CompareCommitsResult, FakeGithub, GithubError};
 use crate::model::RepoRef;
 use crate::releases::{
@@ -58,7 +58,6 @@ async fn open_engine(
     engine
         .set_sources(Sources {
             repos: vec![repo()],
-            projects: vec![],
         })
         .await
         .unwrap();
@@ -1835,7 +1834,9 @@ async fn a_comparison_that_could_not_be_saved_says_so() {
         .cache
         .call(|c| c.execute_batch("DROP TABLE release_comparison"))
         .unwrap();
-    demands.fulfill(&github, &storage, &clock).await;
+    demands
+        .fulfill(&github, &storage, &clock, &Default::default())
+        .await;
 
     let comp = demands.get_comparison(&storage, &request.key()).unwrap();
     assert_eq!(comp.commits.len(), 1, "what was read is still shown");
@@ -2083,4 +2084,248 @@ fn page_etags_round_trip_and_a_plain_etag_reads_as_one_page() {
     assert_eq!(decode_page_etags(Some("W/\"legacy\"")), ["W/\"legacy\""]);
     assert!(decode_page_etags(None).is_empty());
     assert!(decode_page_etags(Some("[not json")).is_empty());
+}
+
+/// An engine that has read everything once in the background, so the next `advance` has no
+/// scheduled read due soon: only a demand can move `next_wake` earlier.
+async fn quiet_engine(dir: &std::path::Path) -> (Arc<FakeGithub>, Arc<FakeClock>, Engine) {
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.put_repo(repo());
+    github.put_comparison(
+        repo(),
+        Some("aaa111".into()),
+        "ccc333".into(),
+        CompareCommitsResult {
+            next_cursor: None,
+            ..paged_comparison()
+        },
+    );
+    let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
+    let engine = open_engine(dir, github.clone(), clock.clone()).await;
+    engine.advance(Attention::Background).await;
+    (github, clock, engine)
+}
+
+fn a_comparison() -> ComparisonRequest {
+    ComparisonRequest {
+        milestone_id: None,
+        milestone_number: None,
+        ..milestone_request(None)
+    }
+}
+
+fn some_notes() -> NotesRequest {
+    NotesRequest {
+        request_id: "notes-1".into(),
+        repo: repo(),
+        tag_name: "v1.0.0".into(),
+        target_commitish: "main".into(),
+        previous_tag_name: None,
+    }
+}
+
+fn calls(github: &FakeGithub, name: &str) -> usize {
+    github.calls().iter().filter(|c| **c == name).count()
+}
+
+#[tokio::test]
+async fn a_comparison_uses_rest_and_graphql_so_either_one_held_makes_it_wait() {
+    use crate::github::RateResource::{Graphql, Rest};
+    use crate::sync::held_in_tests::Held;
+    for held in [
+        Held::Hour(Rest),
+        Held::Minute(Rest),
+        Held::Hour(Graphql),
+        Held::Minute(Graphql),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (github, clock, engine) = quiet_engine(dir.path()).await;
+        let frees = held.put_on(&github, &engine, clock.now()).await;
+
+        let key = a_comparison().key();
+        engine.request_release_comparison(a_comparison());
+        let waiting = engine.advance(Attention::Background).await;
+
+        assert_eq!(
+            calls(&github, "compare_release_commits"),
+            0,
+            "{held:?}: nothing goes to the network"
+        );
+        assert_eq!(
+            engine.release_comparison(&key).unwrap().status,
+            DemandStatus::Loading,
+            "{held:?}: the demand waits"
+        );
+        assert!(
+            waiting.next_wake <= frees,
+            "{held:?}: advance wakes as soon as it is free, not at the next scheduled read ({:?} after {:?})",
+            waiting.next_wake,
+            frees
+        );
+
+        clock.advance(frees.0 - clock.now().0 + 1);
+        let answered = engine.advance(Attention::Background).await;
+        assert_eq!(calls(&github, "compare_release_commits"), 1, "{held:?}");
+        assert_eq!(
+            engine.release_comparison(&key).unwrap().status,
+            DemandStatus::Complete,
+            "{held:?}"
+        );
+        assert_eq!(answered.changed.release_comparisons.len(), 1, "{held:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_notes_request_uses_rest_only_so_graphql_held_does_not_stop_it() {
+    use crate::github::RateResource::{Graphql, Rest};
+    use crate::sync::held_in_tests::Held;
+    for held in [Held::Hour(Graphql), Held::Minute(Graphql)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (github, clock, engine) = quiet_engine(dir.path()).await;
+        held.put_on(&github, &engine, clock.now()).await;
+        engine.request_release_notes(some_notes());
+        engine.advance(Attention::Background).await;
+        assert_eq!(
+            engine.release_notes().unwrap().status,
+            DemandStatus::Complete,
+            "{held:?}"
+        );
+    }
+    for held in [Held::Hour(Rest), Held::Minute(Rest)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (github, clock, engine) = quiet_engine(dir.path()).await;
+        let frees = held.put_on(&github, &engine, clock.now()).await;
+        engine.request_release_notes(some_notes());
+        let waiting = engine.advance(Attention::Background).await;
+        assert_eq!(calls(&github, "generate_release_notes"), 0, "{held:?}");
+        assert_eq!(
+            engine.release_notes().unwrap().status,
+            DemandStatus::Loading,
+            "{held:?}"
+        );
+        assert!(waiting.next_wake <= frees, "{held:?}");
+
+        clock.advance(frees.0 - clock.now().0 + 1);
+        engine.advance(Attention::Background).await;
+        assert_eq!(calls(&github, "generate_release_notes"), 1, "{held:?}");
+        assert_eq!(
+            engine.release_notes().unwrap().status,
+            DemandStatus::Complete,
+            "{held:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_held_comparison_does_not_stop_the_notes_request_beside_it() {
+    use crate::github::RateResource::Graphql;
+    use crate::sync::held_in_tests::Held;
+    let dir = tempfile::tempdir().unwrap();
+    let (github, clock, engine) = quiet_engine(dir.path()).await;
+    Held::Hour(Graphql)
+        .put_on(&github, &engine, clock.now())
+        .await;
+    engine.request_release_comparison(a_comparison());
+    engine.request_release_notes(some_notes());
+
+    engine.advance(Attention::Background).await;
+    assert_eq!(calls(&github, "compare_release_commits"), 0);
+    assert_eq!(
+        engine.release_notes().unwrap().status,
+        DemandStatus::Complete
+    );
+}
+
+#[tokio::test]
+async fn a_rate_limited_comparison_waits_as_loading_instead_of_failing() {
+    use crate::sync::held_in_tests::rate_limited;
+    let dir = tempfile::tempdir().unwrap();
+    let (github, clock, engine) = quiet_engine(dir.path()).await;
+    let start = clock.now();
+    let key = a_comparison().key();
+    github.fail_compare(repo(), Some(rate_limited(30)));
+    engine.request_release_comparison(a_comparison());
+
+    let limited = engine.advance(Attention::Background).await;
+    assert_eq!(calls(&github, "compare_release_commits"), 1);
+    assert_eq!(
+        engine.release_comparison(&key).unwrap().status,
+        DemandStatus::Loading,
+        "a rate limit is not a failure: the demand waits"
+    );
+    assert!(limited.changed.release_comparisons.is_empty());
+    assert!(limited.next_wake.0 <= start.0 + 30_000);
+
+    clock.advance(10_000);
+    engine.advance(Attention::Background).await;
+    assert_eq!(
+        calls(&github, "compare_release_commits"),
+        1,
+        "nothing is read while the retry-after runs"
+    );
+
+    github.fail_compare(repo(), None);
+    clock.advance(21_000);
+    engine.advance(Attention::Background).await;
+    assert_eq!(calls(&github, "compare_release_commits"), 2);
+    assert_eq!(
+        engine.release_comparison(&key).unwrap().status,
+        DemandStatus::Complete
+    );
+}
+
+#[tokio::test]
+async fn a_rate_limited_notes_request_waits_as_loading_instead_of_failing() {
+    use crate::sync::held_in_tests::rate_limited;
+    let dir = tempfile::tempdir().unwrap();
+    let (github, clock, engine) = quiet_engine(dir.path()).await;
+    github.set_notes_response(repo(), Some(Err(rate_limited(30))));
+    engine.request_release_notes(some_notes());
+
+    engine.advance(Attention::Background).await;
+    assert_eq!(calls(&github, "generate_release_notes"), 1);
+    assert_eq!(
+        engine.release_notes().unwrap().status,
+        DemandStatus::Loading
+    );
+
+    github.set_notes_response(repo(), None);
+    clock.advance(31_000);
+    engine.advance(Attention::Background).await;
+    assert_eq!(calls(&github, "generate_release_notes"), 2);
+    assert_eq!(
+        engine.release_notes().unwrap().status,
+        DemandStatus::Complete
+    );
+}
+
+#[tokio::test]
+async fn a_notes_request_dismissed_while_it_was_rate_limited_is_not_put_back() {
+    use crate::sync::held_in_tests::rate_limited;
+    let dir = tempfile::tempdir().unwrap();
+    let (github, clock, engine) = quiet_engine(dir.path()).await;
+    let engine = Arc::new(engine);
+    github.set_notes_response(repo(), Some(Err(rate_limited(30))));
+    let (entered, release) = github.pause_next_notes_generation(repo());
+    engine.request_release_notes(some_notes());
+    let advancing = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.advance(Attention::Background).await }
+    });
+
+    // The preview is dismissed while the request is in flight; then GitHub answers a rate limit.
+    entered.await.unwrap();
+    engine.cancel_release_notes(None);
+    let _ = release.send(());
+    advancing.await.unwrap();
+
+    github.set_notes_response(repo(), None);
+    clock.advance(31_000);
+    engine.advance(Attention::Background).await;
+    assert_eq!(
+        calls(&github, "generate_release_notes"),
+        1,
+        "a dismissed request is not asked again"
+    );
+    assert!(engine.release_notes().is_none());
 }

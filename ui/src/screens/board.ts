@@ -1,24 +1,11 @@
-import type { StatusMeaningView } from "../ipc/bindings.ts";
-import type { Project, Store } from "../store/store.ts";
-import {
-  bulkEditPlan,
-  resolveBulkChoice,
-  type FieldChoice,
-  type ResolvedBulkChange,
-} from "./field-edit.ts";
-import {
-  CLOSED,
-  groupOf,
-  NO_STATUS,
-  statusTone,
-  type ListIssue,
-  type StatusTone,
-} from "./issue-list.ts";
-import { keyText } from "../shortcuts/registry.ts";
+import type { StatusCategoryView } from "../ipc/bindings.ts";
+import type { Store } from "../store/store.ts";
+import { CLOSED, NO_STATUS, type ListIssue, type StatusTone, listGroup } from "./issue-list.ts";
+import { entryTone, planningPlan, same, type StatusEntry } from "./planning.ts";
 
-// The status board (docs/prd.md › Screens, roadmap 05): columns by Project status, moved by
-// keyboard or drag/drop through the optimistic write queue. Pure: the screen only renders what
-// these functions return.
+// The status board (docs/prd.md › Screens, roadmap 05): a column per status the repositories in
+// view offer, moved by keyboard or drag and drop. Pure: the screen only renders what these
+// functions return. What a status means and what a repository offers is planning.ts's.
 
 /** Fixed card height and vertical gap in px, for per-column virtualization. */
 export const BOARD_CARD_HEIGHT = 104;
@@ -27,19 +14,18 @@ export const BOARD_CARD_STRIDE = BOARD_CARD_HEIGHT + BOARD_CARD_GAP;
 
 /** One column of the status board. */
 export interface BoardColumn {
-  /** Column heading ("Backlog", "Todo", ..., "No status", "Closed"). */
+  /** Column heading ("Backlog", "In progress", ..., "No status", "Closed"). */
   name: string;
-  /**
-   * Target Status value when dropping/moving here: a status name sets that option, `null` clears
-   * status (`No status`), and `undefined` marks a non-droppable column (`Closed`).
-   */
-  targetStatus: string | null | undefined;
+  /** The status a drop sets: its name. */
+  status: string;
   /** Whether cards can be dropped or keyboard-moved into this column. */
   droppable: boolean;
-  /** Status icon tone. */
+  /** Why a drop here is refused, said in a note; `null` for a column that takes drops. */
+  refusal: string | null;
+  /** The status's category; `null` for No status and Closed. */
+  category: StatusCategoryView | null;
+  /** Status icon tone, from the category. */
   tone: StatusTone;
-  /** Semantic meaning from the Project's status option, when known. */
-  meaning: StatusMeaningView | null;
   /** Issues in this column, most recently updated first (same order as the list). */
   items: ListIssue[];
 }
@@ -50,34 +36,11 @@ export interface BoardLocation {
 }
 
 export type BoardMovePlan =
-  | { kind: "move"; updates: ResolvedBulkChange[]; unchanged: number; skipped: number; targetName: string }
+  | { kind: "move"; issueIds: string[]; name: string; skipped: number }
   | { kind: "noop" }
   | { kind: "invalid"; reason: string };
 
-const MEANING_TONE: Record<StatusMeaningView, StatusTone> = {
-  Backlog: "backlog",
-  Todo: "todo",
-  InProgress: "in-progress",
-  Done: "done",
-  Canceled: "canceled",
-};
-
-const FALLBACK_ORDER: readonly RegExp[] = [
-  /^(backlog|icebox|triage)$/,
-  /^(todo|to do|ready|planned|next)$/,
-  /^(in progress|doing|started|wip)$/,
-  /^(in review|review|blocked)$/,
-  /^(done|completed|closed|shipped)$/,
-  /^(canceled|cancelled|won'?t do|duplicate)$/,
-];
-
 const KEY_ORDER = new Intl.Collator("en", { numeric: true });
-
-function fallbackRank(name: string): number {
-  const n = name.trim().toLowerCase();
-  const at = FALLBACK_ORDER.findIndex((re) => re.test(n));
-  return at === -1 ? FALLBACK_ORDER.length : at;
-}
 
 function sortItems(items: ListIssue[]): ListIssue[] {
   return items.sort(
@@ -87,96 +50,34 @@ function sortItems(items: ListIssue[]): ListIssue[] {
   );
 }
 
+/** Why a column that never takes a drop refuses it. */
+function refusalOf(entry: StatusEntry): string | null {
+  if (entry.name === NO_STATUS) return "A status cannot be cleared. Drop the issue on the status it should have.";
+  if (entry.name === CLOSED) return "Closed has no status of its own. Drop the issue on Done or Not planned.";
+  if (entry.category === "Duplicate") return "Duplicate needs the other issue: set it on GitHub.";
+  return null;
+}
+
 /**
- * Builds the board columns in Project status order, keeping empty Project status columns so users
- * can drag or move issues into them. Extra statuses from issues follow in usual order, then
- * `No status` (droppable) and `Closed` (non-droppable) when present.
+ * The columns, in the order of `entries` (`statusEntries`): a column per status the repositories
+ * in view offer, empty ones included so cards can be moved into them; Duplicate, No status and
+ * Closed only when an issue has them, and none of the three takes a drop.
  */
-export function buildColumns(issues: readonly ListIssue[], projects: readonly Project[] = []): BoardColumn[] {
-  const byKey = new Map<string, BoardColumn>();
-  const projectOrder: BoardColumn[] = [];
-
-  for (const project of projects) {
-    for (const option of project.status_options) {
-      const key = option.name.trim().toLowerCase();
-      if (byKey.has(key)) continue;
-      const col: BoardColumn = {
-        name: option.name,
-        targetStatus: option.name,
-        droppable: true,
-        tone: MEANING_TONE[option.meaning],
-        meaning: option.meaning,
-        items: [],
-      };
-      byKey.set(key, col);
-      projectOrder.push(col);
-    }
-  }
-
-  const extras = new Map<string, BoardColumn>();
-  let noStatus: BoardColumn | null = null;
-  let closed: BoardColumn | null = null;
-
-  for (const item of issues) {
-    const group = groupOf(item);
-    if (group === NO_STATUS) {
-      if (noStatus === null) {
-        noStatus = {
-          name: NO_STATUS,
-          targetStatus: null,
-          droppable: true,
-          tone: statusTone(NO_STATUS),
-          meaning: null,
-          items: [],
-        };
-      }
-      noStatus.items.push(item);
-      continue;
-    }
-    if (group === CLOSED) {
-      if (closed === null) {
-        closed = {
-          name: CLOSED,
-          targetStatus: undefined,
-          droppable: false,
-          tone: statusTone(CLOSED),
-          meaning: null,
-          items: [],
-        };
-      }
-      closed.items.push(item);
-      continue;
-    }
-    const key = group.trim().toLowerCase();
-    const known = byKey.get(key);
-    if (known) {
-      known.items.push(item);
-      continue;
-    }
-    let extra = extras.get(key);
-    if (!extra) {
-      extra = {
-        name: group,
-        targetStatus: group,
-        droppable: true,
-        tone: statusTone(group),
-        meaning: null,
-        items: [],
-      };
-      extras.set(key, extra);
-    }
-    extra.items.push(item);
-  }
-
-  const extraOrder = [...extras.values()].sort(
-    (a, b) => fallbackRank(a.name) - fallbackRank(b.name) || a.name.localeCompare(b.name),
-  );
-  const columns: BoardColumn[] = [
-    ...projectOrder,
-    ...extraOrder,
-    ...(noStatus ? [noStatus] : []),
-    ...(closed ? [closed] : []),
-  ];
+export function buildColumns(issues: readonly ListIssue[], entries: readonly StatusEntry[]): BoardColumn[] {
+  const columns = entries.map((entry): BoardColumn => {
+    const refusal = refusalOf(entry);
+    return {
+      name: entry.name,
+      status: entry.name,
+      droppable: refusal === null,
+      refusal,
+      category: entry.category,
+      tone: entryTone(entry),
+      items: [],
+    };
+  });
+  const byKey = new Map(columns.map((c) => [c.name.trim().toLowerCase(), c]));
+  for (const item of issues) byKey.get(listGroup(item).trim().toLowerCase())?.items.push(item);
   for (const col of columns) sortItems(col.items);
   return columns;
 }
@@ -247,56 +148,41 @@ export function adjacentMoveTarget(
 }
 
 /**
- * Validates and resolves moving `keys` to `column` under `projectOrder`, ensuring every write
- * uses an optionId that belongs to the issue's own Project and rejecting invalid drops cleanly.
+ * Validates and resolves moving `keys` to `column`: the issues that are not there yet, or why
+ * the move is refused. Dropping on Done or Not planned closes, on an open status reopens: the
+ * engine does it with the status. A selection across repositories is one change, so every
+ * repository must offer the status (the engine is all or nothing).
  */
 export function planBoardMove(
   store: Store,
   keys: readonly string[],
-  column: Pick<BoardColumn, "name" | "targetStatus" | "droppable" | "meaning">,
-  projectOrder: readonly string[],
+  column: Pick<BoardColumn, "name" | "status" | "droppable" | "refusal">,
 ): BoardMovePlan {
-  if (!column.droppable || column.targetStatus === undefined) {
-    return { kind: "invalid", reason: `Cannot move issues into ${column.name}. Use ${keyText("list.toggleState")} to close.` };
-  }
+  if (!column.droppable) return { kind: "invalid", reason: column.refusal ?? `Cannot move issues into ${column.name}.` };
   if (keys.length === 0) return { kind: "noop" };
-
-  const plan = bulkEditPlan(store, keys, "Status", projectOrder);
+  const plan = planningPlan(store, keys, "Status");
   if (plan.kind === "note") return { kind: "invalid", reason: plan.text };
-
-  const choice: FieldChoice =
-    column.targetStatus === null
-      ? { id: null, name: NO_STATUS, tone: statusTone(NO_STATUS), level: null, meaning: null, priorityLevel: null }
-      : (plan.target.choices.find(
-          (c) => c.id !== null && c.name.trim().toLowerCase() === column.targetStatus?.trim().toLowerCase(),
-        ) ?? {
-          id: column.targetStatus,
-          name: column.targetStatus,
-          tone: null,
-          level: null,
-          meaning: column.meaning,
-          priorityLevel: null,
-        });
-
-  const { updates, unchanged, skipped } = resolveBulkChoice(plan.target, choice);
-  if (updates.length === 0) {
-    if (unchanged > 0 && skipped === 0) return { kind: "noop" };
-    return {
-      kind: "invalid",
-      reason: `Cannot move to ${column.name}: no matching status option in the issue's Project.`,
-    };
+  const { target } = plan;
+  if (target.empty !== null) return { kind: "invalid", reason: target.empty };
+  const wanted = target.choices.find((c) => c.id !== null && same(c.id, column.status));
+  if (wanted === undefined || wanted.disabled) {
+    return { kind: "invalid", reason: wanted?.reason ?? `Cannot move to ${column.name}: no repository of the selection offers it.` };
   }
-  return { kind: "move", updates, unchanged, skipped, targetName: column.name };
+  const issueIds = target.issueIds.filter((id) => {
+    const status = store.issues.get(id)?.planning.status;
+    return status === null || status === undefined || !same(status.name, wanted.name);
+  });
+  if (issueIds.length === 0) return { kind: "noop" };
+  return { kind: "move", issueIds, name: wanted.name, skipped: target.skipped };
 }
 
 /** Whether dropping `keys` on `column` is valid, a same-column no-op, or invalid. */
 export function dropDisposition(
   store: Store,
   keys: readonly string[],
-  column: Pick<BoardColumn, "name" | "targetStatus" | "droppable" | "meaning">,
-  projectOrder: readonly string[],
+  column: Pick<BoardColumn, "name" | "status" | "droppable" | "refusal">,
 ): "valid" | "noop" | "invalid" {
-  const plan = planBoardMove(store, keys, column, projectOrder);
+  const plan = planBoardMove(store, keys, column);
   if (plan.kind === "move") return "valid";
   return plan.kind;
 }

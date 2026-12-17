@@ -25,7 +25,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Action, ActionError, Flow, Mutation, Outcome, Sending, Sent, after_write, backoff, classify,
+    ActionError, Flow, Mutation, Outcome, Sending, Sent, after_write, backoff, classify,
     classify_idempotent, retry, spend, to_payload,
 };
 use crate::clock::Timestamp;
@@ -108,11 +108,28 @@ impl Mutation {
     }
 }
 
+/// What the user can do to a comment: the part of [`super::Action`] this module proposes, so an action
+/// of another domain never edits it.
+pub(crate) enum CommentAction {
+    Post {
+        issue_id: String,
+        local_id: String,
+        body: String,
+    },
+    Edit {
+        comment_id: String,
+        body: String,
+    },
+    Delete {
+        comment_id: String,
+    },
+}
+
 /// Queues a comment action (ADR-0008 decision 1: no network) and says which comment now shows
 /// something else. `now` dates a post.
 pub(crate) fn propose(
     storage: &Storage,
-    action: Action,
+    action: CommentAction,
     now: Timestamp,
 ) -> Result<Changed, ActionError> {
     let viewer = local::viewer_login(&storage.state)?.ok_or(ActionError::ViewerUnknown)?;
@@ -120,7 +137,7 @@ pub(crate) fn propose(
     let entries = write_queue::entries(&storage.state)?;
     let parsed = replica::overlay::parse(&entries);
     match action {
-        Action::PostComment {
+        CommentAction::Post {
             issue_id,
             local_id,
             body,
@@ -164,7 +181,7 @@ pub(crate) fn propose(
             })?;
             Ok(comments_changed(local_id))
         }
-        Action::EditComment { comment_id, body } => {
+        CommentAction::Edit { comment_id, body } => {
             if body.trim().is_empty() {
                 return Err(ActionError::EmptyComment);
             }
@@ -188,7 +205,7 @@ pub(crate) fn propose(
             )?;
             Ok(comments_changed(comment_id))
         }
-        Action::DeleteComment { comment_id } => {
+        CommentAction::Delete { comment_id } => {
             let Some((comment, _)) = own_comment(storage, &parsed, &comment_id, &viewer)? else {
                 return Ok(Changed::default());
             };
@@ -203,34 +220,6 @@ pub(crate) fn propose(
             )?;
             Ok(comments_changed(comment_id))
         }
-        Action::SetField { .. }
-        | Action::EditIssue { .. }
-        | Action::SetIssueState { .. }
-        | Action::ChangeIssueLabels { .. }
-        | Action::ChangeIssueAssignees { .. }
-        | Action::CreateIssue { .. }
-        | Action::CreateProject { .. }
-        | Action::AddProjectField { .. }
-        | Action::DiscardCreate { .. }
-        | Action::MarkInboxRead { .. }
-        | Action::MarkInboxDone { .. }
-        | Action::SnoozeInbox { .. }
-        | Action::UnsnoozeInbox { .. }
-        | Action::MuteInbox { .. }
-        | Action::UnmuteInbox { .. }
-        | Action::CreateReleaseDraft { .. }
-        | Action::EditReleaseDraft { .. }
-        | Action::PublishRelease { .. }
-        | Action::DiscardReleaseDraft { .. }
-        | Action::PostPrComment { .. }
-        | Action::SubmitPrReview { .. }
-        | Action::SetPrDraft { .. }
-        | Action::RetryFailedCheck { .. }
-        | Action::MergePr { .. }
-        | Action::DeletePrBranch { .. }
-        | Action::RequestPrReviewer { .. }
-        | Action::SetProjectReadme { .. }
-        | Action::LinkRepository { .. } => Ok(Changed::default()),
     }
 }
 

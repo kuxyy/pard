@@ -84,7 +84,6 @@ async fn setup() -> (Engine, Arc<FakeGithub>, Arc<FakeClock>, tempfile::TempDir)
     engine
         .set_sources(Sources {
             repos: vec![repo()],
-            projects: vec![],
         })
         .await
         .unwrap();
@@ -214,7 +213,7 @@ async fn failed_check_detected_with_unchanged_pr_timestamp_within_60s_and_fetche
 
     let detail = engine.pr_detail("PR_10").await.unwrap().unwrap();
     assert_eq!(detail.summary.check_rollup, CheckRollupState::Failure);
-    assert_eq!(pr_group(&detail.summary), Some(PrGroup::FailingChecks));
+    assert_eq!(pr_group(&detail.summary), Some(PrGroup::ChecksFailed));
     assert_eq!(detail.checks.len(), 2);
 
     let ci_check = detail
@@ -418,9 +417,15 @@ async fn multiple_issue_links_join_to_current_pr_summaries() {
     github.put_pr(pr2);
     engine.advance(Attention::Focused).await;
 
-    let linked_i1 = engine.linked_prs("I_1").unwrap();
+    let linked = |issue: &str| -> Vec<_> {
+        let issue = issue.to_string();
+        let mut prs = engine.snapshot().unwrap().pull_requests;
+        prs.retain(|pr| pr.closing_issue_ids.contains(&issue));
+        prs
+    };
+    let linked_i1 = linked("I_1");
     assert_eq!(linked_i1.len(), 2);
-    let linked_i2 = engine.linked_prs("I_2").unwrap();
+    let linked_i2 = linked("I_2");
     assert_eq!(linked_i2.len(), 1);
     assert_eq!(linked_i2[0].node_id, "PR_30");
     assert_eq!(linked_i2[0].check_rollup, CheckRollupState::Failure);
@@ -453,9 +458,13 @@ async fn shared_run_gets_one_retry_and_keeps_previous_result_until_reader_observ
 
     engine.advance(Attention::Focused).await;
     assert_eq!(
-        github.rerun_actions_calls(),
-        vec![(repo(), 900)],
-        "shared run must get exactly one retry"
+        github.actions_reruns(),
+        vec![engine::github::RerunWorkflowCall {
+            repo: repo(),
+            run_id: 900,
+            failed_only: true,
+        }],
+        "shared run must get exactly one retry of its failed jobs"
     );
     // Previous check rollup remains Failure until a Reader observes a change.
     let snap = engine.snapshot().unwrap();
@@ -783,13 +792,7 @@ async fn simulated_day_10_repos_with_prs_and_checks_stays_under_30_percent() {
     )
     .unwrap();
     engine.viewer().await.unwrap();
-    engine
-        .set_sources(Sources {
-            repos,
-            projects: vec![],
-        })
-        .await
-        .unwrap();
+    engine.set_sources(Sources { repos }).await.unwrap();
     engine.set_known_agents(vec!["codex-bot".into()]).await;
 
     let day_end = START.0 + 24 * 60 * 60_000;
@@ -1136,7 +1139,7 @@ async fn a_lost_answer_to_a_review_retry_or_merge_is_unknown_and_not_sent_again(
             event: ReviewEvent::Approve,
             body: "Ship it".into(),
         }),
-        ("rerun_failed_actions_jobs", |pr| Action::RetryFailedCheck {
+        ("rerun_workflow_run", |pr| Action::RetryFailedCheck {
             pr_id: pr.node_id.clone(),
             head_oid: pr.head_oid.clone(),
             target: RetryCheckTarget::ActionsRun { run_id: 901 },

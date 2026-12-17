@@ -3,12 +3,10 @@ import { answer, byArg, calls, deferred, emit, failure, mockIpc, settle, tokenRg
 import { pickOption } from "./select.ts";
 import { expectHint } from "./tooltip.ts";
 
-const SOURCES = { repos: ["kuxyy/pard"], projects: [] };
+const SOURCES = { repos: ["kuxyy/pard"] };
 
 const SNAPSHOT = {
   issues: [],
-  project_items: [],
-  projects: [],
   comments: [],
   releases: [
     {

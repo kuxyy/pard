@@ -45,9 +45,11 @@ interface Props {
   store: Store;
   /** A release to select, as an Inbox row opened it; a new object selects it again. */
   focus?: ReleaseFocus | null;
+  /** A dialog over the page holds the keys. */
+  keysOff: boolean;
 }
 
-export function Releases({ repos, store, focus = null }: Props) {
+export function Releases({ repos, store, focus = null, keysOff }: Props) {
   const [selectedRepo, setSelectedRepo] = useState<string>(focus?.repo ?? repos[0] ?? "");
   const activeRepo = repos.includes(selectedRepo) ? selectedRepo : (repos[0] ?? "");
 
@@ -475,6 +477,7 @@ export function Releases({ repos, store, focus = null }: Props) {
   // Keyboard shortcuts on the Releases screen (never fire while typing in a field).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (keysOff) return;
       if (pressed(e, "dialog.cancel")) {
         if (notesState !== null && !previewDismissed) {
           e.preventDefault();
@@ -521,6 +524,7 @@ export function Releases({ repos, store, focus = null }: Props) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    keysOff,
     rows.length,
     selectedRow,
     form,
@@ -611,7 +615,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                           <span className="release-row-title branch" {...trigger}>{row.tag.name}</span>
                         )}
                       </Tooltip>
-                      <span className="pill release-badge">Tag only</span>
+                      <span className="pill release-badge"><span className="pill-text">Tag only</span></span>
                     </div>
                     <div className="release-row-meta">
                       <span className="sha">{row.tag.commit_oid.slice(0, 7)}</span>
@@ -641,7 +645,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                         </span>
                       )}
                     </Tooltip>
-                    <span className={`pill dotted release-badge ${badge.tone}`}>{badge.label}</span>
+                    <span className={`pill dotted release-badge ${badge.tone}`}><span className="pill-text">{badge.label}</span></span>
                   </div>
                   <div className="release-row-meta">
                     <TagName tag={row.release.tag_name} />
@@ -669,7 +673,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                 </h3>
                 {activeDraftRelease && (
                   <span className={`pill dotted release-badge ${releaseBadge(activeDraftRelease).tone}`}>
-                    {releaseBadge(activeDraftRelease).label}
+                    <span className="pill-text">{releaseBadge(activeDraftRelease).label}</span>
                   </span>
                 )}
               </div>
@@ -967,7 +971,7 @@ export function Releases({ repos, store, focus = null }: Props) {
                     </div>
                     <div className="release-header-actions">
                       <span className={`pill dotted release-badge ${releaseBadge(selectedRow.release).tone}`}>
-                        {releaseBadge(selectedRow.release).label}
+                        <span className="pill-text">{releaseBadge(selectedRow.release).label}</span>
                       </span>
                       {selectedRow.release.draft && (
                         <>
@@ -1145,11 +1149,13 @@ export function Releases({ repos, store, focus = null }: Props) {
                               <span className="id">#{cand.number}</span> {cand.title}
                             </span>
                             <span className="pill release-badge">
-                              {cand.kind === "pull_request"
-                                ? cand.merged
-                                  ? "Merged PR"
-                                  : "Unmerged PR"
-                                : cand.state}
+                              <span className="pill-text">
+                                {cand.kind === "pull_request"
+                                  ? cand.merged
+                                    ? "Merged PR"
+                                    : "Unmerged PR"
+                                  : cand.state}
+                              </span>
                             </span>
                           </li>
                         ))}

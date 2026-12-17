@@ -1,14 +1,12 @@
 //! Proof against the real GitHub, read-only: the real adapter's `viewer`, `list_issues`,
-//! `list_issue_links` and `list_project_items` (on the test Project).
+//! and `list_issue_links_batch`.
 //! Not part of the test suite (AGENTS.md › Tests).
 //!
 //! Run: PARD_TOKEN=<a token with the repo scope> cargo run -p engine --example read_issues
 //! For a quick check, `gh auth token` gives one.
 
 use engine::github::real::RealGithub;
-use engine::github::{
-    Conditional, Github, GithubError, IssuesQuery, LinksQuery, ProjectItemsQuery,
-};
+use engine::github::{Conditional, Github, GithubError, IssuesQuery, LinksBatchItem};
 use engine::model::RepoRef;
 
 #[tokio::main(flavor = "current_thread")]
@@ -21,15 +19,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let available = github.list_available(None).await?;
     println!(
-        "available: {} repositories on the first page (next page: {}), projects {:?}, cost {:?}",
+        "available: {} repositories on the first page (next page: {}), cost {:?}",
         available.value.repos.len(),
         available.value.end_cursor.is_some(),
-        available
-            .value
-            .projects
-            .iter()
-            .map(|p| format!("{}/{}", p.owner, p.title))
-            .collect::<Vec<_>>(),
         available.usage
     );
 
@@ -67,74 +59,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         again.usage
     );
 
+    // One aliased query for a real repository and one that does not exist: the missing one
+    // fails alone, and the other still answers.
+    let batch = |repo: RepoRef| LinksBatchItem {
+        repo,
+        first: 100,
+        after: None,
+    };
     let links = github
-        .list_issue_links(LinksQuery {
-            repo: repo.clone(),
-            after: None,
-        })
-        .await?;
-    for issue in &links.value.issues {
-        println!(
-            "links of {}: sub-issues {:?}, blocked by {:?}",
-            issue.node_id, issue.sub_issues, issue.blocked_by
-        );
-    }
-    println!(
-        "links page: next {}, cost {:?}",
-        links.value.end_cursor.is_some(),
-        links.usage
-    );
-    let missing_links = github
-        .list_issue_links(LinksQuery {
-            repo: RepoRef {
+        .list_issue_links_batch(vec![
+            batch(repo.clone()),
+            batch(RepoRef {
                 owner: "kuxyy".into(),
                 name: "no-such-repository-here".into(),
-            },
-            after: None,
-        })
-        .await;
-    println!("missing repository, links: {:?}", missing_links.err());
-
-    let project_id =
-        std::env::var("PARD_TEST_PROJECT_ID").map_err(|_| "set PARD_TEST_PROJECT_ID")?;
-    let project = |day: Option<&str>, etag: Option<String>| ProjectItemsQuery {
-        project_id: project_id.clone(),
-        updated_since_day: day.map(str::to_string),
-        after: None,
-        etag,
-    };
-    let items = github.list_project_items(project(None, None)).await?;
-    let Conditional::Modified { value, etag } = items.value else {
-        return Err("the first Project read answered 304".into());
-    };
-    for item in &value.items {
-        println!(
-            "item {} of {:?}, updated {}: {:?}",
-            item.node_id, item.content_id, item.updated_at, item.fields
-        );
-    }
-    println!(
-        "items page: next {}, ETag {}, cost {:?} (includes finding the Project)",
-        value.end_cursor.is_some(),
-        etag.is_some(),
-        items.usage
-    );
-    let again = github.list_project_items(project(None, etag)).await?;
-    println!(
-        "same Project read with the ETag: {}, cost {:?}",
-        if again.value == Conditional::NotModified {
-            "304"
-        } else {
-            "200"
-        },
-        again.usage
-    );
-    let future = github
-        .list_project_items(project(Some("2099-01-01"), None))
+            }),
+        ])
         .await?;
-    if let Conditional::Modified { value, .. } = future.value {
-        println!("items updated since 2099-01-01: {}", value.items.len());
+    for (asked, answer) in &links.value {
+        match answer {
+            Ok(page) => {
+                for issue in &page.issues {
+                    println!(
+                        "links of {}: sub-issues {:?}, blocked by {:?}",
+                        issue.node_id, issue.sub_issues, issue.blocked_by
+                    );
+                }
+                println!(
+                    "links page of {}: next {}",
+                    asked.full_name(),
+                    page.end_cursor.is_some()
+                );
+            }
+            Err(error) => println!("missing repository, links: {error:?}"),
+        }
     }
+    println!("links batch cost {:?}", links.usage);
 
     let missing = github
         .list_issues(IssuesQuery {

@@ -24,14 +24,21 @@ use super::model::{
 use super::storage;
 use crate::clock::Timestamp;
 use crate::db::Storage;
-use crate::github::{Conditional, Github, RunJobsQuery, Usage, WorkflowRunsQuery, WorkflowsQuery};
+use crate::github::{
+    Conditional, Github, GithubError, RateResource, RunJobsQuery, Usage, WorkflowRunsQuery,
+    WorkflowsQuery,
+};
 use crate::model::RepoRef;
 use crate::replica::{self, Changed, Cursor};
-use crate::sync::{OnPage, Read, SoFar, SyncError};
+use crate::sync::budget::{Holds, rate_limit_wait};
+use crate::sync::{Fulfilled, OnPage, Read, SoFar, SyncError};
 
 pub(crate) const READER_WORKFLOWS: &str = "actions_workflows";
 pub(crate) const READER_RUNS: &str = "actions_runs";
 pub(crate) const READER_RUNS_IN_PROGRESS: &str = "actions_runs_in_progress";
+/// Every on-demand Actions read is REST: jobs, the log's redirect and the workflow file.
+const SPENDS: [RateResource; 1] = [RateResource::Rest];
+
 const READER_RUNS_QUEUED: &str = "actions_runs_queued";
 /// One run attempt's jobs, scoped `owner/name:run_id:attempt`: its page-1 ETag.
 pub(crate) const READER_RUN_JOBS: &str = "actions_run_jobs";
@@ -731,8 +738,9 @@ impl ActionsDemandHub {
     /// Executes every pending on-demand Actions read inside `Engine::advance`.
     /// Discards late results if the demand revision was superseded while in flight.
     ///
-    /// While `held_until` says the Budget holds REST reads, nothing goes to the network: the
-    /// demands stay pending (and their targets `Loading`) for a later `advance`.
+    /// While `holds` says REST is held, nothing goes to the network: the demands stay pending
+    /// (and their targets `Loading`) for a later `advance`. A read that answers a rate limit
+    /// waits the same way: its demand is put back, and so are the ones after it.
     ///
     /// Every demand that finishes reports its target as changed (`actions_runs` for run detail
     /// and log tails, `actions_workflows` for dispatch schemas), whether it found jobs, none,
@@ -742,12 +750,16 @@ impl ActionsDemandHub {
         github: &dyn Github,
         storage: &Storage,
         now: Timestamp,
-        held_until: Option<Timestamp>,
-    ) -> (Usage, Changed) {
+        holds: &Holds,
+    ) -> Fulfilled {
         let mut usage = Usage::NONE;
         let mut changed = Changed::default();
-        if held_until.is_some_and(|until| until > now) {
-            return (usage, changed);
+        let mut limited = Holds::default();
+        if let Some(until) = holds.of(&SPENDS) {
+            return Fulfilled {
+                wake: self.has_pending().then_some(until),
+                ..Fulfilled::default()
+            };
         }
 
         // 1. Run detail jobs demands
@@ -759,6 +771,13 @@ impl ActionsDemandHub {
             .into_values()
             .collect();
         for demand in run_demands {
+            let key = (demand.repo.clone(), demand.run_id, demand.attempt);
+            if limited.of(&SPENDS).is_some() {
+                self.put_back(|inner| {
+                    inner.pending_run_detail.entry(key).or_insert(demand);
+                });
+                continue;
+            }
             let (spent, read) = read_run_jobs(
                 github,
                 storage,
@@ -770,7 +789,20 @@ impl ActionsDemandHub {
             .await;
             usage = usage.plus(spent);
 
-            let key = (demand.repo.clone(), demand.run_id, demand.attempt);
+            if let Err(SyncError::Github(GithubError::RateLimited {
+                retry_after_secs,
+                reset_at,
+            })) = &read
+            {
+                limited.hold(
+                    RateResource::Rest,
+                    rate_limit_wait(now, *retry_after_secs, *reset_at),
+                );
+                self.put_back(|inner| {
+                    inner.pending_run_detail.entry(key).or_insert(demand);
+                });
+                continue;
+            }
             // Discard if superseded by a newer demand for the same run attempt.
             let superseded = self.inner.lock().ok().is_some_and(|inner| {
                 inner
@@ -834,6 +866,13 @@ impl ActionsDemandHub {
             .into_values()
             .collect();
         for demand in log_demands {
+            if limited.of(&SPENDS).is_some() {
+                let key = (demand.repo.clone(), demand.job_id);
+                self.put_back(|inner| {
+                    inner.pending_log_tail.entry(key).or_insert(demand);
+                });
+                continue;
+            }
             let job = storage::read_job(
                 &storage.cache_reader,
                 &demand.repo,
@@ -877,6 +916,17 @@ impl ActionsDemandHub {
             .into_values()
             .collect();
         for demand in schema_demands {
+            let key = (
+                demand.repo.clone(),
+                demand.workflow_id,
+                demand.git_ref.clone(),
+            );
+            if limited.of(&SPENDS).is_some() {
+                self.put_back(|inner| {
+                    inner.pending_dispatch_schema.entry(key).or_insert(demand);
+                });
+                continue;
+            }
             let workflow =
                 storage::read_workflow(&storage.cache_reader, &demand.repo, demand.workflow_id)
                     .ok()
@@ -904,6 +954,19 @@ impl ActionsDemandHub {
                             );
                             Ok(schema)
                         }
+                        Err(GithubError::RateLimited {
+                            retry_after_secs,
+                            reset_at,
+                        }) => {
+                            limited.hold(
+                                RateResource::Rest,
+                                rate_limit_wait(now, retry_after_secs, reset_at),
+                            );
+                            self.put_back(|inner| {
+                                inner.pending_dispatch_schema.entry(key).or_insert(demand);
+                            });
+                            continue;
+                        }
                         Err(err) => Err(err.to_string()),
                     }
                 }
@@ -914,7 +977,6 @@ impl ActionsDemandHub {
                 )),
             };
 
-            let key = (demand.repo.clone(), demand.workflow_id, demand.git_ref);
             let superseded = self.inner.lock().ok().is_some_and(|inner| {
                 inner
                     .pending_dispatch_schema
@@ -951,7 +1013,19 @@ impl ActionsDemandHub {
             ));
         }
 
-        (usage, changed)
+        Fulfilled {
+            usage,
+            changed,
+            wake: limited.of(&SPENDS).filter(|_| self.has_pending()),
+            limited,
+        }
+    }
+
+    /// Puts a demand back in the pending ones, after a rate limit.
+    fn put_back(&self, put: impl FnOnce(&mut DemandInner)) {
+        if let Ok(mut inner) = self.inner.lock() {
+            put(&mut inner);
+        }
     }
 }
 

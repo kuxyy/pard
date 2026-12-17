@@ -8,14 +8,14 @@ import {
   EMPTY_SNAPSHOT,
   emit,
   issueView,
-  itemView,
   manySnapshot,
+  milestoneView,
   mockIpc,
-  projectView,
+  PARD_PLANNING,
+  plannedView,
+  planningView,
   tokenRgb,
   snap,
-  openAllIssues,
-  ROADMAP,
 } from "./tauri-mock.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
@@ -25,20 +25,18 @@ const AVAILABLE = {
   projects: [{ id: "PVT_roadmap", title: "Roadmap", owner: "kuxyy", closed: false, repositories: [] }],
 };
 
-/** The chosen Projects as `sources` answers them: ids with the titles they were chosen with. */
-const chosen = (ids: string[]) => ids.map((id) => ({ id, title: id === "PVT_roadmap" ? "Roadmap" : "" }));
-
-/** Signed in with kuxyy/pard and the Projects given, with `snapshot` answering `snapshot`. */
-function withSnapshot(page: Page, snapshot: unknown, projects: string[] = ["PVT_roadmap"]) {
+/** Signed in with kuxyy/pard (and the repositories given), with `snapshot` answering `snapshot`. */
+function withSnapshot(page: Page, snapshot: unknown, repos: string[] = ["kuxyy/pard"], extra: Record<string, unknown> = {}) {
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: chosen(projects) },
+    sources: { repos },
     available_sources: AVAILABLE,
     set_sources: null,
     sign_out: null,
     snapshot,
     fetch: EMPTY_SNAPSHOT,
+    ...extra,
   });
 }
 
@@ -84,9 +82,10 @@ const RICH_BODY = [
 ].join("\n");
 
 const SMALL = {
+  ...EMPTY_SNAPSHOT,
   issues: [
     {
-      ...issueView(1, "Fix the sync loop"),
+      ...plannedView(1, "Fix the sync loop", { status: ["In progress", "Started"], priority: "P0", effort: "M", milestone: [1, "v1"] }),
       body: RICH_BODY,
       labels: [
         { name: "bug", color: "d73a4a" },
@@ -101,16 +100,12 @@ const SMALL = {
       sub_issues: ["I_2", "I_99"],
       blocked_by: ["I_3"],
     },
-    { ...issueView(2, "Write the list docs"), labels: [{ name: "docs", color: "0075ca" }], updated_at: "2026-12-07T00:00:00Z" },
-    { ...issueView(3, "Sync status bar"), updated_at: "2026-12-06T00:00:00Z" },
+    plannedView(2, "Write the list docs", { status: ["Todo", "Planned"], priority: "P2" }, { labels: [{ name: "docs", color: "0075ca" }], updated_at: "2026-12-07T00:00:00Z" }),
+    plannedView(3, "Sync status bar", { status: ["Todo", "Planned"], priority: "P1" }, { updated_at: "2026-12-06T00:00:00Z" }),
     { ...issueView(4, "Old idea"), state: "Closed" },
   ],
-  project_items: [
-    itemView(1, "PVT_roadmap", { Status: "In progress", Priority: "P0", Estimate: "3", Iteration: "Cycle 4" }),
-    itemView(2, "PVT_roadmap", { Status: "Todo", Priority: "P2" }),
-    itemView(3, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
-  ],
-  projects: [ROADMAP],
+  planning: [PARD_PLANNING],
+  milestones: [milestoneView("kuxyy/pard", 1, "v1", "2026-12-10")],
 };
 
 const issues = (page: Page) => page.getByRole("listbox", { name: "Issues" });
@@ -176,8 +171,8 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   const assignees = side.locator(".assignee");
   await expect(assignees.nth(0).locator("img.avatar")).toHaveAttribute("src", AVATAR);
   await expect(assignees.nth(1).locator(".avatar-initial")).toHaveText("K");
-  await expect(side).toContainText("Estimate3");
-  await expect(side).toContainText("IterationCycle 4");
+  await expect(side).toContainText("EstimateM");
+  await expect(side).toContainText("Milestonev1Dec 10 · overdue");
   await expect(side.getByLabel("Sub-issues")).toContainText("pard#2Write the list docs");
   await expect(side.getByLabel("Sub-issues")).toContainText("Not in the chosen sources");
   // Text people read is never in text/muted (below AA): the key hint and the notes.
@@ -194,10 +189,9 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   expect(await family("pard#3")).toBe(ui);
   await expect(side).toContainText("UpdatedDec 8, 2026");
   // The fields sit in titled sections on the page, not in a panel of their own.
-  // The Project's section is named by its real title, the one it was chosen with.
-  await expect(side.getByRole("heading", { level: 2 })).toHaveText(["Properties", "Roadmap", "Sub-issues", "Blocked by"]);
+  // The issue's own planning is in Properties: no section for a GitHub Project.
+  await expect(side.getByRole("heading", { level: 2 })).toHaveText(["Properties", "Sub-issues", "Blocked by"]);
   await expect(side.getByLabel("Properties")).toContainText("StatusIn progress");
-  await expect(side.getByLabel("Roadmap")).toContainText("Estimate3");
   await snap(page, "test-results/issue-detail.png");
   await d.locator(".detail-main").evaluate((el) => (el.scrollTop = el.scrollHeight));
   await snap(page, "test-results/issue-detail-bottom.png");
@@ -346,7 +340,7 @@ test("an open issue removed by a changed event goes back to the list", async ({ 
   await expect(issues(page)).toBeVisible();
   await expect(issues(page).locator('[data-key="kuxyy/pard#1"]')).toHaveCount(0);
   // It stays closed when the issue comes back.
-  await answer(page, "fetch", { issues: [SMALL.issues[0]], project_items: [], projects: [] });
+  await answer(page, "fetch", { issues: [SMALL.issues[0]] });
   await emit(page, "changed", { entity: "Issues", ids: ["I_1"] });
   await expect(issues(page).locator('[data-key="kuxyy/pard#1"]')).toHaveCount(1);
   await expect(detail(page)).toHaveCount(0);
@@ -357,33 +351,34 @@ test("an open issue removed by a changed event goes back to the list", async ({ 
   await page.keyboard.press("k");
   await page.keyboard.press("Enter");
   await expect(detailOf(page, "kuxyy/pard#3")).toBeVisible();
-  await answer(page, "fetch", { issues: [{ ...SMALL.issues[2], title: "Sync status bar, again" }], project_items: [], projects: [] });
+  await answer(page, "fetch", { issues: [{ ...SMALL.issues[2], title: "Sync status bar, again" }] });
   await emit(page, "changed", { entity: "Issues", ids: ["I_3"] });
   await expect(detailOf(page, "kuxyy/pard#3").getByRole("heading", { level: 1 })).toHaveText("Sync status bar, again");
 });
 
-test("the detail of an issue without a Project or description says so", async ({ page }) => {
-  await withSnapshot(page, { issues: [issueView(5, "Untriaged")], project_items: [], projects: [] }, []);
+test("the detail of an issue with nothing planned or described says so", async ({ page }) => {
+  await withSnapshot(page, { ...EMPTY_SNAPSHOT, issues: [issueView(5, "Untriaged")], planning: [PARD_PLANNING] });
   await page.goto("/");
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#5");
   await page.keyboard.press("Enter");
   const d = detailOf(page, "kuxyy/pard#5");
   await expect(d.getByLabel("Description")).toHaveText("No description.");
-  await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("StatusNo status");
-  await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("PriorityNo priority");
-  await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("LabelsNone");
-  await expect(d.getByRole("complementary", { name: "Fields" })).toContainText("AssigneesUnassigned");
+  const side = d.getByRole("complementary", { name: "Fields" });
+  // Four planning rows in their order, each an empty button saying None.
+  for (const field of ["Status", "Priority", "Estimate", "Milestone"]) {
+    await expect(side.locator(`[data-edit="${field}"]`)).toHaveText("None");
+  }
+  await expect(side).toContainText("LabelsNone");
+  await expect(side).toContainText("AssigneesUnassigned");
+  await expect(side.getByRole("heading", { level: 2 })).toHaveText(["Properties"]);
 });
 
-/**
- * Two chosen Projects with their own names: "teste marco 0" maps priority to Prioridade and the
- * cycle to Ciclo; Design System is second. Issue #7 is from acme/elsewhere, a repository not
- * chosen, and is in the Project.
- */
-const MAPPED = {
+/** An issue of a repository with its own statuses and priorities, and milestone. */
+const OTHER = {
+  ...EMPTY_SNAPSHOT,
   issues: [
     {
-      ...issueView(7, "Project-only issue"),
+      ...plannedView(7, "Elsewhere issue", { status: ["Revisão", "Started"], priority: "P1", effort: "S", milestone: [1, "Release"] }),
       node_id: "I_other_7",
       repo: "acme/elsewhere",
       body: "Created by an agent in **another** repository.",
@@ -391,74 +386,80 @@ const MAPPED = {
       assignees: [{ login: "octocat", avatar_url: "" }],
     },
   ],
-  project_items: [
-    {
-      ...itemView(7, "PVT_pt", { Status: "Revisão", Prioridade: "Alta", Ciclo: "Ciclo 2", Estimativa: "5" }),
-      content_id: "I_other_7",
-    },
-    { ...itemView(7, "PVT_ds", { Status: "Done", Priority: "P3" }), content_id: "I_other_7" },
-  ],
-  projects: [
-    projectView("PVT_pt", "teste marco 0", {
-      status: [
-        ["Revisão", "InProgress"],
-        ["Feito", "Done"],
-      ],
-      priorityName: "Prioridade",
-      priority: [
-        ["Urgente", "Urgent"],
-        ["Alta", "High"],
-        ["Média", "Medium"],
-        ["Baixa", "Low"],
-      ],
-      cycleName: "Ciclo",
-      cycles: ["Ciclo 1", "Ciclo 2"],
+  planning: [
+    planningView("acme/elsewhere", {
+      statuses: [["Revisão", "Started"], ["Feito", "Completed"]],
+      priority: ["P0", "P1"],
+      effort: ["S", "L"],
     }),
   ],
+  milestones: [milestoneView("acme/elsewhere", 1, "Release", "2999-01-01")],
 };
 
-test("an issue from a repository not chosen shows its mapped fields and each Project by its title", async ({ page }) => {
-  await mockIpc(page, {
-    app_info: APP_INFO,
-    auth_state: true,
-    // Only kuxyy/pard is chosen as a repository; the Design System's title is the one it was
-    // chosen with, since the store has not read it yet.
-    sources: {
-      repos: ["kuxyy/pard"],
-      projects: [
-        { id: "PVT_pt", title: "teste marco 0" },
-        { id: "PVT_ds", title: "Design System" },
-      ],
-    },
-    available_sources: AVAILABLE,
-    snapshot: MAPPED,
-    fetch: EMPTY_SNAPSHOT,
-  });
+test("an issue of another chosen repository shows its own options' values with the markers of their category and name", async ({ page }) => {
+  await withSnapshot(page, OTHER, ["kuxyy/pard", "acme/elsewhere"]);
   await page.goto("/");
-  await openAllIssues(page);
-  const row = issues(page).getByRole("option", { name: "acme/elsewhere#7 Project-only issue" });
-  await expect(row).toContainText("elsewhere#7");
+  await issues(page).focus();
   await expect(selected(page)).toHaveAttribute("data-key", "acme/elsewhere#7");
   await page.keyboard.press("Enter");
   const d = detailOf(page, "acme/elsewhere#7");
   await expect(d.locator(".detail-meta .state-badge")).toHaveText("Open");
   await expect(d.getByLabel("Description").locator("strong")).toHaveText("another");
-  const side = d.getByRole("complementary", { name: "Fields" });
-  const properties = side.getByLabel("Properties");
+  const properties = d.getByRole("complementary", { name: "Fields" }).getByLabel("Properties");
   await expect(properties).toContainText("StatusRevisão");
-  await expect(properties).toContainText("PriorityAlta");
-  await expect(properties).toContainText("CycleCiclo 2");
+  await expect(properties).toContainText("PriorityP1");
+  await expect(properties).toContainText("EstimateS");
+  await expect(properties).toContainText("MilestoneReleaseJan 1, 2999");
   await expect(properties).toContainText("AssigneesOoctocat");
   await expect(properties).toContainText("Labelsinfra");
-  // The icons follow the Project's option meaning and level, not the Portuguese names.
   await expect(properties.locator(".status-icon")).toHaveClass(/in-progress/);
   await expect(properties.locator(".priority-icon")).toHaveClass(/high/);
-  await expect(side.getByRole("heading", { level: 2 })).toHaveText(["Properties", "teste marco 0", "Design System"]);
-  // The mapped fields on top are not repeated in the first Project's section.
-  await expect(side.getByLabel("teste marco 0")).toHaveText(/Estimativa5$/);
-  await expect(side.getByLabel("Design System")).toContainText("PriorityP3");
-  await expect(side.getByLabel("Design System")).toContainText("StatusDone");
   await snap(page, "test-results/issue-detail-mapped.png");
+});
+
+test("the detail names the owner whose Priority field is off, once, with the settings link and Ctrl+R", async ({ page }) => {
+  // acme is an organisation (not the signed-in account); its repository has no Priority field.
+  await withSnapshot(
+    page,
+    { ...OTHER, planning: [planningView("acme/elsewhere", { statuses: [["Revisão", "Started"]], priority: null })] },
+    ["acme/elsewhere"],
+  );
+  await page.goto("/");
+  await issues(page).focus();
+  await page.keyboard.press("Enter");
+  const d = detailOf(page, "acme/elsewhere#7");
+  const link = d.getByRole("button", { name: "Turn on Priority for acme on GitHub" });
+  await expect(link).toBeVisible();
+  await expect(d.getByText("then press Ctrl+R")).toBeVisible();
+  await link.click();
+  expect((await calls(page, "open_on_github")).map((c) => c.args)).toEqual([
+    { url: "https://github.com/organizations/acme/settings/issue-fields" },
+  ]);
+  // The field arrives with the next read: the line goes, with nothing to dismiss.
+  await answer(page, "fetch", {
+    ...EMPTY_SNAPSHOT,
+    planning: [planningView("acme/elsewhere", { statuses: [["Revisão", "Started"]], priority: ["P0", "P1"] })],
+  });
+  await emit(page, "changed", { entity: "Planning", ids: ["acme/elsewhere"] });
+  await expect(link).toHaveCount(0);
+});
+
+test("for the signed-in account's own repository the hint opens the personal settings page", async ({ page }) => {
+  await withSnapshot(
+    page,
+    { ...SMALL, planning: [planningView("kuxyy/pard", { priority: null })] },
+  );
+  await page.goto("/");
+  await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
+  await page.keyboard.press("Enter");
+  const link = page.getByRole("button", { name: "Turn on Priority for kuxyy on GitHub" });
+  await link.click();
+  expect((await calls(page, "open_on_github")).map((c) => c.args)).toEqual([
+    { url: "https://github.com/settings/issue-fields" },
+  ]);
+  // The P menu says the same, in its own line.
+  await page.keyboard.press("p");
+  await expect(page.locator(".field-menu").getByRole("button", { name: "Turn on Priority for kuxyy on GitHub" })).toBeVisible();
 });
 
 const COMMENTED = {
