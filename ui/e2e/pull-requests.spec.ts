@@ -36,7 +36,7 @@ function prView(number: number, extra: Record<string, unknown> = {}) {
     requested_reviewers: [],
     check_rollup: "success",
     merge_eligibility: "mergeable",
-    group: "WaitingForReview",
+    group: "NeedsReview",
     closing_issue_ids: [] as string[],
     url: `https://github.com/kuxyy/pard/pull/${number}`,
     created_at: "2026-12-12T10:00:00Z",
@@ -121,7 +121,7 @@ test("G P lists PRs by group, filters by keyboard and opens and leaves one with 
     pull_requests: [
       prView(1, { author: ME, is_draft: true, group: "Draft", title: "Draft the inbox" }),
       prView(2, { title: "Fix the sync loop" }),
-      prView(3, { author: SOMEONE, check_rollup: "failure", group: "FailingChecks", title: "Tune the budget" }),
+      prView(3, { author: SOMEONE, check_rollup: "failure", group: "ChecksFailed", title: "Tune the budget" }),
       prView(4, { state: "merged", group: null, title: "Merged before" }),
     ],
   });
@@ -166,7 +166,7 @@ test("G P lists PRs by group, filters by keyboard and opens and leaves one with 
 });
 
 test("a failed step shows from the linked issue, for the PR's current head", async ({ page }) => {
-  const pr = prView(7, { closing_issue_ids: ["I_1"], check_rollup: "failure", group: "FailingChecks" });
+  const pr = prView(7, { closing_issue_ids: ["I_1"], check_rollup: "failure", group: "ChecksFailed" });
   await signedIn(page, { issues: [issueView(1, "Fix the sync loop")], pull_requests: [pr] }, {
     pr_checks: [failedCheck(pr.head_oid)],
   });
@@ -377,7 +377,7 @@ test("D makes a draft ready and back; back in the list the focus stays on that P
   await expect.poll(async () => (await calls(page, "set_pr_draft")).map((c) => c.args)).toEqual([
     { prId: "PR_3", isDraft: false },
   ]);
-  const ready = prView(3, { title: "Tune the budget", author: ME, is_draft: false, group: "WaitingForReview" });
+  const ready = prView(3, { title: "Tune the budget", author: ME, is_draft: false, group: "NeedsReview" });
   await answer(page, "fetch", { issues: [], project_items: [], projects: [], comments: [], pull_requests: [ready] });
   await emit(page, "changed", { entity: "PullRequests", ids: ["PR_3"] });
   await expect(prDetail(page, 3).getByRole("button", { name: /Convert to draft/ })).toBeVisible();
@@ -477,7 +477,7 @@ test("a comment the engine did not take stays in the box with the reason", async
 });
 
 test("re-running a failed check asks for its run at the head shown; an external status cannot be re-run", async ({ page }) => {
-  const pr = prView(13, { check_rollup: "failure", group: "FailingChecks" });
+  const pr = prView(13, { check_rollup: "failure", group: "ChecksFailed" });
   const external = {
     ...failedCheck(pr.head_oid),
     context_key: "status:vercel",
@@ -865,7 +865,7 @@ test("merged pull requests are purple and closed ones red, in the list and the b
 });
 
 test("the checks rollup opens a searchable popover: re-run failing, groups, provider / name and duration, Esc and outside click", async ({ page }) => {
-  const pr = prView(66, { check_rollup: "failure", group: "FailingChecks" });
+  const pr = prView(66, { check_rollup: "failure", group: "ChecksFailed" });
   const failed = { ...failedCheck(pr.head_oid), started_at: "2026-12-12T11:21:35Z", completed_at: "2026-12-12T11:30:00Z" };
   const lint = {
     ...failedCheck(pr.head_oid),

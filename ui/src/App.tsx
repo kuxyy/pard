@@ -204,9 +204,9 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       active = false;
     };
   }, [signedIn]);
-  const openPrFromIssue = useCallback((key: string) => {
+  const openPrFromIssue = useCallback((key: string, checks = false) => {
     setPrs(true);
-    setPrChecks(false);
+    setPrChecks(checks);
     setOpenPr(key);
   }, []);
   const openIssueFromPr = useCallback(

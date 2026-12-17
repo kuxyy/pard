@@ -397,7 +397,7 @@ function prView(number: number, extra: Record<string, unknown> = {}) {
     requested_reviewers: [],
     check_rollup: "success",
     merge_eligibility: "mergeable",
-    group: "WaitingForReview",
+    group: "NeedsReview",
     closing_issue_ids: [] as string[],
     url: `https://github.com/kuxyy/pard/pull/${number}`,
     created_at: "2026-12-08T10:00:00Z",

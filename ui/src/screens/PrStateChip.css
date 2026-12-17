@@ -1,0 +1,34 @@
+/* The chip is a `.pill` (base.css): outlined and neutral, its word in text/secondary. The color is
+   only in the icon. It keeps its whole label; whatever sits beside it gives way first. */
+.pill.pr-state-chip {
+  flex: none;
+  max-width: none;
+  font-family: var(--font-ui);
+  font-size: var(--type-meta-size);
+  cursor: pointer;
+}
+
+span.pill.pr-state-chip {
+  cursor: default;
+}
+
+.pr-state-chip .pr-state-glyph {
+  flex: none;
+}
+
+.pr-state-glyph.failure {
+  color: var(--check-failure);
+}
+
+.pr-state-glyph.queued {
+  color: var(--check-queued);
+}
+
+.pr-state-glyph.muted {
+  color: var(--text-muted);
+}
+
+.pr-state-chip-more {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}

@@ -102,7 +102,7 @@ interface Props {
    */
   follow: (key: string) => string | undefined;
   /** Opens a pull request linked to the open issue, by key `owner/name#12`. */
-  onOpenPr?: (key: string) => void;
+  onOpenPr?: (key: string, checks?: boolean) => void;
 }
 
 /** The start screen: the issue list, or the releases, inside the app shell. */
@@ -552,6 +552,7 @@ export function Main({
           setFilters={setFilters}
           projectOrder={projectOrder}
           onOpen={onOpenIssue}
+          onOpenPr={onOpenPr}
           onEditField={editField}
           onSetField={(target, choice, element) => setField(target, choice, anchorOf(element))}
           onEditLabels={(keys, el) => editMembership("labels", keys, el)}
