@@ -29,14 +29,15 @@ use engine::github::{
     AvailablePage, BatchIssueMutation, BatchIssueResults, BatchItemMutation, BatchItemResults,
     BoxFuture, CommentEdit, CommentsPage, CommentsQuery, CompareCommitsQuery, CompareCommitsResult,
     Conditional, CreatedIssueQuery, CreatedProject, CreatedProjectQuery, DeleteRefRequest,
-    FakeGithub, FieldOptions, GenerateNotesInput, GeneratedNotesResponse, Github, GithubError,
-    IssueAssigneeChange, IssueCommentsQuery, IssueEdit, IssueLabelChange, IssuesPage, IssuesQuery,
-    ItemFieldChange, LinksBatch, LinksBatchItem, LinksPage, LinksQuery, MergePrRequest, Metered,
-    MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, NewComment, NewField, NewIssue,
-    NewPrReview, NewProject, NewReleaseDraft, NotificationsQuery, NotificationsResponse,
-    PostedComment, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, ProjectAdd,
-    ProjectItemsPage, ProjectItemsQuery, ProjectWorkflowsRead, PullRequestsPage, PullRequestsQuery,
-    RateReading, ReadmeChange, ReleasePatch, ReleasesPage, ReleasesQuery, RepositoryLink,
+    FakeGithub, FieldOptions, FileQuery, FileRead, FileWrite, FileWritten, GenerateNotesInput,
+    GeneratedNotesResponse, Github, GithubError, IssueAssigneeChange, IssueCommentsQuery,
+    IssueEdit, IssueLabelChange, IssuesPage, IssuesQuery, ItemFieldChange, LinksBatch,
+    LinksBatchItem, LinksPage, LinksQuery, MergePrRequest, Metered, MilestoneCandidatesQuery,
+    MilestonesPage, MilestonesQuery, NewComment, NewField, NewIssue, NewPrReview, NewProject,
+    NewReleaseDraft, NotificationsQuery, NotificationsResponse, PostedComment,
+    PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, ProjectAdd, ProjectItemsPage,
+    ProjectItemsQuery, ProjectWorkflowsRead, PullRequestsPage, PullRequestsQuery, RateReading,
+    ReadmeChange, ReleasePatch, ReleasesPage, ReleasesQuery, RepoAccess, RepositoryLink,
     RerunWorkflowCall, RunJobsPage, RunJobsQuery, SignedHeadResponse, SignedRangeResponse,
     SubmittedPrReview, TagsPage, TagsQuery, Usage, Viewer, WorkflowDispatchCall, WorkflowRunsPage,
     WorkflowRunsQuery, WorkflowsPage, WorkflowsQuery,
@@ -310,6 +311,10 @@ impl Github for Recording {
         merge_pr(req: MergePrRequest) -> RemotePullRequest;
         delete_pr_branch(req: DeleteRefRequest) -> ();
         request_pr_reviewer(repo: RepoRef, number: u64, reviewer_login: String) -> RequestedReviewer;
+        repository_access(repo: RepoRef) -> RepoAccess;
+        create_private_repository(name: String) -> RepoRef;
+        read_file(query: FileQuery) -> FileRead;
+        write_file(write: FileWrite) -> FileWritten;
     }
 
     fn mark_notification_read(

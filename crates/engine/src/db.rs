@@ -555,6 +555,20 @@ const STATE_MIGRATIONS: &[&str] = &[
         only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
         updated_at INTEGER NOT NULL
     ) STRICT;",
+    // Project sync (ADR-0013): the private repository the pard projects are kept in, and what is
+    // known of its file. One row while the sync is on. The file's last text, `sha` and `ETag`
+    // are what the next read and write start from; nothing is queued, what is pending is the
+    // difference between that text and the projects.
+    "CREATE TABLE project_sync (
+        only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+        owner TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        sha TEXT,
+        etag TEXT,
+        content TEXT,
+        matched_at INTEGER,
+        problem TEXT
+    ) STRICT;",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").

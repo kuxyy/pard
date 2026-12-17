@@ -169,7 +169,7 @@ pub(crate) fn list(state: &Writer) -> Result<Vec<PardProject>, DbError> {
     state.call(|c| live_projects(c))
 }
 
-fn live_projects(c: &Connection) -> rusqlite::Result<Vec<PardProject>> {
+pub(crate) fn live_projects(c: &Connection) -> rusqlite::Result<Vec<PardProject>> {
     let mut projects = c
         .prepare(
             "SELECT id, name, icon FROM pard_project WHERE deleted_at IS NULL
@@ -231,13 +231,6 @@ fn save_in(
     }
     let tx = c.transaction()?;
     let existing = live_projects(&tx)?;
-    let wanted = name.to_lowercase();
-    if existing
-        .iter()
-        .any(|p| p.name.to_lowercase() == wanted && Some(&p.id) != draft.id.as_ref())
-    {
-        return Err(PardProjectError::NameTaken(name));
-    }
     let current = match &draft.id {
         Some(id) => Some(
             existing
@@ -247,6 +240,16 @@ fn save_in(
         ),
         None => None,
     };
+    // Only a name that changes has to be free: two computers may each have made a project with
+    // the same name, and both stay (ADR-0013), so either can still be edited.
+    let wanted = name.to_lowercase();
+    if current.is_none_or(|p| p.name != name)
+        && existing
+            .iter()
+            .any(|p| p.name.to_lowercase() == wanted && Some(&p.id) != draft.id.as_ref())
+    {
+        return Err(PardProjectError::NameTaken(name));
+    }
     let sources = merge_sources(draft.sources);
     if sources.is_empty() {
         return Err(PardProjectError::NoSource);

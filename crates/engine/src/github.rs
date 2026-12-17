@@ -18,6 +18,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 pub use fake::FakeGithub;
+pub use fake::files::HoldPoint;
 pub use prs::{
     DeleteRefRequest, MergePrRequest, NewPrReview, PR_DEFAULT_PER_PAGE, PR_FALLBACK_PER_PAGE,
     PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage, PullRequestsQuery,
@@ -576,6 +577,60 @@ pub struct CreatedProjectQuery {
 /// them.
 pub type ProjectWorkflowsRead = Vec<(String, Vec<ProjectWorkflow>)>;
 
+/// What GitHub says a repository allows the signed-in user: whether it is private and whether
+/// they can write to it. `repo` is spelled as GitHub spells it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoAccess {
+    pub repo: RepoRef,
+    pub private: bool,
+    pub can_write: bool,
+}
+
+/// `GET /repos/{owner}/{repo}/contents/{path}` on the default branch, sent with `If-None-Match`
+/// when `etag` is known (api-proof.md › Projects sync file).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileQuery {
+    pub repo: RepoRef,
+    pub path: String,
+    pub etag: Option<String>,
+}
+
+/// What reading a file answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileRead {
+    /// `304`: the file is what `etag` named. Free.
+    NotModified,
+    /// `404`: the file is not there (or the repository is not: the adapter cannot tell).
+    Missing,
+    Found {
+        text: String,
+        /// The blob `sha`, which a write replaces.
+        sha: String,
+        etag: Option<String>,
+    },
+}
+
+/// `PUT /repos/{owner}/{repo}/contents/{path}`: creates the file (`sha` is `None`) or replaces
+/// the version `sha` names, as one commit on the default branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileWrite {
+    pub repo: RepoRef,
+    pub path: String,
+    pub message: String,
+    pub text: String,
+    pub sha: Option<String>,
+}
+
+/// What writing a file answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileWritten {
+    /// The commit went in; the file now has this blob `sha`.
+    Saved { sha: String },
+    /// `409` or `422`: the file is not at the `sha` the write named (or exists although the
+    /// write meant to create it). Nothing was written.
+    Stale,
+}
+
 /// The port. Methods grow with the Readers and the Sender that need them.
 pub trait Github: Send + Sync {
     /// Who the token belongs to. GraphQL `viewer { login }`, 1 point.
@@ -1106,6 +1161,34 @@ pub trait Github: Send + Sync {
         number: u64,
         reviewer_login: String,
     ) -> BoxFuture<'_, Result<Metered<crate::prs::RequestedReviewer>, GithubError>>;
+
+    // ---- Files in a repository (the projects sync file, ADR-0013) ----
+
+    /// Whether `repo` exists for the user, whether it is private and whether they may write to
+    /// it: REST `GET /repos/{owner}/{repo}`, 1 request. `NotFound` when it does not exist or the
+    /// token cannot see it.
+    fn repository_access(
+        &self,
+        repo: RepoRef,
+    ) -> BoxFuture<'_, Result<Metered<RepoAccess>, GithubError>>;
+
+    /// Creates a private repository named `name` under the signed-in user, with a README: REST
+    /// `POST /user/repos`, 1 request. Not idempotent: a lost answer ([`GithubError::NoAnswer`])
+    /// is looked up with [`Github::repository_access`], never sent again blindly.
+    fn create_private_repository(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<Metered<RepoRef>, GithubError>>;
+
+    /// Reads a file of the default branch. 1 REST request, nothing on `304`.
+    fn read_file(&self, query: FileQuery) -> BoxFuture<'_, Result<Metered<FileRead>, GithubError>>;
+
+    /// Writes a file of the default branch with the `sha` it replaces. 1 REST request; it counts
+    /// as a write for the secondary limits.
+    fn write_file(
+        &self,
+        write: FileWrite,
+    ) -> BoxFuture<'_, Result<Metered<FileWritten>, GithubError>>;
 }
 
 /// Notifications per page of `GET /notifications`.
