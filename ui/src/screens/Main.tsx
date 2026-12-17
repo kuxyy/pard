@@ -7,8 +7,8 @@ import type { StoreHandle } from "../store/use-store.ts";
 import { IssueList } from "./IssueList.tsx";
 import { Releases } from "./Releases.tsx";
 import type { ReleaseFocus } from "./releases.ts";
-import { FieldMenu, FieldNote } from "./FieldMenu.tsx";
-import { anchorOf, usePlanningEdit } from "./use-planning-edit.ts";
+import { anchorOf, FieldMenu, FieldNote } from "./FieldMenu.tsx";
+import { usePlanningEdit } from "./use-planning-edit.ts";
 import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
@@ -56,7 +56,6 @@ export interface SyncFeed {
 }
 
 interface Props {
-  appearanceOpen: boolean;
   onAppearance: () => void;
   themeName: string;
   board: boolean;
@@ -75,6 +74,7 @@ interface Props {
   /** The signed-in account's login: which owner's settings page turns Priority on. */
   viewer: string | null;
   onOpenSources: () => void;
+  onGoToReleases: () => void;
   onSignOut: () => void;
   /** What the list, the board and the detail show: every issue, one pard project's, or the unfiled (ADR-0013). */
   scope: Scope;
@@ -106,7 +106,7 @@ interface Props {
 
 /** The start screen: the issue list, or the releases, inside the app shell. */
 export function Main({
-  appearanceOpen, onAppearance, themeName,
+  onAppearance, themeName,
   board, onBoardChange,
   releasesOpen = false, releaseFocus = null,
   palette, onPaletteChange, onBusyChange,
@@ -115,6 +115,7 @@ export function Main({
   store,
   viewer,
   onOpenSources,
+  onGoToReleases,
   onSignOut,
   scope,
   onOpenScope,
@@ -333,15 +334,11 @@ export function Main({
     (key: string, next: string | null) => {
       const issue = issueByKey(current, key);
       if (issue === undefined || !isRefusedNew(issue)) return;
-      returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setDiscarding({ key, next });
     },
     [current],
   );
-  const keepIt = () => {
-    setDiscarding(null);
-    returnTo.current?.focus();
-  };
+  const keepIt = () => setDiscarding(null);
   const discard = (key: string, next: string | null) => {
     setDiscarding(null);
     const issue = issueByKey(current, key);
@@ -368,7 +365,7 @@ export function Main({
   };
 
   const dialogOpen = creating !== null || discarding !== null || editingText || membership !== null || planning.plan?.kind === "menu";
-  const busy = appearanceOpen || dialogOpen || dialogsAbove;
+  const busy = dialogOpen || dialogsAbove;
   // The sidebar waits for a dialog or a menu of this screen. Appearance is not one: its modal
   // covers the sidebar by itself.
   useEffect(() => {
@@ -389,7 +386,7 @@ export function Main({
     <div className="page">
       <div className="workspace">
         {releasesOpen ? (
-          <Releases repos={sources.repos} store={store.store} focus={releaseFocus} />
+          <Releases repos={sources.repos} store={store.store} focus={releaseFocus} keysOff={busy} />
         ) : (
         <IssueList
           key={inScope}
@@ -425,6 +422,7 @@ export function Main({
           onOpenPalette={() => onPaletteChange(true)}
           onClosePalette={() => onPaletteChange(false)}
           onOpenSources={onOpenSources}
+          onGoToReleases={onGoToReleases}
           onSignOut={onSignOut}
           onReopen={reopen}
           onDiscard={askDiscard}

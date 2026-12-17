@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, State};
 
+use crate::coded_error::CodedErrorView;
 use crate::{App, emit_changed};
 
 /// How the sync stands: what a person is told, nothing more.
@@ -75,18 +76,9 @@ impl SyncTargetView {
 
 /// Why the sync was not turned on: `code` is stable (`public-repository`, `not-writable`,
 /// `not-found`, `github`, `storage`), `message` is written for people.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct ProjectSyncErrorView {
-    pub code: String,
-    pub message: String,
-}
-
-impl From<ProjectSyncError> for ProjectSyncErrorView {
+impl From<ProjectSyncError> for CodedErrorView {
     fn from(error: ProjectSyncError) -> Self {
-        Self {
-            code: error.code().to_string(),
-            message: error.to_string(),
-        }
+        Self::new(error.code(), error.to_string())
     }
 }
 
@@ -96,7 +88,7 @@ pub(crate) async fn enable_project_sync(
     app: AppHandle,
     state: State<'_, App>,
     target: SyncTargetView,
-) -> Result<(), ProjectSyncErrorView> {
+) -> Result<(), CodedErrorView> {
     let changed = state
         .engine
         .enable_project_sync(target.into_engine())
@@ -112,7 +104,7 @@ pub(crate) async fn enable_project_sync(
 pub(crate) async fn disable_project_sync(
     app: AppHandle,
     state: State<'_, App>,
-) -> Result<(), ProjectSyncErrorView> {
+) -> Result<(), CodedErrorView> {
     let changed = state
         .engine
         .disable_project_sync()
@@ -194,7 +186,7 @@ mod tests {
 
     #[test]
     fn an_error_carries_its_code_and_its_message() {
-        let view = ProjectSyncErrorView::from(ProjectSyncError::Public("octo/x".into()));
+        let view = CodedErrorView::from(ProjectSyncError::Public("octo/x".into()));
         assert_eq!(view.code, "public-repository");
         assert_eq!(
             view.message,

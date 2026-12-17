@@ -11,6 +11,7 @@ import {
   type PaletteCommand,
   type PaletteContext,
   type PaletteIconName,
+  type PaletteNavigation,
 } from "./command-palette.ts";
 import { useDialogPresence } from "./use-dialog-presence.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -27,6 +28,8 @@ export interface CommandPaletteProps {
   context: PaletteContext;
   /** Typed callbacks invoked directly when a command runs (no simulated keystrokes). */
   actions: CommandPaletteActions;
+  /** Where it can go: every page names each place, or says it cannot go there. */
+  navigation: PaletteNavigation;
   /** Called when the palette closes (Escape, outside click, Ctrl+K, or after running a command). */
   onClose: () => void;
   /**
@@ -59,13 +62,12 @@ function contextualCommands(screen: PaletteContext["screen"]): PaletteCommand[] 
   );
   return controls.map((control, index) => {
     const name = control.dataset.command ?? "";
-    const project = control.closest(".project-settings")?.getAttribute("aria-label");
     return {
       id: `control-${index}`,
       label: name,
       group: screen === "sources" ? "navigation" : "issue",
       icon: screen === "sources" ? "sources" : "comment",
-      subtitle: control.dataset.preview ?? project ?? undefined,
+      subtitle: control.dataset.preview,
       keywords: [name],
       disabled: control.matches(":disabled"),
       run: () => {
@@ -82,6 +84,7 @@ function OpenCommandPalette({
   dialogRef,
   context,
   actions,
+  navigation,
   onClose,
   returnFocusTo,
 }: CommandPaletteProps & { dialogRef: RefObject<HTMLElement | null> }) {
@@ -134,7 +137,7 @@ function OpenCommandPalette({
 
   // The underlying screen is mounted before the shortcut opens this dialog.
   const [controls] = useState(() => contextualCommands(context.screen));
-  const allCommands = useMemo(() => [...buildCommands(context, actions), ...controls], [context, actions, controls]);
+  const allCommands = useMemo(() => [...buildCommands(context, actions, navigation), ...controls], [context, actions, navigation, controls]);
   const searching = query.trim().length > 0;
   const filtered = useMemo(() => filterCommands(allCommands, query), [allCommands, query]);
   const groups = useMemo(() => groupCommands(filtered, searching), [filtered, searching]);
@@ -302,7 +305,6 @@ function OpenCommandPalette({
                           {cmd.subtitle && <span className="palette-option-subtitle">{cmd.subtitle}</span>}
                         </span>
                         <span className="palette-option-meta">
-                          {cmd.badge && <span className="palette-badge">{cmd.badge}</span>}
                           {cmd.shortcut && cmd.shortcut.length > 0 && (
                             <span className="palette-keys" aria-hidden="true">
                               <KeyChips keys={cmd.shortcut} />

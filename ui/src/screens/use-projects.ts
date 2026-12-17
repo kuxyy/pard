@@ -8,9 +8,9 @@
 
 import { useState } from "react";
 import { commands } from "../ipc/bindings.ts";
+import { parseRefusal } from "../ipc/use-event.ts";
 import type { Store } from "../store/store.ts";
 import { useProjectSync } from "./use-project-sync.ts";
-import { parseRefusal } from "./project-editor.ts";
 import type { PardProject } from "./project-sources.ts";
 import { ALL_ISSUES, type Scope } from "./scope.ts";
 import { focusAfterDelete, movedProject, withOrder, withoutProject, withProject } from "./sidebar-projects.ts";

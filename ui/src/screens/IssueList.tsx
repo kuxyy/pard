@@ -48,7 +48,7 @@ import { Select } from "./Select.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { DisplayMenu } from "./DisplayMenu.tsx";
 import { Avatar } from "./Avatar.tsx";
-import { FieldMenu, FieldNote, fieldMarker, noteAnchor, type Anchor } from "./FieldMenu.tsx";
+import { FieldMenu, FieldNote, anchorOf, fieldMarker, type Anchor } from "./FieldMenu.tsx";
 import { fieldOptions, milestoneOptions, planningPlan, priorityHints, statusEntries, type PlanningChoice, type PlanningField, type PlanningMenu, type PriorityHint } from "./planning.ts";
 import type { MembershipTarget } from "./MembershipMenu.tsx";
 import { cannotWrite } from "./issue-edit.ts";
@@ -153,6 +153,7 @@ interface Props {
   onOpenPalette: () => void;
   onClosePalette: () => void;
   onOpenSources: () => void;
+  onGoToReleases: () => void;
   onSignOut: () => void;
   /**
    * `Enter` on a new issue GitHub refused, focused in the list or open in the detail: the
@@ -227,7 +228,7 @@ export function IssueList({
   onCreate,
   onToggleState,
   onAppearance, themeName,
-  palette, onOpenPalette, onClosePalette, onOpenSources, onSignOut,
+  palette, onOpenPalette, onClosePalette, onOpenSources, onGoToReleases, onSignOut,
   onReopen,
   onDiscard,
   keysOff,
@@ -440,7 +441,7 @@ export function IssueList({
         return;
       }
       if (plan.kind === "invalid") {
-        setNote({ text: plan.reason, anchor: noteAnchor(anchorEl) });
+        setNote({ text: plan.reason, anchor: anchorOf(anchorEl) });
         focusView();
         return;
       }
@@ -491,7 +492,7 @@ export function IssueList({
       const index = rows.findIndex((row) => row.kind === "issue" && row.item.key === key);
       const element = document.getElementById(isBoard ? boardCardId(key) : rowId(index));
       const view = { width: window.innerWidth, height: window.innerHeight };
-      const failed = (e: unknown) => setNote({ text: problemText(e), anchor: noteAnchor(element) });
+      const failed = (e: unknown) => setNote({ text: problemText(e), anchor: anchorOf(element) });
       setFocused(key);
       setMenu({
         label: keys.length === 1 ? keys[0] ?? key : `${keys.length} issues`,
@@ -768,6 +769,13 @@ export function IssueList({
         hasActiveFilters: filters.text !== "" || filters.priority !== null || filters.milestone !== null || filters.label !== null || filters.repo !== null,
         priorityIcons, themeName,
       }}
+      navigation={{
+        onOpenScope,
+        onGoToIssues: () => { onClose(); onBoardChange(false); },
+        onGoToBoard: () => { onClose(); onBoardChange(true); },
+        onGoToReleases,
+        onGoToSources: onOpenSources,
+      }}
       actions={{
         onCreateIssue: onCreate,
         onOpenIssue: onOpen,
@@ -802,11 +810,7 @@ export function IssueList({
           if (column && activeKey) moveCardsToColumn(selectedKeys.length ? selectedKeys : [activeKey], column, activeKey, null);
         },
         onClearFilters: () => filter(NO_FILTERS),
-        onOpenScope,
         ...projectCommands,
-        onGoToIssues: () => { onClose(); onBoardChange(false); },
-        onGoToBoard: () => { onClose(); onBoardChange(true); },
-        onGoToSources: onOpenSources,
         onSyncNow: () => void syncNow.run(),
         onBackToList: onClose,
         onNextIssue: () => step(1),

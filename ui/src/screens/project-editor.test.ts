@@ -12,7 +12,6 @@ import {
   NAME_MAX,
   DELETED_ELSEWHERE,
   deletedElsewhere,
-  parseRefusal,
   refusalPlace,
   removeLabel,
   setIcon,
@@ -186,16 +185,6 @@ test("a refusal shows where it belongs: the name, the list of repositories, or t
   for (const code of ["name-empty", "name-too-long", "name-taken"]) assert.equal(refusalPlace(code), "name");
   for (const code of ["no-source", "source-not-chosen"]) assert.equal(refusalPlace(code), "sources");
   for (const code of ["not-found", "storage", "reorder-missing", "anything-else"]) assert.equal(refusalPlace(code), "foot");
-});
-
-test("a refusal is read from the engine's error, and anything else lands at the foot", () => {
-  assert.deepEqual(parseRefusal({ code: "name-taken", message: "There is already one." }), {
-    code: "name-taken",
-    message: "There is already one.",
-  });
-  assert.deepEqual(parseRefusal("The window lost the engine."), { code: "", message: "The window lost the engine." });
-  assert.deepEqual(parseRefusal(new Error("boom")), { code: "", message: "boom" });
-  assert.deepEqual(parseRefusal({ code: 3 }), { code: "", message: "[object Object]" });
 });
 
 test("a mode or a removal on what is not there or not narrowed changes nothing", () => {

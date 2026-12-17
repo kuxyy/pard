@@ -2,6 +2,7 @@
 // sends, what leaving would lose, and where an engine refusal is shown. Pure.
 
 import type { PardProjectDraftView_Serialize, ProjectIconView } from "../ipc/bindings.ts";
+import type { Refusal } from "../ipc/use-event.ts";
 import type { Issue } from "../store/store.ts";
 import { projectIssues, type PardProject, type ProjectSource } from "./project-sources.ts";
 
@@ -145,16 +146,3 @@ export function deletedElsewhere(refusal: Refusal | null, editing: boolean): boo
 /** What a refusal says: in place of the engine's words when the project was deleted elsewhere. */
 export const DELETED_ELSEWHERE = "This project was deleted on another computer.";
 
-export interface Refusal {
-  code: string;
-  message: string;
-}
-
-/** The engine's refusal (`code`, `message`), or a failure without a code, which shows at the foot. */
-export function parseRefusal(error: unknown): Refusal {
-  if (typeof error === "object" && error !== null && "code" in error && "message" in error) {
-    const { code, message } = error;
-    if (typeof code === "string" && typeof message === "string") return { code, message };
-  }
-  return { code: "", message: error instanceof Error ? error.message : String(error) };
-}

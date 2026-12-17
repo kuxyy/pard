@@ -43,7 +43,7 @@ export interface PaletteContext {
 /**
  * Typed callbacks the host (`Main` / `App`) passes to `CommandPalette`.
  * Actions invoke these callbacks directly — never simulated keystrokes.
- * Omitting a callback marks its command unavailable (or "Soon" for future milestones).
+ * Omitting a callback marks its command unavailable.
  */
 export interface CommandPaletteActions {
   // Issues
@@ -76,31 +76,36 @@ export interface CommandPaletteActions {
   onFocusSearch?: () => void;
   onClearFilters?: () => void;
 
-  // Navigation
-  onOpenScope?: (scope: Scope) => void;
   // Pard projects
   onNewProject?: () => void;
   onEditProject?: (id: string) => void;
   onDeleteProject?: (id: string) => void;
   onSyncProjects?: () => void;
   onCopyPlanning?: () => void;
-  onGoToIssues?: () => void;
-  onGoToBoard?: () => void;
-  onGoToReleases?: () => void;
-  onGoToSources?: () => void;
   onSyncNow?: () => void;
   onBackToList?: () => void;
   onNextIssue?: () => void;
   onPreviousIssue?: () => void;
 
   // Appearance & display
-  onTogglePriorityIcons?: () => void;
   onSetPriorityIcons?: (style: PriorityIconsView) => void;
   onChangeTheme?: () => void;
   onOpenAppearance?: () => void;
 
   // Account
   onSignOut?: () => void;
+}
+
+/**
+ * Where the palette can go. Every key is required, `undefined` when the page cannot go there, so a
+ * page that forgets one does not compile: the palette would show the command disabled for good.
+ */
+export interface PaletteNavigation {
+  onOpenScope: ((scope: Scope) => void) | undefined;
+  onGoToIssues: (() => void) | undefined;
+  onGoToBoard: (() => void) | undefined;
+  onGoToReleases: (() => void) | undefined;
+  onGoToSources: (() => void) | undefined;
 }
 
 export type PaletteGroupId = "bulk" | "issue" | "navigation" | "appearance" | "account";
@@ -148,8 +153,6 @@ export interface PaletteCommand {
   icon: PaletteIconName;
   /** True when the command cannot run in the current context or milestone. */
   disabled: boolean;
-  /** Quiet pill shown on disabled/future commands (e.g. `"Soon"`). */
-  badge?: string;
   /** Runs the typed callback. Never called when `disabled` is true. */
   run: () => void;
 }
@@ -191,11 +194,12 @@ export function formatShortcut(keys: readonly string[] | undefined): string {
 /**
  * Builds the full, context-aware list of commands for the current screen, selection and callbacks.
  * Every PRD keyboard action is represented, including bulk, labels (`L`), assignees (`A`),
- * future board (`G B`) and appearance.
+ * board (`G B`) and appearance.
  */
 export function buildCommands(
   context: PaletteContext,
   actions: CommandPaletteActions,
+  navigation: PaletteNavigation,
 ): PaletteCommand[] {
   const cmds: PaletteCommand[] = [];
   const {
@@ -268,7 +272,6 @@ export function buildCommands(
         keywords: ["bulk", "label", "labels", "tag", "tags"],
         icon: "label",
         disabled: actions.onChangeLabels === undefined,
-        badge: actions.onChangeLabels === undefined ? "Soon" : undefined,
         run: () => actions.onChangeLabels?.(bulkTarget),
       },
       {
@@ -279,7 +282,6 @@ export function buildCommands(
         keywords: ["bulk", "assign", "assignee", "assignees", "owner"],
         icon: "assignee",
         disabled: actions.onChangeAssignees === undefined,
-        badge: actions.onChangeAssignees === undefined ? "Soon" : undefined,
         run: () => actions.onChangeAssignees?.(bulkTarget),
       },
       {
@@ -386,7 +388,6 @@ export function buildCommands(
         keywords: ["label", "labels", "tag", "tags"],
         icon: "label",
         disabled: issueTarget === null || actions.onChangeLabels === undefined,
-        badge: actions.onChangeLabels === undefined ? "Soon" : undefined,
         run: () => {
           if (issueTarget !== null) actions.onChangeLabels?.(issueTarget);
         },
@@ -399,7 +400,6 @@ export function buildCommands(
         keywords: ["assign", "assignee", "assignees", "person", "owner"],
         icon: "assignee",
         disabled: issueTarget === null || actions.onChangeAssignees === undefined,
-        badge: actions.onChangeAssignees === undefined ? "Soon" : undefined,
         run: () => {
           if (issueTarget !== null) actions.onChangeAssignees?.(issueTarget);
         },
@@ -537,8 +537,8 @@ export function buildCommands(
       shortcut: chips("go.issues"),
       keywords: ["issues", "list", "home", "go", chips("go.list").join(" ").toLowerCase()],
       icon: "issues",
-      disabled: actions.onGoToIssues === undefined,
-      run: () => actions.onGoToIssues?.(),
+      disabled: navigation.onGoToIssues === undefined,
+      run: () => navigation.onGoToIssues?.(),
     },
     {
       id: "nav-board",
@@ -547,9 +547,8 @@ export function buildCommands(
       shortcut: chips("go.board"),
       keywords: ["board", "kanban", "columns", "view", "go"],
       icon: "board",
-      disabled: actions.onGoToBoard === undefined,
-      badge: actions.onGoToBoard === undefined ? "Soon" : undefined,
-      run: () => actions.onGoToBoard?.(),
+      disabled: navigation.onGoToBoard === undefined,
+      run: () => navigation.onGoToBoard?.(),
     },
     {
       id: "nav-releases",
@@ -558,8 +557,8 @@ export function buildCommands(
       shortcut: chips("go.releases"),
       keywords: ["releases", "tags", "changelog", "draft", "publish", "version", "go"],
       icon: "sources",
-      disabled: actions.onGoToReleases === undefined,
-      run: () => actions.onGoToReleases?.(),
+      disabled: navigation.onGoToReleases === undefined,
+      run: () => navigation.onGoToReleases?.(),
     },
     {
       id: "nav-sources",
@@ -568,8 +567,8 @@ export function buildCommands(
       shortcut: chips("go.sources"),
       keywords: ["sources", "repositories", "projects", "settings", "sync", keyText("app.sources").toLowerCase()],
       icon: "sources",
-      disabled: actions.onGoToSources === undefined,
-      run: () => actions.onGoToSources?.(),
+      disabled: navigation.onGoToSources === undefined,
+      run: () => navigation.onGoToSources?.(),
     },
     {
       id: "nav-sync-now",
@@ -583,8 +582,8 @@ export function buildCommands(
     },
   );
 
-  if (context.projects !== undefined && actions.onOpenScope !== undefined) {
-    const open = actions.onOpenScope;
+  if (context.projects !== undefined && navigation.onOpenScope !== undefined) {
+    const open = navigation.onOpenScope;
     cmds.push({
       id: "nav-all-issues",
       group: "navigation",
@@ -751,8 +750,6 @@ export function buildCommands(
 
   // --- Appearance ---
   const nextPriorityStyle: PriorityIconsView = priorityIcons === "Lines" ? "Bars" : "Lines";
-  const canTogglePriority =
-    actions.onTogglePriorityIcons !== undefined || actions.onSetPriorityIcons !== undefined;
   cmds.push(
     {
       id: "appearance-priority-icons",
@@ -761,11 +758,8 @@ export function buildCommands(
       subtitle: `Currently ${priorityIcons.toLowerCase()}`,
       keywords: ["display", "priority", "icons", "lines", "bars", "appearance", "style"],
       icon: "priority",
-      disabled: !canTogglePriority,
-      run: () => {
-        if (actions.onTogglePriorityIcons) actions.onTogglePriorityIcons();
-        else actions.onSetPriorityIcons?.(nextPriorityStyle);
-      },
+      disabled: actions.onSetPriorityIcons === undefined,
+      run: () => actions.onSetPriorityIcons?.(nextPriorityStyle),
     },
     {
       id: "appearance-theme",
@@ -775,7 +769,6 @@ export function buildCommands(
       keywords: ["theme", "color", "ayu", "gruvbox", "dark", "light", "appearance"],
       icon: "theme",
       disabled: actions.onChangeTheme === undefined,
-      badge: actions.onChangeTheme === undefined ? "Soon" : undefined,
       run: () => actions.onChangeTheme?.(),
     },
     {
@@ -785,7 +778,6 @@ export function buildCommands(
       keywords: ["appearance", "font", "fonts", "geist", "typography", "display", "settings"],
       icon: "appearance",
       disabled: actions.onOpenAppearance === undefined,
-      badge: actions.onOpenAppearance === undefined ? "Soon" : undefined,
       run: () => actions.onOpenAppearance?.(),
     },
   );
@@ -863,7 +855,7 @@ function commandScore(cmd: PaletteCommand, tokens: readonly string[]): number {
     if (best === 0) return 0;
     total += best;
   }
-  // Slightly prefer enabled commands over disabled/future ones on equal match quality.
+  // Slightly prefer enabled commands over disabled ones on equal match quality.
   return total + (cmd.disabled ? 0 : 10);
 }
 

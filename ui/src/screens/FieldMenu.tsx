@@ -249,8 +249,8 @@ function optionName(choice: Choosable, current: boolean): string | undefined {
 /** How long a note stays when nothing else closes it. */
 export const NOTE_MS = 4000;
 
-/** A note under `element`, or in the middle of the window when there is none. */
-export function noteAnchor(element: Element | null): Anchor {
+/** The box a menu or a note opens under `element`, or in the middle of the window when there is none. */
+export function anchorOf(element: Element | null): Anchor {
   if (element !== null) {
     const box = element.getBoundingClientRect();
     return { left: box.left, top: box.top, bottom: box.bottom };

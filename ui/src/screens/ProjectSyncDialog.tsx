@@ -1,10 +1,10 @@
 import "./ProjectSync.css";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { commands, type SyncTargetView } from "../ipc/bindings.ts";
+import { parseRefusal } from "../ipc/use-event.ts";
 import { pressed } from "../shortcuts/registry.ts";
 import type { ProjectSync } from "../store/store.ts";
-import { DialogShell, trapTab } from "./DialogShell.tsx";
-import { parseRefusal } from "./project-editor.ts";
+import { DialogShell } from "./DialogShell.tsx";
 import {
   createdName,
   matchingRepos,
@@ -95,14 +95,7 @@ export function ProjectSyncDialog({ sync, login, onEnable, onDisable, onLook, on
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.defaultPrevented) return;
-    if (pressed(e, "dialog.cancel")) {
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-    } else if (pressed(e, "dialog.next", "dialog.previous")) {
-      trapTab(e, root.current);
-    } else if (!on && pressed(e, "dialog.confirm") && (e.target as HTMLElement).tagName === "INPUT") {
+    if (!on && pressed(e, "dialog.confirm") && (e.target as HTMLElement).tagName === "INPUT") {
       e.preventDefault();
       e.stopPropagation();
       submit();
@@ -118,7 +111,14 @@ export function ProjectSyncDialog({ sync, login, onEnable, onDisable, onLook, on
   const noneOfMine = repos.state === "ready" && offered.length === 0;
 
   return (
-    <DialogShell titleId={titleId} className="project-sync" rootRef={root} onKeyDown={onKeyDown}>
+    <DialogShell
+      titleId={titleId}
+      className="project-sync"
+      rootRef={root}
+      onCancel={onClose}
+      onKeyDown={onKeyDown}
+      fallback="[data-sync-button]"
+    >
       <h2 id={titleId} className="project-sync-title">
         {SYNC_TITLE}
       </h2>

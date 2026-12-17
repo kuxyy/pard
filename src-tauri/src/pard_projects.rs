@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, State};
 
+use crate::coded_error::CodedErrorView;
 use crate::{App, emit_changed};
 
 /// The icon a project is drawn with: plain names the UI maps to drawings.
@@ -145,18 +146,9 @@ impl PardProjectDraftView {
 
 /// Why a project was not saved: `code` is stable (`name-taken`, `no-source`...), `message` is
 /// written for people.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct PardProjectErrorView {
-    pub code: String,
-    pub message: String,
-}
-
-impl From<PardProjectError> for PardProjectErrorView {
+impl From<PardProjectError> for CodedErrorView {
     fn from(error: PardProjectError) -> Self {
-        Self {
-            code: error.code().to_string(),
-            message: error.to_string(),
-        }
+        Self::new(error.code(), error.to_string())
     }
 }
 
@@ -166,7 +158,7 @@ pub(crate) async fn save_pard_project(
     app: AppHandle,
     state: State<'_, App>,
     draft: PardProjectDraftView,
-) -> Result<String, PardProjectErrorView> {
+) -> Result<String, CodedErrorView> {
     let saved = state.engine.save_pard_project(draft.into_engine())?;
     emit_changed(&app, &saved.changed);
     Ok(saved.id)
@@ -178,7 +170,7 @@ pub(crate) async fn delete_pard_project(
     app: AppHandle,
     state: State<'_, App>,
     id: String,
-) -> Result<(), PardProjectErrorView> {
+) -> Result<(), CodedErrorView> {
     let changed = state.engine.delete_pard_project(&id)?;
     emit_changed(&app, &changed);
     Ok(())
@@ -190,7 +182,7 @@ pub(crate) async fn reorder_pard_projects(
     app: AppHandle,
     state: State<'_, App>,
     ids: Vec<String>,
-) -> Result<(), PardProjectErrorView> {
+) -> Result<(), CodedErrorView> {
     let changed = state.engine.reorder_pard_projects(ids)?;
     emit_changed(&app, &changed);
     Ok(())
@@ -268,7 +260,7 @@ mod tests {
 
     #[test]
     fn an_error_carries_its_code_and_its_message() {
-        let view = PardProjectErrorView::from(PardProjectError::NoSource);
+        let view = CodedErrorView::from(PardProjectError::NoSource);
         assert_eq!(view.code, "no-source");
         assert_eq!(
             view.message,

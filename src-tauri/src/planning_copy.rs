@@ -16,6 +16,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
 use tauri_specta::Event;
 
+use crate::coded_error::CodedErrorView;
 use crate::{App, AuthChanged, DeviceCodeView, emit_changed};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -61,18 +62,9 @@ impl From<CopyableProjects> for CopyableProjectsView {
 
 /// Why a call did not go through: `code` is stable (`needs-permission`, `rate-limited`,
 /// `github`, `storage`, `queue`), `message` is written for people.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-pub struct PlanningCopyErrorView {
-    pub code: String,
-    pub message: String,
-}
-
-impl From<CopyError> for PlanningCopyErrorView {
+impl From<CopyError> for CodedErrorView {
     fn from(error: CopyError) -> Self {
-        Self {
-            code: error.code().to_string(),
-            message: error.to_string(),
-        }
+        Self::new(error.code(), error.to_string())
     }
 }
 
@@ -270,7 +262,7 @@ pub(crate) async fn preview_planning_copy(
     project_id: String,
     choices: CopyChoicesView,
     refresh: bool,
-) -> Result<PlanningCopyPlanView, PlanningCopyErrorView> {
+) -> Result<PlanningCopyPlanView, CodedErrorView> {
     Ok(state
         .engine
         .preview_planning_copy(&project_id, &choices.into(), refresh)
@@ -285,7 +277,7 @@ pub(crate) async fn copy_planning(
     state: State<'_, App>,
     project_id: String,
     choices: CopyChoicesView,
-) -> Result<u32, PlanningCopyErrorView> {
+) -> Result<u32, CodedErrorView> {
     let done = state
         .engine
         .copy_planning(&project_id, &choices.into())
@@ -541,7 +533,7 @@ mod tests {
 
     #[test]
     fn an_error_carries_its_code_and_its_message() {
-        let view = PlanningCopyErrorView::from(CopyError::NeedsPermission);
+        let view = CodedErrorView::from(CopyError::NeedsPermission);
         assert_eq!(view.code, "needs-permission");
         assert_eq!(
             view.message,

@@ -2,12 +2,13 @@ import "./ProjectEditor.css";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { commands, type LabelView, type ProjectIconView } from "../ipc/bindings.ts";
+import { parseRefusal, type Refusal } from "../ipc/use-event.ts";
 import { CloseIcon } from "../icons/NavIcons.tsx";
 import { ProjectIcon } from "../icons/ProjectIcons.tsx";
 import { PROJECT_ICONS } from "../icons/project-icons.ts";
 import { chips, pressed } from "../shortcuts/registry.ts";
 import type { Issue } from "../store/store.ts";
-import { DialogShell, trapTab } from "./DialogShell.tsx";
+import { DialogShell } from "./DialogShell.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ChoiceMenu, type Anchor } from "./FieldMenu.tsx";
 import { labelColor } from "./issue-detail.ts";
@@ -22,7 +23,6 @@ import {
   isDirty,
   labelsMissing,
   NAME_MAX,
-  parseRefusal,
   refusalPlace,
   removeLabel,
   setIcon,
@@ -32,7 +32,6 @@ import {
   startDraft,
   toggleRepo,
   type Draft,
-  type Refusal,
 } from "./project-editor.ts";
 import type { PardProject } from "./project-sources.ts";
 import { Select } from "./Select.tsx";
@@ -130,26 +129,10 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    // A menu or the icon grid took the key: it is not the dialog's.
-    if (e.defaultPrevented) return;
-    if (asking) {
-      if (pressed(e, "dialog.cancel")) {
-        e.preventDefault();
-        e.stopPropagation();
-        keepEditing();
-      }
-      return;
-    }
-    if (pressed(e, "editor.save")) {
+    if (!asking && pressed(e, "editor.save")) {
       e.preventDefault();
       e.stopPropagation();
       save();
-    } else if (pressed(e, "dialog.cancel")) {
-      e.preventDefault();
-      e.stopPropagation();
-      cancel();
-    } else if (pressed(e, "dialog.next", "dialog.previous")) {
-      trapTab(e, root.current);
     }
   };
 
@@ -159,6 +142,7 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
       titleId={titleId}
       className="project-editor"
       rootRef={root}
+      onCancel={asking ? keepEditing : cancel}
       onKeyDown={onKeyDown}
       after={
         menu !== null &&
@@ -570,36 +554,21 @@ export function ConfirmDeleteProject({ name, onDelete, onCancel }: { name: strin
   const cancel = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => cancel.current?.focus(), []);
   return (
-    <div className="dialog-backdrop">
-      <div className="scrim" data-state="open" />
-      <div
-        className="confirm-discard dialog"
-        data-state="open"
-        role="alertdialog"
-        aria-modal="true"
-        aria-label={`Delete ${name}?`}
-        onKeyDown={(e) => {
-          if (!pressed(e, "dialog.cancel")) return;
-          e.preventDefault();
-          e.stopPropagation();
-          onCancel();
-        }}
-      >
-        <span>
-          Delete “{name}”? Its issues stay on GitHub.
-        </span>
-        <span className="spacer" />
-        <Tooltip label="Cancel" keys={chips("dialog.cancel")}>
-          {(trigger) => (
-            <button ref={cancel} type="button" className="button tertiary" onClick={onCancel} {...trigger}>
-              Cancel
-            </button>
-          )}
-        </Tooltip>
-        <button type="button" className="button secondary danger" onClick={onDelete}>
-          Delete
-        </button>
-      </div>
-    </div>
+    <DialogShell className="confirm-discard" role="alertdialog" label={`Delete ${name}?`} onCancel={onCancel}>
+      <span>
+        Delete “{name}”? Its issues stay on GitHub.
+      </span>
+      <span className="spacer" />
+      <Tooltip label="Cancel" keys={chips("dialog.cancel")}>
+        {(trigger) => (
+          <button ref={cancel} type="button" className="button tertiary" onClick={onCancel} {...trigger}>
+            Cancel
+          </button>
+        )}
+      </Tooltip>
+      <button type="button" className="button secondary danger" onClick={onDelete}>
+        Delete
+      </button>
+    </DialogShell>
   );
 }

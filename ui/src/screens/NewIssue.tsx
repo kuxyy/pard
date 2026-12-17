@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { commands } from "../ipc/bindings.ts";
 import type { Store } from "../store/store.ts";
+import { DialogShell } from "./DialogShell.tsx";
 import { IssueEditor } from "./IssueEditor.tsx";
 import {
   defaultRepo,
@@ -23,7 +24,7 @@ import type { PardProject } from "./project-sources.ts";
 import { same } from "./planning.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { Select } from "./Select.tsx";
-import { chips, pressed } from "../shortcuts/registry.ts";
+import { chips } from "../shortcuts/registry.ts";
 
 interface Props {
   /** Where the issue can go, in order (`newIssueRepos`). */
@@ -95,114 +96,111 @@ export function NewIssue({ repos: chosen, store, project, lastRepo, start, onCre
   const addable = labels.filter((l) => !picks.labels.some((p) => same(p, l)));
 
   return (
-    <div className="dialog-backdrop">
-      <div className="scrim" data-state="open" />
-      <section className="new-issue dialog" data-state="open" role="dialog" aria-modal="true" aria-label="New issue">
-        <header className="new-issue-head">
-          <Select
-            className="chip-select"
-            aria-label="Repository"
-            value={repo}
-            onChange={changeRepo}
-            options={repos.map((r) => ({ value: r, label: r }))}
-          />
-          <span className="secondary" aria-hidden="true">
-            ›
-          </span>
-          <span>New issue</span>
-        </header>
-        {start !== null && (
-          <p className="problem new-issue-refused" role="alert">
-            GitHub refused this issue: {start.reason}
-          </p>
-        )}
-        <IssueEditor
-          title={start?.title ?? ""}
-          body={start?.body ?? ""}
-          label="New issue"
-          saveText="Create issue"
-          discardText="Discard this issue?"
-          changed={start === null ? hasTypedText : () => true}
-          problem={(title) => draftProblem({ repo, title })}
-          onSave={(title, body) => onCreate(draftOf(repo, title, body, picks))}
-          onCancel={onCancel}
-          extra={
-            <div className="new-issue-chips">
-              {offer.defaultStatus !== null && (
-                <NameSelect
-                  label="Status"
-                  names={offer.statuses}
-                  value={picks.status ?? offer.defaultStatus}
-                  onChange={(status) => pick({ status })}
-                />
-              )}
-              {offer.priorities.length > 0 && (
-                <NameSelect
-                  label="Priority"
-                  names={offer.priorities}
-                  none="No priority"
-                  value={picks.priority}
-                  onChange={(priority) => pick({ priority })}
-                />
-              )}
-              {offer.estimates.length > 0 && (
-                <NameSelect
-                  label="Estimate"
-                  names={offer.estimates}
-                  none="No estimate"
-                  value={picks.effort}
-                  onChange={(effort) => pick({ effort })}
-                />
-              )}
-              {offer.milestones.length > 0 && (
-                <NameSelect
-                  label="Milestone"
-                  names={offer.milestones.map((m) => m.title)}
-                  none="No milestone"
-                  value={picks.milestone}
-                  onChange={(milestone) => pick({ milestone })}
-                />
-              )}
-              {(addable.length > 0 || picks.labels.length > 0) && (
-                <div className="new-issue-labels" role="group" aria-label="Labels">
-                  {picks.labels.map((name) => (
-                    <button
-                      key={name}
-                      type="button"
-                      className="pill new-issue-label"
-                      aria-label={`Remove label ${name}`}
-                      onClick={() => pick({ labels: picks.labels.filter((l) => l !== name) })}
-                    >
-                      <span className="pill-text">{name}</span>
-                      <span aria-hidden="true">×</span>
-                    </button>
-                  ))}
-                  {addable.length > 0 && (
-                    <Select
-                      className="chip-select"
-                      aria-label="Add label"
-                      value={NONE}
-                      onChange={(name) => pick({ labels: [...picks.labels, name] })}
-                      options={[{ value: NONE, label: "Add label" }, ...addable.map((l) => ({ value: l, label: l }))]}
-                    />
-                  )}
-                </div>
-              )}
-              {leaving !== null && (
-                <p className="new-issue-note secondary" role="status">
-                  {leaving}
-                </p>
-              )}
-            </div>
-          }
-          footer={
-            <span className="new-issue-note secondary">
-              {project === null ? "" : `In ${project.name}.`}
-            </span>
-          }
+    <DialogShell className="new-issue" label="New issue">
+      <header className="new-issue-head">
+        <Select
+          className="chip-select"
+          aria-label="Repository"
+          value={repo}
+          onChange={changeRepo}
+          options={repos.map((r) => ({ value: r, label: r }))}
         />
-      </section>
-    </div>
+        <span className="secondary" aria-hidden="true">
+          ›
+        </span>
+        <span>New issue</span>
+      </header>
+      {start !== null && (
+        <p className="problem new-issue-refused" role="alert">
+          GitHub refused this issue: {start.reason}
+        </p>
+      )}
+      <IssueEditor
+        title={start?.title ?? ""}
+        body={start?.body ?? ""}
+        label="New issue"
+        saveText="Create issue"
+        discardText="Discard this issue?"
+        changed={start === null ? hasTypedText : () => true}
+        problem={(title) => draftProblem({ repo, title })}
+        onSave={(title, body) => onCreate(draftOf(repo, title, body, picks))}
+        onCancel={onCancel}
+        extra={
+          <div className="new-issue-chips">
+            {offer.defaultStatus !== null && (
+              <NameSelect
+                label="Status"
+                names={offer.statuses}
+                value={picks.status ?? offer.defaultStatus}
+                onChange={(status) => pick({ status })}
+              />
+            )}
+            {offer.priorities.length > 0 && (
+              <NameSelect
+                label="Priority"
+                names={offer.priorities}
+                none="No priority"
+                value={picks.priority}
+                onChange={(priority) => pick({ priority })}
+              />
+            )}
+            {offer.estimates.length > 0 && (
+              <NameSelect
+                label="Estimate"
+                names={offer.estimates}
+                none="No estimate"
+                value={picks.effort}
+                onChange={(effort) => pick({ effort })}
+              />
+            )}
+            {offer.milestones.length > 0 && (
+              <NameSelect
+                label="Milestone"
+                names={offer.milestones.map((m) => m.title)}
+                none="No milestone"
+                value={picks.milestone}
+                onChange={(milestone) => pick({ milestone })}
+              />
+            )}
+            {(addable.length > 0 || picks.labels.length > 0) && (
+              <div className="new-issue-labels" role="group" aria-label="Labels">
+                {picks.labels.map((name) => (
+                  <button
+                    key={name}
+                    type="button"
+                    className="pill new-issue-label"
+                    aria-label={`Remove label ${name}`}
+                    onClick={() => pick({ labels: picks.labels.filter((l) => l !== name) })}
+                  >
+                    <span className="pill-text">{name}</span>
+                    <span aria-hidden="true">×</span>
+                  </button>
+                ))}
+                {addable.length > 0 && (
+                  <Select
+                    className="chip-select"
+                    aria-label="Add label"
+                    value={NONE}
+                    onChange={(name) => pick({ labels: [...picks.labels, name] })}
+                    options={[{ value: NONE, label: "Add label" }, ...addable.map((l) => ({ value: l, label: l }))]}
+                  />
+                )}
+              </div>
+            )}
+            {leaving !== null && (
+              <p className="new-issue-note secondary" role="status">
+                {leaving}
+              </p>
+            )}
+          </div>
+        }
+        footer={
+          <span className="new-issue-note secondary">
+            {project === null ? "" : `In ${project.name}.`}
+          </span>
+        }
+      />
+    </DialogShell>
   );
 }
 
@@ -241,38 +239,23 @@ export function ConfirmDiscard({ onDiscard, onCancel }: { onDiscard: () => void;
   const discard = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => discard.current?.focus(), []);
   return (
-    <div className="dialog-backdrop">
-      <div className="scrim" data-state="open" />
-      <div
-        className="confirm-discard dialog"
-        data-state="open"
-        role="alertdialog"
-        aria-modal="true"
-        aria-label="Discard this new issue?"
-        onKeyDown={(e) => {
-          if (!pressed(e, "dialog.cancel")) return;
-          e.preventDefault();
-          e.stopPropagation();
-          onCancel();
-        }}
-      >
-        <span>Discard this new issue? GitHub refused it, and its text is lost.</span>
-        <span className="spacer" />
-        <Tooltip label="Cancel" keys={chips("dialog.cancel")}>
-          {(trigger) => (
-            <button type="button" className="button tertiary" onClick={onCancel} {...trigger}>
-              Cancel
-            </button>
-          )}
-        </Tooltip>
-        <Tooltip label="Discard" keys={chips("dialog.confirm")}>
-          {(trigger) => (
-            <button ref={discard} type="button" className="button secondary" onClick={onDiscard} {...trigger}>
-              Discard
-            </button>
-          )}
-        </Tooltip>
-      </div>
-    </div>
+    <DialogShell className="confirm-discard" role="alertdialog" label="Discard this new issue?" onCancel={onCancel}>
+      <span>Discard this new issue? GitHub refused it, and its text is lost.</span>
+      <span className="spacer" />
+      <Tooltip label="Cancel" keys={chips("dialog.cancel")}>
+        {(trigger) => (
+          <button type="button" className="button tertiary" onClick={onCancel} {...trigger}>
+            Cancel
+          </button>
+        )}
+      </Tooltip>
+      <Tooltip label="Discard" keys={chips("dialog.confirm")}>
+        {(trigger) => (
+          <button ref={discard} type="button" className="button secondary" onClick={onDiscard} {...trigger}>
+            Discard
+          </button>
+        )}
+      </Tooltip>
+    </DialogShell>
   );
 }

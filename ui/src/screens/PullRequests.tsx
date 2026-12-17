@@ -7,7 +7,7 @@ import { Select } from "./Select.tsx";
 import { issueById, prByKey, prKey, type PullRequest, type Store } from "../store/store.ts";
 import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.tsx";
 import { menuAt } from "./context-menu.ts";
-import { FieldNote, noteAnchor, type Anchor } from "./FieldMenu.tsx";
+import { anchorOf, FieldNote, type Anchor } from "./FieldMenu.tsx";
 import { prMenu } from "./pr-menu.ts";
 import { problemText } from "../ipc/use-event.ts";
 import { EmptyState } from "./EmptyState.tsx";
@@ -180,7 +180,7 @@ export function PullRequests({ store, loaded, viewer, open, onOpen: openKey, onC
   const openMenu = (pr: PullRequest, pointer: { x: number; y: number } | null) => {
     const key = prKey(pr);
     const element = document.getElementById(rowId(key));
-    const failed = (e: unknown) => setNote({ text: problemText(e), anchor: noteAnchor(element) });
+    const failed = (e: unknown) => setNote({ text: problemText(e), anchor: anchorOf(element) });
     const view = { width: window.innerWidth, height: window.innerHeight };
     setFocused(key);
     rows.current?.focus();

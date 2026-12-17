@@ -165,3 +165,17 @@ test("the detail's assignee button and A share optimistic edits and restore focu
   await page.keyboard.press("Enter");
   await expect(page.getByText("Unassigned", { exact: true })).toBeVisible();
 });
+
+for (const from of ["the list", "the board", "an open issue"]) {
+  test(`the palette goes to releases from ${from}`, async ({ page }) => {
+    await start(page);
+    if (from === "the board") await command(page, "go to board");
+    if (from === "an open issue") {
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("heading", { level: 1, name: "First issue" })).toBeVisible();
+    }
+    await command(page, "go to releases");
+    await expect(page.locator(".app-title h1")).toHaveText("Releases");
+    await expect(page.getByRole("listbox", { name: "Issues" })).toHaveCount(0);
+  });
+}

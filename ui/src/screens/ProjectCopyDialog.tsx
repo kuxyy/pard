@@ -1,7 +1,6 @@
 import "./ProjectCopy.css";
-import { useId, useLayoutEffect, useRef, type KeyboardEvent } from "react";
-import { pressed } from "../shortcuts/registry.ts";
-import { DialogShell, trapTab } from "./DialogShell.tsx";
+import { useId, useLayoutEffect, useRef } from "react";
+import { DialogShell } from "./DialogShell.tsx";
 import {
   copyLabel,
   COPY_TITLE,
@@ -53,20 +52,9 @@ export function ProjectCopyDialog({ copy, planning, onOpenSources }: Props) {
     if (document.activeElement === document.body) root.current?.querySelector<HTMLElement>("[data-cancel]")?.focus();
   });
 
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.defaultPrevented) return;
-    if (pressed(e, "dialog.cancel")) {
-      e.preventDefault();
-      e.stopPropagation();
-      copy.hide();
-    } else if (pressed(e, "dialog.next", "dialog.previous")) {
-      trapTab(e, root.current);
-    }
-  };
-
   const done = step.name === "done";
   return (
-    <DialogShell titleId={titleId} className="project-copy" rootRef={root} onKeyDown={onKeyDown}>
+    <DialogShell titleId={titleId} className="project-copy" rootRef={root} onCancel={copy.hide}>
       <h2 id={titleId} className="project-copy-title">
         {COPY_TITLE}
       </h2>

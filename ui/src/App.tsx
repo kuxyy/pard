@@ -216,16 +216,6 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   // A dialog or a menu of the main screen holds the keys.
   const [busy, setBusy] = useState(false);
   const unread = useMemo(() => unreadCount(store.store), [store.store]);
-  useLayoutEffect(() => {
-    if (screen.name !== "sources" || appearanceOpen) return;
-    const shortcut = (event: KeyboardEvent) => {
-      if (!pressed(event, "app.commands") || event.defaultPrevented) return;
-      event.preventDefault();
-      setSourcePalette(true);
-    };
-    window.addEventListener("keydown", shortcut);
-    return () => window.removeEventListener("keydown", shortcut);
-  }, [screen.name, appearanceOpen]);
   const jump = (to: Jump) => {
     if (screen.name !== "main" && screen.name !== "sources" && screen.name !== "actions") return;
     setReleaseFocus(null);
@@ -270,11 +260,21 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   });
   const copy = useProjectCopy();
   const modal = projects.modal || copy.open;
+  // A dialog over the app holds the keys: the pages, the shell and the go keys all wait for it.
+  const keysOff = appearanceOpen || modal;
   const projectCommands = { ...projects.commands, onCopyPlanning: copy.show };
-  useGoKeys(
-    !appearanceOpen && !modal && (screen.name === "main" || screen.name === "sources" || screen.name === "actions"),
-    jump,
-  );
+  useGoKeys(!keysOff && (screen.name === "main" || screen.name === "sources" || screen.name === "actions"), jump);
+  useLayoutEffect(() => {
+    if (screen.name !== "sources" || keysOff) return;
+    const shortcut = (event: KeyboardEvent) => {
+      if (!pressed(event, "app.commands") || event.defaultPrevented) return;
+      event.preventDefault();
+      setSourcePalette(true);
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [screen.name, keysOff]);
+
   useRefreshKey(screen.name === "main" || screen.name === "sources" || screen.name === "actions");
 
   const signOut = async () => {
@@ -316,6 +316,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       scope={scope}
       onOpenScope={openScopeIssues}
       appearanceOpen={appearanceOpen}
+      keysOff={keysOff}
       unread={unread}
       busy={(screen.name === "main" && busy) || modal}
       locked={modal}
@@ -370,6 +371,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
             onSaved={(current) => setScreen({ name: "main", current })}
             onBack={isEmpty(screen.current) ? null : () => setScreen({ name: "main", current: screen.current })}
             onCopy={copy.show}
+            keysOff={keysOff}
           />
           <CommandPalette
             open={sourcePalette}
@@ -383,11 +385,14 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
               projects: isEmpty(screen.current) ? undefined : pardProjects.map((p) => ({ id: p.id, title: p.name })),
               unfiled: unfiled > 0,
             }}
-            actions={{
+            navigation={{
               onGoToIssues: isEmpty(screen.current) ? undefined : () => jump("issues"),
               onGoToBoard: isEmpty(screen.current) ? undefined : () => jump("board"),
               onGoToReleases: isEmpty(screen.current) ? undefined : () => jump("releases"),
+              onGoToSources: undefined,
               onOpenScope: isEmpty(screen.current) ? undefined : openScopeIssues,
+            }}
+            actions={{
               ...projectCommands,
               onCopyPlanning: isEmpty(screen.current) ? undefined : copy.show,
               onSyncNow: isEmpty(screen.current) ? undefined : () => void syncNow.run(),
@@ -409,6 +414,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           store={store.store}
           lastSync={feed.last}
           focus={runFocus}
+          keysOff={keysOff}
           onBack={() => setScreen({ name: "main", current: screen.current })}
         />,
       );
@@ -417,7 +423,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
         return shell(
           <Inbox
             store={store}
-            keysOff={appearanceOpen}
+            keysOff={keysOff}
             onBack={() => setInbox(false)}
             onOpenIssue={(key) => {
               setInbox(false);
@@ -460,7 +466,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
                 }}
                 onClose={closePr}
                 onOpenIssue={openIssueFromPr}
-                keysOff={appearanceOpen}
+                keysOff={keysOff}
               />
             </div>
           </div>,
@@ -471,7 +477,6 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           onOpenPr={openPrFromIssue}
           viewer={viewer}
           themeName={themeName}
-          appearanceOpen={appearanceOpen}
           onAppearance={openAppearance}
           board={board}
           onBoardChange={setBoard}
@@ -484,12 +489,13 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           feed={feed}
           store={store}
           onOpenSources={() => jump("sources")}
+          onGoToReleases={() => jump("releases")}
           onSignOut={signOut}
           scope={scope}
           onOpenScope={openScopeIssues}
           projects={pardProjects}
           unfiled={unfiled > 0}
-          keysOff={modal}
+          keysOff={keysOff}
           projectCommands={projectCommands}
           openIssue={openKey}
           onOpenIssue={openIssueInScope}
