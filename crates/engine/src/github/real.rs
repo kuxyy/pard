@@ -17,6 +17,7 @@ mod actions;
 pub mod auth;
 mod batch;
 mod comment_writes;
+mod files;
 pub(crate) mod issue_fields;
 mod notifications;
 mod planning;
@@ -3507,6 +3508,34 @@ impl Github for RealGithub {
         reviewer_login: String,
     ) -> BoxFuture<'_, Result<Metered<crate::prs::RequestedReviewer>, GithubError>> {
         Box::pin(self.request_pr_reviewer_impl(repo, number, reviewer_login))
+    }
+
+    fn repository_access(
+        &self,
+        repo: RepoRef,
+    ) -> BoxFuture<'_, Result<Metered<crate::github::RepoAccess>, GithubError>> {
+        Box::pin(self.repository_access_impl(repo))
+    }
+
+    fn create_private_repository(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<Metered<RepoRef>, GithubError>> {
+        Box::pin(self.create_private_repository_impl(name))
+    }
+
+    fn read_file(
+        &self,
+        query: crate::github::FileQuery,
+    ) -> BoxFuture<'_, Result<Metered<crate::github::FileRead>, GithubError>> {
+        Box::pin(self.read_file_impl(query))
+    }
+
+    fn write_file(
+        &self,
+        write: crate::github::FileWrite,
+    ) -> BoxFuture<'_, Result<Metered<crate::github::FileWritten>, GithubError>> {
+        Box::pin(self.write_file_impl(write))
     }
 }
 

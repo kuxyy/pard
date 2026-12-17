@@ -16,6 +16,7 @@ mod mapping;
 pub mod model;
 pub mod pard_projects;
 pub mod planning;
+pub mod project_sync;
 pub mod prs;
 pub mod releases;
 mod replica;
@@ -25,11 +26,13 @@ mod sync;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 pub use db::DbError;
 pub use fonts::{system_fonts, system_fonts_in_dirs};
 pub use local::appearance::{Appearance, DEFAULT_THEME_NAME, ThemeGenerator, UserTheme};
 pub use planning::{NewIssuePlanning, PlanningChange};
+pub use project_sync::{ProjectSync, ProjectSyncError, ProjectSyncStatus, SyncTarget};
 pub use replica::{Changed, Created, Entity};
 pub use send::projects::{MissingField, ProjectCreated};
 pub use send::{Action, ActionError, FieldRole, NewIssueProject, RefusedCreate};
@@ -249,6 +252,8 @@ pub struct Snapshot {
     /// What each chosen repository offers to plan with: statuses, priority and effort options
     /// (ADR-0012). Empty until the definitions are first read.
     pub planning: Vec<planning::RepoPlanning>,
+    /// Whether the projects are kept in a private repository, and how that stands (ADR-0013).
+    pub project_sync: ProjectSync,
 }
 
 /// At most this many pages of repositories (100 each) are listed for the picker.
@@ -269,6 +274,9 @@ pub struct Engine {
     scheduler: tokio::sync::Mutex<Scheduler>,
     release_demands: sync::releases::ReleaseDemands,
     actions_demands: actions::sync::ActionsDemandHub,
+    /// When the user last saved, deleted or reordered a pard project here: project sync sends
+    /// about the settle time of project sync after it.
+    project_changed_at: Arc<AtomicI64>,
 }
 
 impl Engine {
@@ -297,6 +305,8 @@ impl Engine {
         if let Ok(viewer) = local::viewer_login(&storage.state) {
             scheduler.set_viewer_login(viewer);
         }
+        let project_changed_at = Arc::new(AtomicI64::new(0));
+        scheduler.set_project_sync_signal(project_changed_at.clone());
         Ok(Engine {
             storage,
             github: deps.github,
@@ -305,6 +315,7 @@ impl Engine {
             scheduler: tokio::sync::Mutex::new(scheduler),
             release_demands: sync::releases::ReleaseDemands::default(),
             actions_demands: actions::sync::ActionsDemandHub::default(),
+            project_changed_at,
         })
     }
 
@@ -321,7 +332,9 @@ impl Engine {
         &self,
         draft: pard_projects::PardProjectDraft,
     ) -> Result<pard_projects::Saved, pard_projects::PardProjectError> {
-        pard_projects::save(&self.storage.state, self.clock.now(), &self.ids, draft)
+        let saved = pard_projects::save(&self.storage.state, self.clock.now(), &self.ids, draft)?;
+        self.note_project_change(&saved.changed);
+        Ok(saved)
     }
 
     /// Deletes a pard project. Its issues stay where they are.
@@ -329,7 +342,9 @@ impl Engine {
         &self,
         id: &str,
     ) -> Result<Changed, pard_projects::PardProjectError> {
-        pard_projects::delete(&self.storage.state, self.clock.now(), id.to_string())
+        let changed = pard_projects::delete(&self.storage.state, self.clock.now(), id.to_string())?;
+        self.note_project_change(&changed);
+        Ok(changed)
     }
 
     /// Sets the order of the pard projects. `ids` must name every project once.
@@ -337,7 +352,63 @@ impl Engine {
         &self,
         ids: Vec<String>,
     ) -> Result<Changed, pard_projects::PardProjectError> {
-        pard_projects::reorder(&self.storage.state, self.clock.now(), ids)
+        let changed = pard_projects::reorder(&self.storage.state, self.clock.now(), ids)?;
+        self.note_project_change(&changed);
+        Ok(changed)
+    }
+
+    /// Tells project sync the projects changed now, so it sends them once the changes settle.
+    fn note_project_change(&self, changed: &Changed) {
+        if !changed.pard_projects.is_empty() {
+            self.project_changed_at
+                .store(self.clock.now().0, Ordering::SeqCst);
+        }
+    }
+
+    /// Turns on keeping the pard projects in a private repository (ADR-0013). It answers after
+    /// GitHub did: it looks at the repository, and creates `pard-data` when asked to
+    /// ([`SyncTarget::Create`]) and there is none. A public repository is refused, always; so is
+    /// one the user cannot write to, or that does not exist. The projects are merged with the
+    /// file by the next `advance`.
+    pub async fn enable_project_sync(
+        &self,
+        target: SyncTarget,
+    ) -> Result<Changed, ProjectSyncError> {
+        let mut spent = github::Usage::NONE;
+        let found = match target {
+            SyncTarget::Existing(repo) => {
+                project_sync::resolve_existing(self.github.as_ref(), repo, &mut spent).await
+            }
+            SyncTarget::Create => match self.viewer().await {
+                Ok(login) => {
+                    project_sync::resolve_create(self.github.as_ref(), &login, &mut spent).await
+                }
+                Err(error) => Err(error.into()),
+            },
+        };
+        let mut scheduler = self.scheduler.lock().await;
+        scheduler.record(&self.storage.cache, spent);
+        let repo = found?;
+        project_sync::store::enable(&self.storage.state, repo)?;
+        scheduler.refresh_project_sync();
+        Ok(Changed {
+            project_sync: vec![project_sync::PROJECT_SYNC_ID.to_string()],
+            ..Changed::default()
+        })
+    }
+
+    /// Turns off keeping the projects in a repository. The projects stay on this computer and
+    /// the file stays on GitHub. `changed` is empty when the sync was off.
+    pub fn disable_project_sync(&self) -> Result<Changed, DbError> {
+        let was_on = project_sync::store::disable(&self.storage.state)?;
+        Ok(Changed {
+            project_sync: if was_on {
+                vec![project_sync::PROJECT_SYNC_ID.to_string()]
+            } else {
+                Vec::new()
+            },
+            ..Changed::default()
+        })
     }
 
     pub fn sources(&self) -> Result<Sources, DbError> {
@@ -978,6 +1049,13 @@ impl Engine {
             }
         }
         let mut advanced = scheduler.advance(&self.storage, attention).await;
+        // The pard projects, kept in the user's private repository when they asked for it.
+        let synced = scheduler.project_sync(&self.storage, attention).await;
+        advanced.spent = advanced.spent.plus(synced.spent);
+        advanced.changed.extend(synced.changed);
+        advanced.next_wake = synced
+            .wake
+            .map_or(advanced.next_wake, |wake| advanced.next_wake.min(wake));
         if !advanced.changed.tags.is_empty() {
             // A tag moved or changed: invalidate in-memory cached comparisons so stale previews
             // are never returned.
@@ -1097,6 +1175,10 @@ impl Engine {
             what: "changes sent to GitHub".to_string(),
             cause: failure_cause(error),
         });
+        let syncing = synced.failure.into_iter().map(|error| Failure {
+            what: "projects kept in your private repository".to_string(),
+            cause: failure_cause(error),
+        });
         if !advanced.changed.projects.is_empty() {
             // A title learned from GitHub names a Project the picker left unnamed. Only the
             // names of scopes depend on it, so a failure here costs nothing else.
@@ -1116,6 +1198,7 @@ impl Engine {
                     cause: failure_cause(error),
                 })
                 .chain(sending)
+                .chain(syncing)
                 .collect(),
         }
     }
@@ -1225,6 +1308,7 @@ impl Engine {
             Entity::PullRequests => Part::PullRequests,
             Entity::PardProjects => Part::PardProjects,
             Entity::Planning => Part::Planning,
+            Entity::ProjectSync => Part::ProjectSync,
         };
         self.read(Some(ids), part)
     }
@@ -1291,6 +1375,7 @@ impl Engine {
                     } else {
                         Vec::new()
                     },
+                    project_sync: ProjectSync::default(),
                 },
                 remote_releases,
             ))
@@ -1364,6 +1449,9 @@ impl Engine {
         }
         if matches!(part, Part::All | Part::PardProjects) {
             snapshot.pard_projects = pard_projects::list(&self.storage.state)?;
+        }
+        if matches!(part, Part::All | Part::ProjectSync) {
+            snapshot.project_sync = project_sync::view(&self.storage.state)?;
         }
         Ok(snapshot)
     }
@@ -1699,6 +1787,7 @@ enum Part {
     PullRequests,
     PardProjects,
     Planning,
+    ProjectSync,
 }
 
 /// Project id → title, for every chosen Project; empty while unknown.

@@ -17,13 +17,14 @@ use engine::clock::{Clock, FakeClock, Timestamp};
 use engine::github::{FakeGithub, Usage};
 use engine::inbox::RemoteNotification;
 use engine::model::{IssueState, RemoteIssue, RemoteProject, RemoteProjectItem, RepoRef};
+use engine::pard_projects::{PardProjectDraft, ProjectIcon, ProjectSource};
 use engine::prs::{
     ActionsJobRef, CheckContext, CheckKind, CheckRetryCapability, CheckRollupState, CheckStepInfo,
     FailedStep, MergeEligibility, MergeMethod, PrAuthor, PrGroup, PrState, RemotePullRequest,
     ReviewDecision, check_run_context_key, pr_group,
 };
 use engine::releases::{RemoteRelease, RepoMilestone, Tag};
-use engine::{Action, Attention, Config, Deps, Engine, Sources};
+use engine::{Action, Attention, Config, Deps, Engine, Sources, SyncTarget};
 
 /// 2026-12-12T00:00:00Z.
 const START: Timestamp = Timestamp(1_797_033_600_000);
@@ -336,6 +337,28 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
         .await
         .unwrap();
     engine.set_known_agents(vec!["codex-bot".into()]).await;
+    // Project sync (ADR-0013): the pard projects live in a private repository, and the user
+    // renames one every 20 minutes while focused.
+    let data = RepoRef::new("kuxyy", "pard-data");
+    github.put_file_repo(data.clone(), true);
+    engine
+        .enable_project_sync(SyncTarget::Existing(data.clone()))
+        .await
+        .unwrap();
+    let project_id = engine
+        .save_pard_project(PardProjectDraft {
+            id: None,
+            name: "Backend 0".into(),
+            icon: ProjectIcon::Cube,
+            sources: vec![ProjectSource {
+                repo: repo(0),
+                label: None,
+            }],
+        })
+        .unwrap()
+        .id;
+    let mut project_edits = 0u32;
+    let mut next_project_edit = START.0 + 15 * MINUTE;
 
     let day_end = START.0 + 24 * HOUR;
     let focused_until = START.0 + 8 * HOUR;
@@ -397,6 +420,22 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
             notification_id += 1;
             github.put_notification(notification(notification_id, 0, now));
             next_notification += HOUR;
+        }
+
+        if now < focused_until && now >= next_project_edit {
+            project_edits += 1;
+            engine
+                .save_pard_project(PardProjectDraft {
+                    id: Some(project_id.clone()),
+                    name: format!("Backend {project_edits}"),
+                    icon: ProjectIcon::Cube,
+                    sources: vec![ProjectSource {
+                        repo: repo(0),
+                        label: None,
+                    }],
+                })
+                .unwrap();
+            next_project_edit += 20 * MINUTE;
         }
 
         // The user's own writes while focused: one every 20 minutes, in turn.
@@ -499,6 +538,18 @@ async fn a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percen
         "the failing check's steps are read once, not at every 50 s head-check read"
     );
     assert_eq!(user_writes_queued, 24, "eight focused hours of user writes");
+    assert_eq!(project_edits, 24, "eight focused hours of project renames");
+    // The first save and each rename are one commit apiece: no change is lost or sent twice.
+    assert_eq!(
+        github.file_commits(&data, "projects.json"),
+        1 + project_edits as usize
+    );
+    assert!(
+        github
+            .repo_file(&data, "projects.json")
+            .unwrap()
+            .contains("Backend 24")
+    );
     assert!(
         total_writes >= 20,
         "the user's writes reached GitHub: {total_writes}"

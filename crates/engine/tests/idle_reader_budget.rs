@@ -29,14 +29,15 @@ use engine::github::{
     AvailablePage, BatchIssueMutation, BatchIssueResults, BatchItemMutation, BatchItemResults,
     BoxFuture, CommentEdit, CommentsPage, CommentsQuery, CompareCommitsQuery, CompareCommitsResult,
     Conditional, CreatedIssueQuery, CreatedProject, CreatedProjectQuery, DeleteRefRequest,
-    FakeGithub, FieldOptions, GenerateNotesInput, GeneratedNotesResponse, Github, GithubError,
-    IssueAssigneeChange, IssueCommentsQuery, IssueEdit, IssueLabelChange, IssuePlanningChange,
-    IssuesPage, IssuesQuery, ItemFieldChange, LinksBatch, LinksBatchItem, LinksPage, LinksQuery,
-    MergePrRequest, Metered, MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, NewComment,
-    NewField, NewIssue, NewPrReview, NewProject, NewReleaseDraft, NotificationsQuery,
-    NotificationsResponse, PostedComment, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks,
-    ProjectAdd, ProjectItemsPage, ProjectItemsQuery, ProjectWorkflowsRead, PullRequestsPage,
-    PullRequestsQuery, RateReading, ReadmeChange, ReleasePatch, ReleasesPage, ReleasesQuery,
+    FakeGithub, FieldOptions, FileQuery, FileRead, FileWrite, FileWritten, GenerateNotesInput,
+    GeneratedNotesResponse, Github, GithubError, IssueAssigneeChange, IssueCommentsQuery,
+    IssueEdit, IssueLabelChange, IssuePlanningChange, IssuesPage, IssuesQuery, ItemFieldChange,
+    LinksBatch, LinksBatchItem, LinksPage, LinksQuery, MergePrRequest, Metered,
+    MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, NewComment, NewField, NewIssue,
+    NewPrReview, NewProject, NewReleaseDraft, NotificationsQuery, NotificationsResponse,
+    PostedComment, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, ProjectAdd,
+    ProjectItemsPage, ProjectItemsQuery, ProjectWorkflowsRead, PullRequestsPage, PullRequestsQuery,
+    RateReading, ReadmeChange, ReleasePatch, ReleasesPage, ReleasesQuery, RepoAccess,
     RepositoryLink, RerunWorkflowCall, RunJobsPage, RunJobsQuery, SignedHeadResponse,
     SignedRangeResponse, SubmittedPrReview, TagsPage, TagsQuery, Usage, Viewer,
     WorkflowDispatchCall, WorkflowRunsPage, WorkflowRunsQuery, WorkflowsPage, WorkflowsQuery,
@@ -46,13 +47,14 @@ use engine::model::{
     Comment, IssueState, ProjectField, RemoteIssue, RemoteIssueLinks, RemoteProject,
     RemoteProjectItem, RepoIssueOptions, RepoRef,
 };
+use engine::pard_projects::{PardProjectDraft, ProjectIcon, ProjectSource};
 use engine::planning::RepoPlanning;
 use engine::prs::{
     ActionsJobRef, CheckRollupState, FailedStep, MergeEligibility, MergeMethod, PrAuthor,
     PrComment, PrState, RemotePullRequest, RequestedReviewer, ReviewDecision,
 };
 use engine::releases::{MilestoneCandidate, RemoteRelease, RepoMilestone, Tag};
-use engine::{Attention, Config, Deps, Engine, Sources};
+use engine::{Attention, Config, Deps, Engine, Sources, SyncTarget};
 
 /// 2026-12-12T00:00:00Z.
 const START: Timestamp = Timestamp(1_797_033_600_000);
@@ -183,6 +185,7 @@ const EXPECTED: &[&str] = &[
     "probe_pull_requests",
     "read_pr_head_checks",
     "list_planning",
+    "read_file",
 ];
 
 /// Calls of Readers with a REST `ETag`: free when idle, with no allowlist entry.
@@ -202,6 +205,8 @@ const FREE_WHEN_IDLE: &[&str] = &[
     "list_run_jobs",
     "probe_pull_requests",
     "list_pull_requests",
+    "read_file",
+    "repository_access",
 ];
 
 /// The Reader a call belongs to, for the report.
@@ -221,6 +226,7 @@ fn reader_of(call: &str) -> &str {
         "list_workflow_runs" | "get_workflow_run" | "list_run_jobs" => "actions runs",
         "probe_pull_requests" | "list_pull_requests" => "pull requests",
         "read_pr_head_checks" | "read_actions_job_steps" => "pr checks",
+        "read_file" | "repository_access" | "write_file" => "project sync",
         other => other,
     }
 }
@@ -330,6 +336,10 @@ impl Github for Recording {
         merge_pr(req: MergePrRequest) -> RemotePullRequest;
         delete_pr_branch(req: DeleteRefRequest) -> ();
         request_pr_reviewer(repo: RepoRef, number: u64, reviewer_login: String) -> RequestedReviewer;
+        repository_access(repo: RepoRef) -> RepoAccess;
+        create_private_repository(name: String) -> RepoRef;
+        read_file(query: FileQuery) -> FileRead;
+        write_file(write: FileWrite) -> FileWritten;
     }
 
     fn mark_notification_read(
@@ -768,6 +778,26 @@ async fn idle_readers_spend_nothing_unless_allowlisted() {
         .await
         .unwrap();
     engine.set_known_agents(vec!["codex-bot".into()]).await;
+    // Project sync (ADR-0013): a pard project is kept in the private repository. A missing file
+    // costs a read every interval, so the warm-up writes it first, as any real use does.
+    github
+        .inner
+        .put_file_repo(RepoRef::new("kuxyy", "pard-data"), true);
+    engine
+        .enable_project_sync(SyncTarget::Existing(RepoRef::new("kuxyy", "pard-data")))
+        .await
+        .unwrap();
+    engine
+        .save_pard_project(PardProjectDraft {
+            id: None,
+            name: "Backend".into(),
+            icon: ProjectIcon::Cube,
+            sources: vec![ProjectSource {
+                repo: repo(0),
+                label: None,
+            }],
+        })
+        .unwrap();
 
     // Warm up: every Reader reads at least twice (the longest focused interval is 10 minutes),
     // so cursors and ETags are in place.

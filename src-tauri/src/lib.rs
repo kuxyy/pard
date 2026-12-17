@@ -9,6 +9,7 @@ mod keychain;
 mod links;
 mod pard_projects;
 mod planning;
+mod project_sync;
 mod projects;
 mod prs;
 mod releases;
@@ -142,6 +143,8 @@ pub enum Entity {
     PardProjects,
     /// What repositories offer to plan with, by `owner/name`.
     Planning,
+    /// Where the pard projects are kept and how that stands: fetched as the whole view.
+    ProjectSync,
 }
 
 impl Entity {
@@ -165,6 +168,7 @@ impl Entity {
             engine::Entity::PullRequests => Entity::PullRequests,
             engine::Entity::PardProjects => Entity::PardProjects,
             engine::Entity::Planning => Entity::Planning,
+            engine::Entity::ProjectSync => Entity::ProjectSync,
         }
     }
 
@@ -188,6 +192,7 @@ impl Entity {
             Entity::PullRequests => engine::Entity::PullRequests,
             Entity::PardProjects => engine::Entity::PardProjects,
             Entity::Planning => engine::Entity::Planning,
+            Entity::ProjectSync => engine::Entity::ProjectSync,
         }
     }
 }
@@ -812,6 +817,8 @@ pub struct SnapshotView {
     pub pard_projects: Vec<pard_projects::PardProjectView>,
     /// What each chosen repository offers to plan with, by `owner/name`.
     pub planning: Vec<planning::RepoPlanningView>,
+    /// Where the pard projects are kept in a private repository, and how that stands (ADR-0013).
+    pub project_sync: project_sync::ProjectSyncView,
 }
 
 impl SnapshotView {
@@ -928,6 +935,7 @@ impl SnapshotView {
                 .into_iter()
                 .map(pard_projects::PardProjectView::from_engine)
                 .collect(),
+            project_sync: project_sync::ProjectSyncView::from_engine(snapshot.project_sync),
         }
     }
 }
@@ -1748,6 +1756,8 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             pard_projects::save_pard_project,
             pard_projects::delete_pard_project,
             pard_projects::reorder_pard_projects,
+            project_sync::enable_project_sync,
+            project_sync::disable_project_sync,
             prs::pr_detail,
             prs::request_pr_detail,
             prs::set_visible_prs,
@@ -2264,6 +2274,7 @@ mod tests {
                     "priority": null,
                     "effort": null,
                 }],
+                "project_sync": {"repo": null, "status": {"state": "off"}},
             })
         );
     }
@@ -2428,7 +2439,7 @@ mod tests {
 
     /// Every IPC entity, in declaration order. `listed_at` fails to compile when a variant is
     /// added without being listed here.
-    const ALL_ENTITIES: [Entity; 18] = [
+    const ALL_ENTITIES: [Entity; 19] = [
         Entity::Issues,
         Entity::ProjectItems,
         Entity::Links,
@@ -2447,6 +2458,7 @@ mod tests {
         Entity::PullRequests,
         Entity::PardProjects,
         Entity::Planning,
+        Entity::ProjectSync,
     ];
 
     fn listed_at(entity: Entity) -> usize {
@@ -2469,6 +2481,7 @@ mod tests {
             Entity::PullRequests => 15,
             Entity::PardProjects => 16,
             Entity::Planning => 17,
+            Entity::ProjectSync => 18,
         }
     }
 

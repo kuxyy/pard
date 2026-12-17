@@ -71,6 +71,8 @@ pub struct Changed {
     /// Repositories (`owner/name`) whose planning definitions were first read, changed or
     /// dropped.
     pub planning: Vec<String>,
+    /// The project sync turned on or off, or its status changed (ADR-0013).
+    pub project_sync: Vec<String>,
 }
 
 /// An issue created in pard took GitHub's `node_id` (ADR-0008 decision 2).
@@ -120,6 +122,8 @@ pub enum Entity {
     PardProjects,
     /// Repositories (`owner/name`) whose planning definitions changed: fetch them.
     Planning,
+    /// The project sync (`project_sync`): its repository and status.
+    ProjectSync,
 }
 
 impl Changed {
@@ -150,6 +154,7 @@ impl Changed {
             (Entity::PullRequests, self.pull_requests.as_slice()),
             (Entity::PardProjects, self.pard_projects.as_slice()),
             (Entity::Planning, self.planning.as_slice()),
+            (Entity::ProjectSync, self.project_sync.as_slice()),
         ]
         .into_iter()
         .filter(|(_, ids)| !ids.is_empty())
@@ -178,6 +183,7 @@ impl Changed {
             && self.actions_transitions.is_empty()
             && self.pard_projects.is_empty()
             && self.planning.is_empty()
+            && self.project_sync.is_empty()
     }
 
     /// Keeps each id once per entity, in first-seen order.
@@ -201,6 +207,7 @@ impl Changed {
             &mut self.pull_requests,
             &mut self.pard_projects,
             &mut self.planning,
+            &mut self.project_sync,
         ] {
             let mut seen = std::collections::HashSet::new();
             ids.retain(|id| seen.insert(id.clone()));
@@ -237,6 +244,8 @@ impl Changed {
         self.actions_commands.extend(other.actions_commands);
         self.actions_transitions.extend(other.actions_transitions);
         self.planning.extend(other.planning);
+        self.pard_projects.extend(other.pard_projects);
+        self.project_sync.extend(other.project_sync);
     }
 }
 
@@ -1235,6 +1244,25 @@ mod tests {
                 pard_projects: vec!["pp_1".into()],
                 ..Changed::default()
             }
+        );
+    }
+
+    #[test]
+    fn extend_carries_the_pard_projects_and_the_project_sync() {
+        let mut changed = Changed::default();
+        changed.extend(Changed {
+            pard_projects: vec!["pp_1".into()],
+            project_sync: vec!["project_sync".into()],
+            ..Changed::default()
+        });
+        assert_eq!(changed.pard_projects, ["pp_1"]);
+        assert_eq!(changed.project_sync, ["project_sync"]);
+        assert_eq!(
+            changed
+                .by_entity()
+                .map(|(entity, _)| entity)
+                .collect::<Vec<_>>(),
+            [Entity::PardProjects, Entity::ProjectSync]
         );
     }
 

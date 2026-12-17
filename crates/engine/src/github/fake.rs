@@ -19,6 +19,7 @@ use super::{
     NewPrReview, NewProject, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
     PullRequestsQuery, ReadmeChange, RepositoryLink, SubmittedPrReview,
 };
+use super::{FileQuery, FileRead, FileWrite, FileWritten, RepoAccess};
 use crate::clock::Clock;
 use crate::model::{
     Assignee, Comment, IssueState, Label, ProjectField, RemoteIssue, RemoteIssueLinks,
@@ -26,6 +27,7 @@ use crate::model::{
 };
 
 pub mod actions;
+pub mod files;
 mod notifications;
 pub mod planning;
 mod projects;
@@ -107,6 +109,8 @@ struct State {
     project_writes: projects::ProjectWrites,
     /// Notification threads (`fake::notifications`).
     notifications: notifications::FakeNotifications,
+    /// Repositories with files (`fake::files`).
+    files: files::FakeFiles,
     /// Release, tag, milestone, comparison and notes state (`fake::releases`).
     releases: BTreeMap<RepoRef, releases::RepoReleases>,
     /// Actions state (`fake::actions`).
@@ -2146,6 +2150,31 @@ impl Github for FakeGithub {
                 usage: res.usage,
             })
         })
+    }
+
+    fn repository_access(
+        &self,
+        repo: RepoRef,
+    ) -> BoxFuture<'_, Result<Metered<RepoAccess>, GithubError>> {
+        self.repository_access_impl(repo)
+    }
+
+    fn create_private_repository(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<Metered<RepoRef>, GithubError>> {
+        self.create_private_repository_impl(name)
+    }
+
+    fn read_file(&self, query: FileQuery) -> BoxFuture<'_, Result<Metered<FileRead>, GithubError>> {
+        self.read_file_impl(query)
+    }
+
+    fn write_file(
+        &self,
+        write: FileWrite,
+    ) -> BoxFuture<'_, Result<Metered<FileWritten>, GithubError>> {
+        self.write_file_impl(write)
     }
 }
 

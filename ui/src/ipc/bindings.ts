@@ -248,6 +248,10 @@ export const commands = {
 	deletePardProject: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_pard_project", { id }, options),
 	/** Sets the order of the pard projects; `ids` must name every project once. */
 	reorderPardProjects: (ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("reorder_pard_projects", { ids }, options),
+	/** Turns the sync on. A public repository is always refused; `pard-data` is made only here. */
+	enableProjectSync: (target: SyncTargetView, options?: InvokeOptions) => __TAURI_INVOKE<null>("enable_project_sync", { target }, options),
+	/** Turns the sync off. The projects and the file stay. */
+	disableProjectSync: (options?: InvokeOptions) => __TAURI_INVOKE<null>("disable_project_sync", undefined, options),
 	prDetail: (prId: string, options?: InvokeOptions) => __TAURI_INVOKE<PullRequestDetailView_Serialize | null>("pr_detail", { prId }, options),
 	requestPrDetail: (prId: string, collection: PrDetailCollectionView, cursor: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("request_pr_detail", { prId, collection, cursor }, options),
 	setVisiblePrs: (prIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_visible_prs", { prIds }, options),
@@ -805,7 +809,9 @@ export type Entity = "Issues" | "ProjectItems" |
 /**  Pard projects saved, deleted or reordered: fetched as the whole list, in order. */
 "PardProjects" | 
 /**  What repositories offer to plan with, by `owner/name`. */
-"Planning";
+"Planning" |
+/**  Where the pard projects are kept and how that stands: fetched as the whole view. */
+"ProjectSync";
 
 export type FailedStepView = {
 	name: string,
@@ -1524,6 +1530,43 @@ export type ProjectSourceView = {
 };
 
 /**
+ *  Why the sync was not turned on: `code` is stable (`public-repository`, `not-writable`,
+ *  `not-found`, `github`, `storage`), `message` is written for people.
+ */
+export type ProjectSyncErrorView = {
+	code: string,
+	message: string,
+};
+
+/**  How the sync stands: what a person is told, nothing more. */
+export type ProjectSyncStatusView = 
+/**  Not turned on. */
+{ state: "off" } | 
+/**  Turned on; the file was not read yet. */
+{ state: "waiting" } | 
+/**  The projects matched the file at `at` (milliseconds since the epoch). */
+{ state: "in_step"; at: number | null } | 
+/**  Stopped, with the reason. The projects here stay as they are. */
+{ state: "failed"; reason: string };
+
+/**  The sync in the UI's store. */
+export type ProjectSyncView = ProjectSyncView_Serialize | ProjectSyncView_Deserialize;
+
+/**  The sync in the UI's store. */
+export type ProjectSyncView_Deserialize = {
+	/**  `owner/name` of the private repository; `null` while it is off. */
+	repo?: string | null,
+	status: ProjectSyncStatusView,
+};
+
+/**  The sync in the UI's store. */
+export type ProjectSyncView_Serialize = {
+	/**  `owner/name` of the private repository; `null` while it is off. */
+	repo: string | null,
+	status: ProjectSyncStatusView,
+};
+
+/**
  *  A chosen Project: its fields, the mapping and the mapped fields' options in the Project's
  *  order. `fields_loaded` is false until the fields were read: a missing field is then not
  *  known to be missing yet.
@@ -2029,6 +2072,8 @@ export type SnapshotView_Deserialize = {
 	pard_projects: PardProjectView_Deserialize[],
 	/**  What each chosen repository offers to plan with, by `owner/name`. */
 	planning: RepoPlanningView_Deserialize[],
+	/**  Where the pard projects are kept in a private repository, and how that stands (ADR-0013). */
+	project_sync: ProjectSyncView_Deserialize,
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
@@ -2061,6 +2106,8 @@ export type SnapshotView_Serialize = {
 	pard_projects: PardProjectView_Serialize[],
 	/**  What each chosen repository offers to plan with, by `owner/name`. */
 	planning: RepoPlanningView_Serialize[],
+	/**  Where the pard projects are kept in a private repository, and how that stands (ADR-0013). */
+	project_sync: ProjectSyncView_Serialize,
 };
 
 /**  Repositories as `owner/name`, Projects by `node_id` with their title. */
@@ -2087,6 +2134,11 @@ export type SyncStatus = {
 	/**  For people: `issues of kuxyy/pard: …`. */
 	failures: string[],
 };
+
+/**  Where the projects go: a new private `pard-data`, or a private repository that exists. */
+export type SyncTargetView = { kind: "create" } | 
+/**  `repo` is `owner/name`. */
+{ kind: "existing"; repo: string };
 
 /**  A git tag resolved to its commit OID. */
 export type TagView = {

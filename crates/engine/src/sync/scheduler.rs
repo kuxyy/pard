@@ -333,6 +333,8 @@ pub(crate) struct Scheduler {
     /// The Budget's stretch at the start of the current `advance`, for reads that space out
     /// extra requests of their own (the Runs Reader's job reads for stuck runs).
     stretch: i64,
+    /// Project sync (ADR-0013): not a scope, since it belongs to no chosen source.
+    project_sync: crate::project_sync::Runtime,
 }
 
 impl Scheduler {
@@ -356,6 +358,7 @@ impl Scheduler {
             pr_detail_states: HashMap::new(),
             detail_paused: None,
             stretch: 1,
+            project_sync: crate::project_sync::Runtime::new(Arc::default()),
         };
         scheduler.start_workflows_interval(None);
         scheduler
@@ -546,6 +549,7 @@ impl Scheduler {
     /// Project workflows) keep their interval, so a refresh that finds nothing new spends
     /// nothing. Holds still apply: `due` waits for the Budget and secondary limits.
     pub(crate) fn refresh_now(&mut self) {
+        self.project_sync.refresh();
         // The planning definitions have no free probe, but a refresh asks for them too.
         self.last_read
             .retain(|scope, _| !scope.probed() && !matches!(scope, Scope::Planning(_)));
@@ -595,6 +599,12 @@ impl Scheduler {
         paused
             .max(self.budget.held_until(scope.resource(), now))
             .max(probe)
+    }
+
+    /// The Budget, for tests that need other writes to have filled it.
+    #[cfg(test)]
+    pub(crate) fn budget_mut(&mut self) -> &mut Budget {
+        &mut self.budget
     }
 
     /// Takes the adapter's latest rate-limit readings. Returns those that said something new.
@@ -1007,6 +1017,39 @@ impl Scheduler {
         fresh.extend(self.observe_rate_limits());
         Self::save_usage(&storage.cache, now, sent.spent, fresh);
         sent
+    }
+
+    /// Hands project sync the time of the user's last change to a project, which the facade
+    /// writes whenever one is saved, deleted or reordered.
+    pub(crate) fn set_project_sync_signal(&mut self, signal: Arc<std::sync::atomic::AtomicI64>) {
+        self.project_sync = crate::project_sync::Runtime::new(signal);
+    }
+
+    /// Makes the next project sync read due at once.
+    pub(crate) fn refresh_project_sync(&mut self) {
+        self.project_sync.refresh();
+    }
+
+    /// The project sync step of an `advance` (ADR-0013), paced by the same Budget as the reads
+    /// and the writes.
+    pub(crate) async fn project_sync(
+        &mut self,
+        storage: &Storage,
+        attention: Attention,
+    ) -> crate::project_sync::Outcome {
+        let now = self.clock.now();
+        let stretch = self.budget.stretch(now);
+        let ctx = crate::project_sync::Ctx {
+            github: self.github.as_ref(),
+            storage,
+            clock: self.clock.as_ref(),
+            budget: &mut self.budget,
+        };
+        let outcome =
+            crate::project_sync::step(&mut self.project_sync, ctx, attention, stretch).await;
+        let fresh = self.observe_rate_limits();
+        Self::save_usage(&storage.cache, now, outcome.spent, fresh);
+        outcome
     }
 
     /// Counts a call made outside the Readers (the sources picker) against the Budget.
