@@ -128,6 +128,21 @@ pub struct PardProjectDraftView {
     pub sources: Vec<PardProjectSourceView>,
 }
 
+impl PardProjectDraftView {
+    fn into_engine(self) -> PardProjectDraft {
+        PardProjectDraft {
+            id: self.id,
+            name: self.name,
+            icon: self.icon.into_engine(),
+            sources: self
+                .sources
+                .into_iter()
+                .map(PardProjectSourceView::into_engine)
+                .collect(),
+        }
+    }
+}
+
 /// Why a project was not saved: `code` is stable (`name-taken`, `no-source`...), `message` is
 /// written for people.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -152,16 +167,7 @@ pub(crate) async fn save_pard_project(
     state: State<'_, App>,
     draft: PardProjectDraftView,
 ) -> Result<String, PardProjectErrorView> {
-    let saved = state.engine.save_pard_project(PardProjectDraft {
-        id: draft.id,
-        name: draft.name,
-        icon: draft.icon.into_engine(),
-        sources: draft
-            .sources
-            .into_iter()
-            .map(PardProjectSourceView::into_engine)
-            .collect(),
-    })?;
+    let saved = state.engine.save_pard_project(draft.into_engine())?;
     emit_changed(&app, &saved.changed);
     Ok(saved.id)
 }
@@ -223,6 +229,31 @@ mod tests {
             .map(PardProjectSourceView::into_engine)
             .collect();
         assert_eq!(back, project.sources);
+    }
+
+    #[test]
+    fn a_draft_reaches_the_engine_with_everything_the_user_typed() {
+        let draft = PardProjectDraftView {
+            id: Some("pp_1".into()),
+            name: "Backend".into(),
+            icon: ProjectIconView::Bolt,
+            sources: vec![PardProjectSourceView {
+                repo: "acme/api".into(),
+                label: Some("bug".into()),
+            }],
+        };
+        assert_eq!(
+            draft.into_engine(),
+            PardProjectDraft {
+                id: Some("pp_1".into()),
+                name: "Backend".into(),
+                icon: ProjectIcon::Bolt,
+                sources: vec![ProjectSource {
+                    repo: RepoRef::new("acme", "api"),
+                    label: Some("bug".into()),
+                }],
+            }
+        );
     }
 
     #[test]
