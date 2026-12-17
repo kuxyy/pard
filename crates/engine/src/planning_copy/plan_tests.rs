@@ -863,3 +863,29 @@ fn planning_again_over_the_result_changes_nothing() {
     assert_eq!(second.issues_changed, 0);
     assert!(second.changes.is_empty());
 }
+
+#[test]
+fn a_status_whose_meaning_is_done_is_left_out_too() {
+    let mut world = World::new(vec![single_select("Status", &["Shipped"])]);
+    world.add(1, &[("F_Status", pick("Shipped"))]);
+    let plan = world.plan();
+    assert!(plan.changes.is_empty());
+    assert_eq!(
+        left(
+            &plan,
+            &Reason::WouldClose {
+                option: "Shipped".into()
+            }
+        ),
+        1
+    );
+}
+
+#[test]
+fn a_value_of_another_kind_than_the_field_is_not_an_option() {
+    let mut world = World::new(status_fields());
+    world.add(1, &[("F_Status", CopyValue::Number(1.0))]);
+    let plan = world.plan();
+    assert!(plan.changes.is_empty());
+    assert!(plan.left_out.is_empty());
+}

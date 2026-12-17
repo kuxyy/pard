@@ -450,17 +450,23 @@ mod tests {
     fn the_projects_of_the_user_and_their_organizations_are_listed_with_their_owner() {
         let read = copyable_of(&answer(Some("repo, project"), COPYABLE)).unwrap();
         assert_eq!(read.usage, Usage::graphql(1));
-        let CopyableProjects::Found(found) = read.value else {
-            panic!("{:?}", read.value);
+        let owners: Vec<(String, String, bool)> = match &read.value {
+            CopyableProjects::Found(found) => found
+                .iter()
+                .map(|p| (p.id.clone(), p.owner.clone(), p.closed))
+                .collect(),
+            CopyableProjects::NeedsPermission => Vec::new(),
         };
         assert_eq!(
-            found
-                .iter()
-                .map(|p| (p.id.as_str(), p.owner.as_str(), p.closed))
-                .collect::<Vec<_>>(),
-            [("PVT_1", "octo", false), ("PVT_2", "acme", true)]
+            owners,
+            [
+                ("PVT_1".to_string(), "octo".to_string(), false),
+                ("PVT_2".to_string(), "acme".to_string(), true)
+            ]
         );
-        assert_eq!(found[1].url, "https://github.com/orgs/acme/projects/2");
+        assert!(
+            matches!(&read.value, CopyableProjects::Found(f) if f[1].url == "https://github.com/orgs/acme/projects/2")
+        );
     }
 
     #[test]
@@ -490,7 +496,7 @@ mod tests {
            {"__typename":"ProjectV2ItemFieldSingleSelectValue","optionId":"o1","field":{"id":"PVTSSF_s"}},
            {"__typename":"ProjectV2ItemFieldIterationValue","title":"Sprint 1","field":{"id":"PVTIF_i"}},
            {"__typename":"ProjectV2ItemFieldNumberValue","number":3.0,"field":{"id":"PVTF_n"}},
-           {"__typename":"ProjectV2ItemFieldTextValue"},
+           {"__typename":"ProjectV2ItemFieldTextValue","field":{"id":"PVTF_t"}},{"__typename":"ProjectV2ItemFieldTextValue"},
            {"__typename":"ProjectV2ItemFieldSingleSelectValue","optionId":"o9","field":{}},
            null]}},
         {"isArchived":true,"content":{"__typename":"PullRequest"},"fieldValues":{"nodes":[]}},

@@ -15,8 +15,6 @@ use crate::model::ProjectField;
 pub(super) struct FakeCopy {
     projects: Vec<CopyableProject>,
     data: BTreeMap<String, (Vec<ProjectField>, Vec<CopyItem>)>,
-    /// Items per page; GitHub's is [`COPY_ITEMS_PER_PAGE`].
-    page_size: Option<usize>,
     needs_permission: bool,
     /// The first page leaves out the Project's title and fields.
     omit_head: bool,
@@ -44,11 +42,6 @@ impl FakeGithub {
         if let Some(data) = self.lock().copy.data.get_mut(project_id) {
             data.1 = items;
         }
-    }
-
-    /// Pages of a Project read hold this many items (GitHub: [`COPY_ITEMS_PER_PAGE`]).
-    pub fn set_copy_page_size(&self, size: usize) {
-        self.lock().copy.page_size = Some(size.max(1));
     }
 
     /// The token lacks `project` and `read:project` (or has them again).
@@ -96,7 +89,7 @@ impl FakeGithub {
                 usage,
             });
         }
-        let size = state.copy.page_size.unwrap_or(COPY_ITEMS_PER_PAGE);
+        let size = COPY_ITEMS_PER_PAGE;
         let start: usize = query
             .after
             .as_deref()
