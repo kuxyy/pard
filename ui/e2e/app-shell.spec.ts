@@ -1,18 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import {
-  answer,
-  calls,
-  EMPTY_SNAPSHOT,
-  emit,
-  inboxView,
-  issueView,
-  itemView,
-  mockIpc,
-  pardProjectView,
-  snap,
-  ROADMAP,
-  tokenRgb,
-} from "./tauri-mock.ts";
+import { answer, calls, EMPTY_SNAPSHOT, emit, inboxView, mockIpc, pardProjectView, snap, tokenRgb, todoView, PARD_PLANNING } from "./tauri-mock.ts";
 import { settled } from "./motion.ts";
 
 // The app shell (docs/design.md › App shell): one sidebar for every signed-in page, with the
@@ -24,14 +11,13 @@ async function start(page: Page, given: Record<string, unknown> = {}) {
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [{ id: ROADMAP.id, title: ROADMAP.title }] },
+    sources: { repos: ["kuxyy/pard"], projects: [] },
     available_sources: { repos: [], projects: [] },
     refresh_project_workflows: null,
     snapshot: {
       ...EMPTY_SNAPSHOT,
-      issues: [issueView(1, "First issue"), issueView(2, "Second issue")],
-      project_items: [1, 2].map((id) => itemView(id, ROADMAP.id, { Status: "Todo" })),
-      projects: [ROADMAP],
+      issues: [todoView(1, "First issue"), todoView(2, "Second issue")],
+      planning: [PARD_PLANNING],
       pard_projects: [pardProjectView("pp_roadmap", "Roadmap", ["kuxyy/pard"])],
       inbox: [inboxView("201", "Review the sidebar", "2026-12-09T10:00:00Z")],
     },

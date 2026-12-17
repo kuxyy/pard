@@ -1,5 +1,5 @@
 import { type Page } from "@playwright/test";
-import { issueView, itemView, mockIpc, ROADMAP } from "./tauri-mock.ts";
+import { GITHUB_STATUSES, mockIpc, PARD_PLANNING, plannedView } from "./tauri-mock.ts";
 
 // Shared by the specs of the pull request state chip: a signed-in app whose issues have pull
 // requests of every state.
@@ -61,10 +61,9 @@ const STATUSES = ["Backlog", "Todo", "In progress", "Done"];
 /** An issue per state (numbers 1..9), each closed by the pull request of the same number. */
 export function stateSnapshot() {
   return {
-    projects: [ROADMAP],
-    project_items: STATES.map((_, i) => itemView(i + 1, "PVT_roadmap", { Status: STATUSES[i % STATUSES.length] ?? "Todo" })),
+    planning: [PARD_PLANNING],
     issues: STATES.map((s, i) => ({
-      ...issueView(i + 1, `Issue with a pull request that is ${s.label.toLowerCase()}`),
+      ...plannedView(i + 1, `Issue with a pull request that is ${s.label.toLowerCase()}`, { status: GITHUB_STATUSES[i % STATUSES.length] ?? null }),
       labels: [
         { name: "bug", color: "d73a4a" },
         { name: "ui", color: "0075ca" },
@@ -85,7 +84,7 @@ export function signedIn(page: Page, snapshot: Record<string, unknown>, extra: R
     available_sources: { repos: [], projects: [] },
     set_sources: null,
     sign_out: null,
-    snapshot: { issues: [], project_items: [], projects: [], comments: [], ...snapshot },
+    snapshot: { issues: [], project_items: [], projects: [], comments: [], planning: [PARD_PLANNING], ...snapshot },
     fetch: { issues: [], project_items: [], projects: [], comments: [], pull_requests: [] },
     ...extra,
   });
