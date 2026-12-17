@@ -22,8 +22,8 @@
 //!   2026-12-11). Nothing queued after it goes before that.
 //!
 //! Entries that name an issue still to be created carry its temporary id; the confirmation of the
-//! create hands GitHub's id to the entries after it, in the same transaction, and a refusal
-//! refuses the entries that depended on it.
+//! create hands GitHub's id to the entries after it, in the same transaction. After a refused
+//! create they are refused in their turn, without a call.
 //!
 //! Before sending, the remote value is compared with the entry's base value (architecture.md ›
 //! Conflicts): if GitHub changed the field since, GitHub's value wins and the entry is rejected
@@ -1019,8 +1019,8 @@ pub(crate) fn propose_create(
         return Err(ActionError::BadTemporaryId(temporary_id));
     }
     let replaced = replaces
-        .map(|old| match refused_create_entry(&parsed, &old) {
-            Some(entry) => Ok((old, entry)),
+        .map(|old| match refused_chain(&parsed, &old) {
+            Some(chain) => Ok((old, chain)),
             None => Err(ActionError::NotRefused(old)),
         })
         .transpose()?;
@@ -1038,9 +1038,9 @@ pub(crate) fn propose_create(
         ..Changed::default()
     };
     let removed = match replaced {
-        Some((old, entry)) => {
+        Some((old, chain)) => {
             changed.issues.push(old);
-            vec![entry]
+            chain
         }
         None => Vec::new(),
     };
@@ -1048,76 +1048,95 @@ pub(crate) fn propose_create(
     Ok(changed)
 }
 
-/// The refused create of `issue_id`; `None` when that create is not refused (still queued or
-/// sent), or `issue_id` is not a new issue at all.
-fn refused_create_entry(
+/// The create of `issue_id` GitHub refused, then the planning changes made while it waited;
+/// `None` when that create is not refused (still queued or sent), or `issue_id` is not a new
+/// issue at all.
+fn refused_chain(
     parsed: &[(write_queue::Entry, Mutation)],
     issue_id: &str,
-) -> Option<MutationId> {
-    parsed.iter().find_map(|(entry, mutation)| {
-        (entry.state == write_queue::EntryState::Rejected
-            && matches!(mutation, Mutation::CreateIssue { issue_id: id, .. } if id == issue_id))
-        .then_some(entry.id)
-    })
+) -> Option<Vec<MutationId>> {
+    parsed
+        .iter()
+        .any(|(entry, mutation)| {
+            entry.state == write_queue::EntryState::Rejected
+                && matches!(mutation, Mutation::CreateIssue { issue_id: id, .. } if id == issue_id)
+        })
+        .then(|| {
+            parsed
+                .iter()
+                .filter(|(_, mutation)| mutation.issue_id() == Some(issue_id))
+                .map(|(entry, _)| entry.id)
+                .collect()
+        })
 }
 
-/// Every refused create: kept across a restart, so the text typed is never lost (decision log
-/// 2026-12-11, a refused create). The other refusals are forgotten on open.
+/// Every refused create with its chain: kept across a restart, so what was typed and picked is
+/// never lost (decision log 2026-12-11, a refused create). The other refusals are forgotten on
+/// open.
 pub(crate) fn refused_creates(parsed: &[(write_queue::Entry, Mutation)]) -> Vec<MutationId> {
     parsed
         .iter()
-        .filter(|(entry, mutation)| {
-            entry.state == write_queue::EntryState::Rejected
-                && matches!(mutation, Mutation::CreateIssue { .. })
+        .filter_map(|(_, mutation)| match mutation {
+            Mutation::CreateIssue { issue_id, .. } => refused_chain(parsed, issue_id),
+            _ => None,
         })
-        .map(|(entry, _)| entry.id)
+        .flatten()
         .collect()
 }
 
-/// Discards the refused new issue `issue_id` (Delete on it).
+/// Discards the refused new issue `issue_id` with its chain (Delete on it).
 pub(crate) fn discard_create(storage: &Storage, issue_id: &str) -> Result<Changed, ActionError> {
     let entries = write_queue::entries(&storage.state)?;
-    let entry = refused_create_entry(&overlay::parse(&entries), issue_id)
+    let chain = refused_chain(&overlay::parse(&entries), issue_id)
         .ok_or_else(|| ActionError::NotRefused(issue_id.to_string()))?;
-    write_queue::enqueue_all_and_remove(&storage.state, Vec::new(), vec![entry])?;
+    write_queue::enqueue_all_and_remove(&storage.state, Vec::new(), chain)?;
     Ok(Changed {
         issues: vec![issue_id.to_string()],
         ..Changed::default()
     })
 }
 
-/// The refused new issue `issue_id` as it was made, for the form; `None` unless GitHub refused
-/// its create.
+/// The refused new issue `issue_id` as it was shown, for the form: as it was made, with the
+/// planning changed while it waited. `None` unless GitHub refused its create.
 pub(crate) fn refused_create(
     storage: &Storage,
     issue_id: &str,
 ) -> Result<Option<RefusedCreate>, DbError> {
     let entries = write_queue::entries(&storage.state)?;
     let parsed = overlay::parse(&entries);
-    if refused_create_entry(&parsed, issue_id).is_none() {
+    if refused_chain(&parsed, issue_id).is_none() {
         return Ok(None);
     }
-    Ok(parsed.iter().find_map(|(entry, mutation)| match mutation {
-        Mutation::CreateIssue {
-            issue_id: id,
-            repo,
-            title,
-            body,
-            picks,
-            ..
-        } if id == issue_id => {
-            let (planning, labels) = picks.names();
-            Some(RefusedCreate {
-                repo: repo.clone(),
-                title: title.clone(),
-                body: body.clone(),
-                planning,
-                labels,
-                reason: entry.error.clone().unwrap_or_default(),
-            })
+    let mut made = None;
+    for (entry, mutation) in &parsed {
+        match mutation {
+            Mutation::CreateIssue {
+                issue_id: id,
+                repo,
+                title,
+                body,
+                picks,
+                ..
+            } if id == issue_id => {
+                let (planning, labels) = picks.names();
+                made = Some(RefusedCreate {
+                    repo: repo.clone(),
+                    title: title.clone(),
+                    body: body.clone(),
+                    planning,
+                    labels,
+                    reason: entry.error.clone().unwrap_or_default(),
+                });
+            }
+            Mutation::SetIssuePlanning(write) if write.issue_id == issue_id => {
+                if let Some(made) = made.as_mut() {
+                    write.apply_pick(&mut made.planning);
+                }
+            }
+            _ => {}
         }
-        _ => None,
-    }))
+    }
+    Ok(made)
 }
 
 /// Sends again every entry a crash or a database error left `unknown` whose mutation is
@@ -2162,8 +2181,7 @@ fn forget_older_refusals(
 /// Rejects the entry `id` (its `mutation`) with `reason`. The later changes to the same field
 /// that were made on top of it (their base is its target) take its base instead, so they are
 /// compared with what GitHub held before it, not with a value GitHub never had
-/// (architecture.md › Conflicts). A refused create refuses the later entries that name the issue
-/// it would have made: there is nothing on GitHub for them to change.
+/// (architecture.md › Conflicts).
 pub(super) fn reject(
     storage: &Storage,
     id: MutationId,
@@ -2172,17 +2190,8 @@ pub(super) fn reject(
 ) -> Result<(), DbError> {
     let key = mutation.field_key();
     let on_top = mutation.target_text();
-    let made = match mutation {
-        Mutation::CreateIssue { issue_id, .. } => Some(issue_id.as_str()),
-        _ => None,
-    };
-    // Only the entries that name what is refused are read: the issue it would have made and the
-    // object of its field.
-    let asked: Vec<&str> = made
-        .into_iter()
-        .chain(key.map(|(object, _)| object))
-        .collect();
-    let mut rejected = vec![(id, reason)];
+    // Only the entries that name the object of the refused field are read.
+    let asked: Vec<&str> = key.map(|(object, _)| object).into_iter().collect();
     let mut rewrites = Vec::new();
     for entry in entries_naming(storage, id, &asked)? {
         if entry.state == write_queue::EntryState::Rejected {
@@ -2191,10 +2200,6 @@ pub(super) fn reject(
         let Some(later) = Mutation::parse(&entry.payload) else {
             continue;
         };
-        if made.is_some() && later.issue_id() == made {
-            rejected.push((entry.id, "not sent: its issue was not created".to_string()));
-            continue;
-        }
         if key.is_some() && later.field_key() == key && later.base_text() == on_top {
             rewrites.push((
                 entry.id,
@@ -2202,7 +2207,7 @@ pub(super) fn reject(
             ));
         }
     }
-    write_queue::reject_all_and_rewrite(&storage.state, rejected, rewrites)
+    write_queue::reject_and_rewrite(&storage.state, id, reason, rewrites)
 }
 
 /// A mutation as the write queue keeps it.

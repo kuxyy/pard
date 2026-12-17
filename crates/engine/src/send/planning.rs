@@ -136,6 +136,17 @@ impl Write {
         }
     }
 
+    /// Applies the change to what a new issue's form picked.
+    pub(crate) fn apply_pick(&self, picks: &mut NewIssuePlanning) {
+        let pick = match self.part {
+            Part::Status => &mut picks.status,
+            Part::Priority => &mut picks.priority,
+            Part::Effort => &mut picks.effort,
+            Part::Milestone => &mut picks.milestone,
+        };
+        *pick = self.target.as_ref().map(|t| t.name.clone());
+    }
+
     pub(crate) fn field_key(&self) -> (&str, &str) {
         (&self.issue_id, self.part.key())
     }

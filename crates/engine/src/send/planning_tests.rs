@@ -914,6 +914,73 @@ async fn a_refused_create_gives_back_every_pick() {
     assert_eq!(back.labels, ["bug"]);
 }
 
+/// Planning changed while the create waited is part of what the user made: the form gets it
+/// back, also after a restart, and it leaves with the refused create.
+#[tokio::test]
+async fn a_refused_create_takes_the_planning_changed_while_it_waited() {
+    let refused = async || {
+        let w = world(1).await;
+        w.github
+            .fail_next_writes(vec![GithubError::Unexpected("Issues are disabled".into())]);
+        w.engine.execute(new_issue(everything(), &[])).unwrap();
+        change(&w.engine, &["new-1"], priority("High")).unwrap();
+        change(&w.engine, &["new-1"], PlanningChange::Effort(None)).unwrap();
+        change(&w.engine, &["new-1"], PlanningChange::Milestone(None)).unwrap();
+        change(&w.engine, &["new-1"], status("In review")).unwrap();
+        let calls = w.github.calls().len();
+        w.engine.advance(Attention::Focused).await;
+        assert_eq!(
+            w.github
+                .count_calls_since(calls, |c| c.contains("planning") && !c.starts_with("list")),
+            0,
+            "nothing of an issue that does not exist is sent"
+        );
+        w
+    };
+    let as_shown = NewIssuePlanning {
+        status: Some("In review".into()),
+        priority: Some("High".into()),
+        effort: None,
+        milestone: None,
+    };
+    let states = |engine: &Engine| -> Vec<String> {
+        crate::replica::write_queue::entries(&engine.storage.state)
+            .unwrap()
+            .iter()
+            .map(|e| format!("{:?}", e.state))
+            .collect()
+    };
+
+    let w = refused().await;
+    assert_eq!(states(&w.engine), ["Rejected"; 5]);
+    let back = w.engine.refused_create("new-1").unwrap().unwrap();
+    assert_eq!(back.planning, as_shown);
+    let kept = crate::replica::write_queue::entries(&w.engine.storage.state).unwrap();
+    let kept = super::refused_creates(&crate::replica::overlay::parse(&kept));
+    assert_eq!(kept.len(), 5, "a restart keeps them all");
+
+    w.engine
+        .execute(Action::DiscardCreate {
+            issue_id: "new-1".into(),
+        })
+        .unwrap();
+    assert_eq!(queue_len(&w.engine), 0);
+
+    let w = refused().await;
+    let mut again = new_issue(as_shown.clone(), &[]);
+    if let Action::CreateIssue {
+        temporary_id,
+        replaces,
+        ..
+    } = &mut again
+    {
+        *temporary_id = "new-2".into();
+        *replaces = Some("new-1".into());
+    }
+    w.engine.execute(again).unwrap();
+    assert_eq!(queue_len(&w.engine), 1, "only the new create");
+}
+
 #[tokio::test]
 async fn a_lost_create_is_found_and_not_made_twice() {
     let w = world(1).await;

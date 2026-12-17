@@ -4,7 +4,7 @@ import { settled } from "./motion.ts";
 import { pickOption } from "./select.ts";
 
 // E edits an issue's title and description, Shift+C closes or reopens it, and C creates one
-// (docs/prd.md › Keyboard; ADR-0011 decision 5). Everything shows at once and the engine sends
+// (docs/prd.md › Keyboard). Everything shows at once and the engine sends
 // it in the background (ADR-0005).
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };

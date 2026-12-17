@@ -46,10 +46,6 @@ name = "db_matches_site"
 path = "../../scripts/proof/db_matches_site.rs"
 
 [[example]]
-name = "issue_writes"
-path = "../../scripts/proof/issue_writes.rs"
-
-[[example]]
 name = "comment_writes"
 path = "../../scripts/proof/comment_writes.rs"
 

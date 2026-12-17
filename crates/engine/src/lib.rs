@@ -694,7 +694,7 @@ impl Engine {
         send::refused_create(&self.storage, issue_id)
     }
 
-    /// The repository the last issue created in pard went to, if any (ADR-0011 decision 5).
+    /// The repository the last issue created in pard went to, if any.
     pub fn last_issue_repo(&self) -> Result<Option<RepoRef>, DbError> {
         Ok(self.preference(LAST_ISSUE_REPO_KEY)?.and_then(|full| {
             let (owner, name) = full.split_once('/')?;

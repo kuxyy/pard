@@ -275,7 +275,7 @@ async fn an_issue_is_closed_and_reopened() {
     assert_eq!(w.github.issue_by_id("I_1").unwrap().state, IssueState::Open);
 }
 
-/// ADR-0011 decision 5: the new issue shows at once with its temporary id and number 0; then it
+/// The new issue shows at once with its temporary id and number 0; then it
 /// is sent, and the result lands in the cache without a read.
 #[tokio::test]
 async fn a_new_issue_shows_at_once_then_takes_githubs_number() {

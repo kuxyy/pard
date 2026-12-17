@@ -8,10 +8,6 @@
 //! `rateLimit { cost }`. Every answer, REST or GraphQL and failed ones too, also carries the
 //! `x-ratelimit-*` headers of its limit; the latest reading per limit is kept for
 //! [`Github::rate_limits`].
-//!
-//! Project items are read with REST, which needs the Project's owner, number and field ids; the
-//! engine knows a Project by its `node_id`. One GraphQL query per Project finds them, once per
-//! run (1 point), and the answer is kept in memory.
 
 mod actions;
 pub mod auth;
