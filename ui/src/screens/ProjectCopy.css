@@ -129,3 +129,19 @@
 .project-copy-out .button {
   margin-top: 8px;
 }
+
+.project-copy-project {
+  display: flex;
+  gap: 8px;
+}
+
+.project-copy-out > p {
+  margin-top: 8px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+/* In line with the words above it, not with its own padding. */
+.project-copy-out .button {
+  margin: 8px 0 0 -14px;
+}
