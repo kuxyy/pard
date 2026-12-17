@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { prView, signedIn, stateSnapshot } from "./pr-state-mock.ts";
-import { issueView } from "./tauri-mock.ts";
+import { APP_INFO, prView, signedIn, stateSnapshot } from "./pr-state-mock.ts";
+import { EMPTY_SNAPSHOT, issueView, mockIpc, pardProjectView } from "./tauri-mock.ts";
 
 // The text inside a pill is centered like its icon (owner, 2026-12-16). Measured on the real ink,
 // not on the line box: the baseline of the text from a Range, and the cap height of "H" from a
@@ -143,6 +143,33 @@ for (const dpr of DPRS) {
         await expect(page.locator(".pr-state-badge").first()).toBeVisible();
         await useFont(page, font.family);
         await expectCentered(page, ".pr-state-badge");
+      });
+
+      test(`project editor: the label pill and its remove icon, in ${font.name}`, async ({ page }) => {
+        const project = pardProjectView("pp_1", "Web", [["kuxyy/pard", "ui"]]);
+        await mockIpc(page, {
+          app_info: APP_INFO,
+          auth_state: true,
+          sources: { repos: ["kuxyy/pard"], projects: [] },
+          available_sources: { repos: [], projects: [] },
+          snapshot: { ...EMPTY_SNAPSHOT, issues: [issueView(1)], pard_projects: [project] },
+          fetch: { ...EMPTY_SNAPSHOT, pard_projects: [project] },
+          repo_issue_options: [],
+        });
+        await page.goto("/");
+        await page.getByRole("button", { name: "Web", exact: true }).click({ button: "right" });
+        await page.getByRole("menuitem", { name: "Edit" }).click();
+        await expect(page.locator(".project-editor-pill")).toBeVisible();
+        await useFont(page, font.family);
+        await expectCentered(page, ".project-editor-pill");
+        // The remove icon is a drawing, centered in the pill like the dot and the words.
+        const [icon, pill] = await page.evaluate(() => {
+          const box = document.querySelector(".project-editor-pill")?.getBoundingClientRect();
+          const svg = document.querySelector(".project-editor-pill .project-editor-remove svg")?.getBoundingClientRect();
+          return [svg ? (svg.top + svg.bottom) / 2 : null, box ? (box.top + box.bottom) / 2 : null];
+        });
+        expect(icon, "the remove button draws no icon").not.toBeNull();
+        expect(Math.abs((icon as number) - (pill as number))).toBeLessThan(HALF_PIXEL);
       });
 
       test(`Actions page: the branch pill, in ${font.name}`, async ({ page }) => {

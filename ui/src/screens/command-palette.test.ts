@@ -364,13 +364,62 @@ describe("Sync now", () => {
 });
 
 describe("scope commands", () => {
-  it("opens All issues and each chosen Project", () => {
+  it("opens All issues, each pard project and, while some issue is unfiled, Not in a project", () => {
     const opened: unknown[] = [];
     const commands = buildCommands(
-      { ...LIST_CONTEXT, projects: [{ id: "PVT_app", title: "App" }] },
+      { ...LIST_CONTEXT, projects: [{ id: "pp_app", title: "App" }], unfiled: true },
       { onOpenScope: (scope) => opened.push(scope) },
     );
-    for (const label of ["Open All issues", "Open Project: App"]) commands.find((c) => c.label === label)?.run();
-    assert.deepEqual(opened, [{ kind: "all" }, { kind: "project", id: "PVT_app" }]);
+    for (const label of ["Open All issues", "Go to App", "Go to Not in a project"]) commands.find((c) => c.label === label)?.run();
+    assert.deepEqual(opened, [{ kind: "all" }, { kind: "project", id: "pp_app" }, { kind: "unfiled" }]);
+  });
+
+  it("offers Not in a project only while some issue is unfiled and a project exists", () => {
+    const labels = (context: object) =>
+      buildCommands({ ...LIST_CONTEXT, ...context }, { onOpenScope: () => {} }).map((c) => c.label);
+    assert.ok(!labels({ projects: [{ id: "pp_app", title: "App" }] }).includes("Go to Not in a project"));
+    assert.ok(!labels({ projects: [], unfiled: true }).includes("Go to Not in a project"));
+  });
+});
+
+describe("pard project commands", () => {
+  const context = { ...LIST_CONTEXT, projects: [{ id: "pp_app", title: "App" }] };
+
+  it("makes, edits and deletes a project, by name", () => {
+    const done: string[] = [];
+    const commands = buildCommands(context, {
+      onNewProject: () => done.push("new"),
+      onEditProject: (id) => done.push(`edit ${id}`),
+      onDeleteProject: (id) => done.push(`delete ${id}`),
+    });
+    for (const label of ["New project", "Edit project: App", "Delete project: App"]) {
+      commands.find((c) => c.label === label)?.run();
+    }
+    assert.deepEqual(done, ["new", "edit pp_app", "delete pp_app"]);
+  });
+
+  it("offers none of them without their callbacks", () => {
+    const labels = buildCommands(context, {}).map((c) => c.label);
+    assert.ok(!labels.includes("New project"));
+    assert.ok(!labels.includes("Edit project: App"));
+    assert.ok(!labels.includes("Delete project: App"));
+  });
+});
+
+describe("filter commands", () => {
+  it("name label, priority and cycle, and the repository only when the scope has several", () => {
+    const focused: string[] = [];
+    const labels = (context: object) =>
+      buildCommands({ ...LIST_CONTEXT, ...context }, { onFocusFilter: (field) => focused.push(field) })
+        .filter((c) => c.label.startsWith("Filter by"))
+        .map((c) => c.label);
+    assert.deepEqual(labels({}), ["Filter by label", "Filter by priority", "Filter by cycle"]);
+    assert.ok(labels({ hasRepositories: true }).includes("Filter by repository"));
+    // There is no filter by project anymore: the sidebar is where projects are chosen.
+    assert.ok(!labels({ hasRepositories: true }).includes("Filter by project"));
+    buildCommands({ ...LIST_CONTEXT, hasRepositories: true }, { onFocusFilter: (f) => focused.push(f) })
+      .find((c) => c.label === "Filter by repository")
+      ?.run();
+    assert.deepEqual(focused, ["repository"]);
   });
 });

@@ -17,12 +17,10 @@ import {
   NO_CYCLE,
   NO_FILTERS,
   NO_PRIORITY,
-  NO_PROJECT,
   numberLabel,
   numberWidth,
   priorityLevel,
   rowLabels,
-  scopedProjectOrder,
   shortDate,
   statusTone,
   type ListIssue,
@@ -529,9 +527,7 @@ test("project scope filter keeps all, no-project, or one Project and uses that P
   });
 
   // Unscoped: first chosen Project wins for issue #1, and all 3 issues appear with origin metadata.
-  const allOrder = scopedProjectOrder(["PVT_a", "PVT_b"], null);
-  assert.deepEqual(allOrder, ["PVT_a", "PVT_b"]);
-  const all = listIssues(store, allOrder);
+  const all = listIssues(store, ["PVT_a", "PVT_b"]);
   assert.deepEqual(
     all.map((i) => [i.issue.number, i.projectId, i.projectTitle, i.status, i.projectIds]),
     [
@@ -540,15 +536,9 @@ test("project scope filter keeps all, no-project, or one Project and uses that P
       [3, null, null, null, []],
     ],
   );
-  assert.deepEqual(
-    filterIssues(all, { ...NO_FILTERS, project: NO_PROJECT }).map((i) => i.issue.number),
-    [3],
-  );
 
-  // Single-Project scope: PVT_b takes precedence for issue #1 and excludes issue #3.
-  const bOrder = scopedProjectOrder(["PVT_a", "PVT_b"], "PVT_b");
-  assert.deepEqual(bOrder, ["PVT_b"]);
-  const scopedB = filterIssues(listIssues(store, bOrder), { ...NO_FILTERS, project: "PVT_b" });
+  // An order naming one Project reads status and priority from it first (the status menu does).
+  const scopedB = listIssues(store, ["PVT_b"]).filter((i) => i.projectId !== null);
   assert.deepEqual(
     scopedB.map((i) => [i.issue.number, i.projectId, i.projectTitle, i.status, i.priority]),
     [

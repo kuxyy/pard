@@ -1,7 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, PENDING, projectView, tokenRgb, snap } from "./tauri-mock.ts";
+import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, PENDING, tokenRgb, snap } from "./tauri-mock.ts";
 import { expectSyncInfo } from "./sync-info.ts";
-import { openSelect, pickOption } from "./select.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
@@ -119,11 +118,10 @@ test("the sources list starts with nothing checked and marks private, archived a
   await page.goto("/");
   await expect(option(page, "kuxyy/pard")).toBeVisible();
   await expect(page.getByRole("option", { selected: true })).toHaveCount(0);
-  await expect(page.getByRole("option")).toHaveCount(5);
+  await expect(page.getByRole("option")).toHaveCount(3);
   await expect(page.getByText("0 chosen")).toBeVisible();
   await expect(option(page, "kuxyy/notes")).toContainText("private");
   await expect(option(page, "kuxyy/old-site")).toContainText("archived");
-  await expect(option(page, "Planning 2025")).toContainText("closed");
   // First run: nothing to go back to.
   await expect(page.getByRole("button", { name: /Back/ })).toHaveCount(0);
   await snap(page, "test-results/sources.png");
@@ -156,22 +154,21 @@ test("while the sources load, the empty state sits in the middle of the list's a
 });
 
 test("sources already chosen start checked", async ({ page }) => {
-  await signedIn(page, { repos: ["kuxyy/notes"], projects: [{ id: "PVT_roadmap", title: "Roadmap" }] });
+  await signedIn(page, { repos: ["kuxyy/notes"], projects: [] });
   await page.goto("/");
   // Sources exist, so the app opens on the main screen; Ctrl+, opens the picker.
-  await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
+  await expectSyncInfo(page, "Syncing 1 repository and 0 projects.");
   await page.keyboard.press("Control+Comma");
   await expect(option(page, "kuxyy/notes")).toHaveAttribute("aria-selected", "true");
-  await expect(option(page, "Roadmap")).toHaveAttribute("aria-selected", "true");
   await expect(option(page, "kuxyy/pard")).toHaveAttribute("aria-selected", "false");
-  await expect(page.getByText("2 chosen")).toBeVisible();
+  await expect(page.getByText("1 chosen")).toBeVisible();
 
   await page.keyboard.press("Escape");
-  await expectSyncInfo(page, "Syncing 1 repository and 1 Project.");
+  await expectSyncInfo(page, "Syncing 1 repository and 0 projects.");
   expect(await calls(page, "set_sources")).toHaveLength(0);
 });
 
-test("the search filters both lists and is focused with /", async ({ page }) => {
+test("the search filters the repositories and is focused with /", async ({ page }) => {
   await signedIn(page, NO_SOURCES);
   await page.goto("/");
   await expect(option(page, "kuxyy/pard")).toBeVisible();
@@ -180,12 +177,13 @@ test("the search filters both lists and is focused with /", async ({ page }) => 
   await page.keyboard.press("/");
   await expect(page.getByRole("searchbox", { name: "Search sources" })).toBeFocused();
   await page.keyboard.type("kuxyy");
-  await expect(page.getByRole("option")).toHaveCount(4);
-  await expect(option(page, "Planning 2025")).toHaveCount(0);
+  await expect(page.getByRole("option")).toHaveCount(3);
 
-  await page.keyboard.type(" road");
+  await page.keyboard.type("/pa");
   await expect(page.getByRole("option")).toHaveCount(1);
-  await expect(option(page, "Roadmap")).toBeVisible();
+  await expect(option(page, "kuxyy/pard")).toBeVisible();
+  await page.keyboard.type("zz");
+  await expect(page.getByRole("option")).toHaveCount(0);
   await expect(page.getByText("No repository matches.")).toBeVisible();
 });
 
@@ -196,24 +194,17 @@ test("Space toggles with the keyboard and Enter saves exactly what was checked",
 
   await page.keyboard.press("Space"); // kuxyy/pard
   await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown"); // Roadmap
-  await page.keyboard.press("Space");
-  await page.keyboard.press("ArrowDown"); // Planning 2025
+  await page.keyboard.press("ArrowDown"); // kuxyy/old-site
   await page.keyboard.press("Space");
   await page.keyboard.press("Space"); // and off again
-  await expect(page.getByText("2 chosen")).toBeVisible();
-  await expect(option(page, "Planning 2025")).toHaveAttribute("aria-selected", "false");
+  await expect(page.getByText("1 chosen")).toBeVisible();
+  await expect(option(page, "kuxyy/old-site")).toHaveAttribute("aria-selected", "false");
   await snap(page, "test-results/sources-chosen.png");
 
   await page.keyboard.press("Enter");
-  // The repository got a new Project of its own, beside the one checked.
-  await expectSyncInfo(page, "Syncing 1 repository and 2 Projects.");
+  await expectSyncInfo(page, "Syncing 1 repository and 0 projects.");
   expect(await calls(page, "set_sources")).toEqual([
-    {
-      cmd: "set_sources",
-      args: { sources: { repos: ["kuxyy/pard"], projects: [{ id: "PVT_roadmap", title: "Roadmap" }] } },
-    },
+    { cmd: "set_sources", args: { sources: { repos: ["kuxyy/pard"], projects: [] } } },
   ]);
 });
 
@@ -242,7 +233,7 @@ test("the main screen shows the sync spend, failures and changed ids", async ({ 
   await emit(page, "changed", { entity: "Issues", ids: ["I_1", "I_2"] });
   await emit(page, "changed", { entity: "Links", ids: ["I_3"] });
 
-  await expectSyncInfo(page, "Syncing 2 repositories and 0 Projects.");
+  await expectSyncInfo(page, "Syncing 2 repositories and 0 projects.");
   await expectSyncInfo(page, "Last read: 3 REST requests, 2 GraphQL points.");
   // The failure is told in the sidebar's card, and listed in the sync info.
   const card = page.getByRole("alert");
@@ -312,11 +303,11 @@ test("with no issue after the read, the list says so in the middle and opens the
   await snap(page, "test-results/main-waiting.png");
   await emit(page, "sync-status", { rest_requests: 1, graphql_points: 0, failures: [] });
   const empty = page.getByRole("listbox", { name: "Issues" }).getByRole("region", { name: "No issues" });
-  await expect(empty).toContainText("The chosen repositories and Projects have no issues yet.");
+  await expect(empty).toContainText("The chosen repositories have no issues yet.");
   const title = empty.getByRole("heading");
   await expect(title).toHaveCSS("font-size", "15px");
   await expect(title).toHaveCSS("font-weight", "600");
-  const text = empty.getByText("The chosen repositories and Projects have no issues yet.");
+  const text = empty.getByText("The chosen repositories have no issues yet.");
   await expect(text).toHaveCSS("line-height", "20px");
   await expect(text).toHaveCSS("color", await tokenRgb(page, "--text-muted"));
   await snap(page, "test-results/main-empty.png");
@@ -366,12 +357,8 @@ test("the store loads after sign-in and follows changed events", async ({ page }
   await page.getByRole("listbox", { name: "Sources" }).focus();
   await page.keyboard.press("ArrowDown"); // kuxyy/notes
   await page.keyboard.press("Space");
-  // kuxyy/pard was saved without a Project: it needs one now.
-  await pickOption(page.getByRole("combobox", { name: "Project of kuxyy/pard" }), "New Project");
-  await page.getByRole("listbox", { name: "Sources" }).focus();
   await page.keyboard.press("Enter");
-  // Each repository got a new Project of its own.
-  await expectSyncInfo(page, "Syncing 2 repositories and 2 Projects.");
+  await expectSyncInfo(page, "Syncing 2 repositories and 0 projects.");
   await expectSyncInfo(page, "2 issues loaded.");
   expect(await calls(page, "snapshot")).toHaveLength(2);
 });
@@ -382,160 +369,6 @@ test("a failed snapshot is shown on the main screen", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("alert")).toHaveText("cache.db is unreadable");
   await expectSyncInfo(page, "Loading issues…");
-});
-
-const PT = projectView("PVT_pt", "teste marco 0", {
-  status: [
-    ["Todo", "Todo"],
-    ["Feito", "Done"],
-  ],
-  priorityName: "Prioridade",
-  priority: [
-    ["Alta", "High"],
-    ["Baixa", "Low"],
-  ],
-  cycleName: "Ciclo",
-  cycles: ["Ciclo 1"],
-  extraFields: [{ id: "PVT_pt_area", name: "Área", data_type: "SingleSelect" }],
-});
-// No priority field was found in this one.
-const PLAIN = projectView("PVT_plain", "Planning", { status: [["Todo", "Todo"]], priorityName: null });
-
-test("each chosen Project shows its mapped fields in its settings, and one click changes a field", async ({
-  page,
-}) => {
-  await mockIpc(page, {
-    app_info: APP_INFO,
-    auth_state: true,
-    sources: {
-      repos: ["kuxyy/pard"],
-      projects: [
-        { id: "PVT_pt", title: "teste marco 0" },
-        { id: "PVT_plain", title: "Planning" },
-      ],
-    },
-    available_sources: {
-      repos: AVAILABLE.repos,
-      projects: [
-        { id: "PVT_pt", title: "teste marco 0", owner: "kuxyy", closed: false, repositories: [] },
-        { id: "PVT_plain", title: "Planning", owner: "kuxyy", closed: false, repositories: [] },
-        ...AVAILABLE.projects,
-      ],
-    },
-    set_sources: null,
-    sign_out: null,
-    snapshot: { issues: [], project_items: [], projects: [PT, PLAIN] },
-    fetch: EMPTY_SNAPSHOT,
-  });
-  await page.goto("/");
-  await expectSyncInfo(page, "Syncing 1 repository and 2 Projects.");
-  await page.keyboard.press("Control+Comma");
-  const list = page.getByRole("listbox", { name: "Sources" });
-  await expect(list).toBeFocused();
-
-  // Several chosen Projects: each one's settings are folded until opened.
-  for (const title of ["teste marco 0", "Planning"]) {
-    await page.getByRole("button", { name: `Settings of ${title}`, exact: true }).click();
-  }
-  const field = (role: string, project = "teste marco 0") =>
-    page.getByRole("combobox", { name: `${role} field of ${project}`, exact: true });
-  await expect(field("Status")).toHaveText("Status");
-  await expect(field("Priority")).toHaveText("Prioridade");
-  await expect(field("Cycle")).toHaveText("Ciclo");
-  await expect(field("Priority", "Planning")).toHaveText("None");
-  // A Project checked now has no fields read yet: a quiet note, no settings.
-  await option(page, "Roadmap").click();
-  await expect(option(page, "Roadmap")).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByText("Fields detected on first read")).toBeVisible();
-  await snap(page, "test-results/sources-mapping.png");
-
-  // One click opens the fields that can play priority; picking one saves it at once.
-  const menu = await openSelect(field("Priority"));
-  await expect(menu.getByRole("option")).toHaveText(["None", "Status", "Prioridade", "Área"]);
-  await expect(menu.getByRole("option", { name: "Prioridade" })).toHaveAttribute("aria-selected", "true");
-  await snap(page, "test-results/sources-mapping-menu.png");
-  // The menu keeps its keys: arrows move in it, not in the Sources list.
-  const current = await list.getAttribute("aria-activedescendant");
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Enter");
-  await expect(menu).toHaveCount(0);
-  await expect(list).toHaveAttribute("aria-activedescendant", current ?? "");
-  await expect(field("Priority")).toHaveText("Área");
-  expect((await calls(page, "set_project_mapping")).map((c) => c.args)).toEqual([
-    {
-      projectId: "PVT_pt",
-      mapping: {
-        status_field_id: "PVT_pt_status",
-        priority_field_id: "PVT_pt_area",
-        cycle_field_id: "PVT_pt_cycle",
-        estimate_field_id: null,
-      },
-    },
-  ]);
-  // Clicking the line never toggles the Project, and nothing was saved yet.
-  await expect(option(page, "teste marco 0")).toHaveAttribute("aria-selected", "true");
-  expect(await calls(page, "set_sources")).toHaveLength(0);
-
-  // By keyboard: Esc closes the menu without a change, Esc again gives the keys to the list.
-  const cycle = field("Cycle");
-  await cycle.focus();
-  await page.keyboard.press("Enter");
-  await expect(cycle).toHaveAttribute("aria-expanded", "true");
-  await page.keyboard.press("Escape");
-  await expect(cycle).toHaveAttribute("aria-expanded", "false");
-  await expect(cycle).toBeFocused();
-  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(list).toBeFocused();
-  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
-
-  // The engine's changed Project replaces what was picked.
-  await answer(page, "fetch", {
-    issues: [],
-    project_items: [],
-    projects: [{ ...PT, mapping: { ...PT.mapping, priority_field_id: null }, priority_field_name: null }],
-  });
-  await emit(page, "changed", { entity: "Projects", ids: ["PVT_pt"] });
-  await expect(field("Priority")).toHaveText("None");
-
-  // The list keeps its keys, and Enter saves with every chosen Project's title.
-  await page.keyboard.press("Enter");
-  await expectSyncInfo(page, "Syncing 1 repository and 3 Projects.");
-  expect((await calls(page, "set_sources")).map((c) => c.args)).toEqual([
-    {
-      sources: {
-        repos: ["kuxyy/pard"],
-        projects: [
-          { id: "PVT_pt", title: "teste marco 0" },
-          { id: "PVT_plain", title: "Planning" },
-          { id: "PVT_roadmap", title: "Roadmap" },
-        ],
-      },
-    },
-  ]);
-});
-
-test("a mapping the engine refuses is shown and the line goes back to what it was", async ({ page }) => {
-  await mockIpc(page, {
-    app_info: APP_INFO,
-    auth_state: true,
-    sources: { repos: [], projects: [{ id: "PVT_pt", title: "teste marco 0" }] },
-    available_sources: {
-      repos: [],
-      projects: [{ id: "PVT_pt", title: "teste marco 0", owner: "kuxyy", closed: false, repositories: [] }],
-    },
-    snapshot: { issues: [], project_items: [], projects: [PT] },
-    fetch: EMPTY_SNAPSHOT,
-    set_project_mapping: failure("state.db is locked"),
-  });
-  await page.goto("/");
-  await expectSyncInfo(page, "Syncing 0 repositories and 1 Project.");
-  await page.keyboard.press("Control+Comma");
-  const priority = page.getByRole("combobox", { name: "Priority field of teste marco 0" });
-  await expect(priority).toHaveText("Prioridade");
-  await pickOption(priority, "None");
-  await expect(page.getByRole("alert")).toHaveText("state.db is locked");
-  await expect(priority).toHaveText("Prioridade");
 });
 
 test("a failed fetch keeps the cached list usable and the next successful fetch clears the alert", async ({ page }) => {

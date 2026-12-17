@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { loadStore } from "../store/store.ts";
 import { issue, item, project } from "../test/fixtures.ts";
-import { listIssues, NO_STATUS, CLOSED, scopedProjectOrder } from "./issue-list.ts";
+import { listIssues, NO_STATUS, CLOSED } from "./issue-list.ts";
 import {
   adjacentMoveTarget,
   boardFocusLocation,
@@ -163,7 +163,7 @@ test("single-Project scope targets that Project's optionId even when the issue i
     projects: [ROADMAP, INFRA],
     comments: [],
   });
-  const infraOrder = scopedProjectOrder(["PVT_roadmap", "PVT_infra"], "PVT_infra");
+  const infraOrder = ["PVT_infra"];
   const cols = buildColumns(listIssues(store, infraOrder), [INFRA]);
   const shipped = cols.find((c) => c.name === "Shipped");
   assert.ok(shipped);

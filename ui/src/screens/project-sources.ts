@@ -22,17 +22,25 @@ export function projectIssues(issues: readonly Issue[], project: PardProject): I
   return issues.filter((issue) => project.sources.some((source) => inSource(issue, source)));
 }
 
+/** Whether `issue` is in a chosen repository and no project holds it. */
+export function isUnfiled(
+  issue: Pick<Issue, "repo" | "labels">,
+  projects: readonly PardProject[],
+  repos: readonly string[],
+): boolean {
+  return (
+    projects.length > 0 &&
+    repos.some((repo) => same(repo, issue.repo)) &&
+    !projects.some((project) => project.sources.some((source) => inSource(issue, source)))
+  );
+}
+
 /**
  * The issues of the chosen repositories that no project holds. With no project at all nothing is
  * unfiled: "Not in a project" only means something once projects exist.
  */
 export function unfiledIssues(issues: readonly Issue[], projects: readonly PardProject[], repos: readonly string[]): Issue[] {
-  if (projects.length === 0) return [];
-  return issues.filter(
-    (issue) =>
-      repos.some((repo) => same(repo, issue.repo)) &&
-      !projects.some((project) => project.sources.some((source) => inSource(issue, source))),
-  );
+  return issues.filter((issue) => isUnfiled(issue, projects, repos));
 }
 
 /**

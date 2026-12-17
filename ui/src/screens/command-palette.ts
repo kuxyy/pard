@@ -3,7 +3,7 @@
 
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { chips, keyText } from "../shortcuts/registry.ts";
-import { ALL_ISSUES, ALL_ISSUES_TITLE, type Scope } from "./scope.ts";
+import { ALL_ISSUES, ALL_ISSUES_TITLE, UNFILED, UNFILED_TITLE, type Scope } from "./scope.ts";
 
 /** Which screen is currently visible behind the palette. */
 export type PaletteScreen = "list" | "detail" | "sources" | "board" | "overview";
@@ -28,11 +28,12 @@ export interface PaletteContext {
   visibleIssueCount?: number;
   /** Whether any list filter (text, label, priority, cycle) is active. */
   hasActiveFilters?: boolean;
-  hasProjects?: boolean;
   /** Whether the list offers a repository filter (a Project of several repositories). */
   hasRepositories?: boolean;
-  /** The chosen Projects, to open one; left out when there is nothing to open. */
+  /** The pard projects, to open, edit or delete one; left out when there is nothing to open. */
   projects?: readonly { id: string; title: string }[];
+  /** Some open issue is in no project: "Not in a project" can be opened. */
+  unfiled?: boolean;
   /** Current priority icon style preference (`"Lines"` or `"Bars"`). */
   priorityIcons?: PriorityIconsView;
   /** Current theme display name (e.g. `"Ayu Dark"`). */
@@ -69,12 +70,16 @@ export interface CommandPaletteActions {
 
   // Search & filters
   onMoveCard?: (step: -1 | 1) => void;
-  onFocusFilter?: (field: "label" | "priority" | "cycle" | "project" | "repository") => void;
+  onFocusFilter?: (field: "label" | "priority" | "cycle" | "repository") => void;
   onFocusSearch?: () => void;
   onClearFilters?: () => void;
 
   // Navigation
   onOpenScope?: (scope: Scope) => void;
+  // Pard projects
+  onNewProject?: () => void;
+  onEditProject?: (id: string) => void;
+  onDeleteProject?: (id: string) => void;
   onGoToIssues?: () => void;
   onGoToBoard?: () => void;
   onGoToReleases?: () => void;
@@ -542,11 +547,60 @@ export function buildCommands(
       cmds.push({
         id: `nav-project-${project.id}`,
         group: "navigation",
-        label: `Open Project: ${project.title}`,
-        keywords: ["project", "scope", "switch"],
+        label: `Go to ${project.title}`,
+        keywords: ["project", "scope", "switch", "open"],
         icon: "board",
         disabled: false,
         run: () => open({ kind: "project", id: project.id }),
+      });
+    }
+    if (context.unfiled === true && context.projects.length > 0) {
+      cmds.push({
+        id: "nav-unfiled",
+        group: "navigation",
+        label: `Go to ${UNFILED_TITLE}`,
+        keywords: ["project", "scope", "unfiled", "none", "no project"],
+        icon: "board",
+        disabled: false,
+        run: () => open(UNFILED),
+      });
+    }
+  }
+
+  if (actions.onNewProject !== undefined) {
+    const make = actions.onNewProject;
+    cmds.push({
+      id: "project-new",
+      group: "navigation",
+      label: "New project",
+      keywords: ["project", "create", "group", "add"],
+      icon: "plus",
+      disabled: false,
+      run: make,
+    });
+  }
+  for (const project of context.projects ?? []) {
+    const { onEditProject, onDeleteProject } = actions;
+    if (onEditProject !== undefined) {
+      cmds.push({
+        id: `project-edit-${project.id}`,
+        group: "navigation",
+        label: `Edit project: ${project.title}`,
+        keywords: ["project", "rename", "icon", "sources", "change"],
+        icon: "edit",
+        disabled: false,
+        run: () => onEditProject(project.id),
+      });
+    }
+    if (onDeleteProject !== undefined) {
+      cmds.push({
+        id: `project-delete-${project.id}`,
+        group: "navigation",
+        label: `Delete project: ${project.title}`,
+        keywords: ["project", "remove", "delete"],
+        icon: "discard",
+        disabled: false,
+        run: () => onDeleteProject(project.id),
       });
     }
   }
@@ -588,8 +642,7 @@ export function buildCommands(
       run: () => actions.onFocusSearch?.(),
     });
     if (actions.onFocusFilter) {
-      for (const field of ["label", "priority", "cycle", "project", "repository"] as const) {
-        if (field === "project" && !context.hasProjects) continue;
+      for (const field of ["label", "priority", "cycle", "repository"] as const) {
         if (field === "repository" && !context.hasRepositories) continue;
         cmds.push({
           id: `filter-${field}`, group: "navigation", icon: "search",

@@ -20,7 +20,7 @@ export interface SyncInfoState {
 /** One line each; the problems are listed apart, in `danger`. */
 export function syncInfoLines(state: SyncInfoState): string[] {
   const lines = [
-    `Syncing ${plural(state.repos, "repository", "repositories")} and ${plural(state.projects, "Project", "Projects")}.`,
+    `Syncing ${plural(state.repos, "repository", "repositories")} and ${plural(state.projects, "project", "projects")}.`,
     state.loaded ? `${plural(state.issues, "issue", "issues")} loaded.` : "Loading issues…",
   ];
   if (state.reading) return lines;

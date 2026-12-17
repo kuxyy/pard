@@ -14,7 +14,6 @@ import {
   projectView,
   tokenRgb,
   snap,
-  openAllIssues,
   ROADMAP,
 } from "./tauri-mock.ts";
 
@@ -435,7 +434,8 @@ test("an issue from a repository not chosen shows its mapped fields and each Pro
     fetch: EMPTY_SNAPSHOT,
   });
   await page.goto("/");
-  await openAllIssues(page);
+  // The app opens on All issues, the sidebar entry is already current and keeps the focus.
+  await issues(page).focus();
   const row = issues(page).getByRole("option", { name: "acme/elsewhere#7 Project-only issue" });
   await expect(row).toContainText("elsewhere#7");
   await expect(selected(page)).toHaveAttribute("data-key", "acme/elsewhere#7");

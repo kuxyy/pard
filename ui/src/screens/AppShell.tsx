@@ -1,5 +1,5 @@
 import "./AppShell.css";
-import { Fragment, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { SourcesView } from "../ipc/bindings.ts";
 import {
   ActionsIcon,
@@ -16,26 +16,20 @@ import {
   SourcesIcon,
   SyncIcon,
 } from "../icons/NavIcons.tsx";
-import { ProjectCubeIcon } from "../icons/GitHubIcons.tsx";
 import type { Jump } from "../shortcuts/go.ts";
 import { HintBar } from "../shortcuts/Keys.tsx";
 import { chips, pressed } from "../shortcuts/registry.ts";
 import type { StoreHandle } from "../store/use-store.ts";
 import { activeEntry, hasNewFailure, PAGE_TITLES, type NavEntry, type NavPage } from "./app-shell.ts";
-import { projectName, scopeKey, type Scope } from "./scope.ts";
+import { scopeKey, scopeTitle, type Scope } from "./scope.ts";
+import type { PardProject } from "./project-sources.ts";
+import { SidebarProjects } from "./SidebarProjects.tsx";
 import { initialReadRunning } from "./initial-read.ts";
 import type { SyncFeed } from "./Main.tsx";
 import { ReadProgressButton, SyncInfoButton } from "./SidebarFooter.tsx";
 import { plural, syncInfoLines } from "./sync-info.ts";
 import { syncNow } from "./SyncNowButton.tsx";
 import { Tooltip, type TooltipLine } from "./Tooltip.tsx";
-
-/** The footer card's notice; a new `key` shows it again after it was closed. */
-export interface Notice {
-  key: string;
-  content: ReactNode;
-  onClose?: () => void;
-}
 
 interface Props {
   current: NavPage;
@@ -47,10 +41,21 @@ interface Props {
   unread: number;
   /** A dialog or a menu of the page holds the keys: leaving the page waits for it. */
   busy: boolean;
+  /** A project dialog is open: it holds the whole sidebar, Sources and Sign out too. */
+  locked: boolean;
   sources: SourcesView;
+  /** The pard projects, in the user's order, and the open issues none of them holds. */
+  projects: readonly PardProject[];
+  unfiled: number;
+  /** Why the last reorder was refused. */
+  reorderNote: string | null;
+  onNewProject: () => void;
+  onEditProject: (id: string) => void;
+  onMoveProject: (id: string, by: "up" | "down") => void;
+  onReorderProjects: (ids: string[]) => void;
+  onDeleteProject: (id: string) => void;
   store: StoreHandle;
   feed: SyncFeed;
-  notice: Notice | null;
   onJump: (to: Jump) => void;
   onCommands: () => void;
   onAppearance: () => void;
@@ -65,7 +70,8 @@ interface Props {
  * status, and beside it the page's title row, its card (scrolling on its own) and the hint bar.
  */
 export function AppShell({
-  current, scope, onOpenScope, appearanceOpen, unread, busy, sources, store, feed, notice,
+  current, scope, onOpenScope, appearanceOpen, unread, busy, locked, sources, projects, unfiled, reorderNote,
+  onNewProject, onEditProject, onMoveProject, onReorderProjects, onDeleteProject, store, feed,
   onJump, onCommands, onAppearance, onSignOut, titleActions, children,
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
@@ -97,6 +103,7 @@ export function AppShell({
         <button
           type="button"
           className="sidebar-item hoverable"
+          data-entry={id}
           aria-current={entry === id ? "page" : undefined}
           disabled={disabled}
           {...trigger}
@@ -110,21 +117,15 @@ export function AppShell({
     </Tooltip>
   );
   // G I, G L and G B go to the open scope, so only its entry names them.
-  const scopeEntry = (of: Scope, label: string, icon: ReactNode) => {
-    const id = scopeKey(of);
-    const keys =
-      id === scopeKey(scope)
-        ? [
-            { label, keys: chips("go.issues") },
-            { label: "List", keys: chips("go.list") },
-            { label: "Board", keys: chips("go.board") },
-          ]
-        : [{ label }];
-    return page(id, () => onOpenScope(of), label, icon, keys);
-  };
-  const projects = sources.projects.map((p) => ({ id: p.id, title: projectName(store.store, p) }));
-  const open = scope.kind === "project" ? projects.find((p) => p.id === scope.id) : undefined;
-  const title = current === "issues" && open !== undefined ? open.title : PAGE_TITLES[current];
+  const scopeLines = (of: Scope, label: string): TooltipLine[] =>
+    scopeKey(of) === scopeKey(scope)
+      ? [
+          { label, keys: chips("go.issues") },
+          { label: "List", keys: chips("go.list") },
+          { label: "Board", keys: chips("go.board") },
+        ]
+      : [{ label }];
+  const title = current === "issues" ? scopeTitle(scope, projects) : PAGE_TITLES[current];
 
   return (
     <div className="app-shell">
@@ -148,21 +149,26 @@ export function AppShell({
               </button>
             )}
           </Tooltip>
-          {scopeEntry({ kind: "all" }, PAGE_TITLES.issues, <IssuesIcon />)}
+          {page("all", () => onOpenScope({ kind: "all" }), PAGE_TITLES.issues, <IssuesIcon />, scopeLines({ kind: "all" }, PAGE_TITLES.issues))}
         </nav>
-        {projects.length > 0 && (
-          <nav aria-label="Projects" className="sidebar-nav sidebar-projects">
-            <h2 className="sidebar-heading">Projects</h2>
-            {projects.map((p) => (
-              <Fragment key={p.id}>
-                {scopeEntry({ kind: "project", id: p.id }, p.title, <ProjectCubeIcon />)}
-              </Fragment>
-            ))}
-          </nav>
-        )}
+        <SidebarProjects
+          projects={projects}
+          unfiled={unfiled}
+          scope={scope}
+          onIssues={entry === scopeKey(scope)}
+          busy={busy}
+          lines={scopeLines}
+          note={reorderNote}
+          onOpenScope={onOpenScope}
+          onNew={onNewProject}
+          onEdit={onEditProject}
+          onMove={onMoveProject}
+          onReorder={onReorderProjects}
+          onDelete={onDeleteProject}
+        />
 
         <div className="sidebar-bottom">
-          <NoticeCard notice={notice} failures={feed.last?.failures ?? NO_FAILURES} problem={store.problem} />
+          <NoticeCard failures={feed.last?.failures ?? NO_FAILURES} problem={store.problem} />
           <nav aria-label="App" className="sidebar-nav">
             <Tooltip label="Sync now" keys={chips("app.sync")} side="right">
               {(trigger) => (
@@ -193,7 +199,7 @@ export function AppShell({
                 </button>
               )}
             </Tooltip>
-            {page("sources", "sources", "Sources", <SourcesIcon />, [{ label: "Sources", keys: chips("app.sources") }], undefined, false)}
+            {page("sources", "sources", "Sources", <SourcesIcon />, [{ label: "Sources", keys: chips("app.sources") }], undefined, locked)}
             <button
               type="button"
               className="sidebar-item hoverable"
@@ -204,7 +210,7 @@ export function AppShell({
               <AppearanceIcon />
               <span className="sidebar-label">Appearance</span>
             </button>
-            <button type="button" className="sidebar-item hoverable" onClick={onSignOut}>
+            <button type="button" className="sidebar-item hoverable" disabled={locked} onClick={onSignOut}>
               <SignOutIcon />
               <span className="sidebar-label">Sign out</span>
             </button>
@@ -213,7 +219,7 @@ export function AppShell({
             <SyncInfoButton
               lines={syncInfoLines({
                 repos: sources.repos.length,
-                projects: sources.projects.length,
+                projects: projects.length,
                 loaded: store.loaded,
                 issues: store.store.issues.size,
                 last: feed.last,
@@ -245,46 +251,27 @@ export function AppShell({
 
 const NO_FAILURES: readonly string[] = [];
 
-/** The card above the utilities: the notice and the failed reads. Nothing to say, no card. */
-function NoticeCard({ notice, failures, problem }: {
-  notice: Notice | null;
+/** The card above the utilities: the failed reads. Nothing to say, no card. */
+function NoticeCard({ failures, problem }: {
   failures: readonly string[];
   /** Why the local copy could not be read. */
   problem: string | null;
 }) {
-  const [closedNotice, setClosedNotice] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
   const troubles = useMemo(() => (problem === null ? failures : [problem, ...failures]), [problem, failures]);
-  const shownNotice = notice !== null && notice.key !== closedNotice ? notice : null;
   const shownTroubles = hasNewFailure(troubles, dismissed);
-  if (shownNotice === null && !shownTroubles) return null;
+  if (!shownTroubles) return null;
   return (
-    <>
-      {shownNotice !== null && (
-        <div className="notice-card">
-          {shownNotice.content}
-          <CloseButton
-            label="Close notice"
-            onClose={() => {
-              setClosedNotice(shownNotice.key);
-              shownNotice.onClose?.();
-            }}
-          />
-        </div>
+    <div className="notice-card" role="alert">
+      {problem !== null && <p className="problem">{problem}</p>}
+      {failures.length > 0 && (
+        <>
+          <p className="problem">{plural(failures.length, "read failed", "reads failed")}</p>
+          <p className="secondary">{failures[0]}</p>
+        </>
       )}
-      {shownTroubles && (
-        <div className="notice-card" role="alert">
-          {problem !== null && <p className="problem">{problem}</p>}
-          {failures.length > 0 && (
-            <>
-              <p className="problem">{plural(failures.length, "read failed", "reads failed")}</p>
-              <p className="secondary">{failures[0]}</p>
-            </>
-          )}
-          <CloseButton label="Close failed reads" onClose={() => setDismissed(new Set(troubles))} />
-        </div>
-      )}
-    </>
+      <CloseButton label="Close failed reads" onClose={() => setDismissed(new Set(troubles))} />
+    </div>
   );
 }
 

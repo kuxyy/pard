@@ -8,6 +8,7 @@ import {
   issueView,
   itemView,
   mockIpc,
+  pardProjectView,
   snap,
   ROADMAP,
   tokenRgb,
@@ -31,6 +32,7 @@ async function start(page: Page, given: Record<string, unknown> = {}) {
       issues: [issueView(1, "First issue"), issueView(2, "Second issue")],
       project_items: [1, 2].map((id) => itemView(id, ROADMAP.id, { Status: "Todo" })),
       projects: [ROADMAP],
+      pard_projects: [pardProjectView("pp_roadmap", "Roadmap", ["kuxyy/pard"])],
       inbox: [inboxView("201", "Review the sidebar", "2026-12-09T10:00:00Z")],
     },
     fetch: EMPTY_SNAPSHOT,
@@ -88,7 +90,7 @@ test("every page opens from the sidebar, which marks it as current", async ({ pa
 
   await item(page, "Sources").click();
   await expect(page.getByRole("heading", { name: "Sources" })).toHaveCount(1);
-  await expect(page.getByText("Choose the repositories and Projects pard syncs.")).toBeVisible();
+  await expect(page.getByText("Choose the repositories pard syncs.")).toBeVisible();
   await expect(current(page)).toHaveText("Sources");
 
   await item(page, "All issues").click();
@@ -280,7 +282,7 @@ test("the i says what is synced, turns danger on a failed read, and the card can
   await expect(info).not.toHaveClass(/failed/);
   await info.hover();
   const popover = page.getByRole("tooltip");
-  await expect(popover).toContainText("Syncing 1 repository and 1 Project.");
+  await expect(popover).toContainText("Syncing 1 repository and 1 project.");
   await expect(popover).toContainText("2 issues loaded.");
   await expect(popover).toContainText("Waiting for the first read.");
   await expect(popover).toContainText("0 ids changed since start.");

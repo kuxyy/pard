@@ -21,17 +21,12 @@ import {
 import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
-import { projectName, scopeKey, workflowStore, type Scope } from "./scope.ts";
+import { emptyScopeText, scopeKey, scopeRepos, type Scope } from "./scope.ts";
+import type { PardProject } from "./project-sources.ts";
 import { initialReadRunning } from "./initial-read.ts";
 import { InitialRead } from "./InitialRead.tsx";
 import { plural } from "./sync-info.ts";
-import { issueById, issueByKey, issueKey, projectById, pullRequestsOfIssue } from "../store/store.ts";
-import { openTab, projectTabs, type TabId } from "./project-tabs.ts";
-import { PANEL_ID, ProjectTabs, tabElementId } from "./ProjectTabs.tsx";
-import { ProjectOverview } from "./ProjectOverview.tsx";
-import { readmeText, withReadme } from "./overview.ts";
-import { localDay, viewFilter, viewNote } from "./view-filter.ts";
-import { mappedFields } from "./issue-list.ts";
+import { issueById, issueByKey, issueKey, pullRequestsOfIssue } from "../store/store.ts";
 import { bulkStatePlan, cannotWrite, textChange, withBulkState, withText } from "./issue-edit.ts";
 import { ConfirmDiscard, NewIssue } from "./NewIssue.tsx";
 import {
@@ -50,6 +45,13 @@ import {
 import { useCommentWrites } from "./use-comment-writes.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { chips, pressed } from "../shortcuts/registry.ts";
+
+/** What the palette can do with pard projects; the app shows the dialogs. */
+export interface ProjectCommands {
+  onNewProject: () => void;
+  onEditProject: (id: string) => void;
+  onDeleteProject: (id: string) => void;
+}
 
 /**
  * What the sync reported since the app started: the last `syncStatus`, the ids `changed` named
@@ -80,14 +82,17 @@ interface Props {
   store: StoreHandle;
   onOpenSources: () => void;
   onSignOut: () => void;
-  /** What the list, the board and the detail show: every Project, or one (ADR-0011). */
+  /** What the list, the board and the detail show: every issue, one pard project's, or the unfiled (ADR-0013). */
   scope: Scope;
   onOpenScope: (scope: Scope) => void;
-  /** The tab picked inside the open Project: Overview, Issues or one of its views. */
-  tab: TabId;
-  onOpenTab: (tab: TabId) => void;
-  /** The signed-in user's login, for a view's `@me`; `null` while unknown. */
-  viewer: string | null;
+  /** The pard projects, in the user's order. */
+  projects: readonly PardProject[];
+  /** Some open issue is in no project. */
+  unfiled: boolean;
+  /** A dialog of the app (the project editor) holds the keys. */
+  keysOff: boolean;
+  /** The palette's project commands: make, edit and delete a pard project. */
+  projectCommands: ProjectCommands;
   /** The issue open in the detail, by key `owner/name#12`, or `null` for the list. */
   openIssue: string | null;
   /** Opens an issue in the detail: from the list, `J`/`K` in the detail or a link. */
@@ -118,9 +123,10 @@ export function Main({
   onSignOut,
   scope,
   onOpenScope,
-  tab,
-  onOpenTab,
-  viewer,
+  projects: pardProjects,
+  unfiled,
+  keysOff: dialogsAbove,
+  projectCommands,
   openIssue,
   onOpenIssue,
   onCloseIssue,
@@ -141,23 +147,11 @@ export function Main({
     setFiltered(inScope);
     setFilters(NO_FILTERS);
   }
-  const scopeId = scope.kind === "project" ? scope.id : null;
-  // What the list, the board, the detail and the S and P menus read: inside a Project, its
-  // workflow alone.
-  const view = useMemo(
-    () => workflowStore(store.store, scopeId === null ? { kind: "all" } : { kind: "project", id: scopeId }),
-    [store.store, scopeId],
-  );
-  const detailProjects = useMemo(() => {
-    if (scopeId !== null) return sources.projects.filter((p) => p.id === scopeId);
-    const selected = sources.projects.find((p) => p.id === filters.project);
-    return selected ? [selected, ...sources.projects.filter((p) => p !== selected)] : sources.projects;
-  }, [filters.project, scopeId, sources.projects]);
+  // Status, priority and cycle still come from the GitHub Projects' items, whatever the scope,
+  // until they move to the issue itself (ADR-0012).
+  const view = store.store;
+  const detailProjects = sources.projects;
   const detailOrder = useMemo(() => detailProjects.map((p) => p.id), [detailProjects]);
-  const projectOrder = useMemo(
-    () => (scopeId === null ? sources.projects.map((p) => p.id) : [scopeId]),
-    [scopeId, sources.projects],
-  );
   const detail = useMemo(
     () => (openIssue === null ? null : issueDetail(view, openIssue, detailProjects)),
     [view, openIssue, detailProjects],
@@ -257,28 +251,6 @@ export function Main({
     });
   };
 
-  // The open Project's tabs (ADR-0011 decision 9); All issues and Releases have none.
-  const project = scopeId === null ? undefined : projectById(current, scopeId);
-  const tabbed = scopeId !== null && !releasesOpen;
-  const tabs = useMemo(() => projectTabs(project?.views ?? []), [project]);
-  const activeTab = tabbed ? openTab(tab, tabs) : "issues";
-  const githubView = tabs.find((t) => t.id === activeTab)?.view ?? null;
-  const today = useToday();
-  const shownView = useMemo(() => {
-    if (githubView === null) return null;
-    const fields = mappedFields(project);
-    const filter = viewFilter(githubView, {
-      statusField: fields.status,
-      priorityField: fields.priority,
-      cycleField: fields.cycle,
-      iterations: project?.iterations ?? [],
-      viewer,
-      today,
-    });
-    return { matches: filter.matches, note: viewNote(filter) };
-  }, [githubView, project, viewer, today]);
-  const overview = activeTab === "overview";
-
   // A note where the menu would open: why an edit, a close or a create could not be made.
   const say = (text: string) => setEditing({ plan: { kind: "note", text }, anchor: anchorOf(null) });
 
@@ -315,25 +287,6 @@ export function Main({
       (e: unknown) => {
         engineHasIt();
         refresh("Issues", [issue.node_id]);
-        say(problemText(e));
-      },
-    );
-  };
-
-  // E on the Overview: the Project's readme in the editor, saved as an issue's text is.
-  const [readmeEditing, setReadmeEditing] = useState<string | null>(null);
-  const editingReadme = overview && openIssue === null && readmeEditing !== null && readmeEditing === scopeId;
-  const editReadme = useCallback(() => setReadmeEditing(scopeId), [scopeId]);
-  const saveReadme = (readme: string) => {
-    setReadmeEditing(null);
-    if (project === undefined || readme === readmeText(project)) return;
-    const { id } = project;
-    const engineHasIt = editStore((s) => withReadme(s, id, readme));
-    commands.setProjectReadme(id, readme).then(
-      () => engineHasIt(),
-      (e: unknown) => {
-        engineHasIt();
-        refresh("Projects", [id]);
         say(problemText(e));
       },
     );
@@ -400,19 +353,15 @@ export function Main({
     commands.lastIssueRepo().then(setLastRepo, () => {});
   }, []);
   const projects = useMemo(() => chosenProjects(current, sources.projects), [current, sources.projects]);
-  // C inside a Project creates into it: its Project and its repositories come first.
-  const formProjects = useMemo(
-    () => (scopeId === null ? projects : [...projects].sort((a, b) => Number(b.id === scopeId) - Number(a.id === scopeId))),
-    [projects, scopeId],
+  // C inside a pard project offers its repositories first. The form still files the issue in a
+  // GitHub Project until planning moves to the issue (ADR-0012).
+  const inScopeRepos = useMemo(
+    () => (scope.kind === "project" ? scopeRepos(scope, pardProjects, sources.repos) : []),
+    [scope, pardProjects, sources.repos],
   );
-  const scopeRepos = useMemo(() => projects.find((p) => p.id === scopeId)?.repositories ?? [], [projects, scopeId]);
   const repos = useMemo(
-    () => [...new Set([...scopeRepos, ...repoChoices(sources.repos, projects)])],
-    [scopeRepos, sources.repos, projects],
-  );
-  const scopes = useMemo(
-    () => sources.projects.map((p) => ({ id: p.id, title: projectName(current, p) })),
-    [current, sources.projects],
+    () => [...new Set([...inScopeRepos, ...repoChoices(sources.repos, projects)])],
+    [inScopeRepos, sources.repos, projects],
   );
   // The issue just created, focused in the list: its temporary key, then its real one.
   const [created, setCreated] = useState<string | null>(null);
@@ -500,8 +449,8 @@ export function Main({
     if (from !== null && replaced !== undefined) discard(issueKey(replaced), from.next);
   };
 
-  const dialogOpen = creating !== null || discarding !== null || editingText || editingReadme || membership !== null || editing?.plan.kind === "menu";
-  const busy = appearanceOpen || dialogOpen;
+  const dialogOpen = creating !== null || discarding !== null || editingText || membership !== null || editing?.plan.kind === "menu";
+  const busy = appearanceOpen || dialogOpen || dialogsAbove;
   // The sidebar waits for a dialog or a menu of this screen. Appearance is not one: its modal
   // covers the sidebar by itself.
   useEffect(() => {
@@ -520,37 +469,27 @@ export function Main({
 
   return (
     <div className="page">
-      {tabbed && detail === null && (
-        <ProjectTabs tabs={tabs} open={activeTab} disabled={busy} onOpen={onOpenTab} />
-      )}
-      <div
-        className="workspace"
-        {...(tabbed && detail === null
-          ? { id: PANEL_ID, role: "tabpanel", "aria-labelledby": tabElementId(activeTab) }
-          : {})}
-      >
+      <div className="workspace">
         {releasesOpen ? (
           <Releases repos={sources.repos} store={store.store} focus={releaseFocus} />
         ) : (
         <IssueList
           key={inScope}
-          scopes={scopes}
+          scope={scope}
+          pardProjects={pardProjects}
+          unfiled={unfiled}
+          repos={sources.repos}
+          projectCommands={projectCommands}
           onOpenScope={onOpenScope}
           onAppearance={onAppearance}
           themeName={themeName}
-          view={shownView}
-          overview={overview}
-          board={githubView === null ? board : githubView.layout === "Board"}
-          // A view's layout is GitHub's: going to the list or the board leaves it for Issues.
-          onBoardChange={(next) => {
-            onOpenTab("issues");
-            onBoardChange(next);
-          }}
+          board={board}
+          onBoardChange={onBoardChange}
           onMoveStatus={(updates, anchor, skipped) => submitFields("Status", updates, skipped, anchorOf(anchor))}
           store={view}
           filters={filters}
           setFilters={setFilters}
-          projectOrder={projectOrder}
+          projectOrder={detailOrder}
           onOpen={onOpenIssue}
           onOpenPr={onOpenPr}
           onEditField={editField}
@@ -590,11 +529,7 @@ export function Main({
             ) : (
               <EmptyState
                 title="No issues"
-                text={
-                  scopeId === null
-                    ? "The chosen repositories and Projects have no issues yet."
-                    : "This Project and its repositories have no issues yet."
-                }
+                text={emptyScopeText(scope)}
               >
                 <Tooltip label="Choose sources" keys={chips("app.sources")}>
                   {(trigger) => (
@@ -607,18 +542,6 @@ export function Main({
             )
           }
         />
-        )}
-        {overview && detail === null && (
-          <ProjectOverview
-            key={`overview ${inScope}`}
-            project={project}
-            editing={editingReadme}
-            keysOff={busy || palette}
-            onEdit={editReadme}
-            onSave={saveReadme}
-            onCancel={() => setReadmeEditing(null)}
-            onProblem={say}
-          />
         )}
         {!releasesOpen && detail !== null && openIssue !== null && (
           <IssueDetail
@@ -640,8 +563,8 @@ export function Main({
         {creating !== null && (
           <NewIssue
             repos={repos}
-            projects={formProjects}
-            lastRepo={scopeRepos.length === 0 || (lastRepo !== null && scopeRepos.includes(lastRepo)) ? lastRepo : null}
+            projects={projects}
+            lastRepo={inScopeRepos.length === 0 || (lastRepo !== null && inScopeRepos.includes(lastRepo)) ? lastRepo : null}
             start={creating.start}
             onCreate={create}
             onCancel={cancelCreate}
@@ -667,24 +590,6 @@ export function Main({
       )}
     </div>
   );
-}
-
-/**
- * Today, kept current across midnight: looked at again when the window gets the focus and once a
- * minute (a sync that finds nothing tells the UI nothing). An unchanged day renders nothing.
- */
-function useToday(): string {
-  const [today, setToday] = useState(() => localDay());
-  useEffect(() => {
-    const look = () => setToday(localDay());
-    const timer = setInterval(look, 60_000);
-    window.addEventListener("focus", look);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", look);
-    };
-  }, []);
-  return today;
 }
 
 /** An open status or priority menu, or the note shown instead, and where it opens. */
