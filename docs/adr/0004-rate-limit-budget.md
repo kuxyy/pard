@@ -5,7 +5,7 @@
 
 ## Context
 
-Without webhooks ([ADR-0001](0001-github-as-backend.md)), the app periodically reads issues, Projects, PRs, checks, runs, releases, notifications and documents. GitHub enforces both primary hourly limits (5,000 GraphQL points/hour and 5,000 REST requests/hour per user) and secondary limits ([REST](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api), [GraphQL](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)):
+Without webhooks ([ADR-0001](0001-github-as-backend.md)), the app periodically reads issues, PRs, checks, runs, releases, notifications and documents. GitHub enforces both primary hourly limits (5,000 GraphQL points/hour and 5,000 REST requests/hour per user) and secondary limits ([REST](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api), [GraphQL](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)):
 
 - At most 100 concurrent requests (REST and GraphQL together).
 - At most 2,000 GraphQL points and 900 REST points per minute.

@@ -14,7 +14,7 @@ The cache needs queries with filters and grouping over thousands of rows, full-t
 ### 1. Two SQLite files per account
 
 - `cache.db`: only what comes from GitHub. Can be deleted and rebuilt at any time. Not migrated: when its schema version differs, it is deleted and synced again.
-- `state.db`: only what the app knows (write queue, snooze, mute, drafts, sources, project mappings, preferences, themes). Sync never deletes it. Versioned with tested migrations via `PRAGMA user_version`.
+- `state.db`: only what the app knows (write queue, snooze, mute, drafts, sources, pard projects, preferences, themes). Sync never deletes it. Versioned with tested migrations via `PRAGMA user_version`.
 
 No operation depends on an atomic commit across `cache.db` and `state.db`. Operations that touch both use ordered, crash-safe steps ([ADR-0008](0008-engine-facade-and-replica.md)).
 
@@ -35,7 +35,7 @@ Tables live in [architecture.md](../architecture.md#data-model).
 ## Alternatives considered
 
 - **One file, with tables flagged as local:** simpler, but deleting the cache becomes a selective operation that one day deletes what it shouldn't. Rejected.
-- **Storing local state on GitHub (labels, hidden fields, gists):** keeps the old rule, but pollutes the repository and spends rate limit. Rejected.
+- **Storing local state on GitHub (labels, hidden fields, gists):** keeps the old rule, but pollutes the repository and spends rate limit. Rejected. The one exception is the user's choice to sync pard projects through a private repository of their own ([ADR-0013](0013-pard-projects-group-issues.md)).
 - **Embedded NoSQL (sled, redb, PoloDB):** screens need cross-entity queries (`JOIN`, `GROUP BY`, indexes, FTS5) and transactions. SQLite provides all of them in a single file; raw JSON can still sit in a `JSON` column. Rejected.
 - **One transaction across both files with `ATTACH`:** not atomic in WAL mode. Rejected.
 - **`sqlx` / Diesel / SeaORM / Turso:** connection pools fight the single writer, ORMs get in the way of FTS5 and `UPSERT … WHERE … RETURNING`, and Turso is not yet 1.0. Rejected.
@@ -50,3 +50,4 @@ Tables live in [architecture.md](../architecture.md#data-model).
 ## Amendments
 
 - **2026-12-09:** Added the no-cross-file-atomicity rule, `rusqlite` single-writer setup, PRAGMAs, FTS5 tokenizer, and keeping documents in the same two files (consolidated from ADR-0008 §§3–5).
+- **2026-12-16:** pard projects live here; the mappings of GitHub Projects leave with them.

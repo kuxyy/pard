@@ -9,7 +9,7 @@ The UI must react to the keyboard in under 50 ms with thousands of issues. There
 
 ## Decision
 
-- On start, the engine hands the UI the workspace entities (issues including bodies, Project items, Projects, comments, open PRs, notifications) for the chosen sources. With thousands of issues this fits comfortably in memory.
+- On start, the engine hands the UI the workspace entities (issues including bodies and planning, pard projects, comments, open PRs, notifications) for the chosen sources. With thousands of issues this fits comfortably in memory.
 - From then on, the engine emits `changed { entity, ids }`. The UI fetches only those ids and updates the store (an id omitted from `fetch` is dropped).
 - Filtering, grouping and sorting happen in the UI's memory. Full-text search goes to the engine (FTS5).
 - Large content (document bodies, job logs) is fetched on demand and is not part of the initial store.

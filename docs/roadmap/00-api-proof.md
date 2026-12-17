@@ -22,7 +22,7 @@ Find out, before designing the engine, what the GitHub API lets us read and writ
 
 ## Questions and risks
 
-- Which date the Projects `updated:` filter uses (open question 1).
+- —
 
 ## References
 

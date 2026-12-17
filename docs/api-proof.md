@@ -2,6 +2,8 @@
 
 What was checked against the real API before designing the sync engine. Every answer here comes from a real call, with a date. A hypothesis without proof goes to the open questions in the [roadmap](roadmap/README.md#open-questions).
 
+Proofs about setting up GitHub Projects were removed on 2026-12-16 with [ADR-0012](adr/0012-issue-carries-its-own-planning.md); they are in git history. The ones that remain about Projects serve code that leaves in [milestone 12](roadmap/12-planning-and-projects.md).
+
 ## Part 1
 
 Milestone 0. Done on 2026-12-08 against this repository (issues #1 to #3) and a test Project, with `gh api`.
@@ -45,78 +47,7 @@ Done on 2026-12-10 with `gh api`, `scripts/proof/sign_in.rs`, `scripts/proof/db_
 | Are pull request comments in that list, and how are they told apart? (2026-12-11) | Yes. Their `issue_url` also ends in `/issues/<n>`, but their `html_url` has `/pull/<n>` (checked on `cli/cli`'s latest 30: 28 issue comments, 2 pull request comments). The adapter leaves them out by `html_url`. A deleted comment is not in the list, so the cache cannot learn about it from this read. |
 | Any side effect to know when writing to a Project? | Setting Status to Done runs the Project's built-in workflow, which closes the issue and moves its date. The proof uses Todo and In Progress only. |
 
-## Create and adapt Projects
-
-Milestone 3 pre-work (issue #5, [ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md)). Done on 2026-12-10 with `scripts/proof/project_setup.rs` (`cargo run -p engine --example project_setup`) against a single throwaway Project (`"pard api proof (delete me)"`), `kuxyy/pard`, and test issue `#1`, deleting the throwaway Project at the end.
-
-| Question | Answer |
-|---|---|
-| Can pard create a Project with its default fields (Status, Priority, Cycle, Estimate), and replace the built-in Status options? | Yes. `createProjectV2(input: { ownerId, title })` creates the Project with 13 built-in fields, including `Status` (`Todo`, `In Progress`, `Done`). `updateProjectV2Field` replaces Status's options with `Backlog`, `Todo`, `In progress`, `In review`, `Done`, `Canceled` in one call (each `ProjectV2SingleSelectFieldOptionInput` requires `name`, `color` and non-null `description`, where `""` is accepted). `createProjectV2Field` creates `Priority` (`SINGLE_SELECT`, 4 options), `Cycle` (`ITERATION`, with `iterationConfiguration: { startDate, duration: 14, iterations }` in the same call — no follow-up update needed), and `Estimate` (`NUMBER`). |
-| Can a Project be linked to and unlinked from a repository? | Yes. `linkProjectV2ToRepository` and `unlinkProjectV2FromRepository` take `{ projectId, repositoryId }` and return `{ repository { id nameWithOwner } }`. `ProjectV2.repositories` showed `kuxyy/pard` after linking and `[]` after unlinking. (`createProjectV2` also accepts an optional `repositoryId`.) |
-| Can pard add a field and an option to an existing Project? | Yes. `createProjectV2Field` adds a new field (`Area`, `TEXT`) to an existing Project. `updateProjectV2Field` replaces the whole `singleSelectOptions` list: passing existing options with their `id` alongside the new option (`None`, without `id`) kept all existing option IDs unchanged and preserved the test item's existing `Priority = High` value. |
-| Can pard add an issue to a Project and set Status, Priority, Cycle and Estimate? | Yes. `addProjectV2ItemById(input: { projectId, contentId })` adds the issue and returns `{ item { id type updatedAt } }`. Four `updateProjectV2ItemFieldValue` calls set Status (`singleSelectOptionId`), Priority (`singleSelectOptionId`), Cycle (`iterationId`) and Estimate (`number`), each returning `{ projectV2Item { id updatedAt } }`. Reading `fieldValues` back confirmed all four values. |
-| Can GitHub's built-in Project workflows be read and turned on through the API? | Read: yes, via `ProjectV2.workflows` (`id`, `name`, `number`, `enabled`, `createdAt`, `updatedAt`). A new Project starts with 6 workflows already enabled: `Item closed`, `Pull request merged`, `Auto-close issue`, `Auto-add sub-issues to project`, `Pull request linked to issue`, `Item added to project` — not `Auto-add to project` (auto-adding new issues from a repository). Turn on or configure: **no mutation exists**; schema introspection of `Mutation` finds only `deleteProjectV2Workflow`. |
-| Does the token pard signs in with have permission for all of this? | `pard` uses an OAuth App (`crates/engine/src/github/real/auth.rs`), not a GitHub App, and already requests `repo project read:org`. In GitHub OAuth Apps, `project` grants full read and write on Projects v2 (unlike `read:project`), and `repo` covers linking repositories and reading issues, so no new scope or re-authorization is expected. The proof ran with a `gh` OAuth token (`x-oauth-scopes: gist, project, read:org, repo, user, workflow`); a `pard`-issued token was not tested directly, and a missing-scope error was not triggered. |
-| What is the `rateLimit { cost }` of each call, and do field creations count as content-generating for secondary limits? | `rateLimit` is only on `Query`, not `Mutation` (requesting it on a mutation fails with `Field 'rateLimit' doesn't exist on type 'Mutation'`). Measured from `rateLimit { cost }` on queries and the `x-ratelimit-used` header (`x-ratelimit-resource: graphql`) on mutations, every query and every mutation in the proof cost **1 primary GraphQL point** (15 mutations total: `createProjectV2`, 4× `createProjectV2Field`, 2× `updateProjectV2Field`, `linkProjectV2ToRepository`, `unlinkProjectV2FromRepository`, `addProjectV2ItemById`, 4× `updateProjectV2ItemFieldValue`, `deleteProjectV2`). All 15 mutations back-to-back in ~12 s returned `200 OK` with no `retry-after`. Because GitHub does not expose secondary-limit counters in headers, a single run cannot distinguish whether `createProjectV2Field` counts toward the 80/min content-creation cap vs only the 5-points-per-mutation (900 points/min) secondary limit without provoking a `403`. |
-
-Consequences for milestone 3:
-
-- Creating a default pard Project takes 5 mutations (1 `createProjectV2`, 1 `updateProjectV2Field` for Status, 3 `createProjectV2Field` for Priority, Cycle and Estimate) plus 1 `linkProjectV2ToRepository` per extra repository — 6 primary GraphQL points for a single-repo setup (or 5 if `repositoryId` is passed to `createProjectV2`).
-- Adapting an existing single-select field must always pass existing option `id`s back in `updateProjectV2Field` so existing item values are not cleared.
-- Because `Auto-add to project` cannot be enabled through the API, an issue created outside pard does not reach the Project by itself: pard adds new issues on sync, except from repositories GitHub's own auto-add covers ([ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md), decisions 6 and 7). New Projects also start with `Auto-close issue` on, so setting Status to `Done` closes the issue unless the user turns that workflow off on github.com.
-- `copyProjectV2` exists in the schema (`{ projectId, ownerId, title, includeDraftIssues }`) but was not called to keep the proof to one throwaway Project. Read in GitHub's docs, not tested: a copy, or a Project made from a template, keeps the configured workflows except auto-add. Since a new Project already starts with six workflows on, copying a template adds nothing pard needs.
-- A second check on 2026-12-10 confirmed it independently: introspection finds no workflow mutation besides `deleteProjectV2Workflow`, no create, update or copy input carries workflow settings, the REST API has no workflow endpoint (`GET users/{login}/projectsV2/{n}/workflows` is 404), and GitHub's docs describe turning workflows on only in the web UI.
-
-### Status replaced, and what "Item added to project" does then
-
-Milestone 3, slice 5. Done on 2026-12-11 with `scripts/proof/project_workflow.rs` (`cargo run -p engine --example project_workflow`) on two throwaway Projects linked to `kuxyy/pard`, test issues #1 to #3 added only to them, both deleted at the end. Each run added #3 first and waited for its status (the control), replaced Status's options, added #1 and #2, and polled their Status every 4 s for 20 s.
-
-| Question | Answer |
-|---|---|
-| After pard replaces Status's options, does "Item added to project" still set a status, and which? | **It depends on the ids.** Replaced **without** ids (`Backlog`, `Todo`, `In progress`, `In review`, `Done`, `Canceled` all new), GitHub turns off the five workflows that name an option (`Item added to project`, `Item closed`, `Pull request merged`, `Auto-close issue`, `Pull request linked to issue`; only `Auto-add sub-issues` stays on), the control item's `Todo` is cleared, and #1 and #2 got no status in 20 s. Replaced **keeping the ids** of `Todo`, `In Progress` (renamed `In progress`) and `Done`, all six workflows stay on, the control keeps `Todo`, and #1 and #2 got `Todo` within about 4 s. |
-
-Consequences: pard replaces Status keeping the three built-in ids, so the workflow keeps setting `Todo` on every add and pard sets no status itself. `Auto-close issue` stays on too (setting `Done` closes the issue), as ADR-0011 already says.
-
-### The real adapter's Project writes
-
-Done on 2026-12-11 with `scripts/proof/project_create.rs` (`cargo run -p engine --example project_create`) through `RealGithub`, on one throwaway Project linked to `kuxyy/pard`, deleted at the end.
-
-| Question | Answer |
-|---|---|
-| Does `createProjectV2` with `repositoryId` answer what the cache stores? | Yes: the Project's id, title, `url` (`https://github.com/users/<login>/projects/<n>`), its one field `Status` with options and its linked repository. 2 points: the owner and repository ids (a query), then the mutation. |
-| Can a create whose answer was lost be found? | Yes, at once: `viewer.projectsV2(first: 20, orderBy: { field: CREATED_AT, direction: DESC })` showed it, matched by exact title and `createdAt` since a minute before the send; another title found nothing. |
-| Do `updateProjectV2Field` and `createProjectV2Field` answer the field as GitHub keeps it? | Yes. Status kept the three ids sent back; Priority came with its four option ids; Cycle with three iterations of 14 days from this week's Monday (2026-12-07, 2026-12-21, 2027-01-04); Estimate as a `NUMBER` field. Each answer equals the field read back afterwards, so a confirmation writes the cache without a read. |
-| What does a second field with a taken name do? | Refused: `Name has already been taken`. A lost field create is therefore looked up by name before it is sent again. |
-| Linking a repository the Project already has? | Answers the repository, no error. pard still skips it when the cache shows the link. |
-
-### Auto-add
-
-Milestone 3, slice 6 (ADR-0011 decisions 6 and 7). Done on 2026-12-11 (00:54 to 01:13 UTC on the 12th) with `scripts/proof/auto_add.rs` (`cargo run -p engine --example auto_add`) on the test Project "teste marco 0", where the owner turned "Auto-add to project" on by hand (filter `is:issue` on `kuxyy/pard`). The proof created a test issue (#11), polled the Project's REST items every 2 s, then removed the item and deleted the issue; the workflow edits were made by the owner on github.com and read back with `ProjectV2.workflows`.
-
-| Question | Answer |
-|---|---|
-| Does the Project read bring the workflows? | Yes: `workflows(first: 20) { nodes { id name enabled createdAt updatedAt } }` in the layout query, no extra point. "Auto-add to project" read `enabled: true`, `createdAt` = `updatedAt` = `2026-12-12T00:54:20Z`. |
-| Who shows as the creator of an item GitHub's auto-add made? | The REST item (`GET users/{login}/projectsV2/{n}/items`) has `creator` and `created_at`: `creator.login` is `github-project-automation[bot]`, `type` `Bot`. In GraphQL the item's `creator` is `github-project-automation` (`__typename` `Bot`). pard reads the REST page it already reads, so knowing who added an item costs nothing. |
-| How fast? | The issue was created at 00:56:54Z and its item at 00:56:57Z, visible in the REST items 4.9 s after the issue was sent; "Item added to project" set `Todo` on it. One 25 s cycle is enough room. |
-| Can a sub-issue be told apart from the item? | Not from the item: its issue `content` has no `parent_issue_url` key. pard uses the sub-issue links it already reads (`issue_link`). |
-| Does editing the workflow change `updatedAt`? | **No** for an edit of its filter (`is:issue` to `is:issue is:open`): `updatedAt` stayed `00:54:20Z`, read 3 times over 45 s. **Yes** for turning it off and on (about 01:12 UTC): `enabled` read `false` while off, then `true` with `updatedAt` `2026-12-12T01:12:11Z`; `id` (`PWF_lAHOBnx0ls4BvHsFzgg-mlA`) and `createdAt` did not change. |
-
-Consequences: a change to the workflow's filter is not observable, and sub-issues come through the same bot, so learning what GitHub's auto-add covers from the items' creator would drop issues for good. [ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md) has pard ignore GitHub's auto-add instead: it adds every missing open issue at once, and an add GitHub already made settles pard's. The creator and `created_at` of items are not read. The layout, with its workflows, is still read again on the links' interval (10 min focused, 1 h in the background), for "Item added to project".
-
-### Who set an item's Status
-
-Owner's question of 2026-12-11: can pard tell the Status that "Item added to project" set from a status a person, an agent or another workflow set? Done on 2026-12-12 (02:29 UTC) with `scripts/proof/item_added_status.rs` (`cargo run -p engine --example item_added_status`), run twice on "teste marco 0" with "Auto-add to project" and "Item added to project" on. Each run created a test issue (#12, then #13), let GitHub's auto-add add it, read the item's field values, set Status to `In Progress` with the owner's token, read again, then removed the item and deleted the issue. Nothing is left but the gap in the issue numbers.
-
-| Question | Answer |
-|---|---|
-| Does the value "Item added to project" sets show who set it? | Yes, in GraphQL: `ProjectV2ItemFieldSingleSelectValue` has `creator`, `createdAt` and `updatedAt`. The item was created at 02:29:41Z by `github-project-automation` (`Bot`); its Status value `Todo` read `creator` `github-project-automation`, `createdAt` = `updatedAt` = 02:29:43Z, 2 s after the item. The REST item (`GET users/{login}/projectsV2/{n}/items/{id}?fields=<field database id>`) gives the value (`id`, `name`) but no creator or dates for it. |
-| After a person changes it? | The value keeps `creator` `github-project-automation` and its `createdAt`; only `updatedAt` moves (02:29:46Z after the owner's token set `In Progress`). `creator` is who first set the field on the item, not who set the current option. |
-| Can it be told apart from other workflows' values? | Not by `creator`: every built-in workflow ("Item closed", "Item reopened", "Pull request merged") writes through the same bot, and a later change by anyone keeps the first creator. What GitHub shows is narrower: a value whose `creator` is the bot, with `createdAt` = `updatedAt` within seconds of the item's `createdAt`, was set when the item was added and never changed since. A value set later on an empty field by another workflow shows the bot too, with a later `createdAt`. |
-| What does reading it cost? | `fieldValues` is in the GraphQL item read; pard's Project items Reader uses REST, which does not carry it, so this would need a GraphQL read of the items, whose cost this proof did not measure. |
-
-Consequences: pard cannot learn from `creator` alone that the current Status came from "Item added to project"; only "set by the bot when the item was added and never changed" can be recognized, and only through GraphQL. The owner's rule (2026-12-11) needs neither: while that workflow is on, pard learns its status from the first read of the items pard itself added, which no one else has had time to change (architecture.md › Auto-add).
-
-### Project probe
+## Project probe
 
 Milestone 3, after the auto-add review (finding C3). Done on 2026-12-12 (02:00 to 02:18 UTC) with `scripts/proof/project_probe.rs` (`cargo run -p engine --example project_probe`), run three times on throwaway Projects linked to `kuxyy/pard` whose six built-in workflows the proof deleted first, so no workflow wrote a field on its own. Test issues #1 and #2 were added, #1's item got Status `In Progress` (never `Done`), #1's title and body were edited and put back, #2 was closed and reopened, and #2's item was removed. After each change the proof polled `ProjectV2.updatedAt` every 2 s for up to 16 s, then asked REST `GET users/kuxyy/projectsV2/{n}` with the `ETag` from before. Each run put #1 and #2 back (checked by a final read) and deleted the throwaway Project.
 
@@ -160,7 +91,6 @@ Consequences for milestone 3:
 
 - **No re-fetch is needed for any of these writes.** Each mutation's response, with the selections above, carries every column of `issue` or `project_item`, and its `updatedAt` is the one the next read brings, so [ADR-0005](adr/0005-optimistic-writes-without-refetch.md) point 6 holds. The one write with nothing in its response is a delete (`deleteIssueComment`, REST `DELETE`). Its confirmation needs nothing written back, but the issue's `updatedAt` moves, so the next issues read brings the issue back once. That is part of a read the Reader does anyway, not an extra request.
 - **The Sender should write issues through GraphQL.** It costs the same as REST (1 point), and one adapter then serves issues, Projects and comments. `addComment`'s `subject { updatedAt }` keeps the cached issue current, which REST's comment `POST` can't. `updateProjectV2ItemFieldValue` with `fieldValues` gives the whole `fields` map, so the Replica replaces the row from the response.
-- **Creating an issue into a Project (ADR-0011 decision 5) takes three requests and 3 points:** `createIssue` without `projectV2Ids`, then `addProjectV2ItemById` (synchronous, returns the item), then Status and priority as two aliased `updateProjectV2ItemFieldValue` in one request. The calls can't be fewer: each one needs an id the previous one returns. `projectV2Ids` adds the item a few seconds after the response, so the Replica would have nothing to confirm. Risk: the Project's "Item added to project" workflow sets `Todo` on its own. In these runs it never overwrote the Status pard set right after the add, but its timing is GitHub's.
 - **An issue edit moves its Project item's `updatedAt` about a second later.** The Project's REST `ETag` then changes, so the next Project items read is a `200` (1 request) with unchanged values. The Replica should emit no event when an upsert brings a newer `updatedAt` with the same values, or accept one event that changes nothing on screen.
 - **A create that timed out is `unknown`, never resent blindly** ([ADR-0008](adr/0008-engine-facade-and-replica.md) decision 3). Proposed for the Sender (the owner decides):
   - A failure before the request left (`reqwest`'s `is_connect()`, DNS) goes back to `pending` and is sent again.
@@ -168,17 +98,6 @@ Consequences for milestone 3:
   - The "one cheap read" for an `unknown` entry waits about 5 s, then lists the newest issues by the viewer (1 REST request) or the issue's comments with `since` set a minute before the send. It matches the exact title and body, or the exact comment body, created after the send. If it doesn't match, it reads once more about 30 s later before going back to `pending`. The search API is not used: it lags and spends its own limit.
   - Decided by the owner on 2026-12-11: match by exact text, with no marker in bodies ([decision log](adr/README.md#decision-log)).
 - **The Budget should not trust one GraphQL `x-ratelimit-used` reading.** Readings alternate between two counters, so the latest one can be lower than the one before. Keeping the highest `used` (lowest `remaining`) per `reset` window would avoid relaxing the pacing by mistake.
-
-## Field writes
-
-Milestone 3, slice 1. Done on 2026-12-11 with `scripts/proof/set_item_field.rs` (`cargo run -p engine --example set_item_field`) on the test Project "teste marco 0": the priority of issue #1's item was set to `Urgente`, cleared, and put back to what it was (empty). Status was not touched.
-
-| Question | Answer |
-|---|---|
-| Does the answer of `updateProjectV2ItemFieldValue` and `clearProjectV2ItemFieldValue` carry everything the cache keeps for the item? | Yes. Asking `projectV2Item { id updatedAt content { id } fieldValues(first: 100) }` with each value type's text and its field's `name` and `dataType`, and keeping the Project's own field types as the REST read does, gives the same item as a REST read of the Project right after: same fields (`Ciclo`, `Prioridade`, `Status`) and the same `updated_at`, after each of the three writes. So the Sender writes the answer to the cache and never reads the item again (ADR-0005 point 3). |
-| What does a field write cost? | 1 GraphQL point each, as in the Project proof above. |
-| How precise is the item's `updatedAt`? | Whole seconds. Two writes less than a second apart return the same `updatedAt`, so the confirmed answer replaces a stored copy with the same date (the cache's newer-only rule stays for reads). Clearing a field that is already empty does not move it. |
-| Does a whole number read the same from both APIs? | REST sends a JSON number and GraphQL a `Float`; both are kept without `.0` (`number_text`). The test Project has no number field now, so this rests on the earlier REST check and the GraphQL schema. |
 
 ## Issue writes through the adapter
 
@@ -221,26 +140,6 @@ Consequences for milestone 3:
 - The Budget counts **1 write per batched HTTP request** (and 1 primary GraphQL point), matching how GitHub counts both primary and secondary limits.
 - Partial failures are settled per alias using `errors[].path[0]`: valid aliases confirm and bad aliases reject (or retry on `RESOURCE_LIMITS_EXCEEDED` / `RATE_LIMITED`) independently.
 
-### REST vs GraphQL for bulk Project writes
-
-Checked against GitHub's [REST Projects v2 items docs](https://docs.github.com/en/rest/projects/items) and [REST](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) / [GraphQL](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api) rate-limit docs on 2026-12-11.
-
-REST has equivalents for both operations, under `/users/{username}/projectsV2/{project_number}/items` (and `/orgs/{org}/...`):
-- **Add item:** `POST .../items` with `{ "type": "Issue", "id": <database_id> }` (or `owner`/`repo`/`number`). Accepts **one item per HTTP request** (no bulk/array endpoint).
-- **Set field values:** `PATCH .../items/{item_id}` with `{ "fields": [{ "id": <field_id>, "value": <option_id|value|null> }] }`. Can update multiple fields on **one** item per request, but cannot batch across items.
-
-Adding **300 issues** to a Project, side by side:
-
-| Dimension | REST (`POST .../items`, 1/req) | GraphQL unbatched (1/req) | GraphQL aliased batch (20/req) |
-|---|---|---|---|
-| HTTP requests | 300 | 300 | **15** |
-| Primary limit (separate 5,000/h buckets) | 300 `core` requests (6%) | 300 `graphql` points (6%) | **15 `graphql` points (0.3%)** |
-| Secondary points/min (5 pts/write; separate buckets) | 1,500 / 900 (exceeds cap) | 1,500 / 2,000 (75%) | **75 / 2,000 (3.75%)** |
-| Shared content limit (80/min, 500/h across REST + GraphQL + web) | 300 requests | 300 requests | **15 requests** |
-| Time under ADR-0004 half share (40/min, 250/h) | **> 60 min** | **> 60 min** | **~36 s** (measured ~2.4 s × 15) |
-
-**Fastest path for 300 issues:** **GraphQL with aliased batching (20 per request)** is ~100× faster than REST under ADR-0004 (~36 s vs > 1 h). Because GitHub's 80/min and 500/h content-generating limit is shared across REST, GraphQL and the website, moving writes to REST neither avoids that cap nor adds batching, and REST's per-minute secondary budget is also tighter (900 points/min vs GraphQL's 2,000 points/min, at 5 points per write either way). REST `PATCH .../items/{item_id}` only matches GraphQL when updating multiple fields of a single item in one request; across multiple items, GraphQL aliases win on every limit.
-
 ## Part 2
 
 Milestone 6. Done on 2026-12-12 with `scripts/proof/api_proof_part2.rs` (`cargo run -p engine --example api_proof_part2`) using a real `pard` OAuth device-flow token (`repo project read:org notifications`, intentionally without `workflow`), a parallel `gh` OAuth token (`gist read:org repo workflow`, intentionally without `notifications`), a private throwaway repository (`kuxyy/pard-api-proof-m6`), 10 active account repositories, and 10 large public repositories (`cli/cli`, `tauri-apps/tauri`, `astral-sh/ruff`, `denoland/deno`, `vercel/next.js`, `facebook/react`, `golang/go`, `rust-lang/rust`, `microsoft/vscode`, `kubernetes/kubernetes`).
@@ -258,7 +157,7 @@ Milestone 6. Done on 2026-12-12 with `scripts/proof/api_proof_part2.rs` (`cargo 
 | Does the mutation response bring the whole object, with `updatedAt`, so the cache can be updated without a re-fetch? | **PRs, releases and documents: yes (with caveats for Actions).** Issues, comments and Project items were proven in milestone 3 ([issue writes](#issue-writes)). New screens: `convertPullRequestToDraft`, `markPullRequestReadyForReview` and `mergePullRequest` return the updated `pullRequest` with `isDraft`, `state`, `mergedAt` and `updatedAt` matching an immediate REST read (`mergePullRequest`: 1 GraphQL point); `deleteRef` returns `clientMutationId` (no errors); `addPullRequestReview(APPROVE)` on the viewer's own PR returns `UNPROCESSABLE` (`Can not approve your own pull request`). Releases: `POST /releases` (draft) and `PATCH /releases/{id}` (publish) return the full release object matching an immediate `GET` (`POST /releases/generate-notes` returns `{ name, body }`; `DELETE` answers `204`). Documents: `createCommitOnBranch` returns `{ commit { oid committedDate messageHeadline tree { oid } } }` (1 GraphQL point). Actions: `workflow_dispatch` (`204`, run visible after **3.6 s**), `rerun-failed-jobs` (`201 {}`) and `cancel` (`202 {}`) return no run object, so the Actions Reader observes their state on the next poll. |
 | How much does reading the `docs/` tree cost, and how much does `createCommitOnBranch` cost and accept per call? | **Subtree REST or GraphQL: 1 request / 1 point; avoid whole-repo recursive trees on monorepos.** `GET /git/trees/HEAD?recursive=1` cost 1 REST request (free `304` on ETag), but on `vercel/next.js` it returned **55,397 entries (14.8 MB)**. Resolving the `docs` directory SHA from the non-recursive root tree and calling `GET /git/trees/{docs_sha}?recursive=1` returned only **529 entries (136 KB, 109× smaller)** with `truncated: false` and its own `ETag`. GraphQL `object(expression: "HEAD:docs")` cost **1 point** (2 levels). `createCommitOnBranch` cost **1 GraphQL point** per atomic multi-file commit (tested with 2 additions, and with edit + delete + a **190 KB** Markdown file in 2.3 s). A stale `expectedHeadOid` returned GraphQL error `type: "STALE_DATA"`, confirming [ADR-0007](adr/0007-documents-as-markdown-in-repo.md). |
 | Can a create (issue, comment) that timed out have created the object? | Yes, observed for a comment cut by a client timeout. GitHub has no idempotency key, and `clientMutationId` does not deduplicate ([issue writes](#issue-writes)). |
-| How does one GraphQL request with several mutations (aliases) count against the secondary limits? | **1 primary point and 1 content-generating request** (5 secondary points) per HTTP request, not per alias ([aliased mutations](#aliased-mutations), 2026-12-11). 5 requests × 20 aliased `updateProjectV2ItemFieldValue` (100 mutations in 14.7 s) all answered `200 OK`. Batches hit `RESOURCE_LIMITS_EXCEEDED` around 36 aliases (at 50); 20 is safe (~2.4 s). Partial failures answer `200 OK` with per-alias `data.<alias>: null` and `errors[].path[0]` naming the failed alias. |
+| How does one GraphQL request with several mutations (aliases) count against the secondary limits? | **1 primary point and 1 content-generating request** (5 secondary points) per HTTP request, not per alias ([aliased mutations](#aliased-mutations-batching), 2026-12-11). 5 requests × 20 aliased `updateProjectV2ItemFieldValue` (100 mutations in 14.7 s) all answered `200 OK`. Batches hit `RESOURCE_LIMITS_EXCEEDED` around 36 aliases (at 50); 20 is safe (~2.4 s). Partial failures answer `200 OK` with per-alias `data.<alias>: null` and `errors[].path[0]` naming the failed alias. |
 | Which scopes does the token need besides `repo` and `project` (`workflow`, `notifications`)? | **Neither `notifications` nor `workflow` is required for milestones 7–11 when `repo` is already granted.** Proven empirically: `gh` (without `notifications`, with `repo`) succeeded on both `GET /notifications` (`200`, `x-accepted-oauth-scopes: notifications, repo`) and `PATCH /notifications/threads/{id}` (`205`). The `pard` OAuth token (without `workflow`, with `repo`) succeeded on `workflow_dispatch` (`204`), `rerun-failed-jobs` (`201`), `cancel` (`202`), `mergePullRequest` (`200`), releases, and `createCommitOnBranch` on `docs/`. It was refused **only** when committing `.github/workflows/proof.yml` (`FORBIDDEN`), which is explicitly out of scope for pard ([milestone 9](roadmap/09-actions.md)). Requesting `notifications` explicitly remains harmless and clarifies intent if `repo` is ever narrowed. |
 | Do merge, re-run and `workflow_dispatch` work with an OAuth device-flow token? | **Yes — all three proven with `pard`'s OAuth App device-flow token (`CLIENT_ID: Ov23li0QCnpgVjhznQ5p`)** using scopes `repo project read:org notifications`: `mergePullRequest` (`SQUASH`) merged PR #1 (`state: MERGED`), `workflow_dispatch` with inputs answered `204`, `rerun-failed-jobs` answered `201`, and `cancel` answered `202`. |
 
@@ -302,7 +201,7 @@ Consequences for issue #31:
 
 ## Native issue planning
 
-Groundwork for the [ADR-0012](adr/0012-issue-carries-its-own-planning.md) draft. Done on 2026-12-16 with `scripts/proof/native-issue-planning.sh`, run once in `kuxyy/pard` (public, personal account) with the token of `gh` (`gist`, `read:org`, `repo`, `workflow`; no `project`). The script created one issue, one milestone and two labels and deleted them; the priority script created and deleted one more issue. The status was also changed on test issue #1 and put back to Backlog.
+Groundwork for [ADR-0012](adr/0012-issue-carries-its-own-planning.md). Done on 2026-12-16 with `scripts/proof/native-issue-planning.sh`, run once in `kuxyy/pard` (public, personal account) with the token of `gh` (`gist`, `read:org`, `repo`, `workflow`; no `project`). The script created one issue, one milestone and two labels and deleted them; the priority script created and deleted one more issue. The status was also changed on test issue #1 and put back to Backlog.
 
 | Question | Answer |
 |---|---|
@@ -317,4 +216,9 @@ Groundwork for the [ADR-0012](adr/0012-issue-carries-its-own-planning.md) draft.
 | Does the issues read notice a priority change? | Yes. `updated_at` moves, and both the probe (`200`) and `since` showed the new value 1 s later. |
 | Can statuses be customized? | No. The schema's only status mutation is `setIssueStatus`, and REST only lists them. The same eight came back from the 25 repositories (21 private, 2 of those in organizations) and the seven public ones. |
 
-Not run: a private or an organization repository, pard's own OAuth token, and setting Done.
+| Are closing and status one thing? | Yes. Setting Done closes the issue as completed and Not planned closes it as not planned; setting an open status reopens it. `closeIssue` sets Done and `reopenIssue` sets Backlog. |
+| Can different changes share one request? | Yes. Status, field and milestone changes as aliases of one mutation cost 1 point, and a bad alias fails alone. |
+| Are status ids the same in every repository? | Yes, in every repository checked. pard still reads them per repository. |
+| What do the definitions cost? | 1 point for the statuses and issue fields of several repositories in one query. |
+
+Not run: writes on a private or an organization repository, and pard's own OAuth token.

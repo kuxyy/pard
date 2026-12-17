@@ -8,18 +8,18 @@
 The app applies a change on screen before GitHub responds (optimistic update) to stay under the 50 ms keyboard target. Re-reading the object after every confirmation would double rate-limit cost. At the same time:
 
 - `cache.db` must hold only what came from GitHub ([ADR-0003](0003-sqlite-cache-and-local-state.md)).
-- Some actions (creating an issue into a Project, creating a Project with fields and links) require multiple dependent GitHub requests.
-- GitHub has no idempotency key for creates (issues, comments, Projects): after a timeout or lost connection, the app cannot know whether the object was created.
+- Some actions depend on an earlier one whose id GitHub has not given yet (an edit or a comment on an issue just created).
+- GitHub has no idempotency key for creates (issues, comments): after a timeout or lost connection, the app cannot know whether the object was created.
 - Advancing a Reader's cursor on a single confirmed write would skip changes others made before that write.
 
 ## Decision
 
 1. **Overlay, not write-through.** An action writes only to `write_queue` in `state.db` (storing the base value of every field it changes) and never writes optimistic values to `cache.db`. The Replica overlays pending mutations on top of `cache.db` so the UI updates at once through `changed` ([ADR-0008](0008-engine-facade-and-replica.md)).
-2. **Ordered, prioritized sending.** The Sender drains the queue in order, paced by the Budget ([ADR-0004](0004-rate-limit-budget.md)). User writes have priority over background writes (auto-add, bulk open-issue adds), which stop at 80% of the write share (32/min, 200/h) so 20% stays reserved for the user. A user change depending on a queued background entry promotes that entry (and its dependencies) to user priority in the same transaction.
+2. **Ordered, prioritized sending.** The Sender drains the queue in order, paced by the Budget ([ADR-0004](0004-rate-limit-budget.md)). User writes have priority over background writes (the copy from a GitHub Project), which stop at 80% of the write share (32/min, 200/h) so 20% stays reserved for the user. A user change depending on a queued background entry promotes that entry (and its dependencies) to user priority in the same transaction.
 3. **Confirmation without re-fetch, and without moving Reader cursors.** Every mutation requests the cached fields (including `updatedAt`) in its response. On success, the engine applies the response to `cache.db` (replacing same-or-newer `updatedAt`, since GitHub counts whole seconds) and removes the queue entry, without touching any Reader's cursor. No extra read is issued.
 4. **Rejection and conflicts.** Before sending, the Replica compares `cache.db` with the entry's base value; if GitHub changed the field first, GitHub's value wins and the entry is refused. On any 4xx refusal, rollback simply deletes/marks the pending mutation (nothing to restore in `cache.db`) and the UI shows the reason. A change queued on top of a refused one inherits the refused entry's base.
-5. **Network failure and `unknown` creates.** Network errors retry with growing backoff. A create (issue, comment, Project) whose answer never arrived (`NoAnswer` or crash while `sending`) becomes `unknown`, holds everything queued after it, and is looked up by exact text/title at 5 s and 30 s before resending (no hidden marker in bodies).
-6. **Multi-step creates are chains of queue entries with temporary ids.** Creating an issue into a Project (or creating a Project with fields and links) queues its dependent steps in one `state.db` transaction using UI-chosen temporary ids (`new-…`). Confirming the creator rewrites later entries' temporary ids in the same transaction and emits `issueCreated` / `projectCreated`; refusing it refuses dependent entries.
+5. **Network failure and `unknown` creates.** Network errors retry with growing backoff. A create (issue, comment) whose answer never arrived (`NoAnswer` or crash while `sending`) becomes `unknown`, holds everything queued after it, and is looked up by exact text/title at 5 s and 30 s before resending (no hidden marker in bodies).
+6. **Multi-step creates are chains of queue entries with temporary ids.** An object created in pard has a UI-chosen temporary id (`new-…`) until GitHub answers. Confirming the create rewrites later entries' temporary ids in the same `state.db` transaction and emits `issueCreated`; refusing it refuses the entries that depend on it. An issue is created with its status, priority, estimate, labels and milestone in one call ([ADR-0012](0012-issue-carries-its-own-planning.md)).
 7. **Idempotent periodic reads.** Periodic reads exist for what others changed (agents, website, `gh`). When the next regular read brings back an object already stored with the same `updatedAt`, the strictly-newer upsert ignores it and emits no event.
 
 ## Alternatives considered
@@ -43,3 +43,4 @@ The app applies a change on screen before GitHub responds (optimistic update) to
 - **2026-12-09:** Replaced write-through cache (original points 1 and 4) with the Replica overlay in `state.db` (consolidated from ADR-0008).
 - **2026-12-11:** Confirmed writes no longer move Reader cursors and use same-or-newer `updatedAt` (formerly ADR-0015, including the `200` vs `304` factual correction).
 - **2026-12-11:** Added multi-step create chains with temporary ids (formerly ADR-0016), exact-text lookup for `unknown` creates/posts, and user vs. background write priority (80/20 split).
+- **2026-12-16:** Creating an issue is one call with its planning; the chains that added it to a GitHub Project are gone.

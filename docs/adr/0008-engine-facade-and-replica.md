@@ -68,7 +68,7 @@ On `open` (and at the start of every send), any `confirmed` entry finishes steps
 ## Consequences
 
 - A pending title edit reaches full-text search only when confirmed.
-- The UI swaps temporary ids for `node_id` on `issueCreated` / `projectCreated` ([ADR-0005](0005-optimistic-writes-without-refetch.md), [ADR-0006](0006-ui-reads-from-memory.md)).
+- The UI swaps temporary ids for `node_id` on `issueCreated` ([ADR-0005](0005-optimistic-writes-without-refetch.md), [ADR-0006](0006-ui-reads-from-memory.md)).
 - Crash recovery between each of the three confirmation steps is covered by automated tests.
 
 ## Amendments

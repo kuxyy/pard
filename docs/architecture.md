@@ -55,7 +55,7 @@ crates/engine/src/
   send/        Sender: Mutation -> GitHub call -> settle
   github/      trait Github; real (reqwest, graphql_client) and fake
   local/       the rest of state.db: preferences, snooze, drafts, themes
-  mapping.rs   which Project fields play status, priority and cycle (ADR-0011 decision 3)
+  mapping.rs   which Project fields play status, priority and cycle (leaves in milestone 12)
   db/          connection setup, one writer thread per file, migrations
 src-tauri/     commands, events, token keychain, window
 ui/src/
@@ -98,7 +98,7 @@ Full-text search with FTS5 over titles, bodies, comments and documents.
 - `notification_state` (snoozed until, muted) and `inbox_local_done` (dismissed local alerts)
 - `draft` (text being edited for an issue, comment or document, with the source `sha`)
 - `source` (chosen repositories and Projects, with each Project's title)
-- `project_mapping` (per Project, which fields play status, priority and cycle; [ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md), decision 3)
+- `project_mapping` (per Project, which fields play status, priority and cycle; leaves in milestone 12)
 - `preference` (intervals, saved views, active theme, fonts, priority icon style)
 - `theme` (themes created or imported by the user)
 
@@ -136,23 +136,25 @@ See [polling.md](polling.md) for the current polling intervals and measured idle
 
 What is implemented through milestone 5 (details live in module docstrings and tests):
 
+Everything below about GitHub Projects (mapping, items, views, auto-add) is being replaced by planning on the issue and leaves in [milestone 12](roadmap/12-planning-and-projects.md).
+
 - **`src-tauri` (`pard`):** Opens `Engine` in the app data directory with `RealGithub` and the OS keychain token (`keyring`). Exposes typed commands and events via `tauri-specta` (`ui/src/ipc/bindings.ts`) covering auth (OAuth device flow + refresh), sources and Project mapping/settings, `snapshot` / `fetch`, issue/comment/Project writes, and UI preferences. Drives `Engine::advance` in a loop woken by focus changes, actions, sign-in, or `next_wake`.
 - **`crates/engine` — core & storage:**
   - `db`: one non-`Clone` writer thread per SQLite file, `query_only` readers, WAL + PRAGMAs, `cache.db` rebuild on schema change, versioned `state.db` migrations, FTS5 tokenizer.
-  - `model` & `mapping`: domain types (`Issue`, `Comment`, `ProjectItem`, `Project`, `ProjectMapping`, `ProjectInfo`) and automatic per-Project field detection for status, priority, cycle and estimate ([ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md)). `ProjectInfo` also carries the Project's `readme`, short description and views (`ProjectView`: layout, filter, grouping, sorting).
+  - `model` & `mapping`: domain types (`Issue`, `Comment`, `ProjectItem`, `Project`, `ProjectMapping`, `ProjectInfo`) and automatic per-Project field detection for status, priority, cycle and estimate. `ProjectInfo` also carries the Project's `readme`, short description and views (`ProjectView`: layout, filter, grouping, sorting).
   - `replica`: `cache.db` upserts (`WHERE excluded.updated_at > updated_at RETURNING`), `read_cursor`, `write_queue` with `User` / `Background` priority, crash-safe 3-step confirmation, recovery on open and before sends, and in-memory overlays for items, issues, Projects and comments ([ADR-0005](adr/0005-optimistic-writes-without-refetch.md), [ADR-0008](adr/0008-engine-facade-and-replica.md)).
   - `fonts` enumerates installed OpenType and TrueType families from standard platform directories on a blocking worker. The window uses the bundled Inter while loading preferences.
   - `local`: `state.db` tables for sources, project mappings, drafts (comment boxes), preferences and themes.
 - **`crates/engine` — sync & writes:**
   - `sync`: `Scheduler`, `Budget` (primary 30% target + secondary limits + `x-ratelimit-*` headers, [ADR-0004](adr/0004-rate-limit-budget.md)), and Readers for `issues`, `comments`, `project_items` (with free Project probe when spanning pages) and `links`, plus the simulated-day test.
   - `send`: drains the write queue before Readers, batching up to 20 compatible Project item or issue label/assignee mutations into one aliased GraphQL request. Covers issue field edits, issue edit/close/reopen/create chains, comment post/edit/delete, and Project creation, field additions, readme writes (`updateProjectV2`) and repository links (`linkProjectV2ToRepository`), with conflict detection, retry/backoff, and exact-text lookup for `unknown` creates/posts.
-  - `auto_add`: always on; queues missing open issues of linked, chosen, read repositories as background writes, settles queued adds immediately when a read brings the item, and follows the single-source initial status rule ([ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md)).
+  - `auto_add`: always on; queues missing open issues of linked, chosen, read repositories as background writes, settles queued adds immediately when a read brings the item, and follows the single-source initial status rule.
   - `github`: `trait Github` with `RealGithub` (OAuth device flow, REST + GraphQL, `NoAnswer` classification, rate-limit header tracking) and `FakeGithub` (in-memory deterministic test double with cost accounting).
 - **`ui` (React 19, TypeScript 6.0, Vite):**
   - `store/`: pure in-memory store (`loadStore`, `applyFetched`, selectors), serialized fetch queue, and optimistic previews (`edit`) protected against older in-flight fetches ([ADR-0006](adr/0006-ui-reads-from-memory.md)).
   - `screens/`: Sign-in, Sources picker (with each repository's Project, created or linked, planned in `repo-projects.ts` from the store and the picker's list of each Project's first 20 linked repositories; field mapping menus and initial-status controls), virtualized list and board sharing filters and selection, command palette, Appearance, Issue Detail (safe GFM Markdown, inline edit, close/reopen, comments with drafts and `R`), and New Issue dialog (including reopening refused creates).
   - Bulk edits apply one optimistic store update. The engine resolves label names and logins to repository-specific IDs. The UI starts with cached values and requests more options through `repo_issue_options`. Label and assignee cursors advance independently, up to ten pages.
-  - `screens/scope.ts`: the scope of navigation, All issues or one Project ([ADR-0011](adr/0011-project-is-the-home-of-the-workflow.md), decision 9). Inside a Project the list, board, detail and menus read a view of the store holding only that Project's items (`workflowStore`), and list those plus every issue of its linked repositories. The picked scope lives in `App.tsx`; an issue opened from outside it (Inbox, pull request, linked issue) moves to a scope that shows it.
+  - `screens/scope.ts`: the scope of navigation, All issues or one Project. Inside a Project the list, board, detail and menus read a view of the store holding only that Project's items (`workflowStore`), and list those plus every issue of its linked repositories. The picked scope lives in `App.tsx`; an issue opened from outside it (Inbox, pull request, linked issue) moves to a scope that shows it.
   - A Project's tabs (`screens/project-tabs.ts`, `ProjectTabs.tsx`): Overview (`ProjectOverview.tsx`: the `readme` through the issue detail's Markdown renderer, edited with the issue editor's body and `setProjectReadme`), Issues and the GitHub views. A view reuses the list and board; `screens/view-filter.ts` is the pure parser of GitHub's filter syntax, which also names what it does not apply. The picked tab lives in `App.tsx`.
   - `themes/` & `icons/`: nine built-in themes (Pard Dark default; the four Pard ones are generated) validated for WCAG AA contrast, custom theme generation, import and editing, independent UI and mono fonts, custom status and priority icons.
   - `e2e/`: Playwright suite against Vite with mocked Tauri IPC (`ui/e2e/tauri-mock.ts`).
