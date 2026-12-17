@@ -236,6 +236,12 @@ export const commands = {
 	actionsRerunWorkflowRun: (repo: string, runId: string, observedAttempt: number, failedOnly: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string>("actions_rerun_workflow_run", { repo, runId, observedAttempt, failedOnly }, options),
 	/** Validates and queues a cancellation for an active run attempt. Returns the action ID. */
 	actionsCancelWorkflowRun: (repo: string, runId: string, observedAttempt: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("actions_cancel_workflow_run", { repo, runId, observedAttempt }, options),
+	/** Creates or replaces a pard project; answers its id. */
+	savePardProject: (draft: PardProjectDraftView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_pard_project", { draft }, options),
+	/** Deletes a pard project. Its issues stay where they are. */
+	deletePardProject: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_pard_project", { id }, options),
+	/** Sets the order of the pard projects; `ids` must name every project once. */
+	reorderPardProjects: (ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("reorder_pard_projects", { ids }, options),
 	prDetail: (prId: string, options?: InvokeOptions) => __TAURI_INVOKE<PullRequestDetailView_Serialize | null>("pr_detail", { prId }, options),
 	requestPrDetail: (prId: string, collection: PrDetailCollectionView, cursor: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("request_pr_detail", { prId, collection, cursor }, options),
 	setVisiblePrs: (prIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_visible_prs", { prIds }, options),
@@ -789,7 +795,9 @@ export type Entity = "Issues" | "ProjectItems" |
 /**  Release generated notes updated by `advance` (M10). */
 "ReleaseNotes" | "ActionsWorkflows" | "ActionsRuns" | "ActionsCommands" | "ActionsTransitions" | 
 /**  Pull requests read or updated, or whose checks, reviews or comments changed. */
-"PullRequests";
+"PullRequests" | 
+/**  Pard projects saved, deleted or reordered: fetched as the whole list, in order. */
+"PardProjects";
 
 export type FailedStepView = {
 	name: string,
@@ -1157,6 +1165,72 @@ export type NewIssueProjectView_Serialize = {
 	priority_option_id: string | null,
 };
 
+/**  What the user typed. Without an `id` it makes a new project at the end of the order. */
+export type PardProjectDraftView = PardProjectDraftView_Serialize | PardProjectDraftView_Deserialize;
+
+/**  What the user typed. Without an `id` it makes a new project at the end of the order. */
+export type PardProjectDraftView_Deserialize = {
+	id?: string | null,
+	name: string,
+	icon: ProjectIconView,
+	sources: PardProjectSourceView_Deserialize[],
+};
+
+/**  What the user typed. Without an `id` it makes a new project at the end of the order. */
+export type PardProjectDraftView_Serialize = {
+	id: string | null,
+	name: string,
+	icon: ProjectIconView,
+	sources: PardProjectSourceView_Serialize[],
+};
+
+/**
+ *  Why a project was not saved: `code` is stable (`name-taken`, `no-source`...), `message` is
+ *  written for people.
+ */
+export type PardProjectErrorView = {
+	code: string,
+	message: string,
+};
+
+/**  What a project holds from one repository. */
+export type PardProjectSourceView = PardProjectSourceView_Serialize | PardProjectSourceView_Deserialize;
+
+/**  What a project holds from one repository. */
+export type PardProjectSourceView_Deserialize = {
+	/**  `owner/name`. */
+	repo: string,
+	/**  The one label the project is narrowed to; `null` is the whole repository. */
+	label?: string | null,
+};
+
+/**  What a project holds from one repository. */
+export type PardProjectSourceView_Serialize = {
+	/**  `owner/name`. */
+	repo: string,
+	/**  The one label the project is narrowed to; `null` is the whole repository. */
+	label: string | null,
+};
+
+/**  A pard project in the UI's store. */
+export type PardProjectView = PardProjectView_Serialize | PardProjectView_Deserialize;
+
+/**  A pard project in the UI's store. */
+export type PardProjectView_Deserialize = {
+	id: string,
+	name: string,
+	icon: ProjectIconView,
+	sources: PardProjectSourceView_Deserialize[],
+};
+
+/**  A pard project in the UI's store. */
+export type PardProjectView_Serialize = {
+	id: string,
+	name: string,
+	icon: ProjectIconView,
+	sources: PardProjectSourceView_Serialize[],
+};
+
 export type PrAuthorView = {
 	login: string,
 	avatar_url: string,
@@ -1278,6 +1352,9 @@ export type ProjectGithubView = {
 	vertical_group_by: string[],
 	sort_by: ViewSortView[],
 };
+
+/**  The icon a project is drawn with: plain names the UI maps to drawings. */
+export type ProjectIconView = "Cube" | "Rocket" | "Bolt" | "Bug" | "Book" | "Globe" | "Terminal" | "Palette" | "Wrench" | "Flask" | "Star" | "Heart";
 
 /**  A Project item: its issue's field values (Status, Priority, ...) by field name. */
 export type ProjectItemView = ProjectItemView_Serialize | ProjectItemView_Deserialize;
@@ -1803,6 +1880,8 @@ export type SnapshotView_Deserialize = {
 	actions_transitions?: ActionsRunTransitionView[],
 	/**  The chosen repositories' pull request summaries, closed and merged ones included. */
 	pull_requests: PullRequestSummaryView_Deserialize[],
+	/**  The pard projects (ADR-0013), in the user's order. */
+	pard_projects: PardProjectView_Deserialize[],
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
@@ -1831,6 +1910,8 @@ export type SnapshotView_Serialize = {
 	actions_transitions?: ActionsRunTransitionView[],
 	/**  The chosen repositories' pull request summaries, closed and merged ones included. */
 	pull_requests: PullRequestSummaryView_Serialize[],
+	/**  The pard projects (ADR-0013), in the user's order. */
+	pard_projects: PardProjectView_Serialize[],
 };
 
 /**  Repositories as `owner/name`, Projects by `node_id` with their title. */
