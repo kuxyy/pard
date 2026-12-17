@@ -2,7 +2,8 @@
 //! read, and one Project's fields and items with their values, page by page. GitHub Projects are
 //! not part of pard, so these types stand alone: they share nothing with the Project Readers.
 
-use crate::model::{ProjectField, RepoRef};
+use crate::model::RepoRef;
+use crate::planning_copy::ProjectField;
 
 /// Items per page of a Project read, the most GitHub accepts.
 pub const COPY_ITEMS_PER_PAGE: usize = 100;

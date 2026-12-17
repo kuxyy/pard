@@ -304,11 +304,11 @@ mod tests {
     }
 
     #[test]
-    fn the_extra_scope_comes_on_top_of_the_usual_ones() {
-        assert_eq!(super::super::SCOPES, "repo project read:org");
+    fn sign_in_asks_for_the_usual_scopes_and_the_copy_adds_read_project() {
+        assert_eq!(super::super::SCOPES, "repo read:org");
         assert_eq!(
             super::super::scopes_with_project_read(),
-            "repo project read:org read:project"
+            "repo read:org read:project"
         );
     }
 

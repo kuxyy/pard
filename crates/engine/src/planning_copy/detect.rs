@@ -2,7 +2,7 @@
 //! options mean. Pure: names are compared ignoring case, diacritics and punctuation, in several
 //! languages. `mapping` and the planning copy both read a Project through it.
 
-use crate::model::{
+use super::project::{
     FieldOption, PriorityLevel, ProjectField, ProjectFieldType, ProjectMapping, StatusMeaning,
 };
 
@@ -235,11 +235,6 @@ pub(crate) fn status_meaning_known(name: &str) -> Option<StatusMeaning> {
         .iter()
         .find(|(_, phrases)| phrases.iter().any(|p| has_phrase(&name, p)))
         .map(|(meaning, _)| *meaning)
-}
-
-/// What a status option's name means; an unknown name is to do.
-pub(crate) fn status_meaning(name: &str) -> StatusMeaning {
-    status_meaning_known(name).unwrap_or(StatusMeaning::Todo)
 }
 
 /// Single-select field names that mean a milestone or a cycle, normalized.
@@ -548,10 +543,9 @@ mod tests {
             ("Duplicate", Canceled),
             ("Cancelada", Canceled),
             ("Duplicado", Canceled),
-            ("Something else", Todo),
         ];
         for (name, meaning) in cases {
-            assert_eq!(status_meaning(name), meaning, "{name}");
+            assert_eq!(status_meaning_known(name), Some(meaning), "{name}");
         }
     }
 
@@ -562,7 +556,6 @@ mod tests {
             status_meaning_known("In review"),
             Some(StatusMeaning::InProgress)
         );
-        assert_eq!(status_meaning("Waiting on legal"), StatusMeaning::Todo);
     }
 
     #[test]

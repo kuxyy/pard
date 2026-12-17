@@ -2,43 +2,32 @@
 //!
 //! - `edit_issue` on test issue #1: title, then body, each alone; then both put back. After each
 //!   write a REST read of the issue must equal the answer (title, body, state, `updated_at`).
-//! - `set_issue_state` on test issue #3 (outside the test Project, so its workflow does not run):
+//! - `set_issue_state` on test issue #3 :
 //!   closed, then reopened, each compared with a REST read; then its first state is put back.
-//! - The create chain: `create_issue` in kuxyy/pard (no Project), `add_to_project` into the test
-//!   Project "teste marco 0", then `set_item_field` for Status (never Done) and the priority.
-//!   Then `find_created_issue` with the send's time, polled every second, says how long GitHub's
+//! - `create_issue` in kuxyy/pard, then `find_created_issue` with the send's time, polled every second, says how long GitHub's
 //!   list takes to show a new issue (decision log 2026-12-11: looked up at 5 s and 30 s); a
 //!   lookup with another title must find nothing.
 //!
 //! Everything is undone at the end, even when a step fails: #1 and #3 get their title, body and
-//! state back, and the created issue leaves the Project and is deleted with `deleteIssue`.
+//! state back, and the created issue is deleted with `deleteIssue`.
 //!
 //! Not part of the test suite (AGENTS.md › Tests).
 //!
-//! Run: PARD_TOKEN=<a token with repo and project> PARD_TEST_PROJECT_ID=<PVT_...> cargo run -p engine --example issue_edit_create
+//! Run: PARD_TOKEN=<a token with repo> cargo run -p engine --example issue_edit_create
 //! For a quick check, `gh auth token` gives one.
 
 use std::time::Duration;
 
 use engine::clock::{Clock, SystemClock, Timestamp};
 use engine::github::real::RealGithub;
-use engine::github::{
-    CreatedIssueQuery, Github, IssueEdit, ItemFieldChange, NewIssue, ProjectAdd, ProjectItemsQuery,
-};
-use engine::model::{IssueState, ProjectFieldType, RemoteIssue, RepoRef};
+use engine::github::{CreatedIssueQuery, Github, IssueEdit, NewIssue};
+use engine::model::{IssueState, RemoteIssue, RepoRef};
 use serde_json::{Value, json};
 
 const API: &str = "https://api.github.com";
 /// Every text this proof writes starts with it, so a leftover is easy to find.
 const PREFIX: &str = "[pard proof]";
-/// The Status option the proof sets. Never Done: the test Project's workflow closes the issue.
-const STATUS_TO_SET: &str = "In Progress";
-
 type Error = Box<dyn std::error::Error>;
-
-fn project_id() -> Result<String, Error> {
-    std::env::var("PARD_TEST_PROJECT_ID").map_err(|_| "set PARD_TEST_PROJECT_ID".into())
-}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
@@ -166,77 +155,6 @@ async fn run(
     *created = Some(answer.value.clone());
     same &= compare(rest, answer.value.number, &answer.value).await?;
 
-    let pid = project_id()?;
-    let item = github
-        .add_to_project(ProjectAdd {
-            project_id: pid.clone(),
-            content_id: answer.value.node_id.clone(),
-        })
-        .await?;
-    println!(
-        "add_to_project: item {} fields {:?}, cost {:?}",
-        item.value.node_id, item.value.fields, item.usage
-    );
-    let again = github
-        .add_to_project(ProjectAdd {
-            project_id: pid.clone(),
-            content_id: answer.value.node_id.clone(),
-        })
-        .await?;
-    println!(
-        "add_to_project again: the same item {}",
-        again.value.node_id == item.value.node_id
-    );
-    same &= again.value.node_id == item.value.node_id;
-
-    // The first page of items reads the Project's layout, which `cached_project` keeps.
-    github
-        .list_project_items(ProjectItemsQuery {
-            project_id: pid.clone(),
-            updated_since_day: None,
-            after: None,
-            etag: None,
-        })
-        .await?;
-    let project = github
-        .cached_project(&pid)
-        .ok_or("the Project's layout was not read")?;
-    let status = project
-        .fields
-        .iter()
-        .find(|f| f.data_type == ProjectFieldType::SingleSelect && f.name == "Status")
-        .ok_or("no Status field")?;
-    let priority = project
-        .fields
-        .iter()
-        .find(|f| {
-            f.data_type == ProjectFieldType::SingleSelect
-                && f.name.to_lowercase().starts_with("priorid")
-        })
-        .ok_or("no priority field")?;
-    for (field, option) in [
-        (
-            status,
-            status.options.iter().find(|o| o.name == STATUS_TO_SET),
-        ),
-        (priority, priority.options.first()),
-    ] {
-        let option = option.ok_or("no option to set")?;
-        let set = github
-            .set_item_field(ItemFieldChange {
-                project_id: pid.clone(),
-                item_id: item.value.node_id.clone(),
-                field_id: field.id.clone(),
-                option_id: Some(option.id.clone()),
-            })
-            .await?;
-        println!(
-            "set_item_field {} = {}: {:?}",
-            field.name, option.name, set.value.fields
-        );
-        same &= set.value.fields.get(&field.name) == Some(&option.name);
-    }
-
     // The lookup of a create with no answer.
     let query = |title: String| CreatedIssueQuery {
         repo: repo.clone(),
@@ -319,25 +237,8 @@ async fn compare(rest: &Rest, number: u64, answer: &RemoteIssue) -> Result<bool,
     Ok(false)
 }
 
-/// Takes the created issue out of every Project, then deletes it.
+/// Deletes the created issue.
 async fn remove_created(rest: &Rest, issue: &RemoteIssue) -> Result<(), Error> {
-    let items = rest
-        .gql(
-            "query($id: ID!) { node(id: $id) { ... on Issue { projectItems(first: 10) { nodes { id project { id } } } } } }",
-            json!({ "id": issue.node_id }),
-        )
-        .await?;
-    for item in items["node"]["projectItems"]["nodes"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-    {
-        rest.gql(
-            "mutation($p: ID!, $i: ID!) { deleteProjectV2Item(input: { projectId: $p, itemId: $i }) { deletedItemId } }",
-            json!({ "p": item["project"]["id"], "i": item["id"] }),
-        )
-        .await?;
-    }
     rest.gql(
         "mutation($id: ID!) { deleteIssue(input: { issueId: $id }) { repository { nameWithOwner } } }",
         json!({ "id": issue.node_id }),

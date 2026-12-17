@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, HashMap};
 use super::detect::{
     detect, detect_estimate_choice, detect_milestone_field, priority_levels, status_meaning_known,
 };
+use super::project::{FieldOption, ProjectField, StatusMeaning};
 use crate::github::{CopyHead, CopyItem, CopyItemKind, CopyValue};
-use crate::model::{FieldOption, Issue, IssueState, ProjectField, RepoRef, StatusMeaning};
+use crate::model::{Issue, IssueState, RepoRef};
 use crate::planning::{PlanningChange, RepoPlanning, StatusCategory};
 use crate::releases::RepoMilestone;
 

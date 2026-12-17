@@ -17,7 +17,7 @@ export const commands = {
 	signOut: (options?: InvokeOptions) => __TAURI_INVOKE<null>("sign_out", undefined, options),
 	sources: (options?: InvokeOptions) => __TAURI_INVOKE<SourcesView>("sources", undefined, options),
 	setSources: (sources: SourcesView, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_sources", { sources }, options),
-	/** Asks GitHub what the user can sync: repositories most recently pushed first, then Projects. */
+	/** Asks GitHub what the user can sync: repositories most recently pushed first. */
 	availableSources: (options?: InvokeOptions) => __TAURI_INVOKE<AvailableView>("available_sources", undefined, options),
 	/**
 	 * Everything the UI's store holds, from the cache, for the chosen sources (ADR-0006). Asked on
@@ -41,25 +41,12 @@ export const commands = {
 	 */
 	systemFonts: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("system_fonts", undefined, options),
 	/**
-	 * Corrects which fields of a Project play status, priority and cycle. The UI hears it as a
-	 * `changed` of that Project and fetches it.
-	 */
-	setProjectMapping: (projectId: string, mapping: ProjectMappingView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_project_mapping", { projectId, mapping }, options),
-	/**
-	 * Sets an issue's status or priority in a chosen Project: an option of the mapped field, or
-	 * `null` to clear it. Never waits on GitHub: the UI hears `changed` for the item at once, and
-	 * the change is sent in the background (ADR-0005). Answers whether a change was queued: `false`
-	 * when the engine already shows that value, and then no `changed` follows. Fails, with nothing
-	 * queued, when the issue has no item in that Project or the option is not the field's.
-	 */
-	setIssueField: (issueId: string, projectId: string, role: FieldRoleView, optionId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_issue_field", { issueId, projectId, role, optionId }, options),
-	/**
 	 * Changes an issue's title, body or both (`null` leaves one as it is). Like `set_issue_field`:
 	 * never waits on GitHub, answers whether a change was queued, and fails with nothing queued
 	 * for an empty title or an issue GitHub does not have yet.
 	 */
 	editIssue: (issueId: string, title: string | null, body: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("edit_issue", { issueId, title, body }, options),
-	/** Closes or reopens an issue. Like `set_issue_field`. */
+	/** Closes or reopens an issue. Like `edit_issue`. */
 	setIssueState: (issueId: string, issueState: IssueStateView, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_issue_state", { issueId, issueState }, options),
 	/**
 	 * Changes one part of the planning of one or many issues at once. Fails, with nothing queued,
@@ -106,14 +93,14 @@ export const commands = {
 	 */
 	repoIssueOptions: (repos: string[], options?: InvokeOptions) => __TAURI_INVOKE<RepoIssueOptionsView[]>("repo_issue_options", { repos }, options),
 	/**
-	 * Creates an issue in `repo` (`owner/name`), and puts it into `project` when given. The UI
+	 * Creates an issue in `repo` (`owner/name`). The UI
 	 * names it with `temporary_id` (`new-` and letters, digits, `-` or `_`): the issue shows at once
 	 * under that id with number 0, and `issueCreated` tells when it has GitHub's. `replaces` names
 	 * a refused new issue it is made again from: that one leaves in the same step. Fails, with
-	 * nothing queued, for an empty title, a used or malformed id, a Project not chosen, or a
+	 * nothing queued, for an empty title, a used or malformed id, or a
 	 * `replaces` that is not a refused new issue.
 	 */
-	createIssue: (temporaryId: string, repo: string, title: string, body: string, planning: NewIssuePlanningView_Deserialize, labels: string[], project: NewIssueProjectView_Deserialize | null, replaces: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_issue", { temporaryId, repo, title, body, planning, labels, project, replaces }, options),
+	createIssue: (temporaryId: string, repo: string, title: string, body: string, planning: NewIssuePlanningView_Deserialize, labels: string[], replaces: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_issue", { temporaryId, repo, title, body, planning, labels, replaces }, options),
 	/** The new issue `issue_id` as it was made, if GitHub refused its create; `null` otherwise. */
 	refusedCreate: (issueId: string, options?: InvokeOptions) => __TAURI_INVOKE<RefusedCreateView_Serialize | null>("refused_create", { issueId }, options),
 	/**
@@ -150,48 +137,6 @@ export const commands = {
 	editComment: (commentId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("edit_comment", { commentId, body }, options),
 	/** Deletes one of the viewer's comments. Answers whether a change was queued. */
 	deleteComment: (commentId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_comment", { commentId }, options),
-	/**
-	 * Creates pard's default Project, titled `title`, for `repos` (`owner/name`, the first one
-	 * linked at creation): Status with pard's six options, Priority, Cycle and Estimate. It becomes
-	 * a chosen source at once under `temporary_id` (`new-…`), mapped; `projectCreated` tells when it
-	 * has GitHub's id. The open issues of `repos` go into it, those of a repository not read yet
-	 * once its first read ends. Fails, with nothing queued, for an empty title, no repository, or a
-	 * used or malformed id.
-	 */
-	createProject: (temporaryId: string, title: string, repos: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("create_project", { temporaryId, title, repos }, options),
-	/**
-	 * Adds `field` to the chosen Project `project_id`, with pard's options, and maps it at once.
-	 * Fails, with nothing queued, when the Project has such a field or its fields were not read.
-	 */
-	addProjectField: (projectId: string, field: MissingFieldView, options?: InvokeOptions) => __TAURI_INVOKE<null>("add_project_field", { projectId, field }, options),
-	/**
-	 * Opens the Workflows page of the Project `project_id` on github.com in the browser, where
-	 * GitHub's auto-add is turned on (ADR-0011 decision 8). Only such a page: anything else is
-	 * refused. The Project's workflows are read again when the window is focused next (Issue #35):
-	 * whatever was changed there shows at once.
-	 */
-	openWorkflows: (projectId: string, url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_workflows", { projectId, url }, options),
-	/**
-	 * Reads the chosen Projects' workflows now (Issue #35): `project_id`'s, or every chosen
-	 * Project's with `null`. One batched read covers them all for 1 GraphQL point, and still
-	 * waits while the Budget holds GraphQL.
-	 */
-	refreshProjectWorkflows: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("refresh_project_workflows", { projectId }, options),
-	/**
-	 * Replaces the chosen Project `project_id`'s readme (Markdown; empty clears it). It shows at
-	 * once and is sent in the background; a refusal rolls it back with GitHub's reason.
-	 */
-	setProjectReadme: (projectId: string, readme: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_project_readme", { projectId, readme }, options),
-	/**
-	 * Links the repository `repo` (`owner/name`) to the chosen Project `project_id` (ADR-0011
-	 * decision 2). It shows at once; its open issues are then added to the Project.
-	 */
-	linkRepository: (projectId: string, repo: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("link_repository", { projectId, repo }, options),
-	/**
-	 * Chooses the status option new issues of the chosen Project `project_id` get (`null`: the
-	 * Project's default; owner, 2026-12-11): the UI hears it as a `changed` of that Project.
-	 */
-	setInitialStatus: (projectId: string, optionId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_initial_status", { projectId, optionId }, options),
 	/**
 	 * Opens an issue's or pull request's page on github.com in the browser. Only such a page:
 	 * anything else is refused.
@@ -294,7 +239,6 @@ export const events = {
 	changed: makeEvent<Changed, Changed>("changed"),
 	initialReadProgress: makeEvent<InitialReadProgress_Serialize, InitialReadProgress_Deserialize>("initial-read-progress"),
 	issueCreated: makeEvent<IssueCreated, IssueCreated>("issue-created"),
-	projectCreated: makeEvent<ProjectCreated, ProjectCreated>("project-created"),
 	releaseCreatedEvent: makeEvent<ReleaseCreatedEvent, ReleaseCreatedEvent>("release-created-event"),
 	releaseTransitionEvent: makeEvent<ReleaseTransitionEvent, ReleaseTransitionEvent>("release-transition-event"),
 	syncStatus: makeEvent<SyncStatus, SyncStatus>("sync-status"),
@@ -593,16 +537,6 @@ export type AuthChanged_Serialize = {
 	problem: string | null,
 };
 
-/**  A Project the user can sync. */
-export type AvailableProjectView = {
-	id: string,
-	title: string,
-	owner: string,
-	closed: boolean,
-	/**  The first 20 repositories linked to it, `owner/name`. */
-	repositories: string[],
-};
-
 /**  A repository the user can sync, as `owner/name`. */
 export type AvailableRepoView = {
 	full_name: string,
@@ -613,7 +547,6 @@ export type AvailableRepoView = {
 /**  Everything the sources picker offers. Nothing is chosen by default. */
 export type AvailableView = {
 	repos: AvailableRepoView[],
-	projects: AvailableProjectView[],
 };
 
 /**  `changed { entity, ids }` (architecture rule 5): the UI fetches the ids that changed. */
@@ -830,11 +763,9 @@ export type DispatchSchemaResultView_Serialize = {
 	schema: WorkflowDispatchSchemaView_Serialize | null,
 };
 
-export type Entity = "Issues" | "ProjectItems" | 
+export type Entity = "Issues" | 
 /**  Issues whose sub-issues or dependencies changed: fetched as issues. */
 "Links" | 
-/**  Projects whose title, fields or mapping changed: fetched as Projects. */
-"Projects" | 
 /**  Issue comments written or edited: fetched as comments. */
 "Comments" | 
 /**  Inbox rows whose thread, alert, read state or visibility changed. */
@@ -864,25 +795,8 @@ export type FailedStepView = {
 	conclusion: string,
 };
 
-export type FieldIterationView = {
-	id: string,
-	title: string,
-	/**  `YYYY-MM-DD`. */
-	start_date: string,
-	/**  In days. */
-	duration: number,
-};
-
-export type FieldOptionView = {
-	id: string,
-	name: string,
-};
-
 /**  Which Project field plays a role. */
 export type FieldPickView = { kind: "auto" } | { kind: "field"; id: string } | { kind: "off" };
-
-/**  Which of pard's fields a change sets, through the Project's mapping. */
-export type FieldRoleView = "Status" | "Priority";
 
 export type GeneratedNotesView = GeneratedNotesView_Serialize | GeneratedNotesView_Deserialize;
 
@@ -1025,10 +939,10 @@ export type InitialReadProgress_Serialize = {
 	reads: InitialReadView_Serialize[],
 };
 
-/**  The first full read of one scope: `issues of kuxyy/pard`, `items of Project …`, `links of …`. */
+/**  The first full read of one scope: `issues of kuxyy/pard`, `links of …`. */
 export type InitialReadView = InitialReadView_Serialize | InitialReadView_Deserialize;
 
-/**  The first full read of one scope: `issues of kuxyy/pard`, `items of Project …`, `links of …`. */
+/**  The first full read of one scope: `issues of kuxyy/pard`, `links of …`. */
 export type InitialReadView_Deserialize = {
 	what: string,
 	phase: InitialPhaseView,
@@ -1039,7 +953,7 @@ export type InitialReadView_Deserialize = {
 	items: number,
 };
 
-/**  The first full read of one scope: `issues of kuxyy/pard`, `items of Project …`, `links of …`. */
+/**  The first full read of one scope: `issues of kuxyy/pard`, `links of …`. */
 export type InitialReadView_Serialize = {
 	what: string,
 	phase: InitialPhaseView,
@@ -1170,7 +1084,7 @@ export type IssueView_Serialize = {
 	write: ItemWriteView | null,
 };
 
-/**  Where the latest change made in pard to a Project item or an issue stands. */
+/**  Where the latest change made in pard to an issue stands. */
 export type ItemWriteView = 
 /**  Not answered by GitHub yet. */
 { state: "Pending" } | 
@@ -1221,18 +1135,6 @@ export type LogTailScopeView = { kind: "failed_step"; step_name: string } | { ki
 
 export type LogTailStateView = { state: "loading" } | { state: "empty" } | { state: "ready"; text: string; scope: LogTailScopeView; byte_start: number | null; byte_end: number | null; total_bytes: number | null; truncated: boolean } | { state: "unavailable"; reason: string; message: string };
 
-export type MappedPriorityOptionView = {
-	id: string,
-	name: string,
-	level: PriorityLevelView,
-};
-
-export type MappedStatusOptionView = {
-	id: string,
-	name: string,
-	meaning: StatusMeaningView,
-};
-
 export type MergeMethodView = "Merge" | "Squash" | "Rebase";
 
 export type MilestoneCandidateView = {
@@ -1244,9 +1146,6 @@ export type MilestoneCandidateView = {
 	merged: boolean,
 	html_url: string,
 };
-
-/**  A field pard can add to a Project that lacks it. */
-export type MissingFieldView = "Priority" | "Cycle" | "Estimate";
 
 /**
  *  What a new issue sets besides its text, by option name (milestone by title); `null` leaves
@@ -1274,32 +1173,6 @@ export type NewIssuePlanningView_Serialize = {
 	priority: string | null,
 	effort: string | null,
 	milestone: string | null,
-};
-
-/**
- *  The Project a new issue goes into, with its status and priority (option ids of the mapped
- *  fields; `null` leaves one empty).
- */
-export type NewIssueProjectView = NewIssueProjectView_Serialize | NewIssueProjectView_Deserialize;
-
-/**
- *  The Project a new issue goes into, with its status and priority (option ids of the mapped
- *  fields; `null` leaves one empty).
- */
-export type NewIssueProjectView_Deserialize = {
-	project_id: string,
-	status_option_id?: string | null,
-	priority_option_id?: string | null,
-};
-
-/**
- *  The Project a new issue goes into, with its status and priority (option ids of the mapped
- *  fields; `null` leaves one empty).
- */
-export type NewIssueProjectView_Serialize = {
-	project_id: string,
-	status_option_id: string | null,
-	priority_option_id: string | null,
 };
 
 /**  What the user typed. Without an `id` it makes a new project at the end of the order. */
@@ -1521,108 +1394,8 @@ export type PrTimelineEventView = {
 /**  How the UI draws priority (a preference kept by the engine). */
 export type PriorityIconsView = "Lines" | "Bars";
 
-export type PriorityLevelView = "Urgent" | "High" | "Medium" | "Low";
-
-/**
- *  A Project created in pard took GitHub's `node_id`: the UI moves what pointed at the temporary
- *  one and says where the Project's auto-add settings are (the sources picker).
- */
-export type ProjectCreated = {
-	temporary_id: string,
-	node_id: string,
-	url: string,
-};
-
-export type ProjectFieldTypeView = "SingleSelect" | "Iteration" | "Text" | "Number" | "Date";
-
-/**  A Project's own field; options and iterations in the Project's order. */
-export type ProjectFieldView = {
-	id: string,
-	name: string,
-	data_type: ProjectFieldTypeView,
-	options: FieldOptionView[],
-	iterations: FieldIterationView[],
-};
-
-/**
- *  One of a Project's GitHub views (`ProjectV2View`), read from GitHub. Not to be confused with
- *  `ProjectView`, the Project itself as the UI sees it.
- */
-export type ProjectGithubView = {
-	id: string,
-	number: number,
-	name: string,
-	layout: ViewLayoutView,
-	/**  GitHub's filter string, empty when the view has none. */
-	filter: string,
-	/**  The fields a table's or roadmap's rows are grouped by, by name. */
-	group_by: string[],
-	/**  The fields a board's columns are, by name. */
-	vertical_group_by: string[],
-	sort_by: ViewSortView[],
-};
-
 /**  The icon a project is drawn with: plain names the UI maps to drawings. */
 export type ProjectIconView = "Cube" | "Rocket" | "Bolt" | "Bug" | "Book" | "Globe" | "Terminal" | "Palette" | "Wrench" | "Flask" | "Star" | "Heart";
-
-/**  A Project item: its issue's field values (Status, Priority, ...) by field name. */
-export type ProjectItemView = ProjectItemView_Serialize | ProjectItemView_Deserialize;
-
-/**  A Project item: its issue's field values (Status, Priority, ...) by field name. */
-export type ProjectItemView_Deserialize = {
-	node_id: string,
-	project_id: string,
-	/**  The issue's `node_id`; `null` for a draft item. */
-	content_id?: string | null,
-	/**  A pending change already shows here. */
-	fields: { [key in string]: string },
-	updated_at: string,
-	/**  The latest change made in pard, while it is not settled, or the last one GitHub refused. */
-	write?: ItemWriteView | null,
-};
-
-/**  A Project item: its issue's field values (Status, Priority, ...) by field name. */
-export type ProjectItemView_Serialize = {
-	node_id: string,
-	project_id: string,
-	/**  The issue's `node_id`; `null` for a draft item. */
-	content_id: string | null,
-	/**  A pending change already shows here. */
-	fields: { [key in string]: string },
-	updated_at: string,
-	/**  The latest change made in pard, while it is not settled, or the last one GitHub refused. */
-	write: ItemWriteView | null,
-};
-
-/**  Which field ids play status, priority, cycle and estimate; `null` when none does. */
-export type ProjectMappingView = ProjectMappingView_Serialize | ProjectMappingView_Deserialize;
-
-/**  Which field ids play status, priority, cycle and estimate; `null` when none does. */
-export type ProjectMappingView_Deserialize = {
-	status_field_id?: string | null,
-	priority_field_id?: string | null,
-	cycle_field_id?: string | null,
-	/**  A number field. */
-	estimate_field_id?: string | null,
-};
-
-/**  Which field ids play status, priority, cycle and estimate; `null` when none does. */
-export type ProjectMappingView_Serialize = {
-	status_field_id: string | null,
-	priority_field_id: string | null,
-	cycle_field_id: string | null,
-	/**  A number field. */
-	estimate_field_id: string | null,
-};
-
-/**
- *  A chosen Project. `title` is the one the picker showed, or the one read from GitHub; empty
- *  while unknown.
- */
-export type ProjectSourceView = {
-	id: string,
-	title: string,
-};
 
 /**
  *  Why the sync was not turned on: `code` is stable (`public-repository`, `not-writable`,
@@ -1659,117 +1432,6 @@ export type ProjectSyncView_Serialize = {
 	/**  `owner/name` of the private repository; `null` while it is off. */
 	repo: string | null,
 	status: ProjectSyncStatusView,
-};
-
-/**
- *  A chosen Project: its fields, the mapping and the mapped fields' options in the Project's
- *  order. `fields_loaded` is false until the fields were read: a missing field is then not
- *  known to be missing yet.
- */
-export type ProjectView = ProjectView_Serialize | ProjectView_Deserialize;
-
-/**
- *  A chosen Project: its fields, the mapping and the mapped fields' options in the Project's
- *  order. `fields_loaded` is false until the fields were read: a missing field is then not
- *  known to be missing yet.
- */
-export type ProjectView_Deserialize = {
-	id: string,
-	/**  Empty while unknown. */
-	title: string,
-	fields: ProjectFieldView[],
-	mapping: ProjectMappingView_Deserialize,
-	status_field_name?: string | null,
-	priority_field_name?: string | null,
-	cycle_field_name?: string | null,
-	estimate_field_name?: string | null,
-	status_options: MappedStatusOptionView[],
-	priority_options: MappedPriorityOptionView[],
-	/**  The cycle field's iterations, oldest first. */
-	iterations: FieldIterationView[],
-	fields_loaded: boolean,
-	/**
-	 *  The repositories linked to the Project (`owner/name`): a new issue in one of them goes
-	 *  into it.
-	 */
-	repositories: string[],
-	/**
-	 *  The Project's page on github.com (`null` while unknown); GitHub's auto-add is turned on
-	 *  at `<url>/workflows`, opened with `open_workflows`.
-	 */
-	url?: string | null,
-	/**  Its `readme` (Markdown), once read; `null` when empty. */
-	readme?: string | null,
-	/**  Its one-line description, once read; `null` when empty. */
-	short_description?: string | null,
-	/**  Its GitHub views, in GitHub's order (ADR-0011 decision 9). */
-	views: ProjectGithubView[],
-	/**
-	 *  The status option id new issues get in it, chosen in Sources (`null`: the first option);
-	 *  it applies while "Item added to project" is off (owner, 2026-12-11).
-	 */
-	initial_status?: string | null,
-	/**  Whether GitHub's "Item added to project" is on: GitHub then decides the initial status. */
-	status_set_by_github: boolean,
-	/**  The status option id that workflow puts on new items, once pard learned it. */
-	github_status?: string | null,
-	/**
-	 *  A Project created or adapted in pard and not settled yet, or the last such change
-	 *  GitHub refused.
-	 */
-	write?: ItemWriteView | null,
-};
-
-/**
- *  A chosen Project: its fields, the mapping and the mapped fields' options in the Project's
- *  order. `fields_loaded` is false until the fields were read: a missing field is then not
- *  known to be missing yet.
- */
-export type ProjectView_Serialize = {
-	id: string,
-	/**  Empty while unknown. */
-	title: string,
-	fields: ProjectFieldView[],
-	mapping: ProjectMappingView_Serialize,
-	status_field_name: string | null,
-	priority_field_name: string | null,
-	cycle_field_name: string | null,
-	estimate_field_name: string | null,
-	status_options: MappedStatusOptionView[],
-	priority_options: MappedPriorityOptionView[],
-	/**  The cycle field's iterations, oldest first. */
-	iterations: FieldIterationView[],
-	fields_loaded: boolean,
-	/**
-	 *  The repositories linked to the Project (`owner/name`): a new issue in one of them goes
-	 *  into it.
-	 */
-	repositories: string[],
-	/**
-	 *  The Project's page on github.com (`null` while unknown); GitHub's auto-add is turned on
-	 *  at `<url>/workflows`, opened with `open_workflows`.
-	 */
-	url: string | null,
-	/**  Its `readme` (Markdown), once read; `null` when empty. */
-	readme: string | null,
-	/**  Its one-line description, once read; `null` when empty. */
-	short_description: string | null,
-	/**  Its GitHub views, in GitHub's order (ADR-0011 decision 9). */
-	views: ProjectGithubView[],
-	/**
-	 *  The status option id new issues get in it, chosen in Sources (`null`: the first option);
-	 *  it applies while "Item added to project" is off (owner, 2026-12-11).
-	 */
-	initial_status: string | null,
-	/**  Whether GitHub's "Item added to project" is on: GitHub then decides the initial status. */
-	status_set_by_github: boolean,
-	/**  The status option id that workflow puts on new items, once pard learned it. */
-	github_status: string | null,
-	/**
-	 *  A Project created or adapted in pard and not settled yet, or the last such change
-	 *  GitHub refused.
-	 */
-	write: ItemWriteView | null,
 };
 
 export type PullRequestDetailView = PullRequestDetailView_Serialize | PullRequestDetailView_Deserialize;
@@ -1886,10 +1548,6 @@ export type RefusedCreateView_Deserialize = {
 	repo: string,
 	title: string,
 	body: string,
-	/**  The Project it was going into, with the status and priority picked (option ids). */
-	project_id?: string | null,
-	status_option_id?: string | null,
-	priority_option_id?: string | null,
 	/**  What was picked for its own planning, and its labels. */
 	planning: NewIssuePlanningView_Deserialize,
 	labels: string[],
@@ -1906,10 +1564,6 @@ export type RefusedCreateView_Serialize = {
 	repo: string,
 	title: string,
 	body: string,
-	/**  The Project it was going into, with the status and priority picked (option ids). */
-	project_id: string | null,
-	status_option_id: string | null,
-	priority_option_id: string | null,
 	/**  What was picked for its own planning, and its labels. */
 	planning: NewIssuePlanningView_Serialize,
 	labels: string[],
@@ -2148,9 +1802,6 @@ export type SnapshotView = SnapshotView_Serialize | SnapshotView_Deserialize;
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
 export type SnapshotView_Deserialize = {
 	issues: IssueView_Deserialize[],
-	project_items: ProjectItemView_Deserialize[],
-	/**  The chosen Projects, in source order. */
-	projects: ProjectView_Deserialize[],
 	/**  The chosen repositories' issue comments, by issue and then oldest first. */
 	comments: CommentView_Deserialize[],
 	/**  Projected Inbox rows (GitHub threads and derived alerts), newest first. */
@@ -2182,9 +1833,6 @@ export type SnapshotView_Deserialize = {
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
 export type SnapshotView_Serialize = {
 	issues: IssueView_Serialize[],
-	project_items: ProjectItemView_Serialize[],
-	/**  The chosen Projects, in source order. */
-	projects: ProjectView_Serialize[],
 	/**  The chosen repositories' issue comments, by issue and then oldest first. */
 	comments: CommentView_Serialize[],
 	/**  Projected Inbox rows (GitHub threads and derived alerts), newest first. */
@@ -2213,16 +1861,13 @@ export type SnapshotView_Serialize = {
 	project_sync: ProjectSyncView_Serialize,
 };
 
-/**  Repositories as `owner/name`, Projects by `node_id` with their title. */
+/**  Repositories as `owner/name`. */
 export type SourcesView = {
 	repos: string[],
-	projects: ProjectSourceView[],
 };
 
 /**  What a status means: GitHub's category. The store reads whether an issue is open from it. */
 export type StatusCategoryView = "Backlog" | "Planned" | "Started" | "Completed" | "NotPlanned" | "Duplicate" | "Other";
-
-export type StatusMeaningView = "Backlog" | "Todo" | "InProgress" | "Done" | "Canceled";
 
 /**  Where one Project status option goes: a native status by name, or `null` to leave it out. */
 export type StatusOptionChoiceView = StatusOptionChoiceView_Serialize | StatusOptionChoiceView_Deserialize;
@@ -2311,15 +1956,6 @@ export type UserThemeView_Serialize = {
 	colors: { [key in string]: string },
 	/**  The inputs the theme generator made `colors` from; absent once a color is edited by hand. */
 	generator?: ThemeGeneratorView,
-};
-
-/**  How a Project view draws its items. */
-export type ViewLayoutView = "Board" | "Table" | "Roadmap";
-
-/**  One sort key of a view: a field's name and its direction. */
-export type ViewSortView = {
-	field: string,
-	descending: boolean,
 };
 
 export type WorkflowDispatchSchemaView = WorkflowDispatchSchemaView_Serialize | WorkflowDispatchSchemaView_Deserialize;

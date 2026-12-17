@@ -9,7 +9,7 @@ use crate::github::{
     COPY_ITEMS_PER_PAGE, COPY_PAGE_POINTS, CopyAnswer, CopyHead, CopyItem, CopyPage, CopyQuery,
     CopyableProject, CopyableProjects, GithubError, Metered, Usage,
 };
-use crate::model::ProjectField;
+use crate::planning_copy::ProjectField;
 
 #[derive(Debug, Default)]
 pub(super) struct FakeCopy {

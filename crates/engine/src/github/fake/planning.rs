@@ -158,7 +158,6 @@ impl State {
             } => Some(self.milestone_by_id(&change.repo, id)?),
             _ => None,
         };
-        self.project_rev += 1;
         let repo = self
             .repos
             .get_mut(&change.repo)

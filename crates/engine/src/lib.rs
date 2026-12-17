@@ -4,7 +4,6 @@
 //! every other module is internal to the crate.
 
 pub mod actions;
-mod auto_add;
 pub mod clock;
 mod db;
 mod fonts;
@@ -12,7 +11,6 @@ pub mod github;
 pub mod ids;
 pub mod inbox;
 mod local;
-mod mapping;
 pub mod model;
 pub mod pard_projects;
 pub mod planning;
@@ -35,16 +33,12 @@ pub use local::appearance::{Appearance, DEFAULT_THEME_NAME, ThemeGenerator, User
 pub use planning::{NewIssuePlanning, PlanningChange};
 pub use project_sync::{ProjectSync, ProjectSyncError, ProjectSyncStatus, SyncTarget};
 pub use replica::{Changed, Created, Entity};
-pub use send::projects::{MissingField, ProjectCreated};
-pub use send::{Action, ActionError, FieldRole, NewIssueProject, RefusedCreate};
+pub use send::{Action, ActionError, RefusedCreate};
 pub use sync::{Attention, InitialPhase, InitialRead, InitialReadListener};
 
 use clock::{Clock, Timestamp};
 use github::{AvailablePage, Github, GithubError, Usage};
-use model::{
-    Comment, CommentWrite, Issue, ProjectInfo, ProjectItem, ProjectMapping, RepoIssueOptions,
-    RepoRef,
-};
+use model::{Comment, CommentWrite, Issue, RepoIssueOptions, RepoRef};
 use rusqlite::OptionalExtension;
 use sync::{Scheduler, Scope};
 
@@ -65,26 +59,16 @@ pub struct Deps {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Sources {
     pub repos: Vec<RepoRef>,
-    /// Projects by `node_id`.
-    pub projects: Vec<String>,
 }
 
 impl Sources {
-    /// A repository's issues, comments and links, and a Project's items. Issues and items come
-    /// first, so the list fills before the detail's comments.
+    /// A repository's issues, comments and links. Issues come first, so the list fills before the
+    /// detail's comments.
     fn scopes(&self) -> Vec<Scope> {
         let repos = self.repos.iter();
-        let has_any = !self.repos.is_empty() || !self.projects.is_empty();
         repos
             .clone()
             .map(|r| Scope::Issues(r.clone()))
-            // A Project created in pard is read once GitHub gives it its id.
-            .chain(
-                self.projects
-                    .iter()
-                    .filter(|p| !send::projects::is_temporary(p))
-                    .map(|p| Scope::ProjectItems(p.clone())),
-            )
             .chain(repos.clone().map(|r| Scope::Comments(r.clone())))
             // One batched read for what every chosen repository offers to plan with
             // (ADR-0012): 1 GraphQL point whatever the number of repositories.
@@ -94,9 +78,6 @@ impl Sources {
                 all.dedup();
                 Scope::Planning(all)
             }))
-            // One batched read for the workflows of every chosen Project (Issue #35): a
-            // workflow edit moves no `ETag`, and `nodes(ids:)` costs 1 point for them all.
-            .chain(self.workflow_projects())
             // One batched read for the links of every chosen repository (Issue #31): GitHub
             // charges an aliased query by the issues it asks for, not by repository.
             .chain((!self.repos.is_empty()).then(|| {
@@ -114,22 +95,8 @@ impl Sources {
             .chain(repos.clone().map(|r| Scope::Milestones(r.clone())))
             .chain(repos.clone().map(|r| Scope::ActionsWorkflows(r.clone())))
             .chain(repos.map(|r| Scope::ActionsRuns(r.clone())))
-            .chain(has_any.then_some(Scope::Notifications))
+            .chain((!self.repos.is_empty()).then_some(Scope::Notifications))
             .collect()
-    }
-
-    /// The scope of the chosen Projects' workflows, sorted; none without a Project GitHub gave
-    /// its id.
-    fn workflow_projects(&self) -> Option<Scope> {
-        let mut projects: Vec<String> = self
-            .projects
-            .iter()
-            .filter(|p| !send::projects::is_temporary(p))
-            .cloned()
-            .collect();
-        projects.sort();
-        projects.dedup();
-        (!projects.is_empty()).then_some(Scope::ProjectWorkflows(projects))
     }
 }
 
@@ -218,10 +185,6 @@ pub struct Advanced {
 pub struct Snapshot {
     /// The chosen repositories' issues, with their links, in repository and number order.
     pub issues: Vec<Issue>,
-    /// The chosen Projects' items, in Project and item order.
-    pub project_items: Vec<ProjectItem>,
-    /// The chosen Projects, in source order, with their fields and mapping.
-    pub projects: Vec<ProjectInfo>,
     /// The comments of the chosen repositories' issues, by issue and then oldest first, with
     /// the comment writes not confirmed yet applied: a post shows at the end of its issue under
     /// the id the UI gave it.
@@ -298,13 +261,9 @@ impl Engine {
         replica::write_queue::recover(&storage)?;
         // What changed is in the first snapshot; nothing listens yet.
         send::resume(&storage, None)?;
-        send::projects::forget_orphans(&storage)?;
-        // An add whose item a read brought before a crash is settled before anything shows it.
-        send::settle_read_adds(&storage)?;
         let sources = load_sources(&storage.state)?;
         let mut scheduler =
             Scheduler::new(deps.github.clone(), deps.clock.clone(), sources.scopes());
-        scheduler.set_titles(load_titles(&storage.state)?.into_iter().collect());
         if let Ok(viewer) = local::viewer_login(&storage.state) {
             scheduler.set_viewer_login(viewer);
         }
@@ -419,45 +378,16 @@ impl Engine {
         load_sources(&self.storage.state)
     }
 
-    /// Saves what to sync. A repository or Project kept from before keeps its schedule and its
-    /// title; a new one is read at the next `advance`.
+    /// Saves what to sync. A repository kept from before keeps its schedule; a new one is read at
+    /// the next `advance`.
     pub async fn set_sources(&self, sources: Sources) -> Result<(), DbError> {
-        self.set_sources_with_titles(sources, BTreeMap::new()).await
-    }
-
-    /// Like [`Engine::set_sources`], with the chosen Projects' titles (Project id → title) as
-    /// the picker shows them. A Project missing from `titles`, or with an empty one, keeps the
-    /// title it had.
-    pub async fn set_sources_with_titles(
-        &self,
-        sources: Sources,
-        titles: BTreeMap<String, String>,
-    ) -> Result<(), DbError> {
-        save_sources(&self.storage.state, &sources, titles)?;
+        save_sources(&self.storage.state, &sources)?;
         replica::planning::forget_unchosen(
             &self.storage.cache,
             sources.repos.iter().map(RepoRef::full_name).collect(),
         )?;
-        let titles = load_titles(&self.storage.state)?;
-        let mut scheduler = self.scheduler.lock().await;
-        scheduler.set_scopes(sources.scopes());
-        scheduler.set_titles(titles.into_iter().collect());
+        self.scheduler.lock().await.set_scopes(sources.scopes());
         Ok(())
-    }
-
-    /// The chosen Projects' titles, Project id → title; empty while unknown.
-    pub fn project_titles(&self) -> Result<BTreeMap<String, String>, DbError> {
-        load_titles(&self.storage.state)
-    }
-
-    /// Corrects which fields of a Project play status, priority and cycle (ADR-0011 decision
-    /// 3). Kept in `state.db`; later reads never overwrite it.
-    pub fn set_project_mapping(
-        &self,
-        project_id: &str,
-        mapping: ProjectMapping,
-    ) -> Result<(), DbError> {
-        mapping::save(&self.storage.state, project_id, mapping)
     }
 
     /// How the UI draws priority; the default until the user picks one.
@@ -500,15 +430,6 @@ impl Engine {
     /// Sender sends it at the next `advance`; the app wakes it.
     pub fn execute(&self, action: Action) -> Result<Changed, ActionError> {
         match action {
-            Action::SetField {
-                issue_id,
-                project_id,
-                role,
-                option_id,
-            } => {
-                let project = self.chosen_project(&project_id)?;
-                send::propose(&self.storage, &project, issue_id, role, option_id)
-            }
             Action::EditIssue {
                 issue_id,
                 title,
@@ -537,13 +458,9 @@ impl Engine {
                 body,
                 planning,
                 labels,
-                project,
                 replaces,
             } => {
                 let picks = send::planning::resolve_picks(&self.storage, &repo, &planning, labels)?;
-                let chosen = project
-                    .map(|p| Ok::<_, ActionError>((self.chosen_project(&p.project_id)?, p)))
-                    .transpose()?;
                 let changed = send::propose_create(
                     &self.storage,
                     temporary_id,
@@ -551,9 +468,6 @@ impl Engine {
                     title,
                     body,
                     picks,
-                    chosen
-                        .as_ref()
-                        .map(|(info, p)| (info, p.status.clone(), p.priority.clone())),
                     replaces,
                 )?;
                 self.set_preference(LAST_ISSUE_REPO_KEY, &repo.full_name())?;
@@ -564,31 +478,6 @@ impl Engine {
             | Action::EditComment { .. }
             | Action::DeleteComment { .. }) => {
                 send::comments::propose(&self.storage, comment, self.clock.now())
-            }
-            Action::CreateProject {
-                temporary_id,
-                title,
-                repos,
-            } => send::projects::propose_create(
-                &self.storage,
-                send::projects::NewProjectRequest {
-                    temporary_id,
-                    title,
-                    repos,
-                },
-                self.clock.now(),
-            ),
-            Action::SetProjectReadme { project_id, readme } => {
-                let project = self.chosen_project(&project_id)?;
-                send::projects::propose_readme(&self.storage, &project, readme)
-            }
-            Action::LinkRepository { project_id, repo } => {
-                let project = self.chosen_project(&project_id)?;
-                send::projects::propose_link(&self.storage, &project, repo)
-            }
-            Action::AddProjectField { project_id, field } => {
-                let project = self.chosen_project(&project_id)?;
-                send::projects::propose_add_field(&self.storage, &project, field, self.clock.now())
             }
             Action::MarkInboxRead {
                 key,
@@ -800,54 +689,9 @@ impl Engine {
     }
 
     /// A new issue GitHub refused, as it was made, for the new-issue form; `None` unless GitHub
-    /// refused its create (decision log 2026-12-11, a refused create). Its status and priority
-    /// come back as the chosen Project maps them now.
+    /// refused its create (decision log 2026-12-11, a refused create).
     pub fn refused_create(&self, issue_id: &str) -> Result<Option<RefusedCreate>, DbError> {
-        let sources = self.sources()?;
-        let projects = self.read_projects(&sources.projects, None)?;
-        send::refused_create(&self.storage, issue_id, |project_id, field_id| {
-            let mapping = &projects.iter().find(|p| p.id == project_id)?.mapping;
-            if mapping.status_field_id.as_deref() == Some(field_id) {
-                Some(FieldRole::Status)
-            } else if mapping.priority_field_id.as_deref() == Some(field_id) {
-                Some(FieldRole::Priority)
-            } else {
-                None
-            }
-        })
-    }
-
-    /// Chooses the status option new issues of a chosen Project get (`None`: the Project's
-    /// first option) while its "Item added to project" is off: the new-issue form starts on it,
-    /// and auto-add sets it on every issue it adds. While that workflow is on, GitHub decides and
-    /// the choice is kept for when it is off (owner, 2026-12-11: one source for the initial
-    /// status). Returns the Project as changed.
-    pub fn set_initial_status(
-        &self,
-        project_id: &str,
-        option_id: Option<String>,
-    ) -> Result<Changed, ActionError> {
-        let project = self.chosen_project(project_id)?;
-        if send::projects::is_temporary(project_id) {
-            // Its option ids are temporary too, and would not survive GitHub's answer.
-            return Err(ActionError::ProjectNotCreatedYet(project_id.to_string()));
-        }
-        if let Some(option) = &option_id
-            && !project.status_options.iter().any(|o| &o.id == option)
-        {
-            return Err(ActionError::UnknownOption {
-                option_id: option.clone(),
-                field: project.status_field_name.unwrap_or_else(|| "Status".into()),
-            });
-        }
-        let id = project_id.to_string();
-        self.storage
-            .state
-            .call(move |c| auto_add::set_initial_status(c, &id, option_id.as_deref()))?;
-        Ok(Changed {
-            projects: vec![project_id.to_string()],
-            ..Changed::default()
-        })
+        send::refused_create(&self.storage, issue_id)
     }
 
     /// The repository the last issue created in pard went to, if any (ADR-0011 decision 5).
@@ -877,14 +721,6 @@ impl Engine {
             )
             .map(|_| ())
         })
-    }
-
-    /// A chosen Project with its fields and mapping, or why not.
-    fn chosen_project(&self, project_id: &str) -> Result<ProjectInfo, ActionError> {
-        let sources = self.sources()?;
-        self.read_projects(&sources.projects, Some(&[project_id.to_string()]))?
-            .pop()
-            .ok_or_else(|| ActionError::ProjectNotChosen(project_id.to_string()))
     }
 
     /// The signed-in user's login: kept in `state.db` once learned, asked of GitHub (1 point,
@@ -921,18 +757,6 @@ impl Engine {
     /// Sets the known agent logins used for PR author classification and head-check targeting.
     pub async fn set_known_agents(&self, agents: Vec<String>) {
         self.scheduler.lock().await.set_known_agents(agents);
-    }
-
-    /// Reads the chosen Projects' workflows at the next `advance` (Issue #35): all of them with
-    /// `None`, or when one of `project_ids` is chosen (back from its Workflows page on
-    /// github.com, or its refresh button in Sources). One batched read covers every chosen
-    /// Project for 1 GraphQL point; it still waits while the Budget holds GraphQL. Wake the
-    /// loop after this, so the read runs now.
-    pub async fn refresh_project_workflows(&self, project_ids: Option<Vec<String>>) {
-        self.scheduler
-            .lock()
-            .await
-            .refresh_project_workflows(project_ids);
     }
 
     /// Makes the free `304`-probed reads due at once, for the user's "Sync now" (Issue #33).
@@ -1038,20 +862,7 @@ impl Engine {
             };
         };
         // Writes first: a change the user made goes out before a long read.
-        let sent = scheduler.send(&self.storage).await;
-        let mut sent = sent;
-        if !sent.changed.created_projects.is_empty() {
-            // A Project created in pard has GitHub's id now: its items are read from now on.
-            match load_sources(&self.storage.state)
-                .and_then(|s| Ok((s, load_titles(&self.storage.state)?)))
-            {
-                Ok((sources, titles)) => {
-                    scheduler.set_scopes(sources.scopes());
-                    scheduler.set_titles(titles.into_iter().collect());
-                }
-                Err(error) => sent.failed.push(sync::SyncError::Db(error)),
-            }
-        }
+        let mut sent = scheduler.send(&self.storage).await;
         let mut advanced = scheduler.advance(&self.storage, attention).await;
         // The pard projects, kept in the user's private repository when they asked for it.
         let synced = scheduler.project_sync(&self.storage, attention).await;
@@ -1077,31 +888,6 @@ impl Engine {
                 advanced.spent = advanced.spent.plus(demand_usage);
             }
             advanced.changed.extend(demand_changed);
-        }
-        if !advanced.changed.project_items.is_empty() {
-            // An item the read brought for an issue whose add waits settles that add now, so the
-            // issue never shows twice and the changes queued on it follow GitHub's item.
-            match send::settle_read_adds(&self.storage) {
-                Ok(settled) if !settled.is_empty() => {
-                    sent.changed.extend(settled);
-                    sent.next_wake = Some(self.clock.now());
-                }
-                Ok(_) => {}
-                Err(error) => sent.failed.push(sync::SyncError::Db(error)),
-            }
-        }
-        // pard's own auto-add (ADR-0011 decision 6): the open issues the chosen Projects
-        // lack, from what this advance and the ones before read. A Project created with its
-        // repositories' open issues gets those of a repository read after it here too.
-        let added = load_sources(&self.storage.state)
-            .and_then(|sources| auto_add::queue(&self.storage, &sources));
-        match added {
-            Ok(added) if !added.is_empty() => {
-                sent.changed.extend(added);
-                sent.next_wake = Some(self.clock.now());
-            }
-            Ok(_) => {}
-            Err(error) => sent.failed.push(sync::SyncError::Db(error)),
         }
         if !advanced.changed.comments.is_empty() {
             // A lost post the read just brought is settled now, not at its lookup, so it
@@ -1183,13 +969,6 @@ impl Engine {
             what: "projects kept in your private repository".to_string(),
             cause: failure_cause(error),
         });
-        if !advanced.changed.projects.is_empty() {
-            // A title learned from GitHub names a Project the picker left unnamed. Only the
-            // names of scopes depend on it, so a failure here costs nothing else.
-            if let Ok(titles) = self.learn_titles(&advanced.changed.projects) {
-                scheduler.set_titles(titles.into_iter().collect());
-            }
-        }
         Advanced {
             next_wake: advanced.next_wake,
             spent: advanced.spent,
@@ -1198,7 +977,7 @@ impl Engine {
                 .failed
                 .into_iter()
                 .map(|(scope, error)| Failure {
-                    what: scheduler.describe(&scope),
+                    what: scope.describe(),
                     cause: failure_cause(error),
                 })
                 .chain(sending)
@@ -1253,8 +1032,8 @@ impl Engine {
     }
 
     /// What the user can choose to sync, for the sources picker: repositories most recently
-    /// pushed first (up to 1,000) and Projects. Asked of GitHub each time; the spend counts
-    /// against the Budget.
+    /// pushed first (up to 1,000). Asked of GitHub each time; the spend counts against the
+    /// Budget.
     pub async fn available(&self) -> Result<AvailablePage, GithubError> {
         let mut all = AvailablePage::default();
         let mut after = None;
@@ -1265,7 +1044,6 @@ impl Engine {
                 Ok(page) => {
                     spent = spent.plus(page.usage);
                     all.repos.extend(page.value.repos);
-                    all.projects.extend(page.value.projects);
                     after = page.value.end_cursor;
                 }
                 Err(error) => {
@@ -1291,14 +1069,11 @@ impl Engine {
     }
 
     /// The entities a `changed { entity, ids }` named, as they are now. Issues for `Issues` and
-    /// `Links`, Project items for `ProjectItems`, Projects for `Projects`, comments for
-    /// `Comments`. An id left out of the answer is no longer in the chosen sources: the UI drops
+    /// `Links`, comments for `Comments`. An id left out of the answer is no longer in the chosen sources: the UI drops
     /// it.
     pub fn fetch(&self, entity: Entity, ids: &[String]) -> Result<Snapshot, DbError> {
         let part = match entity {
             Entity::Issues | Entity::Links => Part::Issues,
-            Entity::ProjectItems => Part::ProjectItems,
-            Entity::Projects => Part::Projects,
             Entity::Comments => Part::Comments,
             Entity::Inbox => Part::Inbox,
             Entity::Releases => Part::Releases,
@@ -1324,7 +1099,7 @@ impl Engine {
         // one proposed in between comes with its own `changed`.
         let pending = if matches!(
             part,
-            Part::All | Part::ProjectItems | Part::Issues | Part::Comments | Part::Releases
+            Part::All | Part::Issues | Part::Comments | Part::Releases
         ) {
             replica::overlay::parse(&replica::write_queue::entries(&self.storage.state)?)
         } else {
@@ -1340,16 +1115,10 @@ impl Engine {
             Ok((
                 Snapshot {
                     issues: if matches!(part, Part::All | Part::Issues) {
-                        replica::read_issues(c, &repos, &sources.projects, only)?
+                        replica::read_issues(c, &repos, only)?
                     } else {
                         Vec::new()
                     },
-                    project_items: if matches!(part, Part::All | Part::ProjectItems) {
-                        replica::read_project_items(c, &sources.projects, only)?
-                    } else {
-                        Vec::new()
-                    },
-                    projects: Vec::new(),
                     comments: if matches!(part, Part::All | Part::Comments) {
                         replica::read_comments(c, &repos, only)?
                     } else {
@@ -1388,25 +1157,12 @@ impl Engine {
             snapshot.releases =
                 replica::releases::apply_release_overlay(remote_releases, &repos, only, &pending);
         }
-        if matches!(part, Part::All | Part::ProjectItems) {
-            // An item an add is putting into a chosen Project. A read that brings GitHub's item
-            // for the same issue settles the add (`send::settle_read_adds`), so it shows once.
-            snapshot.project_items.extend(
-                replica::overlay::added_items(&pending)
-                    .into_iter()
-                    .filter(|i| sources.projects.contains(&i.project_id) && wanted(&i.node_id)),
-            );
-        }
-        replica::overlay::apply(&mut snapshot.project_items, &pending);
         if matches!(part, Part::All | Part::Issues) {
-            self.overlay_issues(&mut snapshot.issues, &pending, &sources, &wanted)?;
+            Self::overlay_issues(&mut snapshot.issues, &pending, &sources, &wanted);
         }
         if matches!(part, Part::All | Part::Comments) {
             snapshot.comment_writes =
                 replica::comment_overlay::apply(&mut snapshot.comments, &pending, only);
-        }
-        if matches!(part, Part::All | Part::Projects) {
-            snapshot.projects = self.read_projects(&sources.projects, only)?;
         }
         if matches!(part, Part::All | Part::Inbox) {
             snapshot.inbox = inbox::store::read_inbox(&self.storage, self.clock.now(), only)?;
@@ -1586,158 +1342,22 @@ impl Engine {
     }
 
     /// Adds to `issues` what the queue adds (ADR-0008 decision 2): issues created in pard and
-    /// not confirmed, and issues a pending add brings into a chosen Project, then applies the
-    /// pending title, body and state changes.
+    /// not confirmed, then applies the pending title, body and state changes.
     fn overlay_issues(
-        &self,
         issues: &mut Vec<model::Issue>,
         pending: &[(replica::write_queue::Entry, send::Mutation)],
         sources: &Sources,
         wanted: &dyn Fn(&str) -> bool,
-    ) -> Result<(), DbError> {
+    ) {
         if pending.is_empty() {
-            return Ok(());
-        }
-        let shown: std::collections::HashSet<String> =
-            issues.iter().map(|i| i.node_id.clone()).collect();
-        let chosen = |project: &String| sources.projects.contains(project);
-        let added: Vec<String> = replica::overlay::added_items(pending)
-            .into_iter()
-            .filter(|i| chosen(&i.project_id))
-            .filter_map(|i| i.content_id)
-            .filter(|id| !id.starts_with(model::NEW_ISSUE_PREFIX) && !shown.contains(id))
-            .filter(|id| wanted(id))
-            .collect();
-        for id in added {
-            let remote = self
-                .storage
-                .cache_reader
-                .call(|c| replica::read_issue(c, &id))?;
-            if let Some(remote) = remote {
-                issues.push(model::Issue {
-                    node_id: remote.node_id,
-                    repo: remote.repo,
-                    number: remote.number,
-                    title: remote.title,
-                    body: remote.body,
-                    state: remote.state,
-                    labels: remote.labels,
-                    assignees: remote.assignees,
-                    updated_at: remote.updated_at,
-                    planning: remote.planning,
-                    sub_issues: vec![],
-                    blocked_by: vec![],
-                    write: None,
-                });
-            }
+            return;
         }
         issues.extend(
             replica::overlay::created_issues(pending)
                 .into_iter()
-                .filter(|(issue, projects)| {
-                    (sources.repos.contains(&issue.repo) || projects.iter().any(chosen))
-                        && wanted(&issue.node_id)
-                })
-                .map(|(issue, _)| issue),
+                .filter(|issue| sources.repos.contains(&issue.repo) && wanted(&issue.node_id)),
         );
         replica::overlay::apply_issues(issues, pending);
-        Ok(())
-    }
-
-    /// The chosen Projects (`ids`, in that order), narrowed to `only`: fields from `cache.db`,
-    /// title and mapping from `state.db`.
-    fn read_projects(
-        &self,
-        ids: &[String],
-        only: Option<&[String]>,
-    ) -> Result<Vec<ProjectInfo>, DbError> {
-        let wanted: Vec<String> = ids
-            .iter()
-            .filter(|id| only.is_none_or(|only| only.contains(id)))
-            .cloned()
-            .collect();
-        if wanted.is_empty() {
-            return Ok(Vec::new());
-        }
-        let remote = {
-            let wanted = &wanted;
-            self.storage.cache_reader.call(move |c| {
-                wanted
-                    .iter()
-                    .map(|id| replica::read_project(c, id))
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })?
-        };
-        let pending = replica::overlay::parse(&replica::write_queue::entries(&self.storage.state)?);
-        let titles = load_titles(&self.storage.state)?;
-        let mappings = {
-            let wanted = wanted.clone();
-            self.storage.state.call(move |c| {
-                wanted
-                    .iter()
-                    .map(|id| {
-                        Ok((
-                            mapping::load(c, id)?,
-                            (
-                                auto_add::initial_status(c, id)?,
-                                auto_add::github_status(c, id)?,
-                            ),
-                        ))
-                    })
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })?
-        };
-        Ok(wanted
-            .iter()
-            .zip(remote)
-            .zip(mappings)
-            .map(
-                |((id, remote), (stored, (initial_status, github_status)))| {
-                    let title = titles.get(id).map_or("", String::as_str);
-                    let (remote, write) = send::projects::overlay(id, remote, &pending);
-                    let status_set_by_github = remote
-                        .as_ref()
-                        .is_some_and(|r| r.enabled_workflow(model::ITEM_ADDED_WORKFLOW).is_some());
-                    let mut info =
-                        mapping::project_info(id, title, remote, stored.unwrap_or_default());
-                    info.write = write;
-                    info.initial_status = initial_status;
-                    info.status_set_by_github = status_set_by_github;
-                    info.github_status = github_status;
-                    info
-                },
-            )
-            .collect())
-    }
-
-    /// Gives the chosen Projects among `ids` that have no title yet the one read from GitHub.
-    /// Returns every Project title after the change.
-    fn learn_titles(&self, ids: &[String]) -> Result<BTreeMap<String, String>, DbError> {
-        let learned = {
-            let ids = ids.to_vec();
-            self.storage.cache_reader.call(move |c| {
-                let mut learned = Vec::new();
-                for id in ids {
-                    if let Some(project) = replica::read_project(c, &id)?
-                        && !project.title.is_empty()
-                    {
-                        learned.push((id, project.title));
-                    }
-                }
-                Ok(learned)
-            })?
-        };
-        self.storage.state.call(move |c| {
-            for (id, title) in &learned {
-                c.execute(
-                    "UPDATE source SET title = ?2 WHERE kind = 'project' AND key = ?1
-                       AND title = ''",
-                    (id, title),
-                )?;
-            }
-            Ok(())
-        })?;
-        load_titles(&self.storage.state)
     }
 
     /// What was spent of each limit in the last hour, for Settings.
@@ -1761,10 +1381,8 @@ fn load_sources(state: &db::Writer) -> Result<Sources, DbError> {
             statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut sources = Sources::default();
         for row in rows {
-            let (kind, key) = row?;
-            if kind == "project" {
-                sources.projects.push(key);
-            } else if let Some((owner, name)) = key.split_once('/') {
+            let (_, key) = row?;
+            if let Some((owner, name)) = key.split_once('/') {
                 sources.repos.push(RepoRef::new(owner, name));
             }
         }
@@ -1777,8 +1395,6 @@ fn load_sources(state: &db::Writer) -> Result<Sources, DbError> {
 enum Part {
     All,
     Issues,
-    ProjectItems,
-    Projects,
     Comments,
     Inbox,
     Releases,
@@ -1794,66 +1410,16 @@ enum Part {
     ProjectSync,
 }
 
-/// Project id → title, for every chosen Project; empty while unknown.
-fn load_titles(state: &db::Writer) -> Result<BTreeMap<String, String>, DbError> {
-    state.call(|c| {
-        let mut statement = c.prepare("SELECT key, title FROM source WHERE kind = 'project'")?;
-        let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect()
-    })
-}
-
-/// Replaces the sources. A Project keeps its stored title unless `titles` gives a new one.
-fn save_sources(
-    state: &db::Writer,
-    sources: &Sources,
-    titles: BTreeMap<String, String>,
-) -> Result<(), DbError> {
-    let rows: Vec<(&'static str, String)> = sources
-        .repos
-        .iter()
-        .map(|r| ("repo", r.full_name()))
-        .chain(sources.projects.iter().map(|p| ("project", p.clone())))
-        .collect();
+/// Replaces the sources.
+fn save_sources(state: &db::Writer, sources: &Sources) -> Result<(), DbError> {
+    let repos: Vec<String> = sources.repos.iter().map(RepoRef::full_name).collect();
     state.call(move |c| {
         let tx = c.transaction()?;
-        // A Project created in pard that GitHub confirmed since the UI last heard: its id now.
-        let mut rows = rows;
-        for (kind, key) in &mut rows {
-            if *kind == "project"
-                && let Some(created) = send::projects::created_as(&tx, key)?
-            {
-                *key = created;
-            }
-        }
-        let kept: BTreeMap<String, String> = {
-            let mut statement =
-                tx.prepare("SELECT key, title FROM source WHERE kind = 'project'")?;
-            let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        // A Project left out takes its queued auto-adds with it.
-        let left: Vec<String> = kept
-            .keys()
-            .filter(|old| {
-                !rows
-                    .iter()
-                    .any(|(kind, key)| *kind == "project" && key == *old)
-            })
-            .cloned()
-            .collect();
-        auto_add::drop_queued(&tx, &left)?;
         tx.execute("DELETE FROM source", [])?;
-        for (kind, key) in &rows {
-            let title = titles
-                .get(key)
-                .filter(|t| !t.is_empty())
-                .or_else(|| kept.get(key))
-                .filter(|_| *kind == "project")
-                .map_or("", String::as_str);
+        for repo in &repos {
             tx.execute(
-                "INSERT OR IGNORE INTO source (kind, key, title) VALUES (?1, ?2, ?3)",
-                (kind, key, title),
+                "INSERT OR IGNORE INTO source (kind, key) VALUES ('repo', ?1)",
+                [repo],
             )?;
         }
         tx.commit()
@@ -1877,7 +1443,7 @@ mod tests {
     use super::*;
     use crate::clock::FakeClock;
     use crate::github::FakeGithub;
-    use crate::github::fake::scenario::{comment, issue, links, project_item};
+    use crate::github::fake::scenario::{comment, issue, links};
     use replica::write_queue::{self, Response};
 
     const START: Timestamp = Timestamp(1_796_774_400_000); // 2026-12-09 00:00 UTC
@@ -1898,7 +1464,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let github = Arc::new(FakeGithub::signed_in("octo"));
         github.put_issue(issue(1, 0));
-        github.put_project_item(project_item("P", 1, "Todo", 0));
         let engine = Engine::open(
             Config {
                 data_dir: dir.path().to_path_buf(),
@@ -1913,14 +1478,12 @@ mod tests {
         engine
             .set_sources(Sources {
                 repos: vec![pard()],
-                projects: vec!["P".into()],
             })
             .await
             .unwrap();
         let first = engine.advance(Attention::Focused).await;
         assert_eq!(first.failed, []);
         assert_eq!(first.changed.issues.len(), 1);
-        assert_eq!(first.changed.project_items, ["PVTI_P_1"]);
         assert_eq!(first.next_wake, Timestamp(START.0 + 25_000));
     }
 
@@ -1953,9 +1516,6 @@ mod tests {
         for n in 1..=250 {
             github.put_issue(issue(n, 0));
         }
-        for n in 1..=150 {
-            github.put_project_item(project_item("P", n, "Todo", 0));
-        }
         github.put_links(&pard(), links(1, &[2, 3], &[4]));
         for id in 1..=120 {
             github.put_comment(comment(id, id % 7 + 1, 0));
@@ -1972,7 +1532,6 @@ mod tests {
         engine
             .set_sources(Sources {
                 repos: vec![pard()],
-                projects: vec!["P".into()],
             })
             .await
             .unwrap();
@@ -1987,7 +1546,6 @@ mod tests {
             what(&reports[0]),
             [
                 "issues of kuxyy/pard",
-                "items of Project P",
                 "comments of kuxyy/pard",
                 "links of kuxyy/pard",
                 "pull requests of kuxyy/pard",
@@ -2033,7 +1591,6 @@ mod tests {
             ended,
             [
                 (InitialPhase::Done, 3, Some(3), 250),
-                (InitialPhase::Done, 2, Some(2), 150),
                 (InitialPhase::Done, 2, Some(2), 120),
                 (InitialPhase::Done, 3, Some(3), 250),
                 (InitialPhase::Done, 1, Some(1), 0),
@@ -2042,14 +1599,14 @@ mod tests {
         );
         assert_eq!(
             advanced.spent,
-            // 7 pages, the Project and `/fields` probes its first read starts with, 1
+            // 5 pages (issues 3, comments 2), 1
             // notifications page, the first page of releases, tags and milestones (milestone
             // 10), the Actions reads (workflows, runs, in-progress runs, queued runs), which the
             // progress leaves out, and the PR probe and one PR list page (milestone 7). The
             // links read sizes its last page by the 50 open issues the cache still expects: 1
             // point (Issue #31), and the planning definitions of every chosen repository, 1
             // point in all (ADR-0012).
-            Usage::rest(13 + 4 + 1).plus(Usage::graphql(2 * github::LINKS_PAGE_POINTS + 1 + 1 + 1)),
+            Usage::rest(9 + 4 + 1).plus(Usage::graphql(2 * github::LINKS_PAGE_POINTS + 1 + 1 + 1)),
             "progress costs no call"
         );
 
@@ -2061,13 +1618,6 @@ mod tests {
                 "SELECT count(DISTINCT number) FROM issue WHERE repo = 'kuxyy/pard'"
             ),
             250
-        );
-        assert_eq!(
-            count(
-                &engine,
-                "SELECT count(*) FROM project_item WHERE project_id = 'P'"
-            ),
-            150
         );
         assert_eq!(count(&engine, "SELECT count(*) FROM issue_link"), 3);
         assert_eq!(count(&engine, "SELECT count(*) FROM comment"), 120);
@@ -2101,7 +1651,6 @@ mod tests {
         engine
             .set_sources(Sources {
                 repos: vec![pard()],
-                projects: vec![],
             })
             .await
             .unwrap();
@@ -2120,7 +1669,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let github = Arc::new(FakeGithub::signed_in("octo"));
         github.put_issue(issue(1, 0));
-        github.put_project_item(project_item("P", 1, "Todo", 0));
         let engine = Engine::open(
             Config {
                 data_dir: dir.path().to_path_buf(),
@@ -2130,7 +1678,6 @@ mod tests {
         .unwrap();
         let only_pard = Sources {
             repos: vec![pard()],
-            projects: vec![],
         };
         engine.set_sources(only_pard.clone()).await.unwrap();
         engine.advance(Attention::Focused).await;
@@ -2138,20 +1685,15 @@ mod tests {
 
         engine
             .set_sources(Sources {
-                repos: vec![pard()],
-                projects: vec!["P".into()],
+                repos: vec![pard(), RepoRef::new("octo", "new")],
             })
             .await
             .unwrap();
         engine.advance(Attention::Focused).await;
         assert_eq!(
-            github.calls()[calls..],
-            [
-                "probe_project_fields",
-                "probe_project",
-                "list_project_items"
-            ],
-            "only the new Project is read (its first read takes the `/fields` ETag and starts with the probe, sync::project_items); the repository is not due yet"
+            github.count_calls_since(calls, |c| c == "list_issues"),
+            1,
+            "only the new repository is read; the one that stays is not due yet"
         );
     }
 
@@ -2162,7 +1704,6 @@ mod tests {
         for n in 0..5 {
             github.put_repo(RepoRef::new("octo", &format!("r{n}")));
         }
-        github.put_project_item(project_item("P", 1, "Todo", 0));
         github.set_available_page(2);
         let engine = Engine::open(
             Config {
@@ -2174,7 +1715,6 @@ mod tests {
 
         let available = engine.available().await.unwrap();
         assert_eq!(available.repos.len(), 5);
-        assert_eq!(available.projects.len(), 1, "Projects come once");
         assert_eq!(available.end_cursor, None);
         assert_eq!(engine.spent_last_hour().await, Usage::graphql(3));
     }
@@ -2188,7 +1728,6 @@ mod tests {
         };
         let chosen = Sources {
             repos: vec![pard()],
-            projects: vec!["P".into()],
         };
         {
             let engine = Engine::open(cfg.clone(), deps(&github)).unwrap();
@@ -2268,7 +1807,6 @@ mod tests {
         engine
             .set_sources(Sources {
                 repos: vec![pard()],
-                projects: vec![],
             })
             .await
             .unwrap();
@@ -2300,7 +1838,6 @@ mod tests {
         engine
             .set_sources(Sources {
                 repos: vec![pard()],
-                projects: vec![],
             })
             .await
             .unwrap();
@@ -2313,7 +1850,7 @@ mod tests {
     }
 
     /// `kuxyy/pard` with issues 1 to 3 (1 has sub-issue 2 and is blocked by 3, 2 is closed and
-    /// labeled), and Project P with items for issues 1 and 2.
+    /// labeled).
     fn workspace(github: &FakeGithub) {
         github.put_issue(issue(1, 0));
         let mut two = issue(2, 1);
@@ -2327,8 +1864,6 @@ mod tests {
         github.put_issue(two);
         github.put_issue(issue(3, 2));
         github.put_links(&pard(), links(1, &[2], &[3]));
-        github.put_project_item(project_item("P", 1, "Todo", 0));
-        github.put_project_item(project_item("P", 2, "Done", 0));
     }
 
     fn label(name: &str, color: &str) -> model::Label {
@@ -2341,7 +1876,6 @@ mod tests {
     fn chosen() -> Sources {
         Sources {
             repos: vec![pard()],
-            projects: vec!["P".into()],
         }
     }
 
@@ -2395,35 +1929,15 @@ mod tests {
         );
         assert_eq!(snapshot.issues[0].sub_issues, ["I_2"]);
         assert_eq!(snapshot.issues[0].blocked_by, ["I_3"]);
-        assert_eq!(
-            snapshot.project_items,
-            [
-                project_item("P", 1, "Todo", 0),
-                project_item("P", 2, "Done", 0)
-            ]
-            .map(|r| ProjectItem {
-                node_id: r.node_id,
-                project_id: r.project_id,
-                content_id: r.content_id,
-                fields: r.fields,
-                updated_at: r.updated_at,
-                write: None,
-            })
-        );
 
         // A source no longer chosen leaves the snapshot and every fetch, though its rows stay.
-        // The issues of the chosen Project's items stay, whatever their repository.
         engine
             .set_sources(Sources {
-                repos: vec![],
-                projects: vec!["P".into()],
+                repos: vec![RepoRef::new("octo", "other")],
             })
             .await
             .unwrap();
-        let narrowed = engine.snapshot().unwrap();
-        assert_eq!(ids(&narrowed.issues), ["I_1", "I_2"]);
-        assert_eq!(narrowed.issues[0].sub_issues, ["I_2"], "links come along");
-        assert_eq!(narrowed.project_items.len(), 2);
+        assert_eq!(engine.snapshot().unwrap().issues, []);
         assert_eq!(
             engine.fetch(Entity::Issues, &["I_3".into()]).unwrap(),
             Snapshot::default()
@@ -2469,10 +1983,8 @@ mod tests {
         let fetched = engine.fetch(Entity::Issues, &named[0].1).unwrap();
         assert_eq!(ids(&fetched.issues), ["I_2"]);
         assert_eq!(fetched.issues[0].title, "Renamed");
-        assert_eq!(fetched.project_items, [], "only what was asked");
 
-        // Then moves its item and links issue 3 under issue 1, past the links' interval.
-        github.put_project_item(project_item("P", 2, "In progress", 40));
+        // Then links issue 3 under issue 1, past the links' interval.
         github.put_links(&pard(), links(1, &[2, 3], &[]));
         clock.advance(11 * 60_000);
         let advanced = engine.advance(Attention::Focused).await;
@@ -2481,18 +1993,8 @@ mod tests {
             .by_entity()
             .map(|(e, ids)| (e, ids.to_vec()))
             .collect();
-        assert_eq!(
-            named,
-            [
-                (Entity::ProjectItems, vec!["PVTI_P_2".to_string()]),
-                (Entity::Links, vec!["I_1".to_string()])
-            ]
-        );
-        let item = engine.fetch(Entity::ProjectItems, &named[0].1).unwrap();
-        assert_eq!(item.issues, []);
-        assert_eq!(item.project_items.len(), 1);
-        assert_eq!(item.project_items[0].fields["Status"], "In progress");
-        let linked = engine.fetch(Entity::Links, &named[1].1).unwrap();
+        assert_eq!(named, [(Entity::Links, vec!["I_1".to_string()])]);
+        let linked = engine.fetch(Entity::Links, &named[0].1).unwrap();
         assert_eq!(ids(&linked.issues), ["I_1"]);
         assert_eq!(linked.issues[0].sub_issues, ["I_2", "I_3"]);
         assert_eq!(linked.issues[0].blocked_by, Vec::<String>::new());
@@ -2557,33 +2059,12 @@ mod tests {
         );
 
         // A repository no longer chosen takes its comments out of the snapshot and every fetch.
-        engine
-            .set_sources(Sources {
-                repos: vec![],
-                projects: vec!["P".into()],
-            })
-            .await
-            .unwrap();
+        engine.set_sources(Sources { repos: vec![] }).await.unwrap();
         assert_eq!(engine.snapshot().unwrap().comments, []);
         assert_eq!(
             engine.fetch(Entity::Comments, &["IC_2".into()]).unwrap(),
             Snapshot::default()
         );
-    }
-
-    /// Project P as "teste marco 0" has it: Status, a priority called `Prioridade`, a cycle.
-    fn teste_marco_0() -> model::RemoteProject {
-        use crate::github::fake::scenario::{iteration, plain, project, single_select};
-        project(
-            "P",
-            "teste marco 0",
-            vec![
-                single_select("Status", &["Backlog", "Todo", "In Progress", "Done"]),
-                single_select("Prioridade", &["Urgente", "Alta", "Média", "Baixa"]),
-                iteration("Ciclo", 2),
-                plain("Notes", model::ProjectFieldType::Text),
-            ],
-        )
     }
 
     fn open_at(dir: &std::path::Path, github: &Arc<FakeGithub>, clock: &Arc<FakeClock>) -> Engine {
@@ -2597,481 +2078,6 @@ mod tests {
             },
         )
         .unwrap()
-    }
-
-    #[tokio::test]
-    async fn a_projects_fields_reach_the_snapshot_with_the_detected_mapping() {
-        use model::{PriorityLevel, StatusMeaning};
-        let dir = tempfile::tempdir().unwrap();
-        let github = Arc::new(FakeGithub::signed_in("octo"));
-        workspace(&github);
-        github.put_project(teste_marco_0());
-        let clock = Arc::new(FakeClock::at(START));
-        let engine = open_at(dir.path(), &github, &clock);
-        engine.set_sources(chosen()).await.unwrap();
-
-        let unread = engine.snapshot().unwrap();
-        assert_eq!(
-            unread.projects.len(),
-            1,
-            "a chosen Project is there before its read"
-        );
-        assert!(!unread.projects[0].fields_loaded);
-        assert_eq!(unread.projects[0].title, "", "no title until one is known");
-
-        let advanced = engine.advance(Attention::Focused).await;
-        assert_eq!(advanced.failed, []);
-        assert_eq!(advanced.changed.projects, ["P"]);
-        let calls = github.calls();
-        assert_eq!(
-            calls.iter().filter(|c| **c == "list_project_items").count(),
-            1,
-            "the fields cost no call of their own: {calls:?}"
-        );
-
-        let info = &engine.snapshot().unwrap().projects[0];
-        assert!(info.fields_loaded);
-        assert_eq!(info.title, "teste marco 0");
-        assert_eq!(info.fields, teste_marco_0().fields);
-        assert_eq!(
-            info.mapping,
-            ProjectMapping {
-                status_field_id: Some("F_Status".into()),
-                priority_field_id: Some("F_Prioridade".into()),
-                cycle_field_id: Some("F_Ciclo".into()),
-                estimate_field_id: None,
-            }
-        );
-        assert_eq!(info.priority_field_name.as_deref(), Some("Prioridade"));
-        let status: Vec<(&str, StatusMeaning)> = info
-            .status_options
-            .iter()
-            .map(|o| (o.name.as_str(), o.meaning))
-            .collect();
-        assert_eq!(
-            status,
-            [
-                ("Backlog", StatusMeaning::Backlog),
-                ("Todo", StatusMeaning::Todo),
-                ("In Progress", StatusMeaning::InProgress),
-                ("Done", StatusMeaning::Done)
-            ],
-            "the Project's own order"
-        );
-        let levels: Vec<PriorityLevel> = info.priority_options.iter().map(|o| o.level).collect();
-        assert_eq!(
-            levels,
-            [
-                PriorityLevel::Urgent,
-                PriorityLevel::High,
-                PriorityLevel::Medium,
-                PriorityLevel::Low
-            ]
-        );
-        assert_eq!(info.iterations.len(), 2);
-        assert_eq!(
-            engine
-                .fetch(Entity::Projects, &["P".into()])
-                .unwrap()
-                .projects,
-            std::slice::from_ref(info)
-        );
-        assert_eq!(
-            engine.fetch(Entity::Projects, &["Q".into()]).unwrap(),
-            Snapshot::default(),
-            "a Project not chosen is left out"
-        );
-
-        // Nothing changed on GitHub: no event, even with the fields known again.
-        clock.advance(60_000);
-        let idle = engine.advance(Attention::Focused).await;
-        assert!(idle.changed.projects.is_empty());
-
-        // Someone reorders the status options; the items do not move, so the read is a `304`.
-        // The `/fields` probe sees it on the focused interval (25 s), and the layout is found again.
-        let mut reordered = teste_marco_0();
-        reordered.fields[0].options.reverse();
-        github.put_project(reordered);
-        let before_reorder = github.calls_len();
-        clock.advance(10_000);
-        let unseen = engine.advance(Attention::Focused).await;
-        assert!(
-            unseen.changed.projects.is_empty(),
-            "the adapter keeps the layout it found until the fields' probe is due"
-        );
-        clock.advance(sync::FOCUSED_MS);
-        let moved = engine.advance(Attention::Focused).await;
-        assert_eq!(moved.changed.projects, ["P"]);
-        assert_eq!(
-            github.spent_since(before_reorder, |c| matches!(
-                c,
-                "probe_project_fields" | "probe_project" | "list_project_items"
-            )),
-            Usage::rest(1).plus(Usage::graphql(1)),
-            "the fields' `200`, then the layout found again; the items stay a free `304`"
-        );
-        let names: Vec<String> = engine.snapshot().unwrap().projects[0]
-            .status_options
-            .iter()
-            .map(|o| o.name.clone())
-            .collect();
-        assert_eq!(names, ["Done", "In Progress", "Todo", "Backlog"]);
-    }
-
-    #[tokio::test]
-    async fn a_corrected_mapping_survives_new_reads_and_a_deleted_cache() {
-        let dir = tempfile::tempdir().unwrap();
-        let github = Arc::new(FakeGithub::signed_in("octo"));
-        workspace(&github);
-        github.put_project(teste_marco_0());
-        let clock = Arc::new(FakeClock::at(START));
-        let corrected = ProjectMapping {
-            status_field_id: Some("F_Status".into()),
-            priority_field_id: None,
-            cycle_field_id: Some("F_Ciclo".into()),
-            estimate_field_id: None,
-        };
-        {
-            let engine = open_at(dir.path(), &github, &clock);
-            engine.set_sources(chosen()).await.unwrap();
-            engine.advance(Attention::Focused).await;
-            engine.set_project_mapping("P", corrected.clone()).unwrap();
-            let mut renamed = teste_marco_0();
-            renamed.title = "renamed".into();
-            github.put_project(renamed);
-            // A title moves the Project probe's ETag, whose `200` brings it (Issue #31).
-            clock.advance(sync::FOCUSED_MS);
-            assert_eq!(
-                engine.advance(Attention::Focused).await.changed.projects,
-                ["P"]
-            );
-            let info = &engine.snapshot().unwrap().projects[0];
-            assert_eq!(info.mapping, corrected, "a later read keeps the correction");
-            assert_eq!(info.priority_field_name, None);
-            assert!(info.priority_options.is_empty());
-        }
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(dir.path().join(format!("cache.db{suffix}")));
-        }
-        let engine = open_at(dir.path(), &github, &clock);
-        assert!(!engine.snapshot().unwrap().projects[0].fields_loaded);
-        clock.advance(60_000);
-        engine.advance(Attention::Focused).await;
-        let info = &engine.snapshot().unwrap().projects[0];
-        assert!(info.fields_loaded, "read again");
-        assert_eq!(info.mapping, corrected, "state.db kept the user's mapping");
-    }
-
-    /// `project` with GitHub's "Item added to project" on or off.
-    fn with_item_added(mut project: model::RemoteProject, on: bool) -> model::RemoteProject {
-        project.workflows = vec![model::ProjectWorkflow {
-            id: format!("PWF_{}", project.id),
-            name: model::ITEM_ADDED_WORKFLOW.into(),
-            enabled: on,
-            created_at: "2026-12-08T00:00:00Z".into(),
-            updated_at: "2026-12-08T00:00:00Z".into(),
-        }];
-        project
-    }
-
-    /// Two chosen Projects, `P` and `Q`, both with "Item added to project" on, read once.
-    async fn two_projects_read(
-        dir: &std::path::Path,
-        github: &Arc<FakeGithub>,
-        clock: &Arc<FakeClock>,
-    ) -> Engine {
-        use crate::github::fake::scenario::{project, single_select};
-        workspace(github);
-        github.put_project(with_item_added(teste_marco_0(), true));
-        github.put_project(with_item_added(
-            project(
-                "Q",
-                "Second",
-                vec![single_select("Status", &["Todo", "Done"])],
-            ),
-            true,
-        ));
-        github.put_project_item(project_item("Q", 1, "Todo", 0));
-        let engine = open_at(dir, github, clock);
-        engine
-            .set_sources(Sources {
-                repos: vec![pard()],
-                projects: vec!["Q".into(), "P".into()],
-            })
-            .await
-            .unwrap();
-        let first = engine.advance(Attention::Focused).await;
-        assert_eq!(first.failed, []);
-        engine
-    }
-
-    /// Whether GitHub sets the initial status of `project_id`, as the snapshot says.
-    fn set_by_github(engine: &Engine, project_id: &str) -> bool {
-        engine
-            .snapshot()
-            .unwrap()
-            .projects
-            .iter()
-            .find(|p| p.id == project_id)
-            .unwrap()
-            .status_set_by_github
-    }
-
-    /// Issue #35: "Item added to project" turned off on github.com moves no `ETag`
-    /// (api-proof.md, Issue #31 Proof B). The batched workflows read sees it within 10 focused
-    /// minutes for 1 GraphQL point across both Projects, tells the UI the Project changed, and
-    /// later `304` items reads never bring the old workflows back.
-    #[tokio::test]
-    async fn a_workflow_turned_off_is_seen_within_ten_focused_minutes_for_one_point() {
-        let dir = tempfile::tempdir().unwrap();
-        let github = Arc::new(FakeGithub::signed_in("octo"));
-        let clock = Arc::new(FakeClock::at(START));
-        let engine = two_projects_read(dir.path(), &github, &clock).await;
-        assert!(set_by_github(&engine, "P"));
-        assert!(set_by_github(&engine, "Q"));
-
-        clock.advance(1_000);
-        github.put_project(with_item_added(teste_marco_0(), false));
-        let toggled = clock.now();
-        let from = github.calls_len();
-        let mut seen = None;
-        while clock.now().0 <= toggled.0 + sync::PROJECT_WORKFLOWS_FOCUSED_MS {
-            let advanced = engine.advance(Attention::Focused).await;
-            assert_eq!(advanced.failed, []);
-            if !advanced.changed.projects.is_empty() {
-                assert_eq!(
-                    advanced.changed.projects,
-                    ["P"],
-                    "only the Project that changed"
-                );
-                seen = Some(clock.now());
-                break;
-            }
-            clock.advance((advanced.next_wake.0 - clock.now().0).max(1_000));
-        }
-        assert!(seen.is_some(), "seen within 10 focused minutes");
-        assert!(
-            !set_by_github(&engine, "P"),
-            "cache.db has the new workflows"
-        );
-        assert!(set_by_github(&engine, "Q"));
-        assert_eq!(
-            github.count_calls_since(from, |c| c == "read_project_workflows"),
-            1
-        );
-        assert_eq!(
-            github.spent_since(from, |c| matches!(
-                c,
-                "read_project_workflows"
-                    | "probe_project"
-                    | "probe_project_fields"
-                    | "list_project_items"
-            )),
-            Usage::graphql(1),
-            "one batched point for both Projects; the items and fields probes stay free 304s"
-        );
-
-        // The next items reads answer `304` and hand back the adapter's layout: it has the
-        // workflows just read, not the ones it found first.
-        for _ in 0..4 {
-            clock.advance(sync::FOCUSED_MS);
-            let advanced = engine.advance(Attention::Focused).await;
-            assert_eq!(advanced.failed, []);
-            assert!(
-                advanced.changed.projects.is_empty(),
-                "a 304 does not bring the old workflows back"
-            );
-        }
-        assert!(!set_by_github(&engine, "P"));
-    }
-
-    /// Issue #35: back from a Project's Workflows page, or from Sources, the app asks for the
-    /// workflows at once; the next `advance` reads them, whatever their interval.
-    #[tokio::test]
-    async fn a_refresh_reads_the_workflows_at_the_next_advance() {
-        let dir = tempfile::tempdir().unwrap();
-        let github = Arc::new(FakeGithub::signed_in("octo"));
-        let clock = Arc::new(FakeClock::at(START));
-        let engine = two_projects_read(dir.path(), &github, &clock).await;
-
-        // Not chosen: nothing to read.
-        clock.advance(1_000);
-        github.put_project(with_item_added(teste_marco_0(), false));
-        engine
-            .refresh_project_workflows(Some(vec!["elsewhere".into()]))
-            .await;
-        let from = github.calls_len();
-        let ignored = engine.advance(Attention::Focused).await;
-        assert!(ignored.changed.projects.is_empty());
-        assert_eq!(
-            github.count_calls_since(from, |c| c == "read_project_workflows"),
-            0
-        );
-
-        clock.advance(1_000);
-        engine
-            .refresh_project_workflows(Some(vec!["P".into()]))
-            .await;
-        let from = github.calls_len();
-        let one = engine.advance(Attention::Focused).await;
-        assert_eq!(one.changed.projects, ["P"]);
-        assert!(!set_by_github(&engine, "P"));
-        assert_eq!(
-            github.spent_since(from, |c| c == "read_project_workflows"),
-            Usage::graphql(1)
-        );
-
-        clock.advance(1_000);
-        github.put_project(with_item_added(teste_marco_0(), true));
-        engine.refresh_project_workflows(None).await;
-        let all = engine.advance(Attention::Focused).await;
-        assert_eq!(all.changed.projects, ["P"]);
-        assert!(set_by_github(&engine, "P"));
-    }
-
-    #[tokio::test]
-    async fn an_issue_of_an_unchosen_repository_comes_with_its_project_item() {
-        let dir = tempfile::tempdir().unwrap();
-        let github = Arc::new(FakeGithub::signed_in("octo"));
-        workspace(&github);
-        let mut elsewhere = issue(99, 5);
-        elsewhere.repo = RepoRef::new("acme", "other");
-        elsewhere.title = "In another repository".into();
-        github.put_issue(elsewhere.clone());
-        github.put_project_item(project_item("P", 99, "Todo", 5));
-        let clock = Arc::new(FakeClock::at(START));
-        let engine = open_at(dir.path(), &github, &clock);
-        engine.set_sources(chosen()).await.unwrap();
-
-        let advanced = engine.advance(Attention::Focused).await;
-        assert_eq!(advanced.failed, []);
-        assert!(advanced.changed.issues.contains(&"I_99".to_string()));
-        assert_eq!(
-            github
-                .calls()
-                .iter()
-                .filter(|c| **c == "list_issues")
-                .count(),
-            1,
-            "only kuxyy/pard is read as a repository"
-        );
-        let snapshot = engine.snapshot().unwrap();
-        assert_eq!(ids(&snapshot.issues), ["I_99", "I_1", "I_2", "I_3"]);
-        assert_eq!(snapshot.issues[0].repo, RepoRef::new("acme", "other"));
-        let fetched = engine.fetch(Entity::Issues, &["I_99".into()]).unwrap();
-        assert_eq!(fetched.issues[0].title, "In another repository");
-
-        // Edited on GitHub along with its item: the Project read brings the new copy.
-        elsewhere.title = "Renamed elsewhere".into();
-        elsewhere.updated_at = crate::github::fake::scenario::at(10);
-        github.put_issue(elsewhere);
-        github.put_project_item(project_item("P", 99, "Done", 10));
-        clock.advance(60_000);
-        let again = engine.advance(Attention::Focused).await;
-        assert_eq!(again.changed.issues, ["I_99"]);
-        assert_eq!(
-            engine
-                .fetch(Entity::Issues, &["I_99".into()])
-                .unwrap()
-                .issues[0]
-                .title,
-            "Renamed elsewhere"
-        );
-    }
-
-    #[tokio::test]
-    async fn project_titles_name_the_scopes_and_are_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let github = Arc::new(FakeGithub::signed_in("octo"));
-        workspace(&github);
-        let clock = Arc::new(FakeClock::at(START));
-        let engine = open_at(dir.path(), &github, &clock);
-        let sources = Sources {
-            repos: vec![pard()],
-            // In the order they are kept: by id.
-            projects: vec!["GONE".into(), "P".into()],
-        };
-        engine
-            .set_sources_with_titles(
-                sources.clone(),
-                [
-                    ("P".to_string(), "Roadmap".to_string()),
-                    ("GONE".to_string(), "Old board".to_string()),
-                ]
-                .into(),
-            )
-            .await
-            .unwrap();
-        let reports = listen(&engine).await;
-        let advanced = engine.advance(Attention::Focused).await;
-        let first = reports.lock().unwrap()[0].clone();
-        let what: Vec<&str> = first.iter().map(|r| r.what.as_str()).collect();
-        assert_eq!(
-            what,
-            [
-                "issues of kuxyy/pard",
-                "items of Project Old board",
-                "items of Project Roadmap",
-                "comments of kuxyy/pard",
-                "links of kuxyy/pard",
-                "pull requests of kuxyy/pard",
-                "notifications"
-            ]
-        );
-        assert_eq!(advanced.failed.len(), 1);
-        assert_eq!(advanced.failed[0].what, "items of Project Old board");
-        let titles: Vec<(String, String)> = engine
-            .snapshot()
-            .unwrap()
-            .projects
-            .into_iter()
-            .map(|p| (p.id, p.title))
-            .collect();
-        assert_eq!(
-            titles,
-            [
-                ("GONE".to_string(), "Old board".to_string()),
-                ("P".to_string(), "Roadmap".to_string())
-            ]
-        );
-
-        // Saving the same sources without titles keeps them, and so does a new run.
-        engine.set_sources(sources.clone()).await.unwrap();
-        drop(engine);
-        let engine = open_at(dir.path(), &github, &clock);
-        assert_eq!(engine.sources().unwrap(), sources);
-        assert_eq!(
-            engine.project_titles().unwrap(),
-            BTreeMap::from([
-                ("GONE".to_string(), "Old board".to_string()),
-                ("P".to_string(), "Roadmap".to_string())
-            ])
-        );
-        clock.advance(60_000);
-        let later = engine.advance(Attention::Focused).await;
-        assert_eq!(later.failed[0].what, "items of Project Old board");
-
-        // A Project chosen without a title learns it from GitHub, and keeps a chosen one.
-        let mut named = teste_marco_0();
-        named.id = "Q".into();
-        github.put_project(named);
-        github.put_project(teste_marco_0());
-        engine
-            .set_sources(Sources {
-                repos: vec![],
-                projects: vec!["P".into(), "Q".into()],
-            })
-            .await
-            .unwrap();
-        clock.advance(60_000);
-        engine.advance(Attention::Focused).await;
-        let titles = engine.project_titles().unwrap();
-        assert_eq!(titles["Q"], "teste marco 0", "learned");
-        assert_eq!(titles["P"], "Roadmap", "the chosen title stays");
-        github.remove_project("Q");
-        clock.advance(60_000);
-        let failed = engine.advance(Attention::Focused).await;
-        assert_eq!(failed.failed[0].what, "items of Project teste marco 0");
     }
 
     /// ADR-0006: the initial load must fit in 1 s with 2,000 issues (and 6,000 comments). Prints
@@ -3101,14 +2107,6 @@ mod tests {
             })
             .collect();
         replica::apply_issues(&engine.storage.cache, issues).unwrap();
-        let items = (1..=2_000)
-            .map(|n| {
-                let mut item = project_item("P", n, "In progress", 0);
-                item.fields.insert("Priority".into(), "P1".into());
-                item
-            })
-            .collect();
-        replica::apply_project_items(&engine.storage.cache, items).unwrap();
         let links = (1..=500)
             .map(|n| links(n, &[n + 500], &[n + 1_000]))
             .collect();
@@ -3131,10 +2129,9 @@ mod tests {
         let snapshot = engine.snapshot().unwrap();
         let elapsed = started.elapsed();
         assert_eq!(snapshot.issues.len(), 2_000);
-        assert_eq!(snapshot.project_items.len(), 2_000);
         assert_eq!(snapshot.issues[0].sub_issues, ["I_501"]);
         assert_eq!(snapshot.comments.len(), 6_000);
-        println!("snapshot of 2,000 issues, 2,000 items and 6,000 comments: {elapsed:?}");
+        println!("snapshot of 2,000 issues and 6,000 comments: {elapsed:?}");
         assert!(elapsed.as_millis() < 1_000, "{elapsed:?}");
     }
 
@@ -3228,7 +2225,6 @@ mod tests {
         engine
             .set_sources(Sources {
                 repos: vec![pard()],
-                projects: vec![],
             })
             .await
             .unwrap();

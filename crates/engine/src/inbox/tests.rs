@@ -68,7 +68,6 @@ async fn open_engine(
     engine
         .set_sources(Sources {
             repos: vec![repo()],
-            projects: Vec::new(),
         })
         .await
         .unwrap();

@@ -40,7 +40,6 @@ async fn world() -> World {
     engine
         .set_sources(Sources {
             repos: vec![repo()],
-            projects: vec![],
         })
         .await
         .unwrap();

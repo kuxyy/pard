@@ -1,12 +1,12 @@
 //! Proof against the real GitHub, read-only: after the initial read, the database matches the
 //! website (milestone 1, "How to check").
 //!
-//! The engine reads `kuxyy/pard` and the test Project "teste marco 0" into a fresh data directory
-//! through the facade. Then this proof asks GitHub for the same data on its own, through GraphQL
-//! (the engine reads issues and Project items through REST), and compares it with `cache.db`.
+//! The engine reads `kuxyy/pard` into a fresh data directory through the facade. Then this proof
+//! asks GitHub for the same data on its own, through GraphQL (the engine reads issues through
+//! REST), and compares it with `cache.db`.
 //! Nothing is written to GitHub. Not part of the test suite (AGENTS.md › Tests).
 //!
-//! Run: PARD_TOKEN=<a token with the repo and project scopes> cargo run -p engine --example db_matches_site
+//! Run: PARD_TOKEN=<a token with the repo scope> cargo run -p engine --example db_matches_site
 //! For a quick check, `gh auth token` gives one. Exits with 1 on any mismatch.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,19 +22,15 @@ use serde_json::{Value, json};
 
 const OWNER: &str = "kuxyy";
 const REPO: &str = "pard";
-const PROJECT_TITLE: &str = "teste marco 0";
 /// The initial read of a small repository takes a few `advance` calls; this is a safety stop.
 const MAX_ADVANCES: usize = 50;
-/// The engine keeps only a Project's own fields (`github::real::PROJECT_FIELD_TYPES`).
-const PROJECT_FIELD_TYPES: [&str; 5] = ["SINGLE_SELECT", "ITERATION", "TEXT", "NUMBER", "DATE"];
-
 type Error = Box<dyn std::error::Error>;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
     let token = std::env::var("PARD_TOKEN").map_err(|_| "set PARD_TOKEN")?;
     let dir = tempfile::tempdir()?;
-    let project_id = engine_read(&token, dir.path()).await?;
+    engine_read(&token, dir.path()).await?;
 
     let cache = Connection::open_with_flags(
         dir.path().join("cache.db"),
@@ -43,12 +39,11 @@ async fn main() -> Result<(), Error> {
     let site = Site::new(token);
     let mut diff = Vec::new();
     let issues = compare_issues(&site, &cache, &mut diff).await?;
-    let items = compare_items(&site, &cache, &project_id, &mut diff).await?;
 
     if diff.is_empty() {
         println!(
-            "match: {} issues ({} open, {} assignees not stored), {} links, {} Project items ({} field values)",
-            issues.issues, issues.open, issues.assignees, issues.links, items.items, items.values
+            "match: {} issues ({} open, {} assignees not stored), {} links",
+            issues.issues, issues.open, issues.assignees, issues.links
         );
         Ok(())
     } else {
@@ -60,8 +55,8 @@ async fn main() -> Result<(), Error> {
     }
 }
 
-/// Runs the engine until the initial read of every scope is done. Returns the Project's id.
-async fn engine_read(token: &str, dir: &std::path::Path) -> Result<String, Error> {
+/// Runs the engine until the initial read of every scope is done.
+async fn engine_read(token: &str, dir: &std::path::Path) -> Result<(), Error> {
     let clock = Arc::new(SystemClock);
     let engine = Engine::open(
         Config {
@@ -72,17 +67,9 @@ async fn engine_read(token: &str, dir: &std::path::Path) -> Result<String, Error
             clock: clock.clone(),
         },
     )?;
-    let available = engine.available().await?;
-    let project = available
-        .projects
-        .iter()
-        .find(|p| p.owner == OWNER && p.title == PROJECT_TITLE)
-        .ok_or("the test Project is not in the picker list")?;
-    println!("Project {PROJECT_TITLE:?}: {}", project.id);
     engine
         .set_sources(Sources {
             repos: vec![RepoRef::new(OWNER, REPO)],
-            projects: vec![project.id.clone()],
         })
         .await?;
 
@@ -114,7 +101,7 @@ async fn engine_read(token: &str, dir: &std::path::Path) -> Result<String, Error
                 "spent in the last hour: {:?}",
                 engine.spent_last_hour().await
             );
-            return Ok(project.id.clone());
+            return Ok(());
         }
         let wait = (advanced.next_wake.0 - clock.now().0).clamp(0, 60_000);
         tokio::time::sleep(Duration::from_millis(u64::try_from(wait)?)).await;
@@ -169,31 +156,6 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
     }
   }
 }";
-
-const ITEMS_QUERY: &str = "query($id: ID!, $after: String) {
-  node(id: $id) {
-    ... on ProjectV2 {
-      items(first: 50, after: $after) {
-        pageInfo { hasNextPage endCursor }
-        nodes {
-          id type updatedAt
-          content { ... on Issue { id } ... on PullRequest { id } }
-          fieldValues(first: 50) {
-            nodes {
-              __typename
-              ... on ProjectV2ItemFieldSingleSelectValue { name field { ...F } }
-              ... on ProjectV2ItemFieldIterationValue { title field { ...F } }
-              ... on ProjectV2ItemFieldTextValue { text field { ...F } }
-              ... on ProjectV2ItemFieldNumberValue { number field { ...F } }
-              ... on ProjectV2ItemFieldDateValue { date field { ...F } }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-fragment F on ProjectV2FieldConfiguration { ... on ProjectV2FieldCommon { name dataType } }";
 
 /// Every node of a paged connection found at `path` in the answer.
 async fn all_nodes(
@@ -334,102 +296,6 @@ async fn compare_issues(
         diff.push(format!("link {link:?}: in the database, not on the site"));
     }
     counts.links = site_links.len();
-    Ok(counts)
-}
-
-#[derive(Default)]
-struct ItemCounts {
-    items: usize,
-    values: usize,
-}
-
-#[derive(Debug, PartialEq)]
-struct ItemRow {
-    content_id: Option<String>,
-    fields: BTreeMap<String, String>,
-    updated_at: String,
-}
-
-/// A field value as the engine keeps it (`github::real::field_text`): a date without its time.
-fn field_value(v: &Value) -> Option<String> {
-    let typename = v["__typename"].as_str()?;
-    let value = match typename {
-        "ProjectV2ItemFieldSingleSelectValue" => text(&v["name"]),
-        "ProjectV2ItemFieldIterationValue" => text(&v["title"]),
-        "ProjectV2ItemFieldTextValue" => text(&v["text"]),
-        "ProjectV2ItemFieldNumberValue" => number_text(v["number"].as_f64()?),
-        "ProjectV2ItemFieldDateValue" => text(&v["date"]).get(..10)?.to_string(),
-        _ => return None,
-    };
-    Some(value)
-}
-
-/// GraphQL gives every number as a float; REST gives `3` for a whole number.
-fn number_text(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e15 {
-        format!("{n:.0}")
-    } else {
-        n.to_string()
-    }
-}
-
-async fn compare_items(
-    site: &Site,
-    cache: &Connection,
-    project_id: &str,
-    diff: &mut Vec<String>,
-) -> Result<ItemCounts, Error> {
-    let nodes = all_nodes(
-        site,
-        ITEMS_QUERY,
-        json!({ "id": project_id }),
-        &["node", "items"],
-    )
-    .await?;
-    let mut counts = ItemCounts::default();
-    let mut site_items = BTreeMap::new();
-    for n in &nodes {
-        let mut fields = BTreeMap::new();
-        for v in n["fieldValues"]["nodes"].as_array().into_iter().flatten() {
-            let field = &v["field"];
-            let own = PROJECT_FIELD_TYPES.contains(&field["dataType"].as_str().unwrap_or_default());
-            // Title, assignees, labels and the like belong to the issue, not the Project.
-            if let (true, Some(value)) = (own, field_value(v)) {
-                fields.insert(text(&field["name"]), value);
-            }
-        }
-        counts.values += fields.len();
-        let draft = n["type"].as_str() == Some("DRAFT_ISSUE");
-        site_items.insert(
-            text(&n["id"]),
-            ItemRow {
-                content_id: n["content"]["id"]
-                    .as_str()
-                    .map(str::to_string)
-                    .filter(|_| !draft),
-                fields,
-                updated_at: text(&n["updatedAt"]),
-            },
-        );
-    }
-    counts.items = site_items.len();
-
-    let mut statement = cache.prepare(
-        "SELECT node_id, content_id, fields, updated_at FROM project_item WHERE project_id = ?1",
-    )?;
-    let rows = statement.query_map([project_id], |r| {
-        let fields: String = r.get(2)?;
-        Ok((
-            r.get::<_, String>(0)?,
-            ItemRow {
-                content_id: r.get(1)?,
-                fields: serde_json::from_str(&fields).unwrap_or_default(),
-                updated_at: r.get(3)?,
-            },
-        ))
-    })?;
-    let db_items: BTreeMap<String, ItemRow> = rows.collect::<Result<_, _>>()?;
-    compare_maps("Project item", &site_items, &db_items, diff);
     Ok(counts)
 }
 

@@ -11,16 +11,10 @@ pub(crate) mod notifications;
 mod planning;
 #[cfg(test)]
 mod planning_tests;
-pub(crate) mod project_items;
-mod project_workflows;
 pub(crate) mod prs;
 pub(crate) mod releases;
 mod scheduler;
 
-#[cfg(test)]
-pub(crate) use scheduler::FOCUSED_MS;
-#[cfg(test)]
-pub(crate) use scheduler::PROJECT_WORKFLOWS_FOCUSED_MS;
 pub use scheduler::{Attention, InitialPhase, InitialRead, InitialReadListener};
 pub(crate) use scheduler::{Scheduler, Scope};
 

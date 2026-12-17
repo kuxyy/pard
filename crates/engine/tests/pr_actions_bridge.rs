@@ -144,7 +144,6 @@ async fn setup() -> (Engine, Arc<FakeGithub>, Arc<FakeClock>, TempDir) {
     engine
         .set_sources(Sources {
             repos: vec![repo()],
-            projects: vec![],
         })
         .await
         .unwrap();

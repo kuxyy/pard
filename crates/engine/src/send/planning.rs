@@ -429,9 +429,9 @@ fn load_issues(
     if !new_ids.is_empty() {
         let created = overlay::created_issues(&parsed);
         for id in new_ids {
-            let (mut issue, _) = created
+            let mut issue = created
                 .iter()
-                .find(|(issue, _)| issue.node_id == id)
+                .find(|issue| issue.node_id == id)
                 .cloned()
                 .ok_or_else(|| ActionError::UnknownIssue(id.clone()))?;
             let waiting = parsed.iter().any(|(entry, m)| {

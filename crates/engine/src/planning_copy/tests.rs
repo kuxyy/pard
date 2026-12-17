@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 
+use super::project::ProjectField;
 use super::{Choices, CopyError, FieldPick, Reason};
 use crate::clock::{FakeClock, Timestamp};
 use crate::github::fake::planning::default_statuses;
@@ -14,7 +15,7 @@ use crate::github::{
     CopyItem, CopyItemKind, CopyValue, CopyableProject, CopyableProjects, FakeGithub, GithubError,
     Usage,
 };
-use crate::model::{IssueState, ProjectField, RemoteIssue, RepoRef};
+use crate::model::{IssueState, RemoteIssue, RepoRef};
 use crate::planning::{IssueStatus, PlanningField, PlanningOption, RepoPlanning, StatusCategory};
 use crate::releases::RepoMilestone;
 use crate::{Attention, Config, Deps, Engine, Sources};
@@ -152,10 +153,7 @@ async fn world(issues: u64) -> World {
     github.put_project_to_copy(project_info(false), fields(), items);
     let engine = open_engine(&dir, &github, &clock);
     engine
-        .set_sources(Sources {
-            repos: vec![app()],
-            projects: vec![],
-        })
+        .set_sources(Sources { repos: vec![app()] })
         .await
         .unwrap();
     let first = engine.advance(Attention::Focused).await;
@@ -645,10 +643,7 @@ async fn a_closed_issue_never_moves_and_an_open_one_is_never_closed() {
     );
     let engine = open_engine(&dir, &github, &clock);
     engine
-        .set_sources(Sources {
-            repos: vec![app()],
-            projects: vec![],
-        })
+        .set_sources(Sources { repos: vec![app()] })
         .await
         .unwrap();
     engine.advance(Attention::Focused).await;

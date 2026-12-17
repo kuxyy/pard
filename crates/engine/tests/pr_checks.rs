@@ -127,7 +127,6 @@ async fn engine_with(
     engine
         .set_sources(Sources {
             repos: chosen.to_vec(),
-            projects: vec![],
         })
         .await
         .unwrap();
@@ -238,7 +237,6 @@ async fn prs_of_a_removed_repository_are_not_read_again() {
     engine
         .set_sources(Sources {
             repos: vec![chosen[0].clone()],
-            projects: vec![],
         })
         .await
         .unwrap();

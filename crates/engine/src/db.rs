@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 23;
+const CACHE_SCHEMA_VERSION: i64 = 24;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -36,46 +36,6 @@ CREATE TABLE repo_planning (
     repo TEXT PRIMARY KEY,
     definition TEXT NOT NULL
 ) STRICT;
-
--- A Project whose fields were read, with its title, its linked repositories (a JSON array of
--- {owner, name}), its built-in workflows (a JSON array of {name, enabled, updated_at}), its
--- readme and short description (NULL when empty) and its views (a JSON array, GitHub's order). A row
--- here means `project_field` holds every one of its own fields.
-CREATE TABLE project (
-    id TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    repositories TEXT NOT NULL DEFAULT '[]',
-    workflows TEXT NOT NULL DEFAULT '[]',
-    url TEXT NOT NULL DEFAULT '',
-    readme TEXT,
-    short_description TEXT,
-    views TEXT NOT NULL DEFAULT '[]'
-) STRICT;
-
--- A Project's own fields in the Project's order (`position`). `options` and `iterations` are
--- JSON arrays in the Project's order.
-CREATE TABLE project_field (
-    project_id TEXT NOT NULL,
-    position INTEGER NOT NULL,
-    field_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    data_type TEXT NOT NULL
-        CHECK (data_type IN ('single_select', 'iteration', 'text', 'number', 'date')),
-    options TEXT NOT NULL,
-    iterations TEXT NOT NULL,
-    PRIMARY KEY (project_id, position)
-) STRICT;
-
-CREATE TABLE project_item (
-    node_id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
-    content_id TEXT,
-    fields TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-) STRICT;
-
--- By Project, and an issue's item in a Project (`item_of_issue`, auto-add).
-CREATE INDEX project_item_by_project ON project_item (project_id, content_id);
 
 -- Sub-issues and dependencies. `kind` is 'sub_issue' (to is a sub-issue of from) or
 -- 'blocked_by' (from is blocked by to).
@@ -965,26 +925,6 @@ mod tests {
         assert_eq!(count, 0);
     }
 
-    /// Review finding 7: an issue's item in a Project (`replica::item_of_issue`, auto-add's
-    /// lookups) is found through an index, not by scanning the Project's items.
-    #[test]
-    fn an_issues_item_in_a_project_is_found_by_index() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(dir.path()).unwrap();
-        let plan: String = storage
-            .cache
-            .call(|c| {
-                c.query_row(
-                    "EXPLAIN QUERY PLAN SELECT node_id FROM project_item
-                     WHERE project_id = 'P' AND content_id = 'I_1'",
-                    [],
-                    |r| r.get(3),
-                )
-            })
-            .unwrap();
-        assert!(plan.contains("project_id=? AND content_id=?"), "{plan}");
-    }
-
     #[test]
     fn cache_with_another_schema_version_is_rebuilt() {
         let dir = tempfile::tempdir().unwrap();
@@ -1006,6 +946,42 @@ mod tests {
             )
             .unwrap();
         assert_eq!(markers, 0, "the old cache must be gone");
+        assert_eq!(user_version(&conn).unwrap(), CACHE_SCHEMA_VERSION);
+    }
+
+    /// GitHub Projects leave the product (ADR-0012): a cache of the version before still holds
+    /// their tables and their read cursors, so it is rebuilt, and read again, without them.
+    #[test]
+    fn a_cache_from_before_the_removal_of_projects_is_rebuilt_without_their_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.db");
+        {
+            let conn = open_cache(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE project (id TEXT PRIMARY KEY) STRICT;
+                 CREATE TABLE project_field (field_id TEXT PRIMARY KEY) STRICT;
+                 CREATE TABLE project_item (node_id TEXT PRIMARY KEY) STRICT;
+                 INSERT INTO read_cursor (reader, scope) VALUES ('project_items', 'P');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", CACHE_SCHEMA_VERSION - 1)
+                .unwrap();
+        }
+
+        let conn = open_cache(&path).unwrap();
+
+        let left: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema
+                 WHERE name IN ('project', 'project_field', 'project_item')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let cursors: i64 = conn
+            .query_row("SELECT count(*) FROM read_cursor", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((left, cursors), (0, 0));
         assert_eq!(user_version(&conn).unwrap(), CACHE_SCHEMA_VERSION);
     }
 

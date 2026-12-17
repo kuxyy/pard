@@ -84,7 +84,6 @@ async fn setup() -> (Engine, Arc<FakeGithub>, Arc<FakeClock>, tempfile::TempDir)
     engine
         .set_sources(Sources {
             repos: vec![repo()],
-            projects: vec![],
         })
         .await
         .unwrap();
@@ -783,13 +782,7 @@ async fn simulated_day_10_repos_with_prs_and_checks_stays_under_30_percent() {
     )
     .unwrap();
     engine.viewer().await.unwrap();
-    engine
-        .set_sources(Sources {
-            repos,
-            projects: vec![],
-        })
-        .await
-        .unwrap();
+    engine.set_sources(Sources { repos }).await.unwrap();
     engine.set_known_agents(vec!["codex-bot".into()]).await;
 
     let day_end = START.0 + 24 * 60 * 60_000;
