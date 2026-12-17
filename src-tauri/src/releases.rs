@@ -419,6 +419,9 @@ pub struct LocalReleaseDraftView {
     pub prerelease: bool,
     pub base_tag: Option<String>,
     pub milestone_id: Option<String>,
+    /// When pard last kept it; the engine sets it, so what a save carries here is ignored.
+    #[serde(default)]
+    pub saved_at: String,
 }
 
 impl From<LocalReleaseDraft> for LocalReleaseDraftView {
@@ -433,6 +436,7 @@ impl From<LocalReleaseDraft> for LocalReleaseDraftView {
             prerelease: d.prerelease,
             base_tag: d.base_tag,
             milestone_id: d.milestone_id,
+            saved_at: d.saved_at,
         }
     }
 }
@@ -535,18 +539,17 @@ pub(crate) async fn get_release_notes(
     Ok(state.engine.release_notes().map(Into::into))
 }
 
-/// Loads an unsent local release draft from `state.db`.
+/// Every local release draft of `repo`, the last one typed in first.
 #[tauri::command]
-pub(crate) async fn local_release_draft(
+pub(crate) async fn local_release_drafts(
     state: State<'_, App>,
     repo: String,
-    draft_id: String,
-) -> Result<Option<LocalReleaseDraftView>, String> {
+) -> Result<Vec<LocalReleaseDraftView>, String> {
     let repo = parse_repo(&repo)?;
     state
         .engine
-        .local_release_draft(&repo, &draft_id)
-        .map(|opt| opt.map(Into::into))
+        .local_release_drafts(&repo)
+        .map(|drafts| drafts.into_iter().map(Into::into).collect())
         .map_err(|e| e.to_string())
 }
 
@@ -559,7 +562,7 @@ pub(crate) async fn save_local_release_draft(
     let repo = parse_repo(&draft.repo)?;
     state
         .engine
-        .save_local_release_draft(&LocalReleaseDraft {
+        .save_local_release_draft(LocalReleaseDraft {
             draft_id: draft.draft_id,
             repo,
             tag_name: draft.tag_name,
@@ -569,6 +572,7 @@ pub(crate) async fn save_local_release_draft(
             prerelease: draft.prerelease,
             base_tag: draft.base_tag,
             milestone_id: draft.milestone_id,
+            saved_at: draft.saved_at,
         })
         .map_err(|e| e.to_string())
 }

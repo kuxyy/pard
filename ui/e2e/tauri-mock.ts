@@ -58,7 +58,7 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   request_release_notes: null,
   cancel_release_notes: null,
   get_release_notes: null,
-  local_release_draft: null,
+  local_release_drafts: [],
   save_local_release_draft: null,
   create_release_draft: null,
   edit_release_draft: true,

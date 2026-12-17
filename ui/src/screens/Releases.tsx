@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   commands,
   events,
+  type LocalReleaseDraftView_Serialize,
   type ReleaseComparisonView_Serialize,
   type ReleaseNotesStateView_Serialize,
 } from "../ipc/bindings.ts";
@@ -16,17 +17,23 @@ import {
   type Release,
   type Store,
 } from "../store/store.ts";
+import { DialogShell } from "./DialogShell.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { shortDate } from "./issue-list.ts";
 import {
+  blankDraft,
   buildReleaseRows,
+  canDiscard,
   comparisonKey,
   defaultBaseRelease,
   diffDraftFields,
+  differs,
+  draftFromKept,
   draftFromMilestone,
   draftFromRelease,
   draftFromTag,
-  nextTemporaryReleaseId,
+  draftRowKey,
+  onlyInPard,
   publishTarget,
   releaseBadge,
   releaseRowIndex,
@@ -38,6 +45,7 @@ import {
   type ReleaseTarget,
 } from "./releases.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { useReleaseDrafts } from "./use-release-drafts.ts";
 import { chips, pressed } from "../shortcuts/registry.ts";
 
 interface Props {
@@ -47,18 +55,30 @@ interface Props {
   focus?: ReleaseFocus | null;
   /** A dialog over the page holds the keys. */
   keysOff: boolean;
+  /** Whether this page has a dialog open, which takes the app's keys. */
+  onDialog: (open: boolean) => void;
 }
 
-export function Releases({ repos, store, focus = null, keysOff }: Props) {
+export function Releases({ repos, store, focus = null, keysOff, onDialog }: Props) {
   const [selectedRepo, setSelectedRepo] = useState<string>(focus?.repo ?? repos[0] ?? "");
   const activeRepo = repos.includes(selectedRepo) ? selectedRepo : (repos[0] ?? "");
 
   const releases = useMemo(() => releasesOfRepo(store, activeRepo), [store, activeRepo]);
   const tags = useMemo(() => tagsOfRepo(store, activeRepo), [store, activeRepo]);
   const milestones = useMemo(() => milestonesOfRepo(store, activeRepo), [store, activeRepo]);
-  const rows = useMemo(() => buildReleaseRows(releases, tags, activeRepo), [releases, tags, activeRepo]);
+  const { drafts: kept, keep, discard, problem: persistError, forgetProblem } = useReleaseDrafts(activeRepo);
+  const rows = useMemo(() => buildReleaseRows(releases, tags, activeRepo, kept), [releases, tags, activeRepo, kept]);
 
-  const [focusedIndex, setFocusedIndex] = useState(0);
+  // The selected row, by key: a draft that comes or goes above it does not move the selection. Its
+  // place in the list counts only once the row itself is gone.
+  const [selection, setSelection] = useState<{ key: string | null; index: number }>({ key: null, index: 0 });
+  const found = rows.findIndex((row) => row.key === selection.key);
+  const clampedIndex = found >= 0 ? found : Math.max(0, Math.min(selection.index, rows.length - 1));
+  const selectedRow: ReleaseListRow | null = rows[clampedIndex] ?? null;
+  const select = (index: number) => setSelection({ key: rows[index]?.key ?? null, index });
+  // Composer / editor state.
+  const [form, setForm] = useState<DraftFormState | null>(null);
+  const composing = form !== null;
   // An Inbox row opened a release: its repository, then its row, once that row is in the list.
   const [pendingFocus, setPendingFocus] = useState<ReleaseFocus | null>(focus);
   const [lastFocus, setLastFocus] = useState(focus);
@@ -69,23 +89,16 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
   }
   const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (lastFocus === null) return;
+    if (lastFocus === null || composing) return;
     listRef.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')?.focus();
-  }, [lastFocus, focusedIndex]);
-  const clampedIndex = rows.length === 0 ? 0 : Math.min(focusedIndex, rows.length - 1);
-  const selectedRow: ReleaseListRow | null = rows[clampedIndex] ?? null;
+  }, [lastFocus, clampedIndex, composing]);
 
   // Explicit previous tag override for comparison (`undefined` = default base, `""` = none / first release).
   const [baseOverride, setBaseOverride] = useState<string | undefined>(undefined);
   // The comparison with the selection it was asked for: one asked for another selection is never shown.
   const [comparison, setComparison] = useState<{ key: string; view: ReleaseComparisonView_Serialize } | null>(null);
 
-  // Composer / editor state.
-  const [form, setForm] = useState<DraftFormState | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  // An edit `state.db` did not keep: it is still in the form, but would not survive a restart.
-  const [persistError, setPersistError] = useState<string | null>(null);
-  const saveSeqRef = useRef(0);
   const [notesState, setNotesState] = useState<ReleaseNotesStateView_Serialize | null>(null);
   const [previewDismissed, setPreviewDismissed] = useState(false);
   const focusedRow = pendingFocus !== null && pendingFocus.repo === activeRepo
@@ -93,46 +106,56 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
     : -1;
   if (pendingFocus !== null && focusedRow >= 0) {
     setPendingFocus(null);
-    setFocusedIndex(focusedRow);
+    select(focusedRow);
     setForm(null);
     setBaseOverride(undefined);
   }
 
-  const draftCounterRef = useRef(1);
   const notesCounterRef = useRef(1);
   const activeNotesIdRef = useRef<string | null>(null);
 
   // When a local draft takes GitHub's real node_id, follow it seamlessly in the open editor.
   useEvent(events.releaseCreatedEvent, (ev) => {
-    setForm((current) =>
-      current !== null && current.releaseId === ev.temporary_id
-        ? { ...current, releaseId: ev.node_id }
-        : current,
-    );
+    if (form === null || form.draftId !== ev.temporary_id) return;
+    const followed = { ...form, draftId: ev.node_id, releaseId: ev.node_id };
+    setForm(followed);
+    const sent = store.releases.get(ev.temporary_id);
+    if (sent !== undefined && !differs(sent, form)) return;
+    // Typed since the send. The engine moved what it had to the new id; an edit that reached it
+    // after that is still under the old one.
+    keep(followed);
+    void discard(ev.temporary_id).catch(() => {});
   });
+
+  const unsentDraft = selectedRow?.kind === "unsent" ? selectedRow.draft : null;
+  // The draft the comparison is of: the one being edited, or the selected one GitHub does not have.
+  const shownForm = useMemo(
+    () => form ?? (unsentDraft === null ? null : draftFromKept(unsentDraft, null, releases, milestones)),
+    [form, unsentDraft, releases, milestones],
+  );
 
   // Resolve target OID and base release for the currently selected row (or active draft).
   const targetInfo = useMemo(() => {
-    if (form !== null) {
-      const matchedTag = tags.find((t) => t.name === form.tagName) ?? null;
-      const targetOid = matchedTag?.commit_oid ?? form.targetCommitish.trim();
+    if (shownForm !== null) {
+      const matchedTag = tags.find((t) => t.name === shownForm.tagName) ?? null;
+      const targetOid = matchedTag?.commit_oid ?? shownForm.targetCommitish.trim();
       const baseRel =
-        form.previousTag !== null
-          ? releases.find((r) => r.tag_name === form.previousTag) ?? null
-          : defaultBaseRelease(releases, activeRepo, form.releaseId, form.tagName || null, null);
-      const baseTagName = form.previousTag ?? baseRel?.tag_name ?? null;
+        shownForm.previousTag !== null
+          ? releases.find((r) => r.tag_name === shownForm.previousTag) ?? null
+          : defaultBaseRelease(releases, activeRepo, shownForm.releaseId, shownForm.tagName || null, null);
+      const baseTagName = shownForm.previousTag ?? baseRel?.tag_name ?? null;
       const baseOid = baseTagName ? (tags.find((t) => t.name === baseTagName)?.commit_oid ?? null) : null;
       return {
-        targetRef: form.tagName || form.targetCommitish || "draft",
+        targetRef: shownForm.tagName || shownForm.targetCommitish || "draft",
         targetOid,
         baseTag: baseTagName,
         baseReleaseId: baseRel?.node_id ?? null,
         baseOid,
-        milestoneId: form.milestoneId,
-        milestoneNumber: form.milestoneNumber,
+        milestoneId: shownForm.milestoneId,
+        milestoneNumber: shownForm.milestoneNumber,
       };
     }
-    if (selectedRow === null) return null;
+    if (selectedRow === null || selectedRow.kind === "unsent") return null;
     if (selectedRow.kind === "tag") {
       const baseRel =
         baseOverride === ""
@@ -171,7 +194,7 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
       milestoneId: null,
       milestoneNumber: null,
     };
-  }, [form, selectedRow, tags, releases, activeRepo, baseOverride]);
+  }, [shownForm, selectedRow, tags, releases, activeRepo, baseOverride]);
 
   const selectionKey =
     activeRepo && targetInfo && targetInfo.targetOid
@@ -247,6 +270,27 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
     }
   });
 
+  const openForm = useCallback(
+    (next: DraftFormState) => {
+      activeNotesIdRef.current = null;
+      setNotesState(null);
+      setPreviewDismissed(false);
+      setFormError(null);
+      forgetProblem();
+      setForm(next);
+    },
+    [forgetProblem],
+  );
+
+  /** Closes the composer on its draft's row, when it has one: what was typed is already kept. */
+  const closeForm = useCallback(() => {
+    if (form === null) return;
+    const own = rows.find((row) => row.key === draftRowKey(form.draftId));
+    if (own !== undefined) setSelection({ key: own.key, index: rows.indexOf(own) });
+    setForm(null);
+    setFormError(null);
+  }, [form, rows]);
+
   const openNewFromTag = useCallback(() => {
     if (!activeRepo) return;
     const tag =
@@ -255,69 +299,26 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
         : selectedRow?.kind === "release" && selectedRow.tag !== null
           ? selectedRow.tag
           : (tags[0] ?? null);
-    activeNotesIdRef.current = null;
-    setNotesState(null);
-    setPreviewDismissed(false);
-    setFormError(null);
-    setPersistError(null);
-    if (tag !== null) {
-      setForm(draftFromTag(activeRepo, tag, releases));
-    } else {
-      const base = defaultBaseRelease(releases, activeRepo, null, null, null);
-      setForm({
-        releaseId: null,
-        repo: activeRepo,
-        startKind: "tag",
-        tagName: "",
-        targetCommitish: "",
-        name: "",
-        body: "",
-        prerelease: false,
-        previousTag: base?.tag_name ?? null,
-        milestoneId: null,
-        milestoneNumber: null,
-      });
-    }
-  }, [activeRepo, selectedRow, tags, releases]);
+    openForm(tag !== null ? draftFromTag(activeRepo, tag, releases) : blankDraft(activeRepo, "tag", releases));
+  }, [activeRepo, selectedRow, tags, releases, openForm]);
 
   const openNewFromMilestone = useCallback(() => {
     if (!activeRepo) return;
     const ms = milestones[0] ?? null;
-    activeNotesIdRef.current = null;
-    setNotesState(null);
-    setPreviewDismissed(false);
-    setFormError(null);
-    setPersistError(null);
-    if (ms !== null) {
-      setForm(draftFromMilestone(activeRepo, ms, releases));
-    } else {
-      const base = defaultBaseRelease(releases, activeRepo, null, null, null);
-      setForm({
-        releaseId: null,
-        repo: activeRepo,
-        startKind: "milestone",
-        tagName: "",
-        targetCommitish: "",
-        name: "",
-        body: "",
-        prerelease: false,
-        previousTag: base?.tag_name ?? null,
-        milestoneId: null,
-        milestoneNumber: null,
-      });
-    }
-  }, [activeRepo, milestones, releases]);
+    openForm(ms !== null ? draftFromMilestone(activeRepo, ms, releases) : blankDraft(activeRepo, "milestone", releases));
+  }, [activeRepo, milestones, releases, openForm]);
 
   const openEditRelease = useCallback(
     (release: Release) => {
-      activeNotesIdRef.current = null;
-      setNotesState(null);
-      setPreviewDismissed(false);
-      setFormError(null);
-      setPersistError(null);
-      setForm(draftFromRelease(release, releases));
+      const typed = kept.find((draft) => draft.draft_id === release.node_id);
+      openForm(typed === undefined ? draftFromRelease(release, releases) : draftFromKept(typed, release, releases, milestones));
     },
-    [releases],
+    [kept, releases, milestones, openForm],
+  );
+
+  const openUnsent = useCallback(
+    (draft: LocalReleaseDraftView_Serialize) => openForm(draftFromKept(draft, null, releases, milestones)),
+    [releases, milestones, openForm],
   );
 
   const updateForm = (patch: Partial<DraftFormState>, selectionChanged = false) => {
@@ -330,29 +331,7 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
       setNotesState(null);
       void commands.cancelReleaseNotes(null).catch(() => {});
     }
-    // Persist unsent edits to state.db across restart or refusal. The latest save decides: a
-    // refused one says so, as the edit would not survive a restart.
-    const seq = ++saveSeqRef.current;
-    void commands
-        .saveLocalReleaseDraft({
-          draft_id: next.releaseId ?? "composer",
-          repo: next.repo,
-          tag_name: next.tagName,
-          target_commitish: next.targetCommitish,
-          name: next.name,
-          body: next.body,
-          prerelease: next.prerelease,
-          base_tag: next.previousTag,
-          milestone_id: next.milestoneId,
-        })
-        .then(
-          () => {
-            if (seq === saveSeqRef.current) setPersistError(null);
-          },
-          (e: unknown) => {
-            if (seq === saveSeqRef.current) setPersistError(problemText(e));
-          },
-        );
+    keep(next);
   };
 
   const handleGenerateNotes = useCallback(() => {
@@ -400,7 +379,7 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
     void commands.cancelReleaseNotes(null).catch(() => {});
   };
 
-  const handleSaveDraft = async () => {
+  const handleSendDraft = async () => {
     if (form === null) return;
     const validation = validateDraftForm(form);
     if (validation !== null) {
@@ -409,18 +388,23 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
     }
     setFormError(null);
     if (form.releaseId === null) {
-      const tempId = nextTemporaryReleaseId(draftCounterRef.current++);
+      const tagName = form.tagName.trim();
+      const targetCommitish = form.targetCommitish.trim();
+      const name = form.name.trim() || tagName;
       try {
-        await commands.createReleaseDraft(
-          tempId,
-          form.repo,
-          form.tagName.trim(),
-          form.targetCommitish.trim(),
-          form.name.trim() || form.tagName.trim(),
-          form.body,
-          form.prerelease,
+        await commands.createReleaseDraft(form.draftId, form.repo, tagName, targetCommitish, name, form.body, form.prerelease);
+        // The form says what was sent, except in a field typed in meanwhile.
+        setForm((current) =>
+          current?.draftId !== form.draftId
+            ? current
+            : {
+                ...current,
+                releaseId: form.draftId,
+                tagName: current.tagName === form.tagName ? tagName : current.tagName,
+                targetCommitish: current.targetCommitish === form.targetCommitish ? targetCommitish : current.targetCommitish,
+                name: current.name === form.name ? name : current.name,
+              },
         );
-        setForm((current) => (current ? { ...current, releaseId: tempId } : null));
       } catch (e: unknown) {
         setFormError(problemText(e));
       }
@@ -474,6 +458,25 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
     }
   };
 
+  // The draft whose text the person is asked to let go of, by id.
+  const [discarding, setDiscarding] = useState<string | null>(null);
+  const asking = discarding !== null;
+  useEffect(() => {
+    onDialog(asking);
+    return () => onDialog(false);
+  }, [asking, onDialog]);
+  const confirmDiscard = async (draftId: string) => {
+    setDiscarding(null);
+    setFormError(null);
+    try {
+      await discard(draftId);
+      forgetProblem();
+      setForm((current) => (current?.draftId === draftId ? null : current));
+    } catch (e: unknown) {
+      setFormError(problemText(e));
+    }
+  };
+
   // Keyboard shortcuts on the Releases screen (never fire while typing in a field).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -486,8 +489,7 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
         }
         if (form !== null) {
           e.preventDefault();
-          setForm(null);
-          setFormError(null);
+          closeForm();
           return;
         }
         return;
@@ -496,14 +498,16 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
       if (pressed(e, "row.down")) {
         if (rows.length > 0) {
           e.preventDefault();
-          setFocusedIndex((i) => Math.min(rows.length - 1, i + 1));
+          const next = Math.min(rows.length - 1, clampedIndex + 1);
+          setSelection({ key: rows[next]?.key ?? null, index: next });
           setBaseOverride(undefined);
           setFormError(null);
         }
       } else if (pressed(e, "row.up")) {
         if (rows.length > 0) {
           e.preventDefault();
-          setFocusedIndex((i) => Math.max(0, i - 1));
+          const next = Math.max(0, clampedIndex - 1);
+          setSelection({ key: rows[next]?.key ?? null, index: next });
           setBaseOverride(undefined);
           setFormError(null);
         }
@@ -516,6 +520,9 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
       } else if (pressed(e, "releases.edit") && selectedRow?.kind === "release" && selectedRow.release.draft) {
         e.preventDefault();
         openEditRelease(selectedRow.release);
+      } else if (pressed(e, "releases.edit") && selectedRow?.kind === "unsent") {
+        e.preventDefault();
+        openUnsent(selectedRow.draft);
       } else if (pressed(e, "releases.notes") && form !== null) {
         e.preventDefault();
         handleGenerateNotes();
@@ -525,18 +532,25 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [
     keysOff,
-    rows.length,
+    rows,
+    clampedIndex,
     selectedRow,
     form,
+    closeForm,
     notesState,
     previewDismissed,
     openNewFromTag,
     openNewFromMilestone,
     openEditRelease,
+    openUnsent,
     handleGenerateNotes,
   ]);
 
   const activeDraftRelease = form?.releaseId ? (store.releases.get(form.releaseId) ?? null) : null;
+  // The composer says something GitHub does not have and is not being sent.
+  const formUnsent = form !== null && (form.releaseId === null || (activeDraftRelease !== null && differs(activeDraftRelease, form)));
+  const formKept = formUnsent && kept.some((draft) => draft.draft_id === form.draftId);
+  const formDiscardable = activeDraftRelease === null ? formKept : canDiscard(activeDraftRelease, formKept);
   // Esc dismisses an open notes preview before it closes the composer; its key chip follows.
   const previewOpen = notesState !== null && !previewDismissed;
   const now = new Date();
@@ -564,7 +578,7 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
               value={activeRepo}
               onChange={(value) => {
                 setSelectedRepo(value);
-                setFocusedIndex(0);
+                setSelection({ key: null, index: 0 });
                 setForm(null);
                 setBaseOverride(undefined);
               }}
@@ -594,7 +608,40 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
         {rows.length > 0 && (
         <div className="releases-list" role="listbox" aria-label="Releases and tags" ref={listRef}>
           {rows.map((row, index) => {
-              const active = index === clampedIndex && form === null;
+              const active = form === null ? index === clampedIndex : row.key === draftRowKey(form.draftId);
+              if (row.kind === "unsent") {
+                return (
+                  <button
+                    key={row.key}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    className={active ? "release-row hoverable active" : "release-row hoverable"}
+                    onClick={() => {
+                      // Already being edited: the form has the last letters, the list may not yet.
+                      if (form?.draftId === row.draft.draft_id) return;
+                      select(index);
+                      setBaseOverride(undefined);
+                      openUnsent(row.draft);
+                    }}
+                  >
+                    <div className="release-row-head">
+                      <Tooltip label={row.draft.name || undefined} truncated>
+                        {(trigger) => (
+                          <span className="release-row-title" {...trigger}>
+                            {row.draft.name || row.draft.tag_name || "Untitled draft"}
+                          </span>
+                        )}
+                      </Tooltip>
+                      <UnsentBadge />
+                    </div>
+                    <div className="release-row-meta">
+                      <TagName tag={row.draft.tag_name} />
+                      <span>{shortDate(row.draft.saved_at, now)}</span>
+                    </div>
+                  </button>
+                );
+              }
               if (row.kind === "tag") {
                 return (
                   <button
@@ -604,7 +651,7 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
                     aria-selected={active}
                     className={active ? "release-row hoverable active" : "release-row hoverable"}
                     onClick={() => {
-                      setFocusedIndex(index);
+                      select(index);
                       setForm(null);
                       setBaseOverride(undefined);
                     }}
@@ -632,7 +679,7 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
                   aria-selected={active}
                   className={active ? "release-row hoverable active" : "release-row hoverable"}
                   onClick={() => {
-                    setFocusedIndex(index);
+                    select(index);
                     setForm(null);
                     setBaseOverride(undefined);
                   }}
@@ -656,6 +703,7 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
                         </span>
                       )}
                     </Tooltip>
+                    {row.unsentChanges && <span>Unsent changes</span>}
                   </div>
                 </button>
               );
@@ -671,6 +719,7 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
                 <h3 className="release-section-title">
                   {form.releaseId === null ? "New release draft" : "Edit release draft"}
                 </h3>
+                {form.releaseId === null && <UnsentBadge />}
                 {activeDraftRelease && (
                   <span className={`pill dotted release-badge ${releaseBadge(activeDraftRelease).tone}`}>
                     <span className="pill-text">{releaseBadge(activeDraftRelease).label}</span>
@@ -928,15 +977,17 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
                   </Tooltip>
                 </div>
                 <div className="release-header-actions">
+                  {formKept && persistError === null && <span className="release-row-meta">Saved in pard, not on GitHub</span>}
+                  {formDiscardable && <DiscardButton draftId={form.draftId} onAsk={setDiscarding} />}
                   <Tooltip label={previewOpen ? undefined : "Close"} keys={chips("dialog.cancel")}>
                     {(trigger) => (
-                      <button type="button" className="button tertiary" onClick={() => setForm(null)} {...trigger}>
+                      <button type="button" className="button tertiary" onClick={closeForm} {...trigger}>
                         Close
                       </button>
                     )}
                   </Tooltip>
-                  <button type="button" className="button primary" onClick={() => void handleSaveDraft()}>
-                    {form.releaseId === null ? "Create draft" : "Save draft"}
+                  <button type="button" className="button primary" onClick={() => void handleSendDraft()}>
+                    Send draft to remote
                   </button>
                   {activeDraftRelease !== null && activeDraftRelease.draft && (
                     <button
@@ -945,6 +996,8 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
                       disabled={
                         activeDraftRelease.write?.state === "Conflict" ||
                         activeDraftRelease.write?.state === "Publishing" ||
+                        // Publishing would leave out what was typed and not sent.
+                        formUnsent ||
                         publishInfo(activeDraftRelease).moved !== null
                       }
                       onClick={() => void handlePublish(activeDraftRelease)}
@@ -957,7 +1010,38 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
             </div>
           ) : selectedRow !== null ? (
             <div className="release-section">
-              {selectedRow.kind === "release" ? (
+              {selectedRow.kind === "unsent" ? (
+                <>
+                  <div className="release-actions-row">
+                    <div>
+                      <h3 className="release-title">
+                        {selectedRow.draft.name || selectedRow.draft.tag_name || "Untitled draft"}
+                      </h3>
+                      <div className="release-row-meta">
+                        <TagName tag={selectedRow.draft.tag_name} />
+                        <span className="branch">{selectedRow.draft.target_commitish}</span>
+                      </div>
+                    </div>
+                    <div className="release-header-actions">
+                      <UnsentBadge />
+                      <DiscardButton draftId={selectedRow.draft.draft_id} onAsk={setDiscarding} />
+                      <Tooltip label="Edit draft" keys={chips("releases.edit")}>
+                        {(trigger) => (
+                          <button type="button" className="button primary" onClick={() => openUnsent(selectedRow.draft)} {...trigger}>
+                            Edit draft
+                          </button>
+                        )}
+                      </Tooltip>
+                    </div>
+                  </div>
+                  {formError !== null && (
+                    <div className="release-alert danger" role="alert">
+                      {formError}
+                    </div>
+                  )}
+                  {selectedRow.draft.body && <pre className="release-text">{selectedRow.draft.body}</pre>}
+                </>
+              ) : selectedRow.kind === "release" ? (
                 <>
                   <div className="release-actions-row">
                     <div>
@@ -975,6 +1059,9 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
                       </span>
                       {selectedRow.release.draft && (
                         <>
+                          {canDiscard(selectedRow.release, selectedRow.unsentChanges) && (
+                            <DiscardButton draftId={selectedRow.release.node_id} onAsk={setDiscarding} />
+                          )}
                           <Tooltip label="Edit draft" keys={chips("releases.edit")}>
                             {(trigger) => (
                               <button
@@ -993,6 +1080,7 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
                             disabled={
                               selectedRow.release.write?.state === "Conflict" ||
                               selectedRow.release.write?.state === "Publishing" ||
+                              selectedRow.unsentChanges ||
                               publishInfo(selectedRow.release).moved !== null
                             }
                             onClick={() => void handlePublish(selectedRow.release)}
@@ -1014,6 +1102,11 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
                       }
                     >
                       {releaseBadge(selectedRow.release).detail}
+                    </div>
+                  )}
+                  {selectedRow.unsentChanges && (
+                    <div className="release-alert" role="status">
+                      This draft has changes saved in pard that GitHub does not have. Edit it to send them.
                     </div>
                   )}
                   {selectedRow.release.draft && (
@@ -1039,7 +1132,7 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
                   <button
                     type="button"
                     className="button primary"
-                    onClick={() => setForm(draftFromTag(activeRepo, selectedRow.tag, releases))}
+                    onClick={() => openForm(draftFromTag(activeRepo, selectedRow.tag, releases))}
                   >
                     Create draft from tag
                   </button>
@@ -1069,7 +1162,7 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
                   Target: <strong className="branch">{targetInfo.targetRef}</strong>
                   {targetInfo.targetOid ? ` (${targetInfo.targetOid.slice(0, 7)})` : ""}
                 </span>
-                {form === null && (
+                {shownForm === null && (
                   <Select
                     aria-label="Compare base tag"
                     className="release-select"
@@ -1168,7 +1261,56 @@ export function Releases({ repos, store, focus = null, keysOff }: Props) {
           )}
         </div>
       </div>
+      {discarding !== null && (
+        <ConfirmDiscardDraft
+          draftId={discarding}
+          onDiscard={() => void confirmDiscard(discarding)}
+          onCancel={() => setDiscarding(null)}
+        />
+      )}
     </section>
+  );
+}
+
+function UnsentBadge() {
+  return (
+    <span className="pill dotted release-badge unsent">
+      <span className="pill-text">Not sent to GitHub</span>
+    </span>
+  );
+}
+
+/** Discards the whole draft when only pard has it, or only what was typed over the one on GitHub. */
+function DiscardButton({ draftId, onAsk }: { draftId: string; onAsk: (draftId: string) => void }) {
+  return (
+    <button type="button" className="button tertiary" onClick={() => onAsk(draftId)}>
+      {onlyInPard(draftId) ? "Discard" : "Discard changes"}
+    </button>
+  );
+}
+
+/** Discard asks first, and says what is lost. The focus starts on Cancel; `Esc` keeps it too. */
+function ConfirmDiscardDraft({ draftId, onDiscard, onCancel }: { draftId: string; onDiscard: () => void; onCancel: () => void }) {
+  const cancel = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => cancel.current?.focus(), []);
+  const question = onlyInPard(draftId) ? "Discard this draft?" : "Discard your changes?";
+  return (
+    <DialogShell className="confirm-discard" role="alertdialog" label={question} onCancel={onCancel}>
+      <span>
+        {question} {onlyInPard(draftId) ? "Only pard has it, so its text is lost." : "The draft on GitHub stays as it is."}
+      </span>
+      <span className="spacer" />
+      <Tooltip label="Cancel" keys={chips("dialog.cancel")}>
+        {(trigger) => (
+          <button ref={cancel} type="button" className="button tertiary" onClick={onCancel} {...trigger}>
+            Cancel
+          </button>
+        )}
+      </Tooltip>
+      <button type="button" className="button secondary danger" onClick={onDiscard}>
+        Discard
+      </button>
+    </DialogShell>
   );
 }
 

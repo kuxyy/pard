@@ -1258,7 +1258,7 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             releases::request_release_notes,
             releases::cancel_release_notes,
             releases::get_release_notes,
-            releases::local_release_draft,
+            releases::local_release_drafts,
             releases::save_local_release_draft,
             releases::create_release_draft,
             releases::edit_release_draft,
