@@ -40,8 +40,7 @@ interface Props {
  * Picks the repositories to sync (ADR-0012 decision 6). Nothing is checked by default, so the
  * views are not flooded; what is already chosen starts checked. The repositories sit under their
  * owner: the user's own first, then the organizations by name. Up/Down move, Space toggles, Enter
- * saves, `/` searches and Esc goes back (or leaves the search). Saving keeps the GitHub Projects
- * the sources already had, which the engine still reads, without showing them.
+ * saves, `/` searches and Esc goes back (or leaves the search).
  */
 export function Sources({ initial, viewer, pardProjects, onSaved, onBack }: Props) {
   const [load, setLoad] = useState<Load>({ name: "loading" });
@@ -94,7 +93,7 @@ export function Sources({ initial, viewer, pardProjects, onSaved, onBack }: Prop
 
   const save = async () => {
     if (saving && saving.problem === null) return;
-    const sources = toSourcesView(chosen, initial.projects);
+    const sources = toSourcesView(chosen);
     setSaving({ problem: null });
     try {
       await commands.setSources(sources);

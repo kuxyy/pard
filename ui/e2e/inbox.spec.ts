@@ -30,8 +30,8 @@ async function openInbox(page: Page, rows: unknown[] = ROWS, more: Record<string
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
     snapshot: { ...EMPTY_SNAPSHOT, issues: [issueView(1, "Fix the sync loop")], inbox: rows, ...more },
@@ -180,8 +180,8 @@ test("Enter on a draft release alert opens Releases on that release, in its repo
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard", "kuxyy/other"], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: ["kuxyy/pard", "kuxyy/other"] },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
     snapshot: {
@@ -306,8 +306,8 @@ test("Enter on a check alert opens the PR on its checks; on a run alert, the run
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
     snapshot: {

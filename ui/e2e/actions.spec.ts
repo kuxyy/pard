@@ -158,7 +158,7 @@ async function start(
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
-    sources: { repos: [REPO], projects: [] },
+    sources: { repos: [REPO] },
     snapshot: {
       ...EMPTY_SNAPSHOT,
       issues: [issueView(1, "First issue")],

@@ -299,7 +299,7 @@ export function Main({
     // The refused issue was open in the detail: the detail shows the one made from it.
     if (replacedOpen) onOpenIssue(key);
     commands
-      .createIssue(id, draft.repo, title, draft.body, draft.planning, draft.labels, null, replaces).then(
+      .createIssue(id, draft.repo, title, draft.body, draft.planning, draft.labels, replaces).then(
       () => engineHasIt(),
       (e: unknown) => {
         engineHasIt();

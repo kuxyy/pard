@@ -19,8 +19,8 @@ async function open(page: Page, chosen: string[], projects: ReturnType<typeof pa
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: chosen, projects: [{ id: "PVT_kept", title: "Kept" }] },
-    available_sources: { repos: REPOS, projects: [] },
+    sources: { repos: chosen },
+    available_sources: { repos: REPOS },
     set_sources: null,
     snapshot: { ...EMPTY_SNAPSHOT, pard_projects: projects },
     fetch: EMPTY_SNAPSHOT,
@@ -63,20 +63,20 @@ test("the focused list marks its current row and draws no ring around the whole 
   await expect(page.locator(".source-row.active")).toHaveCSS("background-color", await tokenRgb(page, "--bg-selected"));
 });
 
-test("saving sends the repositories and keeps the GitHub Projects it never shows", async ({ page }) => {
+test("saving sends the chosen repositories", async ({ page }) => {
   await open(page, []);
   await page.keyboard.press("Space");
   await page.keyboard.press("Enter");
   const [call] = await calls(page, "set_sources");
-  expect(call?.args).toEqual({ sources: { repos: ["kuxyy/pard"], projects: [{ id: "PVT_kept", title: "Kept" }] } });
+  expect(call?.args).toEqual({ sources: { repos: ["kuxyy/pard"] } });
 });
 
 test("an account with nothing to offer is not told its search failed", async ({ page }) => {
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: [], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: [] },
+    available_sources: { repos: [] },
     snapshot: EMPTY_SNAPSHOT,
     fetch: EMPTY_SNAPSHOT,
   });

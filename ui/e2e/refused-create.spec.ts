@@ -22,9 +22,6 @@ const AS_MADE = {
   repo: "kuxyy/pard",
   title: "Crash on start",
   body: "Steps",
-  project_id: null,
-  status_option_id: null,
-  priority_option_id: null,
   planning: { status: "In progress", priority: "P1", effort: "M", milestone: "v1" },
   labels: ["bug"],
   reason: REASON,
@@ -41,8 +38,8 @@ function start(page: Page) {
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
     snapshot: SNAPSHOT,
@@ -109,7 +106,6 @@ test("Enter on a refused new issue opens the form with what it was made with and
     body: "Steps",
     planning: { status: "In progress", priority: "P1", effort: "M", milestone: "v1" },
     labels: ["bug"],
-    project: null,
     replaces: "new-refused",
   });
   expect(await calls(page, "discard_issue")).toEqual([]);

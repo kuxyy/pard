@@ -11,9 +11,8 @@ async function start(page: Page, given: Record<string, unknown> = {}) {
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [] },
-    available_sources: { repos: [], projects: [] },
-    refresh_project_workflows: null,
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
     snapshot: {
       ...EMPTY_SNAPSHOT,
       issues: [todoView(1, "First issue"), todoView(2, "Second issue")],
@@ -351,11 +350,11 @@ test("the first setup of the sources has the whole window, without the sidebar",
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: [], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: [] },
+    available_sources: { repos: [] },
   });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
   await expect(sidebar(page)).toHaveCount(0);
-  await answer(page, "available_sources", { repos: [], projects: [] });
+  await answer(page, "available_sources", { repos: [] });
 });

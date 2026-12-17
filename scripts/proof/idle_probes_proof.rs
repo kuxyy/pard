@@ -1,13 +1,10 @@
 //! Live GitHub API proof for Issue #31: remaining idle Reader optimizations.
 //!
-//! Proves four open questions against the real GitHub API using `pard`'s OAuth
+//! Proves three open questions (A, C and D; B, the Project layout ETag, left with GitHub Projects) against the real GitHub API using `pard`'s OAuth
 //! device-flow token (never printed, never written to disk):
 //!
 //!   A. `list_run_jobs`: does `GET /repos/{o}/{r}/actions/runs/{id}/attempts/{n}/jobs`
 //!      return an `ETag` and answer `304 Not Modified` at `+0` REST cost?
-//!   B. `Project layout refresh`: do `GET /users/{login}/projectsV2/{n}` and
-//!      `GET /users/{login}/projectsV2/{n}/fields` return `304` (+0) when idle, and do
-//!      field creation, single-select option edits, and workflow deletion move their `ETag`?
 //!   C. `links`:
 //!      1. What `rateLimit { cost }` does GitHub charge for 10 repositories aliased in one
 //!         GraphQL query with right-sized `issues(first: N)` (N = 5, 10, 20, 50)?
@@ -33,7 +30,7 @@ const GRAPHQL: &str = "https://api.github.com/graphql";
 const DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
 const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
-const SCOPES: &str = "repo project read:org notifications";
+const SCOPES: &str = "repo read:org notifications";
 const USER_AGENT: &str = "pard-idle-probes-proof";
 
 type Error = Box<dyn std::error::Error>;
@@ -233,233 +230,6 @@ async fn proof_a_run_jobs_etag(client: &Client) -> Result<(), Error> {
     Ok(())
 }
 
-async fn proof_b_project_layout_etag(client: &Client) -> Result<(), Error> {
-    println!("\n=== Proof B: Project layout refresh ETag sensitivity ===");
-    let (viewer_val, _) = client
-        .graphql("query { viewer { id login } }", json!({}))
-        .await?;
-    let owner_id = viewer_val["data"]["viewer"]["id"]
-        .as_str()
-        .ok_or("missing viewer.id")?
-        .to_string();
-    let login = viewer_val["data"]["viewer"]["login"]
-        .as_str()
-        .ok_or("missing viewer.login")?
-        .to_string();
-
-    let (created, _) = client
-        .graphql(
-            "mutation($ownerId: ID!, $title: String!) {
-               createProjectV2(input: { ownerId: $ownerId, title: $title }) {
-                 projectV2 {
-                   id
-                   number
-                   fields(first: 20) {
-                     nodes {
-                       ... on ProjectV2SingleSelectField {
-                         id
-                         name
-                         options { id name color description }
-                       }
-                     }
-                   }
-                   workflows(first: 20) { nodes { id name enabled } }
-                 }
-               }
-             }",
-            json!({
-                "ownerId": owner_id,
-                "title": "pard idle probe proof (delete me)"
-            }),
-        )
-        .await?;
-    let proj = &created["data"]["createProjectV2"]["projectV2"];
-    let project_id = proj["id"].as_str().ok_or("missing project id")?.to_string();
-    let project_number = proj["number"].as_u64().ok_or("missing project number")?;
-    println!("  Created throwaway Project #{project_number} ({project_id})");
-
-    let run_checks = async {
-        let proj_path = format!("users/{login}/projectsV2/{project_number}");
-        let fields_path = format!("users/{login}/projectsV2/{project_number}/fields");
-
-        // Warm probes
-        let p1 = client.rest_get(&proj_path, None).await?;
-        let mut proj_etag = header_str(&p1.headers, "etag");
-        let f1 = client.rest_get(&fields_path, None).await?;
-        let mut fields_etag = header_str(&f1.headers, "etag");
-        println!(
-            "  Initial: project status={} etag={:?} | fields status={} etag={:?}",
-            p1.status, proj_etag, f1.status, fields_etag
-        );
-
-        // Idle conditional check
-        let u0 = client.core_used().await?;
-        let p_idle = client.rest_get(&proj_path, proj_etag.as_deref()).await?;
-        let f_idle = client.rest_get(&fields_path, fields_etag.as_deref()).await?;
-        let u1 = client.core_used().await?;
-        println!(
-            "  Idle conditional: project={}, fields={}, core.used delta=+{}",
-            p_idle.status,
-            f_idle.status,
-            u1.saturating_sub(u0)
-        );
-
-        // 1. Create a new field
-        let (new_field, _) = client
-            .graphql(
-                "mutation($pid: ID!) {
-                   createProjectV2Field(input: {
-                     projectId: $pid,
-                     dataType: SINGLE_SELECT,
-                     name: \"ProofField\",
-                     singleSelectOptions: [
-                       { name: \"OptA\", color: BLUE, description: \"\" }
-                     ]
-                   }) {
-                     projectV2Field {
-                       ... on ProjectV2SingleSelectField {
-                         id
-                         options { id name color description }
-                       }
-                     }
-                   }
-                 }",
-                json!({ "pid": project_id }),
-            )
-            .await?;
-        let field_id = new_field["data"]["createProjectV2Field"]["projectV2Field"]["id"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
-        let opt_a_id = new_field["data"]["createProjectV2Field"]["projectV2Field"]["options"][0]["id"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let p_after_create = client.rest_get(&proj_path, proj_etag.as_deref()).await?;
-        let f_after_create = client.rest_get(&fields_path, fields_etag.as_deref()).await?;
-        println!(
-            "  After createProjectV2Field: project={} (moved={}), fields={} (moved={})",
-            p_after_create.status,
-            p_after_create.status == 200,
-            f_after_create.status,
-            f_after_create.status == 200,
-        );
-        if p_after_create.status == 200 {
-            proj_etag = header_str(&p_after_create.headers, "etag");
-        }
-        if f_after_create.status == 200 {
-            fields_etag = header_str(&f_after_create.headers, "etag");
-        }
-
-        // 2. Edit a field option
-        let _ = client
-            .graphql(
-                "mutation($fid: ID!, $oid: String!) {
-                   updateProjectV2Field(input: {
-                     fieldId: $fid,
-                     name: \"ProofField\",
-                     singleSelectOptions: [
-                       { id: $oid, name: \"OptA\", color: BLUE, description: \"\" },
-                       { name: \"OptB\", color: GREEN, description: \"\" }
-                     ]
-                   }) {
-                     projectV2Field { ... on ProjectV2SingleSelectField { id } }
-                   }
-                 }",
-                json!({ "fid": field_id, "oid": opt_a_id }),
-            )
-            .await?;
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let p_after_opt = client.rest_get(&proj_path, proj_etag.as_deref()).await?;
-        let f_after_opt = client.rest_get(&fields_path, fields_etag.as_deref()).await?;
-        println!(
-            "  After updateProjectV2Field (add option): project={} (moved={}), fields={} (moved={})",
-            p_after_opt.status,
-            p_after_opt.status == 200,
-            f_after_opt.status,
-            f_after_opt.status == 200,
-        );
-        if p_after_opt.status == 200 {
-            proj_etag = header_str(&p_after_opt.headers, "etag");
-        }
-        if f_after_opt.status == 200 {
-            fields_etag = header_str(&f_after_opt.headers, "etag");
-        }
-
-        // 3. Rename the Project title
-        let _ = client
-            .graphql(
-                "mutation($pid: ID!) {
-                   updateProjectV2(input: {
-                     projectId: $pid,
-                     title: \"pard idle probe proof renamed (delete me)\"
-                   }) {
-                     projectV2 { id title }
-                   }
-                 }",
-                json!({ "pid": project_id }),
-            )
-            .await?;
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let p_after_title = client.rest_get(&proj_path, proj_etag.as_deref()).await?;
-        let f_after_title = client.rest_get(&fields_path, fields_etag.as_deref()).await?;
-        println!(
-            "  After updateProjectV2 (rename title): project={} (moved={}), fields={} (moved={})",
-            p_after_title.status,
-            p_after_title.status == 200,
-            f_after_title.status,
-            f_after_title.status == 200,
-        );
-        if p_after_title.status == 200 {
-            proj_etag = header_str(&p_after_title.headers, "etag");
-        }
-        if f_after_title.status == 200 {
-            fields_etag = header_str(&f_after_title.headers, "etag");
-        }
-
-        // 4. Delete a workflow on the throwaway Project
-        if let Some(wf_id) = proj["workflows"]["nodes"]
-            .as_array()
-            .and_then(|a| a.first())
-            .and_then(|w| w["id"].as_str())
-        {
-            let _ = client
-                .graphql(
-                    "mutation($wid: ID!) { deleteProjectV2Workflow(input: { workflowId: $wid }) { clientMutationId } }",
-                    json!({ "wid": wf_id }),
-                )
-                .await?;
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            let p_after_wf = client.rest_get(&proj_path, proj_etag.as_deref()).await?;
-            let f_after_wf = client.rest_get(&fields_path, fields_etag.as_deref()).await?;
-            println!(
-                "  After deleteProjectV2Workflow: project={} (moved={}), fields={} (moved={})",
-                p_after_wf.status,
-                p_after_wf.status == 200,
-                f_after_wf.status,
-                f_after_wf.status == 200,
-            );
-        }
-
-        Ok::<(), Error>(())
-    }
-    .await;
-
-    // Always clean up throwaway Project.
-    let del = client
-        .graphql(
-            "mutation($pid: ID!) { deleteProjectV2(input: { projectId: $pid }) { projectV2 { id } } }",
-            json!({ "pid": project_id }),
-        )
-        .await;
-    match del {
-        Ok(_) => println!("  Deleted throwaway Project #{project_number}."),
-        Err(e) => println!("  WARNING: failed to delete throwaway Project #{project_number}: {e}"),
-    }
-    run_checks
-}
-
 async fn proof_c_links_cost_and_events(client: &Client) -> Result<(), Error> {
     println!("\n=== Proof C: links aliased GraphQL cost & /issues/events ETag ===");
     // C1: Aliased small-`first` GraphQL cost across 10 repos in one query
@@ -618,16 +388,9 @@ async fn proof_d_large_list_empty_page_etag(client: &Client) -> Result<(), Error
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
-    let title_only = std::env::args().any(|a| a == "--title-only");
     let token = sign_in_device_flow().await?;
     let client = Client::new(token)?;
-    if title_only {
-        proof_b_project_layout_etag(&client).await?;
-        println!("\nTitle/Project ETag proof finished.");
-        return Ok(());
-    }
     proof_a_run_jobs_etag(&client).await?;
-    proof_b_project_layout_etag(&client).await?;
     proof_c_links_cost_and_events(&client).await?;
     proof_d_large_list_empty_page_etag(&client).await?;
     println!("\nAll Issue #31 live API proofs finished.");

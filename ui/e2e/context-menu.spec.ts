@@ -20,8 +20,8 @@ async function open(page: Page, snapshot: object = SNAPSHOT) {
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
-    sources: { repos: ["kuxyy/pard", "acme/web"], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: ["kuxyy/pard", "acme/web"] },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
     snapshot,

@@ -45,7 +45,7 @@ function row(key: string, time: string, extra: Partial<InboxItem> = {}): InboxIt
 }
 
 const store = (rows: InboxItem[], issues = [issue(1)]) =>
-  loadStore({ issues, project_items: [], projects: [], comments: [], inbox: rows });
+  loadStore({ issues, comments: [], inbox: rows });
 
 test("rows come newest first, then by key", () => {
   const s = store([
@@ -117,8 +117,6 @@ test("opening follows the typed target; a missing destination says why", () => {
 test("a PR alert opens the PR, a check alert its checks, a run alert the run at its attempt", () => {
   const s = loadStore({
     issues: [],
-    project_items: [],
-    projects: [],
     comments: [],
     pull_requests: [{ node_id: "PR_7", repo: "kuxyy/pard", number: 7 } as unknown as PullRequest],
     actions_runs: [{ id: "77", repo: "kuxyy/pard", attempt: 3 } as unknown as ActionsRun],
@@ -185,7 +183,7 @@ test("a release target opens that release; a release the store lacks says why", 
     html_url: "",
     write: null,
   };
-  const s = loadStore({ issues: [], project_items: [], projects: [], comments: [], releases: [draft] });
+  const s = loadStore({ issues: [], comments: [], releases: [draft] });
   const releaseTarget = (releaseId: string): InboxItem["target"] => ({
     kind: "Release",
     repo: "kuxyy/pard",
@@ -221,8 +219,6 @@ test("a fetched Inbox row replaces its copy and an absent one is dropped", () =>
   const s = store([row("1", "2026-12-09T12:00:00Z"), row("2", "2026-12-09T11:00:00Z")]);
   const after = applyFetched(s, "Inbox", ["1", "2"], {
     issues: [],
-    project_items: [],
-    projects: [],
     comments: [],
     inbox: [row("1", "2026-12-09T13:00:00Z", { title: "Updated" })],
   });
@@ -291,8 +287,6 @@ function pr(number: number, extra: Partial<PullRequest> = {}): PullRequest {
 const withSubjects = (rows: InboxItem[], prs: PullRequest[], runs: ActionsRun[] = []) =>
   loadStore({
     issues: [{ ...issue(1), state: "Closed", assignees: [{ login: "ana", avatar_url: "" }] }],
-    project_items: [],
-    projects: [],
     comments: [],
     inbox: rows,
     pull_requests: prs,

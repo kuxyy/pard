@@ -27,8 +27,6 @@ function issue(number: number, title = `Issue ${number}`): Issue {
 
 const SNAPSHOT: Snapshot = { pull_requests: [],
   issues: [issue(1), issue(2), issue(3)],
-  project_items: [],
-  projects: [],
   comments: [],
 };
 
@@ -47,26 +45,26 @@ test("loading holds exactly the snapshot, in its order", () => {
 
 test("a fetched issue replaces the old copy in place and leaves the rest alone", () => {
   const before = loadStore(SNAPSHOT);
-  const after = applyFetched(before, "Issues", ["I_2"], { issues: [issue(2, "Renamed")], project_items: [], projects: [], comments: [], pull_requests: [] });
+  const after = applyFetched(before, "Issues", ["I_2"], { issues: [issue(2, "Renamed")], comments: [], pull_requests: [] });
   assert.deepEqual(titles(allIssues(after)), ["Issue 1", "Renamed", "Issue 3"]);
   assert.equal(issueByKey(after, "kuxyy/pard#2")?.title, "Renamed", "the key index follows the patch");
   assert.equal(issueById(before, "I_2")?.title, "Issue 2", "the old store is not changed");
 });
 
 test("a fetched id the store did not have is inserted", () => {
-  const after = applyFetched(loadStore(SNAPSHOT), "Issues", ["I_4"], { issues: [issue(4)], project_items: [], projects: [], comments: [], pull_requests: [] });
+  const after = applyFetched(loadStore(SNAPSHOT), "Issues", ["I_4"], { issues: [issue(4)], comments: [], pull_requests: [] });
   assert.deepEqual(titles(allIssues(after)), ["Issue 1", "Issue 2", "Issue 3", "Issue 4"]);
 });
 
 test("an id the fetch left out is dropped", () => {
   const store = loadStore(SNAPSHOT);
-  const issues = applyFetched(store, "Issues", ["I_1", "I_3"], { issues: [issue(3)], project_items: [], projects: [], comments: [], pull_requests: [] });
+  const issues = applyFetched(store, "Issues", ["I_1", "I_3"], { issues: [issue(3)], comments: [], pull_requests: [] });
   assert.deepEqual(titles(allIssues(issues)), ["Issue 2", "Issue 3"]);
 });
 
 test("changed links fetch the issue again", () => {
   const linked = { ...issue(1), sub_issues: ["I_2"] };
-  const after = applyFetched(loadStore(SNAPSHOT), "Links", ["I_1"], { issues: [linked], project_items: [], projects: [], comments: [], pull_requests: [] });
+  const after = applyFetched(loadStore(SNAPSHOT), "Links", ["I_1"], { issues: [linked], comments: [], pull_requests: [] });
   assert.deepEqual(issueById(after, "I_1")?.sub_issues, ["I_2"]);
 });
 
@@ -113,7 +111,7 @@ test("a change heard before the snapshot arrived is fetched after it", async () 
   await settle();
   assert.deepEqual(engine.pending.map((p) => p.what), ["Issues I_2"]);
 
-  (await asked(engine)).resolve({ issues: [issue(2, "Renamed")], project_items: [], projects: [], comments: [], pull_requests: [] });
+  (await asked(engine)).resolve({ issues: [issue(2, "Renamed")], comments: [], pull_requests: [] });
   await changing;
   const last = states.at(-1);
   assert.ok(last);
@@ -131,10 +129,10 @@ test("fetches serialize in the order the changes came", async () => {
   const second = sync.changed("Issues", ["I_1"]);
   await settle();
   assert.equal(engine.pending.length, 1, "the second waits for the first");
-  (await asked(engine)).resolve({ issues: [issue(1, "First")], project_items: [], projects: [], comments: [], pull_requests: [] });
+  (await asked(engine)).resolve({ issues: [issue(1, "First")], comments: [], pull_requests: [] });
   await first;
   await settle();
-  (await asked(engine)).resolve({ issues: [issue(1, "Second")], project_items: [], projects: [], comments: [], pull_requests: [] });
+  (await asked(engine)).resolve({ issues: [issue(1, "Second")], comments: [], pull_requests: [] });
   await second;
   assert.equal(state && issueById(state.store, "I_1")?.title, "Second");
 });
@@ -154,7 +152,7 @@ test("a failed fetch is reported and the next change still applies", async () =>
 
   const next = sync.changed("Issues", ["I_3"]);
   await settle();
-  (await asked(engine)).resolve({ issues: [issue(3, "Fixed")], project_items: [], projects: [], comments: [], pull_requests: [] });
+  (await asked(engine)).resolve({ issues: [issue(3, "Fixed")], comments: [], pull_requests: [] });
   await next;
   assert.equal(state?.problem, null);
   assert.equal(state && issueById(state.store, "I_3")?.title, "Fixed");
@@ -189,8 +187,6 @@ test("a fetched comment is edited in place, a new one joins its issue and a miss
   const before = loadStore({ ...SNAPSHOT, comments: [comment(1, 1, 10), comment(2, 1, 20), comment(3, 2, 30)] });
   const after = applyFetched(before, "Comments", ["IC_1", "IC_3", "IC_4"], { pull_requests: [],
     issues: [],
-    project_items: [],
-    projects: [],
     comments: [comment(1, 1, 10, { body: "Edited", updated_at: "2026-12-09T05:00:00Z" }), comment(4, 1, 15)],
   });
   assert.deepEqual(bodies(after, "kuxyy/pard#1"), ["Edited", "Comment 4", "Comment 2"], "by when each was written");
@@ -198,7 +194,7 @@ test("a fetched comment is edited in place, a new one joins its issue and a miss
   assert.deepEqual(bodies(before, "kuxyy/pard#1"), ["Comment 1", "Comment 2"], "the old store is not changed");
   assert.equal(after.issues, before.issues, "issues are left alone");
   // Issues leave the comments alone.
-  assert.equal(applyFetched(after, "Issues", ["I_1"], { issues: [issue(1)], project_items: [], projects: [], comments: [], pull_requests: [] }).comments, after.comments);
+  assert.equal(applyFetched(after, "Issues", ["I_1"], { issues: [issue(1)], comments: [], pull_requests: [] }).comments, after.comments);
 });
 
 test("an edit shows at once, and once the engine holds it the engine's copy replaces it", async () => {
@@ -217,7 +213,7 @@ test("an edit shows at once, and once the engine holds it the engine's copy repl
   engineHasIt();
   const changing = sync.changed("Issues", ["I_2"]);
 
-  (await asked(engine)).resolve({ issues: [issue(2, "From the engine")], project_items: [], projects: [], comments: [], pull_requests: [] });
+  (await asked(engine)).resolve({ issues: [issue(2, "From the engine")], comments: [], pull_requests: [] });
   await changing;
   const last = states.at(-1)?.store ?? EMPTY_STORE;
   assert.equal(issueById(last, "I_2")?.title, "From the engine");
@@ -232,7 +228,7 @@ const setStatus = (title: string) => (s: ReturnType<typeof loadStore>) => {
   return { ...s, issues };
 };
 const statusOf = (state: StoreState | undefined) => state?.store.issues.get("I_1")?.title;
-const itemsAnswer = (title: string): Snapshot => ({ issues: [issue(1, title)], project_items: [], projects: [], comments: [], pull_requests: [] });
+const itemsAnswer = (title: string): Snapshot => ({ issues: [issue(1, title)], comments: [], pull_requests: [] });
 
 test("a fetch asked before an edit does not take the edit back", async () => {
   const engine = fakeEngine();
@@ -275,16 +271,16 @@ test("a fetch asked after an edit but before the engine took it keeps the edit t
 test("a new issue has a temporary key, and keys follow it once GitHub gives it a number", () => {
   const draft = fixtureIssue(0, { node_id: "new-1", title: "Crash" });
   assert.equal(issueKey(draft), "kuxyy/pard#new-1");
-  const before = loadStore({ issues: [issue(1), draft], project_items: [], projects: [], comments: [], pull_requests: [] });
+  const before = loadStore({ issues: [issue(1), draft], comments: [], pull_requests: [] });
   const renamed = new Map<string, string>();
   assert.equal(followKey(before, "kuxyy/pard#new-1", renamed), "kuxyy/pard#new-1");
   assert.equal(followKey(before, "kuxyy/pard#1", renamed), "kuxyy/pard#1");
 
   // GitHub answered with I_7; the store has it once its fetch arrived.
   renamed.set("new-1", "I_7");
-  const between = loadStore({ issues: [issue(1)], project_items: [], projects: [], comments: [], pull_requests: [] });
+  const between = loadStore({ issues: [issue(1)], comments: [], pull_requests: [] });
   assert.equal(followKey(between, "kuxyy/pard#new-1", renamed), "kuxyy/pard#new-1", "waits for the fetch");
-  const after = loadStore({ issues: [issue(1), issue(7, "Crash")], project_items: [], projects: [], comments: [], pull_requests: [] });
+  const after = loadStore({ issues: [issue(1), issue(7, "Crash")], comments: [], pull_requests: [] });
   assert.equal(followKey(after, "kuxyy/pard#new-1", renamed), "kuxyy/pard#7");
 
   assert.equal(followKey(after, "kuxyy/pard#new-2", renamed), undefined, "a refused one that left");
@@ -340,7 +336,7 @@ test("a failed initial load recovers on retry and stop suppresses queued fetches
   const second = sync.changed("Issues", ["I_2"]);
   const q = await asked(engine);
   sync.stop();
-  q.resolve({ issues: [issue(1, "Late")], project_items: [], projects: [], comments: [], pull_requests: [] });
+  q.resolve({ issues: [issue(1, "Late")], comments: [], pull_requests: [] });
   await Promise.all([first, second]);
   assert.equal(engine.pending.length, 0, "queued fetch suppressed after stop");
   assert.equal(issueById(states.at(-1)?.store ?? EMPTY_STORE, "I_1")?.title, "Issue 1", "no publish after stop");

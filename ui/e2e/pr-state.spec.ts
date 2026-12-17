@@ -134,7 +134,7 @@ test("a click on the chip opens the pull request without selecting or opening th
 
 test("a click on a failed pull request's chip opens it on its checks, from the card too", async ({ page }) => {
   const pr = prView(7, { group: "ChecksFailed", check_rollup: "failure", closing_issue_ids: ["I_1"] });
-  await openBoard(page, { projects: [], issues: [issueView(1, "Fix the loop")], pull_requests: [pr] }, {
+  await openBoard(page, { issues: [issueView(1, "Fix the loop")], pull_requests: [pr] }, {
     pr_detail: { ...pr, summary: pr, body: "", reviews: [], comments: [], timeline: [], files: [], checks: [], load_states: {} },
   });
   await card(page, keyOf(1)).locator(".pr-state-chip").click();
@@ -182,7 +182,6 @@ test("on a narrow window the card keeps the chip whole and the labels give way",
   await page.setViewportSize({ width: 800, height: 800 });
   const pr = prView(1, { group: "ChangesRequested", review_decision: "changes_requested", closing_issue_ids: ["I_1"] });
   await openBoard(page, {
-    projects: [],
     issues: [
       {
         ...issueView(1, "A card with long labels"),
@@ -228,7 +227,7 @@ test("a live update from running to ready changes the chip in place", async ({ p
   await chip.evaluate((el) => el.setAttribute("data-marker", "same"));
   const running = STATES.findIndex((s) => s.group === "ChecksRunning") + 1;
   const ready = prView(running, { group: "ReadyToMerge", closing_issue_ids: [`I_${running}`], title: "Fix Checks running" });
-  await answer(page, "fetch", { issues: [], project_items: [], projects: [], comments: [], pull_requests: [ready] });
+  await answer(page, "fetch", { issues: [], comments: [], pull_requests: [ready] });
   await emit(page, "changed", { entity: "PullRequests", ids: [`PR_${running}`] });
   await expect(chip).toHaveText("Ready to merge");
   await expect(chip).toHaveAttribute("data-marker", "same");

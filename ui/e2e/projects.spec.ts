@@ -40,8 +40,8 @@ async function start(page: Page, projects: Project[], extra: Record<string, unkn
   await mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos, projects: [] },
-    available_sources: { repos: repos.map((full_name) => ({ full_name, private: false, archived: false })), projects: [] },
+    sources: { repos },
+    available_sources: { repos: repos.map((full_name) => ({ full_name, private: false, archived: false })) },
     set_sources: null,
     snapshot: { ...EMPTY_SNAPSHOT, issues: ISSUES, pard_projects: projects },
     fetch: { ...EMPTY_SNAPSHOT, pard_projects: projects },
@@ -564,7 +564,7 @@ test("an empty project and an empty Not in a project say so in plain words", asy
   const docs = pardProjectView("pp_docs", "Docs", ["acme/docs"]);
   await start(page, [BACKEND, docs], {
     snapshot: { ...EMPTY_SNAPSHOT, issues: [ISSUES[0], ISSUES[5]], pard_projects: [BACKEND, docs] },
-    sources: { repos: [...REPOS, "acme/empty"], projects: [] },
+    sources: { repos: [...REPOS, "acme/empty"] },
   });
   // Past the first read, an empty list is empty.
   await emit(page, "sync-status", { rest_requests: 1, graphql_points: 0, failures: [] });

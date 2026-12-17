@@ -44,7 +44,7 @@ test("only the texts that differ are sent, and nothing when none does", () => {
 });
 
 test("an edit and a close show at once, waiting for GitHub", () => {
-  const store = loadStore({ issues: [issue(1), issue(2)], project_items: [], projects: [], comments: [], pull_requests: [] });
+  const store = loadStore({ issues: [issue(1), issue(2)], comments: [], pull_requests: [] });
 
   const edited = withText(store, "I_1", { title: "Renamed", body: null });
   assert.equal(edited.issues.get("I_1")?.title, "Renamed");
@@ -73,9 +73,7 @@ test("bulkStatePlan closes when any eligible issue is open, reopens when all are
       issue(3, { state: "Open" }),
       issue(0, { node_id: "new-1", state: "Open" }),
     ],
-    project_items: [],
-    projects: [],
-  });
+    });
 
   // Mixed open + closed + new: closes only the open eligible ones (#1 and #3), skips new-1.
   const mixed = bulkStatePlan(s, ["kuxyy/pard#1", "kuxyy/pard#2", "kuxyy/pard#3", "kuxyy/pard#new-1"]);

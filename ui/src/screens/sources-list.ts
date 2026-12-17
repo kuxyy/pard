@@ -100,13 +100,12 @@ export function chosenKeys(sources: SourcesView): Set<string> {
 }
 
 /**
- * What Save sends. The GitHub Projects the sources already have stay as they are, unseen: the
- * engine still reads them until they are removed. A chosen repository the engine no longer offers
- * stays chosen: the picker only removes what the user unchecks.
+ * What Save sends. A chosen repository the engine no longer offers stays chosen: the picker only
+ * removes what the user unchecks.
  */
-export function toSourcesView(chosen: ReadonlySet<string>, kept: SourcesView["projects"] = []): SourcesView {
+export function toSourcesView(chosen: ReadonlySet<string>): SourcesView {
   const repos = [...chosen].filter((key) => key.startsWith("repo:")).map((key) => key.slice("repo:".length));
-  return { repos, projects: [...kept] };
+  return { repos };
 }
 
 /** Nothing to sync yet: no repository chosen. */

@@ -28,7 +28,6 @@ const AVAILABLE = {
     REPO("acme/open-source", false),
     REPO("acme/old-private", true, true),
   ],
-  projects: [],
 };
 const BACKEND = pardProjectView("pp_1", "Backend", ["acme/api"], "Rocket");
 
@@ -46,7 +45,7 @@ async function start(page: Page, sync: Sync, projects = [BACKEND], extra: Record
     app_info: APP_INFO,
     auth_state: true,
     viewer: "kuxyy",
-    sources: { repos: ["acme/api"], projects: [] },
+    sources: { repos: ["acme/api"] },
     available_sources: AVAILABLE,
     set_sources: null,
     snapshot: { ...EMPTY_SNAPSHOT, issues: [issueView(1)], pard_projects: projects, project_sync: sync },
@@ -202,7 +201,7 @@ test("Use one of mine offers only private repositories that are not archived, an
 });
 
 test("a long list gets a search that ignores case", async ({ page }) => {
-  const many = { repos: Array.from({ length: 12 }, (_, i) => REPO(`kuxyy/Repo-${i}`)), projects: [] };
+  const many = { repos: Array.from({ length: 12 }, (_, i) => REPO(`kuxyy/Repo-${i}`)) };
   await start(page, OFF, [BACKEND], { available_sources: many });
   await button(page).click();
   await dialog(page).getByRole("radio", { name: "Use one of mine" }).check();

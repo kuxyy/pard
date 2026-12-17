@@ -26,8 +26,8 @@ async function start(page: Page) {
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
-    sources: { repos: ["kuxyy/pard", "kuxyy/site", "acme/infra", "acme/docs"], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: ["kuxyy/pard", "kuxyy/site", "acme/infra", "acme/docs"] },
+    available_sources: { repos: [] },
     snapshot: SNAPSHOT,
     fetch: EMPTY_SNAPSHOT,
   });

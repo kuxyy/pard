@@ -30,7 +30,7 @@ function withSnapshot(page: Page, snapshot: unknown, repos: string[] = ["kuxyy/p
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos, projects: [] },
+    sources: { repos },
     available_sources: AVAILABLE,
     set_sources: null,
     sign_out: null,
@@ -340,7 +340,7 @@ test("an open issue removed by a changed event goes back to the list", async ({ 
   await expect(issues(page)).toBeVisible();
   await expect(issues(page).locator('[data-key="kuxyy/pard#1"]')).toHaveCount(0);
   // It stays closed when the issue comes back.
-  await answer(page, "fetch", { issues: [SMALL.issues[0]], project_items: [], projects: [] });
+  await answer(page, "fetch", { issues: [SMALL.issues[0]] });
   await emit(page, "changed", { entity: "Issues", ids: ["I_1"] });
   await expect(issues(page).locator('[data-key="kuxyy/pard#1"]')).toHaveCount(1);
   await expect(detail(page)).toHaveCount(0);
@@ -351,7 +351,7 @@ test("an open issue removed by a changed event goes back to the list", async ({ 
   await page.keyboard.press("k");
   await page.keyboard.press("Enter");
   await expect(detailOf(page, "kuxyy/pard#3")).toBeVisible();
-  await answer(page, "fetch", { issues: [{ ...SMALL.issues[2], title: "Sync status bar, again" }], project_items: [], projects: [] });
+  await answer(page, "fetch", { issues: [{ ...SMALL.issues[2], title: "Sync status bar, again" }] });
   await emit(page, "changed", { entity: "Issues", ids: ["I_3"] });
   await expect(detailOf(page, "kuxyy/pard#3").getByRole("heading", { level: 1 })).toHaveText("Sync status bar, again");
 });

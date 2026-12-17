@@ -85,12 +85,12 @@ function signedIn(page: Page, snapshot: Record<string, unknown>, extra: Record<s
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects: [] },
-    available_sources: { repos: [], projects: [] },
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
     set_sources: null,
     sign_out: null,
-    snapshot: { issues: [], project_items: [], projects: [], comments: [], ...snapshot },
-    fetch: { issues: [], project_items: [], projects: [], comments: [], pull_requests: [] },
+    snapshot: { issues: [], comments: [], ...snapshot },
+    fetch: { issues: [], comments: [], pull_requests: [] },
     ...extra,
   });
 }
@@ -304,7 +304,7 @@ test("a review GitHub refused opens again with its text", async ({ page }) => {
       },
     ],
   }));
-  await answer(page, "fetch", { issues: [], project_items: [], projects: [], comments: [], pull_requests: [pr] });
+  await answer(page, "fetch", { issues: [], comments: [], pull_requests: [pr] });
   await emit(page, "changed", { entity: "PullRequests", ids: ["PR_5"] });
   await expect(prDetail(page, 5).getByRole("alert")).toContainText("Review cannot be submitted by this user");
   await page.getByRole("button", { name: "Edit the refused review" }).click();
@@ -334,8 +334,6 @@ test("M merges after a question, then the branch delete has the focus and the li
 
   await answer(page, "fetch", {
     issues: [],
-    project_items: [],
-    projects: [],
     comments: [],
     pull_requests: [{ ...ready, state: "merged", group: null, merged_at: "2026-12-12T12:00:00Z" }],
   });
@@ -378,7 +376,7 @@ test("D makes a draft ready and back; back in the list the focus stays on that P
     { prId: "PR_3", isDraft: false },
   ]);
   const ready = prView(3, { title: "Tune the budget", author: ME, is_draft: false, group: "NeedsReview" });
-  await answer(page, "fetch", { issues: [], project_items: [], projects: [], comments: [], pull_requests: [ready] });
+  await answer(page, "fetch", { issues: [], comments: [], pull_requests: [ready] });
   await emit(page, "changed", { entity: "PullRequests", ids: ["PR_3"] });
   await expect(prDetail(page, 3).getByRole("button", { name: /Convert to draft/ })).toBeVisible();
 
@@ -398,8 +396,6 @@ test("D makes a draft ready and back; back in the list the focus stays on that P
 /** The PR list's `fetch` answer, with these PRs. */
 const prFetch = (...prs: Record<string, unknown>[]) => ({
   issues: [],
-  project_items: [],
-  projects: [],
   comments: [],
   pull_requests: prs,
 });
@@ -984,8 +980,6 @@ test("Add reviewer offers the repository's people and any typed login, and the r
   expect((await calls(page, "request_pr_reviewer")).map((c) => c.args)).toEqual([{ prId: "PR_67", reviewerLogin: "alex" }]);
   await answer(page, "fetch", {
     issues: [],
-    project_items: [],
-    projects: [],
     comments: [],
     pull_requests: [{ ...pr, requested_reviewers: [...pr.requested_reviewers, { login: "alex", avatar_url: "", is_team: false }] }],
   });
