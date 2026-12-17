@@ -902,3 +902,35 @@ async fn a_failed_write_leaves_the_stored_state_as_it_was() {
         before
     );
 }
+
+#[tokio::test]
+async fn a_storage_failure_is_reported_as_one_and_nothing_is_half_stored() {
+    let w = world().await;
+    create(&w.engine, "A");
+    w.engine
+        .storage
+        .state
+        .call(|c| c.execute_batch("DROP TABLE pard_project_source;"))
+        .unwrap();
+
+    let err = refused(
+        w.engine
+            .save_pard_project(draft("B", vec![whole("acme/api")])),
+    );
+    assert_eq!(err.code(), "storage");
+    assert!(
+        err.to_string()
+            .starts_with("pard could not store the project"),
+        "{err}"
+    );
+    assert_eq!(
+        rows(&w.engine).len(),
+        1,
+        "the failed create was rolled back"
+    );
+    assert!(
+        w.engine.snapshot().is_err(),
+        "reading a broken store fails, it does not lie"
+    );
+    assert!(w.engine.delete_pard_project("pp_1").is_ok());
+}
