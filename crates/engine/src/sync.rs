@@ -5,6 +5,8 @@
 
 pub(crate) mod budget;
 mod comments;
+#[cfg(test)]
+pub(crate) mod held_in_tests;
 pub(crate) mod issues;
 mod links;
 pub(crate) mod notifications;
@@ -27,6 +29,18 @@ use crate::replica::Changed;
 pub(crate) struct Read {
     pub(crate) changed: Changed,
     pub(crate) usage: Usage,
+}
+
+/// What a hub of on-demand reads (release comparisons and notes, Actions details) did in one
+/// `advance`, given what the Scheduler said was held (`Scheduler::holds`).
+#[derive(Debug, Default)]
+pub(crate) struct Fulfilled {
+    pub(crate) usage: Usage,
+    pub(crate) changed: Changed,
+    /// The limits a read of this hub hit, for `Scheduler::hold`: its demand was put back.
+    pub(crate) limited: budget::Holds,
+    /// When a demand left waiting can go: `advance` is due no later.
+    pub(crate) wake: Option<crate::clock::Timestamp>,
 }
 
 /// How far one read got, after each page it read. `pages_total` is known from GitHub's `Link`

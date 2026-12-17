@@ -1694,7 +1694,7 @@ async fn send_one(
         // Written before sending: after a crash, the lookup knows since when to look.
         *sent_at = Some(now.0);
         *lookups = 0;
-        write_queue::rewrite(&storage.state, id, to_payload(&mutation)?)?;
+        write_queue::set_payload(&storage.state, id, to_payload(&mutation)?)?;
     }
     let answer = call(github, &mutation).await;
     after_write(github, budget, now, sent);

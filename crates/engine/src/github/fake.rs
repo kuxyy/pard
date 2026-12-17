@@ -8,9 +8,9 @@ use super::{
     AvailablePage, AvailableRepo, BatchIssueMutation, BatchIssueResults, BoxFuture,
     COMMENTS_PER_PAGE, CommentEdit, CommentsPage, CommentsQuery, Conditional, CreatedIssueQuery,
     Github, GithubError, ISSUES_PER_PAGE, IssueAssigneeChange, IssueCommentsQuery, IssueEdit,
-    IssueLabelChange, IssuesPage, IssuesQuery, LINKS_PAGE_POINTS, LINKS_PER_PAGE, LinksBatch,
-    LinksBatchItem, LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewComment, NewIssue,
-    PostedComment, RateReading, RateResource, Usage, Viewer,
+    IssueLabelChange, IssuesPage, IssuesQuery, LinksBatch, LinksBatchItem, LinksPage,
+    MUTATION_POINTS, Metered, NewComment, NewIssue, PostedComment, RateReading, RateResource,
+    Usage, Viewer,
 };
 use super::{
     CopyAnswer, CopyQuery, CopyableProjects, FileQuery, FileRead, FileWrite, FileWritten,
@@ -259,11 +259,6 @@ impl FakeGithub {
             .insert(pr_id.to_string(), head_oid.to_string());
     }
 
-    /// Recorded `rerun_failed_actions_jobs` calls `(repo, run_id)`.
-    pub fn rerun_actions_calls(&self) -> Vec<(RepoRef, u64)> {
-        self.lock().prs.rerun_calls.clone()
-    }
-
     /// Recorded `rerequest_check_suite` calls `(repo, check_suite_id)`.
     pub fn rerequest_suite_calls(&self) -> Vec<(RepoRef, u64)> {
         self.lock().prs.rerequest_suite_calls.clone()
@@ -507,6 +502,11 @@ impl FakeGithub {
     /// The calls made so far, in order, by name.
     pub fn calls(&self) -> Vec<&'static str> {
         self.lock().calls.iter().map(|(name, _)| *name).collect()
+    }
+
+    /// The calls recorded from index `since` on, each with what it spent.
+    pub fn call_log_since(&self, since: usize) -> Vec<(&'static str, Usage)> {
+        self.lock().calls.get(since..).unwrap_or_default().to_vec()
     }
 
     /// Number of calls recorded so far, without cloning the call log.
@@ -792,21 +792,6 @@ impl Github for FakeGithub {
                     })
                 }
             }
-        })
-    }
-
-    fn list_issue_links(
-        &self,
-        query: LinksQuery,
-    ) -> BoxFuture<'_, Result<Metered<LinksPage>, GithubError>> {
-        Box::pin(async move {
-            self.scripted_failure("list_issue_links", &query.repo)?;
-            let usage = Usage::graphql(LINKS_PAGE_POINTS);
-            self.charge("list_issue_links", usage);
-            let page = self
-                .links_page(&query.repo, query.after.as_deref(), LINKS_PER_PAGE)
-                .ok_or_else(|| GithubError::NotFound(query.repo.full_name()))?;
-            Ok(Metered { value: page, usage })
         })
     }
 
@@ -1549,6 +1534,12 @@ impl Github for FakeGithub {
     ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
         Box::pin(async move {
             let mut state = self.lock();
+            // A pull request's retry of failed jobs is a write of the queue like the others: a
+            // test fails or loses its answer with `fail_next_writes`.
+            if let Some(error) = state.write_failures.pop_front() {
+                state.calls.push(("rerun_workflow_run", Usage::NONE));
+                return Err(error);
+            }
             let result = state.actions.rerun_workflow_run(rerun)?;
             state.calls.push(("rerun_workflow_run", result.usage));
             Ok(result)
@@ -1739,24 +1730,6 @@ impl Github for FakeGithub {
             let now = s.begin_write("set_pr_draft")?;
             let res = s.prs.set_pr_draft(&pr_id, is_draft, now)?;
             s.answer(res.value)
-        })
-    }
-
-    fn rerun_failed_actions_jobs(
-        &self,
-        repo: RepoRef,
-        run_id: u64,
-    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
-        Box::pin(async move {
-            self.require_signed_in()?;
-            let mut s = self.lock();
-            if let Some(error) = s.write_failures.pop_front() {
-                s.calls.push(("rerun_failed_actions_jobs", Usage::NONE));
-                return Err(error);
-            }
-            let res = s.prs.rerun_failed_actions_jobs(repo, run_id)?;
-            s.calls.push(("rerun_failed_actions_jobs", res.usage));
-            Ok(res)
         })
     }
 

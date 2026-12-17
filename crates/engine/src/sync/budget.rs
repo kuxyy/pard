@@ -183,6 +183,47 @@ impl Budget {
     }
 }
 
+/// Until when each limit holds the work on it, at one moment: what the Budget says plus what a
+/// read that hit a rate limit asked to wait. The Scheduler gives it to every on-demand read
+/// (`Scheduler::holds`); a read that hits a rate limit hands one back (`Scheduler::hold`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Holds(BTreeMap<RateResource, Timestamp>);
+
+impl Holds {
+    /// Until when work that needs all of `resources` must wait: the latest of their holds.
+    /// `None` when it may run now.
+    pub(crate) fn of(&self, resources: &[RateResource]) -> Option<Timestamp> {
+        resources
+            .iter()
+            .filter_map(|resource| self.0.get(resource))
+            .max()
+            .copied()
+    }
+
+    /// Holds `resource` until `until`, or longer if it is held longer already.
+    pub(crate) fn hold(&mut self, resource: RateResource, until: Timestamp) {
+        let held = self.0.entry(resource).or_insert(until);
+        *held = (*held).max(until);
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (RateResource, Timestamp)> + '_ {
+        self.0.iter().map(|(resource, until)| (*resource, *until))
+    }
+}
+
+/// How long a read that hit a rate limit waits: GitHub's `retry-after`, else the reset it
+/// named, else a minute.
+pub(crate) fn rate_limit_wait(
+    now: Timestamp,
+    retry_after_secs: Option<i64>,
+    reset_at: Option<Timestamp>,
+) -> Timestamp {
+    retry_after_secs
+        .map(|secs| Timestamp(now.0 + secs.max(0) * 1000))
+        .or(reset_at.filter(|reset| *reset > now))
+        .unwrap_or(Timestamp(now.0 + MINUTE_MS))
+}
+
 /// Adds `spent` to the current hour's row of each limit in `rate_usage`, with the latest of
 /// `readings` (oldest first). A limit with nothing spent and no reading is left alone.
 pub(crate) fn save(

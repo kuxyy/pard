@@ -42,12 +42,11 @@ const GRAPHQL_MINUTE_SHARE: u32 = 1_000;
 const WRITES_PER_MINUTE: usize = 24;
 const WRITES_PER_HOUR: usize = 150;
 
-const WRITES: [&str; 5] = [
+const WRITES: [&str; 4] = [
     "add_comment",
     "mark_notification_read",
     "set_pr_draft",
     "rerun_workflow_run",
-    "rerun_failed_actions_jobs",
 ];
 
 fn repo(i: usize) -> RepoRef {

@@ -245,13 +245,6 @@ pub const LINKS_PER_PAGE: usize = 100;
 /// GitHub rounds to 2 points (measured on 2026-12-10, API proof, milestone 1 checks).
 pub const LINKS_PAGE_POINTS: u32 = 2;
 
-/// GraphQL `repository { issues(states: OPEN, first: 100, after) { subIssues blockedBy } }`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinksQuery {
-    pub repo: RepoRef,
-    pub after: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinksPage {
     pub issues: Vec<RemoteIssueLinks>,
@@ -555,12 +548,6 @@ pub trait Github: Send + Sync {
         &self,
         query: CopyQuery,
     ) -> BoxFuture<'_, Result<Metered<CopyAnswer>, GithubError>>;
-
-    /// One page of a repository's open issues with their sub-issues and dependencies.
-    fn list_issue_links(
-        &self,
-        query: LinksQuery,
-    ) -> BoxFuture<'_, Result<Metered<LinksPage>, GithubError>>;
 
     /// One page of open issues with their links for each of several repositories, in one
     /// aliased GraphQL query sized by each `first` ([`links_batch_usage`]). An empty batch makes
@@ -914,13 +901,6 @@ pub trait Github: Send + Sync {
         pr_id: String,
         is_draft: bool,
     ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>>;
-
-    /// Retries failed jobs of an Actions workflow run (`POST /repos/{o}/{r}/actions/runs/{id}/rerun-failed-jobs`).
-    fn rerun_failed_actions_jobs(
-        &self,
-        repo: RepoRef,
-        run_id: u64,
-    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
 
     /// Requests a re-run of a supported check suite (`POST /repos/{o}/{r}/check-suites/{id}/rerequest`).
     fn rerequest_check_suite(

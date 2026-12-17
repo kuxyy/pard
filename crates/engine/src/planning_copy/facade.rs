@@ -16,7 +16,7 @@ use crate::github::{
 use crate::planning::PlanningChange;
 use crate::replica::Changed;
 use crate::send::{self, ActionError};
-use crate::{Engine, Part};
+use crate::{Engine, Entity};
 
 /// One Project as it was read: its fields and every item.
 pub(crate) struct ProjectRead {
@@ -203,9 +203,9 @@ impl Engine {
     /// The plan for a read against what the cache holds now, the queue applied.
     fn plan_over(&self, read: &ProjectRead, choices: &Choices) -> Result<Plan, CopyError> {
         let chosen = self.sources()?.repos;
-        let issues = self.read(None, Part::Issues)?.issues;
-        let definitions = self.read(None, Part::Planning)?.planning;
-        let milestones = self.read(None, Part::Milestones)?.milestones;
+        let issues = self.read(None, Some(Entity::Issues))?.issues;
+        let definitions = self.read(None, Some(Entity::Planning))?.planning;
+        let milestones = self.read(None, Some(Entity::Milestones))?.milestones;
         Ok(plan(
             &read.head,
             &read.items,

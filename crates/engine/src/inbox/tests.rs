@@ -14,6 +14,24 @@ use crate::{Action, ActionError, Attention, Config, Deps, Engine, Entity, Source
 
 const START: Timestamp = Timestamp(1_797_120_000_000); // 2026-12-13T00:00:00Z
 
+/// Hands typed producer inputs to the Inbox projection without waiting for `advance`, as the
+/// producers do (`inbox::store::ingest_inputs`).
+trait IngestInboxInputs {
+    fn ingest_inbox_inputs(
+        &self,
+        inputs: Vec<InboxInput>,
+    ) -> Result<crate::replica::Changed, crate::db::DbError>;
+}
+
+impl IngestInboxInputs for Engine {
+    fn ingest_inbox_inputs(
+        &self,
+        inputs: Vec<InboxInput>,
+    ) -> Result<crate::replica::Changed, crate::db::DbError> {
+        crate::inbox::store::ingest_inputs(&self.storage, inputs)
+    }
+}
+
 fn repo() -> RepoRef {
     RepoRef::new("kuxyy", "pard")
 }

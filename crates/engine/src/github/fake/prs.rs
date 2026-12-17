@@ -43,8 +43,6 @@ pub(super) struct PrStateStore {
     /// One-shot stale `head_oid` override for `read_pr_detail_collection(Checks)` per PR ID,
     /// simulating a late old-head response arriving after the PR moved to a newer head.
     pub(super) stale_checks_head_once: BTreeMap<String, String>,
-    /// Recorded `rerun_failed_actions_jobs` calls `(repo, run_id)`.
-    pub(super) rerun_calls: Vec<(RepoRef, u64)>,
     /// Recorded `rerequest_check_suite` calls `(repo, check_suite_id)`.
     pub(super) rerequest_suite_calls: Vec<(RepoRef, u64)>,
     /// Counter for created PR comments / reviews.
@@ -376,18 +374,6 @@ impl PrStateStore {
         Ok(Metered {
             value: pr.clone(),
             usage: Usage::graphql(MUTATION_POINTS),
-        })
-    }
-
-    pub(super) fn rerun_failed_actions_jobs(
-        &mut self,
-        repo: RepoRef,
-        run_id: u64,
-    ) -> Result<Metered<()>, GithubError> {
-        self.rerun_calls.push((repo, run_id));
-        Ok(Metered {
-            value: (),
-            usage: Usage::rest(1),
         })
     }
 

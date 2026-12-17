@@ -6,8 +6,8 @@ use engine::model::RepoRef;
 use engine::releases::{
     CandidateKind, ComparisonCoverage, ComparisonKey, ComparisonRequest, DemandStatus,
     GeneratedNotes, IncludedIssue, IncludedPr, LocalReleaseDraft, MilestoneCandidate, NotesRequest,
-    Release, ReleaseCommit, ReleaseComparison, ReleaseConflict, ReleaseNotesState,
-    ReleaseTransition, ReleaseWrite, RepoMilestone, Tag,
+    Release, ReleaseCommit, ReleaseComparison, ReleaseConflict, ReleaseNotesState, ReleaseWrite,
+    RepoMilestone, Tag,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -445,38 +445,6 @@ pub struct ReleaseCreatedEvent {
     pub database_id: String,
 }
 
-/// Typed release lifecycle transition emitted for M8 (Inbox) consumers.
-#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
-#[serde(tag = "kind")]
-pub enum ReleaseTransitionEvent {
-    DraftCreated {
-        release_id: String,
-        repo: String,
-        tag_name: String,
-        name: String,
-        at: String,
-    },
-    DraftUpdated {
-        release_id: String,
-        repo: String,
-        tag_name: String,
-        name: String,
-        at: String,
-    },
-    Published {
-        release_id: String,
-        repo: String,
-        tag_name: String,
-        name: String,
-        published_at: String,
-    },
-    DraftDeleted {
-        release_id: String,
-        repo: String,
-        at: String,
-    },
-}
-
 pub(crate) fn emit_events(app: &AppHandle, changed: &engine::Changed) {
     for created in &changed.created_releases {
         let _sent = ReleaseCreatedEvent {
@@ -485,59 +453,6 @@ pub(crate) fn emit_events(app: &AppHandle, changed: &engine::Changed) {
             database_id: created.database_id.to_string(),
         }
         .emit(app);
-    }
-    for tr in &changed.release_transitions {
-        let ev = match tr {
-            ReleaseTransition::DraftCreated {
-                release_id,
-                repo,
-                tag_name,
-                name,
-                at,
-            } => ReleaseTransitionEvent::DraftCreated {
-                release_id: release_id.clone(),
-                repo: repo.full_name(),
-                tag_name: tag_name.clone(),
-                name: name.clone(),
-                at: at.clone(),
-            },
-            ReleaseTransition::DraftUpdated {
-                release_id,
-                repo,
-                tag_name,
-                name,
-                at,
-            } => ReleaseTransitionEvent::DraftUpdated {
-                release_id: release_id.clone(),
-                repo: repo.full_name(),
-                tag_name: tag_name.clone(),
-                name: name.clone(),
-                at: at.clone(),
-            },
-            ReleaseTransition::Published {
-                release_id,
-                repo,
-                tag_name,
-                name,
-                published_at,
-            } => ReleaseTransitionEvent::Published {
-                release_id: release_id.clone(),
-                repo: repo.full_name(),
-                tag_name: tag_name.clone(),
-                name: name.clone(),
-                published_at: published_at.clone(),
-            },
-            ReleaseTransition::DraftDeleted {
-                release_id,
-                repo,
-                at,
-            } => ReleaseTransitionEvent::DraftDeleted {
-                release_id: release_id.clone(),
-                repo: repo.full_name(),
-                at: at.clone(),
-            },
-        };
-        let _sent = ev.emit(app);
     }
 }
 
