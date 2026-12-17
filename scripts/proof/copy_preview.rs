@@ -40,7 +40,6 @@ async fn main() -> Result<(), Error> {
     engine
         .set_sources(Sources {
             repos: vec![RepoRef::new("kuxyy", "pard")],
-            ..Sources::default()
         })
         .await?;
     read_everything(&engine).await?;
