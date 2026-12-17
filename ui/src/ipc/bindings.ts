@@ -809,7 +809,7 @@ export type Entity = "Issues" | "ProjectItems" |
 /**  Pard projects saved, deleted or reordered: fetched as the whole list, in order. */
 "PardProjects" | 
 /**  What repositories offer to plan with, by `owner/name`. */
-"Planning" |
+"Planning" | 
 /**  Where the pard projects are kept and how that stands: fetched as the whole view. */
 "ProjectSync";
 
