@@ -8,6 +8,7 @@ mod comments;
 pub(crate) mod issues;
 mod links;
 pub(crate) mod notifications;
+mod planning;
 pub(crate) mod project_items;
 mod project_workflows;
 pub(crate) mod prs;

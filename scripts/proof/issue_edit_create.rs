@@ -153,6 +153,7 @@ async fn run(
             repo: repo.clone(),
             title: title.clone(),
             body: body.clone(),
+            picks: Default::default(),
         })
         .await?;
     println!(

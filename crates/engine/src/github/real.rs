@@ -19,6 +19,7 @@ mod batch;
 mod comment_writes;
 pub(crate) mod issue_fields;
 mod notifications;
+mod planning;
 mod project_writes;
 mod prs;
 mod releases;
@@ -34,9 +35,9 @@ use super::{
     AvailablePage, AvailableProject, AvailableRepo, BatchIssueMutation, BatchIssueResults,
     BatchItemMutation, BatchItemResults, BoxFuture, COMMENTS_PER_PAGE, CommentsPage, CommentsQuery,
     Conditional, CreatedIssueQuery, Github, GithubError, ISSUES_PER_PAGE, IssueAssigneeChange,
-    IssueEdit, IssueLabelChange, IssuesPage, IssuesQuery, ItemFieldChange, LINKS_PER_PAGE,
-    LinksBatch, LinksBatchItem, LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewIssue,
-    PROJECT_ITEMS_PER_PAGE, ProjectAdd, ProjectItemsPage, ProjectItemsQuery, RateReading,
+    IssueEdit, IssueLabelChange, IssuePlanningChange, IssuesPage, IssuesQuery, ItemFieldChange,
+    LINKS_PER_PAGE, LinksBatch, LinksBatchItem, LinksPage, LinksQuery, MUTATION_POINTS, Metered,
+    NewIssue, PROJECT_ITEMS_PER_PAGE, ProjectAdd, ProjectItemsPage, ProjectItemsQuery, RateReading,
     RateResource, Usage, Viewer, links_batch_usage,
 };
 use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
@@ -47,10 +48,12 @@ use super::{
 };
 use crate::clock::Timestamp;
 use crate::model::{
-    Assignee, Comment, FieldIteration, FieldOption, IssueState, Label, ProjectField,
+    Assignee, Comment, FieldIteration, FieldOption, IssuePlanning, IssueState, Label, ProjectField,
     ProjectFieldType, ProjectView, ProjectWorkflow, RemoteIssue, RemoteIssueLinks, RemoteProject,
     RemoteProjectItem, RepoIssueOptions, RepoRef, ViewLayout, ViewSort,
 };
+
+use crate::planning::RepoPlanning;
 
 const API: &str = "https://api.github.com";
 const API_VERSION: &str = "2022-11-28";
@@ -676,6 +679,12 @@ struct RestIssue {
     updated_at: String,
     /// Present only on pull requests, which the issues list also returns.
     pull_request: Option<serde_json::Value>,
+    #[serde(default)]
+    status: Option<planning::RestStatus>,
+    #[serde(default)]
+    milestone: Option<planning::RestMilestone>,
+    #[serde(default)]
+    issue_field_values: Option<Vec<planning::RestIssueField>>,
 }
 
 #[derive(Deserialize)]
@@ -739,6 +748,7 @@ pub(crate) fn parse_issues(body: &str, repo: &RepoRef) -> Result<IssuesPage, Git
             labels: labels(i.labels),
             assignees: assignees(i.assignees),
             updated_at: i.updated_at,
+            planning: planning::from_rest(i.status, i.milestone, i.issue_field_values),
         })
         .collect();
     Ok(IssuesPage {
@@ -1871,6 +1881,8 @@ fn content_issue(content: RestContent) -> Option<RemoteIssue> {
         labels: labels(content.labels),
         assignees: assignees(content.assignees),
         updated_at: content.updated_at?,
+        // A Project item's content carries none; the issues Reader brings it.
+        planning: IssuePlanning::default(),
     })
 }
 
@@ -2059,12 +2071,17 @@ fn item_from_gql(item: GqlItem, project_id: &str) -> RemoteProjectItem {
 /// An issue as every issue mutation answers it: every column of the cache's `issue` table
 /// (api-proof.md › Issue writes). 100 labels and assignees: GitHub allows 10 assignees, and a
 /// repository rarely has more labels on one issue.
-pub(crate) const ISSUE_FRAGMENT: &str = "fragment issue on Issue {
+pub(crate) const ISSUE_FRAGMENT: &str = concat!(
+    "fragment issue on Issue {
   id number title body state updatedAt
   repository { nameWithOwner }
   labels(first: 100) { nodes { name color } }
   assignees(first: 100) { nodes { login avatarUrl } }
-}";
+  ",
+    planning::planning_selection!(),
+    "
+}"
+);
 
 /// `updateIssue` with only the fields given. Sent with [`ISSUE_FRAGMENT`].
 pub(crate) const UPDATE_ISSUE_MUTATION: &str = "mutation($input: UpdateIssueInput!) {
@@ -2132,14 +2149,14 @@ pub(crate) fn issue_state_mutation(
 }
 
 /// The mutation and variables that create an issue in the repository `repo_id`.
-pub(crate) fn create_issue_mutation(repo_id: &str, new: &NewIssue) -> (String, serde_json::Value) {
+pub(crate) fn create_issue_mutation(
+    repo_id: &str,
+    new: &NewIssue,
+    label_ids: &[String],
+) -> (String, serde_json::Value) {
     (
         format!("{CREATE_ISSUE_MUTATION}\n{ISSUE_FRAGMENT}"),
-        serde_json::json!({ "input": {
-            "repositoryId": repo_id,
-            "title": new.title,
-            "body": new.body,
-        } }),
+        serde_json::json!({ "input": planning::create_input(repo_id, new, label_ids) }),
     )
 }
 
@@ -2165,6 +2182,9 @@ struct GqlIssue {
     repository: GqlRepoName,
     labels: Option<GqlNodes<GqlLabel>>,
     assignees: Option<GqlNodes<GqlAssignee>>,
+    status: Option<planning::GqlStatus>,
+    milestone: Option<planning::GqlMilestone>,
+    issue_field_values: Option<GqlNodes<planning::GqlFieldValue>>,
 }
 
 #[derive(Deserialize)]
@@ -2223,6 +2243,17 @@ fn issue_from_gql(issue: GqlIssue) -> Result<RemoteIssue, GithubError> {
             })
             .collect(),
         updated_at: issue.updated_at,
+        planning: planning::from_gql(
+            issue.status,
+            issue.milestone,
+            issue
+                .issue_field_values
+                .map(|f| f.nodes)
+                .unwrap_or_default()
+                .into_iter()
+                .flatten()
+                .collect(),
+        ),
     })
 }
 
@@ -2752,6 +2783,13 @@ impl Github for RealGithub {
 
             for (idx, mutation) in mutations.into_iter().enumerate() {
                 let (res, repo, logins) = match mutation {
+                    BatchIssueMutation::SetPlanning(change) => (
+                        Ok(issue_fields::ResolvedIssueMutation::SetPlanning(
+                            change.clone(),
+                        )),
+                        change.repo,
+                        Vec::new(),
+                    ),
                     BatchIssueMutation::AddLabels(change) => (
                         self.resolve_label_ids(&change.repo, &change.labels, &mut lookups)
                             .await
@@ -2850,13 +2888,52 @@ impl Github for RealGithub {
         })
     }
 
+    fn set_issue_planning(
+        &self,
+        change: IssuePlanningChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = planning::set_planning_mutation(&change);
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &change.issue_id, |body| {
+                parse_issue_mutation(body, &change.issue_id)
+            })
+        })
+    }
+
+    fn list_planning(
+        &self,
+        repos: Vec<RepoRef>,
+    ) -> BoxFuture<'_, Result<Metered<Vec<RepoPlanning>>, GithubError>> {
+        Box::pin(async move {
+            if repos.is_empty() {
+                return Ok(Metered {
+                    value: Vec::new(),
+                    usage: Usage::NONE,
+                });
+            }
+            let (query, variables) = planning::definitions_query(&repos);
+            let answer = self.graphql(&query, variables).await?;
+            read_graphql(&answer, "planning definitions", |body| {
+                planning::parse_definitions(body, &repos)
+            })
+        })
+    }
+
     fn create_issue(
         &self,
         new: NewIssue,
     ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>> {
         Box::pin(async move {
+            let mut lookups = self.lookups();
             let repo_id = self.repo_id(&new.repo).await?;
-            let (query, variables) = create_issue_mutation(&repo_id.value, &new);
+            let label_ids = if new.picks.labels.is_empty() {
+                Vec::new()
+            } else {
+                self.resolve_label_ids(&new.repo, &new.picks.labels, &mut lookups)
+                    .await?
+            };
+            let (query, variables) = create_issue_mutation(&repo_id.value, &new, &label_ids);
             let what = new.repo.full_name();
             let answer = self.graphql_write(&query, variables).await?;
             let created = comment_writes::read_write(&answer, &what, |body| {
@@ -2864,7 +2941,7 @@ impl Github for RealGithub {
             })?;
             Ok(Metered {
                 value: created.value,
-                usage: created.usage.plus(repo_id.usage),
+                usage: created.usage.plus(repo_id.usage).plus(lookups.report()),
             })
         })
     }
@@ -3436,6 +3513,7 @@ impl Github for RealGithub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::github::NewIssuePicks;
     use reqwest::header::HeaderValue;
 
     fn repo() -> RepoRef {
@@ -4360,6 +4438,7 @@ mod tests {
                     avatar_url: "https://a/u/1".into()
                 }],
                 updated_at: "2026-12-10T03:00:00Z".into(),
+                planning: IssuePlanning::default(),
             }
         );
         assert_eq!(issues[1].repo, RepoRef::new("acme", "web"), "from html_url");
@@ -4589,6 +4668,7 @@ mod tests {
                     avatar_url: "https://a/1".into()
                 }],
                 updated_at: "2026-12-11T10:00:00Z".into(),
+                planning: IssuePlanning::default(),
             }
         );
         // Every issue mutation asks for the same fields.
@@ -4605,7 +4685,9 @@ mod tests {
                     repo: RepoRef::new("kuxyy", "pard"),
                     title: "T".into(),
                     body: String::new(),
+                    picks: NewIssuePicks::default(),
                 },
+                &[],
             ),
         ] {
             assert!(query.ends_with(ISSUE_FRAGMENT), "{query}");
@@ -4641,7 +4723,9 @@ mod tests {
                 repo: RepoRef::new("kuxyy", "pard"),
                 title: "T".into(),
                 body: "B".into(),
+                picks: NewIssuePicks::default(),
             },
+            &[],
         );
         // api-proof.md › Issue writes: with projectV2Ids the item is added later, unseen.
         assert!(!query.contains("projectV2Ids"));

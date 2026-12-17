@@ -206,6 +206,7 @@ pub(crate) fn propose(
         Action::SetField { .. }
         | Action::EditIssue { .. }
         | Action::SetIssueState { .. }
+        | Action::SetIssuePlanning { .. }
         | Action::ChangeIssueLabels { .. }
         | Action::ChangeIssueAssignees { .. }
         | Action::CreateIssue { .. }

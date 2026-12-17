@@ -6,6 +6,7 @@
 
 pub(crate) mod comment_overlay;
 pub(crate) mod overlay;
+pub(crate) mod planning;
 pub(crate) mod projects;
 pub(crate) mod prs;
 pub(crate) mod releases;
@@ -65,6 +66,9 @@ pub struct Changed {
     pub actions_commands: Vec<String>,
     /// Actions run transitions (failed / stuck) for M8 Inbox.
     pub actions_transitions: Vec<String>,
+    /// Repositories (`owner/name`) whose planning definitions were first read, changed or
+    /// dropped.
+    pub planning: Vec<String>,
 }
 
 /// An issue created in pard took GitHub's `node_id` (ADR-0008 decision 2).
@@ -110,6 +114,8 @@ pub enum Entity {
     ActionsTransitions,
     /// Pull request `node_id`s read or updated: fetch them as pull requests.
     PullRequests,
+    /// Repositories (`owner/name`) whose planning definitions changed: fetch them.
+    Planning,
 }
 
 impl Changed {
@@ -138,6 +144,7 @@ impl Changed {
                 self.actions_transitions.as_slice(),
             ),
             (Entity::PullRequests, self.pull_requests.as_slice()),
+            (Entity::Planning, self.planning.as_slice()),
         ]
         .into_iter()
         .filter(|(_, ids)| !ids.is_empty())
@@ -164,6 +171,7 @@ impl Changed {
             && self.actions_runs.is_empty()
             && self.actions_commands.is_empty()
             && self.actions_transitions.is_empty()
+            && self.planning.is_empty()
     }
 
     /// Keeps each id once per entity, in first-seen order.
@@ -185,6 +193,7 @@ impl Changed {
             &mut self.actions_commands,
             &mut self.actions_transitions,
             &mut self.pull_requests,
+            &mut self.planning,
         ] {
             let mut seen = std::collections::HashSet::new();
             ids.retain(|id| seen.insert(id.clone()));
@@ -220,6 +229,7 @@ impl Changed {
         self.actions_runs.extend(other.actions_runs);
         self.actions_commands.extend(other.actions_commands);
         self.actions_transitions.extend(other.actions_transitions);
+        self.planning.extend(other.planning);
     }
 }
 
@@ -254,6 +264,24 @@ pub(crate) fn upsert_issues(
     issues: Vec<RemoteIssue>,
     newer: Newer,
 ) -> Result<Changed, DbError> {
+    upsert_issues_with(cache, issues, newer, false)
+}
+
+/// Writes the issues a Project's items carried as their content: GitHub's answer there has no
+/// planning, so an issue already stored keeps the planning it has.
+pub(crate) fn apply_content_issues(
+    cache: &Writer,
+    issues: Vec<RemoteIssue>,
+) -> Result<Changed, DbError> {
+    upsert_issues_with(cache, issues, Newer::Strictly, true)
+}
+
+fn upsert_issues_with(
+    cache: &Writer,
+    issues: Vec<RemoteIssue>,
+    newer: Newer,
+    keep_planning: bool,
+) -> Result<Changed, DbError> {
     if issues.is_empty() {
         return Ok(Changed::default());
     }
@@ -263,17 +291,25 @@ pub(crate) fn upsert_issues(
         {
             let mut upsert = tx.prepare_cached(&format!(
                 "INSERT INTO issue
-                     (node_id, repo, number, title, body, state, labels, assignees, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     (node_id, repo, number, title, body, state, labels, assignees, updated_at,
+                      planning)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (node_id) DO UPDATE SET
                      repo = excluded.repo, number = excluded.number, title = excluded.title,
                      body = excluded.body, state = excluded.state, labels = excluded.labels,
-                     assignees = excluded.assignees, updated_at = excluded.updated_at
+                     assignees = excluded.assignees, updated_at = excluded.updated_at,
+                     planning = {}
                  WHERE excluded.updated_at {} issue.updated_at
                  RETURNING node_id",
+                if keep_planning {
+                    "issue.planning"
+                } else {
+                    "excluded.planning"
+                },
                 newer.operator()
             ))?;
             for issue in issues {
+                let planning = to_json(&issue.planning)?;
                 let labels = to_json(&issue.labels)?;
                 let assignees = to_json(&issue.assignees)?;
                 let row: Option<String> = upsert
@@ -288,6 +324,7 @@ pub(crate) fn upsert_issues(
                             labels,
                             assignees,
                             issue.updated_at,
+                            planning,
                         ],
                         |r| r.get(0),
                     )
@@ -656,7 +693,7 @@ pub(crate) fn read_issues(
     }
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT i.node_id, i.repo, i.number, i.title, i.body, i.state, i.labels, i.assignees,
-                i.updated_at
+                i.updated_at, i.planning
          FROM issue i
          WHERE {CHOSEN_ISSUES}
          ORDER BY i.repo, i.number"
@@ -676,6 +713,7 @@ pub(crate) fn read_issues(
         };
         let labels: String = row.get(6)?;
         let assignees: String = row.get(7)?;
+        let planning: String = row.get(9)?;
         let (sub_issues, blocked_by) = links.remove(&node_id).unwrap_or_default();
         issues.push(Issue {
             node_id,
@@ -687,6 +725,7 @@ pub(crate) fn read_issues(
             labels: serde_json::from_str(&labels).map_err(|e| bad_text(6, e))?,
             assignees: serde_json::from_str(&assignees).map_err(|e| bad_text(7, e))?,
             updated_at: row.get(8)?,
+            planning: serde_json::from_str(&planning).map_err(|e| bad_text(9, e))?,
             sub_issues,
             blocked_by,
             write: None,
@@ -702,7 +741,7 @@ pub(crate) fn read_issue(
     node_id: &str,
 ) -> rusqlite::Result<Option<RemoteIssue>> {
     conn.query_row(
-        "SELECT node_id, repo, number, title, body, state, labels, assignees, updated_at
+        "SELECT node_id, repo, number, title, body, state, labels, assignees, updated_at, planning
          FROM issue WHERE node_id = ?1",
         [node_id],
         |row| {
@@ -713,6 +752,7 @@ pub(crate) fn read_issue(
                 .ok_or_else(|| bad_text(1, format!("{repo} is not owner/name")))?;
             let labels: String = row.get(6)?;
             let assignees: String = row.get(7)?;
+            let planning: String = row.get(9)?;
             Ok(RemoteIssue {
                 node_id: row.get(0)?,
                 repo,
@@ -726,6 +766,7 @@ pub(crate) fn read_issue(
                 labels: serde_json::from_str(&labels).map_err(|e| bad_text(6, e))?,
                 assignees: serde_json::from_str(&assignees).map_err(|e| bad_text(7, e))?,
                 updated_at: row.get(8)?,
+                planning: serde_json::from_str(&planning).map_err(|e| bad_text(9, e))?,
             })
         },
     )

@@ -70,6 +70,7 @@ fn issue(i: usize, n: u64, title: &str, at: i64) -> RemoteIssue {
         labels: Vec::new(),
         assignees: Vec::new(),
         updated_at: iso(at),
+        planning: Default::default(),
     }
 }
 

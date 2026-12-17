@@ -2,7 +2,9 @@
 //! creating an issue into a Project, with `FakeGithub` and a fake clock (ADR-0005, ADR-0008,
 //! ADR-0011 decision 5, decision log 2026-12-11).
 
-use super::tests::{START, World, field, item_id, open, queue_len, set, world, world_linking};
+use super::tests::{
+    START, World, field, forget_planning, item_id, open, queue_len, set, world, world_linking,
+};
 use super::{Action, ActionError, FieldRole, LOOKING_UP, NewIssueProject, RefusedCreate};
 use crate::github::GithubError;
 use crate::github::fake::scenario::repo;
@@ -54,6 +56,8 @@ fn create(engine: &Engine, into_project: bool) -> Changed {
             repo: repo(),
             title: "Crash on start".into(),
             body: "Steps".into(),
+            planning: Default::default(),
+            labels: vec![],
             project: into_project.then(|| NewIssueProject {
                 project_id: "P".into(),
                 status: Some("O_Todo".into()),
@@ -252,6 +256,9 @@ async fn title_and_body_conflict_separately() {
 #[tokio::test]
 async fn an_issue_is_closed_and_reopened() {
     let w = world(1).await;
+    // Without the repository's statuses, closing and reopening are the plain mutations; with
+    // them they are status writes, in `planning_tests`.
+    forget_planning(&w.engine);
     let calls = w.github.calls().len();
     let state = |state| Action::SetIssueState {
         issue_id: "I_1".into(),
@@ -662,6 +669,8 @@ async fn a_new_issue_is_not_changed_before_it_exists() {
         repo: repo(),
         title: "Other".into(),
         body: String::new(),
+        planning: Default::default(),
+        labels: vec![],
         project: None,
         replaces: None,
     });
@@ -674,6 +683,8 @@ async fn a_new_issue_is_not_changed_before_it_exists() {
         repo: repo(),
         title: "Other".into(),
         body: String::new(),
+        planning: Default::default(),
+        labels: vec![],
         project: None,
         replaces: None,
     });
@@ -715,6 +726,8 @@ async fn a_refused_create_is_read_back_for_the_form() {
             repo: repo(),
             title: "Crash on start".into(),
             body: "Steps".into(),
+            planning: Default::default(),
+            labels: vec![],
             project: Some(NewIssueProject {
                 project_id: "P".into(),
                 status: Some("O_Todo".into()),
@@ -810,6 +823,8 @@ async fn a_create_made_again_replaces_the_refused_one() {
             repo: repo(),
             title: "Crash on start".into(),
             body: "Steps".into(),
+            planning: Default::default(),
+            labels: vec![],
             project: Some(NewIssueProject {
                 project_id: "P".into(),
                 status: Some("O_Backlog".into()),
@@ -847,6 +862,8 @@ async fn only_a_refused_create_is_replaced() {
             repo: repo(),
             title: "Other".into(),
             body: String::new(),
+            planning: Default::default(),
+            labels: vec![],
             project: None,
             replaces: Some(replaced.into()),
         });
@@ -870,6 +887,8 @@ async fn a_status_picked_on_a_new_issue_goes_over_what_the_workflow_put_first() 
             repo: repo(),
             title: "Crash on start".into(),
             body: "Steps".into(),
+            planning: Default::default(),
+            labels: vec![],
             project: Some(NewIssueProject {
                 project_id: "P".into(),
                 status: Some("O_In Progress".into()),

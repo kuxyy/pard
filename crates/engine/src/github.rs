@@ -29,6 +29,7 @@ use crate::model::{
     Comment, IssueState, ProjectField, ProjectWorkflow, RemoteIssue, RemoteIssueLinks,
     RemoteProject, RemoteProjectItem, RepoIssueOptions, RepoRef,
 };
+use crate::planning::RepoPlanning;
 
 /// A boxed future, so `Github` can be used as `dyn Github`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -396,6 +397,8 @@ pub struct IssueAssigneeChange {
 /// ([`Github::batch_issue_writes`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchIssueMutation {
+    /// One change of status, priority, effort or milestone.
+    SetPlanning(IssuePlanningChange),
     AddLabels(IssueLabelChange),
     RemoveLabels(IssueLabelChange),
     AddAssignees(IssueAssigneeChange),
@@ -405,13 +408,56 @@ pub enum BatchIssueMutation {
 /// Per-alias outcomes of [`Github::batch_issue_writes`], in input order.
 pub type BatchIssueResults = Vec<Result<RemoteIssue, GithubError>>;
 
+/// What one change of an issue's planning sets, by GitHub's ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanningOp {
+    /// GraphQL `setIssueStatus`.
+    Status { status_id: String },
+    /// GraphQL `setIssueFieldValue` with a single-select option, or `delete: true` to clear.
+    Field {
+        field_id: String,
+        option_id: Option<String>,
+    },
+    /// GraphQL `updateIssue` with `milestoneId`; `None` clears it.
+    Milestone { milestone_id: Option<String> },
+}
+
+/// Changes an issue's status, a single-select issue field or its milestone, and answers the
+/// issue with every field the cache keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuePlanningChange {
+    pub issue_id: String,
+    pub repo: RepoRef,
+    pub op: PlanningOp,
+}
+
+/// A single-select issue field value to set when creating an issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldChoice {
+    pub field_id: String,
+    pub option_id: String,
+}
+
+/// What a new issue sets besides its text, by GitHub's ids; labels by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewIssuePicks {
+    /// `None` leaves GitHub's default, Backlog.
+    pub status_id: Option<String>,
+    pub milestone_id: Option<String>,
+    pub fields: Vec<FieldChoice>,
+    /// Label names, matched case-insensitively against the repository's labels.
+    pub labels: Vec<String>,
+}
+
 /// Creates an issue: GraphQL `createIssue`, without `projectV2Ids` (it would add the item after
-/// answering, so there would be no item to confirm; api-proof.md › Issue writes).
+/// answering, so there would be no item to confirm; api-proof.md › Issue writes). The status,
+/// labels, milestone and issue fields go in the same call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewIssue {
     pub repo: RepoRef,
     pub title: String,
     pub body: String,
+    pub picks: NewIssuePicks,
 }
 
 /// Adds an issue to a Project: GraphQL `addProjectV2ItemById`, which answers the item at once.
@@ -746,6 +792,21 @@ pub trait Github: Send + Sync {
         &self,
         mutations: Vec<BatchIssueMutation>,
     ) -> BoxFuture<'_, Result<Metered<BatchIssueResults>, GithubError>>;
+
+    /// Sets one thing of an issue's planning and answers the issue with every field the cache
+    /// keeps. [`MUTATION_POINTS`] GraphQL points.
+    fn set_issue_planning(
+        &self,
+        change: IssuePlanningChange,
+    ) -> BoxFuture<'_, Result<Metered<RemoteIssue>, GithubError>>;
+
+    /// What each of `repos` offers to plan with: its statuses and its owner's Priority and
+    /// Effort fields, in one aliased GraphQL query for 1 point whatever the number of
+    /// repositories. A repository GitHub does not show is left out of the answer.
+    fn list_planning(
+        &self,
+        repos: Vec<RepoRef>,
+    ) -> BoxFuture<'_, Result<Metered<Vec<RepoPlanning>>, GithubError>>;
 
     /// Creates an issue and answers it with every field the cache keeps. Not idempotent: GitHub
     /// has no idempotency key. [`MUTATION_POINTS`] GraphQL points, plus what finding the

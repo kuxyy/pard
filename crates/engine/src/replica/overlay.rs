@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use super::write_queue::{Entry, EntryState};
-use crate::model::{Issue, IssueState, ItemWrite, ProjectItem};
+use crate::model::{Issue, IssuePlanning, IssueState, ItemWrite, ProjectItem};
 use crate::send::Mutation;
 
 /// The entries whose payload pard can read, oldest first, with their mutation.
@@ -131,6 +131,7 @@ pub(crate) fn created_issues(parsed: &[(Entry, Mutation)]) -> Vec<(Issue, Vec<St
                 repo,
                 title,
                 body,
+                picks,
                 ..
             } => {
                 let projects = parsed
@@ -145,23 +146,23 @@ pub(crate) fn created_issues(parsed: &[(Entry, Mutation)]) -> Vec<(Issue, Vec<St
                         _ => None,
                     })
                     .collect();
-                Some((
-                    Issue {
-                        node_id: issue_id.clone(),
-                        repo: repo.clone(),
-                        number: 0,
-                        title: title.clone(),
-                        body: body.clone(),
-                        state: IssueState::Open,
-                        labels: vec![],
-                        assignees: vec![],
-                        updated_at: String::new(),
-                        sub_issues: vec![],
-                        blocked_by: vec![],
-                        write: None,
-                    },
-                    projects,
-                ))
+                let mut issue = Issue {
+                    node_id: issue_id.clone(),
+                    repo: repo.clone(),
+                    number: 0,
+                    title: title.clone(),
+                    body: body.clone(),
+                    state: IssueState::Open,
+                    labels: vec![],
+                    assignees: vec![],
+                    updated_at: String::new(),
+                    planning: IssuePlanning::default(),
+                    sub_issues: vec![],
+                    blocked_by: vec![],
+                    write: None,
+                };
+                picks.apply_to(&mut issue);
+                Some((issue, projects))
             }
             _ => None,
         })

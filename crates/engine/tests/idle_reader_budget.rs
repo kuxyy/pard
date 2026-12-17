@@ -30,22 +30,23 @@ use engine::github::{
     BoxFuture, CommentEdit, CommentsPage, CommentsQuery, CompareCommitsQuery, CompareCommitsResult,
     Conditional, CreatedIssueQuery, CreatedProject, CreatedProjectQuery, DeleteRefRequest,
     FakeGithub, FieldOptions, GenerateNotesInput, GeneratedNotesResponse, Github, GithubError,
-    IssueAssigneeChange, IssueCommentsQuery, IssueEdit, IssueLabelChange, IssuesPage, IssuesQuery,
-    ItemFieldChange, LinksBatch, LinksBatchItem, LinksPage, LinksQuery, MergePrRequest, Metered,
-    MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, NewComment, NewField, NewIssue,
-    NewPrReview, NewProject, NewReleaseDraft, NotificationsQuery, NotificationsResponse,
-    PostedComment, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, ProjectAdd,
-    ProjectItemsPage, ProjectItemsQuery, ProjectWorkflowsRead, PullRequestsPage, PullRequestsQuery,
-    RateReading, ReadmeChange, ReleasePatch, ReleasesPage, ReleasesQuery, RepositoryLink,
-    RerunWorkflowCall, RunJobsPage, RunJobsQuery, SignedHeadResponse, SignedRangeResponse,
-    SubmittedPrReview, TagsPage, TagsQuery, Usage, Viewer, WorkflowDispatchCall, WorkflowRunsPage,
-    WorkflowRunsQuery, WorkflowsPage, WorkflowsQuery,
+    IssueAssigneeChange, IssueCommentsQuery, IssueEdit, IssueLabelChange, IssuePlanningChange,
+    IssuesPage, IssuesQuery, ItemFieldChange, LinksBatch, LinksBatchItem, LinksPage, LinksQuery,
+    MergePrRequest, Metered, MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, NewComment,
+    NewField, NewIssue, NewPrReview, NewProject, NewReleaseDraft, NotificationsQuery,
+    NotificationsResponse, PostedComment, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks,
+    ProjectAdd, ProjectItemsPage, ProjectItemsQuery, ProjectWorkflowsRead, PullRequestsPage,
+    PullRequestsQuery, RateReading, ReadmeChange, ReleasePatch, ReleasesPage, ReleasesQuery,
+    RepositoryLink, RerunWorkflowCall, RunJobsPage, RunJobsQuery, SignedHeadResponse,
+    SignedRangeResponse, SubmittedPrReview, TagsPage, TagsQuery, Usage, Viewer,
+    WorkflowDispatchCall, WorkflowRunsPage, WorkflowRunsQuery, WorkflowsPage, WorkflowsQuery,
 };
 use engine::inbox::RemoteNotification;
 use engine::model::{
     Comment, IssueState, ProjectField, RemoteIssue, RemoteIssueLinks, RemoteProject,
     RemoteProjectItem, RepoIssueOptions, RepoRef,
 };
+use engine::planning::RepoPlanning;
 use engine::prs::{
     ActionsJobRef, CheckRollupState, FailedStep, MergeEligibility, MergeMethod, PrAuthor,
     PrComment, PrState, RemotePullRequest, RequestedReviewer, ReviewDecision,
@@ -134,6 +135,21 @@ const ALLOWED: &[Allowed] = &[
                  most 100 issues and 2 points per query, issue #31 Proof C)",
     },
     Allowed {
+        calls: &["list_planning"],
+        max_per_call: Usage {
+            graphql_points: 1,
+            rest_requests: 0,
+        },
+        scopes: 1,
+        focused_ms: 60 * MINUTE,
+        background_ms: 6 * 60 * MINUTE,
+        reason: "no REST probe can tell that a repository's statuses, Priority or Effort \
+                 options changed: `GET /user/issue-fields` needs `read:user`, which a `repo` \
+                 token lacks (ADR-0012), so every chosen repository's definitions are read in \
+                 one aliased query for 1 point, hourly focused and every 6 hours in the \
+                 background",
+    },
+    Allowed {
         calls: &["read_project_workflows"],
         max_per_call: Usage {
             graphql_points: 1,
@@ -166,6 +182,7 @@ const EXPECTED: &[&str] = &[
     "list_run_jobs",
     "probe_pull_requests",
     "read_pr_head_checks",
+    "list_planning",
 ];
 
 /// Calls of Readers with a REST `ETag`: free when idle, with no allowlist entry.
@@ -194,6 +211,7 @@ fn reader_of(call: &str) -> &str {
         "list_issue_comments" => "comments",
         "probe_project" | "probe_project_fields" | "list_project_items" => "project_items",
         "read_project_workflows" => "project workflows",
+        "list_planning" => "planning definitions",
         "list_issue_links" | "list_issue_links_batch" => "links",
         "list_notifications" => "notifications",
         "list_releases" => "releases",
@@ -257,6 +275,8 @@ impl Github for Recording {
         set_item_field(change: ItemFieldChange) -> RemoteProjectItem;
         edit_issue(edit: IssueEdit) -> RemoteIssue;
         set_issue_state(issue_id: String, state: IssueState) -> RemoteIssue;
+        set_issue_planning(change: IssuePlanningChange) -> RemoteIssue;
+        list_planning(repos: Vec<RepoRef>) -> Vec<RepoPlanning>;
         list_repo_options(repo: RepoRef) -> RepoIssueOptions;
         add_issue_labels(change: IssueLabelChange) -> RemoteIssue;
         remove_issue_labels(change: IssueLabelChange) -> RemoteIssue;
@@ -479,6 +499,7 @@ fn load(github: &FakeGithub) {
                 labels: Vec::new(),
                 assignees: Vec::new(),
                 updated_at: earlier.clone(),
+                planning: Default::default(),
             });
             github.put_project_item(RemoteProjectItem {
                 node_id: format!("PVTI_{i}_{n}"),
@@ -656,6 +677,11 @@ fn violations(attention: Attention, log: &[(&'static str, Usage)]) -> Vec<String
     let calls = by_call(log);
     let mut out = Vec::new();
     for expected in EXPECTED {
+        // The planning definitions are read every 6 hours in the background: no read falls in
+        // a one-hour window.
+        if attention == Attention::Background && *expected == "list_planning" {
+            continue;
+        }
         if !calls.contains_key(expected) {
             out.push(format!(
                 "`{expected}` ({}) was never called: the Reader stopped reading, so its idle \
@@ -890,15 +916,23 @@ async fn sync_now_probes_for_free_and_brings_new_items_at_once() {
             "`{unprobed}` ran on sync now"
         );
     }
+    assert!(
+        calls.contains_key("list_planning"),
+        "sync now reads the planning definitions"
+    );
     assert_eq!(
         refreshed.spent,
-        Usage::NONE,
-        "unchanged reads are free 304s"
+        Usage::graphql(1),
+        "unchanged reads are free 304s; the planning definitions cost one point"
     );
     let spent = log
         .iter()
         .fold(Usage::NONE, |total, (_, usage)| total.plus(*usage));
-    assert_eq!(spent, Usage::NONE, "unchanged reads are free 304s");
+    assert_eq!(
+        spent,
+        Usage::graphql(1),
+        "unchanged reads are free 304s; the planning definitions cost one point"
+    );
 
     // An agent opens an issue and a pull request in repo 3.
     clock.advance(SECOND);
@@ -913,6 +947,7 @@ async fn sync_now_probes_for_free_and_brings_new_items_at_once() {
         labels: Vec::new(),
         assignees: Vec::new(),
         updated_at: opened.clone(),
+        planning: Default::default(),
     });
     let mut new_pr = pr(3, &opened);
     new_pr.node_id = "PR_3_new".into();

@@ -13,6 +13,7 @@ pub mod inbox;
 mod local;
 mod mapping;
 pub mod model;
+pub mod planning;
 pub mod prs;
 pub mod releases;
 mod replica;
@@ -26,6 +27,7 @@ use std::sync::Arc;
 pub use db::DbError;
 pub use fonts::{system_fonts, system_fonts_in_dirs};
 pub use local::appearance::{Appearance, DEFAULT_THEME_NAME, ThemeGenerator, UserTheme};
+pub use planning::{NewIssuePlanning, PlanningChange};
 pub use replica::{Changed, Created, Entity};
 pub use send::projects::{MissingField, ProjectCreated};
 pub use send::{Action, ActionError, FieldRole, NewIssueProject, RefusedCreate};
@@ -78,6 +80,14 @@ impl Sources {
                     .map(|p| Scope::ProjectItems(p.clone())),
             )
             .chain(repos.clone().map(|r| Scope::Comments(r.clone())))
+            // One batched read for what every chosen repository offers to plan with
+            // (ADR-0012): 1 GraphQL point whatever the number of repositories.
+            .chain((!self.repos.is_empty()).then(|| {
+                let mut all = self.repos.clone();
+                all.sort();
+                all.dedup();
+                Scope::Planning(all)
+            }))
             // One batched read for the workflows of every chosen Project (Issue #35): a
             // workflow edit moves no `ETag`, and `nodes(ids:)` costs 1 point for them all.
             .chain(self.workflow_projects())
@@ -232,6 +242,9 @@ pub struct Snapshot {
     pub actions_transitions: Vec<actions::RunTransition>,
     /// Pull request summaries for the chosen repositories (including closed/merged by ID).
     pub pull_requests: Vec<prs::PullRequestSummary>,
+    /// What each chosen repository offers to plan with: statuses, priority and effort options
+    /// (ADR-0012). Empty until the definitions are first read.
+    pub planning: Vec<planning::RepoPlanning>,
 }
 
 /// At most this many pages of repositories (100 each) are listed for the picker.
@@ -308,6 +321,10 @@ impl Engine {
         titles: BTreeMap<String, String>,
     ) -> Result<(), DbError> {
         save_sources(&self.storage.state, &sources, titles)?;
+        replica::planning::forget_unchosen(
+            &self.storage.cache,
+            sources.repos.iter().map(RepoRef::full_name).collect(),
+        )?;
         let titles = load_titles(&self.storage.state)?;
         let mut scheduler = self.scheduler.lock().await;
         scheduler.set_scopes(sources.scopes());
@@ -387,6 +404,9 @@ impl Engine {
             Action::SetIssueState { issue_id, state } => {
                 send::propose_state(&self.storage, &issue_id, state)
             }
+            Action::SetIssuePlanning { issue_ids, change } => {
+                send::planning::propose(&self.storage, issue_ids, change)
+            }
             Action::ChangeIssueLabels {
                 issue_ids,
                 add,
@@ -402,9 +422,12 @@ impl Engine {
                 repo,
                 title,
                 body,
+                planning,
+                labels,
                 project,
                 replaces,
             } => {
+                let picks = send::planning::resolve_picks(&self.storage, &repo, &planning, labels)?;
                 let chosen = project
                     .map(|p| Ok::<_, ActionError>((self.chosen_project(&p.project_id)?, p)))
                     .transpose()?;
@@ -414,6 +437,7 @@ impl Engine {
                     repo.clone(),
                     title,
                     body,
+                    picks,
                     chosen
                         .as_ref()
                         .map(|(info, p)| (info, p.status.clone(), p.priority.clone())),
@@ -1161,6 +1185,7 @@ impl Engine {
             Entity::ActionsCommands => Part::ActionsCommands,
             Entity::ActionsTransitions => Part::ActionsTransitions,
             Entity::PullRequests => Part::PullRequests,
+            Entity::Planning => Part::Planning,
         };
         self.read(Some(ids), part)
     }
@@ -1221,6 +1246,11 @@ impl Engine {
                     actions_commands: Vec::new(),
                     actions_transitions: Vec::new(),
                     pull_requests: Vec::new(),
+                    planning: if matches!(part, Part::All | Part::Planning) {
+                        replica::planning::read_all(c, &repos, only)?
+                    } else {
+                        Vec::new()
+                    },
                 },
                 remote_releases,
             ))
@@ -1459,6 +1489,7 @@ impl Engine {
                     labels: remote.labels,
                     assignees: remote.assignees,
                     updated_at: remote.updated_at,
+                    planning: remote.planning,
                     sub_issues: vec![],
                     blocked_by: vec![],
                     write: None,
@@ -1623,6 +1654,7 @@ enum Part {
     ActionsCommands,
     ActionsTransitions,
     PullRequests,
+    Planning,
 }
 
 /// Project id → title, for every chosen Project; empty while unknown.
@@ -1878,8 +1910,9 @@ mod tests {
             // 10), the Actions reads (workflows, runs, in-progress runs, queued runs), which the
             // progress leaves out, and the PR probe and one PR list page (milestone 7). The
             // links read sizes its last page by the 50 open issues the cache still expects: 1
-            // point (Issue #31).
-            Usage::rest(13 + 4 + 1).plus(Usage::graphql(2 * github::LINKS_PAGE_POINTS + 1 + 1)),
+            // point (Issue #31), and the planning definitions of every chosen repository, 1
+            // point in all (ADR-0012).
+            Usage::rest(13 + 4 + 1).plus(Usage::graphql(2 * github::LINKS_PAGE_POINTS + 1 + 1 + 1)),
             "progress costs no call"
         );
 
@@ -2217,6 +2250,7 @@ mod tests {
                     avatar_url: "https://avatars.githubusercontent.com/u/1".into(),
                 }],
                 updated_at: "2026-12-09T00:01:00Z".into(),
+                planning: Default::default(),
                 sub_issues: vec![],
                 blocked_by: vec![],
                 write: None,
