@@ -1,0 +1,147 @@
+/*
+ * The dialog that copies planning from a GitHub Project (docs/design.md › Component measurements):
+ * the project sync dialog's surface, 480 px, with the kinds as checkbox lines.
+ */
+.project-copy {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(480px, calc(100vw - 48px));
+  max-height: calc(100vh - 13vh - 24px);
+  padding: 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-surface);
+  background: var(--bg-menu);
+  box-shadow: var(--shadow-dialog);
+}
+
+.project-copy-title {
+  margin: 0;
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
+  font-weight: var(--type-section-weight);
+  letter-spacing: var(--type-section-tracking);
+}
+
+.project-copy-note {
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  overflow-wrap: anywhere;
+}
+
+.project-copy-select {
+  height: var(--size-field);
+}
+
+.project-copy-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* The old numbers stay until the new ones come. */
+.project-copy-plan[data-aged] {
+  opacity: 0.55;
+}
+
+.project-copy-kinds,
+.project-copy-out ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.project-copy-kind,
+.project-copy-status,
+.project-copy-out li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.project-copy-kind > label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.project-copy-kind[data-state="empty"] > label {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.project-copy-count {
+  flex: none;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.project-copy-heading {
+  margin: 0 0 8px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--weight-medium);
+}
+
+.project-copy-status {
+  justify-content: space-between;
+}
+
+.project-copy-status > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-copy-status > .project-copy-native {
+  flex: none;
+  width: 170px;
+  height: var(--size-field);
+}
+
+.project-copy-out > summary {
+  cursor: pointer;
+}
+
+.project-copy-out ul {
+  margin-top: 8px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.project-copy-out li {
+  justify-content: space-between;
+}
+
+.project-copy-out li > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-copy-out .button {
+  margin-top: 8px;
+}
+
+.project-copy-project {
+  display: flex;
+  gap: 8px;
+}
+
+.project-copy-out > p {
+  margin-top: 8px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+/* In line with the words above it, not with its own padding. */
+.project-copy-out .button {
+  margin: 8px 0 0 -14px;
+}

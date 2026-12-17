@@ -54,7 +54,7 @@ export function SignIn({ info, problem }: Props) {
         <h1 className="title2">{info?.name ?? "pard"}</h1>
         <p className="header">{info?.header ?? "less noise. more progress."}</p>
         {phase.name === "waiting" ? (
-          <Waiting code={phase.code} />
+          <DeviceCode code={phase.code} />
         ) : (
           <>
             {error && (
@@ -78,7 +78,7 @@ export function SignIn({ info, problem }: Props) {
   );
 }
 
-function Waiting({ code }: { code: DeviceCodeView }) {
+export function DeviceCode({ code }: { code: DeviceCodeView }) {
   return (
     <section className="device" aria-label="Device code">
       <p className="user-code" aria-label="Your code">

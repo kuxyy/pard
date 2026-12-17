@@ -34,7 +34,8 @@ async function open(page: Page, chosen: string[], projects: ReturnType<typeof pa
 test("the page asks only for repositories, grouped by owner with the viewer's own first", async ({ page }) => {
   await open(page, ["kuxyy/pard"]);
   await expect(page.getByText("Choose the repositories pard syncs.")).toBeVisible();
-  await expect(page.locator("main").getByText(/Project/)).toHaveCount(0);
+  // The list offers no GitHub Project; the one link to copy from one is in the footer.
+  await expect(page.getByRole("listbox", { name: "Sources" }).getByText(/Project/)).toHaveCount(0);
   const owners = await page.locator(".source-heading").allTextContents();
   // The mock's viewer is kuxyy; the others follow by name.
   expect(owners).toEqual(["kuxyy", "acme", "beta"]);
