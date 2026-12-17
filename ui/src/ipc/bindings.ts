@@ -67,6 +67,20 @@ export const commands = {
 	 * repository and what is missing). Never waits on GitHub: like `set_issue_state`.
 	 */
 	setIssuePlanning: (issueIds: string[], change: PlanningChangeView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_issue_planning", { issueIds, change }, options),
+	/** What the Projects the account can copy from are. */
+	copyableProjects: (options?: InvokeOptions) => __TAURI_INVOKE<CopyableProjectsView>("copyable_projects", undefined, options),
+	/** Reads the Project (again with `refresh`) and says what copying it would do. Writes nothing. */
+	previewPlanningCopy: (projectId: string, choices: CopyChoicesView_Deserialize, refresh: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PlanningCopyPlanView_Serialize>("preview_planning_copy", { projectId, choices, refresh }, options),
+	/** Queues the copy; answers how many issues it changes. */
+	copyPlanning: (projectId: string, choices: CopyChoicesView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<number>("copy_planning", { projectId, choices }, options),
+	/**
+	 * Starts the device flow asking for `read:project` on top of the usual scopes: copies the code,
+	 * opens the browser and waits in the background. `AuthChanged` says how it ended, and the app
+	 * stays signed in as it was unless the account that is signed in approves.
+	 */
+	allowProjectAccess: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceCodeView>("allow_project_access", undefined, options),
+	/** Stops waiting for the permission. The app stays signed in as it was. */
+	cancelProjectAccess: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_project_access", undefined, options),
 	/**
 	 * Adds and/or removes labels on one or many issues without touching their other labels.
 	 * Never waits on GitHub: the UI hears `changed` for the affected issues at once, and the
@@ -760,6 +774,37 @@ export type ComparisonRequestView_Serialize = {
 	page_cursor: string | null,
 };
 
+export type CopyChoicesView = CopyChoicesView_Serialize | CopyChoicesView_Deserialize;
+
+export type CopyChoicesView_Deserialize = {
+	status: FieldPickView,
+	priority: FieldPickView,
+	iteration: FieldPickView,
+	estimate: FieldPickView,
+	status_options: StatusOptionChoiceView_Deserialize[],
+};
+
+export type CopyChoicesView_Serialize = {
+	status: FieldPickView,
+	priority: FieldPickView,
+	iteration: FieldPickView,
+	estimate: FieldPickView,
+	status_options: StatusOptionChoiceView_Serialize[],
+};
+
+export type CopyableProjectView = {
+	id: string,
+	title: string,
+	owner: string,
+	url: string,
+};
+
+/**  The Projects the account can copy from, or that pard needs permission to read them. */
+export type CopyableProjectsView = {
+	needs_permission: boolean,
+	projects: CopyableProjectView[],
+};
+
 export type DemandStatusView = { state: "Loading" } | { state: "Partial" } | { state: "Complete" } | { state: "Failed"; error: string };
 
 /**
@@ -832,6 +877,9 @@ export type FieldOptionView = {
 	id: string,
 	name: string,
 };
+
+/**  Which Project field plays a role. */
+export type FieldPickView = { kind: "auto" } | { kind: "field"; id: string } | { kind: "off" };
 
 /**  Which of pard's fields a change sets, through the Project's mapping. */
 export type FieldRoleView = "Status" | "Priority";
@@ -1138,6 +1186,11 @@ export type LabelView = {
 	color: string,
 };
 
+export type LeftOutView = {
+	reason: ReasonView,
+	count: number,
+};
+
 export type LocalReleaseDraftView = LocalReleaseDraftView_Serialize | LocalReleaseDraftView_Deserialize;
 
 export type LocalReleaseDraftView_Deserialize = {
@@ -1315,6 +1368,8 @@ export type PardProjectView_Serialize = {
 	sources: PardProjectSourceView_Serialize[],
 };
 
+export type PlannedFieldView = "Status" | "Priority" | "Effort" | "Milestone";
+
 /**
  *  One change to the planning of the issues asked for, by option name (milestone by title).
  *  `null` clears priority, effort or milestone; a status cannot be cleared.
@@ -1332,6 +1387,46 @@ export type PlanningChangeView_Deserialize = { kind: "Status"; name: string } | 
  *  `null` clears priority, effort or milestone; a status cannot be cleared.
  */
 export type PlanningChangeView_Serialize = { kind: "Status"; name: string } | { kind: "Priority"; name: string | null } | { kind: "Effort"; name: string | null } | { kind: "Milestone"; title: string | null };
+
+/**
+ *  Why a call did not go through: `code` is stable (`needs-permission`, `rate-limited`,
+ *  `github`, `storage`, `queue`), `message` is written for people.
+ */
+export type PlanningCopyErrorView = {
+	code: string,
+	message: string,
+};
+
+/**  What a copy would do: how many issues change per field, and what is left out and why. */
+export type PlanningCopyPlanView = PlanningCopyPlanView_Serialize | PlanningCopyPlanView_Deserialize;
+
+/**  What a copy would do: how many issues change per field, and what is left out and why. */
+export type PlanningCopyPlanView_Deserialize = {
+	project_id: string,
+	project_title: string,
+	items: number,
+	used: UsedFieldsView_Deserialize,
+	status: number,
+	priority: number,
+	effort: number,
+	milestone: number,
+	issues_changed: number,
+	left_out: LeftOutView[],
+};
+
+/**  What a copy would do: how many issues change per field, and what is left out and why. */
+export type PlanningCopyPlanView_Serialize = {
+	project_id: string,
+	project_title: string,
+	items: number,
+	used: UsedFieldsView_Serialize,
+	status: number,
+	priority: number,
+	effort: number,
+	milestone: number,
+	issues_changed: number,
+	left_out: LeftOutView[],
+};
 
 export type PlanningFieldView = {
 	id: string,
@@ -1773,6 +1868,9 @@ export type PullRequestSummaryView_Serialize = {
 
 export type ReadPhaseView = { state: "idle" } | { state: "loading" } | { state: "partial" } | { state: "complete" } | { state: "failed"; message: string };
 
+/**  Why something is left out, by `kind`. */
+export type ReasonView = { kind: "not_an_issue" } | { kind: "archived" } | { kind: "not_chosen"; repo: string } | { kind: "not_in_cache" } | { kind: "no_definitions"; repo: string } | { kind: "issue_closed" } | { kind: "already_planned"; field: PlannedFieldView } | { kind: "status_unmatched"; option_id: string; option: string } | { kind: "status_skipped"; option: string } | { kind: "would_close"; option: string } | { kind: "priority_unmatched"; option_id: string; option: string } | { kind: "no_priority_field"; owner: string } | { kind: "effort_unmatched"; option_id: string; option: string } | { kind: "no_effort_field"; owner: string } | { kind: "no_milestone"; title: string; repo: string } | { kind: "number_estimate" };
+
 /**
  *  A new issue GitHub refused, as it was made: for the new-issue form, which opens again with
  *  it so it can be corrected and created again.
@@ -2126,6 +2224,21 @@ export type StatusCategoryView = "Backlog" | "Planned" | "Started" | "Completed"
 
 export type StatusMeaningView = "Backlog" | "Todo" | "InProgress" | "Done" | "Canceled";
 
+/**  Where one Project status option goes: a native status by name, or `null` to leave it out. */
+export type StatusOptionChoiceView = StatusOptionChoiceView_Serialize | StatusOptionChoiceView_Deserialize;
+
+/**  Where one Project status option goes: a native status by name, or `null` to leave it out. */
+export type StatusOptionChoiceView_Deserialize = {
+	option_id: string,
+	native?: string | null,
+};
+
+/**  Where one Project status option goes: a native status by name, or `null` to leave it out. */
+export type StatusOptionChoiceView_Serialize = {
+	option_id: string,
+	native: string | null,
+};
+
 export type StatusOptionView = {
 	id: string,
 	name: string,
@@ -2158,6 +2271,25 @@ export type ThemeGeneratorView = {
 	base: string,
 	accent: string,
 	contrast: number,
+};
+
+/**  The Project fields the plan used, by id. */
+export type UsedFieldsView = UsedFieldsView_Serialize | UsedFieldsView_Deserialize;
+
+/**  The Project fields the plan used, by id. */
+export type UsedFieldsView_Deserialize = {
+	status?: string | null,
+	priority?: string | null,
+	iteration?: string | null,
+	estimate?: string | null,
+};
+
+/**  The Project fields the plan used, by id. */
+export type UsedFieldsView_Serialize = {
+	status: string | null,
+	priority: string | null,
+	iteration: string | null,
+	estimate: string | null,
 };
 
 /**  A theme created, duplicated or imported by the user, kept in `state.db` (ADR-0009). */

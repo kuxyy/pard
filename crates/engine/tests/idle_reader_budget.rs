@@ -28,17 +28,17 @@ use engine::clock::{Clock, FakeClock, Timestamp};
 use engine::github::{
     AvailablePage, BatchIssueMutation, BatchIssueResults, BatchItemMutation, BatchItemResults,
     BoxFuture, CommentEdit, CommentsPage, CommentsQuery, CompareCommitsQuery, CompareCommitsResult,
-    Conditional, CreatedIssueQuery, CreatedProject, CreatedProjectQuery, DeleteRefRequest,
-    FakeGithub, FieldOptions, FileQuery, FileRead, FileWrite, FileWritten, GenerateNotesInput,
-    GeneratedNotesResponse, Github, GithubError, IssueAssigneeChange, IssueCommentsQuery,
-    IssueEdit, IssueLabelChange, IssuePlanningChange, IssuesPage, IssuesQuery, ItemFieldChange,
-    LinksBatch, LinksBatchItem, LinksPage, LinksQuery, MergePrRequest, Metered,
-    MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, NewComment, NewField, NewIssue,
-    NewPrReview, NewProject, NewReleaseDraft, NotificationsQuery, NotificationsResponse,
-    PostedComment, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, ProjectAdd,
-    ProjectItemsPage, ProjectItemsQuery, ProjectWorkflowsRead, PullRequestsPage, PullRequestsQuery,
-    RateReading, ReadmeChange, ReleasePatch, ReleasesPage, ReleasesQuery, RepoAccess,
-    RepositoryLink, RerunWorkflowCall, RunJobsPage, RunJobsQuery, SignedHeadResponse,
+    Conditional, CopyAnswer, CopyQuery, CopyableProjects, CreatedIssueQuery, CreatedProject,
+    CreatedProjectQuery, DeleteRefRequest, FakeGithub, FieldOptions, FileQuery, FileRead,
+    FileWrite, FileWritten, GenerateNotesInput, GeneratedNotesResponse, Github, GithubError,
+    IssueAssigneeChange, IssueCommentsQuery, IssueEdit, IssueLabelChange, IssuePlanningChange,
+    IssuesPage, IssuesQuery, ItemFieldChange, LinksBatch, LinksBatchItem, LinksPage, LinksQuery,
+    MergePrRequest, Metered, MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, NewComment,
+    NewField, NewIssue, NewPrReview, NewProject, NewReleaseDraft, NotificationsQuery,
+    NotificationsResponse, PostedComment, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks,
+    ProjectAdd, ProjectItemsPage, ProjectItemsQuery, ProjectWorkflowsRead, PullRequestsPage,
+    PullRequestsQuery, RateReading, ReadmeChange, ReleasePatch, ReleasesPage, ReleasesQuery,
+    RepoAccess, RepositoryLink, RerunWorkflowCall, RunJobsPage, RunJobsQuery, SignedHeadResponse,
     SignedRangeResponse, SubmittedPrReview, TagsPage, TagsQuery, Usage, Viewer,
     WorkflowDispatchCall, WorkflowRunsPage, WorkflowRunsQuery, WorkflowsPage, WorkflowsQuery,
 };
@@ -275,6 +275,8 @@ impl Github for Recording {
         probe_project(project_id: String, etag: Option<String>) -> Conditional<()>;
         probe_project_fields(project_id: String, etag: Option<String>) -> Conditional<()>;
         list_available(after: Option<String>) -> AvailablePage;
+        list_copyable_projects() -> CopyableProjects;
+        read_project_for_copy(query: CopyQuery) -> CopyAnswer;
         list_issue_links(query: LinksQuery) -> LinksPage;
         list_issue_links_batch(queries: Vec<LinksBatchItem>) -> LinksBatch;
         read_project_workflows(project_ids: Vec<String>) -> ProjectWorkflowsRead;

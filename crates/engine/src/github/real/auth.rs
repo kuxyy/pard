@@ -12,6 +12,10 @@ use serde::Deserialize;
 
 use crate::clock::Timestamp;
 
+mod upgrade;
+
+pub use upgrade::{DeviceFlow, UpgradeOutcome, upgrade};
+
 /// The `pard` OAuth App.
 pub const CLIENT_ID: &str = "Ov23li0QCnpgVjhznQ5p";
 
@@ -19,8 +23,18 @@ pub const CLIENT_ID: &str = "Ov23li0QCnpgVjhznQ5p";
 /// by an organization.
 pub const SCOPES: &str = "repo project read:org";
 
+/// What the planning copy needs on top of [`SCOPES`]: reading the user's GitHub Projects
+/// (ADR-0012). Asked only when the user chooses to copy from a Project.
+pub const PROJECT_READ_SCOPE: &str = "read:project";
+
+/// [`SCOPES`] and [`PROJECT_READ_SCOPE`], as the device flow takes them.
+pub fn scopes_with_project_read() -> String {
+    format!("{SCOPES} {PROJECT_READ_SCOPE}")
+}
+
 const DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
 const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
+const VIEWER_URL: &str = "https://api.github.com/graphql";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 /// Refresh this long before the access token expires.
@@ -160,6 +174,30 @@ pub fn parse_grant(body: &str, now: Timestamp) -> Result<Grant, AuthError> {
     }
 }
 
+#[derive(Deserialize)]
+struct ViewerBody {
+    data: Option<ViewerData>,
+}
+
+#[derive(Deserialize)]
+struct ViewerData {
+    viewer: ViewerLogin,
+}
+
+#[derive(Deserialize)]
+struct ViewerLogin {
+    login: String,
+}
+
+/// Parses the answer to `query { viewer { login } }`.
+pub fn parse_viewer_login(body: &str) -> Result<String, AuthError> {
+    serde_json::from_str::<ViewerBody>(body)
+        .ok()
+        .and_then(|b| b.data)
+        .map(|d| d.viewer.login)
+        .ok_or_else(|| AuthError::Unexpected(error_text(body)))
+}
+
 /// A short, token-free excerpt of an unexpected body, for the error message.
 fn error_text(body: &str) -> String {
     let excerpt: String = body.chars().take(120).collect();
@@ -202,13 +240,37 @@ impl SignIn {
     /// Starts the device flow: show the result to the user, then [`SignIn::poll`] every
     /// `interval_ms`.
     pub async fn start(&self, now: Timestamp) -> Result<DeviceCode, AuthError> {
+        self.start_with(SCOPES, now).await
+    }
+
+    /// Starts the device flow asking for `scopes`, separated by spaces.
+    pub async fn start_with(&self, scopes: &str, now: Timestamp) -> Result<DeviceCode, AuthError> {
         let body = post_form(
             &self.http,
             DEVICE_CODE_URL,
-            &[("client_id", CLIENT_ID), ("scope", SCOPES)],
+            &[("client_id", CLIENT_ID), ("scope", scopes)],
         )
         .await?;
         parse_device_code(&body, now)
+    }
+
+    /// The login of the account `access_token` belongs to, asked with that token alone: nothing
+    /// stored changes.
+    pub async fn login_of(&self, access_token: &str) -> Result<String, AuthError> {
+        let response = self
+            .http
+            .post(VIEWER_URL)
+            .bearer_auth(access_token)
+            .header(reqwest::header::USER_AGENT, "pard")
+            .json(&serde_json::json!({ "query": "query { viewer { login } }" }))
+            .send()
+            .await
+            .map_err(|e| AuthError::Network(e.to_string()))?;
+        let body = response
+            .text()
+            .await
+            .map_err(|e| AuthError::Network(e.to_string()))?;
+        parse_viewer_login(&body)
     }
 
     /// One poll of the device flow.
