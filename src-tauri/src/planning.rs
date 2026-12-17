@@ -225,6 +225,23 @@ mod tests {
     };
 
     #[test]
+    fn every_status_category_reaches_the_ui_under_its_own_name() {
+        use engine::planning::StatusCategory as C;
+        let all = [
+            (C::Backlog, StatusCategoryView::Backlog),
+            (C::Planned, StatusCategoryView::Planned),
+            (C::Started, StatusCategoryView::Started),
+            (C::Completed, StatusCategoryView::Completed),
+            (C::NotPlanned, StatusCategoryView::NotPlanned),
+            (C::Duplicate, StatusCategoryView::Duplicate),
+            (C::Other, StatusCategoryView::Other),
+        ];
+        for (engine_side, view) in all {
+            assert_eq!(StatusCategoryView::from(engine_side), view);
+        }
+    }
+
+    #[test]
     fn an_issues_planning_reaches_the_ui_whole_and_empty() {
         let view = IssuePlanningView::from(IssuePlanning {
             status: Some(IssueStatus {
