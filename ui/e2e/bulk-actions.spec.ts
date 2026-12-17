@@ -4,45 +4,27 @@ import {
   calls,
   EMPTY_SNAPSHOT,
   failure,
-  issueView,
-  itemView,
   mockIpc,
-  projectView,
-  ROADMAP,
+  PARD_PLANNING,
+  planningView,
+  plannedView,
   snap,
   tokenRgb,
   openAllIssues,
 } from "./tauri-mock.ts";
 import { settled } from "./motion.ts";
 
-// Multi-select (X, Shift ranges by keyboard and mouse, Esc/Clear) and bulk actions (S, P,
-// Shift+C) including cross-project option mapping, error recovery, virtualization and the 50 ms
-// budget for 50 selected issues (milestone 4).
+// Multi-select (X, Shift ranges by keyboard and mouse, Esc/Clear) and bulk actions (S, P, M,
+// Shift+E, Shift+C) over repositories with their own options, error recovery, virtualization and
+// the 50 ms budget for 50 selected issues (milestone 4).
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 
-const OPS = projectView("PVT_ops", "Ops", {
-  status: [
-    ["To Do", "Todo"],
-    ["Done", "Done"],
-  ],
-  priorityName: "Severity",
-  priority: [
-    ["Critical", "Urgent"],
-    ["High", "High"],
-    ["Low", "Low"],
-  ],
-});
-
-function withSnapshot(
-  page: Page,
-  snapshot: unknown,
-  projects = [{ id: "PVT_roadmap", title: "Roadmap" }],
-) {
+function withSnapshot(page: Page, snapshot: unknown, repos = ["kuxyy/pard"]) {
   return mockIpc(page, {
     app_info: APP_INFO,
     auth_state: true,
-    sources: { repos: ["kuxyy/pard"], projects },
+    sources: { repos, projects: [] },
     available_sources: { repos: [], projects: [] },
     set_sources: null,
     sign_out: null,
@@ -51,33 +33,35 @@ function withSnapshot(
   });
 }
 
+const TODO = ["Todo", "Planned"] as const;
+const DOING = ["In progress", "Started"] as const;
+
 const SMALL = {
+  ...EMPTY_SNAPSHOT,
   issues: [
-    { ...issueView(1, "Fix the sync loop"), updated_at: "2026-12-09T05:00:00Z" },
-    { ...issueView(2, "Write the list docs"), updated_at: "2026-12-09T04:00:00Z" },
-    { ...issueView(3, "Add bulk status"), updated_at: "2026-12-09T03:00:00Z" },
-    { ...issueView(4, "Polish focus rings"), updated_at: "2026-12-09T02:00:00Z" },
+    plannedView(1, "Fix the sync loop", { status: [...TODO], priority: "P1" }, { updated_at: "2026-12-09T05:00:00Z" }),
+    plannedView(2, "Write the list docs", { status: [...TODO], priority: "P2" }, { updated_at: "2026-12-09T04:00:00Z" }),
+    plannedView(3, "Add bulk status", { status: [...DOING], priority: "P1" }, { updated_at: "2026-12-09T03:00:00Z" }),
+    plannedView(4, "Polish focus rings", { status: [...DOING] }, { updated_at: "2026-12-09T02:00:00Z" }),
   ],
-  project_items: [
-    itemView(1, "PVT_roadmap", { Status: "Todo", Priority: "P1" }),
-    itemView(2, "PVT_roadmap", { Status: "Todo", Priority: "P2" }),
-    itemView(3, "PVT_roadmap", { Status: "In progress", Priority: "P1" }),
-    itemView(4, "PVT_roadmap", { Status: "In progress" }),
-  ],
-  projects: [ROADMAP],
+  planning: [PARD_PLANNING],
 };
 
-const CROSS_PROJECT = {
+/** Two repositories: acme/ops has its own statuses, no Priority field and no estimates. */
+const TWO_REPOS = {
+  ...EMPTY_SNAPSHOT,
   issues: [
-    { ...issueView(1, "Roadmap task"), updated_at: "2026-12-09T05:00:00Z" },
-    { ...issueView(2, "Ops task"), updated_at: "2026-12-09T04:00:00Z" },
-    { ...issueView(3, "Unassigned project task"), updated_at: "2026-12-09T03:00:00Z" },
+    plannedView(1, "Pard task", { status: [...TODO], priority: "P2" }, { updated_at: "2026-12-09T05:00:00Z" }),
+    {
+      ...plannedView(2, "Ops task", { status: ["To Do", "Planned"] }, { updated_at: "2026-12-09T04:00:00Z" }),
+      repo: "acme/ops",
+      node_id: "I_o2",
+    },
   ],
-  project_items: [
-    itemView(1, "PVT_roadmap", { Status: "Todo", Priority: "P2" }),
-    itemView(2, "PVT_ops", { Status: "To Do", Severity: "Low" }),
+  planning: [
+    PARD_PLANNING,
+    planningView("acme/ops", { statuses: [["To Do", "Planned"], ["Shipped", "Completed"]], priority: null, effort: null }),
   ],
-  projects: [ROADMAP, OPS],
 };
 
 const issues = (page: Page) => page.getByRole("listbox", { name: "Issues" });
@@ -96,6 +80,8 @@ const hintLine = (page: Page, name: string) => hint(page).getByRole("menuitem", 
 const CHECKED_LINES = [
   /^Status\s*S$/,
   /^Priority\s*P$/,
+  /^Estimate\s*Shift\s*E$/,
+  /^Milestone\s*M$/,
   /^Labels\s*L$/,
   /^Assignees\s*A$/,
   /^Close\s*Shift\s*C$/,
@@ -182,66 +168,57 @@ test("X, Shift+J/K, mouse checkbox, Shift+Click, and Esc/Clear manage selection"
   await expect(issues(page)).toBeFocused();
 });
 
-test("bulk S and P map options correctly across different Projects and skip unmatched items", async ({ page }) => {
-  await withSnapshot(page, CROSS_PROJECT, [
-    { id: "PVT_roadmap", title: "Roadmap" },
-    { id: "PVT_ops", title: "Ops" },
-  ]);
+test("a bulk change over two repositories lists what one lacks as disabled with its reason, and sends one call", async ({ page }) => {
+  await withSnapshot(page, TWO_REPOS, ["kuxyy/pard", "acme/ops"]);
   await page.goto("/");
   await openAllIssues(page);
   await expect(focused(page)).toBeVisible();
 
-  // Select all 3 issues (Roadmap, Ops, and no-Project).
   await page.keyboard.press("x");
   await page.keyboard.press("Shift+J");
-  await page.keyboard.press("Shift+J");
-  await expect(bar(page).locator(".selection-count")).toHaveText("3 selected");
+  await expect(bar(page).locator(".selection-count")).toHaveText("2 selected");
 
-  // Bulk S -> Done: sends each Project's own optionId, skips issue #3 (no Project).
+  // Status: offered when at least one repository has it; Done only kuxyy/pard has, so disabled.
   await page.keyboard.press("s");
-  await expect(menu(page)).toHaveAttribute("aria-label", "Set status of 3 issues");
+  await expect(menu(page)).toHaveAttribute("aria-label", "Set status of 2 issues");
   await snap(page, "test-results/bulk-field-menu.png");
-  await page.keyboard.type("done");
-  await expect(menuOptions(page)).toHaveText(["Done"]);
-  await page.keyboard.press("Enter");
+  await expect(menuOptions(page).filter({ hasText: "Done" })).toHaveAttribute("aria-disabled", "true");
+  await menuOptions(page).filter({ hasText: "Done" }).hover();
+  await expect(menu(page)).toContainText("acme/ops has no status “Done”");
+  await page.keyboard.press("Escape");
+  expect(await calls(page, "set_issue_planning")).toEqual([]);
 
-  await expect(menu(page)).toHaveCount(0);
-  await expect(issues(page)).toBeFocused();
-  await expect(row(page, 1)).toHaveAttribute("aria-description", "Done. Saving to GitHub…");
-  await expect(row(page, 2)).toHaveAttribute("aria-description", "Done. Saving to GitHub…");
-  await expect(row(page, 3)).toHaveAttribute("aria-description", "No status");
-  await expect(page.locator(".field-note")).toHaveText("Updated 2 issues; 1 skipped (no matching status).");
-
-  expect(await calls(page, "set_issue_field")).toEqual([
-    {
-      cmd: "set_issue_field",
-      args: { issueId: "I_1", projectId: "PVT_roadmap", role: "Status", optionId: "PVT_roadmap_status_3" },
-    },
-    {
-      cmd: "set_issue_field",
-      args: { issueId: "I_2", projectId: "PVT_ops", role: "Status", optionId: "PVT_ops_status_1" },
-    },
-  ]);
-
-  // Bulk P -> P1 (High) maps semantically to Ops's "High" (PVT_ops_priority_1) on field "Severity".
+  // Priority: only one repository has the field, so no value can be set for both.
   await page.keyboard.press("p");
-  await expect(menu(page)).toHaveAttribute("aria-label", "Set priority of 3 issues");
-  await page.keyboard.type("p1");
-  await expect(menuOptions(page)).toHaveText(["P1"]);
-  await page.keyboard.press("Enter");
+  await expect(menuOptions(page).filter({ hasText: "P1" })).toHaveAttribute("aria-disabled", "true");
+  await menuOptions(page).filter({ hasText: "P1" }).hover();
+  await expect(menu(page)).toContainText("acme/ops has no Priority field");
+  await page.keyboard.press("Escape");
 
+  // Shipped exists only in acme/ops: the selection can still be moved there, as one call.
+  await page.keyboard.press("s");
+  await menuOptions(page).filter({ hasText: "Shipped" }).hover();
+  await expect(menu(page)).toContainText("kuxyy/pard has no status “Shipped”");
+  await page.keyboard.press("Escape");
+});
+
+test("a bulk change over one repository is one call for every selected issue, and the next one replaces it", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await expect(focused(page)).toBeVisible();
+  await page.keyboard.press("x");
+  await page.keyboard.press("Shift+J");
+  await page.keyboard.press("s");
+  await page.keyboard.type("done");
+  await page.keyboard.press("Enter");
+  await expect(row(page, 1)).toHaveAttribute("aria-description", /Done.*Saving to GitHub…/);
+  await page.keyboard.press("p");
+  await page.keyboard.type("p1");
+  await page.keyboard.press("Enter");
   await expect(row(page, 1).locator(".priority-marker")).toHaveAttribute("aria-label", "P1");
-  await expect(row(page, 2).locator(".priority-marker")).toHaveAttribute("aria-label", "High");
-  const fieldCalls = await calls(page, "set_issue_field");
-  expect(fieldCalls.slice(2)).toEqual([
-    {
-      cmd: "set_issue_field",
-      args: { issueId: "I_1", projectId: "PVT_roadmap", role: "Priority", optionId: "PVT_roadmap_priority_1" },
-    },
-    {
-      cmd: "set_issue_field",
-      args: { issueId: "I_2", projectId: "PVT_ops", role: "Priority", optionId: "PVT_ops_priority_1" },
-    },
+  expect((await calls(page, "set_issue_planning")).map((c) => c.args)).toEqual([
+    { issueIds: ["I_1", "I_2"], change: { kind: "Status", name: "Done" } },
+    { issueIds: ["I_1", "I_2"], change: { kind: "Priority", name: "P1" } },
   ]);
 });
 
@@ -273,18 +250,12 @@ test("bulk Shift+C closes open/mixed issues and reopens when all selected are cl
   await expectStateAction(page, "Close");
 });
 
-test("partial bulk failure rolls back only failed items and shows the reason", async ({ page }) => {
+test("a refused bulk change rolls every issue back with one batched fetch and says why", async ({ page }) => {
   await withSnapshot(page, SMALL);
   await page.goto("/");
   await expect(focused(page)).toBeVisible();
-
-  // Make set_issue_field fail only for I_2, while I_1 succeeds.
-  await answer(page, "set_issue_field", { $byIssue: { I_2: failure("Roadmap write denied") }, fallback: true });
-  await answer(page, "fetch", {
-    issues: [],
-    project_items: [SMALL.project_items[1]],
-    projects: [],
-  });
+  await answer(page, "set_issue_planning", failure("Project is archived"));
+  await answer(page, "fetch", { ...EMPTY_SNAPSHOT, issues: [SMALL.issues[0], SMALL.issues[1]] });
 
   await page.keyboard.press("x");
   await page.keyboard.press("Shift+J");
@@ -292,40 +263,10 @@ test("partial bulk failure rolls back only failed items and shows the reason", a
   await page.keyboard.type("done");
   await page.keyboard.press("Enter");
 
-  // Error note shown; I_2 rolled back to Todo while I_1 stays Done (pending).
-  await expect(page.locator(".field-note")).toHaveText("Could not update 1 of 2 issues: Roadmap write denied");
-  await expect(row(page, 1)).toHaveAttribute("aria-description", "Done. Saving to GitHub…");
-  await expect(row(page, 2)).toHaveAttribute("aria-description", "Todo");
-  expect((await calls(page, "fetch")).at(-1)?.args).toEqual({
-    entity: "ProjectItems",
-    ids: ["PVTI_PVT_roadmap_2"],
-  });
-});
-
-test("bulk failure on all items rolls back all of them with a single batched fetch", async ({ page }) => {
-  await withSnapshot(page, SMALL);
-  await page.goto("/");
-  await expect(focused(page)).toBeVisible();
-  await answer(page, "set_issue_field", failure("Project is archived"));
-  await answer(page, "fetch", {
-    issues: [],
-    project_items: [SMALL.project_items[0], SMALL.project_items[1]],
-    projects: [],
-  });
-
-  await page.keyboard.press("x");
-  await page.keyboard.press("Shift+J");
-  await page.keyboard.press("s");
-  await page.keyboard.type("done");
-  await page.keyboard.press("Enter");
-
-  await expect(page.locator(".field-note")).toHaveText("Could not update 2 of 2 issues: Project is archived");
+  await expect(page.locator(".field-note")).toHaveText("Project is archived");
   await expect(row(page, 1)).toHaveAttribute("aria-description", "Todo");
   await expect(row(page, 2)).toHaveAttribute("aria-description", "Todo");
-  expect((await calls(page, "fetch")).at(-1)?.args).toEqual({
-    entity: "ProjectItems",
-    ids: ["PVTI_PVT_roadmap_1", "PVTI_PVT_roadmap_2"],
-  });
+  expect((await calls(page, "fetch")).at(-1)?.args).toEqual({ entity: "Issues", ids: ["I_1", "I_2"] });
 });
 
 test("the pill floats centered at the bottom, has no tooltip on its count, opens the palette and clears", async ({ page }) => {
@@ -586,16 +527,17 @@ test("a checked card lists the selection's keys on hover, and still drags", asyn
   await expect(hintLines(page)).toHaveText(CHECKED_LINES);
   // From where the pointer rests: the hint lies over the rest of the card.
   await card(1).dragTo(board.locator('[data-column="In progress"]'), { sourcePosition: { x: 4, y: 4 } });
-  await expect.poll(async () => (await calls(page, "set_issue_field")).length).toBe(1);
+  await expect.poll(async () => (await calls(page, "set_issue_planning")).length).toBe(1);
 });
 
 const MANY = {
-  issues: Array.from({ length: 40 }, (_, n) => ({
-    ...issueView(n + 1, `Task ${n + 1}`),
-    updated_at: `2026-12-09T${String(Math.floor((59 - n) / 60)).padStart(2, "0")}:${String((59 - n) % 60).padStart(2, "0")}:00Z`,
-  })),
-  project_items: Array.from({ length: 40 }, (_, n) => itemView(n + 1, "PVT_roadmap", { Status: "Todo" })),
-  projects: [ROADMAP],
+  ...EMPTY_SNAPSHOT,
+  issues: Array.from({ length: 40 }, (_, n) =>
+    plannedView(n + 1, `Task ${n + 1}`, { status: [...TODO] }, {
+      updated_at: `2026-12-09T${String(Math.floor((59 - n) / 60)).padStart(2, "0")}:${String((59 - n) % 60).padStart(2, "0")}:00Z`,
+    }),
+  ),
+  planning: [PARD_PLANNING],
 };
 
 for (const view of ["list", "board"] as const) {
@@ -662,11 +604,7 @@ async function glideTo(page: Page, target: Locator, dx?: number) {
   await page.mouse.move(to.x, to.y, { steps: 12 });
 }
 
-const written = (role: "Status" | "Priority", optionId: string) =>
-  ["I_1", "I_2"].map((issueId) => ({
-    cmd: "set_issue_field",
-    args: { issueId, projectId: "PVT_roadmap", role, optionId },
-  }));
+const written = (change: object) => [{ cmd: "set_issue_planning", args: { issueIds: ["I_1", "I_2"], change } }];
 
 test("the pointer can move into the hint and it stays; moving away closes it", async ({ page }) => {
   await page.clock.install();
@@ -695,7 +633,7 @@ test("the pointer can move into the hint and it stays; moving away closes it", a
 });
 
 test("hovering Status opens its options beside the hint; picking one writes every checked issue", async ({ page }) => {
-  await openHint(page, { set_issue_field: true });
+  await openHint(page, { set_issue_planning: true });
   await glideTo(page, hintLine(page, "Status"));
   await expect(menu(page)).toHaveAttribute("aria-label", "Set status of 2 issues");
   await expect(hintLine(page, "Status")).toHaveAttribute("aria-expanded", "true");
@@ -724,11 +662,11 @@ test("hovering Status opens its options beside the hint; picking one writes ever
   await expect(menu(page)).toHaveCount(0);
   await expect(hint(page)).toHaveCount(0);
   await expect(issues(page)).toBeFocused();
-  await expect.poll(() => calls(page, "set_issue_field")).toEqual(written("Status", "PVT_roadmap_status_3"));
+  await expect.poll(() => calls(page, "set_issue_planning")).toEqual(written({ kind: "Status", name: "Done" }));
 });
 
 test("P in the open hint opens the priorities there; Esc leaves them, then the hint", async ({ page }) => {
-  await openHint(page, { set_issue_field: true });
+  await openHint(page, { set_issue_planning: true });
   await page.keyboard.press("p");
   await expect(menu(page)).toHaveAttribute("aria-label", "Set priority of 2 issues");
   await expect(hintLine(page, "Priority")).toHaveAttribute("aria-expanded", "true");
@@ -755,7 +693,7 @@ test("P in the open hint opens the priorities there; Esc leaves them, then the h
   await expect(menuOptions(page)).toHaveText(["P0"]);
   await page.keyboard.press("Enter");
   await expect(hint(page)).toHaveCount(0);
-  await expect.poll(() => calls(page, "set_issue_field")).toEqual(written("Priority", "PVT_roadmap_priority_0"));
+  await expect.poll(() => calls(page, "set_issue_planning")).toEqual(written({ kind: "Priority", name: "P0" }));
 });
 
 test("Shift+C and a click on Close in the hint close every checked issue at once", async ({ page }) => {
