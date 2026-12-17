@@ -40,7 +40,7 @@ export function DialogShell({ titleId, className, rootRef, onKeyDown, children, 
 /** Tab stays inside the dialog. */
 export function trapTab(e: KeyboardEvent, dialog: HTMLElement | null) {
   const found = dialog?.querySelectorAll<HTMLElement>(
-    "button:not(:disabled), input:not(:disabled), [tabindex='0']",
+    "a[href], button:not(:disabled), input:not(:disabled), [tabindex='0']",
   );
   if (found === undefined || found.length === 0) return;
   const first = found[0];

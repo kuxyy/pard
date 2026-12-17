@@ -17,7 +17,7 @@ export const SYNC_BUTTON = "Sync projects";
 
 export const OFF_INTRO =
   "pard saves them in a private repository on your GitHub. To share them with a team, invite people to that repository.";
-export const TURN_OFF_NOTE = "The projects stay here, and the file stays on GitHub.";
+export const TURN_OFF_NOTE = "Turning it off keeps the projects here and the file on GitHub.";
 
 /** How the sync looks in the sidebar: the icon, and what its tooltip says. */
 export type SyncMood = "off" | "on" | "problem";

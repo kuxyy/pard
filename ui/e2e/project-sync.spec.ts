@@ -262,13 +262,34 @@ test("a refusal of the new repository shows under that choice, and changing the 
   await expect(dialog(page).getByText("pard keeps projects only in a private repository.")).toHaveCount(0);
 });
 
+test("on, the age is of the last check, read again when it opens and each minute after", async ({ page }) => {
+  await page.clock.install();
+  const now = await page.evaluate(() => Date.now());
+  // What the store holds is three hours old: the engine announces no check that changed nothing.
+  await start(page, stepAt(now - 3 * 3_600_000), [BACKEND], {
+    fetch: { ...EMPTY_SNAPSHOT, pard_projects: [BACKEND], project_sync: stepAt(now - 120_000) },
+  });
+  await button(page).click();
+  await expect(dialog(page).getByText("Up to date, checked 2 minutes ago")).toBeVisible();
+  await page.clock.runFor(61_000);
+  await expect(dialog(page).getByText("Up to date, checked 3 minutes ago")).toBeVisible();
+});
+
+test("on, Tab reaches the repository's link and comes round to it", async ({ page }) => {
+  await start(page, stepAt(Date.now()));
+  await button(page).click();
+  await expect(dialog(page).getByRole("button", { name: "Close" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dialog(page).getByRole("link", { name: "kuxyy/pard-data" })).toBeFocused();
+});
+
 test("on, it names the repository as a link, says when it last checked and offers Turn off", async ({ page }) => {
   await start(page, stepAt(Date.now() - 2 * 60_000));
   await button(page).click();
   const d = dialog(page);
   await expect(d.getByText(/^Saved in/)).toBeVisible();
   await expect(d.getByText(/Up to date, checked 2 minutes ago/)).toBeVisible();
-  await expect(d.getByText("The projects stay here, and the file stays on GitHub.")).toBeVisible();
+  await expect(d.getByText("Turning it off keeps the projects here and the file on GitHub.")).toBeVisible();
   await d.getByRole("link", { name: "kuxyy/pard-data" }).click();
   expect((await calls(page, "open_on_github")).map((c) => c.args)).toEqual([{ url: "https://github.com/kuxyy/pard-data" }]);
 });

@@ -60,7 +60,7 @@
   margin: 0;
   width: var(--size-icon);
   height: var(--size-icon);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--text-muted);
   border-radius: var(--radius-full);
   appearance: none;
   cursor: pointer;
@@ -85,7 +85,7 @@
 .project-sync-choice > .project-sync-select,
 .project-sync-choice > .project-sync-search,
 .project-sync-choice > .project-sync-error {
-  margin-left: 24px;
+  margin-left: calc(var(--size-icon) + 8px);
 }
 
 .project-sync-select,

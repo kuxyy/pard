@@ -27,6 +27,8 @@ interface Props {
   login: string | null;
   onEnable: (target: SyncTargetView) => Promise<void>;
   onDisable: () => Promise<void>;
+  /** Reads again how the sync stands, so "checked … ago" is true. */
+  onLook: () => void;
   /** The same as Sync now. */
   onTryAgain: () => void;
   onClose: () => void;
@@ -39,7 +41,7 @@ type Repos = { state: "loading" } | { state: "failed" } | { state: "ready"; repo
  * the user's account owns, and says how it stands. The engine's refusals show under the choice
  * they are about, and what was picked stays.
  */
-export function ProjectSyncDialog({ sync, login, onEnable, onDisable, onTryAgain, onClose }: Props) {
+export function ProjectSyncDialog({ sync, login, onEnable, onDisable, onLook, onTryAgain, onClose }: Props) {
   const on = sync.status.state !== "off";
   const titleId = useId();
   const root = useRef<HTMLElement>(null);
@@ -48,7 +50,7 @@ export function ProjectSyncDialog({ sync, login, onEnable, onDisable, onTryAgain
   const [refusal, setRefusal] = useState<{ code: string; message: string; choice: SyncChoice["kind"] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
-  const [now] = useState(() => Date.now());
+  const now = useLook(on, onLook);
   const repos = useRepos(!on);
 
   // The first control, or the primary action once it is on.
@@ -158,8 +160,8 @@ export function ProjectSyncDialog({ sync, login, onEnable, onDisable, onTryAgain
               Turn off
             </button>
             <button type="button" className="button primary project-sync-close" onClick={onClose}>
-                Close
-              </button>
+              Close
+            </button>
           </div>
         </>
       ) : (
@@ -275,6 +277,27 @@ export function ProjectSyncDialog({ sync, login, onEnable, onDisable, onTryAgain
       )}
     </DialogShell>
   );
+}
+
+const LOOK_MS = 60_000;
+
+/** The time, while looking again at the sync now and once a minute. */
+function useLook(on: boolean, look: () => void): number {
+  const [now, setNow] = useState(() => Date.now());
+  const latest = useRef(look);
+  useEffect(() => {
+    latest.current = look;
+  });
+  useEffect(() => {
+    if (!on) return;
+    latest.current();
+    const timer = setInterval(() => {
+      latest.current();
+      setNow(Date.now());
+    }, LOOK_MS);
+    return () => clearInterval(timer);
+  }, [on]);
+  return now;
 }
 
 /** The private repositories the account can pick, asked once while the dialog is off. */

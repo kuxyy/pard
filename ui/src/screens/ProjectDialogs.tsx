@@ -37,6 +37,7 @@ export function ProjectDialogs({ projects, chosen, issues, login, onOpenSources 
           login={login}
           onEnable={sync.enable}
           onDisable={sync.disable}
+          onLook={sync.look}
           onTryAgain={() => void syncNow.run()}
           onClose={sync.hide}
         />

@@ -37,6 +37,8 @@ export function useProjectSync({ sync, refresh }: UseProjectSync) {
   return {
     sync,
     open,
+    /** Reads the state again: the engine announces a change of it, not each check that found none. */
+    look: () => refresh("ProjectSync", [PROJECT_SYNC_ID]),
     show,
     hide,
     /** Rejects with the engine's refusal (`code`, `message`). */
