@@ -178,3 +178,34 @@ export function PardMark() {
     </svg>
   );
 }
+
+/** Lucide `cloud`: the projects are kept in a private repository. */
+export function CloudIcon() {
+  return (
+    <Lucide>
+      <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+    </Lucide>
+  );
+}
+
+/** Lucide `cloud-off`: the projects stay on this computer. */
+export function CloudOffIcon() {
+  return (
+    <Lucide>
+      <path d="m2 2 20 20" />
+      <path d="M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193" />
+      <path d="M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07" />
+    </Lucide>
+  );
+}
+
+/** Lucide `cloud-alert`: the sync stopped. */
+export function CloudAlertIcon() {
+  return (
+    <Lucide>
+      <path d="M12 12v4" />
+      <path d="M12 20h.01" />
+      <path d="M8.128 16.949A7 7 0 1 1 15.71 8h1.79a1 1 0 0 1 0 9h-1.5" />
+    </Lucide>
+  );
+}

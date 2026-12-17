@@ -196,3 +196,15 @@
 .project-editor-layer > * {
   pointer-events: auto;
 }
+
+/* The refusal of a project a sync removed, with the way to keep what was typed. */
+.project-editor-gone {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.project-editor-gone > p {
+  flex: 1;
+  min-width: 0;
+}

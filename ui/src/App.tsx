@@ -17,7 +17,7 @@ import type { ReleaseFocus } from "./screens/releases.ts";
 import { Actions } from "./screens/Actions.tsx";
 import type { RunFocus } from "./screens/actions.ts";
 import { isEmpty } from "./screens/sources-list.ts";
-import { ConfirmDeleteProject, ProjectEditor } from "./screens/ProjectEditor.tsx";
+import { ProjectDialogs } from "./screens/ProjectDialogs.tsx";
 import { unfiledOpenCount } from "./screens/sidebar-projects.ts";
 import { useProjects } from "./screens/use-projects.ts";
 import { useStore } from "./store/use-store.ts";
@@ -320,6 +320,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       unfiled={unfiled}
       reorderNote={projects.note}
       onNewProject={projects.newProject}
+      projectSync={store.store.projectSync}
+      onSyncProjects={projects.sync.show}
       onEditProject={projects.editProject}
       onMoveProject={projects.move}
       onReorderProjects={projects.reorder}
@@ -333,23 +335,13 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     >
       {page}
     </AppShell>
-    {projects.editor !== null && (
-      <ProjectEditor
-        project={projects.editor.project}
-        chosen={chosenRepos}
-        issues={[...store.store.issues.values()]}
-        onSaved={projects.saved}
-        onClose={projects.closeEditor}
-        onOpenSources={projects.editorToSources}
-      />
-    )}
-    {projects.deleting !== null && (
-      <ConfirmDeleteProject
-        name={projects.deleting.name}
-        onDelete={projects.confirmDelete}
-        onCancel={projects.cancelDelete}
-      />
-    )}
+    <ProjectDialogs
+      projects={projects}
+      chosen={chosenRepos}
+      issues={[...store.store.issues.values()]}
+      login={viewer}
+      onOpenSources={projects.editorToSources}
+    />
     </>
   );
 

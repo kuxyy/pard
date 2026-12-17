@@ -7,6 +7,7 @@ import { ProjectIcon } from "../icons/ProjectIcons.tsx";
 import { PROJECT_ICONS } from "../icons/project-icons.ts";
 import { chips, pressed } from "../shortcuts/registry.ts";
 import type { Issue } from "../store/store.ts";
+import { DialogShell, trapTab } from "./DialogShell.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ChoiceMenu, type Anchor } from "./FieldMenu.tsx";
 import { labelColor } from "./issue-detail.ts";
@@ -14,6 +15,8 @@ import { plural } from "./sync-info.ts";
 import {
   addLabel,
   draftCount,
+  DELETED_ELSEWHERE,
+  deletedElsewhere,
   draftView,
   filterRepos,
   isDirty,
@@ -91,13 +94,14 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
   const sourcesRefused = refusal !== null && refusalPlace(refusal.code) === "sources";
   const footRefused = refusal !== null && refusalPlace(refusal.code) === "foot";
   const nothingToChoose = draft.repos.length === 0;
+  const gone = deletedElsewhere(refusal, project !== null);
 
   const edit = (next: Draft) => {
     setDraft(next);
     setRefusal(null);
   };
 
-  const save = () => {
+  const save = (asNew = false) => {
     if (sending.current) return;
     setTried(true);
     if (missing.length > 0) {
@@ -107,9 +111,9 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
     sending.current = true;
     setSaving(true);
     setRefusal(null);
-    const view = draftView(draft, project?.id ?? null);
+    const view = draftView(draft, asNew ? null : (project?.id ?? null));
     commands.savePardProject(view).then(
-      (id) => onSaved({ id, name: view.name, icon: view.icon, sources: view.sources }, project === null),
+      (id) => onSaved({ id, name: view.name, icon: view.icon, sources: view.sources }, project === null || asNew),
       (error: unknown) => {
         sending.current = false;
         setSaving(false);
@@ -145,23 +149,37 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
       e.stopPropagation();
       cancel();
     } else if (pressed(e, "dialog.next", "dialog.previous")) {
-      trap(e, root.current);
+      trapTab(e, root.current);
     }
   };
 
   const iconName = draft.icon;
   return (
-    <div className="dialog-backdrop">
-      <div className="scrim" data-state="open" />
-      <section
-        ref={root}
-        className="project-editor dialog"
-        data-state="open"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onKeyDown={onKeyDown}
-      >
+    <DialogShell
+      titleId={titleId}
+      className="project-editor"
+      rootRef={root}
+      onKeyDown={onKeyDown}
+      after={
+        menu !== null &&
+        createPortal(
+          <div className="project-editor-layer">
+            <LabelMenu
+              repo={menu.repo}
+              anchor={menu.anchor}
+              known={known.labels(menu.repo)}
+              taken={draft.picks[menu.repo] ?? []}
+              onPick={(name) => {
+                edit(addLabel(draft, menu.repo, name));
+                closeMenu();
+              }}
+              onClose={closeMenu}
+            />
+          </div>,
+          document.body,
+        )
+      }
+    >
         <h2 id={titleId} className="project-editor-title">
           {project === null ? "New project" : "Edit project"}
         </h2>
@@ -306,9 +324,14 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
           </p>
         )}
         {footRefused && (
-          <p className="problem project-editor-error" role="alert">
-            {refusal.message}
-          </p>
+          <div className="project-editor-gone" role="alert">
+            <p className="problem project-editor-error">{gone ? DELETED_ELSEWHERE : refusal.message}</p>
+            {gone && (
+              <button type="button" className="button secondary" onClick={() => save(true)}>
+                Save as a new project
+              </button>
+            )}
+          </div>
         )}
 
         {asking ? (
@@ -345,53 +368,19 @@ export function ProjectEditor({ project, chosen, issues, onSaved, onClose, onOpe
             </Tooltip>
             <Tooltip label="Save" keys={chips("editor.save")}>
               {(trigger) => (
-                <button type="button" className="button primary" aria-busy={saving || undefined} onClick={save} {...trigger}>
+                <button type="button" className="button primary" aria-busy={saving || undefined} onClick={() => save()} {...trigger}>
                   Save
                 </button>
               )}
             </Tooltip>
           </div>
         )}
-      </section>
-      {menu !== null &&
-        createPortal(
-          <div className="project-editor-layer">
-            <LabelMenu
-              repo={menu.repo}
-              anchor={menu.anchor}
-              known={known.labels(menu.repo)}
-              taken={draft.picks[menu.repo] ?? []}
-              onPick={(name) => {
-                edit(addLabel(draft, menu.repo, name));
-                closeMenu();
-              }}
-              onClose={closeMenu}
-            />
-          </div>,
-          document.body,
-        )}
-    </div>
+    </DialogShell>
   );
 
   function closeMenu() {
     menu?.opener.focus();
     setMenu(null);
-  }
-}
-
-/** Tab stays inside the dialog. */
-function trap(e: KeyboardEvent, dialog: HTMLElement | null) {
-  const found = dialog?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), [tabindex='0']");
-  if (found === undefined || found.length === 0) return;
-  const first = found[0];
-  const last = found[found.length - 1];
-  const shift = pressed(e, "dialog.previous");
-  if (shift && document.activeElement === first) {
-    e.preventDefault();
-    last?.focus();
-  } else if (!shift && document.activeElement === last) {
-    e.preventDefault();
-    first?.focus();
   }
 }
 

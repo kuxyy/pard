@@ -137,6 +137,14 @@ export function refusalPlace(code: string): "name" | "sources" | "foot" {
   return "foot";
 }
 
+/** Save refused because the edited project is gone: a sync removed it while the editor was open. */
+export function deletedElsewhere(refusal: Refusal | null, editing: boolean): boolean {
+  return editing && refusal !== null && refusal.code === "not-found";
+}
+
+/** What a refusal says: in place of the engine's words when the project was deleted elsewhere. */
+export const DELETED_ELSEWHERE = "This project was deleted on another computer.";
+
 export interface Refusal {
   code: string;
   message: string;

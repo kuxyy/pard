@@ -19,6 +19,7 @@ import {
 import type { Jump } from "../shortcuts/go.ts";
 import { HintBar } from "../shortcuts/Keys.tsx";
 import { chips, pressed } from "../shortcuts/registry.ts";
+import type { ProjectSync } from "../store/store.ts";
 import type { StoreHandle } from "../store/use-store.ts";
 import { activeEntry, hasNewFailure, PAGE_TITLES, type NavEntry, type NavPage } from "./app-shell.ts";
 import { scopeKey, scopeTitle, type Scope } from "./scope.ts";
@@ -50,6 +51,9 @@ interface Props {
   /** Why the last reorder was refused. */
   reorderNote: string | null;
   onNewProject: () => void;
+  /** How the projects are kept, and the dialog that turns it on. */
+  projectSync: ProjectSync;
+  onSyncProjects: () => void;
   onEditProject: (id: string) => void;
   onMoveProject: (id: string, by: "up" | "down") => void;
   onReorderProjects: (ids: string[]) => void;
@@ -71,7 +75,7 @@ interface Props {
  */
 export function AppShell({
   current, scope, onOpenScope, appearanceOpen, unread, busy, locked, sources, projects, unfiled, reorderNote,
-  onNewProject, onEditProject, onMoveProject, onReorderProjects, onDeleteProject, store, feed,
+  onNewProject, projectSync, onSyncProjects, onEditProject, onMoveProject, onReorderProjects, onDeleteProject, store, feed,
   onJump, onCommands, onAppearance, onSignOut, titleActions, children,
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
@@ -161,6 +165,8 @@ export function AppShell({
           note={reorderNote}
           onOpenScope={onOpenScope}
           onNew={onNewProject}
+          sync={projectSync}
+          onSync={onSyncProjects}
           onEdit={onEditProject}
           onMove={onMoveProject}
           onReorder={onReorderProjects}

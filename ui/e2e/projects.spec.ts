@@ -614,7 +614,7 @@ test("one sidebar entry is lit at a time: on Sources only Sources, behind a dial
   expect(enabled).toEqual([]);
 });
 
-test("a project that disappears under its open editor leaves the editor as it was, and Save says why", async ({ page }) => {
+test("a project that disappears under its open editor leaves the editor as it was, and Save says why and offers a new project", async ({ page }) => {
   await start(page, [BACKEND, WEB], { save_pard_project: refused("not-found", "That project does not exist anymore.") });
   await (await menuOf(page, "Web")).getByRole("menuitem", { name: "Edit" }).click();
   const dialog = editor(page);
@@ -627,7 +627,8 @@ test("a project that disappears under its open editor leaves the editor as it wa
   await expect(dialog.getByRole("textbox", { name: "Name" })).toHaveValue("Web renamed");
   await expect(dialog.getByRole("checkbox", { name: "acme/web" })).toBeChecked();
   await dialog.getByRole("button", { name: "Save" }).click();
-  await expect(dialog.getByRole("alert")).toHaveText("That project does not exist anymore.");
+  await expect(dialog.getByRole("alert")).toContainText("This project was deleted on another computer.");
+  await expect(dialog.getByRole("button", { name: "Save as a new project" })).toBeVisible();
   expect((await saveCalls(page)).length).toBe(1);
   // Cancel asks (it has changes), and leaving gives the app back.
   await page.keyboard.press("Escape");
