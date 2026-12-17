@@ -19,7 +19,8 @@ The goal is an app anyone can use with no setup: sign in, choose repositories, w
 ## Decision
 
 1. **Status is the issue's native status.** pard shows GitHub's statuses in GitHub's order and writes them with `setIssueStatus`. It never sets an initial status unless the user picks one: GitHub's default is Backlog.
-   - **The review stage comes from the linked pull request, not from a status.** An issue in In review shows "Changes requested", "Approved" or "Ready to merge" (no conflicts, checks passed), read from the pull request. Nobody has to move it, and it cannot disagree with GitHub.
+   - **Status and pull request are separate.** In review works with no pull request. Reviewed work with nothing left to do goes to Done.
+   - **An issue with an open linked pull request shows one state chip, whatever its status.** It names what the pull request waits for, first match wins: Draft, Checks failed, Changes requested, Conflicts, Checks running, Needs review, Blocked, Ready to merge. The issue and the Pull requests page use the same rule, so `pr_group` changes with it: "Approved" stops being a group, because an approved pull request either is ready or shows what still holds it.
 2. **Priority is GitHub's native Priority issue field**, read from the repository and set with `setIssueFieldValue`, or in `createIssue` itself. The field belongs to the repository's owner, so pard finds it by name and uses the owner's own options and order.
    - If the owner has no Priority field, pard says so once and links to the owner's "Issue fields" settings page on GitHub, where one button creates the starter fields. Everything else works without it.
 3. **A cycle is a milestone with a due date.** A cycle that covers several repositories is the set of their milestones with the same title.
@@ -31,6 +32,7 @@ The goal is an app anyone can use with no setup: sign in, choose repositories, w
 6. **Projects live on the user's side.** They are stored in `state.db` first. Sync comes next and is optional: one file in a private repository that pard creates in the user's account (or a team's). It holds only the grouping, never issues or tokens.
 7. **GitHub Projects leave the product.** Auto-add, the Project per repository, field mapping, the workflows read and initial status are removed, with no second mode kept. A user who has a Project can turn on GitHub's own "Sync with issue status" in it.
 8. **The free app never depends on a server of ours.** A paid, hosted sync may come later, only for what needs a server: instant updates and notifications with the app closed. It gets its own ADR, which would amend [ADR-0001](0001-github-as-backend.md).
+   - Custom planning data stays on GitHub as issue fields, so agents and the website see it. Hosting status or fields ourselves, or building them per customer, is out.
 
 ## Alternatives considered
 
