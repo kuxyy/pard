@@ -979,18 +979,16 @@ async fn a_status_or_effort_changed_on_github_first_says_which() {
     }
 }
 
-/// The repository of a queued change left the chosen ones before it went out: its issue left
-/// the cache, and the change is still sent, with nothing to compare against.
+/// The issue of a queued change left the cache before it went out (its repository was no longer
+/// chosen): the change is still sent, with nothing to compare against.
 #[tokio::test]
 async fn a_change_whose_issue_left_the_cache_is_still_sent() {
     let w = world(1).await;
     change(&w.engine, &["I_1"], priority("Urgent")).unwrap();
     w.engine
-        .set_sources(Sources {
-            repos: vec![],
-            projects: vec![],
-        })
-        .await
+        .storage
+        .cache
+        .call(|c| c.execute("DELETE FROM issue", []))
         .unwrap();
 
     w.engine.advance(Attention::Focused).await;

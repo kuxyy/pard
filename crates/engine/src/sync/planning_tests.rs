@@ -468,5 +468,5 @@ async fn an_issue_nobody_has_asks_for_nothing() {
     let unknown =
         crate::replica::planning::any_unknown(&w.engine.storage.cache, vec!["I_404".into()]);
 
-    assert_eq!(unknown.unwrap(), false);
+    assert!(!unknown.unwrap());
 }

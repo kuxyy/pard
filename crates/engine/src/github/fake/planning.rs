@@ -431,6 +431,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn labels_of_a_repository_github_does_not_have_are_not_found() {
+        let github = github();
+
+        let answer = github
+            .add_issue_labels(crate::github::IssueLabelChange {
+                issue_id: "I_1".into(),
+                repo: RepoRef::new("other", "place"),
+                labels: vec!["bug".into()],
+            })
+            .await;
+
+        assert_eq!(
+            answer.err(),
+            Some(GithubError::NotFound("other/place".into()))
+        );
+    }
+
+    #[tokio::test]
     async fn a_create_in_a_repository_github_does_not_have_is_not_found() {
         let github = github();
         let gone = crate::github::NewIssue {
