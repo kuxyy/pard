@@ -474,11 +474,29 @@ impl Engine {
                 Ok(changed)
             }
             Action::DiscardCreate { issue_id } => send::discard_create(&self.storage, &issue_id),
-            comment @ (Action::PostComment { .. }
-            | Action::EditComment { .. }
-            | Action::DeleteComment { .. }) => {
-                send::comments::propose(&self.storage, comment, self.clock.now())
-            }
+            Action::PostComment {
+                issue_id,
+                local_id,
+                body,
+            } => send::comments::propose(
+                &self.storage,
+                send::comments::CommentAction::Post {
+                    issue_id,
+                    local_id,
+                    body,
+                },
+                self.clock.now(),
+            ),
+            Action::EditComment { comment_id, body } => send::comments::propose(
+                &self.storage,
+                send::comments::CommentAction::Edit { comment_id, body },
+                self.clock.now(),
+            ),
+            Action::DeleteComment { comment_id } => send::comments::propose(
+                &self.storage,
+                send::comments::CommentAction::Delete { comment_id },
+                self.clock.now(),
+            ),
             Action::MarkInboxRead {
                 key,
                 observed_revision,
