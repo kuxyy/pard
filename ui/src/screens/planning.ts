@@ -503,7 +503,8 @@ export interface PriorityHint {
 /**
  * One hint per owner of the repositories in view that has no Priority field: the account's own
  * issue fields page for the signed-in user, the organization's for an organization. Nothing for
- * a repository whose options are not read yet, or an owner that has the field.
+ * a repository whose options are not read yet, an owner that has the field, or another person's
+ * account: only they can turn it on.
  */
 export function priorityHints(store: Store, repos: readonly string[], viewer: string | null): PriorityHint[] {
   const hints: PriorityHint[] = [];
@@ -513,6 +514,7 @@ export function priorityHints(store: Store, repos: readonly string[], viewer: st
     const owner = repo.slice(0, repo.indexOf("/"));
     if (hints.some((h) => same(h.owner, owner))) continue;
     const own = viewer !== null && same(owner, viewer);
+    if (!own && !planning.in_organization) continue;
     hints.push({
       owner,
       text: `Turn on Priority for ${owner} on GitHub`,

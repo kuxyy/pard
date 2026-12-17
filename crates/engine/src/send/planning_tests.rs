@@ -42,6 +42,7 @@ fn field(tag: &str, name: &str, options: &[&str]) -> PlanningField {
 fn offers(repo: &RepoRef, tag: &str) -> RepoPlanning {
     RepoPlanning {
         repo: repo.clone(),
+        in_organization: false,
         statuses: crate::github::fake::planning::default_statuses(),
         priority: Some(field(tag, "Priority", &["Urgent", "High", "Medium", "Low"])),
         effort: Some(field(tag, "Effort", &["High", "Medium", "Low"])),

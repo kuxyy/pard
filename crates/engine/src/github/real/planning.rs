@@ -149,6 +149,7 @@ pub(crate) fn definitions_query(repos: &[RepoRef]) -> (String, serde_json::Value
         vars.insert(format!("n{i}"), repo.name.clone().into());
         fields.push(format!(
             "  r{i}: repository(owner: $o{i}, name: $n{i}) {{
+    isInOrganization
     planningStatuses(first: 20) {{ nodes {{ id name category {{ key }} }} }}
     issueFields(first: 25) {{ nodes {{ ... on IssueFieldSingleSelect {{ id name options {{ id name color }} }} }} }}
   }}"
@@ -167,6 +168,8 @@ pub(crate) fn definitions_query(repos: &[RepoRef]) -> (String, serde_json::Value
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RepoDefinition {
+    #[serde(default)]
+    is_in_organization: bool,
     planning_statuses: Option<Nodes<GqlStatusOption>>,
     issue_fields: Option<Nodes<GqlIssueField>>,
 }
@@ -292,6 +295,7 @@ pub(crate) fn parse_definitions(
         };
         out.push(RepoPlanning {
             repo: repo.clone(),
+            in_organization: found.is_in_organization,
             statuses,
             priority: field_named(PRIORITY_FIELD),
             effort: field_named(EFFORT_FIELD),
@@ -688,6 +692,7 @@ mod tests {
         assert!(query.contains("r0: repository(owner: $o0, name: $n0)"));
         assert!(query.contains("r2: repository(owner: $o2, name: $n2)"));
         assert!(query.contains("planningStatuses(first: 20)"));
+        assert!(query.contains("isInOrganization"));
         assert!(query.contains("rateLimit { cost }"));
         assert_eq!(vars["o1"], "b");
         assert_eq!(vars["n2"], "z");
@@ -703,7 +708,7 @@ mod tests {
             RepoRef::new("c", "z"),
         ];
         let body = r#"{"data":{
-          "r0":{"planningStatuses":{"nodes":[
+          "r0":{"isInOrganization":true,"planningStatuses":{"nodes":[
                   {"id":"IS_kgAC","name":"Backlog","category":{"key":"backlog"}},
                   {"id":"IS_kgAH","name":"Duplicate","category":{"key":"duplicate"}}]},
                 "issueFields":{"nodes":[
@@ -712,7 +717,7 @@ mod tests {
                   {},
                   {"id":"F_e","name":"Effort","options":[{"id":"O_3","name":"Small","color":"BLUE"}]},
                   {"id":"F_d","name":"Due"}]}},
-          "r1":{"planningStatuses":{"nodes":[]},"issueFields":{"nodes":[]}},
+          "r1":{"isInOrganization":false,"planningStatuses":{"nodes":[]},"issueFields":{"nodes":[]}},
           "r2":null,
           "rateLimit":{"cost":1}},
           "errors":[{"type":"NOT_FOUND","path":["r2"],"locations":[{"line":9,"column":3}],
@@ -728,12 +733,14 @@ mod tests {
         );
         let first = &parsed.value[0];
         assert_eq!(first.repo, repos[0]);
+        assert!(first.in_organization);
         assert_eq!(first.statuses[1].category, StatusCategory::Duplicate);
         assert_eq!(first.priority.as_ref().unwrap().id, "F_p");
         assert_eq!(first.priority.as_ref().unwrap().options[0].color, "RED");
         assert_eq!(first.effort.as_ref().unwrap().options[0].name, "Small");
         let owner_without_fields = &parsed.value[1];
         assert_eq!(owner_without_fields.repo, repos[1]);
+        assert!(!owner_without_fields.in_organization);
         assert_eq!(owner_without_fields.priority, None);
         assert_eq!(owner_without_fields.effort, None);
     }

@@ -373,6 +373,7 @@ test("a fetched list of pard projects replaces the old one: order, edits and del
 
 const offers = (repo: string, priority: string[]): RepoPlanning => ({
   repo,
+  in_organization: false,
   statuses: [{ id: "IS_kgAC", name: "Backlog", category: "Backlog" }],
   priority: { id: "F_p", options: priority.map((name) => ({ id: `O_${name}`, name, color: "RED" })) },
   effort: null,

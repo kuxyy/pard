@@ -407,6 +407,8 @@ export function planningView(
     statuses?: [string, Category][];
     priority?: string[] | null;
     effort?: string[] | null;
+    /** By default every owner but `kuxyy` is an organization. */
+    organization?: boolean;
   } = {},
 ) {
   const statuses = options.statuses ?? GITHUB_STATUSES;
@@ -419,6 +421,7 @@ export function planningView(
         };
   return {
     repo,
+    in_organization: options.organization ?? !repo.startsWith("kuxyy/"),
     statuses: statuses.map(([name, category], at) => ({ id: `${repo}_status_${at}`, name, category })),
     priority: field("priority", options.priority === undefined ? ["P0", "P1", "P2", "P3"] : options.priority),
     effort: field("effort", options.effort === undefined ? ["S", "M", "L"] : options.effort),

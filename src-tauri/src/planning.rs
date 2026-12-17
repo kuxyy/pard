@@ -113,10 +113,12 @@ impl From<engine::planning::PlanningField> for PlanningFieldView {
 
 /// What a repository offers to plan with, keyed by `repo` (`owner/name`). `statuses` are the
 /// ones a person can pick, in GitHub's order: not Duplicate, not Draft. `priority` and `effort`
-/// are `null` for an owner without that field.
+/// are `null` for an owner without that field. `in_organization`: the owner is an organization,
+/// not a personal account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct RepoPlanningView {
     pub repo: String,
+    pub in_organization: bool,
     pub statuses: Vec<StatusOptionView>,
     pub priority: Option<PlanningFieldView>,
     pub effort: Option<PlanningFieldView>,
@@ -135,6 +137,7 @@ impl From<engine::planning::RepoPlanning> for RepoPlanningView {
             .collect();
         Self {
             repo: planning.repo.full_name(),
+            in_organization: planning.in_organization,
             statuses,
             priority: planning.priority.map(Into::into),
             effort: planning.effort.map(Into::into),
@@ -282,6 +285,7 @@ mod tests {
         };
         let view = RepoPlanningView::from(RepoPlanning {
             repo: engine::model::RepoRef::new("kuxyy", "pard"),
+            in_organization: true,
             statuses: vec![
                 option("1", "Draft", StatusCategory::Backlog),
                 option("2", "Backlog", StatusCategory::Backlog),
@@ -303,6 +307,7 @@ mod tests {
         let names: Vec<_> = view.statuses.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["Backlog", "Not planned", "Mystery"]);
         assert_eq!(view.repo, "kuxyy/pard");
+        assert!(view.in_organization);
         assert_eq!(view.statuses[2].category, StatusCategoryView::Other);
         assert_eq!(view.priority.unwrap().options[0].color, "RED");
         assert_eq!(view.effort, None);

@@ -104,10 +104,12 @@ pub struct PlanningField {
 }
 
 /// What a repository offers to plan with: the statuses in GitHub's order, and the owner's
-/// Priority and Effort fields when it has them.
+/// Priority and Effort fields when it has them. Who can turn those fields on depends on the owner:
+/// `in_organization` tells an organization from a personal account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoPlanning {
     pub repo: RepoRef,
+    pub in_organization: bool,
     pub statuses: Vec<StatusOption>,
     pub priority: Option<PlanningField>,
     pub effort: Option<PlanningField>,
@@ -243,6 +245,7 @@ mod tests {
     fn repo_planning() -> RepoPlanning {
         RepoPlanning {
             repo: RepoRef::new("kuxyy", "pard"),
+            in_organization: false,
             statuses: vec![
                 status("IS_1", "Draft", StatusCategory::Backlog),
                 status("IS_2", "Backlog", StatusCategory::Backlog),

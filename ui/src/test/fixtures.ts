@@ -123,6 +123,8 @@ export function repoPlanning(
     statuses?: readonly [string, StatusCategoryView][];
     priority?: readonly string[] | null;
     effort?: readonly string[] | null;
+    /** By default every owner but `kuxyy` is an organization. */
+    organization?: boolean;
   } = {},
 ): RepoPlanning {
   const field = (name: string, names: readonly string[] | null | undefined) =>
@@ -131,6 +133,7 @@ export function repoPlanning(
       : { id: `F_${repo}_${name}`, options: names.map((n, at) => ({ id: `${repo}_${name}_${at}`, name: n, color: "" })) };
   return {
     repo,
+    in_organization: options.organization ?? !repo.startsWith("kuxyy/"),
     statuses: (options.statuses ?? GITHUB_STATUSES).map(([name, category], at) => ({
       id: `IS_${repo}_${at}`,
       name,

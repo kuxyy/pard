@@ -64,6 +64,7 @@ impl State {
             .cloned()
             .unwrap_or_else(|| RepoPlanning {
                 repo: repo.clone(),
+                in_organization: false,
                 statuses: default_statuses(),
                 priority: None,
                 effort: None,
@@ -288,6 +289,7 @@ mod tests {
         github.set_clock(Arc::new(FakeClock::at(Timestamp(1_796_774_400_000))));
         let mut offered = RepoPlanning {
             repo: repo(),
+            in_organization: false,
             statuses: default_statuses(),
             priority: None,
             effort: None,

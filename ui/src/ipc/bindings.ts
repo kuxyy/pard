@@ -1999,17 +1999,20 @@ export type RepoMilestoneView_Serialize = {
 /**
  *  What a repository offers to plan with, keyed by `repo` (`owner/name`). `statuses` are the
  *  ones a person can pick, in GitHub's order: not Duplicate, not Draft. `priority` and `effort`
- *  are `null` for an owner without that field.
+ *  are `null` for an owner without that field. `in_organization`: the owner is an organization,
+ *  not a personal account.
  */
 export type RepoPlanningView = RepoPlanningView_Serialize | RepoPlanningView_Deserialize;
 
 /**
  *  What a repository offers to plan with, keyed by `repo` (`owner/name`). `statuses` are the
  *  ones a person can pick, in GitHub's order: not Duplicate, not Draft. `priority` and `effort`
- *  are `null` for an owner without that field.
+ *  are `null` for an owner without that field. `in_organization`: the owner is an organization,
+ *  not a personal account.
  */
 export type RepoPlanningView_Deserialize = {
 	repo: string,
+	in_organization: boolean,
 	statuses: StatusOptionView[],
 	priority?: PlanningFieldView | null,
 	effort?: PlanningFieldView | null,
@@ -2018,10 +2021,12 @@ export type RepoPlanningView_Deserialize = {
 /**
  *  What a repository offers to plan with, keyed by `repo` (`owner/name`). `statuses` are the
  *  ones a person can pick, in GitHub's order: not Duplicate, not Draft. `priority` and `effort`
- *  are `null` for an owner without that field.
+ *  are `null` for an owner without that field. `in_organization`: the owner is an organization,
+ *  not a personal account.
  */
 export type RepoPlanningView_Serialize = {
 	repo: string,
+	in_organization: boolean,
 	statuses: StatusOptionView[],
 	priority: PlanningFieldView | null,
 	effort: PlanningFieldView | null,

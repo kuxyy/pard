@@ -347,5 +347,6 @@ test("the Priority hint names each owner without the field, a personal account a
     { owner: "acme", text: "Turn on Priority for acme on GitHub", url: "https://github.com/organizations/acme/settings/issue-fields" },
   ]);
   assert.deepEqual(priorityHints(store, ["fine/repo", "unread/repo"], "kuxyy"), []);
-  assert.equal(priorityHints(store, ["kuxyy/pard"], null)[0]?.url, "https://github.com/organizations/kuxyy/settings/issue-fields");
+  assert.deepEqual(priorityHints(store, ["kuxyy/pard"], "someone"), [], "another person's account: only they can turn it on");
+  assert.deepEqual(priorityHints(store, ["kuxyy/pard"], null), []);
 });

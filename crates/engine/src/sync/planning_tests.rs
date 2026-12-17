@@ -44,6 +44,7 @@ fn field(name: &str, options: &[&str]) -> PlanningField {
 fn offers(repo: &RepoRef) -> RepoPlanning {
     RepoPlanning {
         repo: repo.clone(),
+        in_organization: false,
         statuses: default_statuses(),
         priority: Some(field("Priority", &["High", "Low"])),
         effort: Some(field("Effort", &["Small", "Large"])),

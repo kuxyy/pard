@@ -2119,6 +2119,7 @@ mod tests {
             comment_writes: Default::default(),
             planning: vec![engine::planning::RepoPlanning {
                 repo: RepoRef::new("kuxyy", "pard"),
+                in_organization: false,
                 statuses: vec![engine::planning::StatusOption {
                     id: "IS_kgAC".into(),
                     name: "Backlog".into(),
@@ -2270,6 +2271,7 @@ mod tests {
                 "pard_projects": [],
                 "planning": [{
                     "repo": "kuxyy/pard",
+                    "in_organization": false,
                     "statuses": [{"id": "IS_kgAC", "name": "Backlog", "category": "Backlog"}],
                     "priority": null,
                     "effort": null,
