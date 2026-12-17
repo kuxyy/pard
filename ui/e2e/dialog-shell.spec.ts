@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { EMPTY_SNAPSHOT, issueView, mockIpc, pardProjectView, todoView, PARD_PLANNING } from "./tauri-mock.ts";
+import { openSelect } from "./select.ts";
 
 // What every dialog shares through DialogShell, tried on the ones the other specs leave out:
 // the focus goes back to what had it, Tab stays inside, and Esc leaves.
@@ -71,4 +72,49 @@ test("Tab stays inside the new issue, and Esc leaves it with the focus back on t
   await page.keyboard.press("Escape");
   await expect(form).toHaveCount(0);
   await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
+});
+
+test("when what had the focus is gone, the sync dialog sends it to the sync button", async ({ page }) => {
+  await start(page);
+  await page.getByRole("button", { name: "Sync projects" }).click();
+  const dialog = page.getByRole("dialog", { name: /Projects on every computer/ });
+  await expect(dialog).toBeVisible();
+  // The opener leaves while the dialog is open; a button of the same kind stands in its place.
+  await page.evaluate(() => {
+    const button = document.querySelector("[data-sync-button]");
+    const stand = button?.cloneNode(true);
+    if (stand instanceof HTMLButtonElement) stand.disabled = false;
+    if (stand !== undefined) button?.replaceWith(stand);
+  });
+  await dialog.getByRole("button").first().focus();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator("[data-sync-button]")).toBeFocused();
+});
+
+test("Esc closes an open icon grid first and the editor only the next time", async ({ page }) => {
+  await start(page);
+  await page.getByRole("button", { name: "New project" }).first().click();
+  const editor = page.getByRole("dialog", { name: /project$/ });
+  await editor.getByRole("button", { name: /^Icon:/ }).click();
+  const grid = editor.getByRole("radio", { name: "Cube" });
+  await expect(grid).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(grid).toHaveCount(0);
+  await expect(editor).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+});
+
+test("Esc closes an open select of the sync dialog first and the dialog only the next time", async ({ page }) => {
+  await start(page);
+  await page.getByRole("button", { name: "Sync projects" }).click();
+  const dialog = page.getByRole("dialog", { name: /Projects on every computer/ });
+  await dialog.getByRole("radio", { name: "Use one of mine" }).check();
+  const list = await openSelect(dialog.getByRole("combobox", { name: "Private repository" }));
+  await page.keyboard.press("Escape");
+  await expect(list).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
 });

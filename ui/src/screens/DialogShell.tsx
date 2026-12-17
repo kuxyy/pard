@@ -59,10 +59,8 @@ export function DialogShell({
   );
 
   const handleKey = (e: KeyboardEvent) => {
-    // A menu or a select inside took the key: it is not the dialog's.
-    if (e.defaultPrevented) return;
+    // A menu or a select that is open takes its keys and stops them here: Esc closes it first.
     onKeyDown?.(e);
-    if (e.defaultPrevented) return;
     if (onCancel !== undefined && pressed(e, "dialog.cancel")) {
       e.preventDefault();
       e.stopPropagation();

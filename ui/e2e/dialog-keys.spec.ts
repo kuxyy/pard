@@ -234,7 +234,7 @@ test("Sources keeps its keys under a dialog and has them again after it", async 
   await expect(page.getByRole("combobox", { name: "Search commands" })).toBeFocused();
 });
 
-for (const from of ["Inbox", "Sources"]) {
+for (const from of ["Inbox", "Actions"]) {
   test(`Ctrl+, does not leave ${from} while a dialog is open`, async ({ page }) => {
     await start(page);
     if (from === "Inbox") {
@@ -242,7 +242,9 @@ for (const from of ["Inbox", "Sources"]) {
       await page.keyboard.press("n");
       await expect(page.getByRole("listbox", { name: "Inbox" })).toBeFocused();
     } else {
-      await page.getByRole("button", { name: "Sources", exact: true }).click();
+      await page.keyboard.press("g");
+      await page.keyboard.press("a");
+      await expect(page.getByRole("listbox", { name: "Runs" })).toBeFocused();
     }
     await page.getByRole("button", { name: "New project" }).first().click();
     const dialog = page.getByRole("dialog", { name: /project$/ });
