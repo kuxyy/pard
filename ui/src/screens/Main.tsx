@@ -334,15 +334,11 @@ export function Main({
     (key: string, next: string | null) => {
       const issue = issueByKey(current, key);
       if (issue === undefined || !isRefusedNew(issue)) return;
-      returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setDiscarding({ key, next });
     },
     [current],
   );
-  const keepIt = () => {
-    setDiscarding(null);
-    returnTo.current?.focus();
-  };
+  const keepIt = () => setDiscarding(null);
   const discard = (key: string, next: string | null) => {
     setDiscarding(null);
     const issue = issueByKey(current, key);

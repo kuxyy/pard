@@ -50,8 +50,6 @@ export function useProjectCopy() {
   const [copying, setCopying] = useState(false);
   // The last question failed: the numbers on screen are old, and only asking again helps.
   const [readFailed, setReadFailed] = useState(false);
-  // Where the focus returns when the dialog closes.
-  const opener = useRef<HTMLElement | null>(null);
   // The question that counts: an answer to an older one is dropped.
   const question = useRef(0);
   // Projects read again in this opening: what the engine holds may be from yesterday.
@@ -118,7 +116,6 @@ export function useProjectCopy() {
   };
 
   const show = () => {
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     question.current++;
     read.current = new Set();
     sending.current = false;
@@ -139,9 +136,6 @@ export function useProjectCopy() {
     question.current++;
     opening.current++;
     setOpen(false);
-    const back = opener.current;
-    opener.current = null;
-    requestAnimationFrame(() => back?.isConnected === true && back.focus());
   };
 
   // GitHub's answer to the permission: said by `authChanged`, with the problem when there is one.
