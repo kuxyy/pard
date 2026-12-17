@@ -45,9 +45,11 @@ interface Props {
   store: Store;
   /** A release to select, as an Inbox row opened it; a new object selects it again. */
   focus?: ReleaseFocus | null;
+  /** A dialog over the page holds the keys. */
+  keysOff: boolean;
 }
 
-export function Releases({ repos, store, focus = null }: Props) {
+export function Releases({ repos, store, focus = null, keysOff }: Props) {
   const [selectedRepo, setSelectedRepo] = useState<string>(focus?.repo ?? repos[0] ?? "");
   const activeRepo = repos.includes(selectedRepo) ? selectedRepo : (repos[0] ?? "");
 
@@ -475,6 +477,7 @@ export function Releases({ repos, store, focus = null }: Props) {
   // Keyboard shortcuts on the Releases screen (never fire while typing in a field).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (keysOff) return;
       if (pressed(e, "dialog.cancel")) {
         if (notesState !== null && !previewDismissed) {
           e.preventDefault();
@@ -521,6 +524,7 @@ export function Releases({ repos, store, focus = null }: Props) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    keysOff,
     rows.length,
     selectedRow,
     form,

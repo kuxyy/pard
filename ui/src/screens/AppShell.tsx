@@ -38,6 +38,8 @@ interface Props {
   scope: Scope;
   onOpenScope: (scope: Scope) => void;
   appearanceOpen: boolean;
+  /** A dialog holds the keys: the shell's own shortcut waits too. */
+  keysOff: boolean;
   /** Unread Inbox items. */
   unread: number;
   /** A dialog or a menu of the page holds the keys: leaving the page waits for it. */
@@ -72,13 +74,14 @@ interface Props {
  * status, and beside it the page's title row, its card (scrolling on its own) and the hint bar.
  */
 export function AppShell({
-  current, scope, onOpenScope, appearanceOpen, unread, busy, locked, sources, projects, unfiled, reorderNote,
+  current, scope, onOpenScope, appearanceOpen, keysOff, unread, busy, locked, sources, projects, unfiled, reorderNote,
   onNewProject, projectSync, onSyncProjects, onEditProject, onMoveProject, onReorderProjects, onDeleteProject, store, feed,
   onJump, onCommands, onAppearance, onSignOut, children,
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
   useLayoutEffect(() => {
+    if (keysOff) return;
     const onKey = (e: KeyboardEvent) => {
       if (pressed(e, "app.sources")) {
         e.preventDefault();
@@ -87,7 +90,7 @@ export function AppShell({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onJump]);
+  }, [onJump, keysOff]);
 
   const syncing = useSyncExternalStore(syncNow.subscribe, syncNow.isSyncing);
   const entry = activeEntry(current, scope);

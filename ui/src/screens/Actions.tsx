@@ -68,12 +68,14 @@ interface Props {
   lastSync: SyncStatus | null;
   /** A run to open at an attempt (an Inbox alert); a new object each time it is opened. */
   focus?: RunFocus | null;
+  /** A dialog over the page holds the keys. */
+  keysOff: boolean;
   onBack: () => void;
 }
 
 const runKey = (run: Pick<ActionsRun, "repo" | "id">) => `${run.repo}:${run.id}`;
 
-export function Actions({ sources, store, lastSync, focus = null, onBack }: Props) {
+export function Actions({ sources, store, lastSync, focus = null, keysOff, onBack }: Props) {
   const [repo, setRepo] = useState<string | null>(sources.repos[0] ?? null);
   const [filters, setFilters] = useState<RunFilters>(NO_RUN_FILTERS);
   const workflows = useMemo(() => workflowsForRepo(store.actionsWorkflows, repo), [store.actionsWorkflows, repo]);
@@ -130,6 +132,7 @@ export function Actions({ sources, store, lastSync, focus = null, onBack }: Prop
   };
 
   const onListKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (keysOff) return;
     // A row's menu or a filter keeps its keys: only the list (or the empty screen) takes them.
     if (event.target !== runList.current && event.target !== listMode.current) return;
     if (pressed(event, "row.down")) {
@@ -181,6 +184,7 @@ export function Actions({ sources, store, lastSync, focus = null, onBack }: Prop
           lastSync={lastSync}
           now={now}
           initialAttempt={attempt}
+          keysOff={keysOff}
           onClose={() => setOpenRunKey(null)}
         />
       </section>
@@ -583,6 +587,7 @@ function RunDetail({
   lastSync,
   now,
   initialAttempt,
+  keysOff,
   onClose,
 }: {
   /** The region that takes the keys of the opened run. */
@@ -593,6 +598,8 @@ function RunDetail({
   now: number;
   /** The attempt an Inbox alert named; the latest one otherwise. */
   initialAttempt?: number | undefined;
+  /** A dialog over the page holds the keys. */
+  keysOff: boolean;
   onClose: () => void;
 }) {
   const [attempt, setAttempt] = useState(initialAttempt ?? run.attempt);
@@ -645,7 +652,7 @@ function RunDetail({
   };
 
   const onKey = (e: KeyboardEvent<HTMLElement>) => {
-    if (isTyping(e.target)) return;
+    if (keysOff || isTyping(e.target)) return;
     // A drop-down keeps the letters: no shortcut acts while it holds the focus.
     const inSelect = e.target instanceof HTMLElement && e.target.getAttribute("role") === "combobox";
     if (!inSelect && pressed(e, "row.down")) {

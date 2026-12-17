@@ -56,7 +56,6 @@ export interface SyncFeed {
 }
 
 interface Props {
-  appearanceOpen: boolean;
   onAppearance: () => void;
   themeName: string;
   board: boolean;
@@ -107,7 +106,7 @@ interface Props {
 
 /** The start screen: the issue list, or the releases, inside the app shell. */
 export function Main({
-  appearanceOpen, onAppearance, themeName,
+  onAppearance, themeName,
   board, onBoardChange,
   releasesOpen = false, releaseFocus = null,
   palette, onPaletteChange, onBusyChange,
@@ -370,7 +369,7 @@ export function Main({
   };
 
   const dialogOpen = creating !== null || discarding !== null || editingText || membership !== null || planning.plan?.kind === "menu";
-  const busy = appearanceOpen || dialogOpen || dialogsAbove;
+  const busy = dialogOpen || dialogsAbove;
   // The sidebar waits for a dialog or a menu of this screen. Appearance is not one: its modal
   // covers the sidebar by itself.
   useEffect(() => {
@@ -391,7 +390,7 @@ export function Main({
     <div className="page">
       <div className="workspace">
         {releasesOpen ? (
-          <Releases repos={sources.repos} store={store.store} focus={releaseFocus} />
+          <Releases repos={sources.repos} store={store.store} focus={releaseFocus} keysOff={busy} />
         ) : (
         <IssueList
           key={inScope}

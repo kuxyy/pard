@@ -36,6 +36,8 @@ interface Props {
   onBack: (() => void) | null;
   /** Opens the copy of a GitHub Project's planning; offered only once repositories are saved. */
   onCopy?: (() => void) | undefined;
+  /** A dialog over the page holds the keys. */
+  keysOff: boolean;
 }
 
 /**
@@ -44,7 +46,7 @@ interface Props {
  * owner: the user's own first, then the organizations by name. Up/Down move, Space toggles, Enter
  * saves, `/` searches and Esc goes back (or leaves the search).
  */
-export function Sources({ initial, viewer, pardProjects, onSaved, onBack, onCopy }: Props) {
+export function Sources({ initial, viewer, pardProjects, onSaved, onBack, onCopy, keysOff }: Props) {
   const [load, setLoad] = useState<Load>({ name: "loading" });
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => chosenKeys(initial));
   const [query, setQuery] = useState("");
@@ -107,6 +109,7 @@ export function Sources({ initial, viewer, pardProjects, onSaved, onBack, onCopy
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (keysOff) return;
     const inSearch = e.target === search.current;
     // A focused button keeps its own Enter and Space.
     if (e.target instanceof HTMLButtonElement && pressed(e, "sources.save", "sources.toggle")) return;
