@@ -512,6 +512,33 @@ async fn one_bad_alias_refuses_only_its_issue() {
     );
 }
 
+/// Clearing has nothing to ask of a repository without the field, so it does not stop the others.
+#[tokio::test]
+async fn clearing_skips_an_issue_whose_repository_lacks_the_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("octo"));
+    let clock = Arc::new(FakeClock::at(START));
+    github.set_clock(clock.clone());
+    let (one, two) = (RepoRef::new("alice", "x"), RepoRef::new("bob", "y"));
+    github.set_repo_planning(offers(&one, "alice"));
+    let mut bare = offers(&two, "bob");
+    bare.effort = None;
+    github.set_repo_planning(bare);
+    let mut sized = planned(1);
+    sized.repo = one.clone();
+    github.put_issue(sized);
+    let mut plain = issue(2, 0);
+    plain.repo = two.clone();
+    github.put_issue(plain);
+    let engine = open(&dir, &github, &clock);
+    set_repos(&engine, vec![one, two]).await;
+
+    change(&engine, &["I_1", "I_2"], PlanningChange::Effort(None)).unwrap();
+
+    assert_eq!(queue_len(&engine), 1);
+    assert_eq!(shown(&engine, "I_1").unwrap().planning.effort, None);
+}
+
 /// All or nothing: a repository without the option stops the whole action, and the error names
 /// the repository and what it lacks.
 #[tokio::test]
