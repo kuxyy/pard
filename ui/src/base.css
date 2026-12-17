@@ -469,22 +469,6 @@ input.checkbox:focus-visible {
   outline-offset: 2px;
 }
 
-/* The line about a Project just created in pard, in the sidebar's card. */
-.project-hint {
-  flex-basis: 100%;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: var(--type-ui-size);
-  line-height: var(--type-ui-line);
-}
-
-.project-hint .button {
-  height: var(--size-pill);
-  padding: 0 8px;
-}
-
 /* The status line of a page (the Inbox's keys and undo). */
 .status {
   display: flex;

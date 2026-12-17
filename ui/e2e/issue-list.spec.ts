@@ -453,8 +453,6 @@ test("a row shows priority, key, status, title, labels, linked PR, assignee and 
   await expect(row.locator(".row-pr")).toHaveCount(0);
   await expect(issues(page).locator('[data-key="kuxyy/pard#3"] .pr-state-chip')).toHaveAttribute("data-icon", "draft");
   await expect(issues(page).locator('[data-key="kuxyy/pard#2"] .pr-state-chip')).toHaveCount(0);
-  // No row names a Project any more: the issue carries its own planning.
-  await expect(row.locator(".row-project")).toHaveCount(0);
   await expect(row).toContainText("Dec 9");
   expect((await row.boundingBox())?.height).toBe(44);
   await snap(page, "test-results/issue-list-columns.png");

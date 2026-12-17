@@ -64,8 +64,6 @@ interface Props {
   onCommands: () => void;
   onAppearance: () => void;
   onSignOut: () => void;
-  /** The current page's actions, at the right of the title row. */
-  titleActions?: ReactNode;
   children: ReactNode;
 }
 
@@ -76,7 +74,7 @@ interface Props {
 export function AppShell({
   current, scope, onOpenScope, appearanceOpen, unread, busy, locked, sources, projects, unfiled, reorderNote,
   onNewProject, projectSync, onSyncProjects, onEditProject, onMoveProject, onReorderProjects, onDeleteProject, store, feed,
-  onJump, onCommands, onAppearance, onSignOut, titleActions, children,
+  onJump, onCommands, onAppearance, onSignOut, children,
 }: Props) {
   // Ctrl+, (Cmd+, on macOS) opens the sources, as Settings does in most desktop apps; single
   // letters are kept for the PRD's keys.
@@ -242,7 +240,6 @@ export function AppShell({
       <div className="app-page">
         <header className="app-title">
           <h1>{title}</h1>
-          <div className="app-title-actions">{titleActions}</div>
         </header>
         <div className="app-main">
           <main className="app-content">{children}</main>

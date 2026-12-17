@@ -378,7 +378,6 @@ const LIST_KEYS: readonly (readonly [ShortcutId, ListAction])[] = [
   ["list.create", "create"],
   ["list.discard", "discard"],
   ["list.menu", "menu"],
-  ["list.menu", "menu"],
 ];
 
 /** The row's date, `Dec 9`, with the year when it is not `now`'s. */

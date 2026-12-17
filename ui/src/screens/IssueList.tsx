@@ -48,7 +48,7 @@ import { Select } from "./Select.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { DisplayMenu } from "./DisplayMenu.tsx";
 import { Avatar } from "./Avatar.tsx";
-import { FieldMenu, FieldNote, fieldMarker, noteAnchor, type Anchor } from "./FieldMenu.tsx";
+import { FieldMenu, FieldNote, anchorOf, fieldMarker, type Anchor } from "./FieldMenu.tsx";
 import { fieldOptions, milestoneOptions, planningPlan, priorityHints, statusEntries, type PlanningChoice, type PlanningField, type PlanningMenu, type PriorityHint } from "./planning.ts";
 import type { MembershipTarget } from "./MembershipMenu.tsx";
 import { cannotWrite } from "./issue-edit.ts";
@@ -440,7 +440,7 @@ export function IssueList({
         return;
       }
       if (plan.kind === "invalid") {
-        setNote({ text: plan.reason, anchor: noteAnchor(anchorEl) });
+        setNote({ text: plan.reason, anchor: anchorOf(anchorEl) });
         focusView();
         return;
       }
@@ -491,7 +491,7 @@ export function IssueList({
       const index = rows.findIndex((row) => row.kind === "issue" && row.item.key === key);
       const element = document.getElementById(isBoard ? boardCardId(key) : rowId(index));
       const view = { width: window.innerWidth, height: window.innerHeight };
-      const failed = (e: unknown) => setNote({ text: problemText(e), anchor: noteAnchor(element) });
+      const failed = (e: unknown) => setNote({ text: problemText(e), anchor: anchorOf(element) });
       setFocused(key);
       setMenu({
         label: keys.length === 1 ? keys[0] ?? key : `${keys.length} issues`,

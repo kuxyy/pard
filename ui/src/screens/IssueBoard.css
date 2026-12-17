@@ -1,6 +1,6 @@
 /*
  * Status board and List/Board view switch (docs/design.md, roadmap 05).
- * Scoped under `.view-switch`, `.origin-project`, and `.board*` using semantic tokens only.
+ * Scoped under `.view-switch` and `.board*` using semantic tokens only.
  */
 
 /* Segmented List / Board switch in the filter bar, as tall and round as the filter menus. */
@@ -46,14 +46,6 @@
 .view-switch-icon {
   flex: none;
   display: block;
-}
-
-/* The pills of a card: the Project's, where the view mixes several, and its labels. Their shape is
-   `.pill` (base.css); here the text gives way first. */
-.pill.origin-project {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 120px;
 }
 
 /* A label on a card is whole or absent (see .board-card-labels). */

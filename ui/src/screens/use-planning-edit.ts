@@ -3,7 +3,7 @@ import { commands, type PlanningChangeView_Deserialize } from "../ipc/bindings.t
 import { problemText } from "../ipc/use-event.ts";
 import { issueByKey } from "../store/store.ts";
 import type { StoreHandle } from "../store/use-store.ts";
-import type { Anchor } from "./FieldMenu.tsx";
+import { anchorOf, type Anchor } from "./FieldMenu.tsx";
 import {
   planningChange,
   planningPlan,
@@ -25,16 +25,6 @@ import { plural } from "./sync-info.ts";
 export type Editing =
   | { kind: "menu"; keys: string[]; field: PlanningField; viewRepos: readonly string[] | null; anchor: Anchor }
   | { kind: "note"; text: string; anchor: Anchor };
-
-/** The box a menu opens under: the focused row, the detail's field, or the window's middle. */
-export function anchorOf(element: Element | null): Anchor {
-  if (element !== null) {
-    const box = element.getBoundingClientRect();
-    return { left: box.left, top: box.top, bottom: box.bottom };
-  }
-  const middle = window.innerHeight / 3;
-  return { left: window.innerWidth / 2 - 105, top: middle, bottom: middle };
-}
 
 /** What a menu or a note on screen is made of. */
 export interface PlanningEdit {

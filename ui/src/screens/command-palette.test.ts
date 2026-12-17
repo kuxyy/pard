@@ -143,7 +143,7 @@ describe("buildCommands", () => {
     assert.deepEqual(targets, Array.from({ length: 6 }, () => ({ kind: "bulk", count: 3 })));
   });
 
-  it("marks future board, appearance, labels and assignees as Soon when callbacks are omitted", () => {
+  it("disables board, appearance, labels and assignees, with no badge, when callbacks are omitted", () => {
     const cmds = buildCommands(LIST_CONTEXT, { onCreateIssue: () => {} });
     const byId = new Map(cmds.map((c) => [c.id, c]));
 
@@ -151,10 +151,10 @@ describe("buildCommands", () => {
       const cmd = byId.get(id);
       assert.ok(cmd, `expected ${id}`);
       assert.equal(cmd.disabled, true);
-      assert.equal(cmd.badge, "Soon");
+      assert.equal("badge" in cmd, false);
     }
 
-    // Enabling future callbacks removes the Soon badge and makes them runnable.
+    // Wiring a callback makes the command runnable.
     let boardOpened = false;
     let themeOpened = false;
     const wired = buildCommands(LIST_CONTEXT, {
@@ -168,9 +168,7 @@ describe("buildCommands", () => {
     const board = wired.find((c) => c.id === "nav-board");
     const theme = wired.find((c) => c.id === "appearance-theme");
     assert.equal(board?.disabled, false);
-    assert.equal(board?.badge, undefined);
     assert.equal(theme?.disabled, false);
-    assert.equal(theme?.badge, undefined);
     board?.run();
     theme?.run();
     assert.equal(boardOpened, true);
@@ -202,7 +200,7 @@ describe("buildCommands", () => {
         onDiscardRefusedIssue: (k) => {
           discarded = k;
         },
-        onTogglePriorityIcons: () => {},
+        onSetPriorityIcons: () => {},
       },
     );
 
@@ -249,7 +247,7 @@ describe("filterCommands and groupCommands", () => {
     onGoToIssues: () => {},
     onGoToSources: () => {},
     onFocusSearch: () => {},
-    onTogglePriorityIcons: () => {},
+    onSetPriorityIcons: () => {},
     onSignOut: () => {},
   };
   const all = buildCommands(LIST_CONTEXT, actions);

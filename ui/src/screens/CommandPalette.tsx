@@ -59,13 +59,12 @@ function contextualCommands(screen: PaletteContext["screen"]): PaletteCommand[] 
   );
   return controls.map((control, index) => {
     const name = control.dataset.command ?? "";
-    const project = control.closest(".project-settings")?.getAttribute("aria-label");
     return {
       id: `control-${index}`,
       label: name,
       group: screen === "sources" ? "navigation" : "issue",
       icon: screen === "sources" ? "sources" : "comment",
-      subtitle: control.dataset.preview ?? project ?? undefined,
+      subtitle: control.dataset.preview,
       keywords: [name],
       disabled: control.matches(":disabled"),
       run: () => {
@@ -302,7 +301,6 @@ function OpenCommandPalette({
                           {cmd.subtitle && <span className="palette-option-subtitle">{cmd.subtitle}</span>}
                         </span>
                         <span className="palette-option-meta">
-                          {cmd.badge && <span className="palette-badge">{cmd.badge}</span>}
                           {cmd.shortcut && cmd.shortcut.length > 0 && (
                             <span className="palette-keys" aria-hidden="true">
                               <KeyChips keys={cmd.shortcut} />

@@ -49,13 +49,6 @@
   white-space: nowrap;
 }
 
-.app-title-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-}
-
 /* The content card. */
 .app-main {
   display: flex;
@@ -306,15 +299,6 @@
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
   overflow-wrap: anywhere;
-}
-
-.notice-card .project-hint {
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-line);
-}
-
-.notice-card .project-hint .spacer {
-  display: none;
 }
 
 .notice-close {
