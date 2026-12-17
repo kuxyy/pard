@@ -964,7 +964,9 @@ mod tests {
                  INSERT INTO read_cursor (reader, scope) VALUES ('project_items', 'P');",
             )
             .unwrap();
-            conn.pragma_update(None, "user_version", CACHE_SCHEMA_VERSION - 1)
+            // The last version that had the Project tables: the bump must go past it.
+            const LAST_CACHE_WITH_PROJECTS: i64 = 23;
+            conn.pragma_update(None, "user_version", LAST_CACHE_WITH_PROJECTS)
                 .unwrap();
         }
 
