@@ -313,6 +313,7 @@ Groundwork for the [ADR-0012](adr/0012-issue-carries-its-own-planning.md) draft.
 | And when a milestone's date moves? | The issue's `updated_at` does **not** move, so `since` cannot bring it. Milestones need their own read. The probe answered `200` in this run. |
 | Can the server filter by label and by milestone? | Yes, both filters returned exactly the created issue. |
 | What does one read of everything cost? | 2 GraphQL points for `issues(first: 100)` with status, milestone, 20 labels and 25 field values each. |
-| Can priority be an issue field? | **Not proven.** The repository answered zero issue fields. Listing the account's fields was refused without `read:user`. No value was set. |
+| Can priority be an issue field? | **The feature exists; not proven live.** The schema has `createIssueField`, `setIssueFieldValue` and the rest, but the 25 repositories this token reaches all answered zero fields, and so did seven large public ones. The account's own list (`GET /user/issue-fields`) needs `read:user` and creating a field needs `user`. No value was set. |
+| Can statuses be customized? | No. The schema's only status mutation is `setIssueStatus`, and REST only lists them. The same eight came back from the 25 repositories (21 private, 2 of those in organizations) and the seven public ones. |
 
 Not run: a private or an organization repository, pard's own OAuth token, and setting Done.
