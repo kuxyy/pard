@@ -509,3 +509,163 @@ async fn a_newer_project_copy_of_an_issue_keeps_the_stored_planning() {
     assert_eq!(shown.title, "Renamed in the Project");
     assert_eq!(shown.planning.priority.as_deref(), Some("High"));
 }
+
+/// Writes one row into `state.db` the way the build before planning existed left it.
+fn leave_in_state_db(dir: &tempfile::TempDir, state: &str, payload: &str, body: Option<&str>) {
+    let conn = rusqlite::Connection::open(dir.path().join("state.db")).unwrap();
+    conn.execute(
+        "INSERT INTO write_queue (state, payload, response_body) VALUES (?1, ?2, ?3)",
+        rusqlite::params![state, payload, body],
+    )
+    .unwrap();
+}
+
+/// What the previous build stored for the answer to an issue write: no `planning` key.
+fn old_answer(issue: &RemoteIssue, title: &str) -> String {
+    serde_json::json!({
+        "node_id": issue.node_id,
+        "repo": { "owner": issue.repo.owner, "name": issue.repo.name },
+        "number": issue.number,
+        "title": title,
+        "body": "",
+        "state": "open",
+        "labels": [],
+        "assignees": [],
+        "updated_at": issue.updated_at,
+    })
+    .to_string()
+}
+
+/// A crash between the answer and the cache write, in the build before planning: the app must
+/// open, keep the planning it has, and still take the copy the issues Reader brings at the same
+/// `updated_at` (ADR-0005 point 6 compares `Newer::Strictly`).
+#[tokio::test]
+async fn an_answer_left_by_the_build_before_planning_opens_keeps_the_planning_and_gives_way_to_the_reader()
+ {
+    let w = world(1, 1).await;
+    let repo = repo_n(0);
+    let mut planned = issue_in(&repo, 1, 2);
+    planned.planning.priority = Some("Low".into());
+    w.github.put_issue(planned);
+    w.clock.advance(60_000);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(
+        issue(&w.engine, "I_r0_1").planning.priority.as_deref(),
+        Some("Low")
+    );
+    let World {
+        dir,
+        github,
+        clock,
+        engine,
+    } = w;
+    drop(engine);
+
+    let mut answered = issue_in(&repo, 1, 5);
+    leave_in_state_db(
+        &dir,
+        "confirmed",
+        r#"{"kind":"set_issue_text","issue_id":"I_r0_1","field":"title","target":"Edited","base":"Issue 1"}"#,
+        Some(&old_answer(&answered, "Edited")),
+    );
+    answered.title = "Edited".into();
+    answered.planning.priority = Some("High".into());
+    github.put_issue(answered);
+
+    let engine = open_engine(&dir, &github, &clock);
+    let shown = issue(&engine, "I_r0_1");
+    assert_eq!(shown.title, "Edited");
+    assert_eq!(
+        shown.planning.priority.as_deref(),
+        Some("Low"),
+        "an old answer says nothing about planning: the stored one stays"
+    );
+
+    clock.advance(60_000);
+    engine
+        .set_sources(Sources {
+            repos: vec![repo],
+            projects: vec![],
+        })
+        .await
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        issue(&engine, "I_r0_1").planning.priority.as_deref(),
+        Some("High"),
+        "the Reader's copy of the same updated_at is not hidden by the old answer"
+    );
+}
+
+/// The same for an issue the old answer brings for the first time: it opens with no planning,
+/// and the Reader's copy of the same `updated_at` still fills it.
+#[tokio::test]
+async fn an_old_answer_for_an_issue_not_stored_yet_still_takes_the_readers_copy() {
+    let w = world(1, 1).await;
+    let repo = repo_n(0);
+    let World {
+        dir,
+        github,
+        clock,
+        engine,
+    } = w;
+    drop(engine);
+    let mut answered = issue_in(&repo, 7, 5);
+    leave_in_state_db(
+        &dir,
+        "confirmed",
+        r#"{"kind":"set_issue_text","issue_id":"I_r0_7","field":"title","target":"Seven","base":"Issue 7"}"#,
+        Some(&old_answer(&answered, "Seven")),
+    );
+    answered.title = "Seven".into();
+    answered.planning.priority = Some("High".into());
+    github.put_issue(answered);
+
+    let engine = open_engine(&dir, &github, &clock);
+    assert_eq!(issue(&engine, "I_r0_7").planning.priority, None);
+    clock.advance(60_000);
+    engine
+        .set_sources(Sources {
+            repos: vec![repo],
+            projects: vec![],
+        })
+        .await
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        issue(&engine, "I_r0_7").planning.priority.as_deref(),
+        Some("High")
+    );
+}
+
+/// A create left pending by the build before planning had no `picks`: it opens, shows the new
+/// issue, and is still sent.
+#[tokio::test]
+async fn a_create_queued_by_the_build_before_planning_opens_and_is_sent() {
+    let w = world(1, 0).await;
+    let World {
+        dir,
+        github,
+        clock,
+        engine,
+    } = w;
+    drop(engine);
+    leave_in_state_db(
+        &dir,
+        "pending",
+        r#"{"kind":"create_issue","issue_id":"new-1","repo":{"owner":"acme","name":"r0"},"title":"Old create","body":""}"#,
+        None,
+    );
+
+    let engine = open_engine(&dir, &github, &clock);
+    assert_eq!(issue(&engine, "new-1").title, "Old create");
+    engine.advance(Attention::Focused).await;
+    let sent = engine
+        .snapshot()
+        .unwrap()
+        .issues
+        .into_iter()
+        .find(|i| i.title == "Old create")
+        .unwrap();
+    assert!(!sent.node_id.starts_with("new-"), "{}", sent.node_id);
+}

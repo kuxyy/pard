@@ -276,6 +276,50 @@ pub(crate) fn apply_content_issues(
     upsert_issues_with(cache, issues, Newer::Strictly, true)
 }
 
+/// What a write's answer stored by the build before planning existed brings: the issue's fields
+/// but no word about planning, so the stored planning stays. The row keeps its stored
+/// `updated_at` (a new row gets the epoch), so the issues Reader's copy of the answer's own
+/// `updated_at` is still newer and brings the planning (`Newer::Strictly` would hide it behind a
+/// row written at that date).
+pub(crate) fn apply_answer_without_planning(
+    cache: &Writer,
+    issue: RemoteIssue,
+) -> Result<Changed, DbError> {
+    cache.call(move |c| {
+        let row: Option<String> = c
+            .query_row(
+                "INSERT INTO issue
+                     (node_id, repo, number, title, body, state, labels, assignees, updated_at,
+                      planning)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '1970-01-01T00:00:00Z', ?9)
+                 ON CONFLICT (node_id) DO UPDATE SET
+                     repo = excluded.repo, number = excluded.number, title = excluded.title,
+                     body = excluded.body, state = excluded.state, labels = excluded.labels,
+                     assignees = excluded.assignees
+                 WHERE ?10 >= issue.updated_at
+                 RETURNING node_id",
+                params![
+                    issue.node_id,
+                    issue.repo.full_name(),
+                    i64::try_from(issue.number).unwrap_or(i64::MAX),
+                    issue.title,
+                    issue.body,
+                    issue.state.as_str(),
+                    to_json(&issue.labels)?,
+                    to_json(&issue.assignees)?,
+                    to_json(&issue.planning)?,
+                    issue.updated_at,
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(Changed {
+            issues: row.into_iter().collect(),
+            ..Changed::default()
+        })
+    })
+}
+
 fn upsert_issues_with(
     cache: &Writer,
     issues: Vec<RemoteIssue>,

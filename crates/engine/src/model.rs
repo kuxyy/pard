@@ -54,7 +54,9 @@ pub struct RemoteIssue {
     pub labels: Vec<Label>,
     pub assignees: Vec<Assignee>,
     pub updated_at: String,
-    /// Status, priority, effort and milestone (ADR-0012).
+    /// Status, priority, effort and milestone (ADR-0012). Absent in an answer stored by the build
+    /// before planning existed (`write_queue::finish_halfway` reads that case apart).
+    #[serde(default)]
     pub planning: IssuePlanning,
 }
 
