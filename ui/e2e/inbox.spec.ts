@@ -528,7 +528,8 @@ test("X checks rows; the bar's Done marks every checked row done and Clear unche
   await page.keyboard.press("j");
   await page.mouse.move(0, 0);
   expect(await highlight("alert:run_failed:RUN_1:1")).toBe(await tokenRgb(page, "--bg-active"));
-  expect(await highlight("202")).toBe(await tokenRgb(page, "--bg-selected"));
+  // The tint rests dim and, with the pointer gone, dims back over --duration-glow: wait for it.
+  await expect.poll(async () => highlight("202")).toBe(await tokenRgb(page, "--bg-selected-rest"));
   await page.locator('.inbox-row[data-key="alert:check_failed:PR_7:abc:1"]').hover();
   expect(await highlight("alert:check_failed:PR_7:abc:1")).toBe(await tokenRgb(page, "--bg-hover"));
   await snap(page, test.info().outputPath("inbox-checked.png"));

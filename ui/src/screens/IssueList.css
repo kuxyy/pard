@@ -79,6 +79,14 @@
   min-width: 120px;
 }
 
+/* Registered so a selected row's pills dim and light in step with its highlight. */
+/* eslint-disable-next-line css/use-baseline -- WebView2 has it; elsewhere the pills simply change color at once */
+@property --row-bg {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
 /* The row's background (base.css › .issue-row), so a pill hides what it covers. */
 .issue-row {
   --row-bg: var(--bg-panel);
@@ -90,6 +98,11 @@
 
 .issue-row.checked,
 .issue-row.active {
+  --row-bg: var(--bg-selected-rest);
+}
+
+.issue-row.checked:hover,
+.issue-row.active:hover {
   --row-bg: var(--bg-selected);
 }
 
@@ -229,6 +242,17 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .issue-row.checked,
+  .issue-row.active {
+    transition: --row-bg var(--duration-glow-out) var(--ease-out-quad);
+  }
+
+  /* Lit up fast, dimmed back slowly: the destination state's duration rules. */
+  .issue-row.checked:hover,
+  .issue-row.active:hover {
+    transition-duration: var(--speed-quick);
+  }
+
   .row-labels.stacked .row-pill {
     transition:
       max-width var(--speed-slow) var(--ease-out-quad),

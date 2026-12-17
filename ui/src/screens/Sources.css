@@ -98,7 +98,10 @@
   padding-right: 12px;
 }
 
-.source-row.active,
+.source-row.active {
+  background: var(--bg-selected-rest);
+}
+
 .source-row.active:hover {
   background: var(--bg-selected);
 }
@@ -210,5 +213,16 @@
     flex-wrap: wrap;
     margin-left: auto;
     padding: 8px 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .source-row.active {
+    transition: background-color var(--duration-glow-out) var(--ease-out-quad);
+  }
+
+  /* Lit up fast, dimmed back slowly: the destination state's duration rules. */
+  .source-row.active:hover {
+    transition-duration: var(--speed-quick);
   }
 }

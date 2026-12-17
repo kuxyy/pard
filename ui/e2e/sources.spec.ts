@@ -84,6 +84,10 @@ test("the focused list marks its current row and draws no ring around the whole 
   const current = page.getByRole("option", { name: "kuxyy/notes" });
   await expect(list).toHaveAttribute("aria-activedescendant", (await current.getAttribute("id")) ?? "");
   await expect(page.locator(".source-row.active")).toHaveCount(1);
+  // It rests dim and lights up under the pointer, like every selection (docs/design.md › Selection).
+  await page.mouse.move(0, 0);
+  await expect(page.locator(".source-row.active")).toHaveCSS("background-color", await tokenRgb(page, "--bg-selected-rest"));
+  await page.locator(".source-row.active").hover();
   await expect(page.locator(".source-row.active")).toHaveCSS("background-color", await tokenRgb(page, "--bg-selected"));
   await expect(page.locator(".source-row.active")).toContainText("kuxyy/notes");
 });

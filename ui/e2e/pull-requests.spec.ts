@@ -661,7 +661,8 @@ test("rows follow the list rules: 44 px, the selection stays tinted under the po
   await expect(selected).toHaveCSS("background-color", tinted);
   await other.hover();
   await expect(other).toHaveCSS("background-color", await tokenRgb(page, "--bg-hover"));
-  await expect(selected).toHaveCSS("background-color", tinted);
+  // With the pointer gone the selection dims back to its resting tint.
+  await expect(selected).toHaveCSS("background-color", await tokenRgb(page, "--bg-selected-rest"));
 });
 
 test("open groups start expanded; Merged and Closed start collapsed and open on a click", async ({ page }) => {

@@ -182,6 +182,13 @@
   flex: none;
 }
 
+/* Every icon in the sidebar is one size, 3 px above its 13 px text (the brand mark is a logo). */
+.sidebar .nav-icon,
+.sidebar .gh-icon {
+  width: var(--size-icon-lg);
+  height: var(--size-icon-lg);
+}
+
 .sidebar-label {
   flex: 1;
   overflow: hidden;

@@ -154,7 +154,7 @@ test("X, Shift+J/K, mouse checkbox, Shift+Click, and Esc/Clear manage selection"
       const style = getComputedStyle(el, "::before");
       return { fill: style.backgroundColor, border: style.borderTopWidth, ring: style.outlineStyle };
     });
-  const tinted = await tokenRgb(page, "--bg-selected");
+  const tinted = await tokenRgb(page, "--bg-selected-rest");
   await expect.poll(() => highlight(1)).toEqual({ fill: tinted, border: "0px", ring: "none" });
   await expect.poll(() => highlight(3)).toEqual({ fill: tinted, border: "0px", ring: "solid" });
   await snap(page, "test-results/bulk-selection.png");

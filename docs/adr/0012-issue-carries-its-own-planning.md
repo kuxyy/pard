@@ -1,7 +1,7 @@
 # ADR-0012: The issue carries its own planning, and a pard project only groups issues
 
 - **Date:** 2026-12-16
-- **Status:** Proposed. Draft for the owner's review; nothing is implemented. If accepted, it replaces [ADR-0011](0011-project-is-the-home-of-the-workflow.md), which stays in force until then.
+- **Status:** Accepted (2026-12-16). It replaces ADR-0011. The code moves over in the steps under "Plan".
 
 ## Context
 
@@ -53,7 +53,7 @@ The goal is an app anyone can use with no setup: sign in, choose repositories, w
 - About 5,500 lines of engine code and tests exist only for GitHub Projects and would go, plus their screens. The item Reader's work moves into the issues Reader.
 - The sidebar's scope, views and Overview (ADR-0011 decision 9) are rebuilt on pard projects. Saved views become local. The readme overview goes.
 
-## Plan if accepted
+## Plan
 
 Each step leaves a working app.
 
