@@ -498,7 +498,11 @@ mod tests {
             picks: NewIssuePicks::default(),
         };
         let asks = |query: &str| {
-            for part in ["status {", "milestone {", "issueFieldValues(first: 25)"] {
+            for part in [
+                "status { id name category { key state } }",
+                "milestone { id number title }",
+                "issueFieldValues(first: 25)",
+            ] {
                 assert!(query.contains(part), "`{part}` missing in {query}");
             }
         };

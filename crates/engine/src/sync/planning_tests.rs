@@ -344,6 +344,7 @@ async fn a_repository_no_longer_chosen_loses_its_definitions() {
         .map(|p| p.repo.full_name())
         .collect();
     assert_eq!(kept, ["acme/r0", "acme/r2"]);
+    assert_eq!(stored_definitions(&w.engine), 2, "dropped, not just hidden");
 
     w.engine
         .set_sources(Sources {
@@ -353,6 +354,15 @@ async fn a_repository_no_longer_chosen_loses_its_definitions() {
         .await
         .unwrap();
     assert_eq!(w.engine.snapshot().unwrap().planning, []);
+    assert_eq!(stored_definitions(&w.engine), 0);
+}
+
+fn stored_definitions(engine: &Engine) -> i64 {
+    engine
+        .storage
+        .cache
+        .call(|c| c.query_row("SELECT count(*) FROM repo_planning", [], |r| r.get(0)))
+        .unwrap()
 }
 
 #[tokio::test]
@@ -469,4 +479,33 @@ async fn an_issue_nobody_has_asks_for_nothing() {
         crate::replica::planning::any_unknown(&w.engine.storage.cache, vec!["I_404".into()]);
 
     assert!(!unknown.unwrap());
+}
+
+/// The Project's copy of an issue can be newer than the stored one (an agent renamed it) and
+/// has no planning: the title follows and the planning stays.
+#[tokio::test]
+async fn a_newer_project_copy_of_an_issue_keeps_the_stored_planning() {
+    let w = world(1, 1).await;
+    let mut planned = w.github.issue_by_id("I_r0_1").unwrap();
+    planned.planning.priority = Some("High".into());
+    planned.updated_at = Timestamp(START.0 + 10_000).to_iso();
+    w.github.put_issue(planned.clone());
+    w.clock.advance(60_000);
+    w.engine.advance(Attention::Focused).await;
+    assert_eq!(
+        issue(&w.engine, "I_r0_1").planning.priority.as_deref(),
+        Some("High")
+    );
+
+    let content = RemoteIssue {
+        title: "Renamed in the Project".into(),
+        updated_at: Timestamp(START.0 + 20_000).to_iso(),
+        planning: Default::default(),
+        ..planned
+    };
+    crate::replica::apply_content_issues(&w.engine.storage.cache, vec![content]).unwrap();
+
+    let shown = issue(&w.engine, "I_r0_1");
+    assert_eq!(shown.title, "Renamed in the Project");
+    assert_eq!(shown.planning.priority.as_deref(), Some("High"));
 }
