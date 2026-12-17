@@ -3,6 +3,7 @@
 //! No business rules and no SQL here; those live in the engine.
 
 mod actions;
+mod coded_error;
 mod comments;
 mod inbox;
 mod keychain;

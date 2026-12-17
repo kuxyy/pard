@@ -1,10 +1,10 @@
 import "./ProjectSync.css";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { commands, type SyncTargetView } from "../ipc/bindings.ts";
+import { parseRefusal } from "../ipc/use-event.ts";
 import { pressed } from "../shortcuts/registry.ts";
 import type { ProjectSync } from "../store/store.ts";
 import { DialogShell, trapTab } from "./DialogShell.tsx";
-import { parseRefusal } from "./project-editor.ts";
 import {
   createdName,
   matchingRepos,

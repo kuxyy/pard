@@ -39,3 +39,18 @@ export function problemText(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
 }
+
+/** A refusal the engine gave a command: a stable `code` to branch on and a `message` for people. */
+export interface Refusal {
+  code: string;
+  message: string;
+}
+
+/** The engine's refusal (`code`, `message`), or a failure without a code, which shows at the foot. */
+export function parseRefusal(error: unknown): Refusal {
+  if (typeof error === "object" && error !== null && "code" in error && "message" in error) {
+    const { code, message } = error;
+    if (typeof code === "string" && typeof message === "string") return { code, message };
+  }
+  return { code: "", message: problemText(error) };
+}

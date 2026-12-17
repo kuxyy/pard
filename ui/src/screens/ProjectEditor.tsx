@@ -2,6 +2,7 @@ import "./ProjectEditor.css";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { commands, type LabelView, type ProjectIconView } from "../ipc/bindings.ts";
+import { parseRefusal, type Refusal } from "../ipc/use-event.ts";
 import { CloseIcon } from "../icons/NavIcons.tsx";
 import { ProjectIcon } from "../icons/ProjectIcons.tsx";
 import { PROJECT_ICONS } from "../icons/project-icons.ts";
@@ -22,7 +23,6 @@ import {
   isDirty,
   labelsMissing,
   NAME_MAX,
-  parseRefusal,
   refusalPlace,
   removeLabel,
   setIcon,
@@ -32,7 +32,6 @@ import {
   startDraft,
   toggleRepo,
   type Draft,
-  type Refusal,
 } from "./project-editor.ts";
 import type { PardProject } from "./project-sources.ts";
 import { Select } from "./Select.tsx";

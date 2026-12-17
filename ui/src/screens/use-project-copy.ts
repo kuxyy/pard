@@ -10,8 +10,7 @@ import {
   type DeviceCodeView,
   type PlanningCopyPlanView,
 } from "../ipc/bindings.ts";
-import { useEvent } from "../ipc/use-event.ts";
-import { parseRefusal } from "./project-editor.ts";
+import { parseRefusal, useEvent } from "../ipc/use-event.ts";
 import {
   initialPicks,
   pointed,

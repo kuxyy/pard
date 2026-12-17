@@ -597,6 +597,16 @@ export type CheckRetryCapabilityView = { kind: "ActionsRun"; run_id: string } | 
 
 export type CheckStepInfoView = { kind: "NotApplicableExternal" } | { kind: "Available"; failed_steps: FailedStepView[] } | { kind: "MissingSteps" } | { kind: "Pending" } | { kind: "Failed"; error: string };
 
+/**
+ *  Why a command was refused: `code` is stable and the UI branches on it (`name-taken`,
+ *  `no-source`, `public-repository`, `not-writable`, `not-found`, `needs-permission`,
+ *  `rate-limited`, `github`, `storage`, `queue`...); `message` is written for people.
+ */
+export type CodedErrorView = {
+	code: string,
+	message: string,
+};
+
 export type CollectionLoadStateView = CollectionLoadStateView_Serialize | CollectionLoadStateView_Deserialize;
 
 export type CollectionLoadStateView_Deserialize = { state: "Idle" } | { state: "Loading" } | { state: "Partial"; next_cursor?: string | null } | { state: "Complete" } | { state: "Failed"; error: string };
@@ -1191,15 +1201,6 @@ export type PardProjectDraftView_Serialize = {
 	sources: PardProjectSourceView_Serialize[],
 };
 
-/**
- *  Why a project was not saved: `code` is stable (`name-taken`, `no-source`...), `message` is
- *  written for people.
- */
-export type PardProjectErrorView = {
-	code: string,
-	message: string,
-};
-
 /**  What a project holds from one repository. */
 export type PardProjectSourceView = PardProjectSourceView_Serialize | PardProjectSourceView_Deserialize;
 
@@ -1257,15 +1258,6 @@ export type PlanningChangeView_Deserialize = { kind: "Status"; name: string } | 
  *  `null` clears priority, effort or milestone; a status cannot be cleared.
  */
 export type PlanningChangeView_Serialize = { kind: "Status"; name: string } | { kind: "Priority"; name: string | null } | { kind: "Effort"; name: string | null } | { kind: "Milestone"; title: string | null };
-
-/**
- *  Why a call did not go through: `code` is stable (`needs-permission`, `rate-limited`,
- *  `github`, `storage`, `queue`), `message` is written for people.
- */
-export type PlanningCopyErrorView = {
-	code: string,
-	message: string,
-};
 
 /**  What a copy would do: how many issues change per field, and what is left out and why. */
 export type PlanningCopyPlanView = PlanningCopyPlanView_Serialize | PlanningCopyPlanView_Deserialize;
@@ -1393,15 +1385,6 @@ export type PriorityIconsView = "Lines" | "Bars";
 
 /**  The icon a project is drawn with: plain names the UI maps to drawings. */
 export type ProjectIconView = "Cube" | "Rocket" | "Bolt" | "Bug" | "Book" | "Globe" | "Terminal" | "Palette" | "Wrench" | "Flask" | "Star" | "Heart";
-
-/**
- *  Why the sync was not turned on: `code` is stable (`public-repository`, `not-writable`,
- *  `not-found`, `github`, `storage`), `message` is written for people.
- */
-export type ProjectSyncErrorView = {
-	code: string,
-	message: string,
-};
 
 /**  How the sync stands: what a person is told, nothing more. */
 export type ProjectSyncStatusView = 
