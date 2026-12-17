@@ -398,6 +398,14 @@ describe("pard project commands", () => {
     assert.deepEqual(done, ["new", "edit pp_app", "delete pp_app"]);
   });
 
+  it("offers the sync of the projects, and only with its callback", () => {
+    const done: string[] = [];
+    const commands = buildCommands(context, { onSyncProjects: () => done.push("sync") });
+    commands.find((c) => c.label === "Sync projects across computers")?.run();
+    assert.deepEqual(done, ["sync"]);
+    assert.ok(!buildCommands(context, {}).some((c) => c.id === "project-sync"));
+  });
+
   it("offers none of them without their callbacks", () => {
     const labels = buildCommands(context, {}).map((c) => c.label);
     assert.ok(!labels.includes("New project"));

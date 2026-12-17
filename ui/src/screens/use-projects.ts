@@ -9,6 +9,7 @@
 import { useState } from "react";
 import { commands } from "../ipc/bindings.ts";
 import type { Store } from "../store/store.ts";
+import { useProjectSync } from "./use-project-sync.ts";
 import { parseRefusal } from "./project-editor.ts";
 import type { PardProject } from "./project-sources.ts";
 import { ALL_ISSUES, type Scope } from "./scope.ts";
@@ -16,9 +17,9 @@ import { focusAfterDelete, movedProject, withOrder, withoutProject, withProject 
 
 /** What the hook uses of the store hook. */
 export interface ProjectStore {
-  store: Pick<Store, "pardProjects">;
+  store: Pick<Store, "pardProjects" | "projectSync">;
   edit: (change: (store: Store) => Store) => () => void;
-  refresh: (entity: "PardProjects", ids: string[]) => void;
+  refresh: (entity: "PardProjects" | "ProjectSync", ids: string[]) => void;
 }
 
 export interface UseProjects {
@@ -49,6 +50,7 @@ export function useProjects({ store, scope, pickScope, openProject, openSources 
   const [deleting, setDeleting] = useState<DeleteState | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const ids = projects.map((p) => p.id);
+  const sync = useProjectSync({ sync: store.store.projectSync, refresh: store.refresh });
 
   // The question has nothing to ask once its project is gone: it ends, and the app is free again.
   if (deleting !== null && !ids.includes(deleting.id)) setDeleting(null);
@@ -113,13 +115,15 @@ export function useProjects({ store, scope, pickScope, openProject, openSources 
 
   return {
     /** A dialog holds the keys and the sidebar. */
-    modal: editor !== null || deleting !== null,
+    modal: editor !== null || deleting !== null || sync.open,
     editor,
+    /** The sync dialog (ADR-0013): where the projects are kept. */
+    sync,
     deleting,
     /** Why the last reorder or delete was refused, for the sidebar. */
     note,
     /** What the palette offers. */
-    commands: { onNewProject: newProject, onEditProject: editProject, onDeleteProject: askDelete },
+    commands: { onNewProject: newProject, onEditProject: editProject, onDeleteProject: askDelete, onSyncProjects: sync.show },
     newProject,
     editProject,
     askDelete,

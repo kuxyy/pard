@@ -80,6 +80,7 @@ export interface CommandPaletteActions {
   onNewProject?: () => void;
   onEditProject?: (id: string) => void;
   onDeleteProject?: (id: string) => void;
+  onSyncProjects?: () => void;
   onGoToIssues?: () => void;
   onGoToBoard?: () => void;
   onGoToReleases?: () => void;
@@ -103,6 +104,7 @@ export type PaletteGroupId = "bulk" | "issue" | "navigation" | "appearance" | "a
 
 export type PaletteIconName =
   | "plus"
+  | "cloud"
   | "status"
   | "priority"
   | "label"
@@ -577,6 +579,18 @@ export function buildCommands(
       icon: "plus",
       disabled: false,
       run: make,
+    });
+  }
+  if (actions.onSyncProjects !== undefined) {
+    const sync = actions.onSyncProjects;
+    cmds.push({
+      id: "project-sync",
+      group: "navigation",
+      label: "Sync projects across computers",
+      keywords: ["project", "sync", "computers", "share", "team", "github", "repository", "cloud", "backup"],
+      icon: "cloud",
+      disabled: false,
+      run: sync,
     });
   }
   for (const project of context.projects ?? []) {

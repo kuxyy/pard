@@ -10,6 +10,8 @@ import {
   isDirty,
   labelsMissing,
   NAME_MAX,
+  DELETED_ELSEWHERE,
+  deletedElsewhere,
   parseRefusal,
   refusalPlace,
   removeLabel,
@@ -219,4 +221,13 @@ test("a source spelled differently from Sources checks the line and survives Sav
   // The same repository spelled two ways is still one line.
   const twice = startDraft(held({ repo: "Acme/API", label: "a" }, { repo: "acme/api", label: "b" }), CHOSEN);
   assert.deepEqual(twice.picks, { "acme/api": ["a", "b"] });
+});
+
+test("a project a sync removed is told apart from any other refusal, and only while editing one", () => {
+  const gone = { code: "not-found", message: "No project pp_1." };
+  assert.equal(deletedElsewhere(gone, true), true);
+  assert.equal(deletedElsewhere(gone, false), false, "a new project cannot be gone");
+  assert.equal(deletedElsewhere({ code: "storage", message: "Disk full." }, true), false);
+  assert.equal(deletedElsewhere(null, true), false);
+  assert.equal(DELETED_ELSEWHERE, "This project was deleted on another computer.");
 });

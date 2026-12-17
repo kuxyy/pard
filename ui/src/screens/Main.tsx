@@ -51,6 +51,7 @@ export interface ProjectCommands {
   onNewProject: () => void;
   onEditProject: (id: string) => void;
   onDeleteProject: (id: string) => void;
+  onSyncProjects: () => void;
 }
 
 /** The new-issue form has no planning to pick yet: nothing is sent, and GitHub answers Backlog. */

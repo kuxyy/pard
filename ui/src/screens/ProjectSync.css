@@ -1,0 +1,120 @@
+/*
+ * The project sync dialog (docs/design.md › Component measurements): the project editor's
+ * surface, narrower, with two choices or the state of the sync.
+ */
+.project-sync {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(480px, calc(100vw - 48px));
+  max-height: calc(100vh - 13vh - 24px);
+  padding: 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-surface);
+  background: var(--bg-menu);
+  box-shadow: var(--shadow-dialog);
+}
+
+.project-sync-title {
+  margin: 0;
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
+  font-weight: var(--type-section-weight);
+  letter-spacing: var(--type-section-tracking);
+}
+
+.project-sync-intro,
+.project-sync-note,
+.project-sync-sub,
+.project-sync-error {
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.project-sync-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.project-sync-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.project-sync-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.project-sync-radio {
+  flex: none;
+  box-sizing: border-box;
+  position: relative;
+  margin: 0;
+  width: var(--size-icon);
+  height: var(--size-icon);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-full);
+  appearance: none;
+  cursor: pointer;
+}
+
+.project-sync-radio:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+/* The dot of the chosen one. */
+.project-sync-radio:checked::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: var(--radius-full);
+  background: var(--accent-text);
+}
+
+/* Under the radio, in line with its words. */
+.project-sync-sub,
+.project-sync-choice > .project-sync-select,
+.project-sync-choice > .project-sync-search,
+.project-sync-choice > .project-sync-error {
+  margin-left: 24px;
+}
+
+.project-sync-select,
+.project-sync-search {
+  height: var(--size-field);
+}
+
+.project-sync-repo {
+  overflow-wrap: anywhere;
+}
+
+.project-sync-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.project-sync-state > p {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-sync-retry {
+  flex: none;
+}
+
+.project-sync-error {
+  overflow-wrap: anywhere;
+}

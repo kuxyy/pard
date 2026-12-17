@@ -429,3 +429,10 @@
 .sidebar-drop-end[data-drop="end"] {
   background: var(--accent);
 }
+
+/* The sync and the "+" side by side at the end of the heading. */
+.sidebar-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}

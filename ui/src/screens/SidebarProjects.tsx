@@ -1,9 +1,12 @@
 import { useCallback, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { CloudAlertIcon, CloudIcon, CloudOffIcon } from "../icons/NavIcons.tsx";
 import { ProjectIcon, UnfiledIcon } from "../icons/ProjectIcons.tsx";
 import { pressed } from "../shortcuts/registry.ts";
 import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.tsx";
 import { menuAt } from "./context-menu.ts";
 import type { PardProject } from "./project-sources.ts";
+import { showSyncButton, SYNC_BUTTON, syncMood, syncTooltip } from "./project-sync.ts";
+import type { ProjectSync } from "../store/store.ts";
 import { scopeKey, UNFILED, UNFILED_TITLE, type Scope } from "./scope.ts";
 import { dropOrder, projectMenu } from "./sidebar-projects.ts";
 import { Tooltip, type TooltipLine } from "./Tooltip.tsx";
@@ -23,6 +26,9 @@ interface Props {
   note: string | null;
   onOpenScope: (scope: Scope) => void;
   onNew: () => void;
+  /** How the projects are kept (ADR-0013), and the dialog that says so. */
+  sync: ProjectSync;
+  onSync: () => void;
   onEdit: (id: string) => void;
   onMove: (id: string, by: "up" | "down") => void;
   onReorder: (ids: string[]) => void;
@@ -36,7 +42,7 @@ interface Props {
  */
 export function SidebarProjects({
   projects, unfiled, scope, onIssues, busy, lines, note,
-  onOpenScope, onNew, onEdit, onMove, onReorder, onDelete,
+  onOpenScope, onNew, sync, onSync, onEdit, onMove, onReorder, onDelete,
 }: Props) {
   const ids = projects.map((p) => p.id);
   const [menu, setMenu] = useState<ContextMenuRequest | null>(null);
@@ -140,6 +146,25 @@ export function SidebarProjects({
     <nav aria-label="Projects" className="sidebar-nav sidebar-projects">
       <div className="sidebar-heading-row">
         <h2 className="sidebar-heading">Projects</h2>
+        <div className="sidebar-heading-actions">
+        {showSyncButton(projects.length, sync) && (
+          <Tooltip label={syncTooltip(sync)} side="right">
+            {(trigger) => (
+              <button
+                type="button"
+                className={`icon-button sidebar-add hoverable${syncMood(sync) === "problem" ? " failed" : ""}`}
+                aria-label={SYNC_BUTTON}
+                data-sync-button=""
+                data-mood={syncMood(sync)}
+                disabled={busy}
+                onClick={onSync}
+                {...trigger}
+              >
+                {syncMood(sync) === "off" ? <CloudOffIcon /> : syncMood(sync) === "on" ? <CloudIcon /> : <CloudAlertIcon />}
+              </button>
+            )}
+          </Tooltip>
+        )}
         <Tooltip label="New project" side="right">
           {(trigger) => (
             <button
@@ -154,6 +179,7 @@ export function SidebarProjects({
             </button>
           )}
         </Tooltip>
+        </div>
       </div>
       {projects.length === 0 ? (
         <button type="button" className="sidebar-item sidebar-quiet hoverable" disabled={busy} onClick={onNew}>
