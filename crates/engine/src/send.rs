@@ -181,7 +181,7 @@ pub(crate) enum Mutation {
         lookups: u32,
         /// What the form picked besides the text: status, priority, effort, milestone, labels.
         #[serde(default)]
-        picks: planning::NewPicks,
+        picks: Box<planning::NewPicks>,
     },
     /// Adds an issue to a Project. `item_id` is the temporary id the item is shown with until
     /// GitHub answers; `issue_id` may be a temporary id until the create before it is confirmed.
@@ -1451,6 +1451,10 @@ const MAX_TEMPORARY_ID: usize = 80;
 /// fields and mapping, and the options picked) the add to that Project and its status and
 /// priority, all in one transaction (ADR-0011 decision 5). The new issue shows at once with its
 /// temporary id and number 0.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per field of the action"
+)]
 pub(crate) fn propose_create(
     storage: &Storage,
     temporary_id: String,
@@ -1491,7 +1495,7 @@ pub(crate) fn propose_create(
         body,
         sent_at: None,
         lookups: 0,
-        picks,
+        picks: Box::new(picks),
     }];
     let mut changed = Changed {
         issues: vec![temporary_id.clone()],
