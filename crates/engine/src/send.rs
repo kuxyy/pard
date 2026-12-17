@@ -2162,8 +2162,7 @@ fn forget_older_refusals(
 /// Rejects the entry `id` (its `mutation`) with `reason`. The later changes to the same field
 /// that were made on top of it (their base is its target) take its base instead, so they are
 /// compared with what GitHub held before it, not with a value GitHub never had
-/// (architecture.md › Conflicts). A refused create refuses the later entries that name the issue
-/// it would have made: there is nothing on GitHub for them to change.
+/// (architecture.md › Conflicts).
 pub(super) fn reject(
     storage: &Storage,
     id: MutationId,
@@ -2172,17 +2171,9 @@ pub(super) fn reject(
 ) -> Result<(), DbError> {
     let key = mutation.field_key();
     let on_top = mutation.target_text();
-    let made = match mutation {
-        Mutation::CreateIssue { issue_id, .. } => Some(issue_id.as_str()),
-        _ => None,
-    };
-    // Only the entries that name what is refused are read: the issue it would have made and the
-    // object of its field.
-    let asked: Vec<&str> = made
-        .into_iter()
-        .chain(key.map(|(object, _)| object))
-        .collect();
-    let mut rejected = vec![(id, reason)];
+    // Only the entries that name the object of the refused field are read.
+    let asked: Vec<&str> = key.map(|(object, _)| object).into_iter().collect();
+    let rejected = vec![(id, reason)];
     let mut rewrites = Vec::new();
     for entry in entries_naming(storage, id, &asked)? {
         if entry.state == write_queue::EntryState::Rejected {
@@ -2191,10 +2182,6 @@ pub(super) fn reject(
         let Some(later) = Mutation::parse(&entry.payload) else {
             continue;
         };
-        if made.is_some() && later.issue_id() == made {
-            rejected.push((entry.id, "not sent: its issue was not created".to_string()));
-            continue;
-        }
         if key.is_some() && later.field_key() == key && later.base_text() == on_top {
             rewrites.push((
                 entry.id,
