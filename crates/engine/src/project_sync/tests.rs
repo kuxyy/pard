@@ -987,20 +987,21 @@ async fn a_read_waits_while_the_budget_holds_the_rest_limit() {
     // The other readers see the reading first; the projects file is held with them.
     a.clock.advance(MINUTE + SECOND);
     a.advance().await;
+    // A change made now would go out, but GitHub has nothing left to give.
+    a.make("Waits");
+    a.clock.advance(3 * SECOND);
     let since = github.calls_len();
-    a.clock.advance(MINUTE + SECOND);
     a.advance().await;
     assert_eq!(
         file_calls_since(&github, since),
         0,
         "held until the limit resets"
     );
+    assert!(!file(&github).contains("Waits"));
     a.clock.advance(31 * MINUTE);
     a.advance().await;
-    assert!(
-        file_calls_since(&github, since) >= 1,
-        "and read again after it"
-    );
+    a.advance().await;
+    assert!(file(&github).contains("Waits"), "it goes after the reset");
 }
 
 #[tokio::test]

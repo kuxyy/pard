@@ -588,6 +588,7 @@ mod tests {
         fake.set_file_repo_private(&data(), false);
         fake.set_file_repo_writable(&data(), false);
         fake.delete_file_repo(&data());
+        fake.put_repo_file(&data(), "projects.json", "{}");
         assert_eq!(fake.repo_file(&data(), "projects.json"), None);
         assert_eq!(fake.file_commits(&data(), "projects.json"), 0);
     }
