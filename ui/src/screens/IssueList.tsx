@@ -153,6 +153,7 @@ interface Props {
   onOpenPalette: () => void;
   onClosePalette: () => void;
   onOpenSources: () => void;
+  onGoToReleases: () => void;
   onSignOut: () => void;
   /**
    * `Enter` on a new issue GitHub refused, focused in the list or open in the detail: the
@@ -227,7 +228,7 @@ export function IssueList({
   onCreate,
   onToggleState,
   onAppearance, themeName,
-  palette, onOpenPalette, onClosePalette, onOpenSources, onSignOut,
+  palette, onOpenPalette, onClosePalette, onOpenSources, onGoToReleases, onSignOut,
   onReopen,
   onDiscard,
   keysOff,
@@ -768,6 +769,13 @@ export function IssueList({
         hasActiveFilters: filters.text !== "" || filters.priority !== null || filters.milestone !== null || filters.label !== null || filters.repo !== null,
         priorityIcons, themeName,
       }}
+      navigation={{
+        onOpenScope,
+        onGoToIssues: () => { onClose(); onBoardChange(false); },
+        onGoToBoard: () => { onClose(); onBoardChange(true); },
+        onGoToReleases,
+        onGoToSources: onOpenSources,
+      }}
       actions={{
         onCreateIssue: onCreate,
         onOpenIssue: onOpen,
@@ -802,11 +810,7 @@ export function IssueList({
           if (column && activeKey) moveCardsToColumn(selectedKeys.length ? selectedKeys : [activeKey], column, activeKey, null);
         },
         onClearFilters: () => filter(NO_FILTERS),
-        onOpenScope,
         ...projectCommands,
-        onGoToIssues: () => { onClose(); onBoardChange(false); },
-        onGoToBoard: () => { onClose(); onBoardChange(true); },
-        onGoToSources: onOpenSources,
         onSyncNow: () => void syncNow.run(),
         onBackToList: onClose,
         onNextIssue: () => step(1),

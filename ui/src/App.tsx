@@ -383,11 +383,14 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
               projects: isEmpty(screen.current) ? undefined : pardProjects.map((p) => ({ id: p.id, title: p.name })),
               unfiled: unfiled > 0,
             }}
-            actions={{
+            navigation={{
               onGoToIssues: isEmpty(screen.current) ? undefined : () => jump("issues"),
               onGoToBoard: isEmpty(screen.current) ? undefined : () => jump("board"),
               onGoToReleases: isEmpty(screen.current) ? undefined : () => jump("releases"),
+              onGoToSources: undefined,
               onOpenScope: isEmpty(screen.current) ? undefined : openScopeIssues,
+            }}
+            actions={{
               ...projectCommands,
               onCopyPlanning: isEmpty(screen.current) ? undefined : copy.show,
               onSyncNow: isEmpty(screen.current) ? undefined : () => void syncNow.run(),
@@ -484,6 +487,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           feed={feed}
           store={store}
           onOpenSources={() => jump("sources")}
+          onGoToReleases={() => jump("releases")}
           onSignOut={signOut}
           scope={scope}
           onOpenScope={openScopeIssues}

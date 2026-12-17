@@ -75,6 +75,7 @@ interface Props {
   /** The signed-in account's login: which owner's settings page turns Priority on. */
   viewer: string | null;
   onOpenSources: () => void;
+  onGoToReleases: () => void;
   onSignOut: () => void;
   /** What the list, the board and the detail show: every issue, one pard project's, or the unfiled (ADR-0013). */
   scope: Scope;
@@ -115,6 +116,7 @@ export function Main({
   store,
   viewer,
   onOpenSources,
+  onGoToReleases,
   onSignOut,
   scope,
   onOpenScope,
@@ -425,6 +427,7 @@ export function Main({
           onOpenPalette={() => onPaletteChange(true)}
           onClosePalette={() => onPaletteChange(false)}
           onOpenSources={onOpenSources}
+          onGoToReleases={onGoToReleases}
           onSignOut={onSignOut}
           onReopen={reopen}
           onDiscard={askDiscard}

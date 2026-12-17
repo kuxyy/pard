@@ -11,7 +11,20 @@ import {
   type ActionTarget,
   type CommandPaletteActions,
   type PaletteContext,
+  type PaletteNavigation,
 } from "./command-palette.ts";
+
+/** Nowhere to go: a page that can reach nothing says so for each place. */
+const NOWHERE: PaletteNavigation = {
+  onOpenScope: undefined,
+  onGoToIssues: undefined,
+  onGoToBoard: undefined,
+  onGoToReleases: undefined,
+  onGoToSources: undefined,
+};
+
+const build = (context: PaletteContext, actions: CommandPaletteActions, navigation: Partial<PaletteNavigation> = {}) =>
+  buildCommands(context, actions, { ...NOWHERE, ...navigation });
 
 const LIST_CONTEXT: PaletteContext = {
   screen: "list",
@@ -42,15 +55,16 @@ describe("buildCommands", () => {
       onToggleSelectIssue: (k) => calls.push(`select:${k}`),
       onSelectAllIssues: () => calls.push("select-all"),
       onFocusSearch: () => calls.push("search"),
-      onGoToIssues: () => calls.push("go-issues"),
-      onGoToSources: () => calls.push("go-sources"),
       onNextIssue: () => calls.push("next"),
       onPreviousIssue: () => calls.push("prev"),
       onSetPriorityIcons: (style) => calls.push(`icons:${style}`),
       onSignOut: () => calls.push("sign-out"),
     };
 
-    const cmds = buildCommands(LIST_CONTEXT, actions);
+    const cmds = build(LIST_CONTEXT, actions, {
+      onGoToIssues: () => calls.push("go-issues"),
+      onGoToSources: () => calls.push("go-sources"),
+    });
     const byId = new Map(cmds.map((c) => [c.id, c]));
 
     for (const id of [
@@ -119,7 +133,7 @@ describe("buildCommands", () => {
       onClearSelection: () => {},
     };
 
-    const cmds = buildCommands({ ...LIST_CONTEXT, selectedCount: 3 }, actions);
+    const cmds = build({ ...LIST_CONTEXT, selectedCount: 3 }, actions);
     const groups = groupCommands(cmds);
     assert.equal(groups[0]?.id, "bulk");
     assert.equal(groups[0]?.label, "Bulk actions");
@@ -144,7 +158,7 @@ describe("buildCommands", () => {
   });
 
   it("disables board, appearance, labels and assignees, with no badge, when callbacks are omitted", () => {
-    const cmds = buildCommands(LIST_CONTEXT, { onCreateIssue: () => {} });
+    const cmds = build(LIST_CONTEXT, { onCreateIssue: () => {} });
     const byId = new Map(cmds.map((c) => [c.id, c]));
 
     for (const id of ["nav-board", "appearance-theme", "appearance-settings", "issue-labels", "issue-assignees"]) {
@@ -157,14 +171,19 @@ describe("buildCommands", () => {
     // Wiring a callback makes the command runnable.
     let boardOpened = false;
     let themeOpened = false;
-    const wired = buildCommands(LIST_CONTEXT, {
-      onGoToBoard: () => {
-        boardOpened = true;
+    const wired = build(
+      LIST_CONTEXT,
+      {
+        onChangeTheme: () => {
+          themeOpened = true;
+        },
       },
-      onChangeTheme: () => {
-        themeOpened = true;
+      {
+        onGoToBoard: () => {
+          boardOpened = true;
+        },
       },
-    });
+    );
     const board = wired.find((c) => c.id === "nav-board");
     const theme = wired.find((c) => c.id === "appearance-theme");
     assert.equal(board?.disabled, false);
@@ -180,7 +199,7 @@ describe("buildCommands", () => {
     let discarded: string | null = null;
     let backed = false;
 
-    const detailCmds = buildCommands(
+    const detailCmds = build(
       {
         screen: "detail",
         activeIssueKey: "kuxyy/pard#new",
@@ -216,12 +235,12 @@ describe("buildCommands", () => {
     assert.equal(retried, "kuxyy/pard#new");
     assert.equal(discarded, "kuxyy/pard#new");
 
-    const withFilters = buildCommands({ ...LIST_CONTEXT, hasActiveFilters: true }, { onClearFilters: () => {} });
+    const withFilters = build({ ...LIST_CONTEXT, hasActiveFilters: true }, { onClearFilters: () => {} });
     assert.equal(withFilters.find((c) => c.id === "nav-clear-filters")?.disabled, false);
   });
 
   it("disables issue-targeted actions when no issue is active", () => {
-    const cmds = buildCommands(
+    const cmds = build(
       { screen: "list", activeIssueKey: null, selectedCount: 0, visibleIssueCount: 0 },
       {
         onCreateIssue: () => {},
@@ -244,13 +263,11 @@ describe("filterCommands and groupCommands", () => {
     onChangePriority: () => {},
     onEditIssue: () => {},
     onToggleIssueState: () => {},
-    onGoToIssues: () => {},
-    onGoToSources: () => {},
     onFocusSearch: () => {},
     onSetPriorityIcons: () => {},
     onSignOut: () => {},
   };
-  const all = buildCommands(LIST_CONTEXT, actions);
+  const all = build(LIST_CONTEXT, actions, { onGoToIssues: () => {}, onGoToSources: () => {} });
 
   it("preserves full order for empty or whitespace queries", () => {
     assert.deepEqual(
@@ -293,11 +310,7 @@ describe("filterCommands and groupCommands", () => {
 
 describe("keyboard index navigation", () => {
   it("skips disabled commands and wraps around cleanly", () => {
-    const cmds = buildCommands(LIST_CONTEXT, {
-      onCreateIssue: () => {},
-      onChangeStatus: () => {},
-      onGoToSources: () => {},
-    });
+    const cmds = build(LIST_CONTEXT, { onCreateIssue: () => {}, onChangeStatus: () => {} }, { onGoToSources: () => {} });
     const flat = flattenGroups(groupCommands(cmds));
     const enabledIndices = flat.map((c, i) => (c.disabled ? -1 : i)).filter((i) => i >= 0);
     assert.ok(enabledIndices.length >= 3);
@@ -321,14 +334,14 @@ describe("keyboard index navigation", () => {
     assert.equal(firstEnabledIndex([]), -1);
     assert.equal(moveActiveIndex([], -1, 1), -1);
 
-    const disabledOnly = buildCommands(LIST_CONTEXT, {});
+    const disabledOnly = build(LIST_CONTEXT, {});
     assert.equal(firstEnabledIndex(disabledOnly), -1);
     assert.equal(moveActiveIndex(disabledOnly, 0, 1), -1);
     assert.equal(moveActiveIndex(disabledOnly, 0, -1), -1);
   });
 
   it("uses singular grammar for 1 selected issue and keeps disabled-only search non-selectable", () => {
-    const cmds = buildCommands(
+    const cmds = build(
       { ...LIST_CONTEXT, selectedCount: 1 },
       { onChangeStatus: () => {}, onBulkCloseIssues: () => {}, onClearSelection: () => {} },
     );
@@ -348,7 +361,7 @@ describe("keyboard index navigation", () => {
 describe("Sync now", () => {
   it("is a navigation command with Ctrl+R that runs the typed callback", () => {
     let synced = 0;
-    const cmds = buildCommands(LIST_CONTEXT, { onSyncNow: () => (synced += 1) });
+    const cmds = build(LIST_CONTEXT, { onSyncNow: () => (synced += 1) });
     const sync = cmds.find((c) => c.id === "nav-sync-now");
     assert.ok(sync);
     assert.equal(sync.label, "Sync now");
@@ -361,16 +374,39 @@ describe("Sync now", () => {
   });
 
   it("is unavailable without a callback", () => {
-    const sync = buildCommands(LIST_CONTEXT, {}).find((c) => c.id === "nav-sync-now");
+    const sync = build(LIST_CONTEXT, {}).find((c) => c.id === "nav-sync-now");
     assert.equal(sync?.disabled, true);
+  });
+});
+
+describe("navigation", () => {
+  const PLACES = [
+    ["nav-issues", "onGoToIssues"],
+    ["nav-board", "onGoToBoard"],
+    ["nav-releases", "onGoToReleases"],
+    ["nav-sources", "onGoToSources"],
+  ] as const;
+
+  it("takes each place from the page and goes there, and a place the page cannot reach is disabled", () => {
+    for (const [id, place] of PLACES) {
+      const went: string[] = [];
+      const commands = build(LIST_CONTEXT, {}, { [place]: () => went.push(place) });
+      for (const [other] of PLACES) {
+        const command = commands.find((c) => c.id === other);
+        assert.equal(command?.disabled, other !== id, `${other} while only ${place} is given`);
+      }
+      commands.find((c) => c.id === id)?.run();
+      assert.deepEqual(went, [place]);
+    }
   });
 });
 
 describe("scope commands", () => {
   it("opens All issues, each pard project and, while some issue is unfiled, Not in a project", () => {
     const opened: unknown[] = [];
-    const commands = buildCommands(
+    const commands = build(
       { ...LIST_CONTEXT, projects: [{ id: "pp_app", title: "App" }], unfiled: true },
+      {},
       { onOpenScope: (scope) => opened.push(scope) },
     );
     for (const label of ["Open All issues", "Go to App", "Go to Not in a project"]) commands.find((c) => c.label === label)?.run();
@@ -379,7 +415,7 @@ describe("scope commands", () => {
 
   it("offers Not in a project only while some issue is unfiled and a project exists", () => {
     const labels = (context: object) =>
-      buildCommands({ ...LIST_CONTEXT, ...context }, { onOpenScope: () => {} }).map((c) => c.label);
+      build({ ...LIST_CONTEXT, ...context }, {}, { onOpenScope: () => {} }).map((c) => c.label);
     assert.ok(!labels({ projects: [{ id: "pp_app", title: "App" }] }).includes("Go to Not in a project"));
     assert.ok(!labels({ projects: [], unfiled: true }).includes("Go to Not in a project"));
   });
@@ -390,7 +426,7 @@ describe("pard project commands", () => {
 
   it("makes, edits and deletes a project, by name", () => {
     const done: string[] = [];
-    const commands = buildCommands(context, {
+    const commands = build(context, {
       onNewProject: () => done.push("new"),
       onEditProject: (id) => done.push(`edit ${id}`),
       onDeleteProject: (id) => done.push(`delete ${id}`),
@@ -403,22 +439,22 @@ describe("pard project commands", () => {
 
   it("offers the copy from a GitHub Project, and only with its callback", () => {
     const done: string[] = [];
-    const commands = buildCommands(context, { onCopyPlanning: () => done.push("copy") });
+    const commands = build(context, { onCopyPlanning: () => done.push("copy") });
     commands.find((c) => c.label === "Copy from a GitHub Project")?.run();
     assert.deepEqual(done, ["copy"]);
-    assert.ok(!buildCommands(context, {}).some((c) => c.id === "project-copy-planning"));
+    assert.ok(!build(context, {}).some((c) => c.id === "project-copy-planning"));
   });
 
   it("offers the sync of the projects, and only with its callback", () => {
     const done: string[] = [];
-    const commands = buildCommands(context, { onSyncProjects: () => done.push("sync") });
+    const commands = build(context, { onSyncProjects: () => done.push("sync") });
     commands.find((c) => c.label === "Sync projects across computers")?.run();
     assert.deepEqual(done, ["sync"]);
-    assert.ok(!buildCommands(context, {}).some((c) => c.id === "project-sync"));
+    assert.ok(!build(context, {}).some((c) => c.id === "project-sync"));
   });
 
   it("offers none of them without their callbacks", () => {
-    const labels = buildCommands(context, {}).map((c) => c.label);
+    const labels = build(context, {}).map((c) => c.label);
     assert.ok(!labels.includes("New project"));
     assert.ok(!labels.includes("Edit project: App"));
     assert.ok(!labels.includes("Delete project: App"));
@@ -429,14 +465,14 @@ describe("filter commands", () => {
   it("name label, priority and milestone, and the repository only when the scope has several", () => {
     const focused: string[] = [];
     const labels = (context: object) =>
-      buildCommands({ ...LIST_CONTEXT, ...context }, { onFocusFilter: (field) => focused.push(field) })
+      build({ ...LIST_CONTEXT, ...context }, { onFocusFilter: (field) => focused.push(field) })
         .filter((c) => c.label.startsWith("Filter by"))
         .map((c) => c.label);
     assert.deepEqual(labels({}), ["Filter by label", "Filter by priority", "Filter by milestone"]);
     assert.ok(labels({ hasRepositories: true }).includes("Filter by repository"));
     // There is no filter by project anymore: the sidebar is where projects are chosen.
     assert.ok(!labels({ hasRepositories: true }).includes("Filter by project"));
-    buildCommands({ ...LIST_CONTEXT, hasRepositories: true }, { onFocusFilter: (f) => focused.push(f) })
+    build({ ...LIST_CONTEXT, hasRepositories: true }, { onFocusFilter: (f) => focused.push(f) })
       .find((c) => c.label === "Filter by repository")
       ?.run();
     assert.deepEqual(focused, ["repository"]);

@@ -76,18 +76,12 @@ export interface CommandPaletteActions {
   onFocusSearch?: () => void;
   onClearFilters?: () => void;
 
-  // Navigation
-  onOpenScope?: (scope: Scope) => void;
   // Pard projects
   onNewProject?: () => void;
   onEditProject?: (id: string) => void;
   onDeleteProject?: (id: string) => void;
   onSyncProjects?: () => void;
   onCopyPlanning?: () => void;
-  onGoToIssues?: () => void;
-  onGoToBoard?: () => void;
-  onGoToReleases?: () => void;
-  onGoToSources?: () => void;
   onSyncNow?: () => void;
   onBackToList?: () => void;
   onNextIssue?: () => void;
@@ -100,6 +94,18 @@ export interface CommandPaletteActions {
 
   // Account
   onSignOut?: () => void;
+}
+
+/**
+ * Where the palette can go. Every key is required, `undefined` when the page cannot go there, so a
+ * page that forgets one does not compile: the palette would show the command disabled for good.
+ */
+export interface PaletteNavigation {
+  onOpenScope: ((scope: Scope) => void) | undefined;
+  onGoToIssues: (() => void) | undefined;
+  onGoToBoard: (() => void) | undefined;
+  onGoToReleases: (() => void) | undefined;
+  onGoToSources: (() => void) | undefined;
 }
 
 export type PaletteGroupId = "bulk" | "issue" | "navigation" | "appearance" | "account";
@@ -193,6 +199,7 @@ export function formatShortcut(keys: readonly string[] | undefined): string {
 export function buildCommands(
   context: PaletteContext,
   actions: CommandPaletteActions,
+  navigation: PaletteNavigation,
 ): PaletteCommand[] {
   const cmds: PaletteCommand[] = [];
   const {
@@ -530,8 +537,8 @@ export function buildCommands(
       shortcut: chips("go.issues"),
       keywords: ["issues", "list", "home", "go", chips("go.list").join(" ").toLowerCase()],
       icon: "issues",
-      disabled: actions.onGoToIssues === undefined,
-      run: () => actions.onGoToIssues?.(),
+      disabled: navigation.onGoToIssues === undefined,
+      run: () => navigation.onGoToIssues?.(),
     },
     {
       id: "nav-board",
@@ -540,8 +547,8 @@ export function buildCommands(
       shortcut: chips("go.board"),
       keywords: ["board", "kanban", "columns", "view", "go"],
       icon: "board",
-      disabled: actions.onGoToBoard === undefined,
-      run: () => actions.onGoToBoard?.(),
+      disabled: navigation.onGoToBoard === undefined,
+      run: () => navigation.onGoToBoard?.(),
     },
     {
       id: "nav-releases",
@@ -550,8 +557,8 @@ export function buildCommands(
       shortcut: chips("go.releases"),
       keywords: ["releases", "tags", "changelog", "draft", "publish", "version", "go"],
       icon: "sources",
-      disabled: actions.onGoToReleases === undefined,
-      run: () => actions.onGoToReleases?.(),
+      disabled: navigation.onGoToReleases === undefined,
+      run: () => navigation.onGoToReleases?.(),
     },
     {
       id: "nav-sources",
@@ -560,8 +567,8 @@ export function buildCommands(
       shortcut: chips("go.sources"),
       keywords: ["sources", "repositories", "projects", "settings", "sync", keyText("app.sources").toLowerCase()],
       icon: "sources",
-      disabled: actions.onGoToSources === undefined,
-      run: () => actions.onGoToSources?.(),
+      disabled: navigation.onGoToSources === undefined,
+      run: () => navigation.onGoToSources?.(),
     },
     {
       id: "nav-sync-now",
@@ -575,8 +582,8 @@ export function buildCommands(
     },
   );
 
-  if (context.projects !== undefined && actions.onOpenScope !== undefined) {
-    const open = actions.onOpenScope;
+  if (context.projects !== undefined && navigation.onOpenScope !== undefined) {
+    const open = navigation.onOpenScope;
     cmds.push({
       id: "nav-all-issues",
       group: "navigation",
