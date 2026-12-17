@@ -6,6 +6,7 @@ use crate::clock::Timestamp;
 use crate::db::{DbError, Storage};
 use crate::github::{
     DeleteRefRequest, Github, GithubError, IssueCommentsQuery, MergePrRequest, NewPrReview,
+    RerunWorkflowCall,
 };
 use crate::model::RepoRef;
 use crate::prs::{MergeMethod, PrComment, PrState, RetryCheckTarget, ReviewEvent};
@@ -504,7 +505,11 @@ pub(crate) async fn send(
             let res = match retry.target {
                 RetryCheckTarget::ActionsRun { run_id } => {
                     github
-                        .rerun_failed_actions_jobs(retry.repo.clone(), run_id)
+                        .rerun_workflow_run(RerunWorkflowCall {
+                            repo: retry.repo.clone(),
+                            run_id,
+                            failed_only: true,
+                        })
                         .await
                 }
                 RetryCheckTarget::CheckSuite { check_suite_id } => {

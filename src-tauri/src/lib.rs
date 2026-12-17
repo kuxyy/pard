@@ -1299,8 +1299,7 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             SyncStatus,
             InitialReadProgress,
             IssueCreated,
-            releases::ReleaseCreatedEvent,
-            releases::ReleaseTransitionEvent
+            releases::ReleaseCreatedEvent
         ])
 }
 

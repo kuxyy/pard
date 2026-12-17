@@ -31,9 +31,9 @@ use super::{
     AvailablePage, AvailableRepo, BatchIssueMutation, BatchIssueResults, BoxFuture,
     COMMENTS_PER_PAGE, CommentsPage, CommentsQuery, Conditional, CreatedIssueQuery, Github,
     GithubError, ISSUES_PER_PAGE, IssueAssigneeChange, IssueEdit, IssueLabelChange,
-    IssuePlanningChange, IssuesPage, IssuesQuery, LINKS_PER_PAGE, LinksBatch, LinksBatchItem,
-    LinksPage, LinksQuery, MUTATION_POINTS, Metered, NewIssue, RateReading, RateResource, Usage,
-    Viewer, links_batch_usage,
+    IssuePlanningChange, IssuesPage, IssuesQuery, LinksBatch, LinksBatchItem, LinksPage,
+    MUTATION_POINTS, Metered, NewIssue, RateReading, RateResource, Usage, Viewer,
+    links_batch_usage,
 };
 use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use super::{CopyAnswer, CopyQuery, CopyableProjects};
@@ -849,25 +849,6 @@ pub(crate) fn parse_viewer(body: &str) -> Result<Metered<Viewer>, GithubError> {
     })
 }
 
-/// A repository's open issues with their sub-issues and the issues blocking them. Measured on
-/// 2026-12-10: 2 points per page, as [`super::LINKS_PAGE_POINTS`] assumes.
-pub(crate) const LINKS_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    issues(states: OPEN, first: 100, after: $after) {
-      pageInfo { hasNextPage endCursor }
-      nodes { id subIssues(first: 50) { nodes { id } } blockedBy(first: 50) { nodes { id } } }
-    }
-  }
-  rateLimit { cost }
-}";
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LinksData {
-    repository: Option<LinksRepository>,
-    rate_limit: RateLimitCost,
-}
-
 #[derive(Deserialize)]
 struct LinksRepository {
     issues: LinksConnection,
@@ -903,17 +884,6 @@ struct IdNodes {
 #[derive(Deserialize)]
 struct IdNode {
     id: String,
-}
-
-pub(crate) fn parse_links(body: &str, repo: &RepoRef) -> Result<Metered<LinksPage>, GithubError> {
-    let data: LinksData = parse_graphql(body, &repo.full_name())?;
-    let Some(repository) = data.repository else {
-        return Err(GithubError::NotFound(repo.full_name()));
-    };
-    Ok(Metered {
-        value: links_page(repository),
-        usage: Usage::graphql(data.rate_limit.cost),
-    })
 }
 
 /// One aliased query for a batched links read: `r0`, `r1`, … one per repository, in order,
@@ -1542,24 +1512,6 @@ impl Github for RealGithub {
         query: CopyQuery,
     ) -> BoxFuture<'_, Result<Metered<CopyAnswer>, GithubError>> {
         Box::pin(self.copy_page(query))
-    }
-
-    fn list_issue_links(
-        &self,
-        query: LinksQuery,
-    ) -> BoxFuture<'_, Result<Metered<LinksPage>, GithubError>> {
-        Box::pin(async move {
-            debug_assert_eq!(LINKS_PER_PAGE, 100, "LINKS_QUERY asks for first: 100");
-            let variables = serde_json::json!({
-                "owner": query.repo.owner,
-                "name": query.repo.name,
-                "after": query.after,
-            });
-            let answer = self.graphql(LINKS_QUERY, variables).await?;
-            read_graphql(&answer, &query.repo.full_name(), |body| {
-                parse_links(body, &query.repo)
-            })
-        })
     }
 
     fn list_issue_links_batch(
@@ -2226,14 +2178,6 @@ impl Github for RealGithub {
         Box::pin(self.set_pr_draft_impl(pr_id, is_draft))
     }
 
-    fn rerun_failed_actions_jobs(
-        &self,
-        repo: RepoRef,
-        run_id: u64,
-    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
-        Box::pin(self.rerun_failed_actions_jobs_impl(repo, run_id))
-    }
-
     fn rerequest_check_suite(
         &self,
         repo: RepoRef,
@@ -2566,40 +2510,6 @@ mod tests {
         let viewer = parse_viewer(body).unwrap();
         assert_eq!(viewer.value.login, "kuxyy");
         assert_eq!(viewer.usage, Usage::graphql(1));
-    }
-
-    #[test]
-    fn a_links_page_carries_each_open_issues_links_and_the_next_cursor() {
-        let body = r#"{"data":{"repository":{"issues":{
-          "pageInfo":{"hasNextPage":true,"endCursor":"C1"},
-          "nodes":[
-            {"id":"I_1","subIssues":{"nodes":[{"id":"I_2"}]},"blockedBy":{"nodes":[{"id":"I_3"}]}},
-            {"id":"I_2","subIssues":{"nodes":[]},"blockedBy":{"nodes":[]}}
-          ]}},"rateLimit":{"cost":2}}}"#;
-        let page = parse_links(body, &repo()).unwrap();
-        assert_eq!(page.usage, Usage::graphql(2));
-        assert_eq!(page.value.end_cursor.as_deref(), Some("C1"));
-        assert_eq!(
-            page.value.issues[0],
-            RemoteIssueLinks {
-                node_id: "I_1".into(),
-                sub_issues: vec!["I_2".into()],
-                blocked_by: vec!["I_3".into()],
-            }
-        );
-
-        let last = body.replace("\"hasNextPage\":true", "\"hasNextPage\":false");
-        assert_eq!(parse_links(&last, &repo()).unwrap().value.end_cursor, None);
-    }
-
-    /// GitHub's answer on 2026-12-10 for a repository that does not exist.
-    #[test]
-    fn a_missing_repository_in_graphql_is_not_found() {
-        let body = r#"{"data":{"repository":null,"rateLimit":{"cost":1}},"errors":[{"type":"NOT_FOUND","path":["repository"],"locations":[{"line":1,"column":9}],"message":"Could not resolve to a Repository with the name 'kuxyy/pard'."}]}"#;
-        assert_eq!(
-            parse_links(body, &repo()).unwrap_err(),
-            GithubError::NotFound("kuxyy/pard".into())
-        );
     }
 
     fn batch_item(owner: &str, name: &str, first: u32, after: Option<&str>) -> LinksBatchItem {

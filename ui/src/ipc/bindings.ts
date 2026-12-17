@@ -240,7 +240,6 @@ export const events = {
 	initialReadProgress: makeEvent<InitialReadProgress_Serialize, InitialReadProgress_Deserialize>("initial-read-progress"),
 	issueCreated: makeEvent<IssueCreated, IssueCreated>("issue-created"),
 	releaseCreatedEvent: makeEvent<ReleaseCreatedEvent, ReleaseCreatedEvent>("release-created-event"),
-	releaseTransitionEvent: makeEvent<ReleaseTransitionEvent, ReleaseTransitionEvent>("release-transition-event"),
 	syncStatus: makeEvent<SyncStatus, SyncStatus>("sync-status"),
 };
 
@@ -1651,9 +1650,6 @@ export type ReleaseNotesStateView_Serialize = {
 	status: DemandStatusView,
 	notes: GeneratedNotesView_Serialize | null,
 };
-
-/**  Typed release lifecycle transition emitted for M8 (Inbox) consumers. */
-export type ReleaseTransitionEvent = { kind: "DraftCreated"; release_id: string; repo: string; tag_name: string; name: string; at: string } | { kind: "DraftUpdated"; release_id: string; repo: string; tag_name: string; name: string; at: string } | { kind: "Published"; release_id: string; repo: string; tag_name: string; name: string; published_at: string } | { kind: "DraftDeleted"; release_id: string; repo: string; at: string };
 
 /**  A GitHub release (draft or published) in the UI's store. */
 export type ReleaseView = ReleaseView_Serialize | ReleaseView_Deserialize;

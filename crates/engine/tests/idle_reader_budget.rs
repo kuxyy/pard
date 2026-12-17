@@ -2,8 +2,8 @@
 //! 2026-12-13; architecture.md rule 7).
 //!
 //! Ten repositories are read until every Reader is warm, then nothing changes on
-//! GitHub for one focused hour and one background hour. Every call the engine makes goes through
-//! `Recording`, which keeps each call's name and what it spent, so each Reader's idle spend is
+//! GitHub for one focused hour and one background hour. Every call the engine makes is kept by
+//! `FakeGithub` with its name and what it spent, so each Reader's idle spend is
 //! checked on its own:
 //!
 //! - A Reader with a REST `ETag` (issues, comments, notifications, releases, tags,
@@ -19,38 +19,21 @@
 #![allow(clippy::unwrap_used, reason = "integration test")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use engine::actions::{
     RunConclusion, RunStatus, Workflow, WorkflowJob, WorkflowRun, WorkflowState,
 };
 use engine::clock::{Clock, FakeClock, Timestamp};
-use engine::github::{
-    AvailablePage, BatchIssueMutation, BatchIssueResults, BoxFuture, CommentEdit, CommentsPage,
-    CommentsQuery, CompareCommitsQuery, CompareCommitsResult, Conditional, CopyAnswer, CopyQuery,
-    CopyableProjects, CreatedIssueQuery, DeleteRefRequest, FakeGithub, FileQuery, FileRead,
-    FileWrite, FileWritten, GenerateNotesInput, GeneratedNotesResponse, Github, GithubError,
-    IssueAssigneeChange, IssueCommentsQuery, IssueEdit, IssueLabelChange, IssuePlanningChange,
-    IssuesPage, IssuesQuery, LinksBatch, LinksBatchItem, LinksPage, LinksQuery, MergePrRequest,
-    Metered, MilestoneCandidatesQuery, MilestonesPage, MilestonesQuery, NewComment, NewIssue,
-    NewPrReview, NewReleaseDraft, NotificationsQuery, NotificationsResponse, PostedComment,
-    PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage, PullRequestsQuery,
-    RateReading, ReleasePatch, ReleasesPage, ReleasesQuery, RepoAccess, RerunWorkflowCall,
-    RunJobsPage, RunJobsQuery, SignedHeadResponse, SignedRangeResponse, SubmittedPrReview,
-    TagsPage, TagsQuery, Usage, Viewer, WorkflowDispatchCall, WorkflowRunsPage, WorkflowRunsQuery,
-    WorkflowsPage, WorkflowsQuery,
-};
+use engine::github::{FakeGithub, Usage};
 use engine::inbox::RemoteNotification;
-use engine::model::{
-    Comment, IssueState, RemoteIssue, RemoteIssueLinks, RepoIssueOptions, RepoRef,
-};
+use engine::model::{Comment, IssueState, RemoteIssue, RemoteIssueLinks, RepoRef};
 use engine::pard_projects::{PardProjectDraft, ProjectIcon, ProjectSource};
-use engine::planning::RepoPlanning;
 use engine::prs::{
-    ActionsJobRef, CheckRollupState, FailedStep, MergeEligibility, MergeMethod, PrAuthor,
-    PrComment, PrState, RemotePullRequest, RequestedReviewer, ReviewDecision,
+    CheckRollupState, MergeEligibility, MergeMethod, PrAuthor, PrState, RemotePullRequest,
+    ReviewDecision,
 };
-use engine::releases::{MilestoneCandidate, RemoteRelease, RepoMilestone, Tag};
+use engine::releases::{RemoteRelease, RepoMilestone, Tag};
 use engine::{Attention, Config, Deps, Engine, Sources, SyncTarget};
 
 /// 2026-12-12T00:00:00Z.
@@ -191,7 +174,7 @@ fn reader_of(call: &str) -> &str {
         "list_issues" => "issues",
         "list_issue_comments" => "comments",
         "list_planning" => "planning definitions",
-        "list_issue_links" | "list_issue_links_batch" => "links",
+        "list_issue_links_batch" => "links",
         "list_notifications" => "notifications",
         "list_releases" => "releases",
         "list_tags" => "tags",
@@ -202,163 +185,6 @@ fn reader_of(call: &str) -> &str {
         "read_pr_head_checks" | "read_actions_job_steps" => "pr checks",
         "read_file" | "repository_access" | "write_file" => "project sync",
         other => other,
-    }
-}
-
-/// `FakeGithub` with a log of every call's name and spend. A new `Github` method needs one
-/// line in `metered!` (or a hand-written forward below it).
-struct Recording {
-    inner: Arc<FakeGithub>,
-    log: Mutex<Vec<(&'static str, Usage)>>,
-}
-
-impl Recording {
-    fn record<T>(&self, call: &'static str, answer: &Result<Metered<T>, GithubError>) {
-        if let Ok(metered) = answer {
-            self.log.lock().unwrap().push((call, metered.usage));
-        }
-    }
-
-    fn len(&self) -> usize {
-        self.log.lock().unwrap().len()
-    }
-
-    fn since(&self, start: usize) -> Vec<(&'static str, Usage)> {
-        self.log.lock().unwrap()[start..].to_vec()
-    }
-}
-
-macro_rules! metered {
-    ($($name:ident($($arg:ident: $ty:ty),*) -> $out:ty;)*) => {$(
-        fn $name(&self, $($arg: $ty),*) -> BoxFuture<'_, Result<Metered<$out>, GithubError>> {
-            Box::pin(async move {
-                let answer = self.inner.$name($($arg),*).await;
-                self.record(stringify!($name), &answer);
-                answer
-            })
-        }
-    )*};
-}
-
-impl Github for Recording {
-    metered! {
-        viewer() -> Viewer;
-        list_issues(query: IssuesQuery) -> Conditional<IssuesPage>;
-        list_issue_comments(query: CommentsQuery) -> Conditional<CommentsPage>;
-        list_available(after: Option<String>) -> AvailablePage;
-        list_copyable_projects() -> CopyableProjects;
-        read_project_for_copy(query: CopyQuery) -> CopyAnswer;
-        list_issue_links(query: LinksQuery) -> LinksPage;
-        list_issue_links_batch(queries: Vec<LinksBatchItem>) -> LinksBatch;
-        edit_issue(edit: IssueEdit) -> RemoteIssue;
-        set_issue_state(issue_id: String, state: IssueState) -> RemoteIssue;
-        set_issue_planning(change: IssuePlanningChange) -> RemoteIssue;
-        list_planning(repos: Vec<RepoRef>) -> Vec<RepoPlanning>;
-        list_repo_options(repo: RepoRef) -> RepoIssueOptions;
-        add_issue_labels(change: IssueLabelChange) -> RemoteIssue;
-        remove_issue_labels(change: IssueLabelChange) -> RemoteIssue;
-        add_issue_assignees(change: IssueAssigneeChange) -> RemoteIssue;
-        remove_issue_assignees(change: IssueAssigneeChange) -> RemoteIssue;
-        batch_issue_writes(mutations: Vec<BatchIssueMutation>) -> BatchIssueResults;
-        create_issue(new: NewIssue) -> RemoteIssue;
-        find_created_issue(query: CreatedIssueQuery) -> Option<RemoteIssue>;
-        add_comment(comment: NewComment) -> PostedComment;
-        update_comment(edit: CommentEdit) -> Comment;
-        delete_comment(comment_id: String) -> ();
-        list_comments_of_issue(query: IssueCommentsQuery) -> Vec<Comment>;
-        list_notifications(query: NotificationsQuery) -> NotificationsResponse;
-        list_releases(query: ReleasesQuery) -> Conditional<ReleasesPage>;
-        list_tags(query: TagsQuery) -> Conditional<TagsPage>;
-        list_milestones(query: MilestonesQuery) -> Conditional<MilestonesPage>;
-        compare_release_commits(query: CompareCommitsQuery) -> CompareCommitsResult;
-        list_milestone_candidates(query: MilestoneCandidatesQuery) -> Vec<MilestoneCandidate>;
-        generate_release_notes(input: GenerateNotesInput) -> GeneratedNotesResponse;
-        create_release_draft(draft: NewReleaseDraft) -> RemoteRelease;
-        update_release(patch: ReleasePatch) -> RemoteRelease;
-        get_release(repo: RepoRef, database_id: u64) -> Option<RemoteRelease>;
-        list_workflows(query: WorkflowsQuery) -> Conditional<WorkflowsPage>;
-        list_workflow_runs(query: WorkflowRunsQuery) -> Conditional<WorkflowRunsPage>;
-        get_workflow_run(repo: RepoRef, run_id: u64) -> WorkflowRun;
-        list_run_jobs(query: RunJobsQuery) -> Conditional<RunJobsPage>;
-        get_workflow_file(repo: RepoRef, path: String, git_ref: String) -> String;
-        dispatch_workflow(dispatch: WorkflowDispatchCall) -> ();
-        rerun_workflow_run(rerun: RerunWorkflowCall) -> ();
-        cancel_workflow_run(repo: RepoRef, run_id: u64) -> ();
-        get_job_log_redirect(repo: RepoRef, job_id: u64) -> String;
-        probe_pull_requests(repo: RepoRef, etag: Option<String>) -> Conditional<()>;
-        list_pull_requests(query: PullRequestsQuery) -> PullRequestsPage;
-        read_pr_head_checks(pr_ids: Vec<String>) -> Vec<PrHeadChecks>;
-        read_pr_detail_collection(query: PrDetailQuery) -> PrDetailCollectionPage;
-        read_actions_job_steps(job: ActionsJobRef) -> Vec<FailedStep>;
-        add_pr_comment(pr_id: String, body: String) -> PrComment;
-        submit_pr_review(review: NewPrReview) -> SubmittedPrReview;
-        set_pr_draft(pr_id: String, is_draft: bool) -> RemotePullRequest;
-        rerun_failed_actions_jobs(repo: RepoRef, run_id: u64) -> ();
-        rerequest_check_suite(repo: RepoRef, check_suite_id: u64) -> ();
-        merge_pr(req: MergePrRequest) -> RemotePullRequest;
-        delete_pr_branch(req: DeleteRefRequest) -> ();
-        request_pr_reviewer(repo: RepoRef, number: u64, reviewer_login: String) -> RequestedReviewer;
-        repository_access(repo: RepoRef) -> RepoAccess;
-        create_private_repository(name: String) -> RepoRef;
-        read_file(query: FileQuery) -> FileRead;
-        write_file(write: FileWrite) -> FileWritten;
-    }
-
-    fn mark_notification_read(
-        &self,
-        thread_id: &str,
-    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
-        let thread_id = thread_id.to_string();
-        Box::pin(async move {
-            let answer = self.inner.mark_notification_read(&thread_id).await;
-            self.record("mark_notification_read", &answer);
-            answer
-        })
-    }
-
-    fn mark_notification_done(
-        &self,
-        thread_id: &str,
-    ) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
-        let thread_id = thread_id.to_string();
-        Box::pin(async move {
-            let answer = self.inner.mark_notification_done(&thread_id).await;
-            self.record("mark_notification_done", &answer);
-            answer
-        })
-    }
-
-    fn head_signed_url(
-        &self,
-        signed_url: String,
-    ) -> BoxFuture<'_, Result<SignedHeadResponse, GithubError>> {
-        self.inner.head_signed_url(signed_url)
-    }
-
-    fn get_signed_url_range(
-        &self,
-        signed_url: String,
-        start: u64,
-        end: u64,
-        max_bytes: u64,
-    ) -> BoxFuture<'_, Result<SignedRangeResponse, GithubError>> {
-        self.inner
-            .get_signed_url_range(signed_url, start, end, max_bytes)
-    }
-
-    fn rate_limits(&self) -> Vec<RateReading> {
-        self.inner.rate_limits()
-    }
-
-    fn take_unreported_usage(&self) -> Usage {
-        let usage = self.inner.take_unreported_usage();
-        if usage != Usage::NONE {
-            self.log
-                .lock()
-                .unwrap()
-                .push(("take_unreported_usage", usage));
-        }
-        usage
     }
 }
 
@@ -579,10 +405,12 @@ async fn run_for(engine: &Engine, clock: &FakeClock, attention: Attention, ms: i
     failed
 }
 
-/// Per call: (calls, free calls, spend).
+/// Per call: (calls, free calls, spend). `FakeGithub` names a free answer `list_issues(304)`: it
+/// is the call `list_issues`.
 fn by_call(log: &[(&'static str, Usage)]) -> BTreeMap<&'static str, (usize, usize, Usage)> {
     let mut out: BTreeMap<&'static str, (usize, usize, Usage)> = BTreeMap::new();
     for (call, usage) in log {
+        let call = call.split_once('(').map_or(*call, |(name, _)| name);
         let entry = out.entry(call).or_insert((0, 0, Usage::NONE));
         entry.0 += 1;
         if *usage == Usage::NONE {
@@ -687,13 +515,9 @@ fn violations(attention: Attention, log: &[(&'static str, Usage)]) -> Vec<String
 async fn idle_readers_spend_nothing_unless_allowlisted() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(FakeClock::at(START));
-    let fake = Arc::new(FakeGithub::signed_in("kuxyy"));
-    fake.set_clock(clock.clone());
-    load(&fake);
-    let github = Arc::new(Recording {
-        inner: fake,
-        log: Mutex::new(Vec::new()),
-    });
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.set_clock(clock.clone());
+    load(&github);
 
     let engine = Engine::open(
         Config {
@@ -715,9 +539,7 @@ async fn idle_readers_spend_nothing_unless_allowlisted() {
     engine.set_known_agents(vec!["codex-bot".into()]).await;
     // Project sync (ADR-0013): a pard project is kept in the private repository. A missing file
     // costs a read every interval, so the warm-up writes it first, as any real use does.
-    github
-        .inner
-        .put_file_repo(RepoRef::new("kuxyy", "pard-data"), true);
+    github.put_file_repo(RepoRef::new("kuxyy", "pard-data"), true);
     engine
         .enable_project_sync(SyncTarget::Existing(RepoRef::new("kuxyy", "pard-data")))
         .await
@@ -737,14 +559,14 @@ async fn idle_readers_spend_nothing_unless_allowlisted() {
     // Warm up: every Reader reads at least twice (the longest focused interval is 10 minutes),
     // so cursors and ETags are in place.
     let mut failed = run_for(&engine, &clock, Attention::Focused, HOUR).await;
-    let warm = github.since(0);
+    let warm = github.call_log_since(0);
     report("warm-up (focused hour, first reads)", &by_call(&warm));
 
     let mut problems = Vec::new();
     for attention in [Attention::Focused, Attention::Background] {
-        let start = github.len();
+        let start = github.calls_len();
         failed.extend(run_for(&engine, &clock, attention, HOUR).await);
-        let log = github.since(start);
+        let log = github.call_log_since(start);
         report(
             &format!("idle {attention:?} hour, {REPOS} repositories"),
             &by_call(&log),
@@ -792,13 +614,9 @@ async fn idle_readers_spend_nothing_unless_allowlisted() {
 async fn sync_now_probes_for_free_and_brings_new_items_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(FakeClock::at(START));
-    let fake = Arc::new(FakeGithub::signed_in("kuxyy"));
-    fake.set_clock(clock.clone());
-    load(&fake);
-    let github = Arc::new(Recording {
-        inner: fake.clone(),
-        log: Mutex::new(Vec::new()),
-    });
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.set_clock(clock.clone());
+    load(&github);
     let engine = Engine::open(
         Config {
             data_dir: dir.path().to_path_buf(),
@@ -823,10 +641,10 @@ async fn sync_now_probes_for_free_and_brings_new_items_at_once() {
     engine.advance(Attention::Focused).await;
     clock.advance(SECOND);
 
-    let start = github.len();
+    let start = github.calls_len();
     engine.advance(Attention::Focused).await;
     assert_eq!(
-        github.len(),
+        github.calls_len(),
         start,
         "without a refresh nothing is due a second after the last read"
     );
@@ -834,7 +652,7 @@ async fn sync_now_probes_for_free_and_brings_new_items_at_once() {
     engine.refresh_now().await;
     let refreshed = engine.advance(Attention::Focused).await;
     assert!(refreshed.failed.is_empty(), "{:?}", refreshed.failed);
-    let log = github.since(start);
+    let log = github.call_log_since(start);
     report("sync now, nothing changed", &by_call(&log));
     let calls = by_call(&log);
     for probe in [
@@ -881,7 +699,7 @@ async fn sync_now_probes_for_free_and_brings_new_items_at_once() {
     // An agent opens an issue and a pull request in repo 3.
     clock.advance(SECOND);
     let opened = iso(clock.now().0);
-    fake.put_issue(RemoteIssue {
+    github.put_issue(RemoteIssue {
         node_id: "I_3_new".into(),
         repo: repo(3),
         number: ISSUES_PER_REPO + 1,
@@ -896,7 +714,7 @@ async fn sync_now_probes_for_free_and_brings_new_items_at_once() {
     let mut new_pr = pr(3, &opened);
     new_pr.node_id = "PR_3_new".into();
     new_pr.number = 101;
-    fake.put_pr(new_pr);
+    github.put_pr(new_pr);
 
     engine.refresh_now().await;
     let seen = engine.advance(Attention::Focused).await;

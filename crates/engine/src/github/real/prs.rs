@@ -331,18 +331,6 @@ impl RealGithub {
         comment_writes::read_write(&answer, "set_pr_draft", parse_single_pr_mutation)
     }
 
-    pub(super) async fn rerun_failed_actions_jobs_impl(
-        &self,
-        repo: RepoRef,
-        run_id: u64,
-    ) -> Result<Metered<()>, GithubError> {
-        let url = format!(
-            "{API}/repos/{}/{}/actions/runs/{run_id}/rerun-failed-jobs",
-            repo.owner, repo.name
-        );
-        self.rest_post_empty(&url).await
-    }
-
     pub(super) async fn rerequest_check_suite_impl(
         &self,
         repo: RepoRef,

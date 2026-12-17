@@ -1073,13 +1073,12 @@ mod changed_tests {
 
         // is_empty: an id in any one list is a change.
         assert!(Changed::default().is_empty());
-        for index in 0..lists.len() {
+        for (index, entity) in lists.iter().enumerate() {
             let mut only_one = Changed::default();
-            only_one
-                .lists_mut()
-                .nth(index)
-                .map(|(_, ids)| ids.push("x".into()));
-            assert!(!only_one.is_empty(), "{:?} alone is a change", lists[index]);
+            if let Some((_, ids)) = only_one.lists_mut().nth(index) {
+                ids.push("x".into());
+            }
+            assert!(!only_one.is_empty(), "{entity:?} alone is a change");
         }
 
         // dedup: a repeated id stays once, in every list.
