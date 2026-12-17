@@ -1260,24 +1260,32 @@ pub(crate) fn apply_summary_overlays(
         return Ok(());
     }
     let entries = crate::replica::write_queue::entries(state)?;
-    let mut by_pr: BTreeMap<String, Vec<crate::replica::write_queue::Entry>> = BTreeMap::new();
-    for entry in entries {
-        if let Ok(mutation) = serde_json::from_str::<crate::send::Mutation>(&entry.payload)
-            && let Some(pr_id) = mutation.pr_id()
-        {
-            by_pr.entry(pr_id.to_string()).or_default().push(entry);
+    apply_pending_to_summaries(&crate::replica::overlay::parse(&entries), summaries);
+    Ok(())
+}
+
+/// The same, from the queue entries a caller already read and parsed: `Engine::read` reads the
+/// queue once, before the cache, for every overlay it applies.
+pub(crate) fn apply_pending_to_summaries(
+    pending: &[(crate::replica::write_queue::Entry, crate::send::Mutation)],
+    summaries: &mut [PullRequestSummary],
+) {
+    let mut by_pr: BTreeMap<
+        &str,
+        Vec<&(crate::replica::write_queue::Entry, crate::send::Mutation)>,
+    > = BTreeMap::new();
+    for parsed in pending {
+        if let Some(pr_id) = parsed.1.pr_id() {
+            by_pr.entry(pr_id).or_default().push(parsed);
         }
     }
     for pr in summaries.iter_mut() {
-        let Some(entries) = by_pr.get(&pr.node_id) else {
+        let Some(entries) = by_pr.get(pr.node_id.as_str()) else {
             continue;
         };
-        for entry in entries {
-            let Ok(mutation) = serde_json::from_str::<crate::send::Mutation>(&entry.payload) else {
-                continue;
-            };
+        for (entry, mutation) in entries.iter().copied() {
             // Comments and reviews show their state on the detail, not on the PR's row.
-            if !crate::send::prs::is_summary_write(&mutation) {
+            if !crate::send::prs::is_summary_write(mutation) {
                 continue;
             }
             match entry.state {
@@ -1286,11 +1294,11 @@ pub(crate) fn apply_summary_overlays(
                 | crate::replica::write_queue::EntryState::Unknown => {
                     // Only draft toggles apply optimistically to summary state;
                     // merge NEVER marks a PR as merged until confirmed!
-                    if let crate::send::Mutation::SetPrDraft(ref m) = mutation {
+                    if let crate::send::Mutation::SetPrDraft(m) = mutation {
                         pr.is_draft = m.is_draft;
                     }
                     // A requested reviewer shows at once; a refusal takes it away again.
-                    if let crate::send::Mutation::RequestPrReviewer(ref m) = mutation {
+                    if let crate::send::Mutation::RequestPrReviewer(m) = mutation {
                         pr.requested_reviewers = with_requested_reviewer(
                             std::mem::take(&mut pr.requested_reviewers),
                             RequestedReviewer {
@@ -1322,7 +1330,6 @@ pub(crate) fn apply_summary_overlays(
             }
         }
     }
-    Ok(())
 }
 
 /// Applies pending/rejected PR comment and review overlays onto a `PullRequestDetail`.

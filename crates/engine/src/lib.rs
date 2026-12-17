@@ -1079,73 +1079,66 @@ impl Engine {
     /// Everything the UI's store holds, read from `cache.db` for the chosen sources. Called once
     /// when the UI starts and again when the sources change; afterwards the UI applies `fetch`.
     pub fn snapshot(&self) -> Result<Snapshot, DbError> {
-        self.read(None, Part::All)
+        self.read(None, None)
     }
 
     /// The entities a `changed { entity, ids }` named, as they are now. Issues for `Issues` and
     /// `Links`, comments for `Comments`. An id left out of the answer is no longer in the chosen sources: the UI drops
     /// it.
     pub fn fetch(&self, entity: Entity, ids: &[String]) -> Result<Snapshot, DbError> {
-        let part = match entity {
-            Entity::Issues | Entity::Links => Part::Issues,
-            Entity::Comments => Part::Comments,
-            Entity::Inbox => Part::Inbox,
-            Entity::Releases => Part::Releases,
-            Entity::Tags => Part::Tags,
-            Entity::Milestones => Part::Milestones,
-            Entity::ReleaseComparisons | Entity::ReleaseNotes => return Ok(Snapshot::default()),
-            Entity::ActionsWorkflows => Part::ActionsWorkflows,
-            Entity::ActionsRuns => Part::ActionsRuns,
-            Entity::ActionsCommands => Part::ActionsCommands,
-            Entity::ActionsTransitions => Part::ActionsTransitions,
-            Entity::PullRequests => Part::PullRequests,
-            Entity::PardProjects => Part::PardProjects,
-            Entity::Planning => Part::Planning,
-            Entity::ProjectSync => Part::ProjectSync,
-        };
-        self.read(Some(ids), part)
+        match entity {
+            // An issue's links come with the issue.
+            Entity::Links => self.read(Some(ids), Some(Entity::Issues)),
+            Entity::ReleaseComparisons | Entity::ReleaseNotes => Ok(Snapshot::default()),
+            _ => self.read(Some(ids), Some(entity)),
+        }
     }
 
-    fn read(&self, only: Option<&[String]>, part: Part) -> Result<Snapshot, DbError> {
+    /// The part of the workspace `part` names, or all of it for `None`.
+    fn read(&self, only: Option<&[String]>, part: Option<Entity>) -> Result<Snapshot, DbError> {
+        let wants = |entity: Entity| part.is_none_or(|part| part == entity);
         let sources = self.sources()?;
         let repos: Vec<String> = sources.repos.iter().map(RepoRef::full_name).collect();
         // The queue before the cache: an entry confirmed in between is then in the cache, and
         // one proposed in between comes with its own `changed`.
-        let pending = if matches!(
-            part,
-            Part::All | Part::Issues | Part::Comments | Part::Releases
-        ) {
+        let pending = if wants(Entity::Issues)
+            || wants(Entity::Comments)
+            || wants(Entity::Releases)
+            || wants(Entity::PullRequests)
+        {
             replica::overlay::parse(&replica::write_queue::entries(&self.storage.state)?)
         } else {
             Vec::new()
         };
         let wanted = |id: &str| only.is_none_or(|only| only.iter().any(|o| o == id));
-        let (mut snapshot, remote_releases) = self.storage.cache_reader.call(|c| {
-            let remote_releases = if matches!(part, Part::All | Part::Releases) {
+        // One transaction: issues, comments, releases, tags, milestones and planning are read
+        // from the same moment of `cache.db`.
+        let (mut snapshot, remote_releases) = self.storage.cache_reader.transaction(|c| {
+            let remote_releases = if wants(Entity::Releases) {
                 replica::releases::read_releases(c, &repos, only)?
             } else {
                 Vec::new()
             };
             Ok((
                 Snapshot {
-                    issues: if matches!(part, Part::All | Part::Issues) {
+                    issues: if wants(Entity::Issues) {
                         replica::read_issues(c, &repos, only)?
                     } else {
                         Vec::new()
                     },
-                    comments: if matches!(part, Part::All | Part::Comments) {
+                    comments: if wants(Entity::Comments) {
                         replica::read_comments(c, &repos, only)?
                     } else {
                         Vec::new()
                     },
                     comment_writes: BTreeMap::new(),
                     releases: Vec::new(),
-                    tags: if matches!(part, Part::All | Part::Tags) {
+                    tags: if wants(Entity::Tags) {
                         replica::releases::read_tags(c, &repos, only)?
                     } else {
                         Vec::new()
                     },
-                    milestones: if matches!(part, Part::All | Part::Milestones) {
+                    milestones: if wants(Entity::Milestones) {
                         replica::releases::read_milestones(c, &repos, only)?
                     } else {
                         Vec::new()
@@ -1157,7 +1150,7 @@ impl Engine {
                     actions_transitions: Vec::new(),
                     pull_requests: Vec::new(),
                     pard_projects: Vec::new(),
-                    planning: if matches!(part, Part::All | Part::Planning) {
+                    planning: if wants(Entity::Planning) {
                         replica::planning::read_all(c, &repos, only)?
                     } else {
                         Vec::new()
@@ -1167,49 +1160,49 @@ impl Engine {
                 remote_releases,
             ))
         })?;
-        if matches!(part, Part::All | Part::Releases) {
+        if wants(Entity::Releases) {
             snapshot.releases =
                 replica::releases::apply_release_overlay(remote_releases, &repos, only, &pending);
         }
-        if matches!(part, Part::All | Part::Issues) {
+        if wants(Entity::Issues) {
             Self::overlay_issues(&mut snapshot.issues, &pending, &sources, &wanted);
         }
-        if matches!(part, Part::All | Part::Comments) {
+        if wants(Entity::Comments) {
             snapshot.comment_writes =
                 replica::comment_overlay::apply(&mut snapshot.comments, &pending, only);
         }
-        if matches!(part, Part::All | Part::Inbox) {
+        if wants(Entity::Inbox) {
             snapshot.inbox = inbox::store::read_inbox(&self.storage, self.clock.now(), only)?;
         }
-        if matches!(part, Part::All | Part::ActionsWorkflows) {
+        if wants(Entity::ActionsWorkflows) {
             snapshot.actions_workflows =
                 actions::storage::read_workflows(&self.storage.cache_reader, &sources.repos)?
                     .into_iter()
                     .filter(|w| wanted(&format!("{}:{}", w.repo.full_name(), w.id)))
                     .collect();
         }
-        if matches!(part, Part::All | Part::ActionsRuns) {
+        if wants(Entity::ActionsRuns) {
             snapshot.actions_runs =
                 actions::storage::read_runs(&self.storage.cache_reader, &sources.repos)?
                     .into_iter()
                     .filter(|r| wanted(&r.key()))
                     .collect();
         }
-        if matches!(part, Part::All | Part::ActionsCommands) {
+        if wants(Entity::ActionsCommands) {
             snapshot.actions_commands =
                 actions::storage::read_command_statuses(&self.storage.state)?
                     .into_iter()
                     .filter(|c| wanted(&c.action_id.to_string()))
                     .collect();
         }
-        if matches!(part, Part::All | Part::ActionsTransitions) {
+        if wants(Entity::ActionsTransitions) {
             snapshot.actions_transitions =
                 actions::storage::read_run_transitions(&self.storage.cache_reader, &sources.repos)?
                     .into_iter()
                     .filter(|t| wanted(&t.key))
                     .collect();
         }
-        if matches!(part, Part::All | Part::PullRequests) {
+        if wants(Entity::PullRequests) {
             let mut prs = match only {
                 Some(ids) => {
                     replica::prs::read_pull_requests_by_ids(&self.storage.cache_reader, ids)?
@@ -1218,13 +1211,13 @@ impl Engine {
                     replica::prs::read_pull_requests(&self.storage.cache_reader, &sources.repos)?
                 }
             };
-            replica::prs::apply_summary_overlays(&self.storage.state, &mut prs)?;
+            replica::prs::apply_pending_to_summaries(&pending, &mut prs);
             snapshot.pull_requests = prs;
         }
-        if matches!(part, Part::All | Part::PardProjects) {
+        if wants(Entity::PardProjects) {
             snapshot.pard_projects = pard_projects::list(&self.storage.state)?;
         }
-        if matches!(part, Part::All | Part::ProjectSync) {
+        if wants(Entity::ProjectSync) {
             snapshot.project_sync = project_sync::view(&self.storage.state)?;
         }
         Ok(snapshot)
@@ -1402,26 +1395,6 @@ fn load_sources(state: &db::Writer) -> Result<Sources, DbError> {
         }
         Ok(sources)
     })
-}
-
-/// What part of the workspace a read covers.
-#[derive(Debug, Clone, Copy)]
-enum Part {
-    All,
-    Issues,
-    Comments,
-    Inbox,
-    Releases,
-    Tags,
-    Milestones,
-    ActionsWorkflows,
-    ActionsRuns,
-    ActionsCommands,
-    ActionsTransitions,
-    PullRequests,
-    PardProjects,
-    Planning,
-    ProjectSync,
 }
 
 /// Replaces the sources.
@@ -2232,6 +2205,52 @@ mod tests {
             .unwrap();
         engine.advance(Attention::Focused).await;
         engine
+    }
+
+    /// The rule of `Engine::read`: the queue before the cache, read once. A second read, after
+    /// the cache, could show a write confirmed in between as still pending, or its old value.
+    #[tokio::test]
+    async fn a_read_reads_the_write_queue_once_for_all_its_overlays_and_still_overlays_the_prs() {
+        use replica::write_queue::QUEUE_READS;
+        let dir = tempfile::tempdir().unwrap();
+        let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+        let engine = engine_with_prs(dir.path(), &github, vec![remote_pr(9, "alice")]).await;
+        engine
+            .execute(Action::SetPrDraft {
+                pr_id: "PR_9".into(),
+                is_draft: true,
+            })
+            .unwrap();
+
+        let reads = || QUEUE_READS.with(std::cell::Cell::get);
+        let before = reads();
+        let snapshot = engine.snapshot().unwrap();
+        // `Engine::read` once, and the Inbox's own read of its thread writes: the pull request
+        // overlay adds none.
+        assert_eq!(
+            reads() - before,
+            2,
+            "a snapshot reads the queue once for its overlays"
+        );
+        assert!(
+            snapshot.pull_requests[0].is_draft,
+            "the pending toggle shows"
+        );
+        assert_eq!(
+            snapshot.pull_requests[0].write,
+            Some(crate::model::ItemWrite::Pending)
+        );
+
+        let before = reads();
+        let fetched = engine
+            .fetch(Entity::PullRequests, &["PR_9".to_string()])
+            .unwrap();
+        assert_eq!(
+            reads() - before,
+            1,
+            "a fetch of pull requests reads it once"
+        );
+        assert!(fetched.pull_requests[0].is_draft);
     }
 
     #[tokio::test]

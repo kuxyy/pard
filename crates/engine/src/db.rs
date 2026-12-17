@@ -774,6 +774,21 @@ impl Reader {
         let conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(work(&conn)?)
     }
+
+    /// Runs `work` inside one read transaction: every read in it sees the file as it was when
+    /// the first one started, even if the writer commits meanwhile (WAL). `work` must not call
+    /// this reader again.
+    pub(crate) fn transaction<R>(
+        &self,
+        work: impl FnOnce(&Connection) -> rusqlite::Result<R>,
+    ) -> Result<R, DbError> {
+        self.call(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let result = work(&tx)?;
+            tx.commit()?;
+            Ok(result)
+        })
+    }
 }
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
@@ -923,6 +938,51 @@ mod tests {
             .query_row("SELECT count(*) FROM note", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn a_read_transaction_sees_one_moment_of_the_file_while_the_writer_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        storage
+            .cache
+            .call(|c| c.execute_batch("CREATE TABLE note (body TEXT) STRICT;"))
+            .unwrap();
+        let count =
+            |c: &Connection| c.query_row("SELECT count(*) FROM note", [], |r| r.get::<_, i64>(0));
+        let insert = || {
+            storage
+                .cache
+                .call(|c| c.execute("INSERT INTO note (body) VALUES ('x')", []))
+                .unwrap();
+        };
+
+        let (first, second) = storage
+            .cache_reader
+            .transaction(|c| {
+                let first = count(c)?;
+                insert();
+                Ok((first, count(c)?))
+            })
+            .unwrap();
+        assert_eq!((first, second), (0, 0), "the commit in between stays out");
+
+        let (again, after) = storage
+            .cache_reader
+            .call(|c| Ok((count(c)?, count(c)?)))
+            .unwrap();
+        assert_eq!((again, after), (1, 1), "the next read sees it");
+
+        // Outside a transaction two reads can differ: that is what the transaction prevents.
+        let (first, second) = storage
+            .cache_reader
+            .call(|c| {
+                let first = count(c)?;
+                insert();
+                Ok((first, count(c)?))
+            })
+            .unwrap();
+        assert_eq!((first, second), (1, 2));
     }
 
     #[test]

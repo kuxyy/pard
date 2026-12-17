@@ -596,8 +596,16 @@ pub(crate) struct Entry {
     pub(crate) error: Option<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times the queue was read on this thread: `Engine::read` must read it once.
+    pub(crate) static QUEUE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Every entry, oldest first.
 pub(crate) fn entries(state: &Writer) -> Result<Vec<Entry>, DbError> {
+    #[cfg(test)]
+    QUEUE_READS.with(|reads| reads.set(reads.get() + 1));
     select_entries(
         state,
         "SELECT id, state, payload, attempts, error FROM write_queue ORDER BY id",
