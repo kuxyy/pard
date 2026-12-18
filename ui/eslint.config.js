@@ -15,6 +15,7 @@ import { shortcutsModule } from "./eslint/shortcuts-module.js";
 import { shortcutInTooltip } from "./eslint/shortcut-in-tooltip.js";
 import { noNativeTitle } from "./eslint/no-native-title.js";
 import { noNativeSelect } from "./eslint/no-native-select.js";
+import { detailRequests } from "./eslint/detail-requests.js";
 import { pillText } from "./eslint/pill-text.js";
 import { noLiteralType } from "./eslint/no-literal-type.js";
 import { noLiteralShape } from "./eslint/no-literal-shape.js";
@@ -37,6 +38,7 @@ const pard = {
     "shortcut-in-tooltip": shortcutInTooltip,
     "no-native-title": noNativeTitle,
     "no-native-select": noNativeSelect,
+    "detail-requests": detailRequests,
     "pill-text": pillText,
     "no-literal-type": noLiteralType,
     "no-literal-shape": noLiteralShape,
@@ -122,6 +124,13 @@ export default tseslint.config(
   {
     files: ["src/**/*.{ts,tsx}"],
     rules: { "pard/no-ui-network": "error" },
+  },
+  // A detail is asked for in src/detail/request.ts only (architecture rule 14).
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/detail/request.ts", "src/ipc/**", "src/**/*.test.ts"],
+    plugins: { pard },
+    rules: { "pard/detail-requests": "error" },
   },
   // Keyboard shortcuts are declared, read and drawn in src/shortcuts/ only (docs/design.md › Shortcuts).
   {

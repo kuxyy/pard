@@ -20,6 +20,7 @@ import {
   type PullRequestDetailView_Serialize,
   type ReviewEventView,
 } from "../ipc/bindings.ts";
+import { requestDetail } from "../detail/request.ts";
 import { problemText, useEvent } from "../ipc/use-event.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
 import { BranchIcon, CheckMarkIcon, IssueStateIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
@@ -1217,7 +1218,7 @@ function usePrDetail(prId: string, eager: boolean): { detail: Detail | null; err
   const request = useCallback(
     (force: boolean) => {
       const asked = prId;
-      commands.requestPrDetailAll(asked, force).catch((e: unknown) => {
+      requestDetail({ kind: "pr", prId: asked, force }).catch((e: unknown) => {
         if (current.current === asked) setState((s) => ({ prId: asked, detail: s.prId === asked ? s.detail : null, error: problemText(e), loaded: true }));
       });
     },
