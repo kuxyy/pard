@@ -621,8 +621,12 @@ button.pr-resolves-item:focus-visible {
 }
 
 
+/* A pull request comment has no avatar to line up under: its text starts where the head does. */
+.comment .markdown.pr-comment-text {
+  padding-left: 0;
+}
+
 .pr-comment-text {
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
@@ -788,10 +792,14 @@ button.pr-resolves-item:focus-visible {
   font-weight: var(--weight-medium);
 }
 
-.review-body {
+.markdown.review-body {
   flex-basis: 100%;
   margin: 0;
-  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.markdown.review-body > :last-child {
+  margin-bottom: 0;
 }
 
 .review-box {
