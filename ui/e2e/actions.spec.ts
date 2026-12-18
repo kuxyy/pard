@@ -84,6 +84,7 @@ const PR = {
   updated_at: "2026-12-12T11:00:00Z",
   merged_at: null,
   closed_at: null,
+  body: "",
   write: null,
 };
 

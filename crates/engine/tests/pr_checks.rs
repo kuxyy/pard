@@ -122,7 +122,9 @@ async fn engine_with(
             clock: clock.clone(),
         },
     )
-    .unwrap();
+    .unwrap()
+    // These tests count the head checks' reads alone.
+    .with_warm_up(false);
     engine.viewer().await.unwrap();
     engine
         .set_sources(Sources {

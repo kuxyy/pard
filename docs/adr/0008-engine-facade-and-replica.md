@@ -75,4 +75,5 @@ On `open` (and at the start of every send), any `confirmed` entry finishes steps
 ## Amendments
 
 - **2026-12-12:** Consolidated SQLite/writer/documents details into [ADR-0003](0003-sqlite-cache-and-local-state.md), confirmed libraries into [ADR-0002](0002-tauri-with-rust-engine.md), and folder layout into [architecture.md](../architecture.md#folders), keeping this ADR focused on the passive facade and Replica.
+- **2026-12-17:** Decision 1 gains a second loop. `advance` holds the scheduler for a whole cycle, network included, so a click (a PR detail, an Actions run) waited for it. What a click asks for is now queued in `sync::shared` and served by `Engine::serve_demands`, which `src-tauri` runs in its own loop, woken as soon as a demand arrives (two PR reads and the Actions reads at once, paced by the same Budget, whose holds and spend `advance` publishes and takes). The inputs the UI sets while a cycle runs (visible PRs, known agents, refresh, sources) wait in the same place for the next cycle. The engine still spawns no task. Architecture rule 13.
 - **2026-12-17:** Said how `snapshot` reads: the queue first, and which entities share the read transaction.

@@ -211,7 +211,7 @@ async fn a_check_retries_the_attempt_it_failed_on_once_through_the_shared_bridge
         "not read yet"
     );
     bridge.request_job_lookup(repo(), 300, 1);
-    engine.advance(Attention::Focused).await;
+    engine.serve_demands().await;
     let job = engine
         .m7_actions_bridge()
         .lookup_job(&repo(), 300, 901)

@@ -684,13 +684,13 @@ async fn what_failed_calls_spent_on_lookups_counts_in_the_budget() {
     let sent = w.engine.advance(Attention::Focused).await;
     assert_eq!(sent.spent, Usage::graphql(3));
 
-    let before = w.engine.scheduler.lock().await.spent_last_hour();
+    let before = w.engine.spent_last_hour().await;
     w.github.leave_unreported(Usage::graphql(2));
     w.engine
         .repo_options(&[crate::model::RepoRef::new("nobody", "nothing")])
         .await
         .unwrap_err();
-    let after = w.engine.scheduler.lock().await.spent_last_hour();
+    let after = w.engine.spent_last_hour().await;
     assert_eq!(after.graphql_points - before.graphql_points, 2);
 }
 

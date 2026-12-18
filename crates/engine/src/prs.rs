@@ -413,6 +413,9 @@ pub struct PullRequestSummary {
     pub updated_at: String,
     pub merged_at: Option<String>,
     pub closed_at: Option<String>,
+    /// The description, in the list's snapshot so a pull request opens with it on the first frame
+    /// (ADR-0006, amendment of 2026-12-17).
+    pub body: String,
     pub write: Option<ItemWrite>,
 }
 
@@ -740,6 +743,8 @@ pub struct PullRequestDetail {
     pub files: Vec<PrFile>,
     pub checks: Vec<CheckContext>,
     pub load_states: BTreeMap<PrDetailCollection, CollectionLoadState>,
+    /// The whole detail was read at the PR's current `updated_at`: opening it needs no read.
+    pub fresh: bool,
 }
 
 /// Typed facts emitted by Milestone 7 for Milestone 8 (Inbox) with stable source IDs. Every
@@ -846,6 +851,7 @@ mod tests {
             updated_at: "2026-12-12T10:00:00Z".into(),
             merged_at: None,
             closed_at: None,
+            body: String::new(),
             write: None,
         }
     }

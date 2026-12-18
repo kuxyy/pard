@@ -219,10 +219,7 @@ impl Engine {
 
     async fn record_spend(&self, spent: Usage) {
         if spent != Usage::NONE {
-            self.scheduler
-                .lock()
-                .await
-                .record(&self.storage.cache, spent);
+            self.shared.spend(spent);
         }
     }
 }

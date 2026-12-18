@@ -17,6 +17,11 @@ use tempfile::tempdir;
 
 const START: Timestamp = Timestamp(1_765_540_800_000); // 2026-12-12T12:00:00Z
 
+/// Runs what a click asked for, as the app's demand loop does: apart from `advance`.
+async fn serve(engine: &Engine) -> engine::Served {
+    engine.serve_demands().await
+}
+
 fn repo() -> RepoRef {
     RepoRef::new("kuxyy", "pard")
 }
@@ -79,7 +84,9 @@ async fn setup() -> (Engine, Arc<FakeGithub>, Arc<FakeClock>, tempfile::TempDir)
             clock: clock.clone(),
         },
     )
-    .unwrap();
+    .unwrap()
+    // These tests read what each Reader and each demand does alone: `warm_up.rs` has the warm-up.
+    .with_warm_up(false);
     engine.viewer().await.unwrap();
     engine
         .set_sources(Sources {
@@ -369,7 +376,7 @@ async fn new_head_detaches_old_checks_and_discards_late_old_head_response() {
         .request_pr_detail("PR_20".into(), PrDetailCollection::Checks, None)
         .await
         .unwrap();
-    let late_adv = engine.advance(Attention::Focused).await;
+    let late_adv = serve(&engine).await;
     assert!(late_adv.failed.is_empty());
     assert_eq!(
         github.count_calls_since(before_late, |c| c == "read_pr_detail_collection"),
@@ -710,7 +717,7 @@ async fn detail_collection_paging_and_cache_rebuild_preserves_local_drafts() {
         .request_pr_detail("PR_70".into(), PrDetailCollection::Files, None)
         .await
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    serve(&engine).await;
     let d1 = engine.pr_detail("PR_70").await.unwrap().unwrap();
     assert_eq!(d1.files.len(), 1);
     let next_cursor = match d1.load_states.get(&PrDetailCollection::Files) {
@@ -724,7 +731,7 @@ async fn detail_collection_paging_and_cache_rebuild_preserves_local_drafts() {
         .request_pr_detail("PR_70".into(), PrDetailCollection::Files, next_cursor)
         .await
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    serve(&engine).await;
     let d2 = engine.pr_detail("PR_70").await.unwrap().unwrap();
     assert_eq!(d2.files.len(), 2);
     assert_eq!(
@@ -1308,10 +1315,11 @@ async fn a_rate_limited_detail_read_waits_loading_and_wakes_when_the_limit_lifts
         .request_pr_detail("PR_94".into(), PrDetailCollection::Reviews, None)
         .await
         .unwrap();
-    let adv = engine.advance(Attention::Background).await;
+    let adv = engine.serve_demands().await;
     assert!(!adv.failed.is_empty(), "the rate limit is reported");
     assert!(
-        adv.next_wake.0 <= clock_now(&clock) + 120_000,
+        adv.next_wake
+            .is_some_and(|wake| wake.0 <= clock_now(&clock) + 120_000),
         "wakes when the hold ends: {:?}",
         adv.next_wake
     );
@@ -1324,7 +1332,7 @@ async fn a_rate_limited_detail_read_waits_loading_and_wakes_when_the_limit_lifts
     // Still held a minute later: nothing is read.
     let before = github.calls_len();
     clock.advance(60_000);
-    engine.advance(Attention::Background).await;
+    engine.serve_demands().await;
     assert_eq!(
         github.count_calls_since(before, |c| c == "read_pr_detail_collection"),
         0
@@ -1332,7 +1340,7 @@ async fn a_rate_limited_detail_read_waits_loading_and_wakes_when_the_limit_lifts
 
     github.fail_reads_of(&repo(), None);
     clock.advance(61_000);
-    engine.advance(Attention::Background).await;
+    engine.serve_demands().await;
     let detail = engine.pr_detail("PR_94").await.unwrap().unwrap();
     assert_eq!(state(&detail), Some(CollectionLoadState::Complete));
 }
@@ -1351,7 +1359,7 @@ async fn a_failed_detail_read_says_changed_so_the_ui_leaves_loading() {
         .request_pr_detail("PR_95".into(), PrDetailCollection::Files, None)
         .await
         .unwrap();
-    let adv = engine.advance(Attention::Focused).await;
+    let adv = engine.serve_demands().await;
     assert!(adv.changed.pull_requests.contains(&"PR_95".to_string()));
     let detail = engine.pr_detail("PR_95").await.unwrap().unwrap();
     assert!(matches!(
@@ -1533,6 +1541,8 @@ async fn read_detail(engine: &Engine, pr_id: &str) {
         .request_pr_detail(pr_id.into(), PrDetailCollection::Comments, None)
         .await
         .unwrap();
+    // Demands are served apart from `advance` (architecture rule 13).
+    engine.serve_demands().await;
     engine.advance(Attention::Focused).await;
 }
 

@@ -38,6 +38,7 @@ export function prView(number: number, extra: Record<string, unknown> = {}) {
     updated_at: `2026-12-12T11:${String(number).padStart(2, "0")}:00Z`,
     merged_at: null,
     closed_at: null,
+    body: "",
     write: null,
     ...extra,
   };

@@ -633,7 +633,29 @@ pub(crate) fn entries(state: &Writer) -> Result<Vec<Entry>, DbError> {
     )
 }
 
-/// The entries after `after` whose payload holds `text` (an id as JSON writes it), oldest first:
+/// Which of `ids` a write that has not settled mentions (`pending`, `sending` or `unknown`):
+/// what no read may overwrite while it goes.
+pub(crate) fn in_flight_among(
+    state: &Writer,
+    ids: Vec<String>,
+) -> Result<std::collections::HashSet<String>, DbError> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let payloads: Vec<String> = state.call(|c| {
+        let mut stmt = c.prepare_cached(
+            "SELECT payload FROM write_queue WHERE state IN ('pending', 'sending', 'unknown')",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()
+    })?;
+    Ok(ids
+        .into_iter()
+        .filter(|id| payloads.iter().any(|p| p.contains(id.as_str())))
+        .collect())
+}
+
+/// The entries after `after` whose payload holds `text' (an id as JSON writes it), oldest first:
 /// the only ones a confirmation may have to rewrite, found without reading every payload.
 pub(crate) fn entries_holding(
     state: &Writer,

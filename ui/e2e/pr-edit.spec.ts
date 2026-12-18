@@ -38,6 +38,7 @@ const PR = {
   updated_at: "2026-12-12T11:06:00Z",
   merged_at: null,
   closed_at: null,
+  body: "Adds the **thing** to the reader.",
   write: null,
 };
 
@@ -141,13 +142,13 @@ test("Esc leaves without sending, asking first when text was typed", async ({ pa
   expect(await calls(page, "edit_pr")).toEqual([]);
 });
 
-test("editing is offered only once the description is known", async ({ page }) => {
+test("editing is offered on the first frame: the description is known from the list, before the detail is read", async ({ page }) => {
   await signedIn(page, null);
   await openPr(page);
-  await expect(detail(page).getByText("Reading the description…")).toBeVisible();
+  await expect(detail(page).getByText("Reading the description…")).toHaveCount(0);
+  await expect(detail(page).getByLabel("Description")).toContainText("Adds the thing to the reader.");
   await page.keyboard.press("e");
-  await detail(page).getByRole("heading", { level: 1 }).click();
-  await expect(detail(page).getByRole("textbox", { name: "Title" })).toHaveCount(0);
+  await expect(detail(page).getByRole("textbox", { name: "Title" })).toBeFocused();
 });
 
 test("the viewer edits and deletes their own comments, and only theirs", async ({ page }) => {

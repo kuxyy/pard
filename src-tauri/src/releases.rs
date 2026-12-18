@@ -478,7 +478,7 @@ pub(crate) async fn request_release_comparison(
         milestone_number: request.milestone_number.map(u64::from),
         page_cursor: request.page_cursor,
     });
-    state.wake.notify_one();
+    state.demand_wake.notify_one();
     Ok(result.into())
 }
 
@@ -517,7 +517,7 @@ pub(crate) async fn request_release_notes(
         target_commitish,
         previous_tag_name,
     });
-    state.wake.notify_one();
+    state.demand_wake.notify_one();
     Ok(res.into())
 }
 

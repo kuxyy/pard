@@ -15,6 +15,7 @@ import {
   type SyncStatus,
   type WorkflowInputSpecView_Serialize,
 } from "../ipc/bindings.ts";
+import { requestDetail } from "../detail/request.ts";
 import { problemText } from "../ipc/use-event.ts";
 import type { ActionsRun, ActionsWorkflow, Store } from "../store/store.ts";
 import { isTyping } from "../shortcuts/go.ts";
@@ -614,7 +615,7 @@ function RunDetail({
   const [openTail, setOpenTail] = useState<OpenTail | null>(null);
 
   useEffect(() => {
-    commands.actionsRequestRunDetail(run.repo, run.id, attempt).catch((e: unknown) => setProblem(problemText(e)));
+    requestDetail({ kind: "run", repo: run.repo, runId: run.id, attempt }).catch((e: unknown) => setProblem(problemText(e)));
   }, [run.repo, run.id, attempt, run.updated_at]);
 
   const { detail, problem: readProblem, reread } = useRunDetail(run.repo, run.id, attempt, logJobId, lastSync, run.updated_at);

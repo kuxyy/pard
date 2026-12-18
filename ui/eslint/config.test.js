@@ -83,6 +83,14 @@ describe("eslint.config.js integration", () => {
     assert.ok(bad.some((m) => m.ruleId === "pard/no-native-select"), JSON.stringify(bad));
   });
 
+  it("blocks a screen that asks for a detail itself, and allows src/detail/request.ts", async () => {
+    const code = "export function ask() { return commands.requestPrDetailAll('PR_1', false); }\n";
+    const bad = await lint("src/screens/Example.tsx", code);
+    assert.ok(bad.some((m) => m.ruleId === "pard/detail-requests"), JSON.stringify(bad));
+    const ok = await lint("src/detail/request.ts", code);
+    assert.equal(ok.filter((m) => m.ruleId === "pard/detail-requests").length, 0, JSON.stringify(ok));
+  });
+
   it("blocks a GitHub body written as text and a Markdown import outside RichText on TSX screens", async () => {
     const bad = await lint("src/screens/Example.tsx", 'import Markdown from "react-markdown";\nexport function Example({ c }) { return <p>{c.body}</p>; }\n');
     assert.equal(bad.filter((m) => m.ruleId === "pard/rich-text").length, 2, JSON.stringify(bad));

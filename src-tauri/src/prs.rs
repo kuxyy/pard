@@ -171,6 +171,8 @@ pub struct PullRequestSummaryView {
     pub updated_at: String,
     pub merged_at: Option<String>,
     pub closed_at: Option<String>,
+    /// The description: with the list, so a pull request opens with it on the first frame.
+    pub body: String,
     pub write: Option<ItemWriteView>,
 }
 
@@ -244,6 +246,7 @@ impl PullRequestSummaryView {
             updated_at: pr.updated_at,
             merged_at: pr.merged_at,
             closed_at: pr.closed_at,
+            body: pr.body,
             write: pr.write.map(ItemWriteView::from_engine),
         }
     }
@@ -447,6 +450,8 @@ pub struct PullRequestDetailView {
     pub files: Vec<PrFileView>,
     pub checks: Vec<CheckContextView>,
     pub load_states: BTreeMap<String, CollectionLoadStateView>,
+    /// Read whole at the PR's current `updated_at`: opening it asks for nothing.
+    pub fresh: bool,
 }
 
 impl PullRequestDetailView {
@@ -520,6 +525,7 @@ impl PullRequestDetailView {
                     (key.to_string(), v.into())
                 })
                 .collect(),
+            fresh: d.fresh,
         }
     }
 }
@@ -549,7 +555,24 @@ pub(crate) async fn request_pr_detail(
         .request_pr_detail(pr_id, collection.to_engine(), cursor)
         .await
         .map_err(|e| e.to_string())?;
-    state.wake.notify_one();
+    state.demand_wake.notify_one();
+    Ok(())
+}
+
+/// Asks for the whole detail of a PR in one read, unless it is already fresh (`force` reads it
+/// anyway). Served at once by the demand loop, not behind a cycle of `advance`.
+#[tauri::command]
+pub(crate) async fn request_pr_detail_all(
+    state: State<'_, App>,
+    pr_id: String,
+    force: bool,
+) -> Result<(), String> {
+    state
+        .engine
+        .request_pr_detail_all(pr_id, force)
+        .await
+        .map_err(|e| e.to_string())?;
+    state.demand_wake.notify_one();
     Ok(())
 }
 
