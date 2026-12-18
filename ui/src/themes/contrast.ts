@@ -25,6 +25,7 @@ export const MUTED_BACKGROUNDS = [
   "bg/hover",
   "bg/selected",
   "bg/selected-rest",
+  "bg/active",
   "bg/menu",
   "bg/hover-menu",
 ] as const satisfies readonly ColorToken[];
@@ -37,6 +38,7 @@ export const REQUIRED_PAIRS: readonly Pair[] = [
   { fg: "text/primary", bg: "bg/menu", min: 4.5, use: "menu item" },
   { fg: "text/secondary", bg: "bg/menu", min: 4.5, use: "supporting text in a menu" },
   ...MUTED_BACKGROUNDS.map((bg): Pair => ({ fg: "text/muted", bg, min: 4.5, use: "quiet text" })),
+  { fg: "text/primary", bg: "bg/active", min: 4.5, use: "hovered or current sidebar item" },
   { fg: "text/nav", bg: "bg/app", min: 4.5, use: "sidebar text at rest" },
   { fg: "text/link", bg: "bg/app", min: 4.5, use: "link" },
   { fg: "text/link", bg: "bg/panel", min: 4.5, use: "link in the content panel" },
