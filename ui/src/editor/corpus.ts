@@ -33,6 +33,7 @@ export const FIXTURES: Record<string, string> = {
   "links and references": "[a](http://x.y 'title') <http://auto.link> ![img](p.png)\n\n[ref]: http://z.z  \"Ref\"\n",
   "lone carriage returns": "old\rmac\rstyle\n",
   "mixed endings": "unix\nwindows\r\nunix again\n",
+  // eslint-disable-next-line pard/no-unbundled-glyph -- round-trip test data, never drawn: the emoji checks that bytes outside the BMP survive
   "unicode": "Ação — “quotes” 🦊 ​ zero width\n",
 };
 
