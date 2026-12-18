@@ -30,58 +30,65 @@ interface Leak {
   why: string;
 }
 
-/** Marks every visible element that paints text of its own and describes it. */
-async function mark(page: Page): Promise<Probe[]> {
-  return page.evaluate((monoPlaces) => {
-    const out: Probe[] = [];
-    const describe = (el: Element) => {
-      const parts: string[] = [];
-      for (let cur: Element | null = el; cur && cur !== document.body && parts.length < 4; cur = cur.parentElement) {
-        const cls = [...cur.classList].slice(0, 2).map((c) => `.${c}`).join("");
-        const role = cur.getAttribute("role");
-        parts.unshift(`${cur.tagName.toLowerCase()}${cls}${role ? `[role=${role}]` : ""}`);
-      }
-      return parts.join(" > ");
-    };
-    for (const el of document.body.querySelectorAll("*")) {
-      if (["SCRIPT", "STYLE", "NOSCRIPT"].includes(el.tagName)) continue;
-      const own = [...el.childNodes]
-        .filter((n) => n.nodeType === Node.TEXT_NODE)
-        .map((n) => n.textContent ?? "")
-        .join("")
-        .trim();
-      const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
-      const fieldText = field ? (el.value || el.placeholder || "").trim() : "";
-      const text = own || fieldText;
-      if (text === "") continue;
-      if (el.getClientRects().length === 0) continue;
-      const style = getComputedStyle(el);
-      if (style.visibility === "hidden") continue;
-      const index = out.length;
-      el.setAttribute("data-font-audit", String(index));
-      const emoji = [...text.matchAll(new RegExp("\\p{Extended_Pictographic}", "gu"))].length;
-      out.push({ selector: describe(el), text: text.slice(0, 40), mono: el.closest(monoPlaces) !== null || el.querySelector(monoPlaces) !== null, emoji });
+/**
+ * Every visible element that paints text of its own, described and returned in the same
+ * synchronous step, so the elements and their descriptions can never come from two different
+ * renders of the page. The elements stay in the page as references (no attribute is written, so a
+ * re-render cannot drop a tag); the description of element `i` is `info[i]`.
+ */
+function collect(monoPlaces: string): { els: Element[]; info: Probe[] } {
+  const els: Element[] = [];
+  const info: Probe[] = [];
+  const describe = (el: Element) => {
+    const parts: string[] = [];
+    for (let cur: Element | null = el; cur && cur !== document.body && parts.length < 4; cur = cur.parentElement) {
+      const cls = [...cur.classList].slice(0, 2).map((c) => `.${c}`).join("");
+      const role = cur.getAttribute("role");
+      parts.unshift(`${cur.tagName.toLowerCase()}${cls}${role ? `[role=${role}]` : ""}`);
     }
-    return out;
-  }, MONO_PLACES);
+    return parts.join(" > ");
+  };
+  for (const el of document.body.querySelectorAll("*")) {
+    if (["SCRIPT", "STYLE", "NOSCRIPT"].includes(el.tagName)) continue;
+    const own = [...el.childNodes]
+      .filter((n) => n.nodeType === Node.TEXT_NODE)
+      .map((n) => n.textContent ?? "")
+      .join("")
+      .trim();
+    const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+    const fieldText = field ? (el.value || el.placeholder || "").trim() : "";
+    const text = own || fieldText;
+    if (text === "") continue;
+    if (el.getClientRects().length === 0) continue;
+    if (getComputedStyle(el).visibility === "hidden") continue;
+    const emoji = [...text.matchAll(new RegExp("\\p{Extended_Pictographic}", "gu"))].length;
+    els.push(el);
+    info.push({ selector: describe(el), text: text.slice(0, 40), mono: el.closest(monoPlaces) !== null || el.querySelector(monoPlaces) !== null, emoji });
+  }
+  return { els, info };
 }
 
 /** Every text-painting element of the page, with the faces Chromium used for it. */
-async function leaks(page: Page, cdp: CDPSession): Promise<Leak[]> {
-  const probes = await mark(page);
-  const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
-  const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector: "[data-font-audit]" });
-  expect(nodeIds).toHaveLength(probes.length);
+async function leaks(cdp: CDPSession): Promise<Leak[]> {
+  // One evaluation yields the elements and their descriptions together.
+  const { result } = await cdp.send("Runtime.evaluate", { expression: `(${collect})(${JSON.stringify(MONO_PLACES)})` });
+  const props = async (objectId: string) => (await cdp.send("Runtime.getProperties", { objectId, ownProperties: true })).result;
+  const top = await props(result.objectId as string);
+  const idOf = (name: string) => top.find((p) => p.name === name)?.value?.objectId as string;
+  const probes = (await cdp.send("Runtime.callFunctionOn", { objectId: idOf("info"), functionDeclaration: "function () { return this; }", returnByValue: true })).result.value as Probe[];
+  const elements = (await props(idOf("els"))).filter((p) => /^\d+$/.test(p.name));
+  expect(elements, "every described element is a reference").toHaveLength(probes.length);
+  await cdp.send("DOM.getDocument", { depth: 0 });
   const found: Leak[] = [];
   await Promise.all(
-    nodeIds.map(async (nodeId, i) => {
-      const probe = probes[i] as Probe;
-      // An element that left the page while the others were asked about paints nothing.
-      const asked = await cdp.send("CSS.getPlatformFontsForNode", { nodeId }).catch((e: Error) =>
-        /Could not find node/.test(e.message) ? { fonts: [] } : Promise.reject(e),
-      );
-      const { fonts } = asked;
-      for (const font of fonts) {
+    elements.map(async (el) => {
+      const probe = probes[Number(el.name)] as Probe;
+      // An element that left the page since the evaluation paints nothing.
+      const gone = (e: Error) => (/Could not find node|No node|not found/i.test(e.message) ? undefined : Promise.reject(e));
+      const node = await cdp.send("DOM.requestNode", { objectId: el.value?.objectId as string }).catch(gone);
+      if (!node) return;
+      const asked = await cdp.send("CSS.getPlatformFontsForNode", { nodeId: node.nodeId }).catch((e: Error) => gone(e) ?? { fonts: [] });
+      for (const font of asked.fonts) {
         const name = font.familyName;
         const tag = { selector: probe.selector, text: probe.text, font: `${name}${font.isCustomFont ? " (web font)" : " (system font)"}, ${font.glyphCount} glyphs` };
         if (name === UI && font.isCustomFont) continue;
@@ -95,7 +102,6 @@ async function leaks(page: Page, cdp: CDPSession): Promise<Leak[]> {
       }
     }),
   );
-  await page.evaluate(() => document.querySelectorAll("[data-font-audit]").forEach((e) => e.removeAttribute("data-font-audit")));
   return found;
 }
 
@@ -118,7 +124,7 @@ async function expectOnlyOurFaces(page: Page) {
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("DOM.enable");
     await cdp.send("CSS.enable");
-    const found = await leaks(page, cdp);
+    const found = await leaks(cdp);
     await cdp.detach();
     report.push(...found.map((l) => `${l.selector}  "${l.text}"  painted with ${l.font}: ${l.why}`));
   }
