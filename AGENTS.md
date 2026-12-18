@@ -100,6 +100,8 @@ UI (npm, from the repository root):
 - Tests: `npm --prefix ui test` (Node's test runner, files `*.test.ts`).
 - UI tests in a browser: `npm --prefix ui run e2e` (Playwright against its own Vite dev server on port 1430, never one already running, with the Tauri IPC mocked in `ui/e2e/tauri-mock.ts`). Parallel runs in other worktrees set `E2E_PORT` to a free port. Screenshots go to `ui/test-results/`. The font spec also runs in WebKit (`--project=webkit`). First time on a machine: `npx --prefix ui playwright install chromium webkit`.
 
+Which font the real engine paints (WebKit2GTK, the Tauri window on Linux; never in the suite): `/usr/bin/python3 -I scripts/proof/webkitgtk-fonts.py [--build] [--png FILE]` (the system python has `gi`).
+
 Open the app: `npx --prefix ui tauri dev` (starts the UI dev server and the window).
 
 CI (`.github/workflows/ci.yml`) runs only on pull requests into `main`. It runs the Rust checks on Windows, macOS and Linux, fails if the committed bindings differ from the generated ones, and runs the UI checks.

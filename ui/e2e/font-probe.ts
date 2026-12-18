@@ -26,10 +26,25 @@ export interface Finding {
   why: string;
 }
 
-/** Runs in the page: one finding per element or character that a bundled face did not paint. */
-async function probe(args: { ui: string; mono: string; monoPlaces: string }): Promise<Finding[]> {
+/** What the probe says of one text element, leak or not (the proof prints them all). */
+export interface Row {
+  selector: string;
+  text: string;
+  family: string;
+  /** The status of each @font-face of the family that covers the text, as `loaded`, `unloaded`, `error`. */
+  faces: string[];
+  verdict: string;
+}
+
+/**
+ * Runs in the page: one finding per element or character that a bundled face did not paint, and
+ * one row per text element. It must stay self-contained: Playwright, and the WebKitGTK proof in
+ * scripts/proof/webkitgtk-fonts.py, send its source into the page.
+ */
+export async function probe(args: { ui: string; mono: string; monoPlaces: string }): Promise<{ found: Finding[]; rows: Row[] }> {
   await document.fonts.ready;
   const found: Finding[] = [];
+  const rows: Row[] = [];
   const first = (stack: string) => (stack.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
   const describe = (el: Element) => {
     const parts: string[] = [];
@@ -53,18 +68,17 @@ async function probe(args: { ui: string; mono: string; monoPlaces: string }): Pr
   bench.append(span);
   document.body.append(bench);
   const widths = new Map<string, number>();
+  // Measured large, whatever the element's size: at 12 px a width is rounded to whole pixels in some
+  // engines and configurations, and two unrelated fonts can then agree on one character.
   const width = (style: CSSStyleDeclaration, stack: string, text: string) => {
-    const key = [stack, text, style.fontSize, style.fontWeight, style.fontStyle, style.letterSpacing, style.fontVariationSettings].join("|");
+    const key = [stack, text, style.fontWeight, style.fontStyle].join("|");
     let w = widths.get(key);
     if (w === undefined) {
       span.style.cssText = "";
       span.style.fontFamily = stack;
-      span.style.fontSize = style.fontSize;
+      span.style.fontSize = "96px";
       span.style.fontWeight = style.fontWeight;
       span.style.fontStyle = style.fontStyle;
-      span.style.letterSpacing = style.letterSpacing;
-      span.style.fontVariationSettings = style.fontVariationSettings;
-      span.style.fontOpticalSizing = "auto";
       span.textContent = text;
       w = span.getBoundingClientRect().width;
       widths.set(key, w);
@@ -94,10 +108,21 @@ async function probe(args: { ui: string; mono: string; monoPlaces: string }): Pr
     const family = first(style.fontFamily);
     const mono = el.closest(args.monoPlaces) !== null || el.querySelector(args.monoPlaces) !== null;
     const at = describe(el);
+    const before = found.length;
+    const faceStates: string[] = [];
     const say = (why: string) => found.push({ selector: at, text: text.slice(0, 40), family, why });
+    const row = () =>
+      rows.push({
+        selector: at,
+        text: text.slice(0, 40),
+        family,
+        faces: faceStates,
+        verdict: found.length === before ? "ok" : found.slice(before).map((f) => f.why).join("; "),
+      });
 
     if (family !== args.ui && !(mono && family === args.mono)) {
       say(`the first family is "${family}", not a bundled one`);
+      row();
       continue;
     }
     const chars = [...new Set([...text].filter((c) => c.trim() !== ""))];
@@ -110,18 +135,23 @@ async function probe(args: { ui: string; mono: string; monoPlaces: string }): Pr
     if (faces.length === 0) say(`no @font-face is registered for "${family}"`);
     for (const face of faces) {
       if (!chars.some((c) => inRange(face.unicodeRange, c.codePointAt(0) ?? 0))) continue;
+      faceStates.push(face.status);
       if (face.status !== "loaded") say(`@font-face "${family}" ${face.unicodeRange.slice(0, 40)} is ${face.status}`);
     }
     // (b) The family, not its fallback, set the widths.
     if (!painted(style, family, text)) say(`"${family}, monospace" and "${family}, serif" match the fallbacks: the family did not paint`);
     const missing = chars.filter((c) => !painted(style, family, c));
     if (missing.length > 0) say(`no glyph of "${family}" for ${missing.join(" ")}: a fallback face drew it`);
+    row();
   }
   bench.remove();
-  return found;
+  return { found, rows };
 }
 
+/** The arguments of `probe`, in one place for the two callers. */
+export const PROBE_ARGS = { ui: UI, mono: MONO, monoPlaces: MONO_PLACES };
+
 /** The findings for the page as it stands. */
-export function probeFonts(page: Page): Promise<Finding[]> {
-  return page.evaluate(probe, { ui: UI, mono: MONO, monoPlaces: MONO_PLACES });
+export async function probeFonts(page: Page): Promise<Finding[]> {
+  return (await page.evaluate(probe, PROBE_ARGS)).found;
 }
