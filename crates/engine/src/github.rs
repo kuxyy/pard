@@ -25,9 +25,9 @@ pub use copy::{
 pub use fake::FakeGithub;
 pub use fake::files::HoldPoint;
 pub use prs::{
-    DeleteRefRequest, MergePrRequest, NewPrReview, PR_DEFAULT_PER_PAGE, PR_FALLBACK_PER_PAGE,
-    PrDetailAll, PrDetailAllQuery, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks,
-    PullRequestsPage, PullRequestsQuery, SubmittedPrReview,
+    DeleteRefRequest, MergePrRequest, NewPrReview, PR_DEFAULT_PER_PAGE, PR_DETAILS_PER_BATCH,
+    PR_FALLBACK_PER_PAGE, PrDetailAll, PrDetailAllQuery, PrDetailCollectionPage, PrDetailQuery,
+    PrDetailsBatch, PrHeadChecks, PullRequestsPage, PullRequestsQuery, SubmittedPrReview,
 };
 
 use crate::actions::model::{Workflow, WorkflowJob, WorkflowRun};
@@ -882,6 +882,14 @@ pub trait Github: Send + Sync {
         &self,
         query: PrDetailAllQuery,
     ) -> BoxFuture<'_, Result<Metered<PrDetailAll>, GithubError>>;
+
+    /// Reads the first page of every collection of several PRs (at most
+    /// [`PR_DETAILS_PER_BATCH`](crate::github::PR_DETAILS_PER_BATCH)) in one query, as the background warm-up does. A PR GitHub no
+    /// longer finds is left out of the answer.
+    fn read_pr_details_batch(
+        &self,
+        queries: Vec<PrDetailAllQuery>,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailsBatch>, GithubError>>;
 
     /// Minimal Actions job lookup for failed step names (`GET /repos/{o}/{r}/actions/jobs/{id}`).
     fn read_actions_job_steps(

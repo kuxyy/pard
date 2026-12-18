@@ -39,8 +39,8 @@ use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use super::{CopyAnswer, CopyQuery, CopyableProjects};
 use super::{
     DeleteRefRequest, MergePrRequest, NewPrReview, PrDetailAll, PrDetailAllQuery,
-    PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage, PullRequestsQuery,
-    SubmittedPrReview,
+    PrDetailCollectionPage, PrDetailQuery, PrDetailsBatch, PrHeadChecks, PullRequestsPage,
+    PullRequestsQuery, SubmittedPrReview,
 };
 use crate::clock::Timestamp;
 use crate::model::{
@@ -2154,6 +2154,13 @@ impl Github for RealGithub {
         query: PrDetailAllQuery,
     ) -> BoxFuture<'_, Result<Metered<PrDetailAll>, GithubError>> {
         Box::pin(self.read_pr_detail_all_impl(query))
+    }
+
+    fn read_pr_details_batch(
+        &self,
+        queries: Vec<PrDetailAllQuery>,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailsBatch>, GithubError>> {
+        Box::pin(self.read_pr_details_batch_impl(queries))
     }
 
     fn read_actions_job_steps(

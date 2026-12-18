@@ -18,8 +18,8 @@ use super::{
 };
 use super::{
     DeleteRefRequest, MergePrRequest, NewPrReview, PrDetailAll, PrDetailAllQuery,
-    PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage, PullRequestsQuery,
-    SubmittedPrReview,
+    PrDetailCollectionPage, PrDetailQuery, PrDetailsBatch, PrHeadChecks, PullRequestsPage,
+    PullRequestsQuery, SubmittedPrReview,
 };
 use crate::clock::Clock;
 use crate::model::{
@@ -68,6 +68,8 @@ struct State {
     viewer: Option<Viewer>,
     /// Calls held until a test lets them go, per method: a request that takes its time.
     gates: BTreeMap<&'static str, VecDeque<Gate>>,
+    /// Every call of these methods fails with the error, until a test clears it.
+    failing_calls: BTreeMap<&'static str, GithubError>,
     calls: Vec<(&'static str, Usage)>,
     repos: BTreeMap<RepoRef, Repo>,
     /// Pages of `list_available` hold this many repositories (GitHub: 100).
@@ -340,6 +342,27 @@ impl FakeGithub {
             .or_default()
             .push_back((entered_tx, release_rx));
         (entered_rx, release_tx)
+    }
+
+    /// Makes every call of `name` fail with `error` (`None` clears it), whatever the repository.
+    pub fn fail_calls_of(&self, name: &'static str, error: Option<GithubError>) {
+        let mut state = self.lock();
+        match error {
+            Some(error) => state.failing_calls.insert(name, error),
+            None => state.failing_calls.remove(name),
+        };
+    }
+
+    /// The error set for every call of `name`, charged as a free call.
+    fn failing_call(&self, name: &'static str) -> Result<(), GithubError> {
+        let mut state = self.lock();
+        match state.failing_calls.get(name).cloned() {
+            Some(error) => {
+                state.calls.push((name, Usage::NONE));
+                Err(error)
+            }
+            None => Ok(()),
+        }
     }
 
     /// Waits at the gate set for `name`, if any.
@@ -1752,6 +1775,52 @@ impl Github for FakeGithub {
                 }
             };
             self.charge("read_pr_detail_all", res.usage);
+            Ok(res)
+        })
+    }
+
+    fn read_pr_details_batch(
+        &self,
+        queries: Vec<PrDetailAllQuery>,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailsBatch>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            self.failing_call("read_pr_details_batch")?;
+            if let Some(first) = queries.first() {
+                self.scripted_failure("read_pr_details_batch", &first.repo)?;
+            }
+            self.pass_gate("read_pr_details_batch").await;
+            let res = {
+                let mut inner = self.lock();
+                let mut out = Vec::new();
+                for query in &queries {
+                    let mut pages = Vec::new();
+                    for collection in crate::prs::PrDetailCollection::ALL {
+                        let one = PrDetailQuery {
+                            pr_id: query.pr_id.clone(),
+                            repo: query.repo.clone(),
+                            pr_number: query.pr_number,
+                            collection,
+                            after: None,
+                        };
+                        match inner.prs.read_pr_detail_collection(&one) {
+                            Ok(metered) => pages.push((collection, metered.value)),
+                            // Gone from GitHub: left out, as the real answer's `null`.
+                            Err(GithubError::NotFound(_)) => break,
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    if pages.len() == crate::prs::PrDetailCollection::ALL.len() {
+                        out.push((query.pr_id.clone(), PrDetailAll { pages }));
+                    }
+                }
+                // One query, one point for up to the batch size.
+                Metered {
+                    value: out,
+                    usage: Usage::graphql(1),
+                }
+            };
+            self.charge("read_pr_details_batch", res.usage);
             Ok(res)
         })
     }

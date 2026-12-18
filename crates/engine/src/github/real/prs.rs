@@ -10,7 +10,7 @@ use super::{
 use crate::github::{
     Conditional, DeleteRefRequest, GithubError, MUTATION_POINTS, MergePrRequest, Metered,
     NewPrReview, PrDetailAll, PrDetailAllQuery, PrDetailCollectionPage, PrDetailQuery,
-    PrHeadChecks, PullRequestsPage, PullRequestsQuery, SubmittedPrReview, Usage,
+    PrDetailsBatch, PrHeadChecks, PullRequestsPage, PullRequestsQuery, SubmittedPrReview, Usage,
 };
 use crate::model::{Label, RepoRef};
 use crate::prs::{
@@ -290,6 +290,24 @@ impl RealGithub {
                 value: PrDetailAll { pages },
                 usage,
             })
+        })
+    }
+
+    pub(super) async fn read_pr_details_batch_impl(
+        &self,
+        queries: Vec<PrDetailAllQuery>,
+    ) -> Result<Metered<PrDetailsBatch>, GithubError> {
+        if queries.is_empty() {
+            return Ok(Metered {
+                value: Vec::new(),
+                usage: Usage::NONE,
+            });
+        }
+        let vars =
+            serde_json::json!({ "ids": queries.iter().map(|q| &q.pr_id).collect::<Vec<_>>() });
+        let answer = self.graphql(&detail_batch_query(), vars).await?;
+        read_graphql(&answer, "pr_details_batch", |body| {
+            parse_details_batch(body, &queries)
         })
     }
 
@@ -682,6 +700,78 @@ fn detail_query_all() -> String {
         }}",
         fields.join("\n")
     )
+}
+
+/// Every collection's first page of each PR in `$ids`, with the PR's `id` to tell them apart.
+fn detail_batch_query() -> String {
+    let fields: Vec<String> = PrDetailCollection::ALL
+        .iter()
+        .map(|c| detail_fields(*c, ""))
+        .collect();
+    format!(
+        "query($ids: [ID!]!) {{
+          rateLimit {{ cost }}
+          nodes(ids: $ids) {{
+            ... on PullRequest {{
+              id
+              {}
+            }}
+          }}
+        }}",
+        fields.join("\n")
+    )
+}
+
+/// Splits a batched answer into one detail per PR asked about, by `id`: each node is parsed
+/// as the answer of a single-PR query, so one parser reads both. A PR GitHub did not find
+/// (`null`) is left out.
+fn parse_details_batch(
+    body: &str,
+    queries: &[PrDetailAllQuery],
+) -> Result<Metered<PrDetailsBatch>, GithubError> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| GithubError::Unexpected(e.to_string()))?;
+    let data = value
+        .get("data")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let cost = data
+        .pointer("/rateLimit/cost")
+        .and_then(serde_json::Value::as_u64)
+        .map_or(1, |c| u32::try_from(c).unwrap_or(u32::MAX).max(1));
+    let nodes = data
+        .get("nodes")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| GithubError::Unexpected("no nodes in the answer".into()))?;
+    let mut out = Vec::new();
+    for node in nodes.iter().filter(|n| !n.is_null()) {
+        let Some(id) = node.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(asked) = queries.iter().find(|q| q.pr_id == id) else {
+            continue;
+        };
+        let single = serde_json::json!({ "data": { "node": node } }).to_string();
+        let mut pages = Vec::new();
+        for collection in PrDetailCollection::ALL {
+            let one = PrDetailQuery {
+                pr_id: asked.pr_id.clone(),
+                repo: asked.repo.clone(),
+                pr_number: asked.pr_number,
+                collection,
+                after: None,
+            };
+            pages.push((
+                collection,
+                parse_detail_collection_page(&single, &one)?.value,
+            ));
+        }
+        out.push((asked.pr_id.clone(), PrDetailAll { pages }));
+    }
+    Ok(Metered {
+        value: out,
+        usage: Usage::graphql(cost),
+    })
 }
 
 #[derive(Deserialize)]
@@ -1984,6 +2074,57 @@ mod tests {
             head.checks[1].retry_capability,
             CheckRetryCapability::Unsupported
         );
+    }
+
+    #[test]
+    fn a_batched_answer_gives_each_pull_request_its_own_detail_and_leaves_out_a_missing_one() {
+        let repo = RepoRef::new("kuxyy", "pard");
+        let asked = |id: &str, number: u64| PrDetailAllQuery {
+            pr_id: id.into(),
+            repo: repo.clone(),
+            pr_number: number,
+        };
+        let body = r#"{"data":{"rateLimit":{"cost":1},"nodes":[
+            {"id":"PR_1","body":"First","headRefOid":"aaa",
+             "closingIssuesReferences":{"nodes":[{"id":"I_9"}]},
+             "reviews":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},
+             "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
+               {"id":"C_1","databaseId":5,"body":"hi","createdAt":"t","updatedAt":"t","author":{"login":"ana"}}]},
+             "timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},
+             "files":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[]},
+             "commits":{"nodes":[]}},
+            null,
+            {"id":"PR_3","body":"Third","headRefOid":"ccc"}]}}"#;
+        let parsed = parse_details_batch(
+            body,
+            &[asked("PR_1", 1), asked("PR_2", 2), asked("PR_3", 3)],
+        )
+        .unwrap();
+        assert_eq!(parsed.usage, Usage::graphql(1));
+        let ids: Vec<&str> = parsed.value.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["PR_1", "PR_3"],
+            "the one GitHub did not find is left out"
+        );
+        let first = &parsed.value[0].1;
+        assert_eq!(first.pages.len(), PrDetailCollection::ALL.len());
+        let page = |c: PrDetailCollection| &first.pages.iter().find(|(k, _)| *k == c).unwrap().1;
+        assert_eq!(page(PrDetailCollection::Comments).comments.len(), 1);
+        assert_eq!(
+            page(PrDetailCollection::Comments).body.as_deref(),
+            Some("First")
+        );
+        assert_eq!(
+            page(PrDetailCollection::Reviews).closing_issue_ids,
+            Some(vec!["I_9".to_string()])
+        );
+        assert_eq!(
+            page(PrDetailCollection::Files).end_cursor.as_deref(),
+            Some("c1"),
+            "a collection with more keeps its cursor"
+        );
+        assert!(detail_query_all().contains("reviews(first: 50)"));
     }
 
     #[test]

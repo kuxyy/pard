@@ -580,6 +580,61 @@ struct DemandInner {
 }
 
 impl ActionsDemandHub {
+    /// The background warm-up of run details (architecture rule 14): asks for the jobs of the
+    /// `window` most recent runs of `repos` that were never read, at most `per_cycle` now, so a
+    /// run opens with its jobs in `cache.db`. A run read once is never asked for again here: a
+    /// completed run does not change, and an active one is read again when it is opened (a free
+    /// `304`). Returns how many it asked for.
+    pub(crate) fn warm_runs(
+        &self,
+        storage: &Storage,
+        repos: &[RepoRef],
+        window: usize,
+        per_cycle: usize,
+    ) -> usize {
+        let limit = i64::try_from(window).unwrap_or(i64::MAX);
+        let latest: Vec<(String, i64, i64)> = storage
+            .cache_reader
+            .call(move |c| {
+                let mut stmt = c.prepare_cached(
+                    "SELECT repo, id, attempt FROM actions_run
+                     ORDER BY created_at DESC, id DESC LIMIT ?1",
+                )?;
+                let rows = stmt.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                rows.collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap_or_default();
+        let mut asked = 0;
+        for (repo, run_id, attempt) in latest {
+            if asked >= per_cycle {
+                break;
+            }
+            let Some(repo) = repos.iter().find(|r| r.full_name() == repo) else {
+                continue;
+            };
+            let (Ok(run_id), Ok(attempt)) = (u64::try_from(run_id), u32::try_from(attempt)) else {
+                continue;
+            };
+            let key = (repo.clone(), run_id, attempt);
+            let pending = self
+                .inner
+                .lock()
+                .is_ok_and(|inner| inner.pending_run_detail.contains_key(&key));
+            let read = replica::has_cursor(
+                &storage.cache,
+                READER_RUN_JOBS,
+                run_jobs_scope(repo, run_id, attempt),
+            )
+            .unwrap_or(true);
+            if pending || read {
+                continue;
+            }
+            self.request_run_detail(repo.clone(), run_id, attempt);
+            asked += 1;
+        }
+        asked
+    }
+
     pub(crate) fn request_run_detail(&self, repo: RepoRef, run_id: u64, attempt: u32) -> u64 {
         let Ok(mut inner) = self.inner.lock() else {
             return 0;

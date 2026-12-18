@@ -80,7 +80,9 @@ async fn setup() -> (Engine, Arc<FakeGithub>, Arc<FakeClock>, tempfile::TempDir)
             clock: clock.clone(),
         },
     )
-    .unwrap();
+    .unwrap()
+    // The cold read: nothing is read before it is opened.
+    .with_warm_up(false);
     engine.viewer().await.unwrap();
     engine
         .set_sources(Sources {

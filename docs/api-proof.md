@@ -228,3 +228,20 @@ The preview of [ADR-0012](adr/0012-issue-carries-its-own-planning.md) point 6, r
 | Is the plan right? | Yes, checked against a separate query. 6 open issues get their status. Left out: 6 closed issues, one open issue that is Done in the Project, and `Ciclo 1`, which has no milestone of that name. |
 
 Not run: the write, more than one page, and a Project with priorities set or an estimate field.
+
+## Opening a pull request: one query, and batches for the warm-up
+
+Proof: `cargo run -p engine --example pr_detail_timing` (`scripts/proof/pr_detail_timing.rs`), read-only, on `kuxyy/pard` (23 pull requests), 2026-12-18. Time includes the network round trip from the developer's machine.
+
+| Read | GraphQL points | Time |
+|---|---|---|
+| The pull request list (23 PRs), now with each description | 1 | |
+| The five collections of one PR, one query each (what a click did) | 5 | 2.0 s |
+| The five collections of one PR in one query (`PrDetailAllQuery`) | 1 | 0.51 s |
+| One batched query (`nodes(ids:)`), 1 PR | 1 | 0.51 s |
+| the same, 5 PRs | 1 | 0.96 s |
+| the same, 10 PRs | 1 | 1.55 s |
+| the same, 20 PRs | 1 | 2.63 s |
+| the same, 23 PRs | 2 | 3.36 s |
+
+GitHub bills nested connections by the nodes they ask for, so a batch has a ceiling: one point up to 20 pull requests of `first: 50` reviews, `first: 50` comments, `first: 50` timeline items, `first: 100` files and `first: 50` check contexts, two points at 23. The time grows with the answer's size, so the warm-up reads ten at a time (`PR_DETAILS_PER_BATCH`): one point and about 1.5 s per batch, far from a user's click.

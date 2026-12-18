@@ -233,6 +233,11 @@ pub struct Snapshot {
 /// At most this many pages of repositories (100 each) are listed for the picker.
 const AVAILABLE_MAX_PAGES: usize = 10;
 
+/// How many runs' jobs the warm-up asks for in one cycle, and how soon the next cycle follows
+/// while some wait.
+const WARM_RUNS_PER_CYCLE: usize = 3;
+const WARM_RUNS_GAP_MS: i64 = 2_000;
+
 /// While another `advance` runs, a second call returns at once and asks to be called this much
 /// later.
 const BUSY_RETRY_MS: i64 = 1_000;
@@ -251,6 +256,9 @@ pub struct Engine {
     shared: Arc<sync::shared::Shared>,
     /// The known agent logins, for the Inbox's classification of what `serve_demands` changed.
     agents: std::sync::Mutex<Vec<String>>,
+    /// Whether the jobs of the latest runs are asked for in the background. Tests of the
+    /// demand path alone turn it off.
+    warm_up: bool,
     release_demands: sync::releases::ReleaseDemands,
     actions_demands: actions::sync::ActionsDemandHub,
     /// When the user last saved, deleted or reordered a pard project here: project sync sends
@@ -293,11 +301,21 @@ impl Engine {
             scheduler: tokio::sync::Mutex::new(scheduler),
             shared,
             agents: std::sync::Mutex::new(Vec::new()),
+            warm_up: true,
             release_demands: sync::releases::ReleaseDemands::default(),
             actions_demands: actions::sync::ActionsDemandHub::default(),
             project_changed_at,
             copy_reads: planning_copy::CopyReads::default(),
         })
+    }
+
+    /// Turns the background warm-up of details on (the default) or off: the PRs' and the runs'
+    /// details read before they are opened (architecture rule 14). Off, a detail is read when it
+    /// is opened: what a test of that cold read needs.
+    pub fn with_warm_up(mut self, on: bool) -> Self {
+        self.warm_up = on;
+        self.scheduler.get_mut().set_warm_up(on);
+        self
     }
 
     /// Replaces where the engine gets the ids it creates. Tests use it to know them in advance.
@@ -908,6 +926,20 @@ impl Engine {
         // Writes first: a change the user made goes out before a long read.
         let mut sent = scheduler.send(&self.storage).await;
         let mut advanced = scheduler.advance(&self.storage, attention).await;
+        // The jobs of the latest runs are asked for apart: `serve_demands` reads them.
+        if self.warm_up
+            && let Ok(sources) = self.sources()
+            && self.actions_demands.warm_runs(
+                &self.storage,
+                &sources.repos,
+                sync::WARM_WINDOW,
+                WARM_RUNS_PER_CYCLE,
+            ) > 0
+        {
+            advanced.next_wake = advanced
+                .next_wake
+                .min(Timestamp(self.clock.now().0 + WARM_RUNS_GAP_MS));
+        }
         // The pard projects, kept in the user's private repository when they asked for it.
         let synced = scheduler.project_sync(&self.storage, attention).await;
         advanced.spent = advanced.spent.plus(synced.spent);
@@ -1405,7 +1437,9 @@ impl Engine {
                 .await;
             self.shared.hold(&fulfilled.limited);
             self.shared.spend(fulfilled.usage);
-            let mut acc = acc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut acc = acc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             acc.spent = acc.spent.plus(fulfilled.usage);
             acc.changed.extend(fulfilled.changed);
             if let Some(wake) = fulfilled.wake {

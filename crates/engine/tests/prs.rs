@@ -84,7 +84,9 @@ async fn setup() -> (Engine, Arc<FakeGithub>, Arc<FakeClock>, tempfile::TempDir)
             clock: clock.clone(),
         },
     )
-    .unwrap();
+    .unwrap()
+    // These tests read what each Reader and each demand does alone: `warm_up.rs` has the warm-up.
+    .with_warm_up(false);
     engine.viewer().await.unwrap();
     engine
         .set_sources(Sources {

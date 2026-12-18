@@ -473,7 +473,9 @@ async fn active_run_refreshes_within_15_seconds_and_follows_to_terminal() {
         "2026-12-12T10:00:00Z",
     ));
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
-    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path())
+        .await
+        .with_warm_up(false);
     let first = engine.advance_and_serve(Attention::Focused).await;
 
     // Next wake must be within 15 s because an active run exists.
@@ -800,7 +802,9 @@ async fn m7_bridge_lookup_and_failed_job_retry_and_cache_rebuild_preserves_state
         }],
     ));
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
-    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path())
+        .await
+        .with_warm_up(false);
     engine.advance_and_serve(Attention::Focused).await;
 
     // Before lookup demand, M7 sees None (distinct from loaded).
@@ -1267,6 +1271,64 @@ fn is_jobs_read(call: &'static str) -> bool {
     call == "list_run_jobs"
 }
 
+/// Architecture rule 14: the jobs of the latest runs are in `cache.db` before a run is opened,
+/// asked for three a cycle, and a run read once is not asked for again.
+#[tokio::test]
+async fn the_jobs_of_the_latest_runs_are_cached_before_a_run_is_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(FakeGithub::signed_in("kuxyy"));
+    github.add_repo(repo());
+    for id in 400..410 {
+        github.put_run(sample_run(
+            id,
+            1,
+            1,
+            RunStatus::Completed,
+            Some(RunConclusion::Success),
+            &iso_at(i64::try_from(id).unwrap()),
+            &iso_at(i64::try_from(id).unwrap()),
+        ));
+        github.put_job(sample_job(
+            id * 10,
+            id,
+            1,
+            RunStatus::Completed,
+            Some(RunConclusion::Success),
+            Vec::new(),
+        ));
+    }
+    let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+
+    let before = github.calls_len();
+    engine.advance_and_serve(Attention::Focused).await;
+    assert_eq!(
+        github.count_calls_since(before, is_jobs_read),
+        3,
+        "three runs a cycle: the warm-up is paced"
+    );
+    for _ in 0..6 {
+        clock.advance(3_000);
+        engine.advance_and_serve(Attention::Focused).await;
+    }
+    for id in 400..410u64 {
+        let detail = engine.run_detail(&repo(), id, 1, None).unwrap();
+        assert_eq!(
+            detail.jobs.len(),
+            1,
+            "run {id} has its jobs before it is opened"
+        );
+    }
+    // Opening them reads the cache: no request, and a second round asks for none either.
+    let calls = github.calls_len();
+    for id in 400..410u64 {
+        engine.run_detail(&repo(), id, 1, None).unwrap();
+    }
+    clock.advance(3_000);
+    engine.advance_and_serve(Attention::Focused).await;
+    assert_eq!(github.count_calls_since(calls, is_jobs_read), 0);
+}
+
 #[tokio::test]
 async fn an_unchanged_stuck_run_rereads_its_jobs_for_free_on_its_interval_only() {
     let dir = tempfile::tempdir().unwrap();
@@ -1364,7 +1426,9 @@ async fn an_opened_run_detail_reads_unchanged_jobs_again_for_free() {
     github.put_run(running_run(323, RunStatus::InProgress, 0));
     github.put_job(advancing_job(3231, 323, 1, 5));
     let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
-    let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
+    let engine = setup_engine(github.clone(), clock.clone(), dir.path())
+        .await
+        .with_warm_up(false);
     engine.advance_and_serve(Attention::Focused).await;
 
     engine.request_run_detail(repo(), 323, 1);

@@ -8,6 +8,11 @@ use crate::prs::{
 
 /// Default page size for GraphQL PR list reads. Falls back to `PR_FALLBACK_PER_PAGE` on 502/504.
 pub const PR_DEFAULT_PER_PAGE: u32 = 50;
+
+/// The most PR details one batched query reads. Measured against the real GitHub
+/// (api-proof.md): 20 PRs cost one GraphQL point and 30 cost two, but a bigger batch answers in
+/// seconds, so a batch stays at ten.
+pub const PR_DETAILS_PER_BATCH: usize = 10;
 pub const PR_FALLBACK_PER_PAGE: u32 = 20;
 
 /// GraphQL `repository { pullRequests(first: per_page, after, orderBy: { field: UPDATED_AT, direction: DESC }) }`.
@@ -58,6 +63,9 @@ pub struct PrDetailAllQuery {
 pub struct PrDetailAll {
     pub pages: Vec<(PrDetailCollection, PrDetailCollectionPage)>,
 }
+
+/// What a batched read answers: each PR's details, by `node_id`.
+pub type PrDetailsBatch = Vec<(String, PrDetailAll)>;
 
 /// One page of a PR detail collection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

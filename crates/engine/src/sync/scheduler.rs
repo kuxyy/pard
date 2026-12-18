@@ -60,6 +60,14 @@ pub struct InitialRead {
 }
 
 /// Hears every scope's initial read, in the order of the sources.
+/// How many of the most recently updated open PRs the warm-up keeps in `cache.db`, besides the
+/// ones on screen.
+pub(crate) const WARM_WINDOW: usize = 30;
+/// Between two warm-up batches while PRs wait for one.
+const WARM_GAP_MS: i64 = 2_000;
+/// How long the warm-up waits after a failure.
+const WARM_RETRY_MS: i64 = 5 * 60 * 1_000;
+
 pub type InitialReadListener = Arc<dyn Fn(&[InitialRead]) + Send + Sync>;
 
 /// What one Reader reads: a repository's issues, comments, links, PRs, head checks, releases,
@@ -282,6 +290,10 @@ pub(crate) struct Scheduler {
     visible_pr_ids: HashSet<String>,
     /// What the UI sets and what on-demand reads need while this scheduler is busy reading.
     shared: Arc<Shared>,
+    /// The warm-up of PR details does not run before this: after it failed, it waits.
+    warm_after: Timestamp,
+    /// Whether the warm-up runs at all (`Engine::with_warm_up`).
+    warm_up: bool,
     /// The Budget's stretch at the start of the current `advance`, for reads that space out
     /// extra requests of their own (the Runs Reader's job reads for stuck runs).
     stretch: i64,
@@ -305,6 +317,8 @@ impl Scheduler {
             known_agents: Vec::new(),
             visible_pr_ids: HashSet::new(),
             shared: Arc::default(),
+            warm_after: Timestamp(0),
+            warm_up: true,
             stretch: 1,
             project_sync: crate::project_sync::Runtime::new(Arc::default()),
         }
@@ -325,6 +339,65 @@ impl Scheduler {
 
     pub(crate) fn set_visible_prs(&mut self, pr_ids: Vec<String>) {
         self.visible_pr_ids = pr_ids.into_iter().collect();
+    }
+
+    /// The background warm-up (architecture rule 14): one batched read of the details of the open
+    /// PRs on screen and the most recent ones, so they are in `cache.db` before anyone opens
+    /// them. Runs only when the lists were read, GraphQL is free and the Budget is not stretched,
+    /// and takes at most one batch per cycle. Says whether PRs are left for the next cycle.
+    async fn warm_details(
+        &mut self,
+        storage: &Storage,
+        now: Timestamp,
+        stretch: i64,
+        advanced: &mut Advanced,
+    ) -> bool {
+        let lists_read = self
+            .scopes
+            .iter()
+            .filter(|scope| matches!(scope, Scope::PullRequests(_)))
+            .all(|scope| self.is_done(scope));
+        if !self.warm_up
+            || stretch > 1
+            || now < self.warm_after
+            || !lists_read
+            || self.holds(now).of(&[RateResource::Graphql]).is_some()
+        {
+            return false;
+        }
+        let targets =
+            replica::prs::warm_targets(&storage.cache_reader, &self.visible_pr_ids, WARM_WINDOW)
+                .unwrap_or_default();
+        if targets.is_empty() {
+            return false;
+        }
+        match prs::warm_pr_details(self.github.as_ref(), storage, targets).await {
+            Ok((read, rest)) => {
+                self.take_read(advanced, now, read, None);
+                rest > 0
+            }
+            Err(error) => {
+                // Background work: a failure is waited out, not shown.
+                self.warm_after = match &error {
+                    SyncError::Github(GithubError::RateLimited {
+                        retry_after_secs,
+                        reset_at,
+                    }) => {
+                        let until = budget::rate_limit_wait(now, *retry_after_secs, *reset_at);
+                        let mut limited = Holds::default();
+                        limited.hold(RateResource::Graphql, until);
+                        self.shared.hold(&limited);
+                        until
+                    }
+                    _ => Timestamp(now.0 + WARM_RETRY_MS),
+                };
+                false
+            }
+        }
+    }
+
+    pub(crate) fn set_warm_up(&mut self, on: bool) {
+        self.warm_up = on;
     }
 
     /// What the scheduler shares with the callers that must not wait for it.
@@ -735,6 +808,10 @@ impl Scheduler {
             // What this read spent holds back the on-demand reads now, not at the next cycle.
             self.publish();
         }
+        let warm_left = self
+            .warm_details(storage, now, stretch, &mut advanced)
+            .await;
+        fresh.extend(self.observe_rate_limits());
         Self::save_usage(cache, now, advanced.spent, fresh);
         let stretch = self.budget.stretch(now);
         let scopes_wake = self
@@ -743,7 +820,12 @@ impl Scheduler {
             .map(|scope| self.due(storage, scope, attention, stretch, now))
             .min()
             .unwrap_or(Timestamp(now.0 + BACKGROUND_MS));
-        advanced.next_wake = scopes_wake;
+        advanced.next_wake = if warm_left {
+            // More details wait: the next batch follows soon, not at the next interval.
+            scopes_wake.min(Timestamp(now.0 + WARM_GAP_MS))
+        } else {
+            scopes_wake
+        };
         self.publish();
         advanced
     }
@@ -758,11 +840,6 @@ impl Scheduler {
             }
         }
         holds
-    }
-
-    /// Keeps the limits that on-demand reads hit, so the next `advance` waits for them too.
-    pub(crate) fn hold(&mut self, limited: &Holds) {
-        self.shared.hold(limited);
     }
 
     /// Counts what a read spent in the Budget, keeps what it changed and honors the

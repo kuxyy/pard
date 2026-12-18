@@ -19,7 +19,7 @@ mod scheduler;
 pub(crate) mod shared;
 
 pub use scheduler::{Attention, InitialPhase, InitialRead, InitialReadListener};
-pub(crate) use scheduler::{Scheduler, Scope};
+pub(crate) use scheduler::{Scheduler, Scope, WARM_WINDOW};
 
 use crate::db::DbError;
 use crate::github::{GithubError, Usage};
