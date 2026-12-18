@@ -4,14 +4,14 @@ use std::collections::{BTreeMap, VecDeque};
 
 use crate::github::{
     DeleteRefRequest, GithubError, MUTATION_POINTS, MergePrRequest, Metered, NewPrReview,
-    PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage, PullRequestsQuery,
-    SubmittedPrReview, Usage,
+    PrDetailCollectionPage, PrDetailQuery, PrEdit, PrHeadChecks, PullRequestsPage,
+    PullRequestsQuery, SubmittedPrReview, Usage,
 };
 use crate::model::{Comment, RepoRef};
 use crate::prs::{
-    ActionsJobRef, CheckContext, FailedStep, PrAuthor, PrComment, PrDetailCollection, PrFile,
-    PrReview, PrState, PrTimelineEvent, RemotePullRequest, RequestedReviewer, ReviewDecision,
-    ReviewEvent,
+    ActionsJobRef, CheckContext, EditedPullRequest, FailedStep, PrAuthor, PrComment,
+    PrDetailCollection, PrFile, PrReview, PrState, PrTimelineEvent, RemotePullRequest,
+    RequestedReviewer, ReviewDecision, ReviewEvent,
 };
 
 #[derive(Debug, Default)]
@@ -357,6 +357,50 @@ impl PrStateStore {
             },
             usage: Usage::graphql(MUTATION_POINTS),
         })
+    }
+
+    pub(super) fn edit_pr(
+        &mut self,
+        edit: PrEdit,
+        now_iso: String,
+    ) -> Result<Metered<EditedPullRequest>, GithubError> {
+        let pr = self
+            .prs
+            .get_mut(&edit.pr_id)
+            .ok_or_else(|| GithubError::NotFound(edit.pr_id.clone()))?;
+        if let Some(title) = edit.title {
+            pr.title = title;
+        }
+        if let Some(body) = edit.body {
+            pr.body = body;
+        }
+        pr.updated_at = now_iso;
+        Ok(Metered {
+            value: EditedPullRequest {
+                edited_pr_id: pr.node_id.clone(),
+                title: pr.title.clone(),
+                body: pr.body.clone(),
+                updated_at: pr.updated_at.clone(),
+            },
+            usage: Usage::graphql(MUTATION_POINTS),
+        })
+    }
+
+    /// Gives the conversation comment `node_id` a new body, if it is one of a PR's.
+    pub(super) fn edit_comment(&mut self, node_id: &str, body: &str, now_iso: &str) {
+        for comment in self.comments.values_mut().flatten() {
+            if comment.node_id == node_id {
+                comment.body = body.to_string();
+                comment.updated_at = now_iso.to_string();
+            }
+        }
+    }
+
+    /// Takes the conversation comment `node_id` out of its PR, if it is one of a PR's.
+    pub(super) fn delete_comment(&mut self, node_id: &str) {
+        for comments in self.comments.values_mut() {
+            comments.retain(|c| c.node_id != node_id);
+        }
     }
 
     pub(super) fn set_pr_draft(

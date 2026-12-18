@@ -83,6 +83,10 @@ pub(crate) struct Edit {
     pub(crate) body: String,
     /// The body shown when the edit was made.
     pub(crate) base: String,
+    /// The pull request, when the comment is one of its conversation comments (GitHub keeps
+    /// those as issue comments, so the same call writes them; only the cache differs).
+    #[serde(default)]
+    pub(crate) pr_id: Option<String>,
 }
 
 /// A delete of one of the viewer's comments.
@@ -91,6 +95,9 @@ pub(crate) struct Delete {
     pub(crate) comment_id: String,
     pub(crate) repo: RepoRef,
     pub(crate) issue_number: u64,
+    /// The pull request, when the comment is one of its conversation comments.
+    #[serde(default)]
+    pub(crate) pr_id: Option<String>,
 }
 
 #[cfg(test)]
@@ -179,13 +186,14 @@ pub(crate) fn propose(
             write_queue::enqueue_and(&storage.state, payload, move |c| {
                 draft::save_in(c, &key, "")
             })?;
-            Ok(comments_changed(local_id))
+            Ok(comments_changed(local_id, None))
         }
         CommentAction::Edit { comment_id, body } => {
             if body.trim().is_empty() {
                 return Err(ActionError::EmptyComment);
             }
-            let Some((comment, shown)) = own_comment(storage, &parsed, &comment_id, &viewer)?
+            let Some((comment, shown, pr_id)) =
+                own_comment(storage, &parsed, &comment_id, &viewer)?
             else {
                 return Ok(Changed::default());
             };
@@ -201,12 +209,14 @@ pub(crate) fn propose(
                     issue_number: comment.issue_number,
                     body,
                     base: shown,
+                    pr_id: pr_id.clone(),
                 }))?,
             )?;
-            Ok(comments_changed(comment_id))
+            Ok(comments_changed(comment_id, pr_id))
         }
         CommentAction::Delete { comment_id } => {
-            let Some((comment, _)) = own_comment(storage, &parsed, &comment_id, &viewer)? else {
+            let Some((comment, _, pr_id)) = own_comment(storage, &parsed, &comment_id, &viewer)?
+            else {
                 return Ok(Changed::default());
             };
             forget_refusals_of(storage, &parsed, &comment_id)?;
@@ -216,33 +226,62 @@ pub(crate) fn propose(
                     comment_id: comment_id.clone(),
                     repo: comment.repo,
                     issue_number: comment.issue_number,
+                    pr_id: pr_id.clone(),
                 }))?,
             )?;
-            Ok(comments_changed(comment_id))
+            Ok(comments_changed(comment_id, pr_id))
         }
     }
 }
 
-fn comments_changed(id: String) -> Changed {
-    Changed {
-        comments: vec![id],
-        ..Changed::default()
+fn comments_changed(id: String, pr_id: Option<String>) -> Changed {
+    match pr_id {
+        Some(pr_id) => Changed {
+            pull_requests: vec![pr_id],
+            ..Changed::default()
+        },
+        None => Changed {
+            comments: vec![id],
+            ..Changed::default()
+        },
     }
 }
 
 /// The viewer's comment `comment_id` and the body it shows now (with earlier edits still in
-/// the queue), or `None` when a delete of it is already queued. Errors when the cache does not
-/// have it (a post not answered yet has no id GitHub knows) or someone else wrote it.
+/// the queue), or `None` when a delete of it is already queued, and the pull request when it is
+/// one of a PR's conversation comments. Errors when the cache does not have it (a post not
+/// answered yet has no id GitHub knows) or someone else wrote it.
 fn own_comment(
     storage: &Storage,
     parsed: &[(write_queue::Entry, Mutation)],
     comment_id: &str,
     viewer: &str,
-) -> Result<Option<(Comment, String)>, ActionError> {
-    let comment = storage
+) -> Result<Option<(Comment, String, Option<String>)>, ActionError> {
+    let (comment, pr_id) = match storage
         .cache_reader
         .call(|c| replica::read_comment(c, comment_id))?
-        .ok_or_else(|| ActionError::UnknownComment(comment_id.to_string()))?;
+    {
+        Some(comment) => (comment, None),
+        None => {
+            let pr_comment = replica::prs::read_pr_comment(&storage.cache_reader, comment_id)?
+                .ok_or_else(|| ActionError::UnknownComment(comment_id.to_string()))?;
+            let pr_id = pr_comment.pr_id.clone();
+            (
+                Comment {
+                    node_id: pr_comment.node_id,
+                    database_id: pr_comment.database_id,
+                    repo: pr_comment.repo,
+                    issue_number: pr_comment.pr_number,
+                    author_login: pr_comment.author_login,
+                    author_avatar_url: pr_comment.author_avatar_url,
+                    body: pr_comment.body,
+                    created_at: pr_comment.created_at,
+                    updated_at: pr_comment.updated_at,
+                },
+                Some(pr_id),
+            )
+        }
+    };
     if comment.author_login != viewer {
         return Err(ActionError::NotYourComment);
     }
@@ -257,7 +296,7 @@ fn own_comment(
             _ => {}
         }
     }
-    Ok(Some((comment, shown)))
+    Ok(Some((comment, shown, pr_id)))
 }
 
 /// A new change to a comment replaces the refusal shown on it.
@@ -540,6 +579,14 @@ fn reject_post(
     })
 }
 
+/// Tells the UI which comment, or which pull request for one of its comments, a send touches.
+fn touched(sent: &mut Sent, comment_id: &str, pr_id: Option<&str>) {
+    match pr_id {
+        Some(pr_id) => sent.changed.pull_requests.push(pr_id.to_string()),
+        None => sent.changed.comments.push(comment_id.to_string()),
+    }
+}
+
 /// Sends an edit, unless the cache already says how it ends (architecture.md › Conflicts).
 pub(crate) async fn edit(
     github: &dyn Github,
@@ -549,16 +596,22 @@ pub(crate) async fn edit(
     entry: Sending,
     edit: Edit,
 ) -> Result<Flow, DbError> {
-    sent.changed.comments.push(edit.comment_id.clone());
-    let remote = storage
-        .cache_reader
-        .call(|c| replica::read_comment(c, &edit.comment_id))?;
+    touched(sent, &edit.comment_id, edit.pr_id.as_deref());
+    let remote = match &edit.pr_id {
+        Some(_) => {
+            replica::prs::read_pr_comment(&storage.cache_reader, &edit.comment_id)?.map(|c| c.body)
+        }
+        None => storage
+            .cache_reader
+            .call(|c| replica::read_comment(c, &edit.comment_id))?
+            .map(|c| c.body),
+    };
     if let Some(remote) = remote {
-        if remote.body == edit.body {
+        if remote == edit.body {
             write_queue::remove(&storage.state, entry.id)?;
             return Ok(Flow::Next);
         }
-        if remote.body != edit.base {
+        if remote != edit.base {
             reject_edit(
                 storage,
                 entry,
@@ -580,14 +633,27 @@ pub(crate) async fn edit(
     match answer {
         Ok(edited) => {
             spend(budget, entry.now, sent, edited.usage);
-            let flow = confirm(
-                storage,
-                sent,
-                entry,
-                Response::CommentEdited {
+            let response = match &edit.pr_id {
+                Some(pr_id) => Response::PrCommentEdited {
+                    edited_pr_comment: crate::prs::PrComment {
+                        node_id: edited.value.node_id,
+                        database_id: edited.value.database_id,
+                        pr_id: pr_id.clone(),
+                        repo: edited.value.repo,
+                        pr_number: edited.value.issue_number,
+                        author_login: edited.value.author_login,
+                        author_avatar_url: edited.value.author_avatar_url,
+                        body: edited.value.body,
+                        created_at: edited.value.created_at,
+                        updated_at: edited.value.updated_at,
+                        write: None,
+                    },
+                },
+                None => Response::CommentEdited {
                     edited_comment: edited.value,
                 },
-            )?;
+            };
+            let flow = confirm(storage, sent, entry, response)?;
             // An earlier refusal of this comment no longer explains what it shows.
             for older in write_queue::entries(&storage.state)? {
                 let same = Mutation::parse(&older.payload)
@@ -653,11 +719,17 @@ pub(crate) async fn delete(
     entry: Sending,
     delete: Delete,
 ) -> Result<Flow, DbError> {
-    sent.changed.comments.push(delete.comment_id.clone());
+    touched(sent, &delete.comment_id, delete.pr_id.as_deref());
     let answer = github.delete_comment(delete.comment_id.clone()).await;
     after_write(github, budget, entry.now, sent);
-    let gone = Response::CommentDeleted {
-        deleted_comment: delete.comment_id.clone(),
+    let gone = match &delete.pr_id {
+        Some(pr_id) => Response::PrCommentDeleted {
+            deleted_pr_comment: delete.comment_id.clone(),
+            deleted_from_pr: pr_id.clone(),
+        },
+        None => Response::CommentDeleted {
+            deleted_comment: delete.comment_id.clone(),
+        },
     };
     match answer {
         Ok(done) => {

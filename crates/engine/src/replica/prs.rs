@@ -741,6 +741,104 @@ pub(crate) fn apply_pr_files(
     })
 }
 
+/// A PR's title and body as the cache holds them, raw (no write queue applied).
+pub(crate) fn read_pr_text(
+    reader: &Reader,
+    pr_id: &str,
+) -> Result<Option<(String, String)>, DbError> {
+    let pr_id = pr_id.to_string();
+    reader.call(move |c| {
+        c.query_row(
+            "SELECT title, body FROM pull_request WHERE node_id = ?1",
+            [&pr_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+    })
+}
+
+/// Takes GitHub's answer to a title or body edit into the cache as it is, an empty body
+/// included, so the confirmed write is never read again (ADR-0005).
+pub(crate) fn apply_pr_text(
+    cache: &Writer,
+    edited: crate::prs::EditedPullRequest,
+) -> Result<Changed, DbError> {
+    cache.call(move |c| {
+        let n = c.execute(
+            "UPDATE pull_request SET title = ?2, body = ?3,
+                    updated_at = CASE WHEN ?4 > updated_at THEN ?4 ELSE updated_at END
+             WHERE node_id = ?1 AND (title != ?2 OR body != ?3)",
+            params![
+                &edited.edited_pr_id,
+                &edited.title,
+                &edited.body,
+                &edited.updated_at
+            ],
+        )?;
+        // The date moves even when the texts already matched, so a later read is not "newer".
+        c.execute(
+            "UPDATE pull_request SET updated_at = ?2 WHERE node_id = ?1 AND updated_at < ?2",
+            params![&edited.edited_pr_id, &edited.updated_at],
+        )?;
+        Ok(Changed {
+            pull_requests: if n > 0 {
+                vec![edited.edited_pr_id]
+            } else {
+                vec![]
+            },
+            ..Changed::default()
+        })
+    })
+}
+
+/// Takes a conversation comment out of the cache: GitHub confirmed its delete. Reads never do
+/// this, since GitHub's list says nothing of deleted comments.
+pub(crate) fn delete_pr_comment(
+    cache: &Writer,
+    pr_id: String,
+    node_id: String,
+) -> Result<Changed, DbError> {
+    cache.call(move |c| {
+        let n = c.execute("DELETE FROM pr_comment WHERE node_id = ?1", [&node_id])?;
+        Ok(Changed {
+            pull_requests: if n > 0 { vec![pr_id] } else { vec![] },
+            ..Changed::default()
+        })
+    })
+}
+
+/// One PR conversation comment as the cache holds it.
+pub(crate) fn read_pr_comment(
+    reader: &Reader,
+    node_id: &str,
+) -> Result<Option<PrComment>, DbError> {
+    let node_id = node_id.to_string();
+    reader.call(move |c| {
+        c.query_row(
+            "SELECT node_id, database_id, pr_id, repo, pr_number, author_login,
+                    author_avatar_url, body, created_at, updated_at
+             FROM pr_comment WHERE node_id = ?1",
+            [&node_id],
+            |r| {
+                Ok(PrComment {
+                    node_id: r.get(0)?,
+                    database_id: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                    pr_id: r.get(2)?,
+                    repo: parse_repo(&r.get::<_, String>(3)?),
+                    pr_number: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
+                    author_login: r.get(5)?,
+                    author_avatar_url: r.get(6)?,
+                    body: r.get(7)?,
+                    created_at: r.get(8)?,
+                    updated_at: r.get(9)?,
+                    write: None,
+                })
+            },
+        )
+        .optional()
+    })
+}
+
 /// Marks a PR's head branch as deleted in `cache.db`.
 pub(crate) fn mark_branch_deleted(cache: &Writer, pr_id: String) -> Result<Changed, DbError> {
     cache.call(move |c| {
@@ -1261,6 +1359,12 @@ pub(crate) fn apply_pending_to_summaries(
                     if let crate::send::Mutation::SetPrDraft(m) = mutation {
                         pr.is_draft = m.is_draft;
                     }
+                    // A new title shows at once; a refusal puts the old one back.
+                    if let crate::send::Mutation::SetPrText(m) = mutation
+                        && m.field == crate::send::TextField::Title
+                    {
+                        pr.title.clone_from(&m.target);
+                    }
                     // A requested reviewer shows at once; a refusal takes it away again.
                     if let crate::send::Mutation::RequestPrReviewer(m) = mutation {
                         pr.requested_reviewers = with_requested_reviewer(
@@ -1293,6 +1397,21 @@ pub(crate) fn apply_pending_to_summaries(
                 crate::replica::write_queue::EntryState::Confirmed => {}
             }
         }
+    }
+}
+
+/// Where a queued write to a comment stands, for the comment it names.
+fn comment_write_of(entry: &crate::replica::write_queue::Entry, refused: &str) -> CommentWrite {
+    use crate::replica::write_queue::EntryState;
+    match entry.state {
+        EntryState::Rejected => CommentWrite::Rejected {
+            reason: entry.error.clone().unwrap_or_else(|| refused.to_string()),
+        },
+        EntryState::Unknown => CommentWrite::Unconfirmed,
+        _ if entry.attempts > 0 => CommentWrite::Retrying {
+            error: entry.error.clone().unwrap_or_default(),
+        },
+        _ => CommentWrite::Pending,
     }
 }
 
@@ -1358,6 +1477,60 @@ pub(crate) fn apply_detail_overlays(
                         });
                     }
                     crate::replica::write_queue::EntryState::Confirmed => {}
+                }
+            }
+            crate::send::Mutation::SetPrText(text)
+                if text.pr_id == detail.summary.node_id
+                    && text.field == crate::send::TextField::Body =>
+            {
+                // A new description shows at once; a refusal shows GitHub's again (the summary
+                // carries the reason).
+                if matches!(
+                    entry.state,
+                    crate::replica::write_queue::EntryState::Pending
+                        | crate::replica::write_queue::EntryState::Sending
+                        | crate::replica::write_queue::EntryState::Unknown
+                ) {
+                    detail.body = text.target;
+                }
+            }
+            crate::send::Mutation::EditComment(edit)
+                if edit.pr_id.as_deref() == Some(detail.summary.node_id.as_str()) =>
+            {
+                let write = comment_write_of(&entry, "GitHub refused the edit.");
+                let rejected = entry.state == crate::replica::write_queue::EntryState::Rejected;
+                if let Some(comment) = detail
+                    .comments
+                    .iter_mut()
+                    .find(|c| c.node_id == edit.comment_id)
+                {
+                    if !rejected {
+                        comment.body = edit.body;
+                    }
+                    // The oldest unsettled entry holds the comment, so its state is the one shown.
+                    if !matches!(
+                        &comment.write,
+                        Some(w) if !matches!(w, CommentWrite::Rejected { .. })
+                    ) {
+                        comment.write = Some(write);
+                    }
+                }
+            }
+            crate::send::Mutation::DeleteComment(delete)
+                if delete.pr_id.as_deref() == Some(detail.summary.node_id.as_str()) =>
+            {
+                if entry.state == crate::replica::write_queue::EntryState::Rejected {
+                    if let Some(comment) = detail
+                        .comments
+                        .iter_mut()
+                        .find(|c| c.node_id == delete.comment_id)
+                    {
+                        comment.write =
+                            Some(comment_write_of(&entry, "GitHub refused the delete."));
+                    }
+                } else {
+                    // A delete hides the comment at once.
+                    detail.comments.retain(|c| c.node_id != delete.comment_id);
                 }
             }
             crate::send::Mutation::SubmitPrReview(rev) if rev.pr_id == detail.summary.node_id => {

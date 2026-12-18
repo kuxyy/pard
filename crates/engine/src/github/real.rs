@@ -38,7 +38,7 @@ use super::{
 use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use super::{CopyAnswer, CopyQuery, CopyableProjects};
 use super::{
-    DeleteRefRequest, MergePrRequest, NewPrReview, PrDetailCollectionPage, PrDetailQuery,
+    DeleteRefRequest, MergePrRequest, NewPrReview, PrDetailCollectionPage, PrDetailQuery, PrEdit,
     PrHeadChecks, PullRequestsPage, PullRequestsQuery, SubmittedPrReview,
 };
 use crate::clock::Timestamp;
@@ -2176,6 +2176,13 @@ impl Github for RealGithub {
         is_draft: bool,
     ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>> {
         Box::pin(self.set_pr_draft_impl(pr_id, is_draft))
+    }
+
+    fn edit_pr(
+        &self,
+        edit: PrEdit,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::EditedPullRequest>, GithubError>> {
+        Box::pin(self.edit_pr_impl(edit))
     }
 
     fn rerequest_check_suite(

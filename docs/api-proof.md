@@ -228,3 +228,16 @@ The preview of [ADR-0012](adr/0012-issue-carries-its-own-planning.md) point 6, r
 | Is the plan right? | Yes, checked against a separate query. 6 open issues get their status. Left out: 6 closed issues, one open issue that is Done in the Project, and `Ciclo 1`, which has no milestone of that name. |
 
 Not run: the write, more than one page, and a Project with priorities set or an estimate field.
+
+## Pull request edit
+
+`updatePullRequest` through the adapter (`edit_pr`), and the issue-comment mutations on a pull request's conversation comments (a PR's comments are `IssueComment` nodes, so `editComment` and `deleteComment` write them unchanged). Script: `scripts/proof/pr_edit.rs` (`PARD_TOKEN=… PARD_TEST_PR=<n> cargo run -p engine --example pr_edit`), on a test pull request of `kuxyy/pard` only; it restores the title and body and checks them byte for byte.
+
+Offline (FakeGithub and the request builders): only the texts given are sent, the body goes as typed (CRLF, trailing spaces), and the answer carries title, body and `updatedAt`, so the confirmed write lands in the cache and is never read again.
+
+Live result (2026-12-18, throwaway draft PR #52 of `kuxyy/pard`, closed and its branch deleted afterwards; the owner approved it): all steps passed.
+
+- `edit_pr` with a body only costs 1 GraphQL point. The answer holds the title untouched, the body as typed (CRLF, trailing spaces and a tab kept, 217 bytes) and a new `updatedAt`; REST reads the same bytes back.
+- `edit_pr` with a title only leaves the body as it was.
+- A comment posted on the PR (`add_pr_comment`) is an `IssueComment`: `updateIssueComment` edits it (the answer names the PR as its issue, `issue_number` 52) and `deleteIssueComment` deletes it, with no change to the adapter.
+- The original title and body (163 bytes) were put back and read back byte for byte.
