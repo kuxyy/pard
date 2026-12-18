@@ -946,6 +946,45 @@ input.checkbox:focus-visible {
   letter-spacing: var(--type-title-tracking);
 }
 
+.detail-title.editable,
+.description-editable {
+  cursor: text;
+}
+
+/* The title while it is edited: the same line, with no box. */
+.detail-title-input {
+  display: block;
+  box-sizing: content-box;
+  width: 100%;
+  height: var(--type-title-line);
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-ui);
+  font-size: var(--type-title-size);
+  font-weight: var(--type-title-weight);
+  letter-spacing: var(--type-title-tracking);
+}
+
+.detail-title-input::placeholder {
+  color: var(--text-faint);
+}
+
+.detail-title-input:focus-visible {
+  outline: none;
+}
+
+/* The title, status row and description of text edited in place: a form only for what reads the page. */
+.in-place {
+  display: contents;
+}
+
+/* Save and Cancel under text edited in place: quiet, in the tertiary tone. */
+.in-place-actions {
+  margin: 0 0 16px;
+}
+
 .detail-meta {
   display: flex;
   align-items: center;
@@ -1182,11 +1221,6 @@ input.checkbox:focus-visible {
   font-weight: var(--type-body-weight);
   letter-spacing: var(--type-body-tracking);
   overflow-wrap: anywhere;
-}
-
-/* A description a click opens in the editor. */
-.description-editable {
-  cursor: text;
 }
 
 .markdown > :first-child {

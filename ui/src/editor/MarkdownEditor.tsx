@@ -30,8 +30,11 @@ interface Props {
   minRows?: number;
   /** The lines a `comment` grows to before it scrolls inside. */
   maxRows?: number;
-  /** `body`: a field of its own (an issue, release notes). `comment`: inside a card, one line at rest. */
-  variant?: "body" | "comment";
+  /**
+   * `body`: a field of its own (release notes). `comment`: inside a card, one line at rest.
+   * `inline`: text edited where it is read: no border, background or padding, as tall as its text.
+   */
+  variant?: "body" | "comment" | "inline";
   /** What a screen reader calls it. */
   label: string;
   /** The ids of the shortcuts that submit and cancel; a review's differ from a comment's. */
@@ -123,7 +126,7 @@ export function MarkdownEditor({
     },
   }));
 
-  const rows = minRows ?? (variant === "comment" ? 1 : 8);
+  const rows = minRows ?? (variant === "body" ? 8 : 1);
   const style = { "--md-rows": rows, "--md-max-rows": maxRows } as CSSProperties;
   return <div ref={host} className={`md-editor md-editor-${variant}${className === undefined ? "" : ` ${className}`}`} style={style} />;
 }

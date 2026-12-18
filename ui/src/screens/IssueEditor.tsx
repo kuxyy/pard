@@ -28,8 +28,6 @@ interface Props {
   extra?: ReactNode;
   /** A body alone, such as a Project's readme: no title field, and the body takes the focus. */
   bodyOnly?: { label: string; placeholder: string };
-  /** Where in the body the cursor starts, when a click on the description opened the editor: the title is skipped. */
-  bodyCursor?: number;
 }
 
 /**
@@ -51,7 +49,6 @@ export function IssueEditor({
   discardText,
   extra,
   bodyOnly,
-  bodyCursor,
 }: Props) {
   const [title, setTitle] = useState(startTitle);
   const [body, setBody] = useState(startBody);
@@ -65,13 +62,9 @@ export function IssueEditor({
 
   const focusFirst = () => (titleField.current ?? bodyField.current)?.focus();
   useLayoutEffect(() => {
-    if (bodyCursor !== undefined || titleField.current === null) {
-      bodyField.current?.focus(bodyCursor);
-      return;
-    }
-    titleField.current.focus();
-    titleField.current.select();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- where the editor starts is read once
+    titleField.current?.focus();
+    titleField.current?.select();
+    if (titleField.current === null) bodyField.current?.focus();
   }, []);
   useLayoutEffect(() => {
     if (asking) discard.current?.focus();

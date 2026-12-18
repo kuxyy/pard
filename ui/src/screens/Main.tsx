@@ -9,6 +9,7 @@ import { Releases } from "./Releases.tsx";
 import type { ReleaseFocus } from "./releases.ts";
 import { anchorOf, FieldMenu, FieldNote } from "./FieldMenu.tsx";
 import { usePlanningEdit } from "./use-planning-edit.ts";
+import type { EditAt } from "../editor/EditableText.tsx";
 import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
@@ -184,9 +185,9 @@ export function Main({
   const [textEditing, setTextEditing] = useState<string | null>(null);
   const editingText = textEditing !== null && textEditing === openIssue;
   // Where in the description a click on it put the cursor; `E` leaves it at the title.
-  const [editAt, setEditAt] = useState<number | null>(null);
+  const [editAt, setEditAt] = useState<EditAt | null>(null);
   const editIssue = useCallback(
-    (key: string, cursor: number | null = null) => {
+    (key: string, cursor: EditAt | null = null) => {
       const issue = issueByKey(current, key);
       if (issue === undefined) return;
       const why = cannotWrite(issue);

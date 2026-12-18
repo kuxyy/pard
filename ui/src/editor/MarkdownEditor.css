@@ -181,3 +181,28 @@
   margin: 0 8px 0 0;
   vertical-align: middle;
 }
+
+/*
+ * Text edited where it is read (an issue's or a pull request's description): the reading view's
+ * measure, left edge, type and spacing, so nothing moves when the text becomes editable. The
+ * editor is as tall as its text; only the caret says it is being edited.
+ */
+.md-editor-inline {
+  max-width: 760px;
+  margin-bottom: 16px;
+}
+
+.md-editor-inline .cm-content {
+  padding: 0;
+}
+
+/* The read view's heading spacing (`.markdown h1`: 24 px above, 8 below). */
+.md-editor-inline .md-h {
+  padding-top: 24px;
+  padding-bottom: 8px;
+}
+
+/* The read view has no space above its first block. */
+.md-editor-inline .cm-line:first-child {
+  padding-top: 0;
+}

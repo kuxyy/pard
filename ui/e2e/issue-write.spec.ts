@@ -65,7 +65,8 @@ test("E on the list opens the issue to edit; Ctrl+Enter saves and the new title 
 
   await page.keyboard.press("End");
   await page.keyboard.type(" for good");
-  await page.keyboard.press("Tab");
+  // Enter goes on to the description.
+  await page.keyboard.press("Enter");
   await page.keyboard.press("End");
   await page.keyboard.type("\n\nIt stops after an hour.");
   await page.keyboard.press("Control+Enter");
@@ -99,7 +100,7 @@ test("only the changed text is sent, and saving no change sends nothing", async 
   expect(await calls(page, "edit_issue")).toEqual([]);
 
   await page.keyboard.press("e");
-  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
   await page.keyboard.type("More. ");
   await page.keyboard.press("Control+Enter");
   expect((await calls(page, "edit_issue")).map((c) => c.args)).toEqual([
