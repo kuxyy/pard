@@ -371,6 +371,17 @@ pub struct RemotePullRequest {
     pub closed_at: Option<String>,
 }
 
+/// What GitHub answers a title or body edit of a pull request (`updatePullRequest`): the two
+/// texts as they are now, kept as GitHub holds them, and the PR's new `updatedAt`. The cache takes
+/// them as they are, an empty body included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditedPullRequest {
+    pub edited_pr_id: String,
+    pub title: String,
+    pub body: String,
+    pub updated_at: String,
+}
+
 /// Summary of a PR for the UI store (`Snapshot` / `fetch`) and issue detail joins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequestSummary {

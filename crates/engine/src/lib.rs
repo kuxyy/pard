@@ -435,6 +435,9 @@ impl Engine {
                 title,
                 body,
             } => send::propose_edit(&self.storage, &issue_id, title, body),
+            Action::EditPr { pr_id, title, body } => {
+                send::prs::propose_edit(&self.storage, pr_id, title, body)
+            }
             Action::SetIssueState { issue_id, state } => {
                 send::propose_state(&self.storage, &issue_id, state)
             }

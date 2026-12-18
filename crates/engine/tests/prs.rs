@@ -1506,3 +1506,346 @@ async fn check_start_and_end_times_survive_the_cache() {
         Some("2026-12-12T10:08:25Z")
     );
 }
+
+// ---- Editing a pull request's title and description, and its own comments ----
+
+#[allow(
+    clippy::unwrap_used,
+    reason = "test helper outside #[test]: a failure here is a broken fixture"
+)]
+fn shown_pr(engine: &Engine, pr_id: &str) -> engine::prs::PullRequestSummary {
+    engine
+        .snapshot()
+        .unwrap()
+        .pull_requests
+        .into_iter()
+        .find(|p| p.node_id == pr_id)
+        .unwrap()
+}
+
+/// Reads the description, which only a detail read brings.
+#[allow(
+    clippy::unwrap_used,
+    reason = "test helper outside #[test]: a failure here is a broken fixture"
+)]
+async fn read_detail(engine: &Engine, pr_id: &str) {
+    engine
+        .request_pr_detail(pr_id.into(), PrDetailCollection::Comments, None)
+        .await
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+}
+
+#[allow(
+    clippy::unwrap_used,
+    reason = "test helper outside #[test]: a failure here is a broken fixture"
+)]
+async fn setup_edit(n: u64) -> (Engine, Arc<FakeGithub>, Arc<FakeClock>, tempfile::TempDir) {
+    let (engine, github, clock, dir) = setup().await;
+    github.put_pr(make_pr(n, "kuxyy", "2026-12-12T10:00:00Z"));
+    engine.advance(Attention::Focused).await;
+    read_detail(&engine, &format!("PR_{n}")).await;
+    let detail = engine.pr_detail(&format!("PR_{n}")).await.unwrap().unwrap();
+    assert_eq!(detail.body, format!("Body of PR #{n}"), "the body is read");
+    (engine, github, clock, dir)
+}
+
+#[tokio::test]
+async fn an_edited_pr_shows_at_once_and_settles_without_reading_it_again() {
+    let (engine, github, _clock, _dir) = setup_edit(80).await;
+    let changed = engine
+        .execute(Action::EditPr {
+            pr_id: "PR_80".into(),
+            title: Some("New title".into()),
+            body: Some("New body".into()),
+        })
+        .unwrap();
+    assert_eq!(changed.pull_requests, ["PR_80"]);
+
+    // Before GitHub answers: the list and the detail already show it.
+    assert_eq!(shown_pr(&engine, "PR_80").title, "New title");
+    assert!(shown_pr(&engine, "PR_80").write.is_some());
+    let detail = engine.pr_detail("PR_80").await.unwrap().unwrap();
+    assert_eq!(detail.summary.title, "New title");
+    assert_eq!(detail.body, "New body");
+
+    // Each text is its own write; the confirmed ones are never followed by a read.
+    let before = github.calls_len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.calls().get(before..).unwrap(),
+        ["edit_pr", "edit_pr"],
+        "two writes and no read"
+    );
+    assert_eq!(github.pr("PR_80").unwrap().title, "New title");
+    assert_eq!(github.pr("PR_80").unwrap().body, "New body");
+    assert_eq!(shown_pr(&engine, "PR_80").title, "New title");
+    assert_eq!(shown_pr(&engine, "PR_80").write, None);
+    let detail = engine.pr_detail("PR_80").await.unwrap().unwrap();
+    assert_eq!(detail.body, "New body", "the cache holds GitHub's answer");
+
+    // Nothing is due afterwards.
+    let before = github.calls_len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.calls_len(), before);
+}
+
+#[tokio::test]
+async fn a_title_only_or_body_only_edit_sends_only_that_text() {
+    let (engine, github, _clock, _dir) = setup_edit(81).await;
+    let before = github.calls_len();
+    engine
+        .execute(Action::EditPr {
+            pr_id: "PR_81".into(),
+            title: Some("Only the title".into()),
+            body: None,
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.calls().get(before..).unwrap(), ["edit_pr"]);
+    assert_eq!(github.pr("PR_81").unwrap().title, "Only the title");
+    assert_eq!(github.pr("PR_81").unwrap().body, "Body of PR #81");
+
+    // A text equal to the one shown queues nothing.
+    let changed = engine
+        .execute(Action::EditPr {
+            pr_id: "PR_81".into(),
+            title: Some("Only the title".into()),
+            body: Some("Body of PR #81".into()),
+        })
+        .unwrap();
+    assert!(changed.is_empty());
+
+    let before = github.calls_len();
+    engine
+        .execute(Action::EditPr {
+            pr_id: "PR_81".into(),
+            title: None,
+            body: Some("Only the body".into()),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.calls().get(before..).unwrap(), ["edit_pr"]);
+    assert_eq!(github.pr("PR_81").unwrap().title, "Only the title");
+    assert_eq!(github.pr("PR_81").unwrap().body, "Only the body");
+}
+
+#[tokio::test]
+async fn a_pr_body_is_sent_exactly_as_typed_and_can_be_emptied() {
+    let (engine, github, _clock, _dir) = setup_edit(82).await;
+    let typed = "line one  \r\nline two\t\r\n\r\n  indented \n";
+    engine
+        .execute(Action::EditPr {
+            pr_id: "PR_82".into(),
+            title: None,
+            body: Some(typed.into()),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.pr("PR_82").unwrap().body, typed);
+    assert_eq!(
+        engine.pr_detail("PR_82").await.unwrap().unwrap().body,
+        typed
+    );
+
+    // An empty description is a description too: the cache must not keep the old one.
+    engine
+        .execute(Action::EditPr {
+            pr_id: "PR_82".into(),
+            title: None,
+            body: Some(String::new()),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.pr("PR_82").unwrap().body, "");
+    assert_eq!(engine.pr_detail("PR_82").await.unwrap().unwrap().body, "");
+
+    // A title needs some text.
+    assert!(
+        engine
+            .execute(Action::EditPr {
+                pr_id: "PR_82".into(),
+                title: Some("  ".into()),
+                body: None,
+            })
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_refused_pr_edit_rolls_back_and_says_why() {
+    let (engine, github, _clock, _dir) = setup_edit(83).await;
+    github.fail_next_writes(vec![engine::github::GithubError::Unexpected(
+        "Resource not accessible by integration".into(),
+    )]);
+    engine
+        .execute(Action::EditPr {
+            pr_id: "PR_83".into(),
+            title: Some("Refused title".into()),
+            body: None,
+        })
+        .unwrap();
+    assert_eq!(shown_pr(&engine, "PR_83").title, "Refused title");
+    engine.advance(Attention::Focused).await;
+    let pr = shown_pr(&engine, "PR_83");
+    assert_eq!(pr.title, "PR #83", "GitHub's title is back");
+    assert_eq!(
+        pr.write,
+        Some(engine::model::ItemWrite::Rejected {
+            reason: "Resource not accessible by integration".into()
+        })
+    );
+    assert_eq!(github.pr("PR_83").unwrap().title, "PR #83");
+
+    // Never sent again; the next edit replaces the refusal.
+    let before = github.calls_len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.count_calls_since(before, |c| c == "edit_pr"), 0);
+    engine
+        .execute(Action::EditPr {
+            pr_id: "PR_83".into(),
+            title: Some("Second try".into()),
+            body: None,
+        })
+        .unwrap();
+    assert_eq!(
+        shown_pr(&engine, "PR_83").write,
+        Some(engine::model::ItemWrite::Pending)
+    );
+}
+
+#[tokio::test]
+async fn a_pr_description_changed_on_github_first_wins_over_the_edit() {
+    let (engine, github, clock, _dir) = setup_edit(84).await;
+    // The first send fails, so the edit waits while a read brings GitHub's newer description.
+    github.fail_next_writes(vec![engine::github::GithubError::Network("offline".into())]);
+    engine
+        .execute(Action::EditPr {
+            pr_id: "PR_84".into(),
+            title: None,
+            body: Some("My description".into()),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let mut theirs = make_pr(84, "kuxyy", "2026-12-12T11:00:00Z");
+    theirs.body = "Their description".into();
+    github.put_pr(theirs);
+    // The edit's wait is not over yet, so this advance only reads.
+    read_detail(&engine, "PR_84").await;
+
+    let before = github.calls_len();
+    clock.advance(60_000);
+    engine.advance(Attention::Focused).await;
+    assert_eq!(
+        github.count_calls_since(before, |c| c == "edit_pr"),
+        0,
+        "not sent over GitHub's newer text"
+    );
+    let detail = engine.pr_detail("PR_84").await.unwrap().unwrap();
+    assert_eq!(detail.body, "Their description");
+    assert_eq!(
+        detail.summary.write,
+        Some(engine::model::ItemWrite::Rejected {
+            reason: "Description was changed on GitHub first".into()
+        })
+    );
+}
+
+#[tokio::test]
+async fn own_pr_comments_are_edited_and_deleted_without_reading_the_pr_again() {
+    let (engine, github, _clock, _dir) = setup_edit(85).await;
+    engine
+        .execute(Action::PostPrComment {
+            pr_id: "PR_85".into(),
+            local_id: "pending:c1".into(),
+            body: "First".into(),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let id = github.pr_comments("PR_85")[0].node_id.clone();
+    read_detail(&engine, "PR_85").await;
+    assert_eq!(
+        engine.pr_detail("PR_85").await.unwrap().unwrap().comments[0].node_id,
+        id
+    );
+
+    // Edit: shown at once, then settled with GitHub's answer.
+    let changed = engine
+        .execute(Action::EditComment {
+            comment_id: id.clone(),
+            body: "Edited".into(),
+        })
+        .unwrap();
+    assert_eq!(changed.pull_requests, ["PR_85"]);
+    let detail = engine.pr_detail("PR_85").await.unwrap().unwrap();
+    assert_eq!(detail.comments[0].body, "Edited");
+    assert!(detail.comments[0].write.is_some());
+    let before = github.calls_len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.calls().get(before..).unwrap(), ["update_comment"]);
+    assert_eq!(github.pr_comments("PR_85")[0].body, "Edited");
+    let detail = engine.pr_detail("PR_85").await.unwrap().unwrap();
+    assert_eq!(detail.comments[0].body, "Edited");
+    assert_eq!(detail.comments[0].write, None);
+
+    // Delete: gone at once, then confirmed.
+    engine
+        .execute(Action::DeleteComment {
+            comment_id: id.clone(),
+        })
+        .unwrap();
+    assert!(
+        engine
+            .pr_detail("PR_85")
+            .await
+            .unwrap()
+            .unwrap()
+            .comments
+            .is_empty()
+    );
+    let before = github.calls_len();
+    engine.advance(Attention::Focused).await;
+    assert_eq!(github.calls().get(before..).unwrap(), ["delete_comment"]);
+    assert!(github.pr_comments("PR_85").is_empty());
+    assert!(
+        engine
+            .pr_detail("PR_85")
+            .await
+            .unwrap()
+            .unwrap()
+            .comments
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_refused_pr_comment_edit_shows_the_old_text_and_the_reason() {
+    let (engine, github, _clock, _dir) = setup_edit(86).await;
+    engine
+        .execute(Action::PostPrComment {
+            pr_id: "PR_86".into(),
+            local_id: "pending:c1".into(),
+            body: "First".into(),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let id = github.pr_comments("PR_86")[0].node_id.clone();
+    github.fail_next_writes(vec![engine::github::GithubError::Unexpected(
+        "Forbidden".into(),
+    )]);
+    engine
+        .execute(Action::EditComment {
+            comment_id: id,
+            body: "Edited".into(),
+        })
+        .unwrap();
+    engine.advance(Attention::Focused).await;
+    let detail = engine.pr_detail("PR_86").await.unwrap().unwrap();
+    assert_eq!(detail.comments[0].body, "First");
+    assert_eq!(
+        detail.comments[0].write,
+        Some(engine::model::CommentWrite::Rejected {
+            reason: "Forbidden".into()
+        })
+    );
+}
