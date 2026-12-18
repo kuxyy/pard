@@ -10,14 +10,15 @@ use super::{
 use crate::github::{
     Conditional, DeleteRefRequest, GithubError, MUTATION_POINTS, MergePrRequest, Metered,
     NewPrReview, PrDetailAll, PrDetailAllQuery, PrDetailCollectionPage, PrDetailQuery,
-    PrDetailsBatch, PrHeadChecks, PullRequestsPage, PullRequestsQuery, SubmittedPrReview, Usage,
+    PrDetailsBatch, PrEdit, PrHeadChecks, PullRequestsPage, PullRequestsQuery, SubmittedPrReview,
+    Usage,
 };
 use crate::model::{Label, RepoRef};
 use crate::prs::{
     ActionsJobRef, CheckContext, CheckKind, CheckRetryCapability, CheckRollupState, CheckStepInfo,
-    FailedStep, MergeEligibility, MergeMethod, PrAuthor, PrComment, PrDetailCollection, PrFile,
-    PrReview, PrState, PrTimelineEvent, RemotePullRequest, RequestedReviewer, ReviewDecision,
-    ReviewState, check_run_context_key, status_context_key,
+    EditedPullRequest, FailedStep, MergeEligibility, MergeMethod, PrAuthor, PrComment,
+    PrDetailCollection, PrFile, PrReview, PrState, PrTimelineEvent, RemotePullRequest,
+    RequestedReviewer, ReviewDecision, ReviewState, check_run_context_key, status_context_key,
 };
 
 const PR_SUMMARY_FIELDS: &str = "
@@ -131,6 +132,11 @@ const MERGE_PR_MUTATION: &str = "mutation($id: ID!, $oid: GitObjectID!, $method:
   answer: mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $oid, mergeMethod: $method }) {
     pullRequest { PR_SUMMARY_FIELDS repository { id nameWithOwner mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed } }
   }
+}";
+
+/// `updatePullRequest`: the two texts and `updatedAt` come back, whichever was sent.
+const UPDATE_PR_MUTATION: &str = "mutation($input: UpdatePullRequestInput!) {
+  answer: updatePullRequest(input: $input) { pullRequest { id title body updatedAt } }
 }";
 
 const ADD_REVIEW_MUTATION: &str = "mutation($id: ID!, $oid: GitObjectID!, $event: PullRequestReviewEvent!, $body: String) {
@@ -361,6 +367,17 @@ impl RealGithub {
         let answer = self.graphql_write(ADD_REVIEW_MUTATION, vars).await?;
         comment_writes::read_write(&answer, "addPullRequestReview", |text| {
             parse_submitted_review(text, &review.pr_id)
+        })
+    }
+
+    pub(super) async fn edit_pr_impl(
+        &self,
+        edit: PrEdit,
+    ) -> Result<Metered<EditedPullRequest>, GithubError> {
+        let (query, variables) = edit_pr_mutation(&edit);
+        let answer = self.graphql_write(&query, variables).await?;
+        comment_writes::read_write(&answer, &edit.pr_id, |body| {
+            parse_edited_pr(body, &edit.pr_id)
         })
     }
 
@@ -1658,6 +1675,60 @@ pub(crate) fn parse_job_failed_steps(body: &str) -> Result<Vec<FailedStep>, Gith
         .collect())
 }
 
+/// The mutation and variables of an edit of a pull request's title or body: only the texts given
+/// are sent, so one left out keeps its value, and each is sent byte for byte as typed.
+pub(crate) fn edit_pr_mutation(edit: &PrEdit) -> (String, serde_json::Value) {
+    let mut input = serde_json::json!({ "pullRequestId": edit.pr_id });
+    if let Some(title) = &edit.title {
+        input["title"] = serde_json::Value::String(title.clone());
+    }
+    if let Some(body) = &edit.body {
+        input["body"] = serde_json::Value::String(body.clone());
+    }
+    (
+        UPDATE_PR_MUTATION.to_string(),
+        serde_json::json!({ "input": input }),
+    )
+}
+
+/// Reads the answer of [`edit_pr_mutation`].
+pub(crate) fn parse_edited_pr(
+    body: &str,
+    pr_id: &str,
+) -> Result<Metered<EditedPullRequest>, GithubError> {
+    #[derive(Deserialize)]
+    struct Data {
+        answer: Option<Payload>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Payload {
+        pull_request: Option<Node>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Node {
+        id: String,
+        title: String,
+        body: String,
+        updated_at: String,
+    }
+    let data: Data = unwrap_gql(body)?;
+    let node = data
+        .answer
+        .and_then(|a| a.pull_request)
+        .ok_or_else(|| GithubError::Unexpected(format!("editing {pr_id} came back empty")))?;
+    Ok(Metered {
+        value: EditedPullRequest {
+            edited_pr_id: node.id,
+            title: node.title,
+            body: node.body,
+            updated_at: node.updated_at,
+        },
+        usage: Usage::graphql(MUTATION_POINTS),
+    })
+}
+
 fn parse_single_pr_mutation(body: &str) -> Result<Metered<RemotePullRequest>, GithubError> {
     #[derive(Deserialize)]
     struct Data {
@@ -1842,6 +1913,38 @@ fn parse_add_pr_comment(body: &str, pr_id: &str) -> Result<Metered<PrComment>, G
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pr_edit_sends_only_the_texts_it_changes_byte_for_byte() {
+        let (query, vars) = edit_pr_mutation(&PrEdit {
+            pr_id: "PR_1".into(),
+            title: Some("New".into()),
+            body: None,
+        });
+        assert!(query.contains("updatePullRequest"));
+        assert_eq!(
+            vars,
+            serde_json::json!({ "input": { "pullRequestId": "PR_1", "title": "New" } })
+        );
+        let typed = "a  \r\nb\t\r\n";
+        let (_, vars) = edit_pr_mutation(&PrEdit {
+            pr_id: "PR_1".into(),
+            title: None,
+            body: Some(typed.into()),
+        });
+        assert_eq!(vars["input"]["body"], typed);
+        assert!(vars["input"].get("title").is_none());
+    }
+
+    #[test]
+    fn a_pr_edit_answer_gives_both_texts_and_the_date() {
+        let answer = r#"{"data":{"answer":{"pullRequest":{"id":"PR_1","title":"T","body":"","updatedAt":"2026-12-17T10:00:00Z"}}}}"#;
+        let edited = parse_edited_pr(answer, "PR_1").unwrap().value;
+        assert_eq!(edited.edited_pr_id, "PR_1");
+        assert_eq!(edited.body, "");
+        assert_eq!(edited.updated_at, "2026-12-17T10:00:00Z");
+        assert!(parse_edited_pr(r#"{"data":{"answer":null}}"#, "PR_1").is_err());
+    }
+
     use super::*;
 
     fn probe(status: StatusCode, headers: &[(&'static str, &str)]) -> Answer {

@@ -91,6 +91,11 @@ describe("eslint.config.js integration", () => {
     assert.equal(ok.filter((m) => m.ruleId === "pard/detail-requests").length, 0, JSON.stringify(ok));
   });
 
+  it("blocks a GitHub body written as text and a Markdown import outside RichText on TSX screens", async () => {
+    const bad = await lint("src/screens/Example.tsx", 'import Markdown from "react-markdown";\nexport function Example({ c }) { return <p>{c.body}</p>; }\n');
+    assert.equal(bad.filter((m) => m.ruleId === "pard/rich-text").length, 2, JSON.stringify(bad));
+  });
+
   it("blocks words written straight into a pill on TSX screens", async () => {
     const bad = await lint("src/screens/Example.tsx", 'export function Example() { return <span className="pill">Tag only</span>; }\n');
     assert.ok(bad.some((m) => m.ruleId === "pard/pill-text"), JSON.stringify(bad));
@@ -108,6 +113,14 @@ describe("eslint.config.js integration", () => {
       'export function Example() { return <p><kbd className="key">Esc</kbd> back <kbd className="palette-key">D</kbd> run</p>; }\n',
     );
     assert.equal(ok.filter((m) => m.ruleId === "pard/key-chip").length, 0, JSON.stringify(ok));
+  });
+
+  it("keeps glyphs no bundled font holds out of screens, but not out of the shortcut registry", async () => {
+    const code = 'export const arrow = "main → head";\n';
+    const screen = await lint("src/screens/Example.tsx", code);
+    assert.ok(screen.some((m) => m.ruleId === "pard/no-unbundled-glyph"), JSON.stringify(screen));
+    const registry = await lint("src/shortcuts/example.ts", code);
+    assert.equal(registry.filter((m) => m.ruleId === "pard/no-unbundled-glyph").length, 0, JSON.stringify(registry));
   });
 
   it("enforces the scale tokens on any screen CSS file", async () => {
@@ -133,5 +146,13 @@ describe("eslint.config.js integration", () => {
     const rules = msgs.map((m) => m.ruleId);
     assert.ok(rules.includes("pard/mono-only-for-code"), JSON.stringify(msgs));
     assert.ok(rules.includes("pard/no-literal-type"), JSON.stringify(msgs));
+  });
+
+  it("keeps <textarea> to src/editor/, where users write Markdown", async () => {
+    const code = "export const A = () => <textarea />;\n";
+    const outside = await lint("src/screens/Example.tsx", code);
+    assert.ok(outside.some((m) => m.ruleId === "pard/markdown-editor"), JSON.stringify(outside));
+    const inside = await lint("src/editor/Example.tsx", code);
+    assert.equal(inside.filter((m) => m.ruleId === "pard/markdown-editor").length, 0, JSON.stringify(inside));
   });
 });

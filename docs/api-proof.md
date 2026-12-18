@@ -245,3 +245,16 @@ Proof: `cargo run -p engine --example pr_detail_timing` (`scripts/proof/pr_detai
 | the same, 23 PRs | 2 | 3.36 s |
 
 GitHub bills nested connections by the nodes they ask for, so a batch has a ceiling: one point up to 20 pull requests of `first: 50` reviews, `first: 50` comments, `first: 50` timeline items, `first: 100` files and `first: 50` check contexts, two points at 23. The time grows with the answer's size, so the warm-up reads ten at a time (`PR_DETAILS_PER_BATCH`): one point and about 1.5 s per batch, far from a user's click.
+
+## Pull request edit
+
+`updatePullRequest` through the adapter (`edit_pr`), and the issue-comment mutations on a pull request's conversation comments (a PR's comments are `IssueComment` nodes, so `editComment` and `deleteComment` write them unchanged). Script: `scripts/proof/pr_edit.rs` (`PARD_TOKEN=… PARD_TEST_PR=<n> cargo run -p engine --example pr_edit`), on a test pull request of `kuxyy/pard` only; it restores the title and body and checks them byte for byte.
+
+Offline (FakeGithub and the request builders): only the texts given are sent, the body goes as typed (CRLF, trailing spaces), and the answer carries title, body and `updatedAt`, so the confirmed write lands in the cache and is never read again.
+
+Live result (2026-12-18, throwaway draft PR #52 of `kuxyy/pard`, closed and its branch deleted afterwards; the owner approved it): all steps passed.
+
+- `edit_pr` with a body only costs 1 GraphQL point. The answer holds the title untouched, the body as typed (CRLF, trailing spaces and a tab kept, 217 bytes) and a new `updatedAt`; REST reads the same bytes back.
+- `edit_pr` with a title only leaves the body as it was.
+- A comment posted on the PR (`add_pr_comment`) is an `IssueComment`: `updateIssueComment` edits it (the answer names the PR as its issue, `issue_number` 52) and `deleteIssueComment` deletes it, with no change to the adapter.
+- The original title and body (163 bytes) were put back and read back byte for byte.

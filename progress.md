@@ -14,6 +14,10 @@ Milestones 1 to 4 and 6 are done. Milestones 5, 7 to 10 and 12 are implemented a
 
 One pull request from `kuxyy/better-icons`, both parts approved by the owner: icons from one family (Keyline) the size of their text, with a quieter sidebar, and release drafts that behave like e-mail drafts (saved as they are typed, listed until sent, one never over another). Waits for CI and the merge.
 
+## Also in progress
+
+One Markdown editor with live preview for every place the user writes (`kuxyy/w5-editor`, CodeMirror 6, ADR-0007 amended). PR body editing has no engine write yet: a follow-up.
+
 ## Next step
 
 The owner's checks below. Then [milestone 11](docs/roadmap/11-documents.md), or the first larger change the architecture review proposes: one open page at a time and one command palette for every page.

@@ -5,13 +5,14 @@ use serde::{Deserialize, Serialize};
 use crate::clock::Timestamp;
 use crate::db::{DbError, Storage};
 use crate::github::{
-    DeleteRefRequest, Github, GithubError, IssueCommentsQuery, MergePrRequest, NewPrReview,
+    DeleteRefRequest, Github, GithubError, IssueCommentsQuery, MergePrRequest, NewPrReview, PrEdit,
     RerunWorkflowCall,
 };
 use crate::model::RepoRef;
 use crate::prs::{MergeMethod, PrComment, PrState, RetryCheckTarget, ReviewEvent};
 use crate::replica::write_queue::{self, EntryState, Response};
 use crate::replica::{self, Changed};
+use crate::send::TextField;
 use crate::send::{ActionError, Flow, Mutation, Outcome, Sending, Sent};
 use crate::sync::budget::Budget;
 
@@ -49,6 +50,16 @@ pub(crate) struct SubmitPrReview {
 pub(crate) struct SetPrDraft {
     pub(crate) pr_id: String,
     pub(crate) is_draft: bool,
+}
+
+/// A new title or body for a pull request. `base` is the text shown when it was made: GitHub's
+/// copy must still be it when this is sent (architecture.md › Conflicts).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SetPrText {
+    pub(crate) pr_id: String,
+    pub(crate) field: TextField,
+    pub(crate) target: String,
+    pub(crate) base: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +216,73 @@ pub(crate) fn propose_draft(
         is_draft,
     });
     enqueue_pr_mutation(storage, &mutation, &pr.node_id)
+}
+
+/// Queues a change of a pull request's title, body or both, one entry per text that differs from
+/// what is shown (the cache's copy with the queue applied). Nothing differs: nothing is queued.
+/// Any state of the pull request may be edited, as on GitHub.
+pub(crate) fn propose_edit(
+    storage: &Storage,
+    pr_id: String,
+    title: Option<String>,
+    body: Option<String>,
+) -> Result<Changed, ActionError> {
+    if title.as_deref().is_some_and(|t| t.trim().is_empty()) {
+        return Err(ActionError::Invalid("A pull request needs a title.".into()));
+    }
+    let pr = load_pr(storage, &pr_id)?;
+    let (_, shown_body) = replica::prs::read_pr_text(&storage.cache_reader, &pr.node_id)?
+        .ok_or_else(|| ActionError::Invalid(format!("pull request {pr_id} not found")))?;
+    let entries = write_queue::entries(&storage.state)?;
+    let parsed = crate::replica::overlay::parse(&entries);
+    // The body as shown now: the cache's, with the edits still in the queue.
+    let mut shown_body = shown_body;
+    for (entry, mutation) in &parsed {
+        if let Mutation::SetPrText(text) = mutation
+            && text.pr_id == pr.node_id
+            && text.field == TextField::Body
+            && entry.state != EntryState::Rejected
+        {
+            shown_body.clone_from(&text.target);
+        }
+    }
+    let changes: Vec<Mutation> = [
+        (TextField::Title, title, pr.title.clone()),
+        (TextField::Body, body, shown_body),
+    ]
+    .into_iter()
+    .filter_map(|(field, target, shown)| {
+        let target = target?;
+        (target != shown).then(|| {
+            Mutation::SetPrText(SetPrText {
+                pr_id: pr.node_id.clone(),
+                field,
+                target,
+                base: shown,
+            })
+        })
+    })
+    .collect();
+    if changes.is_empty() {
+        return Ok(Changed::default());
+    }
+    // A new change replaces the refusal shown for the pull request's text.
+    for (entry, mutation) in &parsed {
+        if entry.state == EntryState::Rejected
+            && matches!(mutation, Mutation::SetPrText(t) if t.pr_id == pr.node_id)
+        {
+            write_queue::remove(&storage.state, entry.id)?;
+        }
+    }
+    let payloads = changes
+        .iter()
+        .map(crate::send::to_payload)
+        .collect::<Result<_, _>>()?;
+    write_queue::enqueue_all(&storage.state, payloads)?;
+    Ok(Changed {
+        pull_requests: vec![pr.node_id],
+        ..Changed::default()
+    })
 }
 
 pub(crate) fn propose_retry_check(
@@ -498,6 +576,51 @@ pub(crate) async fn send(
                         },
                         err,
                     )
+                }
+            }
+        }
+        Mutation::SetPrText(text) => {
+            sent.changed.pull_requests.push(text.pr_id.clone());
+            let mutation = Mutation::SetPrText(text.clone());
+            // Settled from the cache when it can be: GitHub already holds the text, or changed it
+            // since this edit was made.
+            if crate::send::settled_without_sending(storage, entry.id, &mutation)? {
+                return Ok(Flow::Next);
+            }
+            let edit = PrEdit {
+                pr_id: text.pr_id.clone(),
+                title: (text.field == TextField::Title).then(|| text.target.clone()),
+                body: (text.field == TextField::Body).then(|| text.target.clone()),
+            };
+            let answer = github.edit_pr(edit).await;
+            crate::send::after_write(github, budget, entry.now, sent);
+            match answer {
+                Ok(metered) => {
+                    crate::send::spend(budget, entry.now, sent, metered.usage);
+                    let response = Response::PrTextEdited {
+                        edited_pr: metered.value,
+                    };
+                    sent.changed.extend(response.changed());
+                    crate::send::forget_older_refusals(storage, entry.id, &mutation)?;
+                    write_queue::confirm(storage, entry.id, response)?;
+                    Ok(Flow::Next)
+                }
+                Err(err) => {
+                    let err = match err {
+                        GithubError::GatewayTimeout(m) => GithubError::Network(m),
+                        other => other,
+                    };
+                    match crate::send::classify_idempotent(&err, entry.now, entry.attempts) {
+                        Outcome::Retry {
+                            not_before,
+                            attempts,
+                        } => crate::send::retry(storage, sent, entry, err, not_before, attempts),
+                        // A refusal also hands its base to the later edits made on top of it.
+                        Outcome::Rejected(reason) => {
+                            crate::send::reject(storage, entry.id, &mutation, reason)?;
+                            Ok(Flow::Next)
+                        }
+                    }
                 }
             }
         }
@@ -841,6 +964,7 @@ pub(crate) fn is_summary_write(m: &Mutation) -> bool {
     matches!(
         m,
         Mutation::SetPrDraft(_)
+            | Mutation::SetPrText(_)
             | Mutation::MergePr(_)
             | Mutation::DeletePrBranch(_)
             | Mutation::RetryFailedCheck(_)

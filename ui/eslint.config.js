@@ -16,12 +16,15 @@ import { shortcutInTooltip } from "./eslint/shortcut-in-tooltip.js";
 import { noNativeTitle } from "./eslint/no-native-title.js";
 import { noNativeSelect } from "./eslint/no-native-select.js";
 import { detailRequests } from "./eslint/detail-requests.js";
+import { markdownEditor } from "./eslint/markdown-editor.js";
+import { richText } from "./eslint/rich-text.js";
 import { pillText } from "./eslint/pill-text.js";
 import { noLiteralType } from "./eslint/no-literal-type.js";
 import { noLiteralShape } from "./eslint/no-literal-shape.js";
 import { noLiteralMotion } from "./eslint/no-literal-motion.js";
 import { noLiteralSize } from "./eslint/no-literal-size.js";
 import { monoOnlyForCode } from "./eslint/mono-only-for-code.js";
+import { noUnbundledGlyph } from "./eslint/no-unbundled-glyph.js";
 
 const pard = {
   rules: {
@@ -39,12 +42,15 @@ const pard = {
     "no-native-title": noNativeTitle,
     "no-native-select": noNativeSelect,
     "detail-requests": detailRequests,
+    "markdown-editor": markdownEditor,
+    "rich-text": richText,
     "pill-text": pillText,
     "no-literal-type": noLiteralType,
     "no-literal-shape": noLiteralShape,
     "no-literal-motion": noLiteralMotion,
     "no-literal-size": noLiteralSize,
     "mono-only-for-code": monoOnlyForCode,
+    "no-unbundled-glyph": noUnbundledGlyph,
   },
 };
 
@@ -120,6 +126,14 @@ export default tseslint.config(
     plugins: { pard },
     rules: Object.fromEntries(SCALE_RULES.map((rule) => [rule, "error"])),
   },
+  // Design rule: text in the source uses only characters the bundled fonts hold. The shortcut
+  // registry names keys by their glyph (`←`, `↵`, `⌘`); KeyChips draws those as icons.
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/**/*.test.ts", "src/shortcuts/**"],
+    plugins: { pard },
+    rules: { "pard/no-unbundled-glyph": "error" },
+  },
   // Architecture rule 5 & offline tests: UI source and unit tests never call the network or Node I/O.
   {
     files: ["src/**/*.{ts,tsx}"],
@@ -180,9 +194,16 @@ export default tseslint.config(
       // Drop-downs are <Select>: the OS draws a native one's list, ignoring the theme.
       "pard/no-native-select": "error",
       "pard/pill-text": "error",
+      // GitHub bodies are Markdown: <RichText> is the one pipeline, and the only Markdown importer.
+      "pard/rich-text": "error",
       // One app shell: pages render inside <AppShell> (the rule names the full-window screens).
       "pard/one-shell": "error",
     },
+  },
+  {
+    files: ["src/**/*.tsx"],
+    ignores: ["src/editor/**"],
+    rules: { "pard/markdown-editor": "error" },
   },
   {
     files: ["src/**/*.tsx"],

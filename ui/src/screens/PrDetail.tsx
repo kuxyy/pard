@@ -5,15 +5,10 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import Markdown, { type Components } from "react-markdown";
-import rehypeRaw from "rehype-raw";
-import rehypeSanitize from "rehype-sanitize";
-import remarkGfm from "remark-gfm";
 import {
   commands,
   events,
@@ -22,8 +17,12 @@ import {
 } from "../ipc/bindings.ts";
 import { requestDetail } from "../detail/request.ts";
 import { problemText, useEvent } from "../ipc/use-event.ts";
+import { MarkdownEditor } from "../editor/index.ts";
+import { EditableBody, EditableTitle, EditBar, useInPlaceText, type EditAt } from "../editor/EditableText.tsx";
+import { ConfirmDelete, EditBox } from "./IssueComments.tsx";
+import { commentNote, isLocal } from "./comment-write.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
-import { BranchIcon, CheckMarkIcon, IssueStateIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
+import { BackArrowIcon, BranchIcon, CheckMarkIcon, IssueStateIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
 import type { PullRequest } from "../store/store.ts";
 import { isTyping } from "../shortcuts/go.ts";
 import { longDate } from "./issue-detail.ts";
@@ -57,6 +56,7 @@ import {
 import { formatStepDuration } from "./relative-time.ts";
 import { placeBox } from "./select-menu.ts";
 import { usePresence } from "./use-presence.ts";
+import { RichText } from "./RichText.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useFocusHints, useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
@@ -67,23 +67,6 @@ type Detail = PullRequestDetailView_Serialize;
 const DRAFT_SAVE_MS = 400;
 /** A PR shown while the list has the keys asks for its collections only once the focus rests on it. */
 const PREVIEW_DWELL_MS = 400;
-
-// The description's Markdown, set up as the issue detail's (IssueDetail.tsx): GitHub-flavoured,
-// raw HTML parsed then cut to GitHub's safe subset by rehype-sanitize's default schema, and links
-// that do not navigate the app's window.
-const PLUGINS = [remarkGfm];
-const HTML_PLUGINS = [rehypeRaw, rehypeSanitize];
-const COMPONENTS: Components = {
-  a: ({ href, children }) => (
-    <Tooltip label={href}>
-      {(trigger) => (
-        <a href={href} onClick={(e: MouseEvent) => e.preventDefault()} {...trigger}>
-          {children}
-        </a>
-      )}
-    </Tooltip>
-  ),
-};
 
 type Tab = "overview" | "files";
 
@@ -136,7 +119,38 @@ export function PrDetail({
   addReviewer = false,
   onAddingReviewer,
 }: Props) {
-  const { detail, error: loadError, reload } = usePrDetail(pr.node_id, active);
+  const { detail, error: loadError, reload, refresh } = usePrDetail(pr.node_id, active);
+  // The title and description edited where they are read, once the body is known.
+  const [editing, setEditing] = useState(false);
+  const [editAt, setEditAt] = useState<EditAt | null>(null);
+  // The description is in the list's snapshot, so it is known, and editable, on the first frame; a
+  // detail read whole replaces it.
+  const body = detail?.body ?? pr.body;
+  const startEdit = (at: EditAt | null) => {
+    if (!active) return;
+    setEditAt(at);
+    setEditing(true);
+  };
+  const text = useInPlaceText({
+    editing,
+    title: pr.title,
+    body,
+    problem: (title) => (title.trim() === "" ? "A pull request needs a title." : null),
+    changed: (title, edited) => title !== pr.title || edited !== body,
+    onSave: (title, edited) => {
+      setEditing(false);
+      main.current?.focus();
+      const changed = { title: title !== pr.title ? title : null, body: edited !== body ? edited : null };
+      if (changed.title === null && changed.body === null) return;
+      setProblem(null);
+      commands.editPr(pr.node_id, changed.title, changed.body).then(refresh, (e: unknown) => setProblem(problemText(e)));
+    },
+    onCancel: () => {
+      setEditing(false);
+      main.current?.focus();
+    },
+    at: editAt,
+  });
   const main = useRef<HTMLDivElement>(null);
   const checksSection = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<Tab>("overview");
@@ -314,13 +328,14 @@ export function PrDetail({
   useHints(
     "over",
     active
-      ? [hint("comment", "pr.comment"), hint("review", "pr.review"), hint("merge", "pr.merge"), hint("back", "pr.back")]
+      ? [hint("comment", "pr.comment"), hint("edit", "pr.edit"), hint("review", "pr.review"), hint("merge", "pr.merge"), hint("back", "pr.back")]
       : [],
   );
   const onKey = (e: KeyboardEvent) => {
     if (!active || keysOff || confirming || popover?.open || isTyping(e.target)) return;
     if (pressed(e, "pr.back")) onBack();
     else if (pressed(e, "pr.comment")) setBox("comment");
+    else if (pressed(e, "pr.edit")) startEdit(null);
     else if (pressed(e, "pr.review")) setBox("review");
     else if (pressed(e, "pr.draft")) toggleDraft();
     else if (pressed(e, "pr.retry")) retry();
@@ -446,7 +461,13 @@ export function PrDetail({
           )}
           {pr.state === "merged" && deleteWhy === null && (
             <button type="button" className="button secondary danger" ref={deleteButton} onClick={deleteBranch}>
-              Delete branch {pr.head_ref_name}
+              <Tooltip label={`Delete branch ${pr.head_ref_name}`} truncated>
+                {(trigger) => (
+                  <span className="pr-action-text" {...trigger}>
+                    Delete branch {pr.head_ref_name}
+                  </span>
+                )}
+              </Tooltip>
             </button>
           )}
           {pr.state === "merged" && deleteWhy !== null && <span className="secondary pr-note">{deleteWhy}</span>}
@@ -501,13 +522,25 @@ export function PrDetail({
           </section>
         ) : (
           <div className="pr-overview">
-            <h1 className="detail-title">{pr.title}</h1>
+            <EditableTitle
+              value={text.title}
+              editing={editing}
+              onChange={text.setTitle}
+              onEdit={!active ? undefined : () => startEdit("title")}
+              onSubmit={text.save}
+              onCancel={text.leave}
+              onNext={() => text.bodyRef.current?.focus(0)}
+              label="Title"
+              inputRef={text.titleRef}
+            />
             <p className="pr-byline">
               <Avatar assignee={pr.author} size={16} />
               <span className="pr-author-login">{pr.author.login}</span>
               <span className="branch secondary pr-branches">
                 <BranchIcon />
-                {pr.base_ref_name} ← {pr.head_ref_name}
+                {pr.base_ref_name}
+                <BackArrowIcon size={12} />
+                {pr.head_ref_name}
               </span>
             </p>
 
@@ -602,23 +635,32 @@ export function PrDetail({
               </div>
             )}
 
-            <div className="markdown pr-body" aria-label="Description">
-              {detail === null && loadError !== null ? (
+            {detail === null && loadError !== null ? (
+              <div className="pr-body" aria-label="Description">
                 <p className="problem" role="alert">
                   Could not read the pull request: {loadError}{" "}
                   <button type="button" className="button tertiary" onClick={reload}>
                     Try again
                   </button>
                 </p>
-              ) : (detail?.body ?? pr.body).trim() === "" ? (
+              </div>
+            ) : (
+              <EditableBody
+                value={text.body}
+                editing={editing}
+                onChange={text.setBody}
+                onEdit={active ? startEdit : undefined}
+                onSubmit={text.save}
+                onCancel={text.leave}
+                label="Description"
+                placeholder="Add description…"
                 // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
-                <p className="secondary">{detail === null ? "Reading the description…" : "No description."}</p>
-              ) : (
-                <Markdown remarkPlugins={PLUGINS} rehypePlugins={HTML_PLUGINS} components={COMPONENTS}>
-                  {detail?.body ?? pr.body}
-                </Markdown>
-              )}
-            </div>
+                empty={<p className="secondary">No description.</p>}
+                cursor={typeof editAt === "number" ? editAt : undefined}
+                editorRef={text.bodyRef}
+              />
+            )}
+            {editing && <EditBar edit={text} saveText="Save" discardText="Discard your changes?" />}
 
             <section className="pr-section" aria-label="Checks" ref={checksSection} tabIndex={-1}>
               <h2 className="detail-section-heading">
@@ -653,7 +695,7 @@ export function PrDetail({
                       </span>
                     )}
                     {r.write?.state === "Pending" && <span className="write-note inline">Sending…</span>}
-                    {r.body.trim() !== "" && <p className="review-body">{r.body}</p>}
+                    {r.body.trim() !== "" && <RichText className="review-body">{r.body}</RichText>}
                   </li>
                 ))}
               </ul>
@@ -690,14 +732,7 @@ export function PrDetail({
               </h2>
               <ol className="comment-list">
                 {(detail?.comments ?? []).map((c) => (
-                  <li key={c.node_id} className="comment">
-                    <p className="comment-head">
-                      <span className="comment-author">{c.author_login}</span>{" "}
-                      <span className="secondary">{longDate(c.created_at)}</span>
-                      {c.write !== null && <span className="write-note inline"> {c.write.state}</span>}
-                    </p>
-                    <p className="comment-text pr-comment-text">{c.body}</p>
-                  </li>
+                  <PrCommentItem key={c.node_id} comment={c} own={viewer !== null && c.author_login === viewer && !isLocal(c)} onChanged={refresh} />
                 ))}
               </ol>
               {(detail?.timeline.length ?? 0) > 0 && (
@@ -726,7 +761,7 @@ export function PrDetail({
               ) : (
                 <Tooltip label="Comment" keys={chips("pr.comment")}>
                   {(trigger) => (
-                    <button type="button" className="button secondary" onClick={() => setBox("comment")} aria-keyshortcuts={ariaKeys("pr.comment")} {...trigger}>
+                    <button type="button" className="button secondary pr-comment-open" onClick={() => setBox("comment")} aria-keyshortcuts={ariaKeys("pr.comment")} {...trigger}>
                       Comment
                     </button>
                   )}
@@ -1135,6 +1170,61 @@ export function CheckRow({ check, highlighted = false }: { check: Check; highlig
 
 const isViewer = (login: string, viewer: string | null) => viewer !== null && login.toLowerCase() === viewer.toLowerCase();
 
+/** One comment of a pull request; the viewer's own can be edited and deleted, as an issue's are. */
+function PrCommentItem({ comment: c, own, onChanged }: { comment: Detail["comments"][number]; own: boolean; onChanged: () => void }) {
+  const [mode, setMode] = useState<"view" | "edit" | "confirm">("view");
+  const [problem, setProblem] = useState<string | null>(null);
+  const note = commentNote(c.write);
+  const back = () => setMode("view");
+  const run = (send: () => Promise<boolean>) => {
+    back();
+    setProblem(null);
+    send().then(onChanged, (e: unknown) => setProblem(problemText(e)));
+  };
+  return (
+    <li className="comment" aria-label={`Comment by ${c.author_login}`}>
+      <p className="comment-head">
+        <span className="comment-author">{c.author_login}</span>{" "}
+        <span className="secondary">{longDate(c.created_at)}</span>
+        {c.write !== null && <span className="write-note inline"> {c.write?.state}</span>}
+        {own && mode === "view" && (
+          <span className="comment-actions">
+            <button type="button" className="comment-action" data-command="Edit comment" data-preview={c.body.slice(0, 64)} onClick={() => setMode("edit")}>
+              Edit
+            </button>
+            <button type="button" className="comment-action" data-command="Delete comment" data-preview={c.body.slice(0, 64)} onClick={() => setMode("confirm")}>
+              Delete
+            </button>
+          </span>
+        )}
+      </p>
+      {mode === "edit" ? (
+        <EditBox
+          initial={c.body}
+          onSave={(body) => {
+            if (body.trim() === "" || body === c.body) back();
+            else run(() => commands.editComment(c.node_id, body));
+          }}
+          onCancel={back}
+        />
+      ) : (
+        <RichText className="comment-body pr-comment-text">{c.body}</RichText>
+      )}
+      {mode === "confirm" && <ConfirmDelete onDelete={() => run(() => commands.deleteComment(c.node_id))} onCancel={back} />}
+      {note !== null && note.kind === "refused" && (
+        <p className="comment-note refused" role="alert">
+          {note.text}
+        </p>
+      )}
+      {problem !== null && (
+        <p className="comment-note refused" role="alert">
+          {problem}
+        </p>
+      )}
+    </li>
+  );
+}
+
 /** The detail's comments, as a sent comment is followed. */
 function commentItems(detail: Detail | null, viewer: string | null): WriteItem[] {
   return (detail?.comments ?? []).map((c) => ({ node_id: c.node_id, body: c.body, own: isViewer(c.author_login, viewer), write: c.write }));
@@ -1195,7 +1285,7 @@ function ConfirmMerge({ text, onConfirm, onCancel }: { text: string; onConfirm: 
  * (a preview), it asks only once the PR stays shown `PREVIEW_DWELL_MS`, so walking the list does
  * not queue reads for every row passed.
  */
-function usePrDetail(prId: string, eager: boolean): { detail: Detail | null; error: string | null; reload: () => void } {
+function usePrDetail(prId: string, eager: boolean): { detail: Detail | null; error: string | null; reload: () => void; refresh: () => void } {
   const [state, setState] = useState<{ prId: string; detail: Detail | null; error: string | null; loaded: boolean }>({
     prId,
     detail: null,
@@ -1261,7 +1351,7 @@ function usePrDetail(prId: string, eager: boolean): { detail: Detail | null; err
     load();
     request(true);
   }, [prId, load, request]);
-  return { detail, error: mine ? state.error : null, reload };
+  return { detail, error: mine ? state.error : null, reload, refresh: load };
 }
 
 /**
@@ -1324,8 +1414,6 @@ function CommentBox({
 }) {
   const { text, setText, change, flush } = useDraft(prId, commands.prCommentDraft, commands.setPrCommentDraft, restored);
   const [problem, setProblem] = useState<string | null>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => input.current?.focus(), []);
   const send = () => {
     const body = text;
     if (body.trim() === "") return;
@@ -1346,25 +1434,19 @@ function CommentBox({
     <div className="comment-box pr-compose-box">
       {restored !== null && <p className="secondary pr-note">GitHub refused your comment. Edit it and send it again.</p>}
       <div className="comment-compose">
-        <textarea
-          ref={input}
-          className="comment-input"
-          aria-label="Comment"
+        <MarkdownEditor
+          variant="comment"
+          label="Comment"
           placeholder="Leave a comment..."
           value={text}
-          onChange={(e) => change(e.target.value)}
-          {...hints}
-          onKeyDown={(e) => {
-            if (pressed(e, "box.post")) {
-              e.preventDefault();
-              send();
-            } else if (pressed(e, "box.leave")) {
-              e.preventDefault();
-              e.stopPropagation();
-              void flush(text).catch(() => {});
-              onDone();
-            }
+          onChange={change}
+          hints={hints}
+          onSubmit={send}
+          onCancel={() => {
+            void flush(text).catch(() => {});
+            onDone();
           }}
+          autoFocus
         />
         <div className="comment-compose-foot">
           <button type="button" className="button secondary" disabled={text.trim() === ""} onClick={send}>
@@ -1400,8 +1482,6 @@ function ReviewBox({
 }) {
   const { text, change, flush } = useDraft(pr.node_id, commands.prReviewDraft, commands.setPrReviewDraft);
   const [problem, setProblem] = useState<string | null>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => input.current?.focus(), []);
   const send = (event: ReviewEventView) => {
     const why = reviewProblem(pr, viewer, event, text);
     if (why !== null) {
@@ -1433,26 +1513,30 @@ function ReviewBox({
     <div className="comment-box pr-compose-box review-box" role="group" aria-label="Review">
       {refused && <p className="secondary pr-note">Your review was refused. Edit it and send it again.</p>}
       <div className="comment-compose">
-        <textarea
-          ref={input}
-          className="comment-input"
-          aria-label="Review text"
-          placeholder={`Review of ${shortOid(pr.head_oid)}`}
-          value={text}
-          onChange={(e) => change(e.target.value)}
-          {...hints}
+        <div
           onKeyDown={(e) => {
-            if (pressed(e, "review.approve", "review.requestChanges")) {
-              e.preventDefault();
-              send(pressed(e, "review.requestChanges") ? "RequestChanges" : "Approve");
-            } else if (pressed(e, "box.leave")) {
-              e.preventDefault();
-              e.stopPropagation();
+            // Ctrl/Cmd+Enter approves in the editor; this is the other review key, which it leaves alone.
+            if (!pressed(e, "review.requestChanges")) return;
+            e.preventDefault();
+            send("RequestChanges");
+          }}
+        >
+          <MarkdownEditor
+            variant="comment"
+            label="Review text"
+            placeholder={`Review of ${shortOid(pr.head_oid)}`}
+            value={text}
+            onChange={change}
+            hints={hints}
+            submitKey="review.approve"
+            onSubmit={() => send("Approve")}
+            onCancel={() => {
               void flush(text).catch(() => {});
               onDone();
-            }
-          }}
-        />
+            }}
+            autoFocus
+          />
+        </div>
         <div className="comment-compose-foot review-actions">
           <button type="button" className="button secondary" onClick={() => send("RequestChanges")}>
             Request changes

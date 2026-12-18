@@ -18,7 +18,7 @@ use super::{
 };
 use super::{
     DeleteRefRequest, MergePrRequest, NewPrReview, PrDetailAll, PrDetailAllQuery,
-    PrDetailCollectionPage, PrDetailQuery, PrDetailsBatch, PrHeadChecks, PullRequestsPage,
+    PrDetailCollectionPage, PrDetailQuery, PrDetailsBatch, PrEdit, PrHeadChecks, PullRequestsPage,
     PullRequestsQuery, SubmittedPrReview,
 };
 use crate::clock::Clock;
@@ -1316,15 +1316,24 @@ impl Github for FakeGithub {
             let mut state = self.lock();
             let (usage, lost) = state.begin_comment_write("update_comment")?;
             let now = state.now()?;
+            // A pull request's conversation comments are issue comments on GitHub: one call
+            // edits either kind.
             let comment = state
                 .repos
                 .values_mut()
-                .find_map(|r| r.comments.get_mut(&edit.comment_id))
+                .find_map(|r| {
+                    r.comments
+                        .get_mut(&edit.comment_id)
+                        .or_else(|| r.pull_request_comments.get_mut(&edit.comment_id))
+                })
                 .ok_or_else(|| GithubError::NotFound(edit.comment_id.clone()))?;
             comment.body = edit.body;
             // Like GitHub's: a comment's issue keeps its `updatedAt` on an edit.
-            comment.updated_at = now;
+            comment.updated_at.clone_from(&now);
             let comment = comment.clone();
+            state
+                .prs
+                .edit_comment(&comment.node_id, &comment.body, &now);
             if lost {
                 return Err(GithubError::NoAnswer("timed out".into()));
             }
@@ -1346,15 +1355,21 @@ impl Github for FakeGithub {
             let repo = state
                 .repos
                 .values_mut()
-                .find(|r| r.comments.contains_key(&comment_id))
+                .find(|r| {
+                    r.comments.contains_key(&comment_id)
+                        || r.pull_request_comments.contains_key(&comment_id)
+                })
                 .ok_or_else(|| GithubError::NotFound(comment_id.clone()))?;
-            let Some(gone) = repo.comments.remove(&comment_id) else {
-                return Err(GithubError::NotFound(comment_id));
-            };
+            let gone = repo
+                .comments
+                .remove(&comment_id)
+                .or_else(|| repo.pull_request_comments.remove(&comment_id))
+                .ok_or_else(|| GithubError::NotFound(comment_id.clone()))?;
             // A delete moves the issue's `updatedAt` (api-proof.md › Issue writes).
             if let Some(issue) = repo.issues.get_mut(&gone.issue_number) {
                 issue.updated_at = now;
             }
+            state.prs.delete_comment(&comment_id);
             if lost {
                 return Err(GithubError::NoAnswer("timed out".into()));
             }
@@ -1865,6 +1880,19 @@ impl Github for FakeGithub {
             let mut s = self.lock();
             let now = s.begin_write("submit_pr_review")?;
             let res = s.prs.submit_pr_review(review, &viewer, now)?;
+            s.answer(res.value)
+        })
+    }
+
+    fn edit_pr(
+        &self,
+        edit: PrEdit,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::EditedPullRequest>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            let mut s = self.lock();
+            let now = s.begin_write("edit_pr")?;
+            let res = s.prs.edit_pr(edit, now)?;
             s.answer(res.value)
         })
     }

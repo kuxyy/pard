@@ -1327,6 +1327,7 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             prs::post_pr_comment,
             prs::submit_pr_review,
             prs::set_pr_draft,
+            prs::edit_pr,
             prs::retry_failed_check,
             prs::merge_pr,
             prs::delete_pr_branch,

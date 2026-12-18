@@ -25,6 +25,24 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+/*
+ * Form controls do not inherit type from their parent: the browser gives each its own system face
+ * (`-webkit-small-control`, 13.3 px, no tracking). One reset hands them the page's, so a control
+ * with no type of its own can never paint in a fallback face (e2e/fonts.spec.ts).
+ */
+button,
+input,
+textarea,
+select,
+optgroup {
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  font-optical-sizing: inherit;
+}
+
 /* Page titles (docs/design.md › Typography). */
 .title2 {
   margin: 0;
@@ -78,6 +96,16 @@ body {
 
 .secondary {
   color: var(--text-secondary);
+}
+
+/* Words for assistive technology only, beside something drawn (a key's icon, a status mark). */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .problem {
@@ -946,6 +974,45 @@ input.checkbox:focus-visible {
   letter-spacing: var(--type-title-tracking);
 }
 
+.detail-title.editable,
+.description-editable {
+  cursor: text;
+}
+
+/* The title while it is edited: the same line, with no box. */
+.detail-title-input {
+  display: block;
+  box-sizing: content-box;
+  width: 100%;
+  height: var(--type-title-line);
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-ui);
+  font-size: var(--type-title-size);
+  font-weight: var(--type-title-weight);
+  letter-spacing: var(--type-title-tracking);
+}
+
+.detail-title-input::placeholder {
+  color: var(--text-faint);
+}
+
+.detail-title-input:focus-visible {
+  outline: none;
+}
+
+/* The title, status row and description of text edited in place: a form only for what reads the page. */
+.in-place {
+  display: contents;
+}
+
+/* Save and Cancel under text edited in place: quiet, in the tertiary tone. */
+.in-place-actions {
+  margin: 0 0 16px;
+}
+
 .detail-meta {
   display: flex;
   align-items: center;
@@ -1260,6 +1327,7 @@ input.checkbox:focus-visible {
 }
 
 .markdown pre {
+  max-width: 100%;
   overflow-x: auto;
   padding: 12px 14px;
   border: 1px solid var(--border-subtle);
@@ -1282,6 +1350,9 @@ input.checkbox:focus-visible {
 }
 
 .markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   font-size: var(--type-ui-multiline-size);
   line-height: var(--type-ui-multiline-line);
@@ -1306,18 +1377,19 @@ input.checkbox:focus-visible {
 
 .markdown img {
   max-width: 100%;
+  height: auto;
 }
 
 /* Raw HTML: collapsible blocks and keys. */
 .markdown details {
   margin: 0 0 16px;
-  padding: 8px 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-code);
-  background: var(--bg-elevated);
 }
 
 .markdown summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
   border-radius: var(--radius-key);
   color: var(--text-secondary);
   font-weight: var(--weight-medium);
@@ -1329,17 +1401,87 @@ input.checkbox:focus-visible {
   color: var(--text-primary);
 }
 
+.markdown summary::-webkit-details-marker {
+  display: none;
+}
+
+.markdown summary > .summary-open,
+.markdown details[open] > summary > .summary-closed {
+  display: none;
+}
+
+.markdown details[open] > summary > .summary-open {
+  display: inline-block;
+}
+
+.markdown summary > .summary-closed,
+.markdown summary > .summary-open {
+  flex: none;
+  color: var(--text-muted);
+}
+
 .markdown details[open] > summary {
   margin-bottom: 8px;
+}
+
+/* The content of a disclosure sits under the words of its summary, not under the chevron. */
+.markdown details > :not(summary) {
+  margin-left: 20px;
 }
 
 .markdown details > :last-child {
   margin-bottom: 0;
 }
 
-/* Inline code sits on the panel color, so inside a block it takes the hover one. */
-.markdown details :not(pre) > code {
-  background: var(--bg-hover);
+/* Code colors (docs/design.md › Themes): highlight.js classes onto the `syntax/*` tokens. */
+.markdown .hljs-keyword,
+.markdown .hljs-selector-tag,
+.markdown .hljs-literal,
+.markdown .hljs-built_in,
+.markdown .hljs-meta {
+  color: var(--syntax-keyword);
+}
+
+.markdown .hljs-string,
+.markdown .hljs-regexp,
+.markdown .hljs-addition,
+.markdown .hljs-symbol {
+  color: var(--syntax-string);
+}
+
+.markdown .hljs-number,
+.markdown .hljs-attr,
+.markdown .hljs-attribute,
+.markdown .hljs-variable,
+.markdown .hljs-template-variable {
+  color: var(--syntax-number);
+}
+
+.markdown .hljs-title,
+.markdown .hljs-function,
+.markdown .hljs-section,
+.markdown .hljs-selector-id,
+.markdown .hljs-selector-class {
+  color: var(--syntax-function);
+}
+
+.markdown .hljs-type,
+.markdown .hljs-class,
+.markdown .hljs-name,
+.markdown .hljs-tag,
+.markdown .hljs-params {
+  color: var(--syntax-type);
+}
+
+.markdown .hljs-comment,
+.markdown .hljs-quote,
+.markdown .hljs-deletion {
+  color: var(--syntax-comment);
+}
+
+.markdown .hljs-comment,
+.markdown .hljs-quote {
+  font-style: italic;
 }
 
 .markdown kbd {
@@ -1361,6 +1503,27 @@ input.checkbox:focus-visible {
   padding: 52px 16px 32px 0;
   font-size: var(--type-ui-size);
   line-height: var(--type-ui-line);
+}
+
+/*
+ * Narrow windows (the design's 960 px): the fields go under the description and the issue scrolls
+ * as one page, since a 280 px column beside it would leave the description a sliver.
+ */
+@media (max-width: 960px) {
+  .issue-detail {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .issue-detail .detail-main {
+    overflow: visible;
+    padding-right: 0;
+  }
+
+  .issue-detail .detail-side {
+    overflow: visible;
+    padding: 0 0 32px;
+  }
 }
 
 .side-group {
@@ -1811,8 +1974,7 @@ input.checkbox:focus-visible {
   gap: 12px;
 }
 
-.editor-title,
-.editor-body {
+.editor-title {
   box-sizing: border-box;
   width: 100%;
   border: 1px solid var(--border-default);
@@ -1831,21 +1993,12 @@ input.checkbox:focus-visible {
   letter-spacing: var(--type-title-tracking);
 }
 
-.editor-body {
-  min-height: 280px;
-  padding: 10px 12px;
-  font-size: var(--type-body-size);
-  line-height: var(--type-body-line);
-}
-
-.editor-title::placeholder,
-.editor-body::placeholder {
+.editor-title::placeholder {
   color: var(--text-faint);
 }
 
 /* The one focus ring, drawn over the field's own border. */
-.editor-title:focus-visible,
-.editor-body:focus-visible {
+.editor-title:focus-visible {
   outline-offset: -1px;
 }
 
@@ -1915,7 +2068,7 @@ input.checkbox:focus-visible {
 }
 
 .new-issue .editor-title,
-.new-issue .editor-body {
+.new-issue .md-editor-body {
   border: none;
   background: transparent;
   padding-left: 0;
@@ -1923,8 +2076,7 @@ input.checkbox:focus-visible {
 }
 
 /* The dialog's borderless fields show the caret, not a ring. */
-.new-issue .editor-title:focus-visible,
-.new-issue .editor-body:focus-visible {
+.new-issue .editor-title:focus-visible {
   outline: none;
 }
 
@@ -1934,11 +2086,14 @@ input.checkbox:focus-visible {
   line-height: var(--type-section-line);
 }
 
-.new-issue .editor-body {
-  min-height: 110px;
+.new-issue .md-editor-body .cm-scroller {
   font-size: var(--type-ui-multiline-size);
   line-height: var(--type-ui-multiline-line);
-  padding-top: 0;
+}
+
+.new-issue .md-editor-body .cm-content {
+  min-height: 110px;
+  padding: 0;
 }
 
 .new-issue-chips {

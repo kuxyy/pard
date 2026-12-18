@@ -109,3 +109,15 @@ test("a stale detail shows at once and is revalidated with one read of everythin
   expect(call?.args).toEqual({ prId: "PR_6", force: false });
   expect(await calls(page, "request_pr_detail")).toHaveLength(0);
 });
+
+test("the description edits in place on the first frame, from the list's body, before any detail is read", async ({ page }) => {
+  const pr = prView(6);
+  await open(page, pr, { pr_detail: deferred("pr_detail"), edit_pr: true });
+  const region = page.getByRole("region", { name: "Pull request kuxyy/pard#6" });
+  await page.keyboard.press("e");
+  await expect(region.getByRole("textbox", { name: "Title" })).toBeFocused();
+  await region.getByLabel("Description").click();
+  const body = region.getByRole("textbox", { name: "Description" });
+  await expect(body).toContainText("Adds the instant detail.");
+  await page.keyboard.press("Escape");
+});

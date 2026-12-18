@@ -165,6 +165,7 @@ mod tests {
                 issue_number: 1,
                 body: body.into(),
                 base: "Before".into(),
+                pr_id: None,
             })
         };
         let delete = |id: &str| {
@@ -172,6 +173,7 @@ mod tests {
                 comment_id: id.into(),
                 repo: RepoRef::new("kuxyy", "pard"),
                 issue_number: 1,
+                pr_id: None,
             })
         };
         let parsed = vec![

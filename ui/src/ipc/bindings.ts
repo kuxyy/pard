@@ -228,6 +228,11 @@ export const commands = {
 	postPrComment: (prId: string, localId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("post_pr_comment", { prId, localId, body }, options),
 	submitPrReview: (prId: string, localId: string, headOid: string, event: ReviewEventView, body: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("submit_pr_review", { prId, localId, headOid, event, body }, options),
 	setPrDraft: (prId: string, isDraft: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_pr_draft", { prId, isDraft }, options),
+	/**
+	 * Changes a pull request's title, body or both (`null` leaves one as it is). Like
+	 * `set_pr_draft`: never waits on GitHub, and answers whether a change was queued.
+	 */
+	editPr: (prId: string, title: string | null, body: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("edit_pr", { prId, title, body }, options),
 	retryFailedCheck: (prId: string, headOid: string, target: RetryCheckTargetView, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("retry_failed_check", { prId, headOid, target }, options),
 	mergePr: (prId: string, expectedHeadOid: string, method: MergeMethodView | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("merge_pr", { prId, expectedHeadOid, method }, options),
 	deletePrBranch: (prId: string, headRepo: string, headRefId: string, headRefName: string, expectedHeadOid: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_pr_branch", { prId, headRepo, headRefId, headRefName, expectedHeadOid }, options),

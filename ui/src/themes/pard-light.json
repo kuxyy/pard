@@ -40,6 +40,12 @@
     "check/running": "#2688E3",
     "check/skipped": "#5B5B5D",
     "check/queued": "#A18100",
-    "pr/merged": "#5D6BD2"
+    "pr/merged": "#5D6BD2",
+    "syntax/keyword": "#5563C9",
+    "syntax/string": "#007E2B",
+    "syntax/number": "#C43E00",
+    "syntax/function": "#006FC0",
+    "syntax/type": "#856A00",
+    "syntax/comment": "#5B5B5D"
   }
 }

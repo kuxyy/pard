@@ -8,8 +8,10 @@ import {
   type ReleaseNotesStateView_Serialize,
 } from "../ipc/bindings.ts";
 import { problemText, useEvent } from "../ipc/use-event.ts";
+import { MarkdownEditor } from "../editor/index.ts";
 import { isTyping } from "../shortcuts/go.ts";
 import { Select } from "./Select.tsx";
+import { ForwardArrowIcon } from "../icons/GitHubIcons.tsx";
 import {
   milestonesOfRepo,
   releasesOfRepo,
@@ -44,6 +46,7 @@ import {
   type ReleaseListRow,
   type ReleaseTarget,
 } from "./releases.ts";
+import { RichText } from "./RichText.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useReleaseDrafts } from "./use-release-drafts.ts";
 import { chips, pressed } from "../shortcuts/registry.ts";
@@ -854,13 +857,12 @@ export function Releases({ repos, store, focus = null, keysOff, onDialog }: Prop
               </div>
 
               <div className="release-field">
-                <label htmlFor="release-body-input">Release notes (Markdown)</label>
-                <textarea
-                  id="release-body-input"
-                  className="release-textarea"
+                <label>Release notes (Markdown)</label>
+                <MarkdownEditor
+                  label="Release notes (Markdown)"
                   value={form.body}
                   placeholder="Write release notes or generate them from GitHub…"
-                  onChange={(e) => updateForm({ body: e.target.value })}
+                  onChange={(body) => updateForm({ body })}
                 />
               </div>
 
@@ -905,7 +907,7 @@ export function Releases({ repos, store, focus = null, keysOff, onDialog }: Prop
                       <div className="release-row-meta">
                         Proposed title: <strong>{notesState.notes.name}</strong>
                       </div>
-                      <pre>{notesState.notes.body}</pre>
+                      <RichText className="release-body">{notesState.notes.body}</RichText>
                     </>
                   )}
                 </div>
@@ -924,11 +926,13 @@ export function Releases({ repos, store, focus = null, keysOff, onDialog }: Prop
                         )}
                       </Tooltip>
                       <div>{remoteEdit.remote_name}</div>
+                      {/* eslint-disable-next-line pard/rich-text -- the conflict shows both versions as the exact source, so the difference is visible */}
                       <pre className="release-text">{remoteEdit.remote_body}</pre>
                     </div>
                     <div>
                       <div className="release-row-meta">Your local version</div>
                       <div>{remoteEdit.local_name}</div>
+                      {/* eslint-disable-next-line pard/rich-text -- the exact source of both versions, as above */}
                       <pre className="release-text">{remoteEdit.local_body}</pre>
                     </div>
                   </div>
@@ -1039,7 +1043,9 @@ export function Releases({ repos, store, focus = null, keysOff, onDialog }: Prop
                       {formError}
                     </div>
                   )}
-                  {selectedRow.draft.body && <pre className="release-text">{selectedRow.draft.body}</pre>}
+                  {selectedRow.draft.body && (
+                    <RichText className="release-body">{selectedRow.draft.body}</RichText>
+                  )}
                 </>
               ) : selectedRow.kind === "release" ? (
                 <>
@@ -1117,7 +1123,9 @@ export function Releases({ repos, store, focus = null, keysOff, onDialog }: Prop
                       {formError}
                     </div>
                   )}
-                  {selectedRow.release.body && <pre className="release-text">{selectedRow.release.body}</pre>}
+                  {selectedRow.release.body && (
+                    <RichText className="release-body">{selectedRow.release.body}</RichText>
+                  )}
                 </>
               ) : (
                 <div className="release-actions-row">
@@ -1157,7 +1165,7 @@ export function Releases({ repos, store, focus = null, keysOff, onDialog }: Prop
                     {targetInfo.baseTag ?? "Repository root (first release)"}
                   </strong>
                 </span>
-                <span>→</span>
+                <ForwardArrowIcon />
                 <span>
                   Target: <strong className="branch">{targetInfo.targetRef}</strong>
                   {targetInfo.targetOid ? ` (${targetInfo.targetOid.slice(0, 7)})` : ""}

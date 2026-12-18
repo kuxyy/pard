@@ -310,6 +310,15 @@ pub struct IssueEdit {
     pub body: Option<String>,
 }
 
+/// Changes a pull request's title, body or both: GraphQL `updatePullRequest`. `None` leaves a
+/// field as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrEdit {
+    pub pr_id: String,
+    pub title: Option<String>,
+    pub body: Option<String>,
+}
+
 /// Adds or removes labels on an issue without touching its other labels: GraphQL
 /// `addLabelsToLabelable` or `removeLabelsFromLabelable`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -916,6 +925,13 @@ pub trait Github: Send + Sync {
         pr_id: String,
         is_draft: bool,
     ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>>;
+
+    /// Changes a pull request's title or body and answers both as GitHub holds them now.
+    /// [`MUTATION_POINTS`] GraphQL points.
+    fn edit_pr(
+        &self,
+        edit: PrEdit,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::EditedPullRequest>, GithubError>>;
 
     /// Requests a re-run of a supported check suite (`POST /repos/{o}/{r}/check-suites/{id}/rerequest`).
     fn rerequest_check_suite(

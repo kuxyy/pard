@@ -221,6 +221,37 @@ async fn a_pr_with_a_write_in_flight_is_left_alone_by_the_warm_up() {
     );
 }
 
+/// ADR-0005 for the in-place edit: a title or description typed in pard is on screen at once and
+/// the warm-up, reading what GitHub still has, must not put the old text back while the edit goes.
+#[tokio::test]
+async fn an_edit_in_flight_is_never_overwritten_by_the_warm_up() {
+    let (engine, github, clock, _dir) = setup().await;
+    put_prs(&github, 2);
+    engine.advance(Attention::Focused).await;
+    clock.advance(10 * 60 * 1000);
+    // PR 2 moves on GitHub so it is due, and GitHub is unreachable: the edit stays queued.
+    github.put_pr(make_pr(2, "ana", "2026-12-12T12:00:00Z"));
+    github.fail_next_writes(vec![
+        engine::github::GithubError::Network("offline".into());
+        20
+    ]);
+    engine
+        .execute(Action::EditPr {
+            pr_id: "PR_2".into(),
+            title: None,
+            body: Some("My new description".into()),
+        })
+        .unwrap();
+    warm_everything(&engine, &clock).await;
+    let detail = engine.pr_detail("PR_2").await.unwrap().unwrap();
+    assert!(!detail.fresh, "PR 2 waits for its edit");
+    assert_eq!(detail.body, "My new description");
+    assert!(
+        engine.pr_detail("PR_1").await.unwrap().unwrap().fresh,
+        "the other PR is not held back"
+    );
+}
+
 #[tokio::test]
 async fn a_rate_limited_warm_up_waits_for_the_limit_and_asks_nothing_meanwhile() {
     let (engine, github, clock, _dir) = setup().await;

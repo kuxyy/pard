@@ -732,6 +732,28 @@ pub(crate) async fn set_pr_draft(
     Ok(true)
 }
 
+/// Changes a pull request's title, body or both (`null` leaves one as it is). Like
+/// `set_pr_draft`: never waits on GitHub, and answers whether a change was queued.
+#[tauri::command]
+pub(crate) async fn edit_pr(
+    app: AppHandle,
+    state: State<'_, App>,
+    pr_id: String,
+    title: Option<String>,
+    body: Option<String>,
+) -> Result<bool, String> {
+    let changed = state
+        .engine
+        .execute(engine::Action::EditPr { pr_id, title, body })
+        .map_err(|e| e.to_string())?;
+    if changed.is_empty() {
+        return Ok(false);
+    }
+    emit_changed(&app, &changed);
+    state.wake.notify_one();
+    Ok(true)
+}
+
 #[tauri::command]
 pub(crate) async fn retry_failed_check(
     app: AppHandle,
