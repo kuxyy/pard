@@ -1,13 +1,10 @@
-import { useLayoutEffect, useRef, type MouseEvent, type ReactNode } from "react";
-import Markdown, { type Components } from "react-markdown";
-import rehypeRaw from "rehype-raw";
-import rehypeSanitize from "rehype-sanitize";
-import remarkGfm from "remark-gfm";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Avatar } from "./Avatar.tsx";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
-import { IssueComments, type MarkdownSetup } from "./IssueComments.tsx";
+import { IssueComments } from "./IssueComments.tsx";
+import { RichText } from "./RichText.tsx";
 import type { CommentWrites } from "./use-comment-writes.ts";
 import { labelColor, longDate, type IssueDetail as Detail, type Related } from "./issue-detail.ts";
 import { writeNote } from "./field-edit.ts";
@@ -49,27 +46,6 @@ interface Props {
   /** Opens a linked pull request, by key. */
   onOpenPr?: (key: string) => void;
 }
-
-// GitHub-flavoured Markdown with GitHub's safe HTML subset: rehype-raw parses the raw HTML, then
-// rehype-sanitize applies its default schema, which follows GitHub's. Scripts, event handlers and
-// unsafe link protocols are removed; a disallowed tag such as <style> is dropped and its content
-// stays as inert text. The order matters: sanitize must see what raw parsed.
-// Links do not navigate the app's window: opening them in the browser arrives with an engine
-// command for it.
-const PLUGINS = [remarkGfm];
-const HTML_PLUGINS = [rehypeRaw, rehypeSanitize];
-const COMPONENTS: Components = {
-  a: ({ href, children }) => (
-    <Tooltip label={href}>
-      {(trigger) => (
-        <a href={href} onClick={(e: MouseEvent) => e.preventDefault()} {...trigger}>
-          {children}
-        </a>
-      )}
-    </Tooltip>
-  ),
-};
-export const MARKDOWN: MarkdownSetup = { remarkPlugins: PLUGINS, rehypePlugins: HTML_PLUGINS, components: COMPONENTS };
 
 /**
  * The issue detail, read-only: title, key, state and the Markdown description, with the Project
@@ -172,14 +148,12 @@ export function IssueDetail({
                 </span>
               )}
             </p>
-            <div className="markdown" aria-label="Description">
+            <div aria-label="Description">
               {issue.body.trim() === "" ? (
                 // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
                 <p className="secondary">No description.</p>
               ) : (
-                <Markdown remarkPlugins={PLUGINS} rehypePlugins={HTML_PLUGINS} components={COMPONENTS}>
-                  {issue.body}
-                </Markdown>
+                <RichText>{issue.body}</RichText>
               )}
             </div>
           </>
@@ -189,7 +163,6 @@ export function IssueDetail({
           issue={issue}
           comments={detail.comments}
           writes={commentWrites}
-          markdown={MARKDOWN}
           onLeave={() => scroller.current?.focus()}
         />
       </div>

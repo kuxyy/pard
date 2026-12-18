@@ -277,8 +277,11 @@
   background: var(--bg-elevated);
 }
 
-/* Release notes are prose, `pre` only to keep their line breaks. */
-.release-notes-preview pre,
+.markdown.release-body > :last-child {
+  margin-bottom: 0;
+}
+
+/* The two versions in a conflict are shown as their exact source: `pre` keeps its line breaks. */
 .release-text {
   margin: 0;
   white-space: pre-wrap;

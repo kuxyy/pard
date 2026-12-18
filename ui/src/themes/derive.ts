@@ -19,8 +19,11 @@
 //   text/link      accent, lightness moved until 4.5:1 on bg/app and bg/panel
 //   accent/hover   accent, lighter in dark themes and darker in light ones
 //   overlay        black behind dialogs, weaker in light themes
+//   syntax/*       the color of code in a code block (keyword, string, number, function, type), a family
+//                  hue moved in lightness until 4.5:1 on every surface code sits on (SYNTAX_BACKGROUNDS);
+//                  syntax/comment is text/muted, moved the same way
 
-import { MUTED_BACKGROUNDS, contrast, isValidHex } from "./contrast.ts";
+import { MUTED_BACKGROUNDS, SYNTAX_BACKGROUNDS, contrast, isValidHex } from "./contrast.ts";
 import { hexToLch, lchToHex, mixHex, nearestLightness, type Lch } from "./color-space.ts";
 import type { ColorToken, ThemeFile } from "./tokens.ts";
 
@@ -45,6 +48,23 @@ export function navText(muted: string, app: string): string {
   return contrast(nav, app) > contrast(muted, app) ? muted : nav;
 }
 
+/** The hue (and a starting lightness and chroma) of each token of code, as LCH. */
+const SYNTAX_FAMILIES = {
+  "syntax/keyword": [48, 59, 288],
+  "syntax/string": [60, 64, 142],
+  "syntax/number": [66, 80, 48],
+  "syntax/function": [70, 55, 267],
+  "syntax/type": [80, 70, 85],
+} as const satisfies Record<string, Lch>;
+
+/** The colors of code for the surfaces given, in the order of SYNTAX_BACKGROUNDS. */
+export function syntaxColors(backgrounds: readonly string[], muted: string): Record<string, string> {
+  const colors: Record<string, string> = {};
+  for (const [token, lch] of Object.entries(SYNTAX_FAMILIES)) colors[token] = readableText(lch, backgrounds);
+  colors["syntax/comment"] = readableText(hexToLch(muted), backgrounds);
+  return colors;
+}
+
 interface Derivation {
   from: readonly ColorToken[];
   to: (sources: string[], kind: Kind) => string;
@@ -61,6 +81,15 @@ const DERIVATIONS = {
   "text/link": { from: ["accent", "bg/app", "bg/panel"], to: ([accent, app, panel]) => readableText(hexToLch(accent as string), [app as string, panel as string]) },
   "accent/hover": { from: ["accent"], to: ([accent], kind) => accentHover(hexToLch(accent as string), kind) },
   overlay: { from: [], to: (_, kind) => OVERLAY[kind] },
+  ...Object.fromEntries(
+    ["syntax/keyword", "syntax/string", "syntax/number", "syntax/function", "syntax/type", "syntax/comment"].map((token) => [
+      token,
+      {
+        from: [...SYNTAX_BACKGROUNDS, "text/muted"],
+        to: (sources: string[]) => syntaxColors(sources.slice(0, -1), sources.at(-1) as string)[token] as string,
+      },
+    ]),
+  ),
 } satisfies Partial<Record<ColorToken, Derivation>>;
 
 export const DERIVED_TOKENS = Object.keys(DERIVATIONS) as ColorToken[];

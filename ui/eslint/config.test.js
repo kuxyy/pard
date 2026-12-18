@@ -83,6 +83,11 @@ describe("eslint.config.js integration", () => {
     assert.ok(bad.some((m) => m.ruleId === "pard/no-native-select"), JSON.stringify(bad));
   });
 
+  it("blocks a GitHub body written as text and a Markdown import outside RichText on TSX screens", async () => {
+    const bad = await lint("src/screens/Example.tsx", 'import Markdown from "react-markdown";\nexport function Example({ c }) { return <p>{c.body}</p>; }\n');
+    assert.equal(bad.filter((m) => m.ruleId === "pard/rich-text").length, 2, JSON.stringify(bad));
+  });
+
   it("blocks words written straight into a pill on TSX screens", async () => {
     const bad = await lint("src/screens/Example.tsx", 'export function Example() { return <span className="pill">Tag only</span>; }\n');
     assert.ok(bad.some((m) => m.ruleId === "pard/pill-text"), JSON.stringify(bad));

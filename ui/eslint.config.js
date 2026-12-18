@@ -15,6 +15,7 @@ import { shortcutsModule } from "./eslint/shortcuts-module.js";
 import { shortcutInTooltip } from "./eslint/shortcut-in-tooltip.js";
 import { noNativeTitle } from "./eslint/no-native-title.js";
 import { noNativeSelect } from "./eslint/no-native-select.js";
+import { richText } from "./eslint/rich-text.js";
 import { pillText } from "./eslint/pill-text.js";
 import { noLiteralType } from "./eslint/no-literal-type.js";
 import { noLiteralShape } from "./eslint/no-literal-shape.js";
@@ -37,6 +38,7 @@ const pard = {
     "shortcut-in-tooltip": shortcutInTooltip,
     "no-native-title": noNativeTitle,
     "no-native-select": noNativeSelect,
+    "rich-text": richText,
     "pill-text": pillText,
     "no-literal-type": noLiteralType,
     "no-literal-shape": noLiteralShape,
@@ -171,6 +173,8 @@ export default tseslint.config(
       // Drop-downs are <Select>: the OS draws a native one's list, ignoring the theme.
       "pard/no-native-select": "error",
       "pard/pill-text": "error",
+      // GitHub bodies are Markdown: <RichText> is the one pipeline, and the only Markdown importer.
+      "pard/rich-text": "error",
       // One app shell: pages render inside <AppShell> (the rule names the full-window screens).
       "pard/one-shell": "error",
     },
