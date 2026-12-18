@@ -44,7 +44,7 @@ A rule goes into prose here only if nothing can enforce it. If something can, it
 | Durations and easings only through the scale tokens, in CSS and inline styles | ESLint `pard/no-literal-motion` |
 | A height or width equal to a `--size-*` token is written as the token, in CSS and inline styles | ESLint `pard/no-literal-size` |
 | Monospace only for code and git, through the utilities in `ui/src/base.css` | ESLint `pard/mono-only-for-code` |
-| Only the two bundled faces paint: controls inherit the page's type (one reset in `ui/src/base.css`), and source text uses no character outside the bundled font subsets (arrows, `↵`, `⌘`: use an icon) | ESLint `pard/no-unbundled-glyph`, `font-family` through `pard/no-literal-colors-*`; `ui/e2e/fonts.spec.ts` asks Chromium which face painted every text on every screen |
+| Only the two bundled faces paint: controls inherit the page's type (one reset in `ui/src/base.css`), and source text uses no character outside the bundled font subsets (arrows, `↵`, `⌘`: use an icon) | ESLint `pard/no-unbundled-glyph`, `font-family` through `pard/no-literal-colors-*`; `ui/e2e/fonts.spec.ts` asks Chromium (CDP) and WebKit (width detection and `document.fonts`, the engine of the Tauri window on Linux) which face painted every text on every screen; Appearance refuses a font that does not paint |
 | Every generated theme passes AA | a grid over the generator's inputs in `ui/src/themes/generate.test.ts` |
 | Empty, loading and waiting screens use `<EmptyState>` | ESLint `pard/empty-state` flags such text written into a block element |
 | Scrollbars are styled once, in `ui/src/base.css` | ESLint `pard/scrollbar-styles` flags `scrollbar-color`, `scrollbar-width` and `::-webkit-scrollbar*` in any other CSS file |
@@ -98,7 +98,7 @@ UI (npm, from the repository root):
 - Install: `npm --prefix ui ci`.
 - Lint and types: `npm --prefix ui run lint` and `npm --prefix ui run typecheck`.
 - Tests: `npm --prefix ui test` (Node's test runner, files `*.test.ts`).
-- UI tests in a browser: `npm --prefix ui run e2e` (Playwright against its own Vite dev server on port 1430, never one already running, with the Tauri IPC mocked in `ui/e2e/tauri-mock.ts`). Parallel runs in other worktrees set `E2E_PORT` to a free port. Screenshots go to `ui/test-results/`. First time on a machine: `npx --prefix ui playwright install chromium`.
+- UI tests in a browser: `npm --prefix ui run e2e` (Playwright against its own Vite dev server on port 1430, never one already running, with the Tauri IPC mocked in `ui/e2e/tauri-mock.ts`). Parallel runs in other worktrees set `E2E_PORT` to a free port. Screenshots go to `ui/test-results/`. The font spec also runs in WebKit (`--project=webkit`). First time on a machine: `npx --prefix ui playwright install chromium webkit`.
 
 Open the app: `npx --prefix ui tauri dev` (starts the UI dev server and the window).
 

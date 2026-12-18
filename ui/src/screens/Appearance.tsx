@@ -12,6 +12,7 @@ import {
   type RefObject,
 } from "react";
 import { flushSync } from "react-dom";
+import { fontPaints } from "../themes/font-paints.ts";
 import { BackArrowIcon, CheckMarkIcon } from "../icons/GitHubIcons.tsx";
 import { CloseIcon } from "../icons/NavIcons.tsx";
 import { ALPHA_TOKENS, BUILT_IN_THEMES, COLOR_TOKENS, DEFAULT_THEME, type ColorToken, type ThemeFile } from "../themes/tokens.ts";
@@ -204,6 +205,21 @@ function OpenAppearance({
     window.addEventListener("mousedown", onMouseDown);
     return () => window.removeEventListener("mousedown", onMouseDown);
   }, [cancelModal, dialogRef, open]);
+
+  // A chosen font that does not paint in this window would show the next face of the stack instead
+  // of the one picked: say so, and do not save it.
+  const [missingFonts, setMissingFonts] = useState<readonly string[]>([]);
+  useEffect(() => {
+    let current = true;
+    const chosen = [draft.ui_font, draft.mono_font].filter((font): font is string => font !== null);
+    void Promise.all(chosen.map(async (font) => ((await fontPaints(font)) ? null : font))).then((results) => {
+      if (current) setMissingFonts(results.filter((font): font is string => font !== null));
+    });
+    return () => {
+      current = false;
+    };
+  }, [draft.ui_font, draft.mono_font]);
+  const fontMissing = (font: string | null) => font !== null && missingFonts.includes(font);
 
   const handleSave = useCallback(async () => {
     if (saving) return;
@@ -653,6 +669,11 @@ function OpenAppearance({
                       onChange={(value) => setDraft((prev) => ({ ...prev, ui_font: value === "" ? null : value }))}
                       options={fontChoices(BUNDLED_UI_FONTS, uiFontOptions)}
                     />
+                    {fontMissing(draft.ui_font) && (
+                      <p className="problem appearance-font-problem" role="alert">
+                        {draft.ui_font} does not paint in this window. Pick another font or reset to the default.
+                      </p>
+                    )}
                   </div>
 
                   <div className="appearance-font-field">
@@ -677,6 +698,11 @@ function OpenAppearance({
                       onChange={(value) => setDraft((prev) => ({ ...prev, mono_font: value === "" ? null : value }))}
                       options={fontChoices(BUNDLED_MONO_FONTS, monoFontOptions)}
                     />
+                    {fontMissing(draft.mono_font) && (
+                      <p className="problem appearance-font-problem" role="alert">
+                        {draft.mono_font} does not paint in this window. Pick another font or reset to the default.
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -963,7 +989,7 @@ function OpenAppearance({
                   onClick={() => {
                     void handleSave();
                   }}
-                  disabled={saving}
+                  disabled={saving || missingFonts.length > 0}
                 >
                   {saving ? "Saving…" : "Save"}
                 </button>

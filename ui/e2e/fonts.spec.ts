@@ -12,6 +12,7 @@ import {
 } from "./tauri-mock.ts";
 import { settled } from "./motion.ts";
 import { openSelect } from "./select.ts";
+import { MONO_PLACES, probeFonts } from "./font-probe.ts";
 
 // No fallback fonts anywhere (docs/design.md › Typography). On every screen, each element that
 // paints text is asked, through the Chrome DevTools Protocol, which font actually drew it. Only
@@ -24,14 +25,6 @@ import { openSelect } from "./select.ts";
 // fontsource registers (`Inter Variable`), and says whether it came from an @font-face.
 const UI = "Inter";
 const MONO = "Geist Mono";
-/**
- * Where monospace is allowed: the type utilities in base.css, code inside rendered Markdown and the
- * sign-in code (its documented exception). The browser reports the faces of an element's whole
- * line, children included, so an element that holds one of these may show monospace too.
- */
-const MONO_PLACES =
-  ".code, .code-block, .sha, .branch, .diff, .markdown pre, .markdown code, .user-code";
-
 interface Probe {
   selector: string;
   text: string;
@@ -121,16 +114,23 @@ async function shot(page: Page, name: string) {
   await page.screenshot({ path: test.info().outputPath(`${name}.png`), animations: "disabled" });
 }
 
-/** Fails with one line per leak: where it is, what it says and which face painted it. */
+/**
+ * Fails with one line per leak: where it is, what it says and which face painted it. The probe
+ * that works in every engine runs everywhere; Chromium also answers through the DevTools Protocol,
+ * which names the face that actually painted (WebKit, the engine of the Tauri window on Linux,
+ * has no such API).
+ */
 async function expectOnlyOurFaces(page: Page) {
-  // The faces load on first use: wait for every one in use before asking who painted what.
   await page.evaluate(() => document.fonts.ready);
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("DOM.enable");
-  await cdp.send("CSS.enable");
-  const found = await leaks(page, cdp);
-  await cdp.detach();
-  const report = found.map((l) => `${l.selector}  "${l.text}"  painted with ${l.font}: ${l.why}`);
+  const report = (await probeFonts(page)).map((f) => `${f.selector}  "${f.text}"  ${f.why}`);
+  if (page.context().browser()?.browserType().name() === "chromium") {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("DOM.enable");
+    await cdp.send("CSS.enable");
+    const found = await leaks(page, cdp);
+    await cdp.detach();
+    report.push(...found.map((l) => `${l.selector}  "${l.text}"  painted with ${l.font}: ${l.why}`));
+  }
   expect(report, `\n${report.join("\n")}\n`).toEqual([]);
 }
 
@@ -462,4 +462,19 @@ test("a context menu", async ({ page }) => {
   await page.getByRole("listbox", { name: "Issues" }).locator('[role="option"]').first().click({ button: "right" });
   await expect(page.getByRole("menu")).toBeVisible();
   await expectOnlyOurFaces(page);
+});
+
+test("the probe fails on a chosen UI font that is not installed, which Save refuses (appearance.spec.ts)", async ({ page }) => {
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    auth_state: true,
+    sources: { repos: [REPO] },
+    snapshot: SNAPSHOT,
+    fetch: SNAPSHOT,
+    appearance: { theme: "Pard Dark", ui_font: "Nowhere Sans", mono_font: null, themes: [] },
+  });
+  await page.goto("/");
+  await expect(page.locator(".issue-row.active")).toBeVisible();
+  const findings = await probeFonts(page);
+  expect(findings.map((f) => f.why)).toContain('the first family is "Nowhere Sans", not a bundled one');
 });
