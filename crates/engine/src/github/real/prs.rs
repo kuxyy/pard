@@ -9,8 +9,8 @@ use super::{
 };
 use crate::github::{
     Conditional, DeleteRefRequest, GithubError, MUTATION_POINTS, MergePrRequest, Metered,
-    NewPrReview, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
-    PullRequestsQuery, SubmittedPrReview, Usage,
+    NewPrReview, PrDetailAll, PrDetailAllQuery, PrDetailCollectionPage, PrDetailQuery,
+    PrHeadChecks, PullRequestsPage, PullRequestsQuery, SubmittedPrReview, Usage,
 };
 use crate::model::{Label, RepoRef};
 use crate::prs::{
@@ -21,7 +21,7 @@ use crate::prs::{
 };
 
 const PR_SUMMARY_FIELDS: &str = "
-  id number title state isDraft url createdAt updatedAt mergedAt closedAt
+  id number title body state isDraft url createdAt updatedAt mergedAt closedAt
   headRefOid headRefName baseRefName
   headRef { id }
   headRepository { id nameWithOwner defaultBranchRef { name } }
@@ -259,6 +259,37 @@ impl RealGithub {
         let answer = self.graphql(&gql, vars).await?;
         read_graphql(&answer, &query.pr_id, |body| {
             parse_detail_collection_page(body, &query)
+        })
+    }
+
+    pub(super) async fn read_pr_detail_all_impl(
+        &self,
+        query: PrDetailAllQuery,
+    ) -> Result<Metered<PrDetailAll>, GithubError> {
+        let vars = serde_json::json!({ "id": query.pr_id });
+        let answer = self.graphql(&detail_query_all(), vars).await?;
+        read_graphql(&answer, &query.pr_id, |body| {
+            let mut pages = Vec::new();
+            let mut usage = Usage::NONE;
+            for collection in PrDetailCollection::ALL {
+                let one = PrDetailQuery {
+                    pr_id: query.pr_id.clone(),
+                    repo: query.repo.clone(),
+                    pr_number: query.pr_number,
+                    collection,
+                    after: None,
+                };
+                let metered = parse_detail_collection_page(body, &one)?;
+                // The one query was billed once.
+                if pages.is_empty() {
+                    usage = metered.usage;
+                }
+                pages.push((collection, metered.value));
+            }
+            Ok(Metered {
+                value: PrDetailAll { pages },
+                usage,
+            })
         })
     }
 
@@ -557,95 +588,100 @@ fn rest_refusal_message(body: &str) -> Option<String> {
     }
 }
 
-fn detail_query_for(collection: PrDetailCollection) -> String {
+/// The fields of one collection inside `... on PullRequest`. `after` is the argument list's
+/// tail: `, after: $after` for a page read on demand, empty for the first page of a combined
+/// read.
+fn detail_fields(collection: PrDetailCollection, after: &str) -> String {
     match collection {
-        PrDetailCollection::Reviews => "query($id: ID!, $after: String) {
-          rateLimit { cost }
-          node(id: $id) {
-            ... on PullRequest {
-              body headRefOid
-              closingIssuesReferences(first: 20) { nodes { id } }
-              reviews(first: 50, after: $after) {
-                pageInfo { hasNextPage endCursor }
-                nodes { id state body submittedAt commit { oid } author { __typename login avatarUrl } }
-              }
-            }
-          }
-        }"
-        .to_string(),
-        PrDetailCollection::Comments => "query($id: ID!, $after: String) {
-          rateLimit { cost }
-          node(id: $id) {
-            ... on PullRequest {
-              body headRefOid
-              comments(first: 50, after: $after) {
-                pageInfo { hasNextPage endCursor }
-                nodes { id databaseId body createdAt updatedAt author { login avatarUrl } }
-              }
-            }
-          }
-        }"
-        .to_string(),
-        PrDetailCollection::Timeline => "query($id: ID!, $after: String) {
-          rateLimit { cost }
-          node(id: $id) {
-            ... on PullRequest {
-              headRefOid
-              timelineItems(first: 50, after: $after) {
-                pageInfo { hasNextPage endCursor }
-                nodes {
+        PrDetailCollection::Reviews => format!(
+            "body headRefOid
+              closingIssuesReferences(first: 20) {{ nodes {{ id }} }}
+              reviews(first: 50{after}) {{
+                pageInfo {{ hasNextPage endCursor }}
+                nodes {{ id state body submittedAt commit {{ oid }} author {{ __typename login avatarUrl }} }}
+              }}"
+        ),
+        PrDetailCollection::Comments => format!(
+            "body headRefOid
+              comments(first: 50{after}) {{
+                pageInfo {{ hasNextPage endCursor }}
+                nodes {{ id databaseId body createdAt updatedAt author {{ login avatarUrl }} }}
+              }}"
+        ),
+        PrDetailCollection::Timeline => format!(
+            "headRefOid
+              timelineItems(first: 50{after}) {{
+                pageInfo {{ hasNextPage endCursor }}
+                nodes {{
                   __typename
-                  ... on ReadyForReviewEvent { id createdAt actor { login } }
-                  ... on ConvertToDraftEvent { id createdAt actor { login } }
-                  ... on MergedEvent { id createdAt actor { login } commit { oid } }
-                  ... on ClosedEvent { id createdAt actor { login } }
-                  ... on ReopenedEvent { id createdAt actor { login } }
-                  ... on ReviewRequestedEvent { id createdAt actor { login } }
-                  ... on HeadRefForcePushedEvent { id createdAt actor { login } }
-                }
-              }
-            }
-          }
-        }"
-        .to_string(),
-        PrDetailCollection::Files => "query($id: ID!, $after: String) {
-          rateLimit { cost }
-          node(id: $id) {
-            ... on PullRequest {
-              headRefOid
-              files(first: 100, after: $after) {
-                pageInfo { hasNextPage endCursor }
-                nodes { path additions deletions changeType }
-              }
-            }
-          }
-        }"
-        .to_string(),
+                  ... on ReadyForReviewEvent {{ id createdAt actor {{ login }} }}
+                  ... on ConvertToDraftEvent {{ id createdAt actor {{ login }} }}
+                  ... on MergedEvent {{ id createdAt actor {{ login }} commit {{ oid }} }}
+                  ... on ClosedEvent {{ id createdAt actor {{ login }} }}
+                  ... on ReopenedEvent {{ id createdAt actor {{ login }} }}
+                  ... on ReviewRequestedEvent {{ id createdAt actor {{ login }} }}
+                  ... on HeadRefForcePushedEvent {{ id createdAt actor {{ login }} }}
+                }}
+              }}"
+        ),
+        PrDetailCollection::Files => format!(
+            "headRefOid
+              files(first: 100{after}) {{
+                pageInfo {{ hasNextPage endCursor }}
+                nodes {{ path additions deletions changeType }}
+              }}"
+        ),
         PrDetailCollection::Checks => format!(
-            "query($id: ID!, $after: String) {{
-              rateLimit {{ cost }}
-              node(id: $id) {{
-                ... on PullRequest {{
-                  headRefOid
-                  commits(last: 1) {{
-                    nodes {{
-                      commit {{
-                        oid
-                        statusCheckRollup {{
-                          state
-                          contexts(first: 50, after: $after) {{
-                            pageInfo {{ hasNextPage endCursor }}
-                            nodes {{ {CHECK_CONTEXTS_FRAGMENT} }}
-                          }}
-                        }}
+            "headRefOid
+              commits(last: 1) {{
+                nodes {{
+                  commit {{
+                    oid
+                    statusCheckRollup {{
+                      state
+                      contexts(first: 50{after}) {{
+                        pageInfo {{ hasNextPage endCursor }}
+                        nodes {{ {CHECK_CONTEXTS_FRAGMENT} }}
                       }}
                     }}
                   }}
                 }}
-              }}
-            }}"
+              }}"
         ),
     }
+}
+
+fn detail_query_for(collection: PrDetailCollection) -> String {
+    format!(
+        "query($id: ID!, $after: String) {{
+          rateLimit {{ cost }}
+          node(id: $id) {{
+            ... on PullRequest {{
+              {}
+            }}
+          }}
+        }}",
+        detail_fields(collection, ", after: $after")
+    )
+}
+
+/// Every collection's first page in one query: one round trip instead of five.
+fn detail_query_all() -> String {
+    let fields: Vec<String> = PrDetailCollection::ALL
+        .iter()
+        .map(|c| detail_fields(*c, ""))
+        .collect();
+    format!(
+        "query($id: ID!) {{
+          rateLimit {{ cost }}
+          node(id: $id) {{
+            ... on PullRequest {{
+              {}
+            }}
+          }}
+        }}",
+        fields.join("\n")
+    )
 }
 
 #[derive(Deserialize)]

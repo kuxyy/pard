@@ -34,6 +34,7 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 |---|---|---|
 | 2026-12-16 | A bulk change names the option ("High", "In review") and each repository resolves it to its own id. If one lacks it, nothing is sent and the message names that repository. | [PRD](../prd.md#keyboard) |
 | 2026-12-16 | A superseded ADR is deleted and its number not reused; git keeps the text. | This file |
+| 2026-12-17 | A click never waits (architecture rule 13): demands are served by `Engine::serve_demands` in their own loop, and a pull request's whole detail is one query, fresh while its `detail_updated_at` equals the PR's `updated_at`. | [ADR-0008](0008-engine-facade-and-replica.md), [ADR-0006](0006-ui-reads-from-memory.md) |
 | 2026-12-14 | A custom theme keeps the theme generator's inputs (base, accent, contrast) next to its colors. The UI computes the colors and the engine only stores both; editing a color by hand drops the inputs. | [design.md](../design.md#themes) |
 | 2026-12-14 | Issue and pull request rows open one generic context menu (right click, `Shift+F10` or the menu key) whose entries are pure functions per row kind; its actions are the same writes as the keyboard's, plus open on GitHub and copy. | [design.md](../design.md#component-measurements) |
 | 2026-12-12 | M7 owns shared check and job references. M8 consumes engine transitions for local alerts. M9 and M10 supply their own transitions without adding Inbox polls. | [Implementation contracts](../roadmap/README.md#implementation-contracts-for-milestones-710) |

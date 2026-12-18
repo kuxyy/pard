@@ -17,7 +17,6 @@ import remarkGfm from "remark-gfm";
 import {
   commands,
   events,
-  type PrDetailCollectionView,
   type PullRequestDetailView_Serialize,
   type ReviewEventView,
 } from "../ipc/bindings.ts";
@@ -64,7 +63,6 @@ import { ariaKeys, chips, pressed } from "../shortcuts/registry.ts";
 
 type Detail = PullRequestDetailView_Serialize;
 
-const COLLECTIONS: readonly PrDetailCollectionView[] = ["Checks", "Reviews", "Comments", "Files", "Timeline"];
 const DRAFT_SAVE_MS = 400;
 /** A PR shown while the list has the keys asks for its collections only once the focus rests on it. */
 const PREVIEW_DWELL_MS = 400;
@@ -611,12 +609,12 @@ export function PrDetail({
                     Try again
                   </button>
                 </p>
-              ) : detail === null || detail.body.trim() === "" ? (
+              ) : (detail?.body ?? pr.body).trim() === "" ? (
                 // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
                 <p className="secondary">{detail === null ? "Reading the description…" : "No description."}</p>
               ) : (
                 <Markdown remarkPlugins={PLUGINS} rehypePlugins={HTML_PLUGINS} components={COMPONENTS}>
-                  {detail.body}
+                  {detail?.body ?? pr.body}
                 </Markdown>
               )}
             </div>
@@ -1190,15 +1188,18 @@ function ConfirmMerge({ text, onConfirm, onCancel }: { text: string; onConfirm: 
 }
 
 /**
- * Reads the detail from the cache, asks the engine for its collections, and reads it again on
- * `changed`. Not `eager` (a preview), it asks only once the PR stays shown `PREVIEW_DWELL_MS`, so
- * walking the list does not queue reads for every row passed.
+ * Reads the detail from the cache and, when it is not fresh (not read whole at the PR's current
+ * `updated_at`), asks the engine for all of it in one read; then reads it again on `changed`.
+ * A fresh detail asks for nothing: opening it is a read from `cache.db` and a paint. Not `eager`
+ * (a preview), it asks only once the PR stays shown `PREVIEW_DWELL_MS`, so walking the list does
+ * not queue reads for every row passed.
  */
 function usePrDetail(prId: string, eager: boolean): { detail: Detail | null; error: string | null; reload: () => void } {
-  const [state, setState] = useState<{ prId: string; detail: Detail | null; error: string | null }>({
+  const [state, setState] = useState<{ prId: string; detail: Detail | null; error: string | null; loaded: boolean }>({
     prId,
     detail: null,
     error: null,
+    loaded: false,
   });
   const current = useRef(prId);
   const load = useCallback(() => {
@@ -1206,31 +1207,43 @@ function usePrDetail(prId: string, eager: boolean): { detail: Detail | null; err
     commands.prDetail(asked).then(
       (d) => {
         // A late answer for a PR no longer open is dropped.
-        if (current.current === asked) setState((s) => ({ prId: asked, detail: d, error: d === null && s.prId === asked ? s.error : null }));
+        if (current.current === asked) setState((s) => ({ prId: asked, detail: d, error: d === null && s.prId === asked ? s.error : null, loaded: true }));
       },
       (e: unknown) => {
-        if (current.current === asked) setState((s) => ({ prId: asked, detail: s.prId === asked ? s.detail : null, error: problemText(e) }));
+        if (current.current === asked) setState((s) => ({ prId: asked, detail: s.prId === asked ? s.detail : null, error: problemText(e), loaded: true }));
       },
     );
   }, [prId]);
-  const request = useCallback(() => {
-    const asked = prId;
-    for (const c of COLLECTIONS) {
-      commands.requestPrDetail(asked, c, null).catch((e: unknown) => {
-        if (current.current === asked) setState((s) => ({ prId: asked, detail: s.prId === asked ? s.detail : null, error: problemText(e) }));
+  const request = useCallback(
+    (force: boolean) => {
+      const asked = prId;
+      commands.requestPrDetailAll(asked, force).catch((e: unknown) => {
+        if (current.current === asked) setState((s) => ({ prId: asked, detail: s.prId === asked ? s.detail : null, error: problemText(e), loaded: true }));
       });
-    }
-  }, [prId]);
-  const requested = useRef<string | null>(null);
+    },
+    [prId],
+  );
   useEffect(() => {
     current.current = prId;
     load();
   }, [prId, load]);
+  const mine = state.prId === prId;
+  const detail = mine ? state.detail : null;
+  const loaded = mine && state.loaded;
+  // Stale or never read: one read of everything. Fresh: nothing. Asked again when the PR moves on
+  // GitHub (its `updated_at` changes the freshness) and the page is still open.
+  const stale = loaded && (detail === null || !detail.fresh);
+  const asking = useRef<string | null>(null);
   useEffect(() => {
-    if (requested.current === prId) return;
+    if (!stale) {
+      asking.current = null;
+      return;
+    }
+    const key = `${prId}:${detail?.summary.updated_at ?? ""}`;
+    if (asking.current === key) return;
     const ask = () => {
-      requested.current = prId;
-      request();
+      asking.current = key;
+      request(false);
     };
     if (eager) {
       ask();
@@ -1238,17 +1251,16 @@ function usePrDetail(prId: string, eager: boolean): { detail: Detail | null; err
     }
     const timer = setTimeout(ask, PREVIEW_DWELL_MS);
     return () => clearTimeout(timer);
-  }, [prId, eager, request]);
+  }, [prId, eager, stale, detail?.summary.updated_at, request]);
   useEvent(events.changed, (c) => {
     if (c.entity === "PullRequests" && c.ids.includes(prId)) load();
   });
   const reload = useCallback(() => {
     setState((s) => (s.prId === prId ? { ...s, error: null } : s));
     load();
-    request();
+    request(true);
   }, [prId, load, request]);
-  const mine = state.prId === prId;
-  return { detail: mine ? state.detail : null, error: mine ? state.error : null, reload };
+  return { detail, error: mine ? state.error : null, reload };
 }
 
 /**

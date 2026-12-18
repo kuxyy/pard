@@ -202,11 +202,11 @@ async fn delayed_dispatch_two_matching_runs_and_lost_response_never_replays() {
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
 
     // Initial sync brings the workflow.
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // Load dispatch schema on demand via advance.
     engine.request_dispatch_schema(repo(), 10, "main".into());
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // Invalid input queues nothing.
     let mut bad = BTreeMap::new();
@@ -239,7 +239,7 @@ async fn delayed_dispatch_two_matching_runs_and_lost_response_never_replays() {
     assert_eq!(snap.actions_commands[0].state, ActionsCommandState::Pending);
     assert!(snap.actions_runs.is_empty(), "must not synthesize a run ID");
 
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let snap = engine.snapshot().unwrap();
     assert_eq!(
         snap.actions_commands[0].state,
@@ -270,7 +270,7 @@ async fn delayed_dispatch_two_matching_runs_and_lost_response_never_replays() {
         "2026-12-12T10:00:31Z",
         "2026-12-12T10:00:31Z",
     ));
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let snap = engine.snapshot().unwrap();
     assert_eq!(snap.actions_runs.len(), 2);
     assert_eq!(github.actions_dispatches().len(), 1);
@@ -285,7 +285,7 @@ async fn delayed_dispatch_two_matching_runs_and_lost_response_never_replays() {
             inputs: good,
         })
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let lost_cmd = engine
         .snapshot()
         .unwrap()
@@ -300,7 +300,7 @@ async fn delayed_dispatch_two_matching_runs_and_lost_response_never_replays() {
 
     // Advancing again must NOT replay the lost dispatch.
     clock.advance(60_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(github.actions_dispatches().len(), 1);
 }
 
@@ -350,7 +350,7 @@ async fn old_run_reappearing_as_attempt_2_and_stale_attempt_1_jobs_stay_isolated
 
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // Now old run #1 (created 11 days ago, past page 3!) reappears as attempt 2 in_progress.
     clock.advance(30_000);
@@ -379,7 +379,7 @@ async fn old_run_reappearing_as_attempt_2_and_stale_attempt_1_jobs_stay_isolated
         }],
     ));
 
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let run = engine
         .snapshot()
         .unwrap()
@@ -392,9 +392,9 @@ async fn old_run_reappearing_as_attempt_2_and_stale_attempt_1_jobs_stay_isolated
 
     // Fetch jobs for attempt 2, then fetch late jobs for attempt 1.
     engine.request_run_detail(repo(), 1, 2);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     engine.request_run_detail(repo(), 1, 1);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let detail_a2 = engine.run_detail(&repo(), 1, 2, None).unwrap();
     let detail_a1 = engine.run_detail(&repo(), 1, 1, None).unwrap();
@@ -425,7 +425,7 @@ async fn cancellation_racing_completion_rejects_and_preserves_completed_state() 
     ));
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // User queues cancel while local cache sees InProgress.
     let (action_id, _) = engine.cancel_workflow_run(repo(), 50, 1).unwrap();
@@ -442,7 +442,7 @@ async fn cancellation_racing_completion_rejects_and_preserves_completed_state() 
     ));
 
     clock.advance(12_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let snap = engine.snapshot().unwrap();
     let cmd = snap
@@ -474,7 +474,7 @@ async fn active_run_refreshes_within_15_seconds_and_follows_to_terminal() {
     ));
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    let first = engine.advance(Attention::Focused).await;
+    let first = engine.advance_and_serve(Attention::Focused).await;
 
     // Next wake must be within 15 s because an active run exists.
     assert!(
@@ -495,7 +495,7 @@ async fn active_run_refreshes_within_15_seconds_and_follows_to_terminal() {
         "2026-12-12T10:00:11Z",
     ));
     clock.advance(first.next_wake.0 - clock.now().0);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let observed_at = clock.now().0;
     assert!(observed_at - change_at <= 15_000);
 
@@ -528,11 +528,11 @@ async fn stuck_threshold_just_before_at_threshold_stalled_reader_and_clearing() 
     let clock = Arc::new(FakeClock::at(Timestamp(start_ms)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
     // First observation sets last_transition_at = start_ms.
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // Just before threshold (30m - 1ms): NOT stuck.
     clock.advance(STUCK_RUN_THRESHOLD_MS - 1);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert!(
         engine.snapshot().unwrap().actions_transitions.is_empty(),
         "must not emit stuck before 30 min threshold"
@@ -541,7 +541,7 @@ async fn stuck_threshold_just_before_at_threshold_stalled_reader_and_clearing() 
     // At threshold, if the Reader fails (stalled), must NOT establish a stuck run.
     clock.advance(10_000);
     github.fail_next_actions_read(GithubError::Network("offline".into()));
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert!(
         engine.snapshot().unwrap().actions_transitions.is_empty(),
         "a stalled Reader alone cannot establish a stuck run"
@@ -549,7 +549,7 @@ async fn stuck_threshold_just_before_at_threshold_stalled_reader_and_clearing() 
 
     // Next fresh active observation establishes the stuck transition once.
     clock.advance(10_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let transitions = engine.snapshot().unwrap().actions_transitions;
     assert_eq!(transitions.len(), 1);
     assert_eq!(transitions[0].kind, RunTransitionKind::Stuck);
@@ -566,7 +566,7 @@ async fn stuck_threshold_just_before_at_threshold_stalled_reader_and_clearing() 
         "2026-12-12T10:00:00Z",
         "2026-12-12T10:31:00Z",
     ));
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let transitions = engine.snapshot().unwrap().actions_transitions;
     let stuck = transitions
         .iter()
@@ -649,13 +649,13 @@ async fn bounded_log_tail_exact_range_empty_short_ignored_expired_and_step_label
 
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     engine.request_run_detail(repo(), 90, 1);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // 1. L = 45,765, N = 2,048 -> bytes=43717-45764 and FailedStep label.
     engine.request_log_tail(repo(), 90, 1, 501, 2_048);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let ranges = github.actions_range_requests();
     assert_eq!(ranges.len(), 1);
     assert_eq!(
@@ -689,7 +689,7 @@ async fn bounded_log_tail_exact_range_empty_short_ignored_expired_and_step_label
 
     // 2. Empty log (L = 0) -> Empty, no extra range GET.
     engine.request_log_tail(repo(), 90, 1, 502, 2_048);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(
         engine
             .run_detail(&repo(), 90, 1, Some(502))
@@ -701,7 +701,7 @@ async fn bounded_log_tail_exact_range_empty_short_ignored_expired_and_step_label
 
     // 3. Short log without step markers -> JobTail, truncated = false.
     engine.request_log_tail(repo(), 90, 1, 503, 2_048);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     match engine
         .run_detail(&repo(), 90, 1, Some(503))
         .unwrap()
@@ -723,7 +723,7 @@ async fn bounded_log_tail_exact_range_empty_short_ignored_expired_and_step_label
 
     // 4. Ignored range -> Unavailable(IgnoredRange)
     engine.request_log_tail(repo(), 90, 1, 504, 2_048);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert!(matches!(
         engine
             .run_detail(&repo(), 90, 1, Some(504))
@@ -738,7 +738,7 @@ async fn bounded_log_tail_exact_range_empty_short_ignored_expired_and_step_label
     // 5. Expired on HEAD & Expired on GET -> Unavailable(ExpiredUrl)
     for jid in [505, 506] {
         engine.request_log_tail(repo(), 90, 1, jid, 2_048);
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
         assert!(matches!(
             engine
                 .run_detail(&repo(), 90, 1, Some(jid))
@@ -753,7 +753,7 @@ async fn bounded_log_tail_exact_range_empty_short_ignored_expired_and_step_label
 
     // 6. Missing Content-Length -> Unavailable(MissingLength)
     engine.request_log_tail(repo(), 90, 1, 507, 2_048);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert!(matches!(
         engine
             .run_detail(&repo(), 90, 1, Some(507))
@@ -801,13 +801,13 @@ async fn m7_bridge_lookup_and_failed_job_retry_and_cache_rebuild_preserves_state
     ));
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // Before lookup demand, M7 sees None (distinct from loaded).
     let bridge = engine.m7_actions_bridge();
     assert_eq!(bridge.lookup_job_steps(&repo(), 300, 1, 901).unwrap(), None);
     bridge.request_job_lookup(repo(), 300, 1);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let summary = engine
         .m7_actions_bridge()
@@ -821,7 +821,7 @@ async fn m7_bridge_lookup_and_failed_job_retry_and_cache_rebuild_preserves_state
         .m7_actions_bridge()
         .retry_failed_jobs(repo(), 300, 1)
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(github.actions_reruns().len(), 1);
     assert!(github.actions_reruns()[0].failed_only);
 
@@ -846,7 +846,7 @@ async fn m7_bridge_lookup_and_failed_job_retry_and_cache_rebuild_preserves_state
             .any(|c| c.action_id == action_id && c.state == ActionsCommandState::Accepted),
         "state.db command acceptance must survive cache rebuild"
     );
-    reopened.advance(Attention::Focused).await;
+    reopened.advance_and_serve(Attention::Focused).await;
     assert_eq!(reopened.snapshot().unwrap().actions_runs.len(), 1);
 }
 
@@ -1113,7 +1113,7 @@ async fn a_run_whose_steps_advance_is_never_stuck_even_with_its_detail_closed() 
     github.put_job(advancing_job(3001, 300, 0, 0));
     let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let before = github.calls_len();
 
     // Every five minutes a step finishes and the next starts. Nobody opens the run, and the
@@ -1123,7 +1123,7 @@ async fn a_run_whose_steps_advance_is_never_stuck_even_with_its_detail_closed() 
         let minute = i64::from(done) * 5;
         github.put_run(running_run(300, RunStatus::InProgress, minute));
         github.put_job(advancing_job(3001, 300, done, minute));
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
         assert_eq!(
             stuck_transitions(&engine),
             Vec::<(u64, bool)>::new(),
@@ -1148,18 +1148,18 @@ async fn updated_at_moving_without_step_progress_is_still_stuck() {
     github.put_job(advancing_job(3011, 301, 0, 0));
     let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     for minute in (5..=25).step_by(5) {
         clock.advance(5 * MINUTE);
         github.put_run(running_run(301, RunStatus::InProgress, minute));
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
     }
     assert!(stuck_transitions(&engine).is_empty());
 
     clock.advance(5 * MINUTE);
     github.put_run(running_run(301, RunStatus::InProgress, 30));
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(
         stuck_transitions(&engine),
         vec![(301, true)],
@@ -1175,17 +1175,17 @@ async fn a_queued_run_gets_stuck_and_clears_when_it_starts() {
     github.put_run(running_run(302, RunStatus::Queued, 0));
     let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     clock.advance(STUCK_RUN_THRESHOLD_MS - 1);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert!(
         stuck_transitions(&engine).is_empty(),
         "29:59.999 is not stuck"
     );
 
     clock.advance(10_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(
         stuck_transitions(&engine),
         vec![(302, true)],
@@ -1194,7 +1194,7 @@ async fn a_queued_run_gets_stuck_and_clears_when_it_starts() {
 
     clock.advance(MINUTE);
     github.put_run(running_run(302, RunStatus::InProgress, 31));
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(
         stuck_transitions(&engine),
         vec![(302, false)],
@@ -1211,16 +1211,16 @@ async fn step_progress_after_stuck_clears_it_without_the_detail() {
     github.put_job(advancing_job(3031, 303, 0, 0));
     let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     clock.advance(30 * MINUTE);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(stuck_transitions(&engine), vec![(303, true)]);
 
     // While stuck, each read does not read the jobs again.
     let before = github.calls_len();
     for _ in 0..6 {
         clock.advance(10_000);
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
     }
     assert_eq!(
         github.count_calls_since(before, |c| c == "list_run_jobs"),
@@ -1232,7 +1232,7 @@ async fn step_progress_after_stuck_clears_it_without_the_detail() {
     github.put_job(advancing_job(3031, 303, 1, 33));
     for _ in 0..60 {
         clock.advance(10_000);
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
     }
     assert_eq!(
         stuck_transitions(&engine),
@@ -1256,9 +1256,9 @@ async fn stuck_run_with_jobs(
     }
     let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
     let engine = setup_engine(github.clone(), clock.clone(), dir).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     clock.advance(30 * MINUTE);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(stuck_transitions(&engine), vec![(run_id, true)]);
     (github, clock, engine)
 }
@@ -1276,7 +1276,7 @@ async fn an_unchanged_stuck_run_rereads_its_jobs_for_free_on_its_interval_only()
     let before = github.calls_len();
     for _ in 0..20 {
         clock.advance(MINUTE);
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
     }
     let checks = github.count_calls_since(before, is_jobs_read);
     assert!(
@@ -1298,7 +1298,7 @@ async fn step_progress_on_a_stuck_run_changes_the_jobs_etag_and_clears_it() {
         stuck_run_with_jobs(321, &[advancing_job(3211, 321, 0, 0)], dir.path()).await;
     for _ in 0..6 {
         clock.advance(MINUTE);
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
     }
 
     // The step finishes at minute 36; nobody opens the run.
@@ -1306,7 +1306,7 @@ async fn step_progress_on_a_stuck_run_changes_the_jobs_etag_and_clears_it() {
     let before = github.calls_len();
     for _ in 0..6 {
         clock.advance(MINUTE);
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
     }
     assert_eq!(
         github.spent_since(before, is_jobs_read),
@@ -1342,7 +1342,7 @@ async fn a_stuck_run_with_jobs_over_one_page_never_hides_page_two_behind_a_304()
     let before = github.calls_len();
     for _ in 0..6 {
         clock.advance(MINUTE);
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
     }
     assert_eq!(
         github.spent_since(before, is_jobs_read),
@@ -1365,11 +1365,11 @@ async fn an_opened_run_detail_reads_unchanged_jobs_again_for_free() {
     github.put_job(advancing_job(3231, 323, 1, 5));
     let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     engine.request_run_detail(repo(), 323, 1);
     let before = github.calls_len();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(
         github.spent_since(before, is_jobs_read),
         crate::github::Usage::rest(1)
@@ -1378,7 +1378,7 @@ async fn an_opened_run_detail_reads_unchanged_jobs_again_for_free() {
     clock.advance(MINUTE);
     engine.request_run_detail(repo(), 323, 1);
     let before = github.calls_len();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(github.count_calls_since(before, is_jobs_read), 1);
     assert_eq!(
         github.spent_since(before, is_jobs_read),
@@ -1401,11 +1401,11 @@ async fn job_reads_for_stuck_candidates_are_capped_per_read() {
     }
     let clock = Arc::new(FakeClock::at(Timestamp(STUCK_START_MS)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     clock.advance(30 * MINUTE);
     let before = github.calls_len();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(
         github.count_calls_since(before, |c| c == "list_run_jobs"),
         2,
@@ -1418,7 +1418,7 @@ async fn job_reads_for_stuck_candidates_are_capped_per_read() {
     );
 
     clock.advance(10_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(stuck_transitions(&engine).len(), 4);
 }
 
@@ -1440,12 +1440,12 @@ async fn an_unchanged_active_list_costs_no_read_per_running_run() {
     }
     let clock = Arc::new(FakeClock::at(Timestamp(1_797_069_600_000)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let before = github.calls_len();
     for _ in 0..6 {
         clock.advance(10_000);
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
     }
     assert_eq!(
         github.count_calls_since(before, |c| c == "get_workflow_run"),
@@ -1472,7 +1472,7 @@ async fn an_unchanged_active_list_costs_no_read_per_running_run() {
         "2026-12-12T10:05:00Z",
     ));
     clock.advance(10_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let done = engine
         .snapshot()
         .unwrap()
@@ -1533,9 +1533,9 @@ async fn a_dispatch_and_a_rerun_left_sending_by_a_crash_become_unknown_and_are_n
     ));
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     engine.request_dispatch_schema(repo(), 10, "main".into());
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let (dispatch_id, _) = engine
         .dispatch_workflow(DispatchRequest {
@@ -1574,7 +1574,7 @@ async fn a_dispatch_and_a_rerun_left_sending_by_a_crash_become_unknown_and_are_n
 
     for _ in 0..3 {
         clock.advance(60_000);
-        reopened.advance(Attention::Focused).await;
+        reopened.advance_and_serve(Attention::Focused).await;
     }
     assert!(
         github.actions_dispatches().is_empty(),
@@ -1599,14 +1599,14 @@ async fn an_actions_command_left_unknown_mid_run_settles_unknown_and_reports_the
     ));
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let (rerun_id, _) = engine
         .rerun_workflow_run(repo(), 302, 1, super::model::RerunMode::FailedJobs)
         .unwrap();
     // A database error cut the send short: the entry is `sending` in this run.
     crash_while_sending(&engine);
 
-    let report = engine.advance(Attention::Focused).await;
+    let report = engine.advance_and_serve(Attention::Focused).await;
     assert!(
         report
             .changed
@@ -1652,12 +1652,12 @@ async fn two_run_details_asked_together_both_finish_and_report_even_with_no_jobs
     ));
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // The UI opens run 601, then (say, the M7 bridge) asks for run 602 before an advance.
     engine.request_run_detail(repo(), 601, 1);
     engine.request_run_detail(repo(), 602, 1);
-    let report = engine.advance(Attention::Focused).await;
+    let report = engine.advance_and_serve(Attention::Focused).await;
     for id in [601, 602] {
         assert!(
             report
@@ -1676,7 +1676,7 @@ async fn two_run_details_asked_together_both_finish_and_report_even_with_no_jobs
 
     // A schema that cannot be read fails, and says so.
     engine.request_dispatch_schema(repo(), 999, "main".into());
-    let report = engine.advance(Attention::Focused).await;
+    let report = engine.advance_and_serve(Attention::Focused).await;
     assert!(
         report
             .changed
@@ -1705,7 +1705,7 @@ async fn an_exhausted_rest_limit_holds_detail_reads_until_its_reset() {
     ));
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let reset_at = Timestamp(clock.now().0 + 60_000);
     github.set_rate_limit(crate::github::RateReading {
@@ -1717,7 +1717,7 @@ async fn an_exhausted_rest_limit_holds_detail_reads_until_its_reset() {
     });
     engine.request_run_detail(repo(), 611, 1);
     let before = github.calls_len();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(
         github.count_calls_since(before, |c| c == "list_run_jobs"),
         0,
@@ -1730,7 +1730,7 @@ async fn an_exhausted_rest_limit_holds_detail_reads_until_its_reset() {
     );
 
     clock.advance(61_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(
         engine.run_detail(&repo(), 611, 1, None).unwrap().jobs_read,
         super::model::ReadPhase::Complete
@@ -1818,12 +1818,12 @@ async fn completing_attempt_2_retires_the_stuck_alert_of_attempt_1() {
         "2026-12-12T10:00:00Z",
     );
     github.put_run(run.clone());
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     clock.advance(STUCK_RUN_THRESHOLD_MS + 1_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     // Jobs are read before a run is called stuck; the next read may call it.
     clock.advance(15_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let stuck_key = super::model::RunTransition::key_for(&repo(), 801, 1, RunTransitionKind::Stuck);
     assert!(
         engine
@@ -1843,7 +1843,7 @@ async fn completing_attempt_2_retires_the_stuck_alert_of_attempt_1() {
     run.completed_at = Some("2026-12-12T11:00:00Z".into());
     github.put_run(run);
     clock.advance(15_000);
-    let report = engine.advance(Attention::Focused).await;
+    let report = engine.advance_and_serve(Attention::Focused).await;
     assert!(
         report.changed.actions_transitions.contains(&stuck_key),
         "the attempt-1 key is reported cleared, got {:?}",
@@ -1875,7 +1875,7 @@ async fn an_unchanged_active_run_seen_again_is_not_reported_changed() {
     ));
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    let first = engine.advance(Attention::Focused).await;
+    let first = engine.advance_and_serve(Attention::Focused).await;
     assert!(
         first
             .changed
@@ -1884,7 +1884,7 @@ async fn an_unchanged_active_run_seen_again_is_not_reported_changed() {
     );
 
     clock.advance(15_000);
-    let again = engine.advance(Attention::Focused).await;
+    let again = engine.advance_and_serve(Attention::Focused).await;
     assert!(
         !again
             .changed
@@ -1913,7 +1913,7 @@ async fn an_active_run_on_page_two_is_never_hidden_behind_a_page_one_304() {
     }
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_536_000_000)));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let cursor = crate::replica::load_cursor(
         &engine.storage.cache,
         super::sync::READER_RUNS_IN_PROGRESS,
@@ -1962,7 +1962,7 @@ async fn an_old_failed_run_read_for_the_first_time_keeps_its_completed_at_in_the
     github.put_run(no_completed);
     let clock = Arc::new(FakeClock::at(now));
     let engine = setup_engine(github.clone(), clock.clone(), dir.path()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let failed_at = |run_id: u64| {
         engine
@@ -2031,7 +2031,7 @@ async fn quiet_engine_with_a_run(
         "2026-12-12T10:05:00Z",
     ));
     let engine = setup_engine(github.clone(), clock.clone(), dir).await;
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
     engine
 }
 
@@ -2049,7 +2049,7 @@ async fn every_on_demand_actions_read_waits_while_rest_is_held_and_goes_when_it_
         engine.request_log_tail(repo(), 611, 1, 9, 1_000);
         engine.request_dispatch_schema(repo(), 10, "main".into());
         let before = github.calls_len();
-        let waiting = engine.advance(Attention::Background).await;
+        let waiting = engine.advance_and_serve(Attention::Background).await;
         assert!(
             matches!(
                 engine
@@ -2087,7 +2087,7 @@ async fn every_on_demand_actions_read_waits_while_rest_is_held_and_goes_when_it_
         );
 
         clock.advance(frees.0 - clock.now().0 + 1);
-        engine.advance(Attention::Background).await;
+        engine.advance_and_serve(Attention::Background).await;
         assert_eq!(
             engine.run_detail(&repo(), 611, 1, None).unwrap().jobs_read,
             super::model::ReadPhase::Complete,
@@ -2122,7 +2122,7 @@ async fn a_held_graphql_limit_does_not_hold_the_rest_reads_of_actions() {
         held.put_on(&github, &engine, clock.now()).await;
 
         engine.request_run_detail(repo(), 611, 1);
-        engine.advance(Attention::Background).await;
+        engine.advance_and_serve(Attention::Background).await;
         assert_eq!(
             engine.run_detail(&repo(), 611, 1, None).unwrap().jobs_read,
             super::model::ReadPhase::Complete,
@@ -2144,7 +2144,7 @@ async fn a_rate_limited_jobs_read_waits_as_loading_instead_of_failing() {
     engine.request_dispatch_schema(repo(), 10, "main".into());
     github.fail_next_actions_read(rate_limited(30));
 
-    let limited = engine.advance(Attention::Background).await;
+    let limited = engine.advance_and_serve(Attention::Background).await;
     assert_eq!(
         engine.run_detail(&repo(), 611, 1, None).unwrap().jobs_read,
         super::model::ReadPhase::Loading,
@@ -2170,7 +2170,7 @@ async fn a_rate_limited_jobs_read_waits_as_loading_instead_of_failing() {
 
     clock.advance(10_000);
     let before = github.calls_len();
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
     assert_eq!(
         github.count_calls_since(before, |c| c == "list_run_jobs"),
         0,
@@ -2178,7 +2178,7 @@ async fn a_rate_limited_jobs_read_waits_as_loading_instead_of_failing() {
     );
 
     clock.advance(21_000);
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
     for run in [611, 612] {
         assert_eq!(
             engine.run_detail(&repo(), run, 1, None).unwrap().jobs_read,
@@ -2208,14 +2208,14 @@ async fn a_rate_limited_schema_read_waits_as_loading_instead_of_failing() {
     engine.request_dispatch_schema(repo(), 10, "main".into());
     github.fail_next_actions_read(rate_limited(30));
 
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
     assert_eq!(
         engine.dispatch_schema(&repo(), 10, "main").0,
         super::model::ReadPhase::Loading
     );
 
     clock.advance(31_000);
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
     assert_eq!(
         engine.dispatch_schema(&repo(), 10, "main").0,
         super::model::ReadPhase::Complete
@@ -2230,13 +2230,13 @@ async fn a_run_asked_again_while_its_read_waits_is_still_one_read() {
     let engine = quiet_engine_with_a_run(&github, &clock, dir.path()).await;
     engine.request_run_detail(repo(), 611, 1);
     github.fail_next_actions_read(rate_limited(30));
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
 
     // Asked again while it waits: still one demand, read once the limit passes.
     engine.request_run_detail(repo(), 611, 1);
     clock.advance(31_000);
     let before = github.calls_len();
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
     assert_eq!(
         github.count_calls_since(before, |c| c == "list_run_jobs"),
         1

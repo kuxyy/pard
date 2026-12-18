@@ -213,6 +213,11 @@ export const commands = {
 	disableProjectSync: (options?: InvokeOptions) => __TAURI_INVOKE<null>("disable_project_sync", undefined, options),
 	prDetail: (prId: string, options?: InvokeOptions) => __TAURI_INVOKE<PullRequestDetailView_Serialize | null>("pr_detail", { prId }, options),
 	requestPrDetail: (prId: string, collection: PrDetailCollectionView, cursor: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("request_pr_detail", { prId, collection, cursor }, options),
+	/**
+	 * Asks for the whole detail of a PR in one read, unless it is already fresh (`force` reads it
+	 * anyway). Served at once by the demand loop, not behind a cycle of `advance`.
+	 */
+	requestPrDetailAll: (prId: string, force: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("request_pr_detail_all", { prId, force }, options),
 	setVisiblePrs: (prIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_visible_prs", { prIds }, options),
 	setKnownAgents: (agents: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_known_agents", { agents }, options),
 	prChecks: (repo: string, headOid: string, options?: InvokeOptions) => __TAURI_INVOKE<CheckContextView_Serialize[]>("pr_checks", { repo, headOid }, options),
@@ -1428,6 +1433,8 @@ export type PullRequestDetailView_Deserialize = {
 	files: PrFileView[],
 	checks: CheckContextView_Deserialize[],
 	load_states: { [key in string]: CollectionLoadStateView_Deserialize },
+	/**  Read whole at the PR's current `updated_at`: opening it asks for nothing. */
+	fresh: boolean,
 };
 
 export type PullRequestDetailView_Serialize = {
@@ -1439,6 +1446,8 @@ export type PullRequestDetailView_Serialize = {
 	files: PrFileView[],
 	checks: CheckContextView_Serialize[],
 	load_states: { [key in string]: CollectionLoadStateView_Serialize },
+	/**  Read whole at the PR's current `updated_at`: opening it asks for nothing. */
+	fresh: boolean,
 };
 
 export type PullRequestSummaryView = PullRequestSummaryView_Serialize | PullRequestSummaryView_Deserialize;
@@ -1474,6 +1483,8 @@ export type PullRequestSummaryView_Deserialize = {
 	updated_at: string,
 	merged_at?: string | null,
 	closed_at?: string | null,
+	/**  The description: with the list, so a pull request opens with it on the first frame. */
+	body: string,
 	write?: ItemWriteView | null,
 };
 
@@ -1508,6 +1519,8 @@ export type PullRequestSummaryView_Serialize = {
 	updated_at: string,
 	merged_at: string | null,
 	closed_at: string | null,
+	/**  The description: with the list, so a pull request opens with it on the first frame. */
+	body: string,
 	write: ItemWriteView | null,
 };
 

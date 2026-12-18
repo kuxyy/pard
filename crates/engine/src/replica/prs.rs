@@ -845,7 +845,7 @@ pub(crate) fn read_pull_requests(
                     head_repo, head_repo_id, base_ref_name, is_head_default_branch,
                     head_branch_deleted, default_merge_method, review_decision,
                     requested_reviewers, check_rollup, merge_eligibility,
-                    url, created_at, updated_at, merged_at, closed_at
+                    url, created_at, updated_at, merged_at, closed_at, body
              FROM pull_request
              ORDER BY repo ASC, number DESC",
         )?;
@@ -882,7 +882,7 @@ pub(crate) fn read_pull_requests_by_ids(
                     head_repo, head_repo_id, base_ref_name, is_head_default_branch,
                     head_branch_deleted, default_merge_method, review_decision,
                     requested_reviewers, check_rollup, merge_eligibility,
-                    url, created_at, updated_at, merged_at, closed_at
+                    url, created_at, updated_at, merged_at, closed_at, body
              FROM pull_request WHERE node_id = ?1",
         )?;
         let mut out = Vec::new();
@@ -896,6 +896,22 @@ pub(crate) fn read_pull_requests_by_ids(
     })
 }
 
+/// Marks a PR's whole detail as read while the PR was at `updated_at`.
+pub(crate) fn stamp_detail_read(
+    cache: &Writer,
+    pr_id: &str,
+    updated_at: &str,
+) -> Result<(), DbError> {
+    let (pr_id, updated_at) = (pr_id.to_string(), updated_at.to_string());
+    cache.call(move |c| {
+        c.execute(
+            "UPDATE pull_request SET detail_updated_at = ?2 WHERE node_id = ?1",
+            rusqlite::params![pr_id, updated_at],
+        )?;
+        Ok(())
+    })
+}
+
 /// Reads one PR's full detail from `cache.db`. Checks are joined strictly on `(repo, head_oid)`
 /// so a new head detaches old checks immediately.
 pub(crate) fn read_pr_detail(
@@ -904,7 +920,7 @@ pub(crate) fn read_pr_detail(
 ) -> Result<Option<PullRequestDetail>, DbError> {
     let pr_id = pr_id.to_string();
     reader.call(move |c| {
-        let Some((mut summary, body)) = c
+        let Some((mut summary, body, fresh)) = c
             .query_row(
                 "SELECT node_id, repo, repo_id, number, title,
                         author_login, author_avatar_url, author_is_bot,
@@ -912,10 +928,17 @@ pub(crate) fn read_pr_detail(
                         head_repo, head_repo_id, base_ref_name, is_head_default_branch,
                         head_branch_deleted, default_merge_method, review_decision,
                         requested_reviewers, check_rollup, merge_eligibility,
-                        url, created_at, updated_at, merged_at, closed_at, body
+                        url, created_at, updated_at, merged_at, closed_at, body,
+                        detail_updated_at = updated_at AND detail_updated_at != ''
                  FROM pull_request WHERE node_id = ?1",
                 [&pr_id],
-                |r| Ok((row_to_summary(r)?, r.get::<_, String>(29)?)),
+                |r| {
+                    Ok((
+                        row_to_summary(r)?,
+                        r.get::<_, String>(29)?,
+                        r.get::<_, bool>(30)?,
+                    ))
+                },
             )
             .optional()?
         else {
@@ -1045,6 +1068,7 @@ pub(crate) fn read_pr_detail(
             files,
             checks,
             load_states: BTreeMap::new(),
+            fresh,
         }))
     })
 }
@@ -1090,7 +1114,7 @@ pub(crate) fn read_open_prs_for_repo(
                     head_repo, head_repo_id, base_ref_name, is_head_default_branch,
                     head_branch_deleted, default_merge_method, review_decision,
                     requested_reviewers, check_rollup, merge_eligibility,
-                    url, created_at, updated_at, merged_at, closed_at
+                    url, created_at, updated_at, merged_at, closed_at, body
              FROM pull_request
              WHERE repo = ?1 AND state = 'open'
              ORDER BY updated_at DESC",
@@ -1211,6 +1235,7 @@ fn row_to_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<PullRequestSummary>
         updated_at: r.get(26)?,
         merged_at: r.get(27)?,
         closed_at: r.get(28)?,
+        body: r.get(29)?,
         write: None,
     })
 }

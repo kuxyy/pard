@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashSet};
 use crate::actions::model::{RunConclusion, RunStatus, WorkflowJob};
 use crate::db::{Storage, Writer};
 use crate::github::{
-    Conditional, Github, GithubError, PR_DEFAULT_PER_PAGE, PR_FALLBACK_PER_PAGE, PrDetailQuery,
-    PullRequestsQuery, Usage,
+    Conditional, Github, GithubError, PR_DEFAULT_PER_PAGE, PR_FALLBACK_PER_PAGE, PrDetailAllQuery,
+    PrDetailCollectionPage, PrDetailQuery, PullRequestsQuery, Usage,
 };
 use crate::model::RepoRef;
 use crate::prs::{
@@ -246,10 +246,206 @@ pub(crate) async fn read_pr_detail_demand(
         collection: demand.collection,
         after: demand.cursor.clone(),
     };
-    let cache = &storage.cache;
     let metered = github.read_pr_detail_collection(query).await?;
-    let mut usage = metered.usage;
-    let page = metered.value;
+    apply_detail_page(github, storage, repo, demand, metered.value, metered.usage).await
+}
+
+/// Reads every collection's first page in one query and applies each. The states come back in
+/// `PrDetailCollection::ALL` order; one collection failing to apply does not lose the others.
+/// A page that was applied but whose failed-step lookup failed keeps its spend and changes.
+pub(crate) async fn read_pr_detail_all(
+    github: &dyn Github,
+    storage: &Storage,
+    repo: &RepoRef,
+    pr_number: u64,
+    pr_id: &str,
+    expected_head_oid: &str,
+) -> Result<(Read, Vec<(PrDetailCollection, CollectionLoadState)>), SyncError> {
+    let all = github
+        .read_pr_detail_all(PrDetailAllQuery {
+            pr_id: pr_id.to_string(),
+            repo: repo.clone(),
+            pr_number,
+        })
+        .await?;
+    // The one query was billed once: the first page carries it.
+    let mut usage = all.usage;
+    let mut read = Read {
+        changed: Changed::default(),
+        usage: Usage::NONE,
+    };
+    let mut states = Vec::new();
+    for (collection, page) in all.value.pages {
+        let demand = PrDetailDemand {
+            pr_id: pr_id.to_string(),
+            collection,
+            cursor: None,
+            expected_head_oid: expected_head_oid.to_string(),
+        };
+        let spent = std::mem::replace(&mut usage, Usage::NONE);
+        match apply_detail_page(github, storage, repo, &demand, page, spent).await {
+            Ok((one, state)) => {
+                read.usage = read.usage.plus(one.usage);
+                read.changed.extend(one.changed);
+                states.push((collection, state));
+            }
+            Err(SyncError::Partial(partial)) => {
+                let partial = *partial;
+                read.usage = read.usage.plus(partial.read.usage);
+                read.changed.extend(partial.read.changed);
+                states.push((
+                    collection,
+                    CollectionLoadState::Failed {
+                        error: partial.error.to_string(),
+                    },
+                ));
+            }
+            Err(error) => {
+                read.usage = read.usage.plus(spent);
+                states.push((
+                    collection,
+                    CollectionLoadState::Failed {
+                        error: error.to_string(),
+                    },
+                ));
+            }
+        }
+    }
+    read.changed.dedup();
+    Ok((read, states))
+}
+
+/// What serving one on-demand PR detail read did.
+#[derive(Default)]
+pub(crate) struct PrServed {
+    pub(crate) read: Read,
+    /// A rate limit stopped it: until when GraphQL waits. The work goes back first in line.
+    pub(crate) limited: Option<(crate::clock::Timestamp, GithubError)>,
+}
+
+/// Runs one on-demand PR detail read and records its load states. Called outside `advance`: it
+/// holds no lock of the scheduler (architecture rule 10).
+pub(crate) async fn serve_pr_work(
+    github: &dyn Github,
+    storage: &Storage,
+    shared: &super::shared::Shared,
+    now: crate::clock::Timestamp,
+    work: &super::shared::PrWork,
+) -> PrServed {
+    use super::shared::PrWork;
+    let pr_id = work.pr_id().to_string();
+    let collections: Vec<PrDetailCollection> = match work {
+        PrWork::All { .. } => PrDetailCollection::ALL.to_vec(),
+        PrWork::One(demand) => vec![demand.collection],
+    };
+    let mut out = PrServed::default();
+    let meta = replica::prs::read_pull_requests_by_ids(
+        &storage.cache_reader,
+        std::slice::from_ref(&pr_id),
+    )
+    .ok()
+    .and_then(|mut v| v.pop());
+    let Some(pr) = meta else {
+        for collection in collections {
+            shared.set_pr_state(
+                &pr_id,
+                collection,
+                CollectionLoadState::Failed {
+                    error: format!("pull request {pr_id} not found in cache"),
+                },
+            );
+        }
+        // The UI reads the detail again on `changed` and leaves `Loading`.
+        out.read.changed.pull_requests.push(pr_id);
+        return out;
+    };
+    let fail = |error: &SyncError| {
+        for collection in &collections {
+            shared.set_pr_state(
+                &pr_id,
+                *collection,
+                CollectionLoadState::Failed {
+                    error: error.to_string(),
+                },
+            );
+        }
+    };
+    let result = match work {
+        PrWork::All { head_oid, .. } => {
+            read_pr_detail_all(github, storage, &pr.repo, pr.number, &pr_id, head_oid).await
+        }
+        PrWork::One(demand) => read_pr_detail_demand(github, storage, &pr.repo, pr.number, demand)
+            .await
+            .map(|(read, state)| (read, vec![(demand.collection, state)])),
+    };
+    match result {
+        Ok((read, states)) => {
+            let complete = states
+                .iter()
+                .all(|(_, s)| !matches!(s, CollectionLoadState::Failed { .. }));
+            if complete
+                && matches!(work, PrWork::All { .. })
+                && let Err(error) =
+                    replica::prs::stamp_detail_read(&storage.cache, &pr_id, &pr.updated_at)
+            {
+                fail(&error.into());
+            } else {
+                for (collection, state) in &states {
+                    shared.set_pr_state(&pr_id, *collection, state.clone());
+                }
+            }
+            out.read = read;
+            // The load states changed too: the UI reads the detail again. A late page for a
+            // superseded head was discarded (`Idle`): nothing changed.
+            if !states
+                .iter()
+                .all(|(_, s)| matches!(s, CollectionLoadState::Idle))
+            {
+                out.read.changed.pull_requests.push(pr_id);
+            }
+        }
+        // The page was applied but a failed-step lookup after it failed (REST): what it spent
+        // and changed counts, and the steps are looked up again at a later read.
+        Err(SyncError::Partial(partial)) => {
+            let partial = *partial;
+            fail(&partial.error);
+            out.read = partial.read;
+            out.read.changed.pull_requests.push(pr_id);
+        }
+        Err(SyncError::Github(GithubError::RateLimited {
+            retry_after_secs,
+            reset_at,
+        })) => {
+            // GraphQL waits; the work stays first in line and keeps `Loading`.
+            let until = super::budget::rate_limit_wait(now, retry_after_secs, reset_at);
+            out.limited = Some((
+                until,
+                GithubError::RateLimited {
+                    retry_after_secs,
+                    reset_at,
+                },
+            ));
+        }
+        Err(error) => {
+            fail(&error);
+            out.read.changed.pull_requests.push(pr_id);
+        }
+    }
+    out.read.changed.dedup();
+    out
+}
+
+/// Stores one collection's page.
+async fn apply_detail_page(
+    github: &dyn Github,
+    storage: &Storage,
+    repo: &RepoRef,
+    demand: &PrDetailDemand,
+    page: PrDetailCollectionPage,
+    spent: Usage,
+) -> Result<(Read, CollectionLoadState), SyncError> {
+    let cache = &storage.cache;
+    let mut usage = spent;
     let mut changed = Changed::default();
 
     if demand.collection == PrDetailCollection::Checks {

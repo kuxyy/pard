@@ -467,7 +467,7 @@ pub(crate) async fn actions_request_run_detail(
     let repo = parse_repo(&repo)?;
     let run_id = parse_u64("run_id", &run_id)?;
     let rev = state.engine.request_run_detail(repo, run_id, attempt);
-    state.wake.notify_one();
+    state.demand_wake.notify_one();
     Ok(rev as f64)
 }
 
@@ -488,7 +488,7 @@ pub(crate) async fn actions_request_log_tail(
     let rev = state
         .engine
         .request_log_tail(repo, run_id, attempt, job_id, limit);
-    state.wake.notify_one();
+    state.demand_wake.notify_one();
     Ok(rev as f64)
 }
 
@@ -505,7 +505,7 @@ pub(crate) async fn actions_request_dispatch_schema(
     let rev = state
         .engine
         .request_dispatch_schema(repo, workflow_id, git_ref);
-    state.wake.notify_one();
+    state.demand_wake.notify_one();
     Ok(rev as f64)
 }
 

@@ -13,17 +13,17 @@
 //! goes: at the start of each `advance`, after each page and when a read ends. It costs no call:
 //! the counts come from the pages read anyway.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::clock::{Clock, Timestamp};
 use crate::db::{Storage, Writer};
 use crate::github::{Github, GithubError, RateReading, RateResource, Usage};
 use crate::model::RepoRef;
-use crate::prs::{CollectionLoadState, PrDetailCollection, PrDetailDemand};
 use crate::replica::{self, Changed};
 
 use super::budget::{self, Budget, Holds};
+use super::shared::Shared;
 use super::{
     OnPage, Read, SoFar, SyncError, comments, issues, links, notifications, planning, prs, releases,
 };
@@ -280,12 +280,8 @@ pub(crate) struct Scheduler {
     known_agents: Vec<String>,
     /// Currently visible open PR IDs whose head checks refresh on the short interval.
     visible_pr_ids: HashSet<String>,
-    /// Queued on-demand PR detail collection fetches, drained during `advance`.
-    pr_detail_demands: VecDeque<PrDetailDemand>,
-    /// Per-(pr_id, collection) load state exposed to the UI.
-    pr_detail_states: HashMap<(String, PrDetailCollection), CollectionLoadState>,
-    /// Until when on-demand reads of a limit wait after one of them hit that limit.
-    demand_paused: Holds,
+    /// What the UI sets and what on-demand reads need while this scheduler is busy reading.
+    shared: Arc<Shared>,
     /// The Budget's stretch at the start of the current `advance`, for reads that space out
     /// extra requests of their own (the Runs Reader's job reads for stuck runs).
     stretch: i64,
@@ -308,9 +304,7 @@ impl Scheduler {
             viewer_login: None,
             known_agents: Vec::new(),
             visible_pr_ids: HashSet::new(),
-            pr_detail_demands: VecDeque::new(),
-            pr_detail_states: HashMap::new(),
-            demand_paused: Holds::default(),
+            shared: Arc::default(),
             stretch: 1,
             project_sync: crate::project_sync::Runtime::new(Arc::default()),
         }
@@ -333,27 +327,51 @@ impl Scheduler {
         self.visible_pr_ids = pr_ids.into_iter().collect();
     }
 
-    pub(crate) fn request_pr_detail(&mut self, demand: PrDetailDemand) {
-        self.pr_detail_states.insert(
-            (demand.pr_id.clone(), demand.collection),
-            CollectionLoadState::Loading,
-        );
-        if !self.pr_detail_demands.contains(&demand) {
-            self.pr_detail_demands.push_back(demand);
+    /// What the scheduler shares with the callers that must not wait for it.
+    pub(crate) fn shared(&self) -> Arc<Shared> {
+        self.shared.clone()
+    }
+
+    /// Takes what the UI set while the last cycle ran, and what on-demand reads spent.
+    pub(crate) fn take_shared(&mut self, cache: &Writer) {
+        let inputs = self.shared.take_inputs();
+        if let Some(ids) = inputs.visible_prs {
+            self.set_visible_prs(ids);
+        }
+        if let Some(agents) = inputs.known_agents {
+            self.set_known_agents(agents);
+        }
+        if inputs.refresh_now {
+            self.refresh_now();
+        }
+        if inputs.refresh_project_sync {
+            self.refresh_project_sync();
+        }
+        if let Some(scopes) = inputs.scopes {
+            self.set_scopes(scopes);
+        }
+        if let Some(listener) = inputs.listener {
+            self.set_listener(listener);
+        }
+        if let Some(login) = inputs.viewer_login {
+            self.set_viewer_login(Some(login));
+        }
+        if inputs.spent != Usage::NONE {
+            self.record(cache, inputs.spent);
         }
     }
 
-    pub(crate) fn pr_detail_load_states(
-        &self,
-        pr_id: &str,
-    ) -> BTreeMap<PrDetailCollection, CollectionLoadState> {
-        let mut out = BTreeMap::new();
-        for col in PrDetailCollection::ALL {
-            if let Some(state) = self.pr_detail_states.get(&(pr_id.to_string(), col)) {
-                out.insert(col, state.clone());
+    /// Hands the Budget's holds and the last hour's spend to those who must not wait for it.
+    fn publish(&mut self) {
+        let now = self.clock.now();
+        let mut holds = Holds::default();
+        for resource in RateResource::ALL {
+            if let Some(until) = self.budget.held_until(resource, now) {
+                holds.hold(resource, until);
             }
         }
-        out
+        let spent = self.budget.last_hour(now);
+        self.shared.publish(holds, spent);
     }
 
     pub(crate) fn set_listener(&mut self, listener: InitialReadListener) {
@@ -671,6 +689,7 @@ impl Scheduler {
             self.last_read.insert(scope.clone(), now);
             let result = self.read_reporting(storage, &scope).await;
             fresh.extend(self.observe_rate_limits());
+
             // A read that failed part way still spent, changed and advertised what its
             // earlier pages did.
             let result = match result {
@@ -713,88 +732,8 @@ impl Scheduler {
                     advanced.failed.push((scope, error));
                 }
             }
-        }
-        // Drain on-demand PR detail collection requests during advance (only advance hits network).
-        let mut detail_held: Option<Timestamp> = None;
-        while let Some(demand) = self.pr_detail_demands.pop_front() {
-            if let Some(until) = self.holds(now).of(&[RateResource::Graphql]) {
-                self.pr_detail_demands.push_front(demand);
-                detail_held = Some(until);
-                break;
-            }
-            let pr_meta = replica::prs::read_pull_requests_by_ids(
-                &storage.cache_reader,
-                std::slice::from_ref(&demand.pr_id),
-            )
-            .ok()
-            .and_then(|mut v| v.pop());
-            let Some(pr) = pr_meta else {
-                self.pr_detail_states.insert(
-                    (demand.pr_id.clone(), demand.collection),
-                    CollectionLoadState::Failed {
-                        error: format!("pull request {} not found in cache", demand.pr_id),
-                    },
-                );
-                // The UI reads the detail again on `changed` and leaves `Loading`.
-                advanced.changed.pull_requests.push(demand.pr_id);
-                continue;
-            };
-            let result = prs::read_pr_detail_demand(
-                self.github.as_ref(),
-                storage,
-                &pr.repo,
-                pr.number,
-                &demand,
-            )
-            .await;
-            fresh.extend(self.observe_rate_limits());
-            match result {
-                // The page was applied but a failed-step lookup after it failed (REST): what it
-                // spent and changed counts, and the steps are looked up again at a later read.
-                Err(SyncError::Partial(partial)) => {
-                    let partial = *partial;
-                    self.take_read(&mut advanced, now, partial.read, None);
-                    self.pr_detail_states.insert(
-                        (demand.pr_id.clone(), demand.collection),
-                        CollectionLoadState::Failed {
-                            error: partial.error.to_string(),
-                        },
-                    );
-                    advanced.changed.pull_requests.push(demand.pr_id);
-                }
-                Ok((read, load_state)) => {
-                    self.take_read(&mut advanced, now, read, None);
-                    self.pr_detail_states
-                        .insert((demand.pr_id, demand.collection), load_state);
-                }
-                Err(SyncError::Github(GithubError::RateLimited {
-                    retry_after_secs,
-                    reset_at,
-                })) => {
-                    // GraphQL waits; the demand stays first in line and keeps `Loading`.
-                    let until = budget::rate_limit_wait(now, retry_after_secs, reset_at);
-                    self.demand_paused.hold(RateResource::Graphql, until);
-                    detail_held = Some(until);
-                    self.pr_detail_demands.push_front(demand);
-                    advanced.failed.push((
-                        Scope::PrChecks,
-                        SyncError::Github(GithubError::RateLimited {
-                            retry_after_secs,
-                            reset_at,
-                        }),
-                    ));
-                    break;
-                }
-                Err(error) => {
-                    self.pr_detail_states.insert(
-                        (demand.pr_id.clone(), demand.collection),
-                        CollectionLoadState::Failed {
-                            error: error.to_string(),
-                        },
-                    );
-                    advanced.changed.pull_requests.push(demand.pr_id);
-                }
-            }
+            // What this read spent holds back the on-demand reads now, not at the next cycle.
+            self.publish();
         }
         Self::save_usage(cache, now, advanced.spent, fresh);
         let stretch = self.budget.stretch(now);
@@ -804,24 +743,17 @@ impl Scheduler {
             .map(|scope| self.due(storage, scope, attention, stretch, now))
             .min()
             .unwrap_or(Timestamp(now.0 + BACKGROUND_MS));
-        // Queued detail demands wake as soon as GraphQL is free again.
-        advanced.next_wake = match detail_held {
-            Some(until) if !self.pr_detail_demands.is_empty() => scopes_wake.min(until),
-            _ => scopes_wake,
-        };
+        advanced.next_wake = scopes_wake;
+        self.publish();
         advanced
     }
 
     /// Until when on-demand reads wait, per limit, the same for every hub: the Budget holds it,
     /// or an on-demand read hit its rate limit.
     pub(crate) fn holds(&self, now: Timestamp) -> Holds {
-        let mut holds = Holds::default();
+        let mut holds = self.shared.holds(now);
         for resource in RateResource::ALL {
-            let paused = self
-                .demand_paused
-                .of(&[resource])
-                .filter(|until| *until > now);
-            if let Some(until) = paused.max(self.budget.held_until(resource, now)) {
+            if let Some(until) = self.budget.held_until(resource, now) {
                 holds.hold(resource, until);
             }
         }
@@ -830,9 +762,7 @@ impl Scheduler {
 
     /// Keeps the limits that on-demand reads hit, so the next `advance` waits for them too.
     pub(crate) fn hold(&mut self, limited: &Holds) {
-        for (resource, until) in limited.iter() {
-            self.demand_paused.hold(resource, until);
-        }
+        self.shared.hold(limited);
     }
 
     /// Counts what a read spent in the Budget, keeps what it changed and honors the
@@ -908,6 +838,7 @@ impl Scheduler {
     }
 
     /// What was spent in the last hour, for the Settings screen and the simulated-day test.
+    #[cfg(test)]
     pub(crate) fn spent_last_hour(&mut self) -> Usage {
         let now = self.clock.now();
         self.budget.last_hour(now)

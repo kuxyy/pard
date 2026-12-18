@@ -72,6 +72,7 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   set_known_agents: null,
   pr_detail: null,
   request_pr_detail: null,
+  request_pr_detail_all: null,
   pr_checks: [],
   pr_comment_draft: "",
   set_pr_comment_draft: null,

@@ -45,6 +45,20 @@ pub struct PrDetailQuery {
     pub after: Option<String>,
 }
 
+/// The first page of every collection of a PR's detail, in one query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrDetailAllQuery {
+    pub pr_id: String,
+    pub repo: RepoRef,
+    pub pr_number: u64,
+}
+
+/// What `PrDetailAllQuery` read: one page per collection, in `PrDetailCollection::ALL` order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrDetailAll {
+    pub pages: Vec<(PrDetailCollection, PrDetailCollectionPage)>,
+}
+
 /// One page of a PR detail collection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrDetailCollectionPage {

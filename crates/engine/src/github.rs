@@ -26,8 +26,8 @@ pub use fake::FakeGithub;
 pub use fake::files::HoldPoint;
 pub use prs::{
     DeleteRefRequest, MergePrRequest, NewPrReview, PR_DEFAULT_PER_PAGE, PR_FALLBACK_PER_PAGE,
-    PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage, PullRequestsQuery,
-    SubmittedPrReview,
+    PrDetailAll, PrDetailAllQuery, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks,
+    PullRequestsPage, PullRequestsQuery, SubmittedPrReview,
 };
 
 use crate::actions::model::{Workflow, WorkflowJob, WorkflowRun};
@@ -875,6 +875,13 @@ pub trait Github: Send + Sync {
         &self,
         query: PrDetailQuery,
     ) -> BoxFuture<'_, Result<Metered<PrDetailCollectionPage>, GithubError>>;
+
+    /// Reads the first page of every PR detail collection in one query (one GraphQL point,
+    /// whatever the number of collections).
+    fn read_pr_detail_all(
+        &self,
+        query: PrDetailAllQuery,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailAll>, GithubError>>;
 
     /// Minimal Actions job lookup for failed step names (`GET /repos/{o}/{r}/actions/jobs/{id}`).
     fn read_actions_job_steps(

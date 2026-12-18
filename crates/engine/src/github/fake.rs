@@ -17,8 +17,9 @@ use super::{
     RepoAccess,
 };
 use super::{
-    DeleteRefRequest, MergePrRequest, NewPrReview, PrDetailCollectionPage, PrDetailQuery,
-    PrHeadChecks, PullRequestsPage, PullRequestsQuery, SubmittedPrReview,
+    DeleteRefRequest, MergePrRequest, NewPrReview, PrDetailAll, PrDetailAllQuery,
+    PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage, PullRequestsQuery,
+    SubmittedPrReview,
 };
 use crate::clock::Clock;
 use crate::model::{
@@ -44,6 +45,12 @@ impl std::fmt::Debug for FakeGithub {
     }
 }
 
+/// A held call: it tells the test it arrived, then waits for the test to release it.
+type Gate = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 #[derive(Default)]
 struct State {
     /// Stamps the `updated_at` of what a write changes, as GitHub's clock would.
@@ -59,6 +66,8 @@ struct State {
     /// The `node_id` of every issue a read returned, in order: what was read of each object (ADR-0005 point 3: a confirmed write is never read again).
     read_ids: Vec<String>,
     viewer: Option<Viewer>,
+    /// Calls held until a test lets them go, per method: a request that takes its time.
+    gates: BTreeMap<&'static str, VecDeque<Gate>>,
     calls: Vec<(&'static str, Usage)>,
     repos: BTreeMap<RepoRef, Repo>,
     /// Pages of `list_available` hold this many repositories (GitHub: 100).
@@ -311,6 +320,39 @@ impl FakeGithub {
             Some(error) => state.failing.insert(repo.clone(), error),
             None => state.failing.remove(repo),
         };
+    }
+
+    /// Holds the next call of `name` (a `Github` method, as its recorded call name): it signals
+    /// the first receiver when it arrives and waits for the sender before it answers. For tests
+    /// that need a request in flight, deterministically.
+    pub fn gate_next_call(
+        &self,
+        name: &'static str,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        self.lock()
+            .gates
+            .entry(name)
+            .or_default()
+            .push_back((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    /// Waits at the gate set for `name`, if any.
+    async fn pass_gate(&self, name: &'static str) {
+        let gate = self
+            .lock()
+            .gates
+            .get_mut(name)
+            .and_then(VecDeque::pop_front);
+        if let Some((entered, release)) = gate {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
     }
 
     /// The error scripted for `repo`, if any, charged as a free call named `name`.
@@ -581,6 +623,7 @@ impl Github for FakeGithub {
     ) -> BoxFuture<'_, Result<Metered<Conditional<IssuesPage>>, GithubError>> {
         Box::pin(async move {
             self.scripted_failure("list_issues", &query.repo)?;
+            self.pass_gate("list_issues").await;
             let answer = {
                 let mut state = self.lock();
                 let write_rev = state.write_rev;
@@ -1495,6 +1538,7 @@ impl Github for FakeGithub {
         query: super::RunJobsQuery,
     ) -> BoxFuture<'_, Result<Metered<Conditional<super::RunJobsPage>>, GithubError>> {
         Box::pin(async move {
+            self.pass_gate("list_run_jobs").await;
             let mut state = self.lock();
             let result = state.actions.list_jobs(query)?;
             state.calls.push(("list_run_jobs", result.usage));
@@ -1669,8 +1713,45 @@ impl Github for FakeGithub {
         Box::pin(async move {
             self.require_signed_in()?;
             self.scripted_failure("read_pr_detail_collection", &query.repo)?;
+            self.pass_gate("read_pr_detail_collection").await;
             let res = self.lock().prs.read_pr_detail_collection(&query)?;
             self.charge("read_pr_detail_collection", res.usage);
+            Ok(res)
+        })
+    }
+
+    fn read_pr_detail_all(
+        &self,
+        query: PrDetailAllQuery,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailAll>, GithubError>> {
+        Box::pin(async move {
+            self.require_signed_in()?;
+            self.scripted_failure("read_pr_detail_all", &query.repo)?;
+            self.pass_gate("read_pr_detail_all").await;
+            let res = {
+                let mut inner = self.lock();
+                let mut pages = Vec::new();
+                let mut usage = Usage::NONE;
+                for collection in crate::prs::PrDetailCollection::ALL {
+                    let one = PrDetailQuery {
+                        pr_id: query.pr_id.clone(),
+                        repo: query.repo.clone(),
+                        pr_number: query.pr_number,
+                        collection,
+                        after: None,
+                    };
+                    let metered = inner.prs.read_pr_detail_collection(&one)?;
+                    if pages.is_empty() {
+                        usage = metered.usage;
+                    }
+                    pages.push((collection, metered.value));
+                }
+                Metered {
+                    value: PrDetailAll { pages },
+                    usage,
+                }
+            };
+            self.charge("read_pr_detail_all", res.usage);
             Ok(res)
         })
     }
