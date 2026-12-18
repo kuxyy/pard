@@ -62,7 +62,7 @@ pub(crate) enum TextField {
 }
 
 impl TextField {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             TextField::Title => "Title",
             TextField::Body => "Description",
@@ -163,6 +163,9 @@ pub(crate) enum Mutation {
     SubmitPrReview(prs::SubmitPrReview),
     /// Converts a PR to draft or marks it ready for review (`send::prs`).
     SetPrDraft(prs::SetPrDraft),
+    /// Replaces a pull request's title or body (`send::prs`), compared with GitHub's copy first
+    /// like an issue's text.
+    SetPrText(prs::SetPrText),
     /// Retries failed jobs of an Actions run or re-requests a check suite (`send::prs`).
     RetryFailedCheck(prs::RetryFailedCheck),
     /// Merges a pull request with expected head OID precondition (`send::prs`).
@@ -205,6 +208,7 @@ impl Mutation {
             Mutation::PostPrComment(m) => Some(&m.pr_id),
             Mutation::SubmitPrReview(m) => Some(&m.pr_id),
             Mutation::SetPrDraft(m) => Some(&m.pr_id),
+            Mutation::SetPrText(m) => Some(&m.pr_id),
             Mutation::RetryFailedCheck(m) => Some(&m.pr_id),
             Mutation::MergePr(m) => Some(&m.pr_id),
             Mutation::DeletePrBranch(m) => Some(&m.pr_id),
@@ -293,6 +297,13 @@ impl Mutation {
                 },
             )),
             Mutation::SetIssueState { issue_id, .. } => Some((issue_id, "state")),
+            Mutation::SetPrText(m) => Some((
+                &m.pr_id,
+                match m.field {
+                    TextField::Title => "title",
+                    TextField::Body => "body",
+                },
+            )),
             Mutation::SetIssuePlanning(write) => Some(write.field_key()),
             _ => None,
         }
@@ -302,6 +313,7 @@ impl Mutation {
     fn target_text(&self) -> Option<String> {
         match self {
             Mutation::SetIssueText { target, .. } => Some(target.clone()),
+            Mutation::SetPrText(m) => Some(m.target.clone()),
             Mutation::SetIssueState { target, .. } => Some(target.as_str().to_string()),
             Mutation::SetIssuePlanning(write) => write.target_text(),
             _ => None,
@@ -312,6 +324,7 @@ impl Mutation {
     fn base_text(&self) -> Option<String> {
         match self {
             Mutation::SetIssueText { base, .. } => Some(base.clone()),
+            Mutation::SetPrText(m) => Some(m.base.clone()),
             Mutation::SetIssueState { base, .. } => Some(base.as_str().to_string()),
             Mutation::SetIssuePlanning(write) => write.base_text(),
             _ => None,
@@ -324,6 +337,7 @@ impl Mutation {
         let mut changed = self.clone();
         match &mut changed {
             Mutation::SetIssueText { base: b, .. } => *b = base.unwrap_or_default(),
+            Mutation::SetPrText(m) => m.base = base.unwrap_or_default(),
             Mutation::SetIssueState { base: b, .. } => {
                 *b = if base.as_deref() == Some("closed") {
                     IssueState::Closed
@@ -378,6 +392,7 @@ impl Mutation {
             | Mutation::PostPrComment(_)
             | Mutation::SubmitPrReview(_)
             | Mutation::SetPrDraft(_)
+            | Mutation::SetPrText(_)
             | Mutation::RetryFailedCheck(_)
             | Mutation::MergePr(_)
             | Mutation::DeletePrBranch(_)
@@ -421,6 +436,13 @@ pub enum Action {
     /// its own write, so a conflict on one keeps the other.
     EditIssue {
         issue_id: String,
+        title: Option<String>,
+        body: Option<String>,
+    },
+    /// Changes a pull request's title, body or both; `None` leaves one as it is. Each changed
+    /// text is its own write, so a conflict on one keeps the other.
+    EditPr {
+        pr_id: String,
         title: Option<String>,
         body: Option<String>,
     },
@@ -1371,6 +1393,7 @@ pub(super) async fn call(
         Mutation::PostPrComment(_)
         | Mutation::SubmitPrReview(_)
         | Mutation::SetPrDraft(_)
+        | Mutation::SetPrText(_)
         | Mutation::RetryFailedCheck(_)
         | Mutation::MergePr(_)
         | Mutation::DeletePrBranch(_)
@@ -1559,6 +1582,7 @@ async fn send_each(
             pr @ (Mutation::PostPrComment(_)
             | Mutation::SubmitPrReview(_)
             | Mutation::SetPrDraft(_)
+            | Mutation::SetPrText(_)
             | Mutation::RetryFailedCheck(_)
             | Mutation::MergePr(_)
             | Mutation::DeletePrBranch(_)
@@ -2021,6 +2045,17 @@ pub(super) fn settled_without_sending(
             };
             Some(issue.state.as_str().to_string())
         }
+        Mutation::SetPrText(text) => {
+            let Some((title, body)) =
+                replica::prs::read_pr_text(&storage.cache_reader, &text.pr_id)?
+            else {
+                return Ok(false);
+            };
+            Some(match text.field {
+                TextField::Title => title,
+                TextField::Body => body,
+            })
+        }
         Mutation::SetIssuePlanning(write) => {
             let Some(issue) = storage
                 .cache_reader
@@ -2146,11 +2181,14 @@ pub(super) fn settled_without_sending(
     if remote != mutation.base_text() && !new_issue {
         let name = match mutation {
             Mutation::SetIssueText { field, .. } => field.name().to_string(),
+            Mutation::SetPrText(text) => text.field.name().to_string(),
             Mutation::SetIssuePlanning(write) => write.part_name().to_string(),
             _ => "State".to_string(),
         };
         let reason = match (mutation, remote) {
-            (Mutation::SetIssueText { .. }, _) => format!("{name} was changed on GitHub first"),
+            (Mutation::SetIssueText { .. } | Mutation::SetPrText(_), _) => {
+                format!("{name} was changed on GitHub first")
+            }
             (_, Some(value)) => format!("{name} was changed on GitHub to {value} first"),
             (_, None) => format!("{name} was cleared on GitHub first"),
         };
@@ -2162,7 +2200,7 @@ pub(super) fn settled_without_sending(
 
 /// A change to a field went through: a refusal of an earlier change to the same field no longer
 /// explains what the object shows, so it leaves the queue.
-fn forget_older_refusals(
+pub(crate) fn forget_older_refusals(
     storage: &Storage,
     id: MutationId,
     mutation: &Mutation,
