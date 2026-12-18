@@ -974,6 +974,45 @@ input.checkbox:focus-visible {
   letter-spacing: var(--type-title-tracking);
 }
 
+.detail-title.editable,
+.description-editable {
+  cursor: text;
+}
+
+/* The title while it is edited: the same line, with no box. */
+.detail-title-input {
+  display: block;
+  box-sizing: content-box;
+  width: 100%;
+  height: var(--type-title-line);
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-ui);
+  font-size: var(--type-title-size);
+  font-weight: var(--type-title-weight);
+  letter-spacing: var(--type-title-tracking);
+}
+
+.detail-title-input::placeholder {
+  color: var(--text-faint);
+}
+
+.detail-title-input:focus-visible {
+  outline: none;
+}
+
+/* The title, status row and description of text edited in place: a form only for what reads the page. */
+.in-place {
+  display: contents;
+}
+
+/* Save and Cancel under text edited in place: quiet, in the tertiary tone. */
+.in-place-actions {
+  margin: 0 0 16px;
+}
+
 .detail-meta {
   display: flex;
   align-items: center;
@@ -1935,8 +1974,7 @@ input.checkbox:focus-visible {
   gap: 12px;
 }
 
-.editor-title,
-.editor-body {
+.editor-title {
   box-sizing: border-box;
   width: 100%;
   border: 1px solid var(--border-default);
@@ -1955,21 +1993,12 @@ input.checkbox:focus-visible {
   letter-spacing: var(--type-title-tracking);
 }
 
-.editor-body {
-  min-height: 280px;
-  padding: 10px 12px;
-  font-size: var(--type-body-size);
-  line-height: var(--type-body-line);
-}
-
-.editor-title::placeholder,
-.editor-body::placeholder {
+.editor-title::placeholder {
   color: var(--text-faint);
 }
 
 /* The one focus ring, drawn over the field's own border. */
-.editor-title:focus-visible,
-.editor-body:focus-visible {
+.editor-title:focus-visible {
   outline-offset: -1px;
 }
 
@@ -2039,7 +2068,7 @@ input.checkbox:focus-visible {
 }
 
 .new-issue .editor-title,
-.new-issue .editor-body {
+.new-issue .md-editor-body {
   border: none;
   background: transparent;
   padding-left: 0;
@@ -2047,8 +2076,7 @@ input.checkbox:focus-visible {
 }
 
 /* The dialog's borderless fields show the caret, not a ring. */
-.new-issue .editor-title:focus-visible,
-.new-issue .editor-body:focus-visible {
+.new-issue .editor-title:focus-visible {
   outline: none;
 }
 
@@ -2058,11 +2086,14 @@ input.checkbox:focus-visible {
   line-height: var(--type-section-line);
 }
 
-.new-issue .editor-body {
-  min-height: 110px;
+.new-issue .md-editor-body .cm-scroller {
   font-size: var(--type-ui-multiline-size);
   line-height: var(--type-ui-multiline-line);
-  padding-top: 0;
+}
+
+.new-issue .md-editor-body .cm-content {
+  min-height: 110px;
+  padding: 0;
 }
 
 .new-issue-chips {

@@ -9,6 +9,7 @@ import { Releases } from "./Releases.tsx";
 import type { ReleaseFocus } from "./releases.ts";
 import { anchorOf, FieldMenu, FieldNote } from "./FieldMenu.tsx";
 import { usePlanningEdit } from "./use-planning-edit.ts";
+import type { EditAt } from "../editor/EditableText.tsx";
 import { IssueDetail } from "./IssueDetail.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
@@ -183,8 +184,10 @@ export function Main({
   // E: the open issue's title and description in the editor (docs/prd.md › Keyboard).
   const [textEditing, setTextEditing] = useState<string | null>(null);
   const editingText = textEditing !== null && textEditing === openIssue;
+  // Where in the description a click on it put the cursor; `E` leaves it at the title.
+  const [editAt, setEditAt] = useState<EditAt | null>(null);
   const editIssue = useCallback(
-    (key: string) => {
+    (key: string, cursor: EditAt | null = null) => {
       const issue = issueByKey(current, key);
       if (issue === undefined) return;
       const why = cannotWrite(issue);
@@ -193,6 +196,7 @@ export function Main({
         return;
       }
       if (openIssue !== key) onOpenIssue(key);
+      setEditAt(cursor);
       setTextEditing(key);
     },
     [current, openIssue, onOpenIssue, say],
@@ -473,6 +477,8 @@ export function Main({
             priorityIcons={priorityIcons}
             commentWrites={commentWrites}
             editing={editingText}
+            onEditText={(cursor) => editIssue(openIssue, cursor)}
+            editAt={editAt}
             onSaveText={saveText}
             onCancelEdit={() => setTextEditing(null)}
             onToggleState={() => toggleState([openIssue], null)}

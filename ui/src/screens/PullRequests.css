@@ -23,6 +23,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  box-sizing: border-box;
   width: 320px;
   min-width: 0;
   min-height: 0;
@@ -626,6 +627,11 @@ button.pr-resolves-item:focus-visible {
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
+  margin-top: 16px;
+}
+
+/* The collapsed comment button sits the same 16 px under the last comment as the box it opens. */
+.pr-comment-open {
   margin-top: 16px;
 }
 

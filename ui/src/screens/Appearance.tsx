@@ -913,6 +913,7 @@ function OpenAppearance({
                 <label htmlFor={`${baseId}-import-json`} className="appearance-label">
                   Theme JSON
                 </label>
+                {/* eslint-disable-next-line pard/markdown-editor -- a theme is JSON, not Markdown the user writes */}
                 <textarea
                   id={`${baseId}-import-json`}
                   className="appearance-json-area code-block"

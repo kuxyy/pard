@@ -1,9 +1,9 @@
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { commands, type IssueView } from "../ipc/bindings.ts";
 import type { Comment } from "../store/store.ts";
+import { MarkdownEditor } from "../editor/index.ts";
 import { Avatar } from "./Avatar.tsx";
 import {
-  boxAction,
   canChange,
   commentNote,
   isRefusedPost,
@@ -172,34 +172,22 @@ const CommentItem = memo(function CommentItem({
 });
 
 /** A comment's body, edited in place: the box's keys save (`Ctrl+Enter`) and cancel (`Esc`). */
-function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (body: string) => void; onCancel: () => void }) {
+export function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (body: string) => void; onCancel: () => void }) {
   const [text, setText] = useState(initial);
-  const input = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const el = input.current;
-    if (!el) return;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-  }, []);
   const editHints = useFocusHints([hint("save", "box.post"), hint("cancel", "box.leave")]);
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    const action = boxAction(e);
-    if (action === null) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (action === "post") onSave(text);
-    else onCancel();
-  };
   return (
     <div className="comment-compose editing">
-      <textarea
-        ref={input}
-        className="comment-input"
-        aria-label="Edit comment"
-        {...editHints}
+      <MarkdownEditor
+        variant="comment"
+        label="Edit comment"
+        hints={editHints}
         value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={onKeyDown}
+        onChange={setText}
+        onSubmit={() => onSave(text)}
+        onCancel={onCancel}
+        initialCursor="end"
+        autoFocus
+        minRows={3}
       />
       <div className="comment-compose-foot">
         <button type="button" className="button tertiary" onClick={onCancel}>
@@ -214,7 +202,7 @@ function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (body
 }
 
 /** Asks before a delete; the focus starts on Delete, `Esc` cancels. */
-function ConfirmDelete({ onDelete, onCancel }: { onDelete: () => void; onCancel: () => void }) {
+export function ConfirmDelete({ onDelete, onCancel }: { onDelete: () => void; onCancel: () => void }) {
   const confirm = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => confirm.current?.focus(), []);
   return (
@@ -331,16 +319,9 @@ function CommentBox({
     });
   };
   const boxHints = useFocusHints([hint("comment", "box.post"), hint("leave", "box.leave")]);
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    const action = boxAction(e);
-    if (action === null) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (action === "post") post();
-    else {
-      if (timer.current !== null) save();
-      onLeave();
-    }
+  const leave = () => {
+    if (timer.current !== null) save();
+    onLeave();
   };
 
   return (
@@ -348,18 +329,19 @@ function CommentBox({
       <Avatar assignee={{ login: writes.viewer ?? "", avatar_url: writes.viewerAvatar }} size={24} />
       <div className="comment-box-main">
         <div className="comment-compose">
-          <textarea
-            className="comment-input"
-            aria-label="Comment"
-            aria-keyshortcuts={ariaKeys("detail.comment")}
-            {...boxHints}
+          <MarkdownEditor
+            variant="comment"
+            label="Comment"
+            keyShortcuts={ariaKeys("detail.comment")}
+            hints={boxHints}
             placeholder="Leave a comment..."
             value={text}
-            onChange={(e) => {
-              setText(e.target.value);
+            onChange={(value) => {
+              setText(value);
               saveSoon();
             }}
-            onKeyDown={onKeyDown}
+            onSubmit={post}
+            onCancel={leave}
           />
           <div className="comment-compose-foot">
             <button type="button" className="button secondary" disabled={text.trim() === ""} onClick={post}>

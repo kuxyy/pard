@@ -8,6 +8,7 @@ import {
   type ReleaseNotesStateView_Serialize,
 } from "../ipc/bindings.ts";
 import { problemText, useEvent } from "../ipc/use-event.ts";
+import { MarkdownEditor } from "../editor/index.ts";
 import { isTyping } from "../shortcuts/go.ts";
 import { Select } from "./Select.tsx";
 import { ForwardArrowIcon } from "../icons/GitHubIcons.tsx";
@@ -856,13 +857,12 @@ export function Releases({ repos, store, focus = null, keysOff, onDialog }: Prop
               </div>
 
               <div className="release-field">
-                <label htmlFor="release-body-input">Release notes (Markdown)</label>
-                <textarea
-                  id="release-body-input"
-                  className="release-textarea"
+                <label>Release notes (Markdown)</label>
+                <MarkdownEditor
+                  label="Release notes (Markdown)"
                   value={form.body}
                   placeholder="Write release notes or generate them from GitHub…"
-                  onChange={(e) => updateForm({ body: e.target.value })}
+                  onChange={(body) => updateForm({ body })}
                 />
               </div>
 

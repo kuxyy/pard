@@ -72,7 +72,7 @@ test("R focuses the box, Ctrl+Enter posts and the comment shows at once, pending
   await expect(posted).toHaveAttribute("aria-label", "Comment by kuxyy");
   await expect(posted).toContainText("Looks good to me");
   await expect(posted.locator(".write-mark.sending")).toHaveAttribute("aria-label", "Saving to GitHub…");
-  await expect(box(page)).toHaveValue("");
+  await expect(box(page).locator(".cm-placeholder")).toBeVisible();
   await expect(box(page)).toBeFocused();
   const sent = (await calls(page, "post_comment")).at(-1)?.args as Record<string, string>;
   expect(sent.issueId).toBe("I_1");
@@ -99,7 +99,7 @@ test("R focuses the box, Ctrl+Enter posts and the comment shows at once, pending
 test("an existing draft loads into the box, Esc leaves keeping text and saves on close", async ({ page }) => {
   await signedIn(page, SNAPSHOT, { comment_draft: "Written yesterday" });
   await openIssue1(page);
-  await expect(box(page)).toHaveValue("Written yesterday");
+  await expect(box(page)).toHaveText("Written yesterday", { useInnerText: true });
   expect((await calls(page, "comment_draft")).at(-1)?.args).toEqual({ issueId: "I_1" });
 
   await page.keyboard.press("r");
@@ -109,7 +109,7 @@ test("an existing draft loads into the box, Esc leaves keeping text and saves on
 
   await expect(detail(page)).toBeVisible();
   await expect(box(page)).not.toBeFocused();
-  await expect(box(page)).toHaveValue("Written yesterday, and today");
+  await expect(box(page)).toHaveText("Written yesterday, and today", { useInnerText: true });
   await expect.poll(async () => (await calls(page, "set_comment_draft")).at(-1)?.args).toEqual({
     issueId: "I_1",
     body: "Written yesterday, and today",
@@ -143,7 +143,7 @@ test("a refused post leaves the list and its text comes back to the box with the
   await emit(page, "changed", { entity: "Comments", ids: [localId] });
 
   await expect(comments(page)).toHaveCount(2);
-  await expect(box(page)).toHaveValue("This will be refused\n\nTyped since");
+  await expect(box(page)).toHaveText("This will be refused\n\nTyped since", { useInnerText: true });
   const reason = detail(page).locator(".comment-box").getByRole("alert");
   await expect(reason).toHaveText("GitHub refused the comment: Unable to create comment because issue is locked.");
   expect(await reason.evaluate((el) => getComputedStyle(el).color)).toBe(await tokenRgb(page, "--danger"));
@@ -155,7 +155,7 @@ test("a post the engine could not queue puts the text back and says why", async 
   await page.keyboard.press("r");
   await page.keyboard.type("Lost?");
   await page.keyboard.press(`${mod}+Enter`);
-  await expect(box(page)).toHaveValue("Lost?");
+  await expect(box(page)).toHaveText("Lost?", { useInnerText: true });
   await expect(detail(page).locator(".comment-box").getByRole("alert")).toContainText("a comment needs some text");
   await expect(comments(page)).toHaveCount(2);
 });
@@ -182,7 +182,7 @@ test("the viewer edits a comment in place with the same keys, and only their own
   await comments(page).nth(0).getByRole("button", { name: "Edit" }).click();
   const input = comments(page).nth(0).getByRole("textbox", { name: "Edit comment" });
   await expect(input).toBeFocused();
-  await expect(input).toHaveValue("My first take");
+  await expect(input).toHaveText("My first take", { useInnerText: true });
 
   // Esc cancels the edit and keeps the detail open.
   await page.keyboard.press("Escape");

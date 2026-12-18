@@ -87,7 +87,7 @@ test("palette follows the open detail and hands focus to the comment editor", as
   await command(page, "open issue");
   await expect(page.locator(".issue-detail")).toBeVisible();
   await command(page, "add comment");
-  await expect(page.locator(".comment-box .comment-input")).toBeFocused();
+  await expect(page.locator(".comment-box .cm-content")).toBeFocused();
 });
 
 test("the palette is a 12 px surface with a 40 px search and 46 px options, and leaves with motion", async ({ page }) => {

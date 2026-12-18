@@ -4,13 +4,12 @@ import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { IssueComments } from "./IssueComments.tsx";
-import { RichText } from "./RichText.tsx";
 import type { CommentWrites } from "./use-comment-writes.ts";
 import { labelColor, longDate, type IssueDetail as Detail, type Related } from "./issue-detail.ts";
 import { writeNote } from "./field-edit.ts";
 import type { PlanningField, PriorityHint } from "./planning.ts";
 import { hasEdits } from "./issue-edit.ts";
-import { IssueEditor } from "./IssueEditor.tsx";
+import { EditableBody, EditableTitle, EditBar, useInPlaceText, type EditAt } from "../editor/EditableText.tsx";
 import { LinkedPullRequests } from "./LinkedPullRequests.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import type { PullRequest } from "../store/store.ts";
@@ -33,6 +32,10 @@ interface Props {
   priorityIcons: PriorityIconsView;
   /** The title and description are in the editor (`E`). */
   editing: boolean;
+  /** A click on the description: opens the editor with the cursor at that place of the text. */
+  onEditText?: (at: EditAt) => void;
+  /** Where the cursor starts in the editor, when a click on the description opened it. */
+  editAt?: EditAt | null;
   /** `Ctrl+Enter` in the editor. */
   onSaveText: (title: string, body: string) => void;
   /** `Esc` in the editor, or the discard confirmed. */
@@ -62,6 +65,8 @@ export function IssueDetail({
   onMembership,
   priorityIcons,
   editing,
+  onEditText,
+  editAt = null,
   onSaveText,
   onCancelEdit,
   onToggleState,
@@ -101,6 +106,17 @@ export function IssueDetail({
     wasEditing.current = editing;
   }, [editing]);
 
+  const text = useInPlaceText({
+    editing,
+    title: issue.title,
+    body: issue.body,
+    problem: (title) => (title.trim() === "" ? "An issue needs a title." : null),
+    changed: (title, body) => hasEdits(issue, title, body),
+    onSave: onSaveText,
+    onCancel: onCancelEdit,
+    at: editAt,
+  });
+
   return (
     <section className="issue-detail" aria-label={`Issue ${key}`}>
       <div className="detail-main" ref={scroller} tabIndex={-1}>
@@ -112,54 +128,56 @@ export function IssueDetail({
           <span className="id">{key}</span>
           <span className="spacer" />
         </nav>
-        {editing ? (
-          <IssueEditor
-            key={`edit ${key}`}
-            title={issue.title}
-            body={issue.body}
-            label={`Edit ${key}`}
-            saveText="Save"
-            discardText="Discard your changes?"
-            changed={(title, body) => hasEdits(issue, title, body)}
-            problem={(title) => (title.trim() === "" ? "An issue needs a title." : null)}
-            onSave={onSaveText}
-            onCancel={onCancelEdit}
-          />
-        ) : (
-          <>
-            <h1 className="detail-title">{issue.title}</h1>
-            <p className="detail-meta">
-              <span className={issue.state === "Open" ? "state-badge open" : "state-badge closed"}>{issue.state}</span>
-              <Tooltip label={issue.state === "Open" ? "Close issue" : "Reopen issue"} keys={chips("detail.toggleState")}>
-                {(trigger) => (
-                  <button
-                    type="button"
-                    className="button tertiary state-toggle"
-                    aria-keyshortcuts={ariaKeys("detail.toggleState")}
-                    onClick={onToggleState}
-                    {...trigger}
-                  >
-                    {issue.state === "Open" ? "Close issue" : "Reopen issue"}
-                  </button>
-                )}
-              </Tooltip>
-              {issueNote !== null && (
-                <span className={`write-note inline ${issueNote.kind}`} role={issueNote.kind === "refused" ? "alert" : "status"}>
-                  <span className={`write-mark ${issueNote.kind}`} aria-hidden="true" />
-                  {issueNote.text}
-                </span>
-              )}
-            </p>
-            <div aria-label="Description">
-              {issue.body.trim() === "" ? (
-                // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
-                <p className="secondary">No description.</p>
-              ) : (
-                <RichText>{issue.body}</RichText>
-              )}
-            </div>
-          </>
-        )}
+        <div className="in-place" role={editing ? "form" : undefined} aria-label={editing ? `Edit ${key}` : undefined}>
+        <EditableTitle
+          value={text.title}
+          editing={editing}
+          onChange={text.setTitle}
+          onEdit={onEditText && (() => onEditText("title"))}
+          onSubmit={text.save}
+          onCancel={text.leave}
+          onNext={() => text.bodyRef.current?.focus(0)}
+          label="Title"
+          inputRef={text.titleRef}
+        />
+        <p className="detail-meta">
+          <span className={issue.state === "Open" ? "state-badge open" : "state-badge closed"}>{issue.state}</span>
+          <Tooltip label={issue.state === "Open" ? "Close issue" : "Reopen issue"} keys={chips("detail.toggleState")}>
+            {(trigger) => (
+              <button
+                type="button"
+                className="button tertiary state-toggle"
+                aria-keyshortcuts={ariaKeys("detail.toggleState")}
+                onClick={onToggleState}
+                {...trigger}
+              >
+                {issue.state === "Open" ? "Close issue" : "Reopen issue"}
+              </button>
+            )}
+          </Tooltip>
+          {issueNote !== null && (
+            <span className={`write-note inline ${issueNote.kind}`} role={issueNote.kind === "refused" ? "alert" : "status"}>
+              <span className={`write-mark ${issueNote.kind}`} aria-hidden="true" />
+              {issueNote.text}
+            </span>
+          )}
+        </p>
+        <EditableBody
+          value={text.body}
+          editing={editing}
+          onChange={text.setBody}
+          onEdit={onEditText}
+          onSubmit={text.save}
+          onCancel={text.leave}
+          label="Description"
+          placeholder="Add description…"
+          // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
+          empty={<p className="secondary">No description.</p>}
+          cursor={typeof editAt === "number" ? editAt : undefined}
+          editorRef={text.bodyRef}
+        />
+        {editing && <EditBar edit={text} saveText="Save" discardText="Discard your changes?" />}
+        </div>
         <IssueComments
           key={key}
           issue={issue}

@@ -139,4 +139,12 @@ describe("eslint.config.js integration", () => {
     assert.ok(rules.includes("pard/mono-only-for-code"), JSON.stringify(msgs));
     assert.ok(rules.includes("pard/no-literal-type"), JSON.stringify(msgs));
   });
+
+  it("keeps <textarea> to src/editor/, where users write Markdown", async () => {
+    const code = "export const A = () => <textarea />;\n";
+    const outside = await lint("src/screens/Example.tsx", code);
+    assert.ok(outside.some((m) => m.ruleId === "pard/markdown-editor"), JSON.stringify(outside));
+    const inside = await lint("src/editor/Example.tsx", code);
+    assert.equal(inside.filter((m) => m.ruleId === "pard/markdown-editor").length, 0, JSON.stringify(inside));
+  });
 });

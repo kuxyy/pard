@@ -15,6 +15,7 @@ import { shortcutsModule } from "./eslint/shortcuts-module.js";
 import { shortcutInTooltip } from "./eslint/shortcut-in-tooltip.js";
 import { noNativeTitle } from "./eslint/no-native-title.js";
 import { noNativeSelect } from "./eslint/no-native-select.js";
+import { markdownEditor } from "./eslint/markdown-editor.js";
 import { richText } from "./eslint/rich-text.js";
 import { pillText } from "./eslint/pill-text.js";
 import { noLiteralType } from "./eslint/no-literal-type.js";
@@ -39,6 +40,7 @@ const pard = {
     "shortcut-in-tooltip": shortcutInTooltip,
     "no-native-title": noNativeTitle,
     "no-native-select": noNativeSelect,
+    "markdown-editor": markdownEditor,
     "rich-text": richText,
     "pill-text": pillText,
     "no-literal-type": noLiteralType,
@@ -188,6 +190,11 @@ export default tseslint.config(
       // One app shell: pages render inside <AppShell> (the rule names the full-window screens).
       "pard/one-shell": "error",
     },
+  },
+  {
+    files: ["src/**/*.tsx"],
+    ignores: ["src/editor/**"],
+    rules: { "pard/markdown-editor": "error" },
   },
   {
     files: ["src/**/*.tsx"],
