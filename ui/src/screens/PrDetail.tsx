@@ -5,15 +5,10 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import Markdown, { type Components } from "react-markdown";
-import rehypeRaw from "rehype-raw";
-import rehypeSanitize from "rehype-sanitize";
-import remarkGfm from "remark-gfm";
 import {
   commands,
   events,
@@ -58,6 +53,7 @@ import {
 import { formatStepDuration } from "./relative-time.ts";
 import { placeBox } from "./select-menu.ts";
 import { usePresence } from "./use-presence.ts";
+import { RichText } from "./RichText.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useFocusHints, useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
@@ -69,23 +65,6 @@ const COLLECTIONS: readonly PrDetailCollectionView[] = ["Checks", "Reviews", "Co
 const DRAFT_SAVE_MS = 400;
 /** A PR shown while the list has the keys asks for its collections only once the focus rests on it. */
 const PREVIEW_DWELL_MS = 400;
-
-// The description's Markdown, set up as the issue detail's (IssueDetail.tsx): GitHub-flavoured,
-// raw HTML parsed then cut to GitHub's safe subset by rehype-sanitize's default schema, and links
-// that do not navigate the app's window.
-const PLUGINS = [remarkGfm];
-const HTML_PLUGINS = [rehypeRaw, rehypeSanitize];
-const COMPONENTS: Components = {
-  a: ({ href, children }) => (
-    <Tooltip label={href}>
-      {(trigger) => (
-        <a href={href} onClick={(e: MouseEvent) => e.preventDefault()} {...trigger}>
-          {children}
-        </a>
-      )}
-    </Tooltip>
-  ),
-};
 
 type Tab = "overview" | "files";
 
@@ -448,7 +427,13 @@ export function PrDetail({
           )}
           {pr.state === "merged" && deleteWhy === null && (
             <button type="button" className="button secondary danger" ref={deleteButton} onClick={deleteBranch}>
-              Delete branch {pr.head_ref_name}
+              <Tooltip label={`Delete branch ${pr.head_ref_name}`} truncated>
+                {(trigger) => (
+                  <span className="pr-action-text" {...trigger}>
+                    Delete branch {pr.head_ref_name}
+                  </span>
+                )}
+              </Tooltip>
             </button>
           )}
           {pr.state === "merged" && deleteWhy !== null && <span className="secondary pr-note">{deleteWhy}</span>}
@@ -604,7 +589,7 @@ export function PrDetail({
               </div>
             )}
 
-            <div className="markdown pr-body" aria-label="Description">
+            <div className="pr-body" aria-label="Description">
               {detail === null && loadError !== null ? (
                 <p className="problem" role="alert">
                   Could not read the pull request: {loadError}{" "}
@@ -616,9 +601,7 @@ export function PrDetail({
                 // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
                 <p className="secondary">{detail === null ? "Reading the description…" : "No description."}</p>
               ) : (
-                <Markdown remarkPlugins={PLUGINS} rehypePlugins={HTML_PLUGINS} components={COMPONENTS}>
-                  {detail.body}
-                </Markdown>
+                <RichText>{detail.body}</RichText>
               )}
             </div>
 
@@ -655,7 +638,7 @@ export function PrDetail({
                       </span>
                     )}
                     {r.write?.state === "Pending" && <span className="write-note inline">Sending…</span>}
-                    {r.body.trim() !== "" && <p className="review-body">{r.body}</p>}
+                    {r.body.trim() !== "" && <RichText className="review-body">{r.body}</RichText>}
                   </li>
                 ))}
               </ul>
@@ -698,7 +681,7 @@ export function PrDetail({
                       <span className="secondary">{longDate(c.created_at)}</span>
                       {c.write !== null && <span className="write-note inline"> {c.write.state}</span>}
                     </p>
-                    <p className="comment-text pr-comment-text">{c.body}</p>
+                    <RichText className="comment-body pr-comment-text">{c.body}</RichText>
                   </li>
                 ))}
               </ol>

@@ -165,6 +165,10 @@ test("both starting paths by keyboard, preview/dismiss notes without losing edit
   await page.getByRole("button", { name: /Generate notes/ }).click();
   await expect(page.getByLabel("Generated notes preview")).toBeVisible();
   await expect(page.getByLabel("Generated notes preview")).toContainText("Add releases screen (#12)");
+  // The notes are Markdown, shown as rich text: a heading and a list item, with no `##` left.
+  await expect(page.getByLabel("Generated notes preview").getByRole("heading", { name: "What's Changed" })).toBeVisible();
+  await expect(page.getByLabel("Generated notes preview").locator("li")).toHaveCount(1);
+  await expect(page.getByLabel("Generated notes preview")).not.toContainText("##");
   await page.getByRole("button", { name: "Dismiss" }).click();
   await expect(page.getByLabel("Generated notes preview")).toBeHidden();
   await expect(page.getByLabel("Release notes (Markdown)")).toHaveText("My handcrafted release notes", { useInnerText: true });
@@ -836,7 +840,7 @@ test("an unsent draft opens again with everything typed, by click or E, and is s
   const row = list.getByRole("option", { name: /Winter release/ });
   await expect(list.getByRole("option").first()).toContainText("Winter release");
   await expect(row).toHaveAttribute("aria-selected", "true");
-  await expect(page.locator(".release-text")).toHaveText("Half written notes");
+  await expect(page.locator(".release-body")).toHaveText("Half written notes");
   await shot(page, "releases-unsent-list");
 
   await page.keyboard.press("e");
@@ -918,7 +922,7 @@ test("text typed over a draft on GitHub and not sent is marked, opens again, and
   await answer(page, "local_release_drafts", []);
   await ask.getByRole("button", { name: "Discard" }).click();
   await expect(row).toHaveCount(0);
-  await expect(page.locator(".release-text")).toHaveText("Draft body");
+  await expect(page.locator(".release-body")).toHaveText("Draft body");
   await expect(page.getByRole("button", { name: "Publish release" })).toBeEnabled();
 
   // A send GitHub answers while nothing is typed: the list follows what the engine kept.
