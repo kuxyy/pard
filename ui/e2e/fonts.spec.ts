@@ -185,7 +185,7 @@ test("pull requests list, and the detail's Overview and Files tabs with the hint
   await page.keyboard.press("Enter");
   const detail = page.getByRole("region", { name: "Pull request kuxyy/pard#41" });
   await expect(detail).toBeVisible();
-  await expect(page.locator(".hint-bar .hint")).toHaveText(["R comment", "V review", "M merge", "Esc back"]);
+  await expect(page.locator(".hint-bar .hint")).toHaveText(["R comment", "E edit", "V review", "M merge", "Esc back"]);
   await expectOnlyOurFaces(page);
   await shot(page, "pr-overview-hint-bar");
   await detail.getByRole("tab", { name: /Files/ }).click();

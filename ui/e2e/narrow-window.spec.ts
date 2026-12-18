@@ -173,7 +173,7 @@ const PAGES: Page_[] = [
     },
     pane: ".issue-detail",
     scroller: ".issue-detail .detail-main",
-    column: ".issue-detail .detail-main > .detail-title",
+    column: ".issue-detail .detail-main .detail-title",
     header: [],
     oneLine: [],
   },
