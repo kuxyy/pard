@@ -22,6 +22,8 @@ cssTester.run("no-literal-colors-css", noLiteralColorsCss, {
     "a { color: currentColor; }",
     "a { background: transparent; }",
     "a { font-family: var(--font-ui); }",
+    // `inherit` hands on the parent's token: the form-control reset in base.css.
+    "button { font-family: inherit; }",
     "a { box-shadow: var(--shadow-menu); }",
     "code { font: 12px var(--font-mono); }",
     // Non-token layout custom properties remain allowed.
@@ -41,6 +43,7 @@ cssTester.run("no-literal-colors-css", noLiteralColorsCss, {
     { code: "a { background: oklch(0.5 0.1 200); }", errors: 1 },
     { code: "a { font-family: Inter, sans-serif; }", errors: [{ message: /var\(--font-ui\), or a monospace class/ }] },
     { code: "a { font: 12px monospace; }", errors: 1 },
+    { code: "a { font-family: inherit, Arial; }", errors: 1 },
     { code: "a { background: var(--bg-surface); }", errors: [{ message: /Unknown semantic token --bg-surface/ }] },
     { code: "a { color: var(--text-primry); }", errors: [{ message: /Unknown semantic token --text-primry/ }] },
     { code: "a { border-color: var(--custom-border); }", errors: [{ message: /Unknown semantic token --custom-border/ }] },
@@ -59,6 +62,7 @@ tsTester.run("no-literal-colors-ts", noLiteralColorsTs, {
     'const c = "issue#12";',
     'const d = <span style={{ color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }} />;',
     'const e = <span style={{ backgroundColor: "transparent" }} />;',
+    'const f = <span style={{ fontFamily: "inherit" }} />;',
     // Plain object properties outside JSX style are not mistaken for CSS colors.
     'const badge = { color: "red" };',
   ],

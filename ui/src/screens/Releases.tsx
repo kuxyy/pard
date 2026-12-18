@@ -10,6 +10,7 @@ import {
 import { problemText, useEvent } from "../ipc/use-event.ts";
 import { isTyping } from "../shortcuts/go.ts";
 import { Select } from "./Select.tsx";
+import { ForwardArrowIcon } from "../icons/GitHubIcons.tsx";
 import {
   milestonesOfRepo,
   releasesOfRepo,
@@ -1164,7 +1165,7 @@ export function Releases({ repos, store, focus = null, keysOff, onDialog }: Prop
                     {targetInfo.baseTag ?? "Repository root (first release)"}
                   </strong>
                 </span>
-                <span>→</span>
+                <ForwardArrowIcon />
                 <span>
                   Target: <strong className="branch">{targetInfo.targetRef}</strong>
                   {targetInfo.targetOid ? ` (${targetInfo.targetOid.slice(0, 7)})` : ""}

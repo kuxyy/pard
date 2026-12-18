@@ -115,6 +115,11 @@ export function BoardViewIcon({ size = 14, className }: IconProps) {
   return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.columns3} />;
 }
 
+/** Keyline `arrow-right` (from one thing to the next). */
+export function ForwardArrowIcon({ size = 14, className }: IconProps) {
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.arrowRight} />;
+}
+
 /** Keyline `arrow-left` (back). */
 export function BackArrowIcon({ size = 14, className }: IconProps) {
   return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.arrowLeft} />;

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { calls, EMPTY_SNAPSHOT, failure, issueView, mockIpc, snap, tokenRgb } from "./tauri-mock.ts";
 import { settled } from "./motion.ts";
+import { installFonts } from "./installed-fonts.ts";
 import { pickOption } from "./select.ts";
 import dark from "../src/themes/pard-dark.json" with { type: "json" };
 import light from "../src/themes/gruvbox-light.json" with { type: "json" };
@@ -9,6 +10,8 @@ import { generateTheme } from "../src/themes/generate.ts";
 const initial = { theme: dark.name, ui_font: null, mono_font: null, themes: [] };
 
 async function start(page: Page, answers: Record<string, unknown> = {}) {
+  // The test machine has neither: Appearance only saves a font that paints (see the test below).
+  await installFonts(page, { Verdana: "ui", Consolas: "mono" });
   await mockIpc(page, {
     app_info: { name: "pard", header: "less noise. more progress.", version: "0.1.0" },
     auth_state: true,
@@ -32,6 +35,23 @@ const hexField = (page: Page, label: string) => page.getByLabel(`${label} hex va
 async function token(page: Page, name: string) {
   return page.evaluate((key) => document.documentElement.style.getPropertyValue(key), name);
 }
+
+test("a font that does not paint here is said so, and Save waits until it is gone", async ({ page }) => {
+  await start(page, { system_fonts: ["Consolas", "Verdana", "Nowhere Sans"] });
+  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  const modal = page.getByRole("dialog", { name: "Appearance", exact: true });
+  const save = modal.getByRole("button", { name: "Save", exact: true });
+  await pickOption(modal.getByLabel("UI font", { exact: true }), "Nowhere Sans");
+  await expect(modal.getByRole("alert")).toHaveText(/Nowhere Sans does not paint in this window/);
+  await expect(save).toBeDisabled();
+  await pickOption(modal.getByLabel("UI font", { exact: true }), "Verdana");
+  await expect(modal.getByRole("alert")).toHaveCount(0);
+  await expect(save).toBeEnabled();
+  await pickOption(modal.getByLabel("UI font", { exact: true }), "Nowhere Sans");
+  await modal.getByRole("button", { name: "Reset to Inter" }).click();
+  await expect(save).toBeEnabled();
+  expect(await calls(page, "set_appearance")).toHaveLength(0);
+});
 
 test("preview changes the entire window, Escape reverts, and Save persists both fonts", async ({ page }) => {
   await start(page);

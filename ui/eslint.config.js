@@ -22,6 +22,7 @@ import { noLiteralShape } from "./eslint/no-literal-shape.js";
 import { noLiteralMotion } from "./eslint/no-literal-motion.js";
 import { noLiteralSize } from "./eslint/no-literal-size.js";
 import { monoOnlyForCode } from "./eslint/mono-only-for-code.js";
+import { noUnbundledGlyph } from "./eslint/no-unbundled-glyph.js";
 
 const pard = {
   rules: {
@@ -45,6 +46,7 @@ const pard = {
     "no-literal-motion": noLiteralMotion,
     "no-literal-size": noLiteralSize,
     "mono-only-for-code": monoOnlyForCode,
+    "no-unbundled-glyph": noUnbundledGlyph,
   },
 };
 
@@ -119,6 +121,14 @@ export default tseslint.config(
     ignores: ["src/themes/**"],
     plugins: { pard },
     rules: Object.fromEntries(SCALE_RULES.map((rule) => [rule, "error"])),
+  },
+  // Design rule: text in the source uses only characters the bundled fonts hold. The shortcut
+  // registry names keys by their glyph (`←`, `↵`, `⌘`); KeyChips draws those as icons.
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/**/*.test.ts", "src/shortcuts/**"],
+    plugins: { pard },
+    rules: { "pard/no-unbundled-glyph": "error" },
   },
   // Architecture rule 5 & offline tests: UI source and unit tests never call the network or Node I/O.
   {

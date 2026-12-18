@@ -25,6 +25,24 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+/*
+ * Form controls do not inherit type from their parent: the browser gives each its own system face
+ * (`-webkit-small-control`, 13.3 px, no tracking). One reset hands them the page's, so a control
+ * with no type of its own can never paint in a fallback face (e2e/fonts.spec.ts).
+ */
+button,
+input,
+textarea,
+select,
+optgroup {
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  font-optical-sizing: inherit;
+}
+
 /* Page titles (docs/design.md › Typography). */
 .title2 {
   margin: 0;
@@ -78,6 +96,16 @@ body {
 
 .secondary {
   color: var(--text-secondary);
+}
+
+/* Words for assistive technology only, beside something drawn (a key's icon, a status mark). */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .problem {
