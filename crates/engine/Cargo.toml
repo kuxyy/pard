@@ -16,7 +16,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 # Only for the facade's lock around `advance`; the engine spawns no task (ADR-0008 decision 1).
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "macros"] }
 # Only `ids::SystemIds` may generate an id (architecture rule 9).
 uuid = { version = "1", default-features = false, features = ["v4"] }
 
@@ -50,6 +50,10 @@ name = "comment_writes"
 path = "../../scripts/proof/comment_writes.rs"
 
 [[example]]
+name = "pr_edit"
+path = "../../scripts/proof/pr_edit.rs"
+
+[[example]]
 name = "issue_edit_create"
 path = "../../scripts/proof/issue_edit_create.rs"
 
@@ -68,3 +72,7 @@ path = "../../scripts/proof/api_proof_part2.rs"
 name = "idle_probes_proof"
 path = "../../scripts/proof/idle_probes_proof.rs"
 
+
+[[example]]
+name = "pr_detail_timing"
+path = "../../scripts/proof/pr_detail_timing.rs"

@@ -9,19 +9,20 @@ use super::{
 };
 use crate::github::{
     Conditional, DeleteRefRequest, GithubError, MUTATION_POINTS, MergePrRequest, Metered,
-    NewPrReview, PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage,
-    PullRequestsQuery, SubmittedPrReview, Usage,
+    NewPrReview, PrDetailAll, PrDetailAllQuery, PrDetailCollectionPage, PrDetailQuery,
+    PrDetailsBatch, PrEdit, PrHeadChecks, PullRequestsPage, PullRequestsQuery, SubmittedPrReview,
+    Usage,
 };
 use crate::model::{Label, RepoRef};
 use crate::prs::{
     ActionsJobRef, CheckContext, CheckKind, CheckRetryCapability, CheckRollupState, CheckStepInfo,
-    FailedStep, MergeEligibility, MergeMethod, PrAuthor, PrComment, PrDetailCollection, PrFile,
-    PrReview, PrState, PrTimelineEvent, RemotePullRequest, RequestedReviewer, ReviewDecision,
-    ReviewState, check_run_context_key, status_context_key,
+    EditedPullRequest, FailedStep, MergeEligibility, MergeMethod, PrAuthor, PrComment,
+    PrDetailCollection, PrFile, PrReview, PrState, PrTimelineEvent, RemotePullRequest,
+    RequestedReviewer, ReviewDecision, ReviewState, check_run_context_key, status_context_key,
 };
 
 const PR_SUMMARY_FIELDS: &str = "
-  id number title state isDraft url createdAt updatedAt mergedAt closedAt
+  id number title body state isDraft url createdAt updatedAt mergedAt closedAt
   headRefOid headRefName baseRefName
   headRef { id }
   headRepository { id nameWithOwner defaultBranchRef { name } }
@@ -131,6 +132,11 @@ const MERGE_PR_MUTATION: &str = "mutation($id: ID!, $oid: GitObjectID!, $method:
   answer: mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $oid, mergeMethod: $method }) {
     pullRequest { PR_SUMMARY_FIELDS repository { id nameWithOwner mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed } }
   }
+}";
+
+/// `updatePullRequest`: the two texts and `updatedAt` come back, whichever was sent.
+const UPDATE_PR_MUTATION: &str = "mutation($input: UpdatePullRequestInput!) {
+  answer: updatePullRequest(input: $input) { pullRequest { id title body updatedAt } }
 }";
 
 const ADD_REVIEW_MUTATION: &str = "mutation($id: ID!, $oid: GitObjectID!, $event: PullRequestReviewEvent!, $body: String) {
@@ -262,6 +268,55 @@ impl RealGithub {
         })
     }
 
+    pub(super) async fn read_pr_detail_all_impl(
+        &self,
+        query: PrDetailAllQuery,
+    ) -> Result<Metered<PrDetailAll>, GithubError> {
+        let vars = serde_json::json!({ "id": query.pr_id });
+        let answer = self.graphql(&detail_query_all(), vars).await?;
+        read_graphql(&answer, &query.pr_id, |body| {
+            let mut pages = Vec::new();
+            let mut usage = Usage::NONE;
+            for collection in PrDetailCollection::ALL {
+                let one = PrDetailQuery {
+                    pr_id: query.pr_id.clone(),
+                    repo: query.repo.clone(),
+                    pr_number: query.pr_number,
+                    collection,
+                    after: None,
+                };
+                let metered = parse_detail_collection_page(body, &one)?;
+                // The one query was billed once.
+                if pages.is_empty() {
+                    usage = metered.usage;
+                }
+                pages.push((collection, metered.value));
+            }
+            Ok(Metered {
+                value: PrDetailAll { pages },
+                usage,
+            })
+        })
+    }
+
+    pub(super) async fn read_pr_details_batch_impl(
+        &self,
+        queries: Vec<PrDetailAllQuery>,
+    ) -> Result<Metered<PrDetailsBatch>, GithubError> {
+        if queries.is_empty() {
+            return Ok(Metered {
+                value: Vec::new(),
+                usage: Usage::NONE,
+            });
+        }
+        let vars =
+            serde_json::json!({ "ids": queries.iter().map(|q| &q.pr_id).collect::<Vec<_>>() });
+        let answer = self.graphql(&detail_batch_query(), vars).await?;
+        read_graphql(&answer, "pr_details_batch", |body| {
+            parse_details_batch(body, &queries)
+        })
+    }
+
     pub(super) async fn read_actions_job_steps_impl(
         &self,
         job: ActionsJobRef,
@@ -312,6 +367,17 @@ impl RealGithub {
         let answer = self.graphql_write(ADD_REVIEW_MUTATION, vars).await?;
         comment_writes::read_write(&answer, "addPullRequestReview", |text| {
             parse_submitted_review(text, &review.pr_id)
+        })
+    }
+
+    pub(super) async fn edit_pr_impl(
+        &self,
+        edit: PrEdit,
+    ) -> Result<Metered<EditedPullRequest>, GithubError> {
+        let (query, variables) = edit_pr_mutation(&edit);
+        let answer = self.graphql_write(&query, variables).await?;
+        comment_writes::read_write(&answer, &edit.pr_id, |body| {
+            parse_edited_pr(body, &edit.pr_id)
         })
     }
 
@@ -557,95 +623,172 @@ fn rest_refusal_message(body: &str) -> Option<String> {
     }
 }
 
-fn detail_query_for(collection: PrDetailCollection) -> String {
+/// The fields of one collection inside `... on PullRequest`. `after` is the argument list's
+/// tail: `, after: $after` for a page read on demand, empty for the first page of a combined
+/// read.
+fn detail_fields(collection: PrDetailCollection, after: &str) -> String {
     match collection {
-        PrDetailCollection::Reviews => "query($id: ID!, $after: String) {
-          rateLimit { cost }
-          node(id: $id) {
-            ... on PullRequest {
-              body headRefOid
-              closingIssuesReferences(first: 20) { nodes { id } }
-              reviews(first: 50, after: $after) {
-                pageInfo { hasNextPage endCursor }
-                nodes { id state body submittedAt commit { oid } author { __typename login avatarUrl } }
-              }
-            }
-          }
-        }"
-        .to_string(),
-        PrDetailCollection::Comments => "query($id: ID!, $after: String) {
-          rateLimit { cost }
-          node(id: $id) {
-            ... on PullRequest {
-              body headRefOid
-              comments(first: 50, after: $after) {
-                pageInfo { hasNextPage endCursor }
-                nodes { id databaseId body createdAt updatedAt author { login avatarUrl } }
-              }
-            }
-          }
-        }"
-        .to_string(),
-        PrDetailCollection::Timeline => "query($id: ID!, $after: String) {
-          rateLimit { cost }
-          node(id: $id) {
-            ... on PullRequest {
-              headRefOid
-              timelineItems(first: 50, after: $after) {
-                pageInfo { hasNextPage endCursor }
-                nodes {
+        PrDetailCollection::Reviews => format!(
+            "body headRefOid
+              closingIssuesReferences(first: 20) {{ nodes {{ id }} }}
+              reviews(first: 50{after}) {{
+                pageInfo {{ hasNextPage endCursor }}
+                nodes {{ id state body submittedAt commit {{ oid }} author {{ __typename login avatarUrl }} }}
+              }}"
+        ),
+        PrDetailCollection::Comments => format!(
+            "body headRefOid
+              comments(first: 50{after}) {{
+                pageInfo {{ hasNextPage endCursor }}
+                nodes {{ id databaseId body createdAt updatedAt author {{ login avatarUrl }} }}
+              }}"
+        ),
+        PrDetailCollection::Timeline => format!(
+            "headRefOid
+              timelineItems(first: 50{after}) {{
+                pageInfo {{ hasNextPage endCursor }}
+                nodes {{
                   __typename
-                  ... on ReadyForReviewEvent { id createdAt actor { login } }
-                  ... on ConvertToDraftEvent { id createdAt actor { login } }
-                  ... on MergedEvent { id createdAt actor { login } commit { oid } }
-                  ... on ClosedEvent { id createdAt actor { login } }
-                  ... on ReopenedEvent { id createdAt actor { login } }
-                  ... on ReviewRequestedEvent { id createdAt actor { login } }
-                  ... on HeadRefForcePushedEvent { id createdAt actor { login } }
-                }
-              }
-            }
-          }
-        }"
-        .to_string(),
-        PrDetailCollection::Files => "query($id: ID!, $after: String) {
-          rateLimit { cost }
-          node(id: $id) {
-            ... on PullRequest {
-              headRefOid
-              files(first: 100, after: $after) {
-                pageInfo { hasNextPage endCursor }
-                nodes { path additions deletions changeType }
-              }
-            }
-          }
-        }"
-        .to_string(),
+                  ... on ReadyForReviewEvent {{ id createdAt actor {{ login }} }}
+                  ... on ConvertToDraftEvent {{ id createdAt actor {{ login }} }}
+                  ... on MergedEvent {{ id createdAt actor {{ login }} commit {{ oid }} }}
+                  ... on ClosedEvent {{ id createdAt actor {{ login }} }}
+                  ... on ReopenedEvent {{ id createdAt actor {{ login }} }}
+                  ... on ReviewRequestedEvent {{ id createdAt actor {{ login }} }}
+                  ... on HeadRefForcePushedEvent {{ id createdAt actor {{ login }} }}
+                }}
+              }}"
+        ),
+        PrDetailCollection::Files => format!(
+            "headRefOid
+              files(first: 100{after}) {{
+                pageInfo {{ hasNextPage endCursor }}
+                nodes {{ path additions deletions changeType }}
+              }}"
+        ),
         PrDetailCollection::Checks => format!(
-            "query($id: ID!, $after: String) {{
-              rateLimit {{ cost }}
-              node(id: $id) {{
-                ... on PullRequest {{
-                  headRefOid
-                  commits(last: 1) {{
-                    nodes {{
-                      commit {{
-                        oid
-                        statusCheckRollup {{
-                          state
-                          contexts(first: 50, after: $after) {{
-                            pageInfo {{ hasNextPage endCursor }}
-                            nodes {{ {CHECK_CONTEXTS_FRAGMENT} }}
-                          }}
-                        }}
+            "headRefOid
+              commits(last: 1) {{
+                nodes {{
+                  commit {{
+                    oid
+                    statusCheckRollup {{
+                      state
+                      contexts(first: 50{after}) {{
+                        pageInfo {{ hasNextPage endCursor }}
+                        nodes {{ {CHECK_CONTEXTS_FRAGMENT} }}
                       }}
                     }}
                   }}
                 }}
-              }}
-            }}"
+              }}"
         ),
     }
+}
+
+fn detail_query_for(collection: PrDetailCollection) -> String {
+    format!(
+        "query($id: ID!, $after: String) {{
+          rateLimit {{ cost }}
+          node(id: $id) {{
+            ... on PullRequest {{
+              {}
+            }}
+          }}
+        }}",
+        detail_fields(collection, ", after: $after")
+    )
+}
+
+/// Every collection's first page in one query: one round trip instead of five.
+fn detail_query_all() -> String {
+    let fields: Vec<String> = PrDetailCollection::ALL
+        .iter()
+        .map(|c| detail_fields(*c, ""))
+        .collect();
+    format!(
+        "query($id: ID!) {{
+          rateLimit {{ cost }}
+          node(id: $id) {{
+            ... on PullRequest {{
+              {}
+            }}
+          }}
+        }}",
+        fields.join("\n")
+    )
+}
+
+/// Every collection's first page of each PR in `$ids`, with the PR's `id` to tell them apart.
+fn detail_batch_query() -> String {
+    let fields: Vec<String> = PrDetailCollection::ALL
+        .iter()
+        .map(|c| detail_fields(*c, ""))
+        .collect();
+    format!(
+        "query($ids: [ID!]!) {{
+          rateLimit {{ cost }}
+          nodes(ids: $ids) {{
+            ... on PullRequest {{
+              id
+              {}
+            }}
+          }}
+        }}",
+        fields.join("\n")
+    )
+}
+
+/// Splits a batched answer into one detail per PR asked about, by `id`: each node is parsed
+/// as the answer of a single-PR query, so one parser reads both. A PR GitHub did not find
+/// (`null`) is left out.
+fn parse_details_batch(
+    body: &str,
+    queries: &[PrDetailAllQuery],
+) -> Result<Metered<PrDetailsBatch>, GithubError> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| GithubError::Unexpected(e.to_string()))?;
+    let data = value
+        .get("data")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let cost = data
+        .pointer("/rateLimit/cost")
+        .and_then(serde_json::Value::as_u64)
+        .map_or(1, |c| u32::try_from(c).unwrap_or(u32::MAX).max(1));
+    let nodes = data
+        .get("nodes")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| GithubError::Unexpected("no nodes in the answer".into()))?;
+    let mut out = Vec::new();
+    for node in nodes.iter().filter(|n| !n.is_null()) {
+        let Some(id) = node.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(asked) = queries.iter().find(|q| q.pr_id == id) else {
+            continue;
+        };
+        let single = serde_json::json!({ "data": { "node": node } }).to_string();
+        let mut pages = Vec::new();
+        for collection in PrDetailCollection::ALL {
+            let one = PrDetailQuery {
+                pr_id: asked.pr_id.clone(),
+                repo: asked.repo.clone(),
+                pr_number: asked.pr_number,
+                collection,
+                after: None,
+            };
+            pages.push((
+                collection,
+                parse_detail_collection_page(&single, &one)?.value,
+            ));
+        }
+        out.push((asked.pr_id.clone(), PrDetailAll { pages }));
+    }
+    Ok(Metered {
+        value: out,
+        usage: Usage::graphql(cost),
+    })
 }
 
 #[derive(Deserialize)]
@@ -1532,6 +1675,60 @@ pub(crate) fn parse_job_failed_steps(body: &str) -> Result<Vec<FailedStep>, Gith
         .collect())
 }
 
+/// The mutation and variables of an edit of a pull request's title or body: only the texts given
+/// are sent, so one left out keeps its value, and each is sent byte for byte as typed.
+pub(crate) fn edit_pr_mutation(edit: &PrEdit) -> (String, serde_json::Value) {
+    let mut input = serde_json::json!({ "pullRequestId": edit.pr_id });
+    if let Some(title) = &edit.title {
+        input["title"] = serde_json::Value::String(title.clone());
+    }
+    if let Some(body) = &edit.body {
+        input["body"] = serde_json::Value::String(body.clone());
+    }
+    (
+        UPDATE_PR_MUTATION.to_string(),
+        serde_json::json!({ "input": input }),
+    )
+}
+
+/// Reads the answer of [`edit_pr_mutation`].
+pub(crate) fn parse_edited_pr(
+    body: &str,
+    pr_id: &str,
+) -> Result<Metered<EditedPullRequest>, GithubError> {
+    #[derive(Deserialize)]
+    struct Data {
+        answer: Option<Payload>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Payload {
+        pull_request: Option<Node>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Node {
+        id: String,
+        title: String,
+        body: String,
+        updated_at: String,
+    }
+    let data: Data = unwrap_gql(body)?;
+    let node = data
+        .answer
+        .and_then(|a| a.pull_request)
+        .ok_or_else(|| GithubError::Unexpected(format!("editing {pr_id} came back empty")))?;
+    Ok(Metered {
+        value: EditedPullRequest {
+            edited_pr_id: node.id,
+            title: node.title,
+            body: node.body,
+            updated_at: node.updated_at,
+        },
+        usage: Usage::graphql(MUTATION_POINTS),
+    })
+}
+
 fn parse_single_pr_mutation(body: &str) -> Result<Metered<RemotePullRequest>, GithubError> {
     #[derive(Deserialize)]
     struct Data {
@@ -1716,6 +1913,38 @@ fn parse_add_pr_comment(body: &str, pr_id: &str) -> Result<Metered<PrComment>, G
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pr_edit_sends_only_the_texts_it_changes_byte_for_byte() {
+        let (query, vars) = edit_pr_mutation(&PrEdit {
+            pr_id: "PR_1".into(),
+            title: Some("New".into()),
+            body: None,
+        });
+        assert!(query.contains("updatePullRequest"));
+        assert_eq!(
+            vars,
+            serde_json::json!({ "input": { "pullRequestId": "PR_1", "title": "New" } })
+        );
+        let typed = "a  \r\nb\t\r\n";
+        let (_, vars) = edit_pr_mutation(&PrEdit {
+            pr_id: "PR_1".into(),
+            title: None,
+            body: Some(typed.into()),
+        });
+        assert_eq!(vars["input"]["body"], typed);
+        assert!(vars["input"].get("title").is_none());
+    }
+
+    #[test]
+    fn a_pr_edit_answer_gives_both_texts_and_the_date() {
+        let answer = r#"{"data":{"answer":{"pullRequest":{"id":"PR_1","title":"T","body":"","updatedAt":"2026-12-17T10:00:00Z"}}}}"#;
+        let edited = parse_edited_pr(answer, "PR_1").unwrap().value;
+        assert_eq!(edited.edited_pr_id, "PR_1");
+        assert_eq!(edited.body, "");
+        assert_eq!(edited.updated_at, "2026-12-17T10:00:00Z");
+        assert!(parse_edited_pr(r#"{"data":{"answer":null}}"#, "PR_1").is_err());
+    }
+
     use super::*;
 
     fn probe(status: StatusCode, headers: &[(&'static str, &str)]) -> Answer {
@@ -1948,6 +2177,57 @@ mod tests {
             head.checks[1].retry_capability,
             CheckRetryCapability::Unsupported
         );
+    }
+
+    #[test]
+    fn a_batched_answer_gives_each_pull_request_its_own_detail_and_leaves_out_a_missing_one() {
+        let repo = RepoRef::new("kuxyy", "pard");
+        let asked = |id: &str, number: u64| PrDetailAllQuery {
+            pr_id: id.into(),
+            repo: repo.clone(),
+            pr_number: number,
+        };
+        let body = r#"{"data":{"rateLimit":{"cost":1},"nodes":[
+            {"id":"PR_1","body":"First","headRefOid":"aaa",
+             "closingIssuesReferences":{"nodes":[{"id":"I_9"}]},
+             "reviews":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},
+             "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
+               {"id":"C_1","databaseId":5,"body":"hi","createdAt":"t","updatedAt":"t","author":{"login":"ana"}}]},
+             "timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},
+             "files":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[]},
+             "commits":{"nodes":[]}},
+            null,
+            {"id":"PR_3","body":"Third","headRefOid":"ccc"}]}}"#;
+        let parsed = parse_details_batch(
+            body,
+            &[asked("PR_1", 1), asked("PR_2", 2), asked("PR_3", 3)],
+        )
+        .unwrap();
+        assert_eq!(parsed.usage, Usage::graphql(1));
+        let ids: Vec<&str> = parsed.value.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["PR_1", "PR_3"],
+            "the one GitHub did not find is left out"
+        );
+        let first = &parsed.value[0].1;
+        assert_eq!(first.pages.len(), PrDetailCollection::ALL.len());
+        let page = |c: PrDetailCollection| &first.pages.iter().find(|(k, _)| *k == c).unwrap().1;
+        assert_eq!(page(PrDetailCollection::Comments).comments.len(), 1);
+        assert_eq!(
+            page(PrDetailCollection::Comments).body.as_deref(),
+            Some("First")
+        );
+        assert_eq!(
+            page(PrDetailCollection::Reviews).closing_issue_ids,
+            Some(vec!["I_9".to_string()])
+        );
+        assert_eq!(
+            page(PrDetailCollection::Files).end_cursor.as_deref(),
+            Some("c1"),
+            "a collection with more keeps its cursor"
+        );
+        assert!(detail_query_all().contains("reviews(first: 50)"));
     }
 
     #[test]

@@ -22,9 +22,9 @@
 // Status, priority and check icons: one hue per family (FAMILIES), moved until 3:1 on every
 // background of CHECK_ICON_BACKGROUNDS. Neutral signs reuse the text levels.
 
-import { CHECK_ICON_BACKGROUNDS, MUTED_BACKGROUNDS, contrast } from "./contrast.ts";
+import { CHECK_ICON_BACKGROUNDS, MUTED_BACKGROUNDS, SYNTAX_BACKGROUNDS, contrast } from "./contrast.ts";
 import { hexToLch, lchToHex, mixHex, nearestLightness, type Lch } from "./color-space.ts";
-import { OVERLAY, accentHover, navText, readableText } from "./derive.ts";
+import { OVERLAY, accentHover, navText, readableText, syntaxColors } from "./derive.ts";
 import type { ColorToken, ThemeFile } from "./tokens.ts";
 
 /** `#RRGGBB`, or `[lightness, chroma, hue]` when hex would lose the hue of a near grey. */
@@ -183,6 +183,8 @@ export function generateTheme(inputs: ThemeInputs): ThemeFile {
   for (const token of ["status/backlog", "status/canceled", "priority/low", "check/skipped"] as const) {
     colors[token] = colors["text/muted"];
   }
+
+  Object.assign(colors, syntaxColors(SYNTAX_BACKGROUNDS.map((bg) => colors[bg]), colors["text/muted"]));
 
   colors.overlay = OVERLAY[kind];
   return { name, kind, colors };

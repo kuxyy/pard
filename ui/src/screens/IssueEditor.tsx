@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { MarkdownEditor, type MarkdownEditorHandle } from "../editor/index.ts";
 import { editorAction } from "./issue-edit.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { chips } from "../shortcuts/registry.ts";
@@ -54,12 +55,12 @@ export function IssueEditor({
   const [asking, setAsking] = useState(false);
   const [shownProblem, setShownProblem] = useState<string | null>(null);
   const titleField = useRef<HTMLInputElement>(null);
-  const bodyField = useRef<HTMLTextAreaElement>(null);
+  const bodyField = useRef<MarkdownEditorHandle>(null);
   const discard = useRef<HTMLButtonElement>(null);
   // Where the text was when the question opened, to go back to it.
   const lastField = useRef<HTMLElement | null>(null);
 
-  const first = () => titleField.current ?? bodyField.current;
+  const focusFirst = () => (titleField.current ?? bodyField.current)?.focus();
   useLayoutEffect(() => {
     titleField.current?.focus();
     titleField.current?.select();
@@ -73,18 +74,14 @@ export function IssueEditor({
     const why = problem(title, body);
     setShownProblem(why);
     if (why === null) onSave(title, body);
-    else first()?.focus();
+    else focusFirst();
   };
   const keepEditing = () => {
     setAsking(false);
-    (lastField.current ?? first())?.focus();
+    if (lastField.current !== null) lastField.current.focus();
+    else focusFirst();
   };
-  const onKeyDown = (e: KeyboardEvent) => {
-    const action = editorAction(e);
-    if (action === null) return;
-    // The editor owns these keys: the detail and the list behind it never see them.
-    e.preventDefault();
-    e.stopPropagation();
+  const act = (action: "save" | "cancel") => {
     if (asking) {
       if (action === "cancel") keepEditing();
       return;
@@ -97,6 +94,14 @@ export function IssueEditor({
     } else {
       onCancel();
     }
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    const action = editorAction(e);
+    if (action === null) return;
+    // The editor owns these keys: the detail and the list behind it never see them.
+    e.preventDefault();
+    e.stopPropagation();
+    act(action);
   };
 
   return (
@@ -112,13 +117,17 @@ export function IssueEditor({
           onChange={(e) => setTitle(e.target.value)}
         />
       )}
-      <textarea
-        ref={bodyField}
-        className="editor-body"
-        aria-label={bodyOnly?.label ?? "Description"}
+      <MarkdownEditor
+        editorRef={bodyField}
+        label={bodyOnly?.label ?? "Description"}
         placeholder={bodyOnly?.placeholder ?? "Add description…"}
         value={body}
-        onChange={(e) => setBody(e.target.value)}
+        onChange={setBody}
+        onSubmit={() => act("save")}
+        onCancel={() => act("cancel")}
+        submitKey="editor.save"
+        cancelKey="editor.cancel"
+        minRows={12}
       />
       {extra}
       {shownProblem !== null && (

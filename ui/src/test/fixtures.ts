@@ -75,6 +75,7 @@ export function pullRequest(number: number, overrides: Partial<PullRequest> = {}
     updated_at: `2026-12-12T11:${String(number % 60).padStart(2, "0")}:00Z`,
     merged_at: null,
     closed_at: null,
+    body: "",
     write: null,
     ...overrides,
   };

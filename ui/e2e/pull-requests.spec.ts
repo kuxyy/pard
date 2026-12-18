@@ -43,6 +43,7 @@ function prView(number: number, extra: Record<string, unknown> = {}) {
     updated_at: `2026-12-12T11:${String(number).padStart(2, "0")}:00Z`,
     merged_at: null,
     closed_at: null,
+    body: "",
     write: null,
     ...extra,
   };
@@ -239,7 +240,7 @@ test("the comment and review boxes show their keys in the footer while focused, 
   // Out of the box, the footer goes back to the pull request's keys.
   await page.keyboard.press("Escape");
   await prDetail(page, 6).locator(".detail-main").focus();
-  await expect(hints.locator(".hint")).toHaveText(["R comment", "V review", "M merge", "Esc back"]);
+  await expect(hints.locator(".hint")).toHaveText(["R comment", "E edit", "V review", "M merge", "Esc back"]);
 });
 
 test("at the narrowest window one pane shows, and the author filter shows all four choices above the menus", async ({ page }) => {
@@ -308,7 +309,9 @@ test("a review GitHub refused opens again with its text", async ({ page }) => {
   await emit(page, "changed", { entity: "PullRequests", ids: ["PR_5"] });
   await expect(prDetail(page, 5).getByRole("alert")).toContainText("Review cannot be submitted by this user");
   await page.getByRole("button", { name: "Edit the refused review" }).click();
-  await expect(page.getByRole("textbox", { name: "Review text" })).toHaveValue("Split the reader in two");
+  // The review is typed in the Markdown editor, like every comment.
+  await expect(page.getByRole("textbox", { name: "Review text" })).toHaveClass(/cm-content/);
+  await expect(page.getByRole("textbox", { name: "Review text" })).toHaveText("Split the reader in two", { useInnerText: true });
   await expect(page.getByRole("textbox", { name: "Review text" })).toBeFocused();
 });
 
@@ -443,7 +446,7 @@ test("a comment GitHub refused comes back into the box to edit, and is never sen
   await answer(page, "fetch", prFetch(refused));
   await emit(page, "changed", { entity: "PullRequests", ids: ["PR_11"] });
   const box = page.getByRole("textbox", { name: "Comment" });
-  await expect(box).toHaveValue("Ship it after the rename");
+  await expect(box).toHaveText("Ship it after the rename", { useInnerText: true });
   await expect(prDetail(page, 11).getByRole("alert").first()).toContainText("Comment is too long");
   await expect(prDetail(page, 11).locator(".comment")).toHaveCount(0);
   await expect
@@ -469,7 +472,7 @@ test("a comment the engine did not take stays in the box with the reason", async
   await box.fill("Thanks");
   await page.keyboard.press("Control+Enter");
   await expect(prDetail(page, 12).getByRole("alert")).toContainText("The pull request is locked");
-  await expect(box).toHaveValue("Thanks");
+  await expect(box).toHaveText("Thanks", { useInnerText: true });
 });
 
 test("re-running a failed check asks for its run at the head shown; an external status cannot be re-run", async ({ page }) => {
@@ -566,7 +569,7 @@ test("a review whose draft could not be saved is not sent", async ({ page }) => 
     "Could not save the review draft, so it was not sent: disk is full",
   );
   expect(await calls(page, "submit_pr_review")).toHaveLength(0);
-  await expect(page.getByRole("textbox", { name: "Review text" })).toHaveValue("Fine by me");
+  await expect(page.getByRole("textbox", { name: "Review text" })).toHaveText("Fine by me", { useInnerText: true });
 });
 
 test("a review's draft is cleared only when GitHub takes that review, not an older one with its text", async ({ page }) => {

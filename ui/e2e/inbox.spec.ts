@@ -254,6 +254,7 @@ test("Enter on a check alert opens the PR on its checks; on a run alert, the run
     updated_at: "2026-12-12T11:00:00Z",
     merged_at: null,
     closed_at: null,
+    body: "",
     write: null,
   };
   const run = {

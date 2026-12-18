@@ -38,8 +38,9 @@ use super::{
 use super::{CommentEdit, IssueCommentsQuery, NewComment, PostedComment};
 use super::{CopyAnswer, CopyQuery, CopyableProjects};
 use super::{
-    DeleteRefRequest, MergePrRequest, NewPrReview, PrDetailCollectionPage, PrDetailQuery,
-    PrHeadChecks, PullRequestsPage, PullRequestsQuery, SubmittedPrReview,
+    DeleteRefRequest, MergePrRequest, NewPrReview, PrDetailAll, PrDetailAllQuery,
+    PrDetailCollectionPage, PrDetailQuery, PrDetailsBatch, PrEdit, PrHeadChecks, PullRequestsPage,
+    PullRequestsQuery, SubmittedPrReview,
 };
 use crate::clock::Timestamp;
 use crate::model::{
@@ -2148,6 +2149,20 @@ impl Github for RealGithub {
         Box::pin(self.read_pr_detail_collection_impl(query))
     }
 
+    fn read_pr_detail_all(
+        &self,
+        query: PrDetailAllQuery,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailAll>, GithubError>> {
+        Box::pin(self.read_pr_detail_all_impl(query))
+    }
+
+    fn read_pr_details_batch(
+        &self,
+        queries: Vec<PrDetailAllQuery>,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailsBatch>, GithubError>> {
+        Box::pin(self.read_pr_details_batch_impl(queries))
+    }
+
     fn read_actions_job_steps(
         &self,
         job: crate::prs::ActionsJobRef,
@@ -2176,6 +2191,13 @@ impl Github for RealGithub {
         is_draft: bool,
     ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>> {
         Box::pin(self.set_pr_draft_impl(pr_id, is_draft))
+    }
+
+    fn edit_pr(
+        &self,
+        edit: PrEdit,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::EditedPullRequest>, GithubError>> {
+        Box::pin(self.edit_pr_impl(edit))
     }
 
     fn rerequest_check_suite(

@@ -82,6 +82,19 @@ pub(crate) enum Response {
     PullRequestUpdated {
         pull_request: Box<RemotePullRequest>,
     },
+    /// A pull request's title and body as GitHub holds them after an edit.
+    PrTextEdited {
+        edited_pr: crate::prs::EditedPullRequest,
+    },
+    /// An edit of a PR conversation comment, as GitHub answered it.
+    PrCommentEdited {
+        edited_pr_comment: PrComment,
+    },
+    /// A PR conversation comment GitHub deleted.
+    PrCommentDeleted {
+        deleted_pr_comment: String,
+        deleted_from_pr: String,
+    },
     /// A PR conversation comment confirmed by GitHub or reconciliation lookup.
     PrCommentPosted {
         pr_local_comment_id: String,
@@ -124,6 +137,11 @@ impl Response {
             Response::ReleaseUpdated { updated_release } => &updated_release.node_id,
             Response::PullRequestUpdated { pull_request } => &pull_request.node_id,
             Response::PrCommentPosted { pr_comment, .. } => &pr_comment.node_id,
+            Response::PrTextEdited { edited_pr } => &edited_pr.edited_pr_id,
+            Response::PrCommentEdited { edited_pr_comment } => &edited_pr_comment.node_id,
+            Response::PrCommentDeleted {
+                deleted_pr_comment, ..
+            } => deleted_pr_comment,
             Response::PrReviewSubmitted { pr_review, .. } => &pr_review.node_id,
             Response::PrBranchDeleted {
                 deleted_branch_pr_id,
@@ -147,12 +165,15 @@ impl Response {
                 created_release, ..
             } => &created_release.updated_at,
             Response::ReleaseUpdated { updated_release } => &updated_release.updated_at,
-            Response::CommentDeleted { .. }
+            Response::PrCommentDeleted { .. }
+            | Response::CommentDeleted { .. }
             | Response::PrBranchDeleted { .. }
             | Response::PrCheckRetried { .. }
             | Response::PrReviewerRequested { .. } => "",
             Response::PullRequestUpdated { pull_request } => &pull_request.updated_at,
             Response::PrCommentPosted { pr_comment, .. } => &pr_comment.updated_at,
+            Response::PrTextEdited { edited_pr } => &edited_pr.updated_at,
+            Response::PrCommentEdited { edited_pr_comment } => &edited_pr_comment.updated_at,
             Response::PrReviewSubmitted { pr_review, .. } => &pr_review.submitted_at,
             Response::ThreadMarkedRead {
                 observed_revision, ..
@@ -239,6 +260,17 @@ impl Response {
             }
             Response::PrCommentPosted { pr_comment, .. } => {
                 changed.pull_requests.push(pr_comment.pr_id.clone());
+            }
+            Response::PrTextEdited { edited_pr } => {
+                changed.pull_requests.push(edited_pr.edited_pr_id.clone());
+            }
+            Response::PrCommentEdited { edited_pr_comment } => {
+                changed.pull_requests.push(edited_pr_comment.pr_id.clone());
+            }
+            Response::PrCommentDeleted {
+                deleted_from_pr, ..
+            } => {
+                changed.pull_requests.push(deleted_from_pr.clone());
             }
             Response::PrReviewSubmitted { pr_review, .. } => {
                 changed.pull_requests.push(pr_review.pr_id.clone());
@@ -601,7 +633,29 @@ pub(crate) fn entries(state: &Writer) -> Result<Vec<Entry>, DbError> {
     )
 }
 
-/// The entries after `after` whose payload holds `text` (an id as JSON writes it), oldest first:
+/// Which of `ids` a write that has not settled mentions (`pending`, `sending` or `unknown`):
+/// what no read may overwrite while it goes.
+pub(crate) fn in_flight_among(
+    state: &Writer,
+    ids: Vec<String>,
+) -> Result<std::collections::HashSet<String>, DbError> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let payloads: Vec<String> = state.call(|c| {
+        let mut stmt = c.prepare_cached(
+            "SELECT payload FROM write_queue WHERE state IN ('pending', 'sending', 'unknown')",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()
+    })?;
+    Ok(ids
+        .into_iter()
+        .filter(|id| payloads.iter().any(|p| p.contains(id.as_str())))
+        .collect())
+}
+
+/// The entries after `after` whose payload holds `text' (an id as JSON writes it), oldest first:
 /// the only ones a confirmation may have to rewrite, found without reading every payload.
 pub(crate) fn entries_holding(
     state: &Writer,
@@ -853,6 +907,16 @@ pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool,
         Response::PrCommentPosted { pr_comment, .. } => {
             super::prs::apply_pr_comments(cache, pr_comment.pr_id.clone(), vec![pr_comment])?
         }
+        Response::PrTextEdited { edited_pr } => super::prs::apply_pr_text(cache, edited_pr)?,
+        Response::PrCommentEdited { edited_pr_comment } => super::prs::apply_pr_comments(
+            cache,
+            edited_pr_comment.pr_id.clone(),
+            vec![edited_pr_comment],
+        )?,
+        Response::PrCommentDeleted {
+            deleted_pr_comment,
+            deleted_from_pr,
+        } => super::prs::delete_pr_comment(cache, deleted_from_pr, deleted_pr_comment)?,
         Response::PrReviewSubmitted {
             pr_review,
             updated_decision,

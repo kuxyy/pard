@@ -127,6 +127,18 @@ export const TOKEN_GROUPS: readonly TokenGroup[] = [
       { token: "check/queued", role: "Queued check" },
     ],
   },
+  {
+    id: "syntax",
+    label: "Code",
+    tokens: [
+      { token: "syntax/keyword", role: "Keyword" },
+      { token: "syntax/string", role: "String" },
+      { token: "syntax/number", role: "Number" },
+      { token: "syntax/function", role: "Function" },
+      { token: "syntax/type", role: "Type" },
+      { token: "syntax/comment", role: "Comment" },
+    ],
+  },
 ];
 
 const BUILT_IN_NAMES_LOWER = new Set(BUILT_IN_THEMES.map((t) => t.name.toLowerCase()));

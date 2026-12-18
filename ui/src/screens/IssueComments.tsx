@@ -1,10 +1,9 @@
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import Markdown, { type Options } from "react-markdown";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { commands, type IssueView } from "../ipc/bindings.ts";
 import type { Comment } from "../store/store.ts";
+import { MarkdownEditor } from "../editor/index.ts";
 import { Avatar } from "./Avatar.tsx";
 import {
-  boxAction,
   canChange,
   commentNote,
   isRefusedPost,
@@ -14,20 +13,17 @@ import {
 } from "./comment-write.ts";
 import { longDate } from "./issue-detail.ts";
 import type { CommentWrites } from "./use-comment-writes.ts";
+import { RichText } from "./RichText.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useFocusHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
 import { ariaKeys, pressed } from "../shortcuts/registry.ts";
-
-/** How Markdown renders here: the description's pipeline (`IssueDetail.tsx`). */
-export type MarkdownSetup = Pick<Options, "remarkPlugins" | "rehypePlugins" | "components">;
 
 interface Props {
   issue: IssueView;
   /** Oldest first, with the posts not confirmed yet at the end. */
   comments: readonly Comment[];
   writes: CommentWrites;
-  markdown: MarkdownSetup;
   /** `Esc` in the box: the focus goes back to the detail, so its keys work again. */
   onLeave: () => void;
 }
@@ -41,7 +37,7 @@ const DRAFT_SAVE_MS = 400;
  * issue with many comments still opens at once; the detail remounts this for a new issue, so it
  * never shows the previous issue's comments or draft.
  */
-export function IssueComments({ issue, comments, writes, markdown, onLeave }: Props) {
+export function IssueComments({ issue, comments, writes, onLeave }: Props) {
   const visible = shownComments(comments);
   // Deferred only when the detail opens, so an issue with many comments still opens at once; a
   // comment written or read afterwards shows in the same frame.
@@ -81,7 +77,6 @@ export function IssueComments({ issue, comments, writes, markdown, onLeave }: Pr
                 onRemove={writes.remove}
                 problem={problems.get(c.node_id) ?? null}
                 onProblem={setProblem}
-                markdown={markdown}
               />
             ))}
           </ol>
@@ -100,7 +95,6 @@ const CommentItem = memo(function CommentItem({
   onRemove,
   problem,
   onProblem,
-  markdown,
 }: {
   comment: Comment;
   own: boolean;
@@ -108,7 +102,6 @@ const CommentItem = memo(function CommentItem({
   onRemove: CommentWrites["remove"];
   problem: string | null;
   onProblem: (id: string, message: string | null) => void;
-  markdown: MarkdownSetup;
 }) {
   const [mode, setMode] = useState<"view" | "edit" | "confirm">("view");
   const note = commentNote(c.write);
@@ -160,9 +153,7 @@ const CommentItem = memo(function CommentItem({
         <EditBox initial={c.body} onSave={save} onCancel={back} />
       ) : (
         c.body.trim() !== "" && (
-          <div className="markdown comment-body">
-            <Markdown {...markdown}>{c.body}</Markdown>
-          </div>
+          <RichText className="comment-body">{c.body}</RichText>
         )
       )}
       {mode === "confirm" && <ConfirmDelete onDelete={remove} onCancel={back} />}
@@ -181,34 +172,22 @@ const CommentItem = memo(function CommentItem({
 });
 
 /** A comment's body, edited in place: the box's keys save (`Ctrl+Enter`) and cancel (`Esc`). */
-function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (body: string) => void; onCancel: () => void }) {
+export function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (body: string) => void; onCancel: () => void }) {
   const [text, setText] = useState(initial);
-  const input = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const el = input.current;
-    if (!el) return;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-  }, []);
   const editHints = useFocusHints([hint("save", "box.post"), hint("cancel", "box.leave")]);
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    const action = boxAction(e);
-    if (action === null) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (action === "post") onSave(text);
-    else onCancel();
-  };
   return (
     <div className="comment-compose editing">
-      <textarea
-        ref={input}
-        className="comment-input"
-        aria-label="Edit comment"
-        {...editHints}
+      <MarkdownEditor
+        variant="comment"
+        label="Edit comment"
+        hints={editHints}
         value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={onKeyDown}
+        onChange={setText}
+        onSubmit={() => onSave(text)}
+        onCancel={onCancel}
+        initialCursor="end"
+        autoFocus
+        minRows={3}
       />
       <div className="comment-compose-foot">
         <button type="button" className="button tertiary" onClick={onCancel}>
@@ -223,7 +202,7 @@ function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (body
 }
 
 /** Asks before a delete; the focus starts on Delete, `Esc` cancels. */
-function ConfirmDelete({ onDelete, onCancel }: { onDelete: () => void; onCancel: () => void }) {
+export function ConfirmDelete({ onDelete, onCancel }: { onDelete: () => void; onCancel: () => void }) {
   const confirm = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => confirm.current?.focus(), []);
   return (
@@ -340,16 +319,9 @@ function CommentBox({
     });
   };
   const boxHints = useFocusHints([hint("comment", "box.post"), hint("leave", "box.leave")]);
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    const action = boxAction(e);
-    if (action === null) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (action === "post") post();
-    else {
-      if (timer.current !== null) save();
-      onLeave();
-    }
+  const leave = () => {
+    if (timer.current !== null) save();
+    onLeave();
   };
 
   return (
@@ -357,18 +329,19 @@ function CommentBox({
       <Avatar assignee={{ login: writes.viewer ?? "", avatar_url: writes.viewerAvatar }} size={24} />
       <div className="comment-box-main">
         <div className="comment-compose">
-          <textarea
-            className="comment-input"
-            aria-label="Comment"
-            aria-keyshortcuts={ariaKeys("detail.comment")}
-            {...boxHints}
+          <MarkdownEditor
+            variant="comment"
+            label="Comment"
+            keyShortcuts={ariaKeys("detail.comment")}
+            hints={boxHints}
             placeholder="Leave a comment..."
             value={text}
-            onChange={(e) => {
-              setText(e.target.value);
+            onChange={(value) => {
+              setText(value);
               saveSoon();
             }}
-            onKeyDown={onKeyDown}
+            onSubmit={post}
+            onCancel={leave}
           />
           <div className="comment-compose-foot">
             <button type="button" className="button secondary" disabled={text.trim() === ""} onClick={post}>

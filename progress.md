@@ -2,7 +2,7 @@
 
 Session summary: current milestone, what is in progress, next step. The official status lives in the GitHub issues; milestones live in the [roadmap](docs/roadmap/README.md). Whoever closes the session updates this file.
 
-Updated on 2026-12-17.
+Updated on 2026-12-18.
 
 ## Current milestone
 
@@ -12,7 +12,7 @@ Milestones 1 to 4 and 6 are done. Milestones 5, 7 to 10 and 12 are implemented a
 
 ## In progress
 
-One pull request from `kuxyy/better-icons`, both parts approved by the owner: icons from one family (Keyline) the size of their text, with a quieter sidebar, and release drafts that behave like e-mail drafts (saved as they are typed, listed until sent, one never over another). Waits for CI and the merge.
+Nothing open. `kuxyy/app-polish-and-speed` merged: rich text for every GitHub body (`<RichText>`), one Markdown editor with live preview edited in place (CodeMirror 6, ADR-0007 amended), editing a pull request's title and description from pard, only the bundled fonts paint, detail pages hold up in narrow windows, a calmer sidebar hover, and details that open from memory (ADR-0004, ADR-0006, ADR-0008 amended).
 
 ## Next step
 

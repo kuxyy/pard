@@ -60,12 +60,13 @@ test("E on the list opens the issue to edit; Ctrl+Enter saves and the new title 
   const title = editor(page).getByRole("textbox", { name: "Title" });
   await expect(title).toBeFocused();
   await expect(title).toHaveValue("Fix the sync loop");
-  await expect(editor(page).getByRole("textbox", { name: "Description" })).toHaveValue("Steps to reproduce");
+  await expect(editor(page).getByRole("textbox", { name: "Description" })).toHaveText("Steps to reproduce", { useInnerText: true });
   await snap(page, "test-results/issue-edit.png");
 
   await page.keyboard.press("End");
   await page.keyboard.type(" for good");
-  await page.keyboard.press("Tab");
+  // Enter goes on to the description.
+  await page.keyboard.press("Enter");
   await page.keyboard.press("End");
   await page.keyboard.type("\n\nIt stops after an hour.");
   await page.keyboard.press("Control+Enter");
@@ -99,7 +100,7 @@ test("only the changed text is sent, and saving no change sends nothing", async 
   expect(await calls(page, "edit_issue")).toEqual([]);
 
   await page.keyboard.press("e");
-  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
   await page.keyboard.type("More. ");
   await page.keyboard.press("Control+Enter");
   expect((await calls(page, "edit_issue")).map((c) => c.args)).toEqual([
@@ -396,4 +397,33 @@ test("C from the detail isolates shortcuts and Esc returns to the detail; IPC cr
   await page.keyboard.press("Control+Enter");
   await expect(page.getByRole("status")).toContainText("disk full");
   await expect(detail(page)).toHaveAttribute("aria-label", "Issue kuxyy/pard#1");
+});
+
+test("a new issue opened in the same frame as the last one's save keeps the focus in its title", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await focusRow(page, 1);
+  await page.keyboard.press("c");
+  await page.keyboard.type("First one");
+  // Ctrl+Enter closes the form and C opens the next one before the next frame. The frames are held
+  // back here and released after, so the order does not depend on timing: the first form's "give
+  // the focus back to the list" runs once the second form is up, and must not take the focus.
+  await page.evaluate(async () => {
+    const held: FrameRequestCallback[] = [];
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => held.push(cb);
+    const send = (key: string, ctrlKey = false) =>
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true }));
+    send("Enter", true);
+    await new Promise((r) => setTimeout(r, 20));
+    send("c");
+    await new Promise((r) => setTimeout(r, 20));
+    window.requestAnimationFrame = raf;
+    for (const cb of held) cb(performance.now());
+  });
+  const title = form(page).getByRole("textbox", { name: "Title" });
+  await expect(title).toBeVisible();
+  await expect(title).toBeFocused();
+  await page.keyboard.type("Second one");
+  await expect(title).toHaveValue("Second one");
 });

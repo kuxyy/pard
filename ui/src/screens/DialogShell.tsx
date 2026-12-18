@@ -51,6 +51,9 @@ export function DialogShell({
       requestAnimationFrame(() => {
         // Strict Mode leaves and enters again with the same element: the dialog is still there.
         if (root.current?.isConnected === true) return;
+        // Another dialog opened within the frame (a form saved, the next one asked for at once): the
+        // focus is its fields' now, and giving it back to the page would lose what is typed there.
+        if (document.activeElement?.closest('[role="dialog"], [role="alertdialog"]') != null) return;
         const target = opener?.isConnected === true ? opener : fallback === undefined ? null : document.querySelector<HTMLElement>(fallback);
         target?.focus();
       });

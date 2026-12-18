@@ -25,8 +25,20 @@ export const MUTED_BACKGROUNDS = [
   "bg/hover",
   "bg/selected",
   "bg/selected-rest",
+  "bg/active",
   "bg/menu",
   "bg/hover-menu",
+] as const satisfies readonly ColorToken[];
+
+/** The surfaces a code block sits on: the app, the panel, a comment's card and the inside of a <details>. */
+export const SYNTAX_BACKGROUNDS = ["bg/app", "bg/panel", "bg/elevated", "bg/hover"] as const satisfies readonly ColorToken[];
+export const SYNTAX_FOREGROUNDS = [
+  "syntax/keyword",
+  "syntax/string",
+  "syntax/number",
+  "syntax/function",
+  "syntax/type",
+  "syntax/comment",
 ] as const satisfies readonly ColorToken[];
 
 export const REQUIRED_PAIRS: readonly Pair[] = [
@@ -37,6 +49,7 @@ export const REQUIRED_PAIRS: readonly Pair[] = [
   { fg: "text/primary", bg: "bg/menu", min: 4.5, use: "menu item" },
   { fg: "text/secondary", bg: "bg/menu", min: 4.5, use: "supporting text in a menu" },
   ...MUTED_BACKGROUNDS.map((bg): Pair => ({ fg: "text/muted", bg, min: 4.5, use: "quiet text" })),
+  { fg: "text/primary", bg: "bg/active", min: 4.5, use: "hovered or current sidebar item" },
   { fg: "text/nav", bg: "bg/app", min: 4.5, use: "sidebar text at rest" },
   { fg: "text/link", bg: "bg/app", min: 4.5, use: "link" },
   { fg: "text/link", bg: "bg/panel", min: 4.5, use: "link in the content panel" },
@@ -44,6 +57,9 @@ export const REQUIRED_PAIRS: readonly Pair[] = [
   { fg: "danger/text", bg: "danger", min: 4.5, use: "destructive button label" },
   { fg: "danger", bg: "bg/app", min: 4.5, use: "error text" },
   { fg: "accent", bg: "bg/app", min: 3, use: "focus ring" },
+  ...SYNTAX_FOREGROUNDS.flatMap((fg) =>
+    SYNTAX_BACKGROUNDS.map((bg): Pair => ({ fg, bg, min: 4.5, use: "code in a code block" })),
+  ),
 ];
 
 /**

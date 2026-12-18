@@ -44,6 +44,7 @@ A rule goes into prose here only if nothing can enforce it. If something can, it
 | Durations and easings only through the scale tokens, in CSS and inline styles | ESLint `pard/no-literal-motion` |
 | A height or width equal to a `--size-*` token is written as the token, in CSS and inline styles | ESLint `pard/no-literal-size` |
 | Monospace only for code and git, through the utilities in `ui/src/base.css` | ESLint `pard/mono-only-for-code` |
+| Only the two bundled faces paint: controls inherit the page's type (one reset in `ui/src/base.css`), and source text uses no character outside the bundled font subsets (arrows, `↵`, `⌘`: use an icon) | ESLint `pard/no-unbundled-glyph`, `font-family` through `pard/no-literal-colors-*`; `ui/e2e/fonts.spec.ts` asks Chromium (CDP) and WebKit (width detection and `document.fonts`, the engine of the Tauri window on Linux) which face painted every text on every screen; Appearance refuses a font that does not paint |
 | Every generated theme passes AA | a grid over the generator's inputs in `ui/src/themes/generate.test.ts` |
 | Empty, loading and waiting screens use `<EmptyState>` | ESLint `pard/empty-state` flags such text written into a block element |
 | Scrollbars are styled once, in `ui/src/base.css` | ESLint `pard/scrollbar-styles` flags `scrollbar-color`, `scrollbar-width` and `::-webkit-scrollbar*` in any other CSS file |
@@ -51,17 +52,21 @@ A rule goes into prose here only if nothing can enforce it. If something can, it
 | A button never prints its shortcut: it goes in the button's `<Tooltip>` | ESLint `pard/shortcut-in-tooltip` |
 | Hover hints use `<Tooltip>`, never the native `title` attribute | ESLint `pard/no-native-title` (`<iframe>` is exempt: its `title` names it) |
 | Drop-downs use `<Select>`, never a native `<select>` | ESLint `pard/no-native-select` |
+| Text the user writes is Markdown, typed in `<MarkdownEditor>` from `ui/src/editor/`: no `<textarea>` elsewhere | ESLint `pard/markdown-editor` (a field that is not Markdown says why in place) |
+| A GitHub body (description, comment, review, release notes) is drawn by `<RichText>`; only it imports the Markdown packages | ESLint `pard/rich-text` |
 | A pill's words go in `.pill-text`, which centers them with its icon | ESLint `pard/pill-text` |
 | Keyboard shortcuts are declared, read and drawn only in `ui/src/shortcuts/`; screens name them by id | ESLint `pard/shortcuts-module` |
 | No `unwrap`, `expect` or direct clock reads outside tests | clippy `unwrap_used`, `expect_used`, `disallowed-methods` |
 | A confirmed write is never re-fetched | engine test with `FakeGithub` |
 | A simulated day stays under 30% of each rate limit | engine test with `FakeGithub` |
 | An idle Reader spends nothing: a free `304` probe first, then cross-repository GraphQL batching (ADR-0004) | engine test with `FakeGithub`; a read that still spends needs an allowlist entry with its proven reason |
+| A click never waits: no engine lock that a click waits for is held across a network `.await`; a fresh detail opens with no request | engine test `a_click_is_served_while_a_long_advance_is_in_flight` and `opening_a_detail_already_read_asks_for_nothing` (`crates/engine/tests/instant_detail.rs`), `FakeGithub::gate_next_call` |
+| A detail the person can open from a visible list is already in memory: opening it asks GitHub nothing; the warm-up stays inside the Budget | engine tests `crates/engine/tests/warm_up.rs` and `crates/engine/tests/detail_kinds.rs` (every detail kind, every item of a visible list), e2e `ui/e2e/instant-detail.spec.ts` and `ui/e2e/detail-kinds.spec.ts`, ESLint `pard/detail-requests` (detail requests only through `ui/src/detail/request.ts`) |
 | No tokens, private keys or private `.env` files in commits or tracked files | `.githooks/` (`git config core.hooksPath .githooks`) and CI `secrets` job (`scripts/check-secrets.sh`) |
 
 Never disable or work around a rule. An exception goes in place, with the reason written next to it. If a rule looks wrong, say so.
 
-*Enforced today: lint and format, dependencies point inward, IPC only through generated types, colors and fonts only through semantic tokens, type, shape, motion, sizes and monospace only through the scale, in CSS and inline styles, every generated theme passes AA (`the generator stays readable over the whole range of its inputs` in `ui/src/themes/generate.test.ts`), empty states through `<EmptyState>`, scrollbars styled only in `ui/src/base.css`, one app shell, shortcuts in tooltips, shortcuts only in `ui/src/shortcuts/`, no native `title`, no native `<select>`, a pill's words in `.pill-text`, no `unwrap`, `expect` or direct clock reads, a confirmed write is never re-fetched (`a_confirmed_write_lands_in_the_cache_and_is_never_read_again` in `crates/engine/src/send/tests.rs`), a simulated day with every Reader stays under 30% (`a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percent` in `crates/engine/tests/simulated_day.rs`), idle Readers spend nothing outside their allowlist (`idle_readers_spend_nothing_unless_allowlisted` in `crates/engine/tests/idle_reader_budget.rs`), and no tokens or private `.env` files in commits or tracked files (`.githooks/` + CI `secrets` job via `scripts/check-secrets.sh`).*
+*Enforced today: lint and format, dependencies point inward, IPC only through generated types, colors and fonts only through semantic tokens, type, shape, motion, sizes and monospace only through the scale, in CSS and inline styles, only the two bundled faces paint (`ui/e2e/fonts.spec.ts`, `pard/no-unbundled-glyph`), every generated theme passes AA (`the generator stays readable over the whole range of its inputs` in `ui/src/themes/generate.test.ts`), empty states through `<EmptyState>`, scrollbars styled only in `ui/src/base.css`, one app shell, shortcuts in tooltips, shortcuts only in `ui/src/shortcuts/`, no native `title`, no native `<select>`, a pill's words in `.pill-text`, GitHub bodies through `<RichText>`, text the user writes through `<MarkdownEditor>`, no `unwrap`, `expect` or direct clock reads, a confirmed write is never re-fetched (`a_confirmed_write_lands_in_the_cache_and_is_never_read_again` in `crates/engine/src/send/tests.rs`), a simulated day with every Reader stays under 30% (`a_day_with_every_reader_over_ten_repositories_stays_under_thirty_percent` in `crates/engine/tests/simulated_day.rs`), idle Readers spend nothing outside their allowlist (`idle_readers_spend_nothing_unless_allowlisted` in `crates/engine/tests/idle_reader_budget.rs`), a click never waits for a cycle of `advance` and a fresh detail opens with no request (`crates/engine/tests/instant_detail.rs`), a detail that can be opened from a list is already in memory (`crates/engine/tests/warm_up.rs`, `detail_kinds.rs`), and no tokens or private `.env` files in commits or tracked files (`.githooks/` + CI `secrets` job via `scripts/check-secrets.sh`).*
 
 ## Docs
 
@@ -97,7 +102,9 @@ UI (npm, from the repository root):
 - Install: `npm --prefix ui ci`.
 - Lint and types: `npm --prefix ui run lint` and `npm --prefix ui run typecheck`.
 - Tests: `npm --prefix ui test` (Node's test runner, files `*.test.ts`).
-- UI tests in a browser: `npm --prefix ui run e2e` (Playwright against its own Vite dev server on port 1430, never one already running, with the Tauri IPC mocked in `ui/e2e/tauri-mock.ts`). Parallel runs in other worktrees set `E2E_PORT` to a free port. Screenshots go to `ui/test-results/`. First time on a machine: `npx --prefix ui playwright install chromium`.
+- UI tests in a browser: `npm --prefix ui run e2e` (Playwright against its own Vite dev server on port 1430, never one already running, with the Tauri IPC mocked in `ui/e2e/tauri-mock.ts`). Parallel runs in other worktrees set `E2E_PORT` to a free port. Screenshots go to `ui/test-results/`. The font spec also runs in WebKit (`--project=webkit`). First time on a machine: `npx --prefix ui playwright install chromium webkit`.
+
+Which font the real engine paints (WebKit2GTK, the Tauri window on Linux; never in the suite): `/usr/bin/python3 -I scripts/proof/webkitgtk-fonts.py [--build] [--png FILE]` (the system python has `gi`).
 
 Open the app: `npx --prefix ui tauri dev` (starts the UI dev server and the window).
 

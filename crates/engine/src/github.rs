@@ -25,9 +25,9 @@ pub use copy::{
 pub use fake::FakeGithub;
 pub use fake::files::HoldPoint;
 pub use prs::{
-    DeleteRefRequest, MergePrRequest, NewPrReview, PR_DEFAULT_PER_PAGE, PR_FALLBACK_PER_PAGE,
-    PrDetailCollectionPage, PrDetailQuery, PrHeadChecks, PullRequestsPage, PullRequestsQuery,
-    SubmittedPrReview,
+    DeleteRefRequest, MergePrRequest, NewPrReview, PR_DEFAULT_PER_PAGE, PR_DETAILS_PER_BATCH,
+    PR_FALLBACK_PER_PAGE, PrDetailAll, PrDetailAllQuery, PrDetailCollectionPage, PrDetailQuery,
+    PrDetailsBatch, PrHeadChecks, PullRequestsPage, PullRequestsQuery, SubmittedPrReview,
 };
 
 use crate::actions::model::{Workflow, WorkflowJob, WorkflowRun};
@@ -306,6 +306,15 @@ pub struct AvailablePage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueEdit {
     pub issue_id: String,
+    pub title: Option<String>,
+    pub body: Option<String>,
+}
+
+/// Changes a pull request's title, body or both: GraphQL `updatePullRequest`. `None` leaves a
+/// field as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrEdit {
+    pub pr_id: String,
     pub title: Option<String>,
     pub body: Option<String>,
 }
@@ -876,6 +885,21 @@ pub trait Github: Send + Sync {
         query: PrDetailQuery,
     ) -> BoxFuture<'_, Result<Metered<PrDetailCollectionPage>, GithubError>>;
 
+    /// Reads the first page of every PR detail collection in one query (one GraphQL point,
+    /// whatever the number of collections).
+    fn read_pr_detail_all(
+        &self,
+        query: PrDetailAllQuery,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailAll>, GithubError>>;
+
+    /// Reads the first page of every collection of several PRs (at most
+    /// [`PR_DETAILS_PER_BATCH`](crate::github::PR_DETAILS_PER_BATCH)) in one query, as the background warm-up does. A PR GitHub no
+    /// longer finds is left out of the answer.
+    fn read_pr_details_batch(
+        &self,
+        queries: Vec<PrDetailAllQuery>,
+    ) -> BoxFuture<'_, Result<Metered<PrDetailsBatch>, GithubError>>;
+
     /// Minimal Actions job lookup for failed step names (`GET /repos/{o}/{r}/actions/jobs/{id}`).
     fn read_actions_job_steps(
         &self,
@@ -901,6 +925,13 @@ pub trait Github: Send + Sync {
         pr_id: String,
         is_draft: bool,
     ) -> BoxFuture<'_, Result<Metered<crate::prs::RemotePullRequest>, GithubError>>;
+
+    /// Changes a pull request's title or body and answers both as GitHub holds them now.
+    /// [`MUTATION_POINTS`] GraphQL points.
+    fn edit_pr(
+        &self,
+        edit: PrEdit,
+    ) -> BoxFuture<'_, Result<Metered<crate::prs::EditedPullRequest>, GithubError>>;
 
     /// Requests a re-run of a supported check suite (`POST /repos/{o}/{r}/check-suites/{id}/rerequest`).
     fn rerequest_check_suite(

@@ -655,6 +655,8 @@ pub struct App {
     focused: AtomicBool,
     /// Wakes the loop early: a focus change, a sign-in, new sources.
     wake: Notify,
+    /// Wakes the demand loop: a click asked for a read (`Engine::serve_demands`).
+    demand_wake: Notify,
     /// Set to stop the wait for the permission to read Projects (`planning_copy`).
     project_access: Mutex<Option<Arc<AtomicBool>>>,
 }
@@ -1181,6 +1183,9 @@ async fn run_loop(app: AppHandle) {
         state.refresh_if_due().await;
         let advanced = state.engine.advance(state.attention()).await;
         report(&app, &advanced);
+        if state.engine.has_pending_demands() {
+            state.demand_wake.notify_one();
+        }
         match sync_loop::after_advance(&advanced, state.clock.now(), just_refreshed) {
             Next::Sleep { ms } => {
                 just_refreshed = false;
@@ -1201,6 +1206,38 @@ async fn run_loop(app: AppHandle) {
                 }
                 .emit(&app);
             }
+        }
+    }
+}
+
+/// The demand loop: serves the reads that clicks asked for as soon as they arrive, apart from
+/// the `advance` loop, so a click never waits for a cycle of reads (architecture rule 10).
+async fn demand_loop(app: AppHandle) {
+    let state = app.state::<App>();
+    loop {
+        if !state.signed_in().await {
+            state.demand_wake.notified().await;
+            continue;
+        }
+        let served = state.engine.serve_demands().await;
+        report(
+            &app,
+            &Advanced {
+                next_wake: served.next_wake.unwrap_or(state.clock.now()),
+                spent: served.spent,
+                changed: served.changed,
+                failed: served.failed,
+            },
+        );
+        match served.next_wake {
+            Some(wake) => {
+                let ms = (wake.0 - state.clock.now().0).clamp(0, 300_000);
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_millis(ms.unsigned_abs())) => {}
+                    () = state.demand_wake.notified() => {}
+                }
+            }
+            None => state.demand_wake.notified().await,
         }
     }
 }
@@ -1279,6 +1316,7 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             project_sync::disable_project_sync,
             prs::pr_detail,
             prs::request_pr_detail,
+            prs::request_pr_detail_all,
             prs::set_visible_prs,
             prs::set_known_agents,
             prs::pr_checks,
@@ -1289,6 +1327,7 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             prs::post_pr_comment,
             prs::submit_pr_review,
             prs::set_pr_draft,
+            prs::edit_pr,
             prs::retry_failed_check,
             prs::merge_pr,
             prs::delete_pr_branch,
@@ -1353,9 +1392,11 @@ pub fn run() -> Result<(), tauri::Error> {
                 token: Mutex::new(token),
                 focused: AtomicBool::new(true),
                 wake: Notify::new(),
+                demand_wake: Notify::new(),
                 project_access: Mutex::new(None),
             });
             tauri::async_runtime::spawn(run_loop(app.handle().clone()));
+            tauri::async_runtime::spawn(demand_loop(app.handle().clone()));
             Ok(())
         })
         .run(tauri::generate_context!())

@@ -382,6 +382,7 @@ function prView(number: number, extra: Record<string, unknown> = {}) {
     updated_at: "2026-12-08T11:00:00Z",
     merged_at: null,
     closed_at: null,
+    body: "",
     write: null,
     ...extra,
   };

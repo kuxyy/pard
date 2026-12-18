@@ -135,6 +135,14 @@ export const SHORTCUTS = {
 
   "editor.save": key("Enter", "Mod Enter", { mod: true, shift: false }),
   "editor.cancel": key("Escape", "Esc"),
+  // Typing in the Markdown editor (ui/src/editor/). Enter and Tab are left to the page outside a list.
+  "editor.newline": key("Enter", "Enter", plain),
+  "editor.indent": key("Tab", "Tab", plain),
+  "editor.outdent": key("Tab", "Shift Tab", shifted),
+  "editor.bold": key("b", "Mod B", { mod: true, shift: false }),
+  "editor.italic": key("i", "Mod I", { mod: true, shift: false }),
+  "editor.code": key("e", "Mod E", { mod: true, shift: false }),
+  "editor.link": key("k", "Mod K", { mod: true, shift: false }),
   "box.post": key("Enter", "Mod Enter", mod),
   "box.leave": key("Escape", "Esc"),
   "review.approve": key("Enter", "Mod Enter", { mod: true, shift: false }),
@@ -156,6 +164,7 @@ export const SHORTCUTS = {
 
   "pr.back": key("Escape", "Esc"),
   "pr.comment": key("r", "R", plain),
+  "pr.edit": key("e", "E", plain),
   "pr.review": key("v", "V"),
   "pr.draft": key("d", "D"),
   "pr.retry": key("t", "T"),

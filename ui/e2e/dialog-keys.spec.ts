@@ -39,6 +39,7 @@ const pr = (number: number) => ({
   updated_at: `2026-12-12T11:0${number}:00Z`,
   merged_at: null,
   closed_at: null,
+  body: "",
   write: null,
 });
 

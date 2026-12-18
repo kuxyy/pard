@@ -114,6 +114,9 @@ const NAMED_COLORS = new Set([
 const MESSAGE =
   "Use a semantic token, such as var(--text-primary), instead of a literal color. New colors go in src/themes/*.json (docs/design.md).";
 
+/** A font is a font token, or `inherit`, which hands on the parent's token (the reset in base.css). */
+const isFontToken = (text) => /\bvar\(--font-(?:ui|mono)\)/.test(text) || /^\s*inherit\s*$/i.test(text);
+
 const FONT_MESSAGE =
   "Use var(--font-ui), or a monospace class from src/base.css for code and git, instead of a literal font family (docs/design.md › Typography).";
 
@@ -172,7 +175,7 @@ export const noLiteralColorsCss = {
           }
         }
 
-        if (isFontProp && !reportedUnknownFontVar && !/\bvar\(--font-(?:ui|mono)\)/.test(text)) {
+        if (isFontProp && !reportedUnknownFontVar && !isFontToken(text)) {
           context.report({ node, message: FONT_MESSAGE });
         }
       },
@@ -258,7 +261,7 @@ export const noLiteralColorsTs = {
         const val = staticStringValue(node.value);
         if (val === null) return;
         if (key === "fontFamily") {
-          if (!/\bvar\(--font-(?:ui|mono)\)/.test(val)) {
+          if (!isFontToken(val)) {
             context.report({ node: node.value, message: FONT_MESSAGE });
           }
           return;

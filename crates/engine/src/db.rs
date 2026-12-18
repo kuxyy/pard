@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags};
 
 /// Bump when the cache schema changes. A `cache.db` with another version is deleted and rebuilt.
-const CACHE_SCHEMA_VERSION: i64 = 24;
+const CACHE_SCHEMA_VERSION: i64 = 25;
 /// Only what GitHub returned (ADR-0008). `updated_at` is GitHub's ISO 8601 UTC text, so text order
 /// is time order. The cache is rebuilt, never migrated: change the schema and bump the version.
 const CACHE_SCHEMA: &str = "
@@ -294,6 +294,9 @@ CREATE TABLE pull_request (
     updated_at TEXT NOT NULL,
     merged_at TEXT,
     closed_at TEXT,
+    -- The `updated_at` this PR had when its whole detail was last read: the detail is fresh
+    -- while it equals the PR's own `updated_at` (the list's free probe keeps that one current).
+    detail_updated_at TEXT NOT NULL DEFAULT '',
     UNIQUE (repo, number)
 ) STRICT;
 

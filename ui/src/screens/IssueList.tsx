@@ -551,7 +551,7 @@ export function IssueList({
           return;
         }
         if (action === "comment") {
-          document.querySelector<HTMLTextAreaElement>(".issue-detail .comment-box .comment-input")?.focus();
+          document.querySelector<HTMLElement>(".issue-detail .comment-box .cm-content")?.focus();
           return;
         }
         if (action === "status" || action === "priority" || action === "milestone" || action === "estimate") {
@@ -783,7 +783,7 @@ export function IssueList({
         onToggleIssueState: (id) => onToggleState([id], null),
         onCommentIssue: (id) => {
           if (!covered) onOpen(id);
-          requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".issue-detail .comment-input")?.focus());
+          requestAnimationFrame(() => document.querySelector<HTMLElement>(".issue-detail .comment-box .cm-content")?.focus());
         },
         onReopenRefusedIssue: (id) => onReopen(id, neighbour(rows, id)),
         onDiscardRefusedIssue: (id) => onDiscard(id, neighbour(rows, id)),

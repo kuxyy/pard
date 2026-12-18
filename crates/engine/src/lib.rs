@@ -179,6 +179,16 @@ pub struct Advanced {
     pub failed: Vec<Failure>,
 }
 
+/// What one [`Engine::serve_demands`] did: the on-demand reads that clicks asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Served {
+    /// When to call it again: a rate limit held the reads that are still waiting.
+    pub next_wake: Option<Timestamp>,
+    pub spent: Usage,
+    pub changed: Changed,
+    pub failed: Vec<Failure>,
+}
+
 /// The workspace entities of the chosen sources, for the UI's in-memory store (ADR-0006), or
 /// the part of them a [`Engine::fetch`] asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -223,6 +233,11 @@ pub struct Snapshot {
 /// At most this many pages of repositories (100 each) are listed for the picker.
 const AVAILABLE_MAX_PAGES: usize = 10;
 
+/// How many runs' jobs the warm-up asks for in one cycle, and how soon the next cycle follows
+/// while some wait.
+const WARM_RUNS_PER_CYCLE: usize = 3;
+const WARM_RUNS_GAP_MS: i64 = 2_000;
+
 /// While another `advance` runs, a second call returns at once and asks to be called this much
 /// later.
 const BUSY_RETRY_MS: i64 = 1_000;
@@ -235,7 +250,15 @@ pub struct Engine {
     github: Arc<dyn Github>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn ids::IdGenerator>,
+    /// Held by `advance` for a whole cycle, network included. Nothing but `advance` waits for
+    /// it: everything else goes through `shared` (architecture rule 10).
     scheduler: tokio::sync::Mutex<Scheduler>,
+    shared: Arc<sync::shared::Shared>,
+    /// The known agent logins, for the Inbox's classification of what `serve_demands` changed.
+    agents: std::sync::Mutex<Vec<String>>,
+    /// Whether the jobs of the latest runs are asked for in the background. Tests of the
+    /// demand path alone turn it off.
+    warm_up: bool,
     release_demands: sync::releases::ReleaseDemands,
     actions_demands: actions::sync::ActionsDemandHub,
     /// When the user last saved, deleted or reordered a pard project here: project sync sends
@@ -269,17 +292,30 @@ impl Engine {
         }
         let project_changed_at = Arc::new(AtomicI64::new(0));
         scheduler.set_project_sync_signal(project_changed_at.clone());
+        let shared = scheduler.shared();
         Ok(Engine {
             storage,
             github: deps.github,
             clock: deps.clock,
             ids: Arc::new(ids::SystemIds),
             scheduler: tokio::sync::Mutex::new(scheduler),
+            shared,
+            agents: std::sync::Mutex::new(Vec::new()),
+            warm_up: true,
             release_demands: sync::releases::ReleaseDemands::default(),
             actions_demands: actions::sync::ActionsDemandHub::default(),
             project_changed_at,
             copy_reads: planning_copy::CopyReads::default(),
         })
+    }
+
+    /// Turns the background warm-up of details on (the default) or off: the PRs' and the runs'
+    /// details read before they are opened (architecture rule 14). Off, a detail is read when it
+    /// is opened: what a test of that cold read needs.
+    pub fn with_warm_up(mut self, on: bool) -> Self {
+        self.warm_up = on;
+        self.scheduler.get_mut().set_warm_up(on);
+        self
     }
 
     /// Replaces where the engine gets the ids it creates. Tests use it to know them in advance.
@@ -349,11 +385,10 @@ impl Engine {
                 Err(error) => Err(error.into()),
             },
         };
-        let mut scheduler = self.scheduler.lock().await;
-        scheduler.record(&self.storage.cache, spent);
+        self.shared.spend(spent);
         let repo = found?;
         project_sync::store::enable(&self.storage.state, repo)?;
-        scheduler.refresh_project_sync();
+        self.shared.refresh_project_sync();
         Ok(Changed {
             project_sync: vec![project_sync::PROJECT_SYNC_ID.to_string()],
             ..Changed::default()
@@ -386,7 +421,7 @@ impl Engine {
             &self.storage.cache,
             sources.repos.iter().map(RepoRef::full_name).collect(),
         )?;
-        self.scheduler.lock().await.set_scopes(sources.scopes());
+        self.shared.set_scopes(sources.scopes());
         Ok(())
     }
 
@@ -435,6 +470,9 @@ impl Engine {
                 title,
                 body,
             } => send::propose_edit(&self.storage, &issue_id, title, body),
+            Action::EditPr { pr_id, title, body } => {
+                send::prs::propose_edit(&self.storage, pr_id, title, body)
+            }
             Action::SetIssueState { issue_id, state } => {
                 send::propose_state(&self.storage, &issue_id, state)
             }
@@ -744,10 +782,8 @@ impl Engine {
             return Ok(login);
         }
         let viewer = self.github.viewer().await?;
-        let mut scheduler = self.scheduler.lock().await;
-        scheduler.record(&self.storage.cache, viewer.usage);
-        scheduler.set_viewer_login(Some(viewer.value.login.clone()));
-        drop(scheduler);
+        self.shared.spend(viewer.usage);
+        self.shared.set_viewer_login(viewer.value.login.clone());
         local::save_viewer_login(&self.storage.state, viewer.value.login.clone())?;
         Ok(viewer.value.login)
     }
@@ -769,55 +805,78 @@ impl Engine {
 
     /// Sets the known agent logins used for PR author classification and head-check targeting.
     pub async fn set_known_agents(&self, agents: Vec<String>) {
-        self.scheduler.lock().await.set_known_agents(agents);
+        *self
+            .agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = agents.clone();
+        self.shared.set_known_agents(agents);
     }
 
     /// Makes the free `304`-probed reads due at once, for the user's "Sync now" (Issue #33).
     /// Nothing is read here: the next `advance` reads them, still behind every rate-limit hold.
     pub async fn refresh_now(&self) {
-        self.scheduler.lock().await.refresh_now();
+        self.shared.refresh_now();
     }
 
     /// Sets the currently visible PR IDs so head checks refresh on the short interval.
     pub async fn set_visible_prs(&self, pr_ids: Vec<String>) {
-        self.scheduler.lock().await.set_visible_prs(pr_ids);
+        self.shared.set_visible_prs(pr_ids);
     }
 
-    /// Registers an on-demand PR detail collection fetch; network work runs in `advance`.
+    /// Queues one collection's page after `cursor` ("read more"); the read runs in
+    /// [`Engine::serve_demands`], at once and not behind a cycle of `advance`.
     pub async fn request_pr_detail(
         &self,
         pr_id: String,
         collection: prs::PrDetailCollection,
         cursor: Option<String>,
     ) -> Result<(), DbError> {
-        let head_oid = replica::prs::read_pull_requests_by_ids(
-            &self.storage.cache_reader,
-            std::slice::from_ref(&pr_id),
-        )?
-        .into_iter()
-        .next()
-        .map(|p| p.head_oid)
-        .unwrap_or_default();
-        self.scheduler
-            .lock()
-            .await
-            .request_pr_detail(prs::PrDetailDemand {
+        let head_oid = self.head_oid_of(&pr_id)?;
+        self.shared
+            .request_pr(sync::shared::PrWork::One(prs::PrDetailDemand {
                 pr_id,
                 collection,
                 cursor,
                 expected_head_oid: head_oid,
-            });
+            }));
         Ok(())
     }
 
+    /// Queues the whole detail of a PR (every collection's first page, one GraphQL query),
+    /// unless it is already fresh: read at the PR's current `updated_at`. `force` asks anyway.
+    pub async fn request_pr_detail_all(&self, pr_id: String, force: bool) -> Result<(), DbError> {
+        if !force
+            && replica::prs::read_pr_detail(&self.storage.cache_reader, &pr_id)?
+                .is_some_and(|d| d.fresh)
+        {
+            return Ok(());
+        }
+        let head_oid = self.head_oid_of(&pr_id)?;
+        self.shared
+            .request_pr(sync::shared::PrWork::All { pr_id, head_oid });
+        Ok(())
+    }
+
+    fn head_oid_of(&self, pr_id: &str) -> Result<String, DbError> {
+        Ok(replica::prs::read_pull_requests_by_ids(
+            &self.storage.cache_reader,
+            std::slice::from_ref(&pr_id.to_string()),
+        )?
+        .into_iter()
+        .next()
+        .map(|p| p.head_oid)
+        .unwrap_or_default())
+    }
+
     /// Reads one PR's full detail from `cache.db` with pending write overlays and load states.
+    /// Waits for no lock of the scheduler and makes no request.
     pub async fn pr_detail(&self, pr_id: &str) -> Result<Option<prs::PullRequestDetail>, DbError> {
         let Some(mut detail) = replica::prs::read_pr_detail(&self.storage.cache_reader, pr_id)?
         else {
             return Ok(None);
         };
         replica::prs::apply_detail_overlays(&self.storage.state, &mut detail)?;
-        detail.load_states = self.scheduler.lock().await.pr_detail_load_states(pr_id);
+        detail.load_states = self.shared.pr_load_states(pr_id);
         Ok(Some(detail))
     }
 
@@ -866,9 +925,24 @@ impl Engine {
                 failed: Vec::new(),
             };
         };
+        scheduler.take_shared(&self.storage.cache);
         // Writes first: a change the user made goes out before a long read.
         let mut sent = scheduler.send(&self.storage).await;
         let mut advanced = scheduler.advance(&self.storage, attention).await;
+        // The jobs of the latest runs are asked for apart: `serve_demands` reads them.
+        if self.warm_up
+            && let Ok(sources) = self.sources()
+            && self.actions_demands.warm_runs(
+                &self.storage,
+                &sources.repos,
+                sync::WARM_WINDOW,
+                WARM_RUNS_PER_CYCLE,
+            ) > 0
+        {
+            advanced.next_wake = advanced
+                .next_wake
+                .min(Timestamp(self.clock.now().0 + WARM_RUNS_GAP_MS));
+        }
         // The pard projects, kept in the user's private repository when they asked for it.
         let synced = scheduler.project_sync(&self.storage, attention).await;
         advanced.spent = advanced.spent.plus(synced.spent);
@@ -880,29 +954,6 @@ impl Engine {
             // A tag moved or changed: invalidate in-memory cached comparisons so stale previews
             // are never returned.
             self.release_demands.invalidate_comparisons();
-        }
-        // Fulfill on-demand release comparisons and generate-notes requests inside `advance`
-        // (shared contract: only `advance` performs network work).
-        if self.release_demands.has_pending() {
-            let holds = scheduler.holds(self.clock.now());
-            let fulfilled = self
-                .release_demands
-                .fulfill(
-                    self.github.as_ref(),
-                    &self.storage,
-                    self.clock.as_ref(),
-                    &holds,
-                )
-                .await;
-            scheduler.hold(&fulfilled.limited);
-            if fulfilled.usage != Usage::NONE {
-                scheduler.record(&self.storage.cache, fulfilled.usage);
-                advanced.spent = advanced.spent.plus(fulfilled.usage);
-            }
-            advanced.changed.extend(fulfilled.changed);
-            advanced.next_wake = fulfilled
-                .wake
-                .map_or(advanced.next_wake, |wake| advanced.next_wake.min(wake));
         }
         if !advanced.changed.comments.is_empty() {
             // A lost post the read just brought is settled now, not at its lookup, so it
@@ -919,27 +970,6 @@ impl Engine {
         advanced.spent = advanced.spent.plus(sent.spent);
         let mut changed = sent.changed;
         changed.extend(advanced.changed);
-        if self.actions_demands.has_pending() {
-            let now = self.clock.now();
-            let fulfilled = self
-                .actions_demands
-                .fulfill_pending(
-                    self.github.as_ref(),
-                    &self.storage,
-                    now,
-                    &scheduler.holds(now),
-                )
-                .await;
-            scheduler.hold(&fulfilled.limited);
-            // Recorded even when nothing was spent (a 304, an error): the rate-limit readings
-            // these reads brought reach the Budget either way.
-            scheduler.record(&self.storage.cache, fulfilled.usage);
-            advanced.spent = advanced.spent.plus(fulfilled.usage);
-            changed.extend(fulfilled.changed);
-            advanced.next_wake = fulfilled
-                .wake
-                .map_or(advanced.next_wake, |wake| advanced.next_wake.min(wake));
-        }
         // M10 → M8: release drafts seen by a read or confirmed by a write raise their Inbox alert;
         // a publication or deletion retires it.
         match inbox::store::apply_release_transitions(
@@ -1009,7 +1039,7 @@ impl Engine {
     /// scope was never fully read: at the start, after each page and when a read ends. The
     /// counts come from the pages read anyway; no call is added.
     pub async fn on_initial_read(&self, listener: InitialReadListener) {
-        self.scheduler.lock().await.set_listener(listener);
+        self.shared.set_listener(listener);
     }
 
     /// Available labels and assignable users for each repository in `repos` (deduplicated,
@@ -1042,10 +1072,7 @@ impl Engine {
         }
         spent = spent.plus(self.github.take_unreported_usage());
         if spent != Usage::NONE {
-            self.scheduler
-                .lock()
-                .await
-                .record(&self.storage.cache, spent);
+            self.shared.spend(spent);
         }
         result.map(|()| options)
     }
@@ -1074,10 +1101,7 @@ impl Engine {
                 break;
             }
         }
-        self.scheduler
-            .lock()
-            .await
-            .record(&self.storage.cache, spent);
+        self.shared.spend(spent);
         result.map(|()| all)
     }
 
@@ -1366,9 +1390,181 @@ impl Engine {
         replica::overlay::apply_issues(issues, pending);
     }
 
+    /// Serves what clicks asked for: PR details (every collection in one query) and the Actions
+    /// run, log and dispatch-schema reads. It never waits for `advance` and holds no engine
+    /// lock across a request (architecture rule 10); at most [`DEMANDS_IN_FLIGHT`] PR reads
+    /// run together, and every one is paced by the same Budget. The app calls it as soon as a
+    /// demand arrives, and again at `next_wake` when a rate limit held some.
+    pub async fn serve_demands(&self) -> Served {
+        let acc = std::sync::Mutex::new(Served::default());
+        let actions_worker = async {
+            if !self.actions_demands.has_pending() {
+                return;
+            }
+            let now = self.clock.now();
+            let fulfilled = self
+                .actions_demands
+                .fulfill_pending(
+                    self.github.as_ref(),
+                    &self.storage,
+                    now,
+                    &self.shared.holds(now),
+                )
+                .await;
+            self.shared.hold(&fulfilled.limited);
+            // Counted even when nothing was spent: the rate-limit readings these reads brought
+            // reach the Budget either way.
+            self.shared.spend(fulfilled.usage);
+            let mut acc = acc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            acc.spent = acc.spent.plus(fulfilled.usage);
+            acc.changed.extend(fulfilled.changed);
+            if let Some(wake) = fulfilled.wake {
+                acc.next_wake = acc.next_wake.map_or(Some(wake), |w| Some(w.min(wake)));
+            }
+        };
+        let releases_worker = async {
+            if !self.release_demands.has_pending() {
+                return;
+            }
+            let holds = self.shared.holds(self.clock.now());
+            let fulfilled = self
+                .release_demands
+                .fulfill(
+                    self.github.as_ref(),
+                    &self.storage,
+                    self.clock.as_ref(),
+                    &holds,
+                )
+                .await;
+            self.shared.hold(&fulfilled.limited);
+            self.shared.spend(fulfilled.usage);
+            let mut acc = acc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            acc.spent = acc.spent.plus(fulfilled.usage);
+            acc.changed.extend(fulfilled.changed);
+            if let Some(wake) = fulfilled.wake {
+                acc.next_wake = acc.next_wake.map_or(Some(wake), |w| Some(w.min(wake)));
+            }
+        };
+        // Two PR reads, the Actions reads and the release reads together: a click never queues
+        // behind another.
+        tokio::join!(
+            self.serve_pr_demands(&acc),
+            self.serve_pr_demands(&acc),
+            actions_worker,
+            releases_worker
+        );
+        let mut served = acc
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        served.changed.dedup();
+        match inbox::store::apply_release_transitions(
+            &self.storage.cache,
+            &served.changed.release_transitions,
+        ) {
+            Ok(inbox_changed) => served.changed.extend(inbox_changed),
+            Err(error) => served.failed.push(Failure {
+                what: "alerts for the releases read".to_string(),
+                cause: failure_cause(sync::SyncError::Db(error)),
+            }),
+        }
+        // M7 and M9 → M8: what these reads changed raises, refreshes or retires Inbox alerts.
+        let audience = inbox::producers::Audience {
+            viewer: local::viewer_login(&self.storage.state).ok().flatten(),
+            agents: self
+                .agents
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        };
+        match inbox::producers::apply(&self.storage, &served.changed, audience) {
+            Ok(inbox_changed) => served.changed.extend(inbox_changed),
+            Err(error) => served.failed.push(Failure {
+                what: "alerts for what was read".to_string(),
+                cause: failure_cause(sync::SyncError::Db(error)),
+            }),
+        }
+        served.changed.dedup();
+        served
+    }
+
+    /// Whether a demand waits for `serve_demands`: the app asks after each `advance`, so a
+    /// demand queued by something other than a click is served too.
+    pub fn has_pending_demands(&self) -> bool {
+        self.shared.has_pending_prs()
+            || self.actions_demands.has_pending()
+            || self.release_demands.has_pending()
+    }
+
+    /// One of the workers that take PR detail reads off the queue until it is empty or a rate
+    /// limit holds GraphQL.
+    async fn serve_pr_demands(&self, acc: &std::sync::Mutex<Served>) {
+        loop {
+            let now = self.clock.now();
+            if let Some(until) = self.shared.holds(now).of(&[github::RateResource::Graphql]) {
+                if self.shared.has_pending_prs() {
+                    let mut acc = acc
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    acc.next_wake = acc.next_wake.map_or(Some(until), |w| Some(w.min(until)));
+                }
+                break;
+            }
+            let Some(work) = self.shared.take_pr() else {
+                break;
+            };
+            let served = sync::prs::serve_pr_work(
+                self.github.as_ref(),
+                &self.storage,
+                &self.shared,
+                now,
+                &work,
+            )
+            .await;
+            self.shared.spend(served.read.usage);
+            let mut acc = acc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            acc.spent = acc.spent.plus(served.read.usage);
+            acc.changed.extend(served.read.changed);
+            if let Some((until, error)) = served.limited {
+                let mut limited = sync::budget::Holds::default();
+                limited.hold(github::RateResource::Graphql, until);
+                self.shared.hold(&limited);
+                self.shared.finish_pr(&work, true);
+                acc.next_wake = acc.next_wake.map_or(Some(until), |w| Some(w.min(until)));
+                acc.failed.push(Failure {
+                    what: "pull request details".to_string(),
+                    cause: failure_cause(sync::SyncError::Github(error)),
+                });
+                break;
+            }
+            self.shared.finish_pr(&work, false);
+        }
+    }
+
+    /// `advance`, then `serve_demands`, as the app's two loops would in turn: for tests of reads
+    /// that start from a demand and are read back in one `Advanced`.
+    #[cfg(test)]
+    pub(crate) async fn advance_and_serve(&self, attention: Attention) -> Advanced {
+        let mut advanced = self.advance(attention).await;
+        let served = self.serve_demands().await;
+        advanced.spent = advanced.spent.plus(served.spent);
+        advanced.changed.extend(served.changed);
+        advanced.changed.dedup();
+        advanced.failed.extend(served.failed);
+        if let Some(wake) = served.next_wake {
+            advanced.next_wake = advanced.next_wake.min(wake);
+        }
+        advanced
+    }
+
     /// What was spent of each limit in the last hour, for Settings.
     pub async fn spent_last_hour(&self) -> Usage {
-        self.scheduler.lock().await.spent_last_hour()
+        self.shared.spent_last_hour()
     }
 }
 
