@@ -23,7 +23,7 @@ import {
 } from "../ipc/bindings.ts";
 import { problemText, useEvent } from "../ipc/use-event.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
-import { BranchIcon, CheckMarkIcon, IssueStateIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
+import { BackArrowIcon, BranchIcon, CheckMarkIcon, IssueStateIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
 import type { PullRequest } from "../store/store.ts";
 import { isTyping } from "../shortcuts/go.ts";
 import { longDate } from "./issue-detail.ts";
@@ -508,7 +508,9 @@ export function PrDetail({
               <span className="pr-author-login">{pr.author.login}</span>
               <span className="branch secondary pr-branches">
                 <BranchIcon />
-                {pr.base_ref_name} ← {pr.head_ref_name}
+                {pr.base_ref_name}
+                <BackArrowIcon size={12} />
+                {pr.head_ref_name}
               </span>
             </p>
 

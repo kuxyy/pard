@@ -102,6 +102,14 @@ describe("eslint.config.js integration", () => {
     assert.equal(ok.filter((m) => m.ruleId === "pard/key-chip").length, 0, JSON.stringify(ok));
   });
 
+  it("keeps glyphs no bundled font holds out of screens, but not out of the shortcut registry", async () => {
+    const code = 'export const arrow = "main → head";\n';
+    const screen = await lint("src/screens/Example.tsx", code);
+    assert.ok(screen.some((m) => m.ruleId === "pard/no-unbundled-glyph"), JSON.stringify(screen));
+    const registry = await lint("src/shortcuts/example.ts", code);
+    assert.equal(registry.filter((m) => m.ruleId === "pard/no-unbundled-glyph").length, 0, JSON.stringify(registry));
+  });
+
   it("enforces the scale tokens on any screen CSS file", async () => {
     const msgs = await lint(
       "src/screens/Example.css",
