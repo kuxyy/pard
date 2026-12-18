@@ -711,7 +711,7 @@ export function PrDetail({
               ) : (
                 <Tooltip label="Comment" keys={chips("pr.comment")}>
                   {(trigger) => (
-                    <button type="button" className="button secondary" onClick={() => setBox("comment")} aria-keyshortcuts={ariaKeys("pr.comment")} {...trigger}>
+                    <button type="button" className="button secondary pr-comment-open" onClick={() => setBox("comment")} aria-keyshortcuts={ariaKeys("pr.comment")} {...trigger}>
                       Comment
                     </button>
                   )}

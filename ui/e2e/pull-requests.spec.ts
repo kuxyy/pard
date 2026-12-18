@@ -308,6 +308,8 @@ test("a review GitHub refused opens again with its text", async ({ page }) => {
   await emit(page, "changed", { entity: "PullRequests", ids: ["PR_5"] });
   await expect(prDetail(page, 5).getByRole("alert")).toContainText("Review cannot be submitted by this user");
   await page.getByRole("button", { name: "Edit the refused review" }).click();
+  // The review is typed in the Markdown editor, like every comment.
+  await expect(page.getByRole("textbox", { name: "Review text" })).toHaveClass(/cm-content/);
   await expect(page.getByRole("textbox", { name: "Review text" })).toHaveText("Split the reader in two", { useInnerText: true });
   await expect(page.getByRole("textbox", { name: "Review text" })).toBeFocused();
 });

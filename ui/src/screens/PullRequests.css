@@ -638,6 +638,11 @@ button.pr-resolves-item:focus-visible {
   margin-top: 16px;
 }
 
+/* The collapsed comment button sits the same 16 px under the last comment as the box it opens. */
+.pr-comment-open {
+  margin-top: 16px;
+}
+
 .pr-compose-box .comment-compose-foot {
   flex-wrap: wrap;
 }

@@ -129,25 +129,17 @@
 .md-editor .md-code {
   padding: 1px 4px;
   border-radius: var(--radius-key);
-  background: var(--bg-elevated);
+  background: var(--bg-panel);
 }
 
-.md-editor-body .md-code {
-  background: var(--bg-hover);
-}
-
-/* A fenced block: one surface across its lines. */
+/* A fenced block: one surface across its lines, the panel color to stand off the field and the comment's card (as the read view does). */
 .md-editor .md-codeblock {
   padding: 0 14px;
   border-right: 1px solid var(--border-subtle);
   border-left: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
+  background: var(--bg-panel);
   font-size: var(--type-ui-multiline-size);
   line-height: var(--type-ui-multiline-line);
-}
-
-.md-editor-body .md-codeblock {
-  background: var(--bg-hover);
 }
 
 .md-editor .md-codeblock-first {

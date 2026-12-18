@@ -171,6 +171,8 @@ test("both starting paths by keyboard, preview/dismiss notes without losing edit
   await expect(page.getByLabel("Generated notes preview")).not.toContainText("##");
   await page.getByRole("button", { name: "Dismiss" }).click();
   await expect(page.getByLabel("Generated notes preview")).toBeHidden();
+  // The notes are typed in the Markdown editor, not a plain text box.
+  await expect(page.getByLabel("Release notes (Markdown)")).toHaveClass(/cm-content/);
   await expect(page.getByLabel("Release notes (Markdown)")).toHaveText("My handcrafted release notes", { useInnerText: true });
 
   // Send the draft -> verify Pending, Rejected, and Published states are distinct.

@@ -1,5 +1,5 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { type EditorState, type Extension, Prec } from "@codemirror/state";
+import { type EditorState, type Extension, Prec, Transaction } from "@codemirror/state";
 import { EditorView, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
 import { type CSSProperties, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
 
@@ -99,7 +99,15 @@ export function MarkdownEditor({
   // A text set from outside (a draft coming back, a box cleared by a post) replaces the document.
   useEffect(() => {
     const editor = view.current;
-    if (editor !== null && value !== readMarkdown(editor.state)) {
+    if (editor === null || value === readMarkdown(editor.state)) return;
+    if (value.includes("\r\n") === (editor.state.lineBreak === "\r\n")) {
+      // Same line breaks: replace the text in place, which is cheaper than a new state.
+      editor.dispatch({
+        changes: { from: 0, to: editor.state.doc.length, insert: value },
+        selection: { anchor: value.length - (value.match(/\r\n/g)?.length ?? 0) },
+        annotations: Transaction.addToHistory.of(false),
+      });
+    } else {
       editor.setState(stateFor(value));
       editor.dispatch({ selection: { anchor: editor.state.doc.length } });
     }
