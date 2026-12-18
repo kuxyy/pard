@@ -168,6 +168,39 @@
   border-left: none;
 }
 
+/*
+ * Narrow windows (the design's 960 px): the list over the detail. Side by side, the detail would
+ * keep a sliver of the card. The list holds a few rows and scrolls on its own, as it does beside
+ * the detail.
+ */
+@media (max-width: 960px) {
+  .releases-layout,
+  .releases-layout.single {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .releases-layout.single {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .releases-list {
+    max-height: 30vh;
+  }
+
+  .release-detail-pane {
+    padding: 12px 4px 4px;
+    border-top: 1px solid var(--border-subtle);
+    border-left: none;
+  }
+
+  .release-detail-pane.bare {
+    padding: 0;
+    border-top: none;
+  }
+}
+
 .release-section {
   display: flex;
   flex-direction: column;

@@ -588,21 +588,26 @@ button.actions-step-row:focus-visible {
   line-height: var(--type-ui-multiline-line);
 }
 
-/* Narrow windows: the jobs over the steps. */
-@media (max-width: 760px) {
+/*
+ * Narrow windows (the design's 960 px): the jobs over the steps, and the opened run scrolls as one
+ * page. Two panes side by side would leave the steps a sliver, and each pane scrolling would put
+ * two scrollbars in the card.
+ */
+@media (max-width: 960px) {
   .actions-detail {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    display: block;
+    overflow-y: auto;
   }
 
   .actions-jobs-pane {
-    max-height: 45vh;
+    overflow: visible;
     padding: 0 0 12px;
     border-right: 0;
     border-bottom: 1px solid var(--border-subtle);
   }
 
   .actions-steps-pane {
+    overflow: visible;
     padding: 12px 0 0;
   }
 }

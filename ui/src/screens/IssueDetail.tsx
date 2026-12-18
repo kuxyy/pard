@@ -114,6 +114,8 @@ export function IssueDetail({
     const el = scroller.current;
     if (!el) return;
     el.scrollTop = 0;
+    // In a narrow window the whole issue scrolls, not the description alone.
+    if (el.parentElement) el.parentElement.scrollTop = 0;
     if (!editingNow.current) el.focus();
   }, [key]);
   // Out of the editor, the keys go back to the page.

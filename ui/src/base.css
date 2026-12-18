@@ -1363,6 +1363,27 @@ input.checkbox:focus-visible {
   line-height: var(--type-ui-line);
 }
 
+/*
+ * Narrow windows (the design's 960 px): the fields go under the description and the issue scrolls
+ * as one page, since a 280 px column beside it would leave the description a sliver.
+ */
+@media (max-width: 960px) {
+  .issue-detail {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .issue-detail .detail-main {
+    overflow: visible;
+    padding-right: 0;
+  }
+
+  .issue-detail .detail-side {
+    overflow: visible;
+    padding: 0 0 32px;
+  }
+}
+
 .side-group {
   display: flex;
   flex-direction: column;
