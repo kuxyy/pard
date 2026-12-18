@@ -920,29 +920,6 @@ impl Engine {
             // are never returned.
             self.release_demands.invalidate_comparisons();
         }
-        // Fulfill on-demand release comparisons and generate-notes requests inside `advance`
-        // (shared contract: only `advance` performs network work).
-        if self.release_demands.has_pending() {
-            let holds = scheduler.holds(self.clock.now());
-            let fulfilled = self
-                .release_demands
-                .fulfill(
-                    self.github.as_ref(),
-                    &self.storage,
-                    self.clock.as_ref(),
-                    &holds,
-                )
-                .await;
-            scheduler.hold(&fulfilled.limited);
-            if fulfilled.usage != Usage::NONE {
-                scheduler.record(&self.storage.cache, fulfilled.usage);
-                advanced.spent = advanced.spent.plus(fulfilled.usage);
-            }
-            advanced.changed.extend(fulfilled.changed);
-            advanced.next_wake = fulfilled
-                .wake
-                .map_or(advanced.next_wake, |wake| advanced.next_wake.min(wake));
-        }
         if !advanced.changed.comments.is_empty() {
             // A lost post the read just brought is settled now, not at its lookup, so it
             // never shows twice; the writes held behind it may go at once.
@@ -1412,16 +1389,51 @@ impl Engine {
                 acc.next_wake = acc.next_wake.map_or(Some(wake), |w| Some(w.min(wake)));
             }
         };
-        // Two PR reads and the Actions reads together: a click never queues behind another.
+        let releases_worker = async {
+            if !self.release_demands.has_pending() {
+                return;
+            }
+            let holds = self.shared.holds(self.clock.now());
+            let fulfilled = self
+                .release_demands
+                .fulfill(
+                    self.github.as_ref(),
+                    &self.storage,
+                    self.clock.as_ref(),
+                    &holds,
+                )
+                .await;
+            self.shared.hold(&fulfilled.limited);
+            self.shared.spend(fulfilled.usage);
+            let mut acc = acc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            acc.spent = acc.spent.plus(fulfilled.usage);
+            acc.changed.extend(fulfilled.changed);
+            if let Some(wake) = fulfilled.wake {
+                acc.next_wake = acc.next_wake.map_or(Some(wake), |w| Some(w.min(wake)));
+            }
+        };
+        // Two PR reads, the Actions reads and the release reads together: a click never queues
+        // behind another.
         tokio::join!(
             self.serve_pr_demands(&acc),
             self.serve_pr_demands(&acc),
-            actions_worker
+            actions_worker,
+            releases_worker
         );
         let mut served = acc
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         served.changed.dedup();
+        match inbox::store::apply_release_transitions(
+            &self.storage.cache,
+            &served.changed.release_transitions,
+        ) {
+            Ok(inbox_changed) => served.changed.extend(inbox_changed),
+            Err(error) => served.failed.push(Failure {
+                what: "alerts for the releases read".to_string(),
+                cause: failure_cause(sync::SyncError::Db(error)),
+            }),
+        }
         // M7 and M9 → M8: what these reads changed raises, refreshes or retires Inbox alerts.
         let audience = inbox::producers::Audience {
             viewer: local::viewer_login(&self.storage.state).ok().flatten(),
@@ -1445,7 +1457,9 @@ impl Engine {
     /// Whether a demand waits for `serve_demands`: the app asks after each `advance`, so a
     /// demand queued by something other than a click is served too.
     pub fn has_pending_demands(&self) -> bool {
-        self.shared.has_pending_prs() || self.actions_demands.has_pending()
+        self.shared.has_pending_prs()
+            || self.actions_demands.has_pending()
+            || self.release_demands.has_pending()
     }
 
     /// One of the workers that take PR detail reads off the queue until it is empty or a rate

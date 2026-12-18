@@ -107,7 +107,7 @@ async fn first_release_omits_previous_tag_and_uses_reachable_history() {
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
 
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let snap = engine.snapshot().unwrap();
     assert_eq!(snap.releases.len(), 0);
     assert_eq!(snap.tags.len(), 1);
@@ -136,7 +136,7 @@ async fn first_release_omits_previous_tag_and_uses_reachable_history() {
         previous_tag_name: None,
     });
 
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let comp = engine.release_comparison(&req.key()).unwrap();
     assert_eq!(comp.status, DemandStatus::Complete);
@@ -197,7 +197,7 @@ async fn default_base_skips_prereleases_and_drafts_and_preserves_untagged_drafts
 
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let snap = engine.snapshot().unwrap();
     assert_eq!(snap.releases.len(), 3);
@@ -214,7 +214,7 @@ async fn default_base_skips_prereleases_and_drafts_and_preserves_untagged_drafts
 
     // Second poll after interval gets 304 NotModified at 0 REST cost and preserves rows.
     clock.advance(11 * 60_000);
-    let second = engine.advance(Attention::Focused).await;
+    let second = engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(second.changed.releases.len(), 0);
     assert_eq!(second.changed.tags.len(), 0);
     assert_eq!(engine.snapshot().unwrap().releases.len(), 3);
@@ -297,7 +297,7 @@ async fn comparison_deduplicates_links_surfaces_missing_history_and_invalidates_
 
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let req = ComparisonRequest {
         repo: repo(),
@@ -311,7 +311,7 @@ async fn comparison_deduplicates_links_surfaces_missing_history_and_invalidates_
         page_cursor: None,
     };
     engine.request_release_comparison(req.clone());
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let comp = engine.release_comparison(&req.key()).unwrap();
     assert_eq!(
@@ -332,7 +332,7 @@ async fn comparison_deduplicates_links_surfaces_missing_history_and_invalidates_
         commit_oid: "oid_v2_missing".into(),
     });
     clock.advance(11 * 60_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // Old cached comparison for oid_v1 was invalidated when tag moved!
     assert!(engine.release_comparison(&req.key()).is_none());
@@ -343,7 +343,7 @@ async fn comparison_deduplicates_links_surfaces_missing_history_and_invalidates_
         ..req
     };
     engine.request_release_comparison(moved_req.clone());
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let moved_comp = engine.release_comparison(&moved_req.key()).unwrap();
     assert!(matches!(
         moved_comp.coverage,
@@ -413,7 +413,7 @@ async fn milestone_unmerged_work_stays_separate_from_included_commits_and_requir
 
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // Creating a draft without explicit target_commitish is rejected (never inferred from milestone title).
     let err = engine.execute(Action::CreateReleaseDraft {
@@ -439,7 +439,7 @@ async fn milestone_unmerged_work_stays_separate_from_included_commits_and_requir
         page_cursor: None,
     };
     engine.request_release_comparison(req.clone());
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let comp = engine.release_comparison(&req.key()).unwrap();
     assert!(
@@ -489,7 +489,7 @@ async fn delayed_notes_response_for_changed_selection_is_discarded_and_preserves
     });
     let adv_handle = tokio::spawn({
         let engine = engine.clone();
-        async move { engine.advance(Attention::Focused).await }
+        async move { engine.advance_and_serve(Attention::Focused).await }
     });
 
     // Once req-old is in flight, change selection to req-new, then let req-old finish late.
@@ -517,7 +517,7 @@ async fn delayed_notes_response_for_changed_selection_is_discarded_and_preserves
     assert!(mid.notes.is_none());
 
     // Next advance fulfills req-new; manual edits remain untouched.
-    let adv2 = engine.advance(Attention::Focused).await;
+    let adv2 = engine.advance_and_serve(Attention::Focused).await;
     assert!(adv2.changed.release_notes.contains(&"req-new".to_string()));
     let final_notes = engine.release_notes().unwrap();
     assert_eq!(final_notes.request_id, "req-new");
@@ -539,7 +539,7 @@ async fn single_release_id_through_publication_no_confirmation_get_and_emits_m8_
     github.put_repo(repo());
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // 1. Create remote draft.
     engine
@@ -560,7 +560,7 @@ async fn single_release_id_through_publication_no_confirmation_get_and_emits_m8_
         Some(ReleaseWrite::Pending)
     );
 
-    let adv_create = engine.advance(Attention::Focused).await;
+    let adv_create = engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(adv_create.changed.created_releases.len(), 1);
     let real_id = adv_create.changed.created_releases[0].node_id.clone();
     assert!(
@@ -586,7 +586,7 @@ async fn single_release_id_through_publication_no_confirmation_get_and_emits_m8_
             prerelease: None,
         })
         .unwrap();
-    let _adv_edit = engine.advance(Attention::Focused).await;
+    let _adv_edit = engine.advance_and_serve(Attention::Focused).await;
     let patches = github.release_patch_calls(&repo());
     assert_eq!(patches.len(), 1);
     assert_eq!(patches[0].body.as_deref(), Some("Edited body"));
@@ -623,7 +623,7 @@ async fn single_release_id_through_publication_no_confirmation_get_and_emits_m8_
     assert!(publishing.draft);
     assert_eq!(publishing.write, Some(ReleaseWrite::Publishing));
 
-    let adv_pub = engine.advance(Attention::Focused).await;
+    let adv_pub = engine.advance_and_serve(Attention::Focused).await;
     let published = engine
         .snapshot()
         .unwrap()
@@ -666,7 +666,7 @@ async fn refused_edit_retains_unsent_text_across_restart_and_conflict_blocks_pub
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     {
         let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
 
         // Refused edit keeps unsent text in state.db across restart.
         github.fail_next_writes(vec![GithubError::Unexpected(
@@ -682,7 +682,7 @@ async fn refused_edit_retains_unsent_text_across_restart_and_conflict_blocks_pub
                 prerelease: None,
             })
             .unwrap();
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
 
         let rel = engine
             .snapshot()
@@ -721,7 +721,7 @@ async fn refused_edit_retains_unsent_text_across_restart_and_conflict_blocks_pub
     // Sync cache with remote change first by advancing past release reader interval after conflict check:
     // Directly simulate remote edit arriving in cache before send by advancing releases reader in a separate step:
     // Actually `advance` runs writes first, so let's seed cache via a fresh read before queuing:
-    let _ = engine.advance(Attention::Focused).await;
+    let _ = engine.advance_and_serve(Attention::Focused).await;
 
     // Now test clean conflict: cache has "Remote title" at 12:00, we queue an edit based on stale "Local title"
     // by updating remote + syncing cache, while another edit was already queued.
@@ -729,7 +729,7 @@ async fn refused_edit_retains_unsent_text_across_restart_and_conflict_blocks_pub
     remote_v3.name = "Remote title v3".into();
     github.put_release(remote_v3);
     clock.advance(11 * 60_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let current = engine
         .snapshot()
         .unwrap()
@@ -756,15 +756,15 @@ async fn refused_edit_retains_unsent_text_across_restart_and_conflict_blocks_pub
             prerelease: None,
         })
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let mut remote_v4 = make_release(10, "v1.0.0", true, false, None, "2026-12-10T15:00:00Z");
     remote_v4.name = "Someone else edited on GitHub".into();
     github.put_release(remote_v4);
     clock.advance(11 * 60_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     clock.advance(11 * 60_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(
         github.remote_releases(&repo())[0].name,
         "Someone else edited on GitHub",
@@ -805,7 +805,7 @@ async fn lost_create_and_lost_publish_reconcile_across_restart_without_duplicate
     // 1. Lost create (NoAnswer after GitHub actually created the draft).
     {
         let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
         github.lose_next_answers(1);
         engine
             .execute(Action::CreateReleaseDraft {
@@ -818,7 +818,7 @@ async fn lost_create_and_lost_publish_reconcile_across_restart_without_duplicate
                 prerelease: false,
             })
             .unwrap();
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
         let rel = engine.snapshot().unwrap().releases.pop().unwrap();
         assert!(matches!(rel.write, Some(ReleaseWrite::Unconfirmed { .. })));
     }
@@ -827,7 +827,7 @@ async fn lost_create_and_lost_publish_reconcile_across_restart_without_duplicate
     clock.advance(6_000);
     let real_id = {
         let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-        let adv = engine.advance(Attention::Focused).await;
+        let adv = engine.advance_and_serve(Attention::Focused).await;
         assert_eq!(github.remote_releases(&repo()).len(), 1);
         assert_eq!(adv.changed.created_releases.len(), 1);
         let id = adv.changed.created_releases[0].node_id.clone();
@@ -848,14 +848,14 @@ async fn lost_create_and_lost_publish_reconcile_across_restart_without_duplicate
                 expected_target_oid: None,
             })
             .unwrap();
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
         id
     };
 
     // Restart engine and advance past reconcile wait -> reconciles by release ID and confirms Published!
     clock.advance(6_000);
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    let adv = engine.advance(Attention::Focused).await;
+    let adv = engine.advance_and_serve(Attention::Focused).await;
     let published = engine
         .snapshot()
         .unwrap()
@@ -893,7 +893,7 @@ async fn target_drift_blocks_publish_and_cache_rebuild_preserves_local_drafts() 
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     {
         let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-        engine.advance(Attention::Focused).await;
+        engine.advance_and_serve(Attention::Focused).await;
 
         // Save a local draft in state.db.
         engine
@@ -928,7 +928,7 @@ async fn target_drift_blocks_publish_and_cache_rebuild_preserves_local_drafts() 
         .unwrap()
         .unwrap();
     assert_eq!(saved.body, "Local notes survive cache rebuild");
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(engine.snapshot().unwrap().releases.len(), 1);
 }
 
@@ -983,7 +983,7 @@ async fn a_draft_read_raises_one_inbox_alert_that_an_edit_keeps_read_and_publica
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
 
     // First read: only the draft raises an alert, aimed at its release.
-    let first = engine.advance(Attention::Focused).await;
+    let first = engine.advance_and_serve(Attention::Focused).await;
     let alerts = release_alerts(&engine);
     assert_eq!(alerts.len(), 1, "one alert per draft, none for published");
     let alert = alerts[0].clone();
@@ -1003,7 +1003,7 @@ async fn a_draft_read_raises_one_inbox_alert_that_an_edit_keeps_read_and_publica
     edited.name = "Big one".into();
     github.put_release(edited);
     clock.advance(NEXT_RELEASE_READ_MS);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let alerts = release_alerts(&engine);
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].key, alert.key);
@@ -1021,7 +1021,7 @@ async fn a_draft_read_raises_one_inbox_alert_that_an_edit_keeps_read_and_publica
         "2026-12-12T10:00:00Z",
     ));
     clock.advance(NEXT_RELEASE_READ_MS);
-    let published = engine.advance(Attention::Focused).await;
+    let published = engine.advance_and_serve(Attention::Focused).await;
     assert!(release_alerts(&engine).is_empty());
     assert!(published.changed.inbox.contains(&alert.key));
 }
@@ -1041,12 +1041,12 @@ async fn a_draft_deleted_on_github_retires_its_inbox_alert() {
     ));
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let key = release_alerts(&engine)[0].key.clone();
 
     github.delete_release(&repo(), 3);
     clock.advance(NEXT_RELEASE_READ_MS);
-    let deleted = engine.advance(Attention::Focused).await;
+    let deleted = engine.advance_and_serve(Attention::Focused).await;
     assert!(release_alerts(&engine).is_empty());
     assert!(deleted.changed.inbox.contains(&key));
 }
@@ -1058,7 +1058,7 @@ async fn a_draft_created_and_published_in_pard_raises_then_retires_its_inbox_ale
     github.put_repo(repo());
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     engine
         .execute(Action::CreateReleaseDraft {
@@ -1075,7 +1075,7 @@ async fn a_draft_created_and_published_in_pard_raises_then_retires_its_inbox_ale
         release_alerts(&engine).is_empty(),
         "an unconfirmed draft has no release ID to point at"
     );
-    let created = engine.advance(Attention::Focused).await;
+    let created = engine.advance_and_serve(Attention::Focused).await;
     let real_id = created.changed.created_releases[0].node_id.clone();
     let alerts = release_alerts(&engine);
     assert_eq!(alerts.len(), 1);
@@ -1103,7 +1103,7 @@ async fn a_draft_created_and_published_in_pard_raises_then_retires_its_inbox_ale
             expected_target_oid: None,
         })
         .unwrap();
-    let published = engine.advance(Attention::Focused).await;
+    let published = engine.advance_and_serve(Attention::Focused).await;
     assert!(release_alerts(&engine).is_empty());
     assert!(published.changed.inbox.contains(&alerts[0].key));
 }
@@ -1115,7 +1115,7 @@ async fn colliding_or_ambiguous_lost_create_preserves_local_draft_without_overwr
     github.put_repo(repo());
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // Case 1: Collision — an existing release already occupies tag v3.1.0 with different content.
     let mut existing = make_release(
@@ -1141,10 +1141,10 @@ async fn colliding_or_ambiguous_lost_create_preserves_local_draft_without_overwr
             prerelease: false,
         })
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     clock.advance(6_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // Existing remote release is untouched; local draft is preserved in state.db and marked Rejected.
     let remote_existing = github
@@ -1192,11 +1192,11 @@ async fn colliding_or_ambiguous_lost_create_preserves_local_draft_without_overwr
             prerelease: false,
         })
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // Now two identical drafts exist remotely (32 and the created one whose answer was lost).
     clock.advance(6_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let snap2 = engine.snapshot().unwrap();
     let ambiguous = snap2
@@ -1227,7 +1227,7 @@ async fn edits_and_publish_queued_against_temporary_id_rebind_and_preserve_singl
     github.put_repo(repo());
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // Queue create, edit, and publish back-to-back against the temporary ID before any advance.
     let temp_id = "draft-release-temp";
@@ -1272,7 +1272,7 @@ async fn edits_and_publish_queued_against_temporary_id_rebind_and_preserve_singl
     // Drain the queued chain (create -> rebound edit -> rebound publish).
     for _ in 0..3 {
         clock.advance(2_000);
-        let adv = engine.advance(Attention::Focused).await;
+        let adv = engine.advance_and_serve(Attention::Focused).await;
         assert!(adv.failed.is_empty());
     }
 
@@ -1319,7 +1319,7 @@ async fn editing_a_draft_whose_create_was_refused_creates_it_again_with_the_new_
     github.put_repo(repo());
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     github.fail_next_writes(vec![GithubError::Unexpected(
         "422 tag_name is invalid".into(),
@@ -1335,7 +1335,7 @@ async fn editing_a_draft_whose_create_was_refused_creates_it_again_with_the_new_
             prerelease: false,
         })
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let refused = release_by_id(&engine, "draft-release-again").unwrap();
     assert!(matches!(refused.write, Some(ReleaseWrite::Rejected { .. })));
 
@@ -1349,7 +1349,7 @@ async fn editing_a_draft_whose_create_was_refused_creates_it_again_with_the_new_
             prerelease: None,
         })
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let remote = github.remote_releases(&repo());
     assert_eq!(
@@ -1385,7 +1385,7 @@ async fn a_refused_edit_hands_its_base_to_the_edit_queued_on_top_of_it() {
     ));
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     github.fail_next_writes(vec![GithubError::Unexpected(
         "422 validation failed".into(),
@@ -1402,7 +1402,7 @@ async fn a_refused_edit_hands_its_base_to_the_edit_queued_on_top_of_it() {
             })
             .unwrap();
     }
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     assert_eq!(
         github.remote_releases(&repo())[0].name,
@@ -1451,7 +1451,7 @@ async fn a_non_conflict_refusal_stays_rejected_when_the_remote_draft_later_chang
     ));
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     github.fail_next_writes(vec![GithubError::Unexpected(
         "422 validation failed".into(),
@@ -1466,14 +1466,14 @@ async fn a_non_conflict_refusal_stays_rejected_when_the_remote_draft_later_chang
             prerelease: None,
         })
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     // Someone else updates the same draft remotely and pard reads the change.
     let mut remote_changed = make_release(21, "v2.1.0", true, false, None, "2026-12-10T12:00:00Z");
     remote_changed.name = "Remote title".into();
     github.put_release(remote_changed);
     clock.advance(11 * 60_000);
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let shown = engine
         .snapshot()
@@ -1788,12 +1788,12 @@ async fn a_later_comparison_page_keeps_milestone_candidates_and_lists_each_commi
     );
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     engine.request_release_comparison(milestone_request(None));
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     engine.request_release_comparison(milestone_request(Some("2")));
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let comp = engine
         .release_comparison(&milestone_request(None).key())
@@ -2104,7 +2104,7 @@ async fn quiet_engine(dir: &std::path::Path) -> (Arc<FakeGithub>, Arc<FakeClock>
     );
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir, github.clone(), clock.clone()).await;
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
     (github, clock, engine)
 }
 
@@ -2146,7 +2146,7 @@ async fn a_comparison_uses_rest_and_graphql_so_either_one_held_makes_it_wait() {
 
         let key = a_comparison().key();
         engine.request_release_comparison(a_comparison());
-        let waiting = engine.advance(Attention::Background).await;
+        let waiting = engine.advance_and_serve(Attention::Background).await;
 
         assert_eq!(
             calls(&github, "compare_release_commits"),
@@ -2166,7 +2166,7 @@ async fn a_comparison_uses_rest_and_graphql_so_either_one_held_makes_it_wait() {
         );
 
         clock.advance(frees.0 - clock.now().0 + 1);
-        let answered = engine.advance(Attention::Background).await;
+        let answered = engine.advance_and_serve(Attention::Background).await;
         assert_eq!(calls(&github, "compare_release_commits"), 1, "{held:?}");
         assert_eq!(
             engine.release_comparison(&key).unwrap().status,
@@ -2186,7 +2186,7 @@ async fn a_notes_request_uses_rest_only_so_graphql_held_does_not_stop_it() {
         let (github, clock, engine) = quiet_engine(dir.path()).await;
         held.put_on(&github, &engine, clock.now()).await;
         engine.request_release_notes(some_notes());
-        engine.advance(Attention::Background).await;
+        engine.advance_and_serve(Attention::Background).await;
         assert_eq!(
             engine.release_notes().unwrap().status,
             DemandStatus::Complete,
@@ -2198,7 +2198,7 @@ async fn a_notes_request_uses_rest_only_so_graphql_held_does_not_stop_it() {
         let (github, clock, engine) = quiet_engine(dir.path()).await;
         let frees = held.put_on(&github, &engine, clock.now()).await;
         engine.request_release_notes(some_notes());
-        let waiting = engine.advance(Attention::Background).await;
+        let waiting = engine.advance_and_serve(Attention::Background).await;
         assert_eq!(calls(&github, "generate_release_notes"), 0, "{held:?}");
         assert_eq!(
             engine.release_notes().unwrap().status,
@@ -2208,7 +2208,7 @@ async fn a_notes_request_uses_rest_only_so_graphql_held_does_not_stop_it() {
         assert!(waiting.next_wake <= frees, "{held:?}");
 
         clock.advance(frees.0 - clock.now().0 + 1);
-        engine.advance(Attention::Background).await;
+        engine.advance_and_serve(Attention::Background).await;
         assert_eq!(calls(&github, "generate_release_notes"), 1, "{held:?}");
         assert_eq!(
             engine.release_notes().unwrap().status,
@@ -2230,7 +2230,7 @@ async fn a_held_comparison_does_not_stop_the_notes_request_beside_it() {
     engine.request_release_comparison(a_comparison());
     engine.request_release_notes(some_notes());
 
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
     assert_eq!(calls(&github, "compare_release_commits"), 0);
     assert_eq!(
         engine.release_notes().unwrap().status,
@@ -2248,7 +2248,7 @@ async fn a_rate_limited_comparison_waits_as_loading_instead_of_failing() {
     github.fail_compare(repo(), Some(rate_limited(30)));
     engine.request_release_comparison(a_comparison());
 
-    let limited = engine.advance(Attention::Background).await;
+    let limited = engine.advance_and_serve(Attention::Background).await;
     assert_eq!(calls(&github, "compare_release_commits"), 1);
     assert_eq!(
         engine.release_comparison(&key).unwrap().status,
@@ -2259,7 +2259,7 @@ async fn a_rate_limited_comparison_waits_as_loading_instead_of_failing() {
     assert!(limited.next_wake.0 <= start.0 + 30_000);
 
     clock.advance(10_000);
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
     assert_eq!(
         calls(&github, "compare_release_commits"),
         1,
@@ -2268,7 +2268,7 @@ async fn a_rate_limited_comparison_waits_as_loading_instead_of_failing() {
 
     github.fail_compare(repo(), None);
     clock.advance(21_000);
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
     assert_eq!(calls(&github, "compare_release_commits"), 2);
     assert_eq!(
         engine.release_comparison(&key).unwrap().status,
@@ -2284,7 +2284,7 @@ async fn a_rate_limited_notes_request_waits_as_loading_instead_of_failing() {
     github.set_notes_response(repo(), Some(Err(rate_limited(30))));
     engine.request_release_notes(some_notes());
 
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
     assert_eq!(calls(&github, "generate_release_notes"), 1);
     assert_eq!(
         engine.release_notes().unwrap().status,
@@ -2293,7 +2293,7 @@ async fn a_rate_limited_notes_request_waits_as_loading_instead_of_failing() {
 
     github.set_notes_response(repo(), None);
     clock.advance(31_000);
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
     assert_eq!(calls(&github, "generate_release_notes"), 2);
     assert_eq!(
         engine.release_notes().unwrap().status,
@@ -2312,7 +2312,7 @@ async fn a_notes_request_dismissed_while_it_was_rate_limited_is_not_put_back() {
     engine.request_release_notes(some_notes());
     let advancing = tokio::spawn({
         let engine = engine.clone();
-        async move { engine.advance(Attention::Background).await }
+        async move { engine.advance_and_serve(Attention::Background).await }
     });
 
     // The preview is dismissed while the request is in flight; then GitHub answers a rate limit.
@@ -2323,7 +2323,7 @@ async fn a_notes_request_dismissed_while_it_was_rate_limited_is_not_put_back() {
 
     github.set_notes_response(repo(), None);
     clock.advance(31_000);
-    engine.advance(Attention::Background).await;
+    engine.advance_and_serve(Attention::Background).await;
     assert_eq!(
         calls(&github, "generate_release_notes"),
         1,
@@ -2414,7 +2414,7 @@ async fn every_unsent_draft_is_listed_apart_after_a_restart_and_discard_drops_on
         .unwrap();
     assert_eq!(kept(&engine), [pair("draft-release-b", "Second")]);
     // Nothing here was ever a write to GitHub.
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert!(github.remote_releases(&repo()).is_empty());
 }
 
@@ -2425,7 +2425,7 @@ async fn text_typed_while_a_new_draft_is_being_sent_follows_it_to_its_real_id() 
     github.put_repo(repo());
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let send = |id: &str, tag: &str| {
         engine
             .execute(Action::CreateReleaseDraft {
@@ -2442,14 +2442,14 @@ async fn text_typed_while_a_new_draft_is_being_sent_follows_it_to_its_real_id() 
 
     // Nothing typed since: once GitHub has it, nothing is left in pard.
     send("draft-release-quiet", "v4.9.0");
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(kept(&engine), []);
 
     send("draft-release-typing", "v5.0.0");
     engine
         .save_local_release_draft(typed("draft-release-typing", repo(), "Sent, and more"))
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let release_id = engine
         .snapshot()
         .unwrap()
@@ -2478,13 +2478,13 @@ async fn text_typed_while_a_new_draft_is_being_sent_follows_it_to_its_real_id() 
     engine
         .save_local_release_draft(typed(&release_id, repo(), "Sent, and more, and more"))
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(
         kept(&engine),
         [pair(&release_id, "Sent, and more, and more")]
     );
     edit("Sent, and more, and more");
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(kept(&engine), []);
 }
 
@@ -2495,7 +2495,7 @@ async fn a_draft_github_refused_keeps_its_text_previous_tag_and_milestone() {
     github.put_repo(repo());
     let clock = Arc::new(FakeClock::at(Timestamp(1_765_000_000_000)));
     let engine = open_engine(dir.path(), github.clone(), clock.clone()).await;
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     let written = typed("draft-release-refused", repo(), "Sent");
     engine.save_local_release_draft(written.clone()).unwrap();
     github.fail_next_writes(vec![GithubError::Unexpected("422 invalid target".into())]);
@@ -2510,7 +2510,7 @@ async fn a_draft_github_refused_keeps_its_text_previous_tag_and_milestone() {
             prerelease: false,
         })
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
 
     let mut drafts = engine.local_release_drafts(&repo()).unwrap();
     assert_eq!(drafts.len(), 1);
@@ -2529,7 +2529,7 @@ async fn a_draft_github_refused_keeps_its_text_previous_tag_and_milestone() {
             prerelease: None,
         })
         .unwrap();
-    engine.advance(Attention::Focused).await;
+    engine.advance_and_serve(Attention::Focused).await;
     assert_eq!(github.remote_releases(&repo()).len(), 1);
     assert_eq!(kept(&engine), []);
 }
