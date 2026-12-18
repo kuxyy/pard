@@ -447,7 +447,13 @@ export function PrDetail({
           )}
           {pr.state === "merged" && deleteWhy === null && (
             <button type="button" className="button secondary danger" ref={deleteButton} onClick={deleteBranch}>
-              Delete branch {pr.head_ref_name}
+              <Tooltip label={`Delete branch ${pr.head_ref_name}`} truncated>
+                {(trigger) => (
+                  <span className="pr-action-text" {...trigger}>
+                    Delete branch {pr.head_ref_name}
+                  </span>
+                )}
+              </Tooltip>
             </button>
           )}
           {pr.state === "merged" && deleteWhy !== null && <span className="secondary pr-note">{deleteWhy}</span>}
