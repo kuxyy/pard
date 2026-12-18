@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { MarkdownEditor, type MarkdownEditorHandle } from "../editor/index.ts";
 import { editorAction } from "./issue-edit.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { chips } from "../shortcuts/registry.ts";
@@ -27,6 +28,8 @@ interface Props {
   extra?: ReactNode;
   /** A body alone, such as a Project's readme: no title field, and the body takes the focus. */
   bodyOnly?: { label: string; placeholder: string };
+  /** Where in the body the cursor starts, when a click on the description opened the editor: the title is skipped. */
+  bodyCursor?: number;
 }
 
 /**
@@ -48,22 +51,27 @@ export function IssueEditor({
   discardText,
   extra,
   bodyOnly,
+  bodyCursor,
 }: Props) {
   const [title, setTitle] = useState(startTitle);
   const [body, setBody] = useState(startBody);
   const [asking, setAsking] = useState(false);
   const [shownProblem, setShownProblem] = useState<string | null>(null);
   const titleField = useRef<HTMLInputElement>(null);
-  const bodyField = useRef<HTMLTextAreaElement>(null);
+  const bodyField = useRef<MarkdownEditorHandle>(null);
   const discard = useRef<HTMLButtonElement>(null);
   // Where the text was when the question opened, to go back to it.
   const lastField = useRef<HTMLElement | null>(null);
 
-  const first = () => titleField.current ?? bodyField.current;
+  const focusFirst = () => (titleField.current ?? bodyField.current)?.focus();
   useLayoutEffect(() => {
-    titleField.current?.focus();
-    titleField.current?.select();
-    if (titleField.current === null) bodyField.current?.focus();
+    if (bodyCursor !== undefined || titleField.current === null) {
+      bodyField.current?.focus(bodyCursor);
+      return;
+    }
+    titleField.current.focus();
+    titleField.current.select();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- where the editor starts is read once
   }, []);
   useLayoutEffect(() => {
     if (asking) discard.current?.focus();
@@ -73,18 +81,14 @@ export function IssueEditor({
     const why = problem(title, body);
     setShownProblem(why);
     if (why === null) onSave(title, body);
-    else first()?.focus();
+    else focusFirst();
   };
   const keepEditing = () => {
     setAsking(false);
-    (lastField.current ?? first())?.focus();
+    if (lastField.current !== null) lastField.current.focus();
+    else focusFirst();
   };
-  const onKeyDown = (e: KeyboardEvent) => {
-    const action = editorAction(e);
-    if (action === null) return;
-    // The editor owns these keys: the detail and the list behind it never see them.
-    e.preventDefault();
-    e.stopPropagation();
+  const act = (action: "save" | "cancel") => {
     if (asking) {
       if (action === "cancel") keepEditing();
       return;
@@ -97,6 +101,14 @@ export function IssueEditor({
     } else {
       onCancel();
     }
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    const action = editorAction(e);
+    if (action === null) return;
+    // The editor owns these keys: the detail and the list behind it never see them.
+    e.preventDefault();
+    e.stopPropagation();
+    act(action);
   };
 
   return (
@@ -112,13 +124,17 @@ export function IssueEditor({
           onChange={(e) => setTitle(e.target.value)}
         />
       )}
-      <textarea
-        ref={bodyField}
-        className="editor-body"
-        aria-label={bodyOnly?.label ?? "Description"}
+      <MarkdownEditor
+        editorRef={bodyField}
+        label={bodyOnly?.label ?? "Description"}
         placeholder={bodyOnly?.placeholder ?? "Add description…"}
         value={body}
-        onChange={(e) => setBody(e.target.value)}
+        onChange={setBody}
+        onSubmit={() => act("save")}
+        onCancel={() => act("cancel")}
+        submitKey="editor.save"
+        cancelKey="editor.cancel"
+        minRows={12}
       />
       {extra}
       {shownProblem !== null && (

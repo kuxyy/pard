@@ -13,6 +13,7 @@ import { labelColor, longDate, type IssueDetail as Detail, type Related } from "
 import { writeNote } from "./field-edit.ts";
 import type { PlanningField, PriorityHint } from "./planning.ts";
 import { hasEdits } from "./issue-edit.ts";
+import { clickedSourceOffset } from "../editor/click-position.ts";
 import { IssueEditor } from "./IssueEditor.tsx";
 import { LinkedPullRequests } from "./LinkedPullRequests.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -36,6 +37,10 @@ interface Props {
   priorityIcons: PriorityIconsView;
   /** The title and description are in the editor (`E`). */
   editing: boolean;
+  /** A click on the description: opens the editor with the cursor at that place of the text. */
+  onEditText?: (cursor: number) => void;
+  /** Where the cursor starts in the editor, when a click on the description opened it. */
+  editAt?: number | null;
   /** `Ctrl+Enter` in the editor. */
   onSaveText: (title: string, body: string) => void;
   /** `Esc` in the editor, or the discard confirmed. */
@@ -86,6 +91,8 @@ export function IssueDetail({
   onMembership,
   priorityIcons,
   editing,
+  onEditText,
+  editAt = null,
   onSaveText,
   onCancelEdit,
   onToggleState,
@@ -146,6 +153,7 @@ export function IssueDetail({
             problem={(title) => (title.trim() === "" ? "An issue needs a title." : null)}
             onSave={onSaveText}
             onCancel={onCancelEdit}
+            bodyCursor={editAt ?? undefined}
           />
         ) : (
           <>
@@ -172,7 +180,18 @@ export function IssueDetail({
                 </span>
               )}
             </p>
-            <div className="markdown" aria-label="Description">
+            <div
+              className={onEditText === undefined ? "markdown" : "markdown editable"}
+              aria-label="Description"
+              // eslint-disable-next-line pard/keyboard-accessible -- `E` is the keyboard way into the same editor
+              onClick={(e) => {
+                const text = e.currentTarget;
+                // A link, a checkbox or a selection being made is not a request to edit.
+                if (onEditText === undefined || (e.target instanceof Element && e.target.closest("a, input, button, summary") !== null)) return;
+                if ((window.getSelection()?.toString() ?? "") !== "") return;
+                onEditText(clickedSourceOffset(text, issue.body, e));
+              }}
+            >
               {issue.body.trim() === "" ? (
                 // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
                 <p className="secondary">No description.</p>

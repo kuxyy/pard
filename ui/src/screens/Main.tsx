@@ -183,8 +183,10 @@ export function Main({
   // E: the open issue's title and description in the editor (docs/prd.md › Keyboard).
   const [textEditing, setTextEditing] = useState<string | null>(null);
   const editingText = textEditing !== null && textEditing === openIssue;
+  // Where in the description a click on it put the cursor; `E` leaves it at the title.
+  const [editAt, setEditAt] = useState<number | null>(null);
   const editIssue = useCallback(
-    (key: string) => {
+    (key: string, cursor: number | null = null) => {
       const issue = issueByKey(current, key);
       if (issue === undefined) return;
       const why = cannotWrite(issue);
@@ -193,6 +195,7 @@ export function Main({
         return;
       }
       if (openIssue !== key) onOpenIssue(key);
+      setEditAt(cursor);
       setTextEditing(key);
     },
     [current, openIssue, onOpenIssue, say],
@@ -473,6 +476,8 @@ export function Main({
             priorityIcons={priorityIcons}
             commentWrites={commentWrites}
             editing={editingText}
+            onEditText={(cursor) => editIssue(openIssue, cursor)}
+            editAt={editAt}
             onSaveText={saveText}
             onCancelEdit={() => setTextEditing(null)}
             onToggleState={() => toggleState([openIssue], null)}

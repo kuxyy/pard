@@ -167,7 +167,7 @@ test("both starting paths by keyboard, preview/dismiss notes without losing edit
   await expect(page.getByLabel("Generated notes preview")).toContainText("Add releases screen (#12)");
   await page.getByRole("button", { name: "Dismiss" }).click();
   await expect(page.getByLabel("Generated notes preview")).toBeHidden();
-  await expect(page.getByLabel("Release notes (Markdown)")).toHaveValue("My handcrafted release notes");
+  await expect(page.getByLabel("Release notes (Markdown)")).toHaveText("My handcrafted release notes", { useInnerText: true });
 
   // Send the draft -> verify Pending, Rejected, and Published states are distinct.
   await page.getByRole("button", { name: "Send draft to remote" }).click();
@@ -200,7 +200,7 @@ test("both starting paths by keyboard, preview/dismiss notes without losing edit
   await emit(page, "changed", { entity: "Releases", ids: [draftId] });
   await expect(page.locator(".release-badge.rejected").first()).toHaveText("Rejected");
   await expect(page.getByText("Tag already exists")).toBeVisible();
-  await expect(page.getByLabel("Release notes (Markdown)")).toHaveValue("My handcrafted release notes");
+  await expect(page.getByLabel("Release notes (Markdown)")).toHaveText("My handcrafted release notes", { useInnerText: true });
 
   // GitHub took the draft: it follows its real id in the open composer, still a draft.
   const savedDraft = {
@@ -516,7 +516,7 @@ test("E saves only the changed fields, Apply notes fills title and notes, and Pu
   await openDraft(page);
   await page.keyboard.press("e");
   const notes = page.getByLabel("Release notes (Markdown)");
-  await expect(notes).toHaveValue("Draft body");
+  await expect(notes).toHaveText("Draft body", { useInnerText: true });
 
   await notes.fill("Edited body");
   // What was typed is not on GitHub yet: publishing now would leave it out.
@@ -531,7 +531,9 @@ test("E saves only the changed fields, Apply notes fills title and notes, and Pu
   await page.getByRole("button", { name: "Apply notes" }).click();
   await expect(page.getByLabel("Generated notes preview")).toBeHidden();
   await expect(page.getByLabel("Release title")).toHaveValue("Generated v1.1.0");
-  await expect(notes).toHaveValue("## What's Changed\n* Add releases screen (#12)");
+  await expect(notes).toHaveText("What's Changed\n* Add releases screen (#12)", { useInnerText: true });
+  // The editor hides the heading's `##` while the cursor is elsewhere; the source keeps it.
+  await expect(notes.locator(".md-h2")).toContainText("What's Changed");
   await page.getByRole("button", { name: "Send draft to remote" }).click();
   await expect.poll(async () => (await calls(page, "edit_release_draft")).map((c) => c.args)[1]).toEqual({
     releaseId: "RE_D",
@@ -669,7 +671,7 @@ test("an edit pard could not keep on disk says so, and the next kept edit clears
   await notes.fill("Edited body");
   const problem = page.getByRole("alert").filter({ hasText: "Could not keep this edit in pard: disk is full" });
   await expect(problem).toBeVisible();
-  await expect(notes).toHaveValue("Edited body");
+  await expect(notes).toHaveText("Edited body", { useInnerText: true });
 
   await answer(page, "save_local_release_draft", null);
   await notes.fill("Edited body again");
@@ -839,19 +841,19 @@ test("an unsent draft opens again with everything typed, by click or E, and is s
 
   await page.keyboard.press("e");
   const notes = page.getByLabel("Release notes (Markdown)");
-  await expect(notes).toHaveValue("Half written notes");
+  await expect(notes).toHaveText("Half written notes", { useInnerText: true });
   await page.keyboard.press("Escape");
   await expect(notes).toBeHidden();
 
   await row.click();
-  await expect(notes).toHaveValue("Half written notes");
+  await expect(notes).toHaveText("Half written notes", { useInnerText: true });
   await expect(page.getByLabel("Tag name")).toHaveValue("v1.1.0");
   await expect(page.getByLabel("Release title")).toHaveValue("Winter release");
   await expect(page.getByLabel("Mark as pre-release")).toBeChecked();
   // A click on the row of the draft being edited leaves what was typed alone.
   await notes.fill("Newer than the list");
   await row.click();
-  await expect(notes).toHaveValue("Newer than the list");
+  await expect(notes).toHaveText("Newer than the list", { useInnerText: true });
 
   await page.getByRole("button", { name: "Send draft to remote" }).click();
   await expect.poll(async () => (await calls(page, "create_release_draft")).map((c) => c.args)).toEqual([
@@ -909,7 +911,7 @@ test("text typed over a draft on GitHub and not sent is marked, opens again, and
   await shot(page, "releases-unsent-changes");
 
   await page.keyboard.press("e");
-  await expect(page.getByLabel("Release notes (Markdown)")).toHaveValue("Typed and not sent");
+  await expect(page.getByLabel("Release notes (Markdown)")).toHaveText("Typed and not sent", { useInnerText: true });
   await page.getByRole("button", { name: "Discard changes" }).click();
   const ask = page.getByRole("alertdialog", { name: "Discard your changes?" });
   await expect(ask).toContainText("The draft on GitHub stays as it is.");
@@ -950,5 +952,5 @@ test("edits are kept one after the other, and one typed while the draft is sent 
   await expect.poll(async () => (await calls(page, "discard_release_draft")).map((c) => c.args)).toEqual([
     { repo: "kuxyy/pard", releaseId: KEPT.draft_id },
   ]);
-  await expect(notes).toHaveValue("ab, and more");
+  await expect(notes).toHaveText("ab, and more", { useInnerText: true });
 });

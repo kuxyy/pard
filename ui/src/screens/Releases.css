@@ -228,7 +228,6 @@
 }
 
 .release-input,
-.release-textarea,
 .release-select {
   background: var(--bg-app);
   color: var(--text-primary);
@@ -254,17 +253,9 @@
   font-weight: var(--weight-regular);
 }
 
-.release-input:focus,
-.release-textarea:focus {
+.release-input:focus {
   outline: none;
   border-color: var(--accent);
-}
-
-.release-textarea {
-  min-height: 150px;
-  font-size: var(--type-ui-multiline-size);
-  line-height: var(--type-ui-multiline-line);
-  font-weight: var(--type-ui-multiline-weight);
 }
 
 .release-notes-preview {

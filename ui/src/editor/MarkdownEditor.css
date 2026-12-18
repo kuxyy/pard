@@ -1,0 +1,191 @@
+/*
+ * The Markdown editor (ui/src/editor/). The text is drawn in the reading style of `.markdown`
+ * (base.css), so going from reading to editing does not move a line. The classes below are put on
+ * the source by preview.ts.
+ */
+.md-editor {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  color: var(--text-primary);
+}
+
+/* A field of its own: an issue's description, release notes. */
+.md-editor-body {
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-row);
+  background: var(--bg-elevated);
+}
+
+.md-editor-body:focus-within {
+  border-color: var(--accent);
+}
+
+/* Inside the comment card (`.comment-compose`), which draws the border and the focus. */
+.md-editor-comment {
+  background: transparent;
+}
+
+.md-editor .cm-editor {
+  background: transparent;
+  color: inherit;
+}
+
+/* The ring is the field's border turning to the accent; the browser's own is not drawn. */
+.md-editor .cm-editor.cm-focused {
+  outline: none;
+}
+
+.md-editor-comment .cm-editor {
+  max-height: calc(var(--md-max-rows) * var(--type-body-line));
+}
+
+.md-editor .cm-scroller {
+  font-family: var(--font-ui);
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line);
+  font-weight: var(--type-body-weight);
+  letter-spacing: var(--type-body-tracking);
+}
+
+.md-editor .cm-content {
+  box-sizing: border-box;
+  min-height: calc(var(--md-rows) * var(--type-body-line));
+  padding: 10px 12px;
+  caret-color: var(--text-primary);
+}
+
+.md-editor-comment .cm-content {
+  padding: 12px 16px 0;
+}
+
+.md-editor .cm-line {
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.md-editor .cm-cursor {
+  border-left-color: var(--text-primary);
+}
+
+.md-editor .cm-selectionBackground,
+.md-editor .cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background: var(--bg-hover-menu);
+}
+
+.md-editor .cm-placeholder {
+  color: var(--text-faint);
+}
+
+/* Marks that show while the cursor is in their text. */
+.md-editor .md-mark,
+.md-editor .md-fence,
+.md-editor .md-list-mark {
+  color: var(--text-muted);
+}
+
+.md-editor .md-h {
+  padding-top: 8px;
+}
+
+.md-editor .md-h1 {
+  font-size: var(--type-h1-size);
+  line-height: var(--type-h1-line);
+  font-weight: var(--type-h1-weight);
+  letter-spacing: var(--type-h1-tracking);
+}
+
+.md-editor .md-h2 {
+  font-size: var(--type-h2-size);
+  line-height: var(--type-h2-line);
+  font-weight: var(--type-h2-weight);
+  letter-spacing: var(--type-h2-tracking);
+}
+
+.md-editor .md-h3 {
+  font-size: var(--type-h3-size);
+  line-height: var(--type-h3-line);
+  font-weight: var(--type-h3-weight);
+  letter-spacing: var(--type-h3-tracking);
+}
+
+.md-editor .md-strong {
+  font-weight: var(--weight-semibold);
+}
+
+.md-editor .md-em {
+  font-style: italic;
+}
+
+.md-editor .md-strike {
+  text-decoration: line-through;
+  color: var(--text-secondary);
+}
+
+.md-editor .md-link {
+  color: var(--text-link);
+}
+
+.md-editor .md-code {
+  padding: 1px 4px;
+  border-radius: var(--radius-key);
+  background: var(--bg-elevated);
+}
+
+.md-editor-body .md-code {
+  background: var(--bg-hover);
+}
+
+/* A fenced block: one surface across its lines. */
+.md-editor .md-codeblock {
+  padding: 0 14px;
+  border-right: 1px solid var(--border-subtle);
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  font-size: var(--type-ui-multiline-size);
+  line-height: var(--type-ui-multiline-line);
+}
+
+.md-editor-body .md-codeblock {
+  background: var(--bg-hover);
+}
+
+.md-editor .md-codeblock-first {
+  border-top: 1px solid var(--border-subtle);
+  border-top-left-radius: var(--radius-code);
+  border-top-right-radius: var(--radius-code);
+}
+
+.md-editor .md-codeblock-last {
+  border-bottom: 1px solid var(--border-subtle);
+  border-bottom-left-radius: var(--radius-code);
+  border-bottom-right-radius: var(--radius-code);
+}
+
+.md-editor .md-quote {
+  padding-left: 12px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+/* A list item's wrapped lines hang under its text. */
+.md-editor .md-li {
+  padding-left: var(--hang);
+  text-indent: calc(-1 * var(--hang));
+}
+
+.md-editor .md-hr:not(.md-hr-active) {
+  border-bottom: 1px solid var(--border-default);
+  color: transparent;
+}
+
+/* Raw HTML and comments stay in the text, dimmed. */
+.md-editor .md-html,
+.md-editor .md-html-inline {
+  color: var(--text-muted);
+}
+
+.md-editor .md-task-box {
+  margin: 0 8px 0 0;
+  vertical-align: middle;
+}

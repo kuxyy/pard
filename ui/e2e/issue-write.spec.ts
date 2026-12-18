@@ -60,7 +60,7 @@ test("E on the list opens the issue to edit; Ctrl+Enter saves and the new title 
   const title = editor(page).getByRole("textbox", { name: "Title" });
   await expect(title).toBeFocused();
   await expect(title).toHaveValue("Fix the sync loop");
-  await expect(editor(page).getByRole("textbox", { name: "Description" })).toHaveValue("Steps to reproduce");
+  await expect(editor(page).getByRole("textbox", { name: "Description" })).toHaveText("Steps to reproduce", { useInnerText: true });
   await snap(page, "test-results/issue-edit.png");
 
   await page.keyboard.press("End");

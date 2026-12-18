@@ -76,7 +76,7 @@ test("Enter on a refused new issue opens the form with what it was made with and
   const title = form(page).getByRole("textbox", { name: "Title" });
   await expect(title).toBeFocused();
   await expect(title).toHaveValue("Crash on start");
-  await expect(form(page).getByRole("textbox", { name: "Description" })).toHaveValue("Steps");
+  await expect(form(page).getByRole("textbox", { name: "Description" })).toHaveText("Steps", { useInnerText: true });
   await expect(form(page).getByRole("combobox", { name: "Repository" })).toHaveAttribute("data-value", "kuxyy/pard");
   await expect(form(page).getByRole("combobox", { name: "Status" })).toHaveText("In progress");
   await expect(form(page).getByRole("combobox", { name: "Priority" })).toHaveText("P1");

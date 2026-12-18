@@ -22,6 +22,7 @@ import {
   type ReviewEventView,
 } from "../ipc/bindings.ts";
 import { problemText, useEvent } from "../ipc/use-event.ts";
+import { MarkdownEditor } from "../editor/index.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
 import { BranchIcon, CheckMarkIcon, IssueStateIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
 import type { PullRequest } from "../store/store.ts";
@@ -1311,8 +1312,6 @@ function CommentBox({
 }) {
   const { text, setText, change, flush } = useDraft(prId, commands.prCommentDraft, commands.setPrCommentDraft, restored);
   const [problem, setProblem] = useState<string | null>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => input.current?.focus(), []);
   const send = () => {
     const body = text;
     if (body.trim() === "") return;
@@ -1333,25 +1332,19 @@ function CommentBox({
     <div className="comment-box pr-compose-box">
       {restored !== null && <p className="secondary pr-note">GitHub refused your comment. Edit it and send it again.</p>}
       <div className="comment-compose">
-        <textarea
-          ref={input}
-          className="comment-input"
-          aria-label="Comment"
+        <MarkdownEditor
+          variant="comment"
+          label="Comment"
           placeholder="Leave a comment..."
           value={text}
-          onChange={(e) => change(e.target.value)}
-          {...hints}
-          onKeyDown={(e) => {
-            if (pressed(e, "box.post")) {
-              e.preventDefault();
-              send();
-            } else if (pressed(e, "box.leave")) {
-              e.preventDefault();
-              e.stopPropagation();
-              void flush(text).catch(() => {});
-              onDone();
-            }
+          onChange={change}
+          hints={hints}
+          onSubmit={send}
+          onCancel={() => {
+            void flush(text).catch(() => {});
+            onDone();
           }}
+          autoFocus
         />
         <div className="comment-compose-foot">
           <button type="button" className="button secondary" disabled={text.trim() === ""} onClick={send}>
@@ -1387,8 +1380,6 @@ function ReviewBox({
 }) {
   const { text, change, flush } = useDraft(pr.node_id, commands.prReviewDraft, commands.setPrReviewDraft);
   const [problem, setProblem] = useState<string | null>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => input.current?.focus(), []);
   const send = (event: ReviewEventView) => {
     const why = reviewProblem(pr, viewer, event, text);
     if (why !== null) {
@@ -1420,26 +1411,30 @@ function ReviewBox({
     <div className="comment-box pr-compose-box review-box" role="group" aria-label="Review">
       {refused && <p className="secondary pr-note">Your review was refused. Edit it and send it again.</p>}
       <div className="comment-compose">
-        <textarea
-          ref={input}
-          className="comment-input"
-          aria-label="Review text"
-          placeholder={`Review of ${shortOid(pr.head_oid)}`}
-          value={text}
-          onChange={(e) => change(e.target.value)}
-          {...hints}
+        <div
           onKeyDown={(e) => {
-            if (pressed(e, "review.approve", "review.requestChanges")) {
-              e.preventDefault();
-              send(pressed(e, "review.requestChanges") ? "RequestChanges" : "Approve");
-            } else if (pressed(e, "box.leave")) {
-              e.preventDefault();
-              e.stopPropagation();
+            // Ctrl/Cmd+Enter approves in the editor; this is the other review key, which it leaves alone.
+            if (!pressed(e, "review.requestChanges")) return;
+            e.preventDefault();
+            send("RequestChanges");
+          }}
+        >
+          <MarkdownEditor
+            variant="comment"
+            label="Review text"
+            placeholder={`Review of ${shortOid(pr.head_oid)}`}
+            value={text}
+            onChange={change}
+            hints={hints}
+            submitKey="review.approve"
+            onSubmit={() => send("Approve")}
+            onCancel={() => {
               void flush(text).catch(() => {});
               onDone();
-            }
-          }}
-        />
+            }}
+            autoFocus
+          />
+        </div>
         <div className="comment-compose-foot review-actions">
           <button type="button" className="button secondary" onClick={() => send("RequestChanges")}>
             Request changes

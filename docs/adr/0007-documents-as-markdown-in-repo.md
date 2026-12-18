@@ -1,7 +1,7 @@
 # ADR-0007: Documents are Markdown files in the repository, edited in a rich editor
 
 - **Date:** 2026-12-08
-- **Status:** Accepted (2026-12-09). The editor choice depends on the round-trip test in milestone 11.
+- **Status:** Accepted (2026-12-09). The editor was chosen on 2026-12-17 by the round-trip test (see Amendments).
 
 ## Context
 
@@ -23,8 +23,8 @@ Where to store them on GitHub:
 - **Sending uses one GraphQL `createCommitOnBranch` mutation** with every changed file and `expectedHeadOid` set to the head seen in the last read of the tree, queued as a regular write queue entry ([ADR-0008](0008-engine-facade-and-replica.md)).
   - On `STALE_DATA` (agents commit to the branch all the time), the engine re-reads the tree (cheap with ETag) and compares each edited file's blob `sha`: if none changed, it retries with the new head; if a file changed, that file is in conflict and the app shows both versions.
   - Sending to a new branch with a PR first creates the branch from the default branch's head, then commits to it.
-- A ProseMirror-based rich editor (Tiptap or Milkdown), with Markdown as the source of truth. The same editor serves issue descriptions and comments.
-- The editor is chosen by a round-trip test: opening and saving this repository's documents (with tables and code blocks) without editing must not change a single byte.
+- A CodeMirror 6 editor with live preview (the Markdown source is the document; marks are hidden or styled by decorations away from the cursor), so Markdown is the source of truth and is never re-serialized. The same editor serves issue descriptions, comments, release notes and documents.
+- The editor was chosen by a round-trip test (passed by CodeMirror 6, see Amendments): opening and saving this repository's documents (with tables and code blocks) without editing must not change a single byte.
 
 ## Alternatives considered
 
@@ -41,3 +41,4 @@ Where to store them on GitHub:
 ## Amendments
 
 - **2026-12-09:** Replaced sending through the Git Data API with GraphQL `createCommitOnBranch` and `STALE_DATA` tree-check retry (formerly ADR-0012).
+- **2026-12-17:** The editor is CodeMirror 6 with live preview, not a ProseMirror editor. The round-trip test (`ui/src/editor/round-trip.test.ts`) runs every `docs/**/*.md` of this repository plus GitHub-shaped bodies (CRLF line endings, HTML comments, `<details>` with fenced code, tables, task lists, nested lists, `*` and `-` bullets, raw HTML, trailing spaces, a missing final newline, lone `\r`, mixed line endings). CodeMirror 6 returned identical bytes for all of them (112 of 112 checks), and editing one word changed only that word's bytes, because the source text is the document and nothing is serialized. The ProseMirror options re-serialize: the parse-and-serialize pipelines under Milkdown (`remark-parse`, `remark-gfm`, `remark-stringify`) returned identical bytes for 6 of 54 documents, and the one under Tiptap's Markdown support (`prosemirror-markdown`) for 2 of 54 (tables, `*` bullets, escapes and spacing are rewritten). The ProseMirror packages were only tried in a scratch directory and are not dependencies. The "fall back to a side-by-side preview" consequence does not apply.

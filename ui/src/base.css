@@ -1184,6 +1184,11 @@ input.checkbox:focus-visible {
   overflow-wrap: anywhere;
 }
 
+/* A description a click opens in the editor. */
+.markdown.editable {
+  cursor: text;
+}
+
 .markdown > :first-child {
   margin-top: 0;
 }
@@ -1811,8 +1816,7 @@ input.checkbox:focus-visible {
   gap: 12px;
 }
 
-.editor-title,
-.editor-body {
+.editor-title {
   box-sizing: border-box;
   width: 100%;
   border: 1px solid var(--border-default);
@@ -1831,21 +1835,12 @@ input.checkbox:focus-visible {
   letter-spacing: var(--type-title-tracking);
 }
 
-.editor-body {
-  min-height: 280px;
-  padding: 10px 12px;
-  font-size: var(--type-body-size);
-  line-height: var(--type-body-line);
-}
-
-.editor-title::placeholder,
-.editor-body::placeholder {
+.editor-title::placeholder {
   color: var(--text-faint);
 }
 
 /* The one focus ring, drawn over the field's own border. */
-.editor-title:focus-visible,
-.editor-body:focus-visible {
+.editor-title:focus-visible {
   outline-offset: -1px;
 }
 
@@ -1915,7 +1910,7 @@ input.checkbox:focus-visible {
 }
 
 .new-issue .editor-title,
-.new-issue .editor-body {
+.new-issue .md-editor-body {
   border: none;
   background: transparent;
   padding-left: 0;
@@ -1923,8 +1918,7 @@ input.checkbox:focus-visible {
 }
 
 /* The dialog's borderless fields show the caret, not a ring. */
-.new-issue .editor-title:focus-visible,
-.new-issue .editor-body:focus-visible {
+.new-issue .editor-title:focus-visible {
   outline: none;
 }
 
@@ -1934,11 +1928,14 @@ input.checkbox:focus-visible {
   line-height: var(--type-section-line);
 }
 
-.new-issue .editor-body {
-  min-height: 110px;
+.new-issue .md-editor-body .cm-scroller {
   font-size: var(--type-ui-multiline-size);
   line-height: var(--type-ui-multiline-line);
-  padding-top: 0;
+}
+
+.new-issue .md-editor-body .cm-content {
+  min-height: 110px;
+  padding: 0;
 }
 
 .new-issue-chips {
