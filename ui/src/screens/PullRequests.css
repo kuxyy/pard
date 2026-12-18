@@ -618,6 +618,11 @@ button.pr-resolves-item:focus-visible {
 }
 
 
+/* A pull request comment has no avatar to line up under: its text starts where the head does. */
+.comment .markdown.pr-comment-text {
+  padding-left: 0;
+}
+
 .pr-comment-text {
   overflow-wrap: anywhere;
 }

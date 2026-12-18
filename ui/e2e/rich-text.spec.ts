@@ -273,3 +273,48 @@ test("the read view draws code, disclosures, tables, task lists, quotes, heading
   await expect(body.locator("img")).toHaveCSS("max-width", "100%");
   await page.screenshot({ path: test.info().outputPath("read-view.png") });
 });
+
+const FLUSH_BODY = "Intro line before the disclosure.\n\n<details>\n<summary>Agent notes</summary>\n\nInside the disclosure.\n</details>";
+
+/** A disclosure starts flush with the text around it: its chevron at the text start, its content one chevron and gap in. */
+async function expectFlush(body: Locator) {
+  const intro = (await body.locator("p").first().boundingBox())?.x ?? -1;
+  const chevron = (await body.locator("details > summary .summary-closed").boundingBox())?.x ?? -2;
+  expect(Math.abs(chevron - intro)).toBeLessThanOrEqual(1);
+  const label = await body.locator("details > summary").evaluate((summary) => {
+    const svg = summary.querySelector(".summary-closed")?.getBoundingClientRect();
+    const range = document.createRange();
+    const text = [...summary.childNodes].find((n) => n.nodeType === Node.TEXT_NODE);
+    if (!text || !svg) return null;
+    range.selectNodeContents(text);
+    return { gap: range.getBoundingClientRect().left - svg.right };
+  });
+  expect(label?.gap).toBeGreaterThanOrEqual(4);
+  expect(label?.gap).toBeLessThanOrEqual(8);
+  await body.locator("details > summary").click();
+  const inside = (await body.locator("details > p").boundingBox())?.x ?? -3;
+  const text = await body.locator("details > summary").evaluate((summary) => {
+    const range = document.createRange();
+    const node = [...summary.childNodes].find((n) => n.nodeType === Node.TEXT_NODE) as Node;
+    range.selectNodeContents(node);
+    return range.getBoundingClientRect().left;
+  });
+  expect(Math.abs(inside - text)).toBeLessThanOrEqual(1);
+}
+
+test("a disclosure starts flush with the text around it, in a pull request comment and an issue description", async ({ page }) => {
+  const region = await openPr(page, 9, { body: FLUSH_BODY, comments: [prComment(1, FLUSH_BODY)] });
+  await expectFlush(region.locator(".comment-list .markdown").first());
+  // With no avatar to line up under, the comment's text starts where its head does.
+  const head = (await region.locator(".comment-list .comment-author").first().boundingBox())?.x ?? -1;
+  const paragraph = (await region.locator(".comment-list .markdown p").first().boundingBox())?.x ?? -2;
+  expect(Math.abs(paragraph - head)).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: test.info().outputPath("details-flush-pr.png") });
+
+  await signedIn(page, { issues: [{ ...issueView(1), body: FLUSH_BODY }] });
+  await page.goto("/");
+  await expect(page.getByRole("listbox", { name: "Issues" }).locator('[role="option"][aria-selected="true"]')).toBeVisible();
+  await page.keyboard.press("Enter");
+  const description = page.getByRole("region", { name: "Issue kuxyy/pard#1" }).getByLabel("Description");
+  await expectFlush(description.locator(".markdown"));
+});

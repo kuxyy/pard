@@ -1316,10 +1316,6 @@ input.checkbox:focus-visible {
 /* Raw HTML: collapsible blocks and keys. */
 .markdown details {
   margin: 0 0 16px;
-  padding: 8px 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-code);
-  background: var(--bg-elevated);
 }
 
 .markdown summary {
@@ -1419,15 +1415,6 @@ input.checkbox:focus-visible {
 .markdown .hljs-comment,
 .markdown .hljs-quote {
   font-style: italic;
-}
-
-.markdown details pre {
-  background: var(--bg-hover);
-}
-
-/* Inline code sits on the panel color, so inside a block it takes the hover one. */
-.markdown details :not(pre) > code {
-  background: var(--bg-hover);
 }
 
 .markdown kbd {
