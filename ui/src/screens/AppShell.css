@@ -157,18 +157,53 @@
   cursor: pointer;
 }
 
-.sidebar-item.hoverable:hover:not(:disabled, .soon, [aria-current]),
-.sidebar-item.hoverable:hover:not(:disabled, .soon) .sidebar-count {
-  color: var(--text-muted);
-}
-
-.sidebar-item.hoverable[aria-current] {
+/*
+ * One look for "this one": the current page, the hovered item and an open button are the same
+ * `bg/active` with `text/primary` (counts in `text/muted`), so hover and current have equal
+ * luminosity (docs/design.md › Sidebar item, 2026-12-17, owner). Written once; every item and icon
+ * button of the sidebar takes it. A disabled or "soon" item never lights up. A failed sync button
+ * keeps its `danger` text.
+ */
+.sidebar .sidebar-item.hoverable[aria-current],
+.sidebar .sidebar-item.hoverable:hover:not(:disabled, .soon),
+.sidebar .icon-button.hoverable:hover:not(:disabled),
+.sidebar .icon-button.hoverable[aria-expanded="true"] {
   background: var(--bg-active);
   color: var(--text-primary);
 }
 
-.sidebar-item.hoverable[aria-current] .sidebar-count {
+.sidebar .sidebar-item.hoverable[aria-current] .sidebar-count,
+.sidebar .sidebar-item.hoverable:hover:not(:disabled, .soon) .sidebar-count {
   color: var(--text-muted);
+}
+
+.sidebar .icon-button.failed.hoverable:hover:not(:disabled),
+.sidebar .icon-button.failed.hoverable[aria-expanded="true"] {
+  color: var(--danger);
+}
+
+/*
+ * The paint eases in over `--duration-nav-in` and back out over the longer `--duration-nav-out`,
+ * the destination state's duration ruling. The first paint has nothing to ease from; a page change
+ * by keyboard fades the new current item in and the old one out, which reads as one calm hand-over,
+ * not lag, at these lengths. With reduced motion nothing is declared: it changes at once.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar .sidebar-item.hoverable,
+  .sidebar .icon-button.hoverable {
+    transition:
+      background-color var(--duration-nav-out) var(--ease-out-quad),
+      color var(--duration-nav-out) var(--ease-out-quad);
+  }
+
+  .sidebar .sidebar-item.hoverable:is([aria-current], :hover),
+  .sidebar .icon-button.hoverable:is(:hover, [aria-expanded="true"]) {
+    transition-duration: var(--duration-nav-in);
+  }
+
+  .sidebar .sidebar-count {
+    transition: color var(--duration-nav-out) var(--ease-out-quad);
+  }
 }
 
 .sidebar-item:disabled,
@@ -255,15 +290,10 @@
   color: var(--danger);
 }
 
-/* In the sidebar an icon button rests on `bg/app`, so it takes `text/nav`; hovered or open it sits
-   on `bg/hover` or `bg/active` and goes back to `text/muted`. Outside the sidebar nothing changes. */
+/* In the sidebar an icon button rests on `bg/app`, so it takes `text/nav`; hovered or open it takes
+   the shared "this one" look above. Outside the sidebar nothing changes. */
 .sidebar .icon-button:not(.failed) {
   color: var(--text-nav);
-}
-
-.sidebar .icon-button.hoverable:not(.failed):hover,
-.sidebar .icon-button.hoverable:not(.failed)[aria-expanded="true"] {
-  color: var(--text-muted);
 }
 
 /* The first read's ring: the arc starts at twelve o'clock. */
