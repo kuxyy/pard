@@ -164,6 +164,7 @@ export const SHORTCUTS = {
 
   "pr.back": key("Escape", "Esc"),
   "pr.comment": key("r", "R", plain),
+  "pr.edit": key("e", "E", plain),
   "pr.review": key("v", "V"),
   "pr.draft": key("d", "D"),
   "pr.retry": key("t", "T"),

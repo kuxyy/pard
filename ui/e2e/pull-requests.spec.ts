@@ -239,7 +239,7 @@ test("the comment and review boxes show their keys in the footer while focused, 
   // Out of the box, the footer goes back to the pull request's keys.
   await page.keyboard.press("Escape");
   await prDetail(page, 6).locator(".detail-main").focus();
-  await expect(hints.locator(".hint")).toHaveText(["R comment", "V review", "M merge", "Esc back"]);
+  await expect(hints.locator(".hint")).toHaveText(["R comment", "E edit", "V review", "M merge", "Esc back"]);
 });
 
 test("at the narrowest window one pane shows, and the author filter shows all four choices above the menus", async ({ page }) => {

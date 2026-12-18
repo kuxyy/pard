@@ -18,6 +18,9 @@ import {
 } from "../ipc/bindings.ts";
 import { problemText, useEvent } from "../ipc/use-event.ts";
 import { MarkdownEditor } from "../editor/index.ts";
+import { EditableBody, EditableTitle, EditBar, useInPlaceText, type EditAt } from "../editor/EditableText.tsx";
+import { ConfirmDelete, EditBox } from "./IssueComments.tsx";
+import { commentNote, isLocal } from "./comment-write.ts";
 import { CheckIcon } from "../icons/CheckIcon.tsx";
 import { BranchIcon, CheckMarkIcon, IssueStateIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
 import type { PullRequest } from "../store/store.ts";
@@ -117,7 +120,35 @@ export function PrDetail({
   addReviewer = false,
   onAddingReviewer,
 }: Props) {
-  const { detail, error: loadError, reload } = usePrDetail(pr.node_id, active);
+  const { detail, error: loadError, reload, refresh } = usePrDetail(pr.node_id, active);
+  // The title and description edited where they are read, once the body is known.
+  const [editing, setEditing] = useState(false);
+  const [editAt, setEditAt] = useState<EditAt | null>(null);
+  const startEdit = (at: EditAt | null) => {
+    if (detail === null || !active) return;
+    setEditAt(at);
+    setEditing(true);
+  };
+  const text = useInPlaceText({
+    editing,
+    title: pr.title,
+    body: detail?.body ?? "",
+    problem: (title) => (title.trim() === "" ? "A pull request needs a title." : null),
+    changed: (title, body) => title !== pr.title || body !== (detail?.body ?? ""),
+    onSave: (title, body) => {
+      setEditing(false);
+      main.current?.focus();
+      const changed = { title: title !== pr.title ? title : null, body: body !== (detail?.body ?? "") ? body : null };
+      if (changed.title === null && changed.body === null) return;
+      setProblem(null);
+      commands.editPr(pr.node_id, changed.title, changed.body).then(refresh, (e: unknown) => setProblem(problemText(e)));
+    },
+    onCancel: () => {
+      setEditing(false);
+      main.current?.focus();
+    },
+    at: editAt,
+  });
   const main = useRef<HTMLDivElement>(null);
   const checksSection = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<Tab>("overview");
@@ -295,13 +326,17 @@ export function PrDetail({
   useHints(
     "over",
     active
-      ? [hint("comment", "pr.comment"), hint("review", "pr.review"), hint("merge", "pr.merge"), hint("back", "pr.back")]
+      ? [hint("comment", "pr.comment"), hint("edit", "pr.edit"), hint("review", "pr.review"), hint("merge", "pr.merge"), hint("back", "pr.back")]
       : [],
   );
   const onKey = (e: KeyboardEvent) => {
     if (!active || keysOff || confirming || popover?.open || isTyping(e.target)) return;
     if (pressed(e, "pr.back")) onBack();
     else if (pressed(e, "pr.comment")) setBox("comment");
+    else if (pressed(e, "pr.edit")) {
+      if (detail === null) return;
+      startEdit(null);
+    }
     else if (pressed(e, "pr.review")) setBox("review");
     else if (pressed(e, "pr.draft")) toggleDraft();
     else if (pressed(e, "pr.retry")) retry();
@@ -488,7 +523,17 @@ export function PrDetail({
           </section>
         ) : (
           <div className="pr-overview">
-            <h1 className="detail-title">{pr.title}</h1>
+            <EditableTitle
+              value={text.title}
+              editing={editing}
+              onChange={text.setTitle}
+              onEdit={detail === null || !active ? undefined : () => startEdit("title")}
+              onSubmit={text.save}
+              onCancel={text.leave}
+              onNext={() => text.bodyRef.current?.focus(0)}
+              label="Title"
+              inputRef={text.titleRef}
+            />
             <p className="pr-byline">
               <Avatar assignee={pr.author} size={16} />
               <span className="pr-author-login">{pr.author.login}</span>
@@ -589,21 +634,36 @@ export function PrDetail({
               </div>
             )}
 
-            <div className="pr-body" aria-label="Description">
-              {detail === null && loadError !== null ? (
-                <p className="problem" role="alert">
-                  Could not read the pull request: {loadError}{" "}
-                  <button type="button" className="button tertiary" onClick={reload}>
-                    Try again
-                  </button>
-                </p>
-              ) : detail === null || detail.body.trim() === "" ? (
+            {detail === null ? (
+              <div className="pr-body" aria-label="Description">
+                {loadError !== null ? (
+                  <p className="problem" role="alert">
+                    Could not read the pull request: {loadError}{" "}
+                    <button type="button" className="button tertiary" onClick={reload}>
+                      Try again
+                    </button>
+                  </p>
+                ) : (
+                  <p className="secondary">Reading the description…</p>
+                )}
+              </div>
+            ) : (
+              <EditableBody
+                value={text.body}
+                editing={editing}
+                onChange={text.setBody}
+                onEdit={active ? startEdit : undefined}
+                onSubmit={text.save}
+                onCancel={text.leave}
+                label="Description"
+                placeholder="Add description…"
                 // eslint-disable-next-line pard/empty-state -- a line in the description's place, not a screen
-                <p className="secondary">{detail === null ? "Reading the description…" : "No description."}</p>
-              ) : (
-                <RichText>{detail.body}</RichText>
-              )}
-            </div>
+                empty={<p className="secondary">No description.</p>}
+                cursor={typeof editAt === "number" ? editAt : undefined}
+                editorRef={text.bodyRef}
+              />
+            )}
+            {editing && <EditBar edit={text} saveText="Save" discardText="Discard your changes?" />}
 
             <section className="pr-section" aria-label="Checks" ref={checksSection} tabIndex={-1}>
               <h2 className="detail-section-heading">
@@ -675,14 +735,7 @@ export function PrDetail({
               </h2>
               <ol className="comment-list">
                 {(detail?.comments ?? []).map((c) => (
-                  <li key={c.node_id} className="comment">
-                    <p className="comment-head">
-                      <span className="comment-author">{c.author_login}</span>{" "}
-                      <span className="secondary">{longDate(c.created_at)}</span>
-                      {c.write !== null && <span className="write-note inline"> {c.write.state}</span>}
-                    </p>
-                    <RichText className="comment-body pr-comment-text">{c.body}</RichText>
-                  </li>
+                  <PrCommentItem key={c.node_id} comment={c} own={viewer !== null && c.author_login === viewer && !isLocal(c)} onChanged={refresh} />
                 ))}
               </ol>
               {(detail?.timeline.length ?? 0) > 0 && (
@@ -1120,6 +1173,61 @@ export function CheckRow({ check, highlighted = false }: { check: Check; highlig
 
 const isViewer = (login: string, viewer: string | null) => viewer !== null && login.toLowerCase() === viewer.toLowerCase();
 
+/** One comment of a pull request; the viewer's own can be edited and deleted, as an issue's are. */
+function PrCommentItem({ comment: c, own, onChanged }: { comment: Detail["comments"][number]; own: boolean; onChanged: () => void }) {
+  const [mode, setMode] = useState<"view" | "edit" | "confirm">("view");
+  const [problem, setProblem] = useState<string | null>(null);
+  const note = commentNote(c.write);
+  const back = () => setMode("view");
+  const run = (send: () => Promise<boolean>) => {
+    back();
+    setProblem(null);
+    send().then(onChanged, (e: unknown) => setProblem(problemText(e)));
+  };
+  return (
+    <li className="comment" aria-label={`Comment by ${c.author_login}`}>
+      <p className="comment-head">
+        <span className="comment-author">{c.author_login}</span>{" "}
+        <span className="secondary">{longDate(c.created_at)}</span>
+        {c.write !== null && <span className="write-note inline"> {c.write?.state}</span>}
+        {own && mode === "view" && (
+          <span className="comment-actions">
+            <button type="button" className="comment-action" data-command="Edit comment" data-preview={c.body.slice(0, 64)} onClick={() => setMode("edit")}>
+              Edit
+            </button>
+            <button type="button" className="comment-action" data-command="Delete comment" data-preview={c.body.slice(0, 64)} onClick={() => setMode("confirm")}>
+              Delete
+            </button>
+          </span>
+        )}
+      </p>
+      {mode === "edit" ? (
+        <EditBox
+          initial={c.body}
+          onSave={(body) => {
+            if (body.trim() === "" || body === c.body) back();
+            else run(() => commands.editComment(c.node_id, body));
+          }}
+          onCancel={back}
+        />
+      ) : (
+        <RichText className="comment-body pr-comment-text">{c.body}</RichText>
+      )}
+      {mode === "confirm" && <ConfirmDelete onDelete={() => run(() => commands.deleteComment(c.node_id))} onCancel={back} />}
+      {note !== null && note.kind === "refused" && (
+        <p className="comment-note refused" role="alert">
+          {note.text}
+        </p>
+      )}
+      {problem !== null && (
+        <p className="comment-note refused" role="alert">
+          {problem}
+        </p>
+      )}
+    </li>
+  );
+}
+
 /** The detail's comments, as a sent comment is followed. */
 function commentItems(detail: Detail | null, viewer: string | null): WriteItem[] {
   return (detail?.comments ?? []).map((c) => ({ node_id: c.node_id, body: c.body, own: isViewer(c.author_login, viewer), write: c.write }));
@@ -1178,7 +1286,7 @@ function ConfirmMerge({ text, onConfirm, onCancel }: { text: string; onConfirm: 
  * `changed`. Not `eager` (a preview), it asks only once the PR stays shown `PREVIEW_DWELL_MS`, so
  * walking the list does not queue reads for every row passed.
  */
-function usePrDetail(prId: string, eager: boolean): { detail: Detail | null; error: string | null; reload: () => void } {
+function usePrDetail(prId: string, eager: boolean): { detail: Detail | null; error: string | null; reload: () => void; refresh: () => void } {
   const [state, setState] = useState<{ prId: string; detail: Detail | null; error: string | null }>({
     prId,
     detail: null,
@@ -1232,7 +1340,7 @@ function usePrDetail(prId: string, eager: boolean): { detail: Detail | null; err
     request();
   }, [prId, load, request]);
   const mine = state.prId === prId;
-  return { detail: mine ? state.detail : null, error: mine ? state.error : null, reload };
+  return { detail: mine ? state.detail : null, error: mine ? state.error : null, reload, refresh: load };
 }
 
 /**

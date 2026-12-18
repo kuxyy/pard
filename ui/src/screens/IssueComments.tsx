@@ -172,7 +172,7 @@ const CommentItem = memo(function CommentItem({
 });
 
 /** A comment's body, edited in place: the box's keys save (`Ctrl+Enter`) and cancel (`Esc`). */
-function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (body: string) => void; onCancel: () => void }) {
+export function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (body: string) => void; onCancel: () => void }) {
   const [text, setText] = useState(initial);
   const editHints = useFocusHints([hint("save", "box.post"), hint("cancel", "box.leave")]);
   return (
@@ -202,7 +202,7 @@ function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (body
 }
 
 /** Asks before a delete; the focus starts on Delete, `Esc` cancels. */
-function ConfirmDelete({ onDelete, onCancel }: { onDelete: () => void; onCancel: () => void }) {
+export function ConfirmDelete({ onDelete, onCancel }: { onDelete: () => void; onCancel: () => void }) {
   const confirm = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => confirm.current?.focus(), []);
   return (
