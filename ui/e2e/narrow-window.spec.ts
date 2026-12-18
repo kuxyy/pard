@@ -435,3 +435,26 @@ for (const p of PAGES) {
     }
   }
 }
+
+// The compose boxes' buttons (Comment, Request changes, Approve) never wrap their words.
+test("the compose box buttons stay on one line at 720 px", async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 800 });
+  await openPr(page);
+  // `R` opens the comment box and `V` the review box; one is open at a time.
+  for (const [key, names] of [["r", ["Comment"]], ["v", ["Request changes", "Approve"]]] as const) {
+    await page.keyboard.press(key);
+    const buttons = page.locator(".pr-compose-box .button");
+    await expect(buttons).toHaveText(names);
+    for (const button of await buttons.all()) {
+      await expect(button).toHaveCSS("white-space", "nowrap");
+      const { height, line } = await button.evaluate((el) => ({
+        height: el.getBoundingClientRect().height,
+        line: parseFloat(getComputedStyle(el).lineHeight),
+      }));
+      expect(height, "one line plus the button's frame").toBeLessThan(line * 2);
+    }
+    // Back to the page, whose keys open the next box.
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".pr-compose-box")).toHaveCount(0);
+  }
+});

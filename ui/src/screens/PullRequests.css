@@ -638,7 +638,10 @@ button.pr-resolves-item:focus-visible {
   flex-wrap: wrap;
 }
 
-.pr-compose-box .button,
+.pr-compose-box .button {
+  white-space: nowrap;
+}
+
 .pr-actions {
   min-width: 0;
   max-width: 100%;
