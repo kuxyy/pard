@@ -171,3 +171,13 @@ test("the viewer edits and deletes their own comments, and only theirs", async (
   expect((await calls(page, "delete_comment")).at(-1)?.args).toEqual({ commentId: "PRC_1" });
   await snap(page, "test-results/pr-comments-edit.png");
 });
+
+test("at 1200 px the PR list is 320 px wide and the metadata strip is one row", async ({ page }) => {
+  await signedIn(page);
+  await openPr(page);
+  const list = await page.locator(".pr-list").boundingBox();
+  expect(list?.width).toBe(320);
+  const items = await detail(page).locator(".pr-meta-item").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+  expect(items.length).toBeGreaterThan(1);
+  expect(new Set(items).size).toBe(1);
+});

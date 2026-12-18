@@ -206,3 +206,14 @@
 .md-editor-inline .cm-line:first-child {
   padding-top: 0;
 }
+
+/* A bullet away from the cursor line: a dot the color of the text, centered on the line. */
+.md-editor .md-bullet {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 5px 2px 3px;
+  border-radius: var(--radius-full);
+  background: var(--text-secondary);
+  vertical-align: middle;
+}

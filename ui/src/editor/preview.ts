@@ -37,6 +37,19 @@ class TaskBox extends WidgetType {
   }
 }
 
+/** A bullet list's marker (`-`, `*`, `+`) away from the cursor: a dot drawn by CSS, not a font glyph. */
+class Bullet extends WidgetType {
+  override eq(): boolean {
+    return true;
+  }
+  override toDOM(): HTMLElement {
+    const dot = document.createElement("span");
+    dot.className = "md-bullet";
+    dot.setAttribute("aria-hidden", "true");
+    return dot;
+  }
+}
+
 /** The decorations of `state` over `ranges`, with the marks of the text the cursor is in showing. */
 export function previewDecorations(state: EditorState, ranges: readonly { from: number; to: number }[]): DecorationSet {
   const found: Range<Decoration>[] = [];
@@ -127,9 +140,17 @@ export function previewDecorations(state: EditorState, ranges: readonly { from: 
           const l = doc.lineAt(node.from);
           if (l.number >= doc.lineAt(vp.from).number) found.push(line("md-li", listMark.to + 1 - l.from).range(l.from));
         } else if (name === "ListMark") {
-          mark(node.from, node.to, "md-list-mark");
+          const task = node.nextSibling?.name === "Task" ? node.nextSibling.getChild("TaskMarker") : null;
+          if (onCursorLine(node.from) || node.parent?.parent?.name === "OrderedList") {
+            mark(node.from, node.to, "md-list-mark");
+          } else if (task !== null && task !== undefined) {
+            // A task shows only its checkbox.
+            hide(node.from, task.from);
+          } else {
+            found.push(Decoration.replace({ widget: new Bullet() }).range(node.from, node.to));
+          }
         } else if (name === "TaskMarker") {
-          if (touches(node.from, node.to)) {
+          if (onCursorLine(node.from) || touches(node.from, node.to)) {
             mark(node.from, node.to, "md-mark");
           } else {
             const checked = doc.sliceString(node.from + 1, node.from + 2) !== " ";

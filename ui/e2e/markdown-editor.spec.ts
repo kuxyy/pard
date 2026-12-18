@@ -59,7 +59,6 @@ test("typed Markdown is drawn as it is read, its marks hide away from the cursor
   await expect(lines(page).nth(1)).toHaveText("say bold and code", { useInnerText: true });
   await expect(box(page).locator(".md-code")).toHaveText("code");
   await expect(box(page).locator(".md-codeblock")).toHaveCount(3);
-  await expect(box(page).locator(".md-task-box")).not.toBeChecked();
   // The code is highlighted with the theme's syntax tokens.
   const keyword = await tokenRgb(page, "--syntax-keyword");
   await expect
@@ -73,6 +72,8 @@ test("typed Markdown is drawn as it is read, its marks hide away from the cursor
   for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowRight");
   // Only the construct the cursor is in shows its marks.
   await expect(lines(page).nth(1)).toHaveText("say **bold** and code", { useInnerText: true });
+  // The task line is not the cursor's: it is drawn as its checkbox.
+  await expect(box(page).locator(".md-task-box")).not.toBeChecked();
   await expect(lines(page).nth(0)).toHaveText("Title", { useInnerText: true });
 
   await page.keyboard.press(`${mod}+Enter`);
@@ -81,13 +82,13 @@ test("typed Markdown is drawn as it is read, its marks hide away from the cursor
 });
 
 test("a task's checkbox toggles the source", async ({ page }) => {
-  await signedIn(page, { comment_draft: "- [ ] one\n- [x] two" });
+  await signedIn(page, { comment_draft: "- [ ] one\n- [x] two\n\nend" });
   await openComposer(page);
   await expect(box(page).locator(".md-task-box")).toHaveCount(2);
   await box(page).locator(".md-task-box").first().click();
   await expect(box(page).locator(".md-task-box").first()).toBeChecked();
   await page.keyboard.press(`${mod}+Enter`);
-  expect(((await calls(page, "post_comment")).at(-1)?.args as { body: string }).body).toBe("- [x] one\n- [x] two");
+  expect(((await calls(page, "post_comment")).at(-1)?.args as { body: string }).body).toBe("- [x] one\n- [x] two\n\nend");
 });
 
 test("Enter continues a list, Tab nests it, Ctrl+B wraps the selection", async ({ page }) => {
@@ -318,4 +319,31 @@ test("clicking the title edits it in place, and Ctrl+Enter saves both fields", a
   await page.keyboard.type(" again");
   await page.keyboard.press(`${mod}+Enter`);
   expect(((await calls(page, "edit_issue")).at(-1)?.args as { title: string | null; body: string | null }).title).toBe("Fix the sync loop again");
+});
+
+test("list marks are drawn away from the cursor line and are the source on it", async ({ page }) => {
+  await signedIn(page, { comment_draft: "- one\n- [ ] task\n> said\n```ts\nconst a = 1;\n```\n\nend" });
+  await openComposer(page);
+  const line = (n: number) => lines(page).nth(n);
+  // The cursor is at the end: every list and quote line is drawn without its mark.
+  await expect(box(page).locator(".md-bullet")).toHaveCount(1);
+  await expect(line(0)).toHaveText("one", { useInnerText: true });
+  await expect(line(1)).toHaveText("task", { useInnerText: true });
+  await expect(box(page).locator(".md-task-box")).toHaveCount(1);
+  await expect(line(2)).toHaveText("said", { useInnerText: true });
+  await expect(box(page).locator(".md-quote")).toHaveCount(1);
+  // The fence stays, dimmed.
+  await expect(line(3)).toHaveText("```ts", { useInnerText: true });
+  const muted = await tokenRgb(page, "--text-muted");
+  await expect(line(3).locator(".md-fence").first()).toHaveCSS("color", muted);
+  await snap(page, "test-results/markdown-editor-marks.png");
+
+  // On the cursor line the source comes back.
+  for (let i = 0; i < 7; i++) await page.keyboard.press("ArrowUp");
+  await expect(line(0)).toHaveText("- one", { useInnerText: true });
+  await expect(box(page).locator(".md-bullet")).toHaveCount(0);
+  await page.keyboard.press("ArrowDown");
+  await expect(line(1)).toHaveText("- [ ] task", { useInnerText: true });
+  await page.keyboard.press("ArrowDown");
+  await expect(line(2)).toHaveText("> said", { useInnerText: true });
 });
