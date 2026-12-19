@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { commentView, issueView, mockIpc } from "./tauri-mock.ts";
+import { commentView, issueView, mockIpc, tokenRgb } from "./tauri-mock.ts";
 
 // Every GitHub body is rich text (`<RichText>`): the PR description, comments and reviews, the
 // issue's comments, and release notes. The fixture is a real bot comment: HTML comments, a
@@ -273,6 +273,23 @@ test("the read view draws code, disclosures, tables, task lists, quotes, heading
   await expect(body.locator("hr")).toHaveCount(1);
   await expect(body.locator("img")).toHaveCSS("max-width", "100%");
   await page.screenshot({ path: test.info().outputPath("read-view.png") });
+});
+
+test("code is a layer above the prose: the prose a step quieter, code in the brightest text on a fill", async ({ page }) => {
+  await signedIn(page, { issues: [{ ...issueView(1), body: "# Heading\n\nRun `cargo test` with **care**.\n\n```\nnpm test\n```" }] });
+  await page.goto("/");
+  await expect(page.getByRole("listbox", { name: "Issues" }).locator('[role="option"][aria-selected="true"]')).toBeVisible();
+  await page.keyboard.press("Enter");
+  const body = page.getByRole("region", { name: "Issue kuxyy/pard#1" }).getByLabel("Description");
+  const [prose, primary, fill] = [await tokenRgb(page, "--text-prose"), await tokenRgb(page, "--text-primary"), await tokenRgb(page, "--bg-active")];
+  expect(prose).not.toBe(primary);
+  await expect(body.locator("p").first()).toHaveCSS("color", prose);
+  await expect(body.locator("h1")).toHaveCSS("color", primary);
+  await expect(body.locator("strong")).toHaveCSS("color", primary);
+  for (const code of [body.locator("p code"), body.locator("pre.code-block")]) {
+    await expect(code).toHaveCSS("color", primary);
+    await expect(code).toHaveCSS("background-color", fill);
+  }
 });
 
 const FLUSH_BODY = "Intro line before the disclosure.\n\n<details>\n<summary>Agent notes</summary>\n\nInside the disclosure.\n</details>";

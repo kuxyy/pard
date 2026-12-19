@@ -24,6 +24,7 @@ export const COLOR_TOKENS = [
   "bg/selected-rest",
   "text/primary",
   "text/secondary",
+  "text/prose",
   "text/muted",
   "text/faint",
   "text/nav",

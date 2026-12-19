@@ -30,8 +30,14 @@ export const MUTED_BACKGROUNDS = [
   "bg/hover-menu",
 ] as const satisfies readonly ColorToken[];
 
-/** The surfaces a code block sits on: the app, the panel, a comment's card and the inside of a <details>. */
-export const SYNTAX_BACKGROUNDS = ["bg/app", "bg/panel", "bg/elevated", "bg/hover"] as const satisfies readonly ColorToken[];
+/** The surfaces a code block sits on: the app, the panel, a comment's card, the inside of a <details> and its own fill. */
+export const SYNTAX_BACKGROUNDS = ["bg/app", "bg/panel", "bg/elevated", "bg/hover", "bg/active"] as const satisfies readonly ColorToken[];
+
+/**
+ * The surfaces rich text sits on: the app, the panel, a comment's card and the inside of a <details>.
+ * `text/prose` is its body text, a step quieter than `text/secondary` so code (in `text/primary`) stands out.
+ */
+export const PROSE_BACKGROUNDS = ["bg/app", "bg/panel", "bg/elevated", "bg/hover"] as const satisfies readonly ColorToken[];
 export const SYNTAX_FOREGROUNDS = [
   "syntax/keyword",
   "syntax/string",
@@ -48,6 +54,7 @@ export const REQUIRED_PAIRS: readonly Pair[] = [
   { fg: "text/secondary", bg: "bg/elevated", min: 4.5, use: "supporting text in menus" },
   { fg: "text/primary", bg: "bg/menu", min: 4.5, use: "menu item" },
   { fg: "text/secondary", bg: "bg/menu", min: 4.5, use: "supporting text in a menu" },
+  ...PROSE_BACKGROUNDS.map((bg): Pair => ({ fg: "text/prose", bg, min: 4.5, use: "rich text body" })),
   ...MUTED_BACKGROUNDS.map((bg): Pair => ({ fg: "text/muted", bg, min: 4.5, use: "quiet text" })),
   { fg: "text/primary", bg: "bg/active", min: 4.5, use: "hovered or current sidebar item" },
   { fg: "text/nav", bg: "bg/app", min: 4.5, use: "sidebar text at rest" },

@@ -7,7 +7,7 @@
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  color: var(--text-primary);
+  color: var(--text-prose);
 }
 
 /* A field of its own: an issue's description, release notes. */
@@ -109,6 +109,13 @@
   letter-spacing: var(--type-h3-tracking);
 }
 
+.md-editor .md-h1,
+.md-editor .md-h2,
+.md-editor .md-h3,
+.md-editor .md-strong {
+  color: var(--text-primary);
+}
+
 .md-editor .md-strong {
   font-weight: var(--weight-semibold);
 }
@@ -129,27 +136,25 @@
 .md-editor .md-code {
   padding: 1px 4px;
   border-radius: var(--radius-key);
-  background: var(--bg-panel);
+  background: var(--bg-active);
+  color: var(--text-primary);
 }
 
-/* A fenced block: one surface across its lines, the panel color to stand off the field and the comment's card (as the read view does). */
+/* A fenced block: one filled surface across its lines, as the read view draws it. */
 .md-editor .md-codeblock {
   padding: 0 14px;
-  border-right: 1px solid var(--border-subtle);
-  border-left: 1px solid var(--border-subtle);
-  background: var(--bg-panel);
+  background: var(--bg-active);
+  color: var(--text-primary);
   font-size: var(--type-ui-multiline-size);
   line-height: var(--type-ui-multiline-line);
 }
 
 .md-editor .md-codeblock-first {
-  border-top: 1px solid var(--border-subtle);
   border-top-left-radius: var(--radius-code);
   border-top-right-radius: var(--radius-code);
 }
 
 .md-editor .md-codeblock-last {
-  border-bottom: 1px solid var(--border-subtle);
   border-bottom-left-radius: var(--radius-code);
   border-bottom-right-radius: var(--radius-code);
 }
@@ -157,7 +162,7 @@
 .md-editor .md-quote {
   padding-left: 12px;
   border-left: 2px solid var(--border-strong);
-  color: var(--text-secondary);
+  color: var(--text-muted);
 }
 
 /* A list item's wrapped lines hang under its text. */

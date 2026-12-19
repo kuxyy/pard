@@ -163,6 +163,20 @@ test("clicking the description edits it in place; one word edited sends only tha
   expect((await calls(page, "edit_issue")).map((c) => c.args)).toEqual([{ issueId: "I_1", title: null, body: "Alpha **beta** gamma delta!" }]);
 });
 
+test("the editor draws code as the read view does: prose quieter, code bright on a fill", async ({ page }) => {
+  await signedIn(page, { snapshot: { ...SNAPSHOT, issues: [{ ...SNAPSHOT.issues[0], body: "Run `cargo test` now\n\nLast line" }, SNAPSHOT.issues[1]] } });
+  await page.goto("/");
+  await page.locator('[role="option"][data-key="kuxyy/pard#1"]').click();
+  await page.keyboard.press("Enter");
+  await detail(page).getByLabel("Description").getByText("Last line").click();
+  const body = detail(page).getByRole("textbox", { name: "Description" });
+  await expect(body).toBeFocused();
+  const code = body.locator(".md-code").first();
+  await expect(code).toHaveCSS("color", await tokenRgb(page, "--text-primary"));
+  await expect(code).toHaveCSS("background-color", await tokenRgb(page, "--bg-active"));
+  await expect(body.locator(".cm-line").last()).toHaveCSS("color", await tokenRgb(page, "--text-prose"));
+});
+
 test("a link in the description still opens as a link: clicking it does not start an edit", async ({ page }) => {
   await signedIn(page);
   await page.goto("/");

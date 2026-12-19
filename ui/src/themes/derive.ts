@@ -13,6 +13,8 @@
 //                  to bg/selected under the pointer
 //   bg/hover-menu  bg/hover
 //   border/subtle  halfway from bg/panel to border/default
+//   text/prose     halfway from text/secondary to text/muted, and where that reads under 4.5:1 on a
+//                  surface rich text sits on (PROSE_BACKGROUNDS) the nearest lightness that does
 //   text/faint     text/muted, a quarter of the way to bg/app (decoration, never text to read)
 //   text/nav       text/muted, 16% of the way to bg/app, and where that reads under 4.5:1 on bg/app the
 //                  nearest lightness that does; never stronger than text/muted (the sidebar's resting text)
@@ -23,7 +25,7 @@
 //                  hue moved in lightness until 4.5:1 on every surface code sits on (SYNTAX_BACKGROUNDS);
 //                  syntax/comment is text/muted, moved the same way
 
-import { MUTED_BACKGROUNDS, SYNTAX_BACKGROUNDS, contrast, isValidHex } from "./contrast.ts";
+import { MUTED_BACKGROUNDS, PROSE_BACKGROUNDS, SYNTAX_BACKGROUNDS, contrast, isValidHex } from "./contrast.ts";
 import { hexToLch, lchToHex, mixHex, nearestLightness, type Lch } from "./color-space.ts";
 import type { ColorToken, ThemeFile } from "./tokens.ts";
 
@@ -46,6 +48,11 @@ export function navText(muted: string, app: string): string {
   const mixed = mixHex(muted, app, 0.16);
   const nav = contrast(mixed, app) >= 4.5 ? mixed : readableText(hexToLch(mixed), [app]);
   return contrast(nav, app) > contrast(muted, app) ? muted : nav;
+}
+
+/** Rich text's body: halfway from `secondary` to `muted`, moved in lightness until it reads on `backgrounds`. */
+export function proseText(secondary: string, muted: string, backgrounds: readonly string[]): string {
+  return readableText(hexToLch(mixHex(secondary, muted, 0.5)), backgrounds);
 }
 
 /** The hue (and a starting lightness and chroma) of each token of code, as LCH. */
@@ -76,6 +83,10 @@ const DERIVATIONS = {
   "bg/selected-rest": { from: ["bg/panel", "bg/selected"], to: ([panel, selected]) => mixHex(panel as string, selected as string, 0.5) },
   "bg/hover-menu": { from: ["bg/hover"], to: ([hover]) => hover as string },
   "border/subtle": { from: ["bg/panel", "border/default"], to: ([panel, border]) => mixHex(panel as string, border as string, 0.5) },
+  "text/prose": {
+    from: ["text/secondary", "text/muted", ...PROSE_BACKGROUNDS],
+    to: ([secondary, muted, ...backgrounds]) => proseText(secondary as string, muted as string, backgrounds as string[]),
+  },
   "text/faint": { from: ["text/muted", "bg/app"], to: ([muted, app]) => mixHex(muted as string, app as string, 0.25) },
   "text/nav": { from: ["text/muted", "bg/app"], to: ([muted, app]) => navText(muted as string, app as string) },
   "text/link": { from: ["accent", "bg/app", "bg/panel"], to: ([accent, app, panel]) => readableText(hexToLch(accent as string), [app as string, panel as string]) },
@@ -105,7 +116,8 @@ function addMissing(colors: Record<string, string>, kind: Kind): Upgrade {
   const derived = new Set<ColorToken>();
   for (const [token, rule] of Object.entries(DERIVATIONS) as [ColorToken, Derivation][]) {
     if (Object.prototype.hasOwnProperty.call(colors, token)) continue;
-    const sources = rule.from.map((source) => colors[source]);
+    // A rule may read a token derived before it (syntax/* reads bg/active).
+    const sources = rule.from.map((source) => result[source]);
     if (!sources.every(isValidHex)) continue;
     result[token] = rule.to(sources as string[], kind);
     derived.add(token);

@@ -1109,12 +1109,6 @@ input.checkbox:focus-visible {
   margin-bottom: 0;
 }
 
-/* Code inside a comment's card takes the panel color, to stand off the card. */
-.comment .markdown pre,
-.comment .markdown :not(pre) > code {
-  background: var(--bg-panel);
-}
-
 /* The viewer's own comments: Edit and Delete at the end of the head, quiet until hovered. */
 .comment-actions {
   display: inline-flex;
@@ -1241,9 +1235,13 @@ input.checkbox:focus-visible {
   margin-left: 0;
 }
 
-/* Rendered Markdown, in the reading style (docs/design.md › Typography). */
+/*
+ * Rendered Markdown, in the reading style (docs/design.md › Typography). Body text is `text/prose`,
+ * a step quieter; headings, bold and code take `text/primary`, so what matters reads at a glance.
+ */
 .markdown {
   max-width: 760px;
+  color: var(--text-prose);
   font-size: var(--type-body-size);
   line-height: var(--type-body-line);
   font-weight: var(--type-body-weight);
@@ -1269,6 +1267,12 @@ input.checkbox:focus-visible {
 .markdown h3,
 .markdown h4 {
   margin: 24px 0 8px;
+  color: var(--text-primary);
+}
+
+.markdown strong,
+.markdown b {
+  color: var(--text-primary);
 }
 
 .markdown h1 {
@@ -1316,10 +1320,12 @@ input.checkbox:focus-visible {
   color: var(--text-link);
 }
 
+/* Code is a filled chip in the brightest text: a layer above the prose on every surface. */
 .markdown code {
   padding: 1px 4px;
   border-radius: var(--radius-key);
-  background: var(--bg-elevated);
+  background: var(--bg-active);
+  color: var(--text-primary);
   /* eslint-disable-next-line pard/mono-only-for-code -- Markdown code is code, and takes no class */
   font-family: var(--font-mono);
   /* eslint-disable-next-line pard/no-literal-type -- code scales with the text around it */
@@ -1330,9 +1336,9 @@ input.checkbox:focus-visible {
   max-width: 100%;
   overflow-x: auto;
   padding: 12px 14px;
-  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-code);
-  background: var(--bg-elevated);
+  background: var(--bg-active);
+  color: var(--text-primary);
   font-size: var(--type-ui-multiline-size);
   line-height: var(--type-ui-multiline-line);
 }
@@ -1346,7 +1352,7 @@ input.checkbox:focus-visible {
 .markdown blockquote {
   padding-left: 12px;
   border-left: 2px solid var(--border-strong);
-  color: var(--text-secondary);
+  color: var(--text-muted);
 }
 
 .markdown table {

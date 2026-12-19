@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 
 import { BUILT_IN_THEMES, COLOR_TOKENS, SHADOW_TOKENS, SHADOWS, applyTheme, cssVar, type ThemeFile } from "./tokens.ts";
-import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, MUTED_BACKGROUNDS, contrast, validateTheme } from "./contrast.ts";
+import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, MUTED_BACKGROUNDS, PROSE_BACKGROUNDS, contrast, validateTheme } from "./contrast.ts";
 import { DERIVED_TOKENS, deriveMissingTokens } from "./derive.ts";
 import { applyAppearance, applyLiveThemePreview } from "./appearance.ts";
 
@@ -119,6 +119,18 @@ for (const theme of BUILT_IN_THEMES) {
       }
     }
     assert.deepEqual(failures, []);
+  });
+}
+
+// Rich text (docs/design.md › Code in rich text): the prose is a step quieter than code, which is
+// text/primary, on every surface rich text sits on.
+for (const theme of BUILT_IN_THEMES) {
+  test(`${theme.name} draws prose quieter than code and headings`, () => {
+    for (const bg of PROSE_BACKGROUNDS) {
+      const on = (token: string) => contrast(theme.colors[token] ?? "", theme.colors[bg] ?? "");
+      assert.ok(on("text/prose") < on("text/primary"), `${theme.name}: text/prose on ${bg} must be quieter than text/primary`);
+      assert.ok(on("text/prose") <= on("text/secondary"), `${theme.name}: text/prose on ${bg} must not be louder than text/secondary`);
+    }
   });
 }
 
