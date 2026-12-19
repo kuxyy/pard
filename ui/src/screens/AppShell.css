@@ -710,3 +710,12 @@
   align-items: center;
   gap: 2px;
 }
+
+/* A newer pard is out: one quiet control at the end of the sidebar footer. */
+.update-button {
+  height: var(--size-control);
+}
+
+.update-button.failed {
+  color: var(--danger);
+}

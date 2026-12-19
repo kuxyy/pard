@@ -18,6 +18,7 @@ mod prs;
 mod releases;
 mod saved_views;
 mod sync_loop;
+mod update;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1277,6 +1278,8 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             system_fonts,
             edit_issue,
             set_issue_state,
+            update::check_update,
+            update::apply_update,
             planning::set_issue_planning,
             planning_copy::copyable_projects,
             planning_copy::preview_planning_copy,
@@ -1378,6 +1381,8 @@ pub fn run() -> Result<(), tauri::Error> {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::Updates::default())
         .invoke_handler(ipc.invoke_handler())
         .on_window_event(|window, event| {
             if let WindowEvent::Focused(focused) = event {

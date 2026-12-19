@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "pard",
-  "version": "0.1.0",
   "identifier": "io.github.kuxyy.pard",
   "build": {
     "beforeDevCommand": {
@@ -39,6 +38,23 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true,
+    "macOS": {
+      "signingIdentity": "-"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkyRTUyMkIzRTYyQUExQzQKUldURW9Tcm1zeUxsa2pBVlFpM2lrWTVvbGRPQUhLWldDOVNhZFl4Mm4zSzF2VWkrN2ZtRUR3a0gK",
+      "endpoints": [
+        "https://github.com/kuxyy/pard/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

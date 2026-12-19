@@ -66,6 +66,7 @@ import { ReadProgressButton, SyncInfoButton } from "./SidebarFooter.tsx";
 import { plural, syncInfoLines } from "./sync-info.ts";
 import { syncNow } from "./SyncNowButton.tsx";
 import { Tooltip, type TooltipLine } from "./Tooltip.tsx";
+import { UpdateButton } from "./UpdateButton.tsx";
 
 interface Props {
   current: NavPage;
@@ -544,6 +545,8 @@ export function AppShell({
               failures={feed.last?.failures ?? NO_FAILURES}
             />
             <ReadProgressButton reads={feed.initial} />
+            <span className="spacer" />
+            <UpdateButton />
           </div>
         </div>
         <ContextMenu request={ctxMenu} onClose={closeCtxMenu} />

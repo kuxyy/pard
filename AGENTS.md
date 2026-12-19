@@ -108,4 +108,6 @@ Which font the real engine paints (WebKit2GTK, the Tauri window on Linux; never 
 
 Open the app: `npx --prefix ui tauri dev` (starts the UI dev server and the window).
 
+Release: only on the owner's request. The steps are at the top of `.github/workflows/release.yml`. Never commit the updater's private key.
+
 CI (`.github/workflows/ci.yml`) runs only on pull requests into `main`. It runs the Rust checks on Windows, macOS and Linux, fails if the committed bindings differ from the generated ones, and runs the UI checks.
