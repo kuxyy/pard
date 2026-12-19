@@ -105,6 +105,11 @@ const DERIVATIONS = {
 
 export const DERIVED_TOKENS = Object.keys(DERIVATIONS) as ColorToken[];
 
+/** Each derived token's sources, in derivation order: a rule may read only tokens derived before it. */
+export const DERIVATION_SOURCES: ReadonlyArray<readonly [ColorToken, readonly ColorToken[]]> = (
+  Object.entries(DERIVATIONS) as [ColorToken, Derivation][]
+).map(([token, rule]) => [token, rule.from]);
+
 interface Upgrade {
   colors: Record<string, string>;
   /** The tokens whose value comes from here, not from the theme. */

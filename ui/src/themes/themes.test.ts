@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from "node:fs";
 
 import { BUILT_IN_THEMES, COLOR_TOKENS, SHADOW_TOKENS, SHADOWS, applyTheme, cssVar, type ThemeFile } from "./tokens.ts";
 import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, MUTED_BACKGROUNDS, PROSE_BACKGROUNDS, contrast, validateTheme } from "./contrast.ts";
-import { DERIVED_TOKENS, deriveMissingTokens } from "./derive.ts";
+import { DERIVATION_SOURCES, DERIVED_TOKENS, deriveMissingTokens } from "./derive.ts";
 import { applyAppearance, applyLiveThemePreview } from "./appearance.ts";
 
 /** The CSS variables `apply` sets. */
@@ -164,6 +164,19 @@ test("a derived text/prose moves to AA where the plain mix would fall short", ()
   delete (colors as Record<string, string>)["text/prose"];
   const { colors: derived } = deriveMissingTokens(colors, "dark");
   for (const bg of PROSE_BACKGROUNDS) assert.ok(contrast(derived["text/prose"] ?? "", derived[bg] ?? "") >= 4.5, bg);
+});
+
+// derive.ts reads a rule's sources from what it has derived so far (syntax/* reads bg/active), so a
+// rule that reads a derived token must come after that token's own rule.
+test("a derivation reads only tokens derived before it", () => {
+  const seen = new Set<string>();
+  const derived = new Set<string>(DERIVED_TOKENS);
+  for (const [token, sources] of DERIVATION_SOURCES) {
+    for (const source of sources) {
+      assert.ok(!derived.has(source) || seen.has(source), `${token} reads ${source}: move ${source}'s rule above ${token}'s in derive.ts`);
+    }
+    seen.add(token);
+  }
 });
 
 /** The tokens derive.ts adds are written into the hand-made files by its rule, not by taste. */

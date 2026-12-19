@@ -12,7 +12,7 @@ Milestones 1 to 4 and 6 are done. Milestones 5, 7 to 10 and 12 are implemented a
 
 ## In progress
 
-`kuxyy/code-luminosity` (not pushed): code in rich text sits a layer above quieter prose (`text/prose`), and every raised layer has depth ("Soft" shadows: a light top edge in dark themes, new `shadow/control` and `shadow/primary`). Waits for the owner's look in `tauri dev`.
+`kuxyy/code-luminosity` (not pushed) gathers the owner's polish round of 2026-12-18: code in rich text above quieter prose (`text/prose`), depth from shadows (`shadow/control`, `shadow/primary`), quieter footer hints, Linux scroll pacing (from `kuxyy/scroll-feel`), narrow-window layouts and one view switch with Timeline and Split, Inbox select all and Shift ranges, issue-row pills like Linear's (PR number, Project, tooltips), and the Actions filter menu and bulk runs. An audit of the branch is being fixed on `kuxyy/audit-fixes-ui` and `kuxyy/audit-fixes-scroll`; then the owner looks in `tauri dev` and a PR opens.
 
 Before it: Nothing open. `kuxyy/app-polish-and-speed` merged: rich text for every GitHub body (`<RichText>`), one Markdown editor with live preview edited in place (CodeMirror 6, ADR-0007 amended), editing a pull request's title and description from pard, only the bundled fonts paint, detail pages hold up in narrow windows, a calmer sidebar hover, and details that open from memory (ADR-0004, ADR-0006, ADR-0008 amended).
 
