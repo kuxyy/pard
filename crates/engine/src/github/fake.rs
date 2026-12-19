@@ -1377,6 +1377,31 @@ impl Github for FakeGithub {
         })
     }
 
+    fn delete_issue(&self, issue_id: String) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            let (usage, lost) = state.begin_comment_write("delete_issue")?;
+            let repo = state
+                .repos
+                .values_mut()
+                .find(|r| r.issues.values().any(|i| i.node_id == issue_id))
+                .ok_or_else(|| GithubError::NotFound(issue_id.clone()))?;
+            let number = repo
+                .issues
+                .iter()
+                .find(|(_, i)| i.node_id == issue_id)
+                .map(|(n, _)| *n)
+                .ok_or_else(|| GithubError::NotFound(issue_id.clone()))?;
+            repo.issues.remove(&number);
+            repo.links.remove(&issue_id);
+            repo.comments.retain(|_, c| c.issue_number != number);
+            if lost {
+                return Err(GithubError::NoAnswer("timed out".into()));
+            }
+            Ok(Metered { value: (), usage })
+        })
+    }
+
     fn list_comments_of_issue(
         &self,
         query: IssueCommentsQuery,

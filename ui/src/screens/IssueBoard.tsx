@@ -55,7 +55,6 @@ interface BoardProps {
   onFocus: (key: string) => void;
   onToggle: (key: string, shift: boolean) => void;
   onRangeSelect: (key: string) => void;
-  onOpen: (key: string) => void;
   /** The pull requests that close each issue, by its node id, and opening one from its chip. */
   linkedPrs: ReadonlyMap<string, readonly LinkedPr[]>;
   onOpenPr: ((key: string, checks: boolean) => void) | undefined;
@@ -89,7 +88,6 @@ export function IssueBoard({
   onFocus,
   onToggle,
   onRangeSelect,
-  onOpen,
   linkedPrs,
   onOpenPr,
   onMenu,
@@ -162,7 +160,6 @@ export function IssueBoard({
             onFocus={onFocus}
             onToggle={onToggle}
             onRangeSelect={onRangeSelect}
-            onOpen={onOpen}
             linkedPrs={linkedPrs}
             onOpenPr={onOpenPr}
             onMenu={onMenu}
@@ -216,7 +213,6 @@ interface ColumnViewProps {
   onFocus: (key: string) => void;
   onToggle: (key: string, shift: boolean) => void;
   onRangeSelect: (key: string) => void;
-  onOpen: (key: string) => void;
   linkedPrs: ReadonlyMap<string, readonly LinkedPr[]>;
   onOpenPr: ((key: string, checks: boolean) => void) | undefined;
   onMenu: (key: string, pointer: { x: number; y: number }) => void;
@@ -240,7 +236,6 @@ function BoardColumnView({
   onFocus,
   onToggle,
   onRangeSelect,
-  onOpen,
   linkedPrs,
   onOpenPr,
   onMenu,
@@ -352,7 +347,6 @@ function BoardColumnView({
                 onFocus={() => onFocus(item.key)}
                 onToggle={(shift) => onToggle(item.key, shift)}
                 onRangeSelect={() => onRangeSelect(item.key)}
-                onOpen={() => onOpen(item.key)}
                 prs={linkedPrs.get(item.issue.node_id) ?? NO_PRS}
                 onOpenPr={onOpenPr}
                 onMenu={(pointer) => onMenu(item.key, pointer)}
@@ -382,7 +376,6 @@ interface CardProps {
   onFocus: () => void;
   onToggle: (shift: boolean) => void;
   onRangeSelect: () => void;
-  onOpen: () => void;
   prs: readonly LinkedPr[];
   onOpenPr: ((key: string, checks: boolean) => void) | undefined;
   onMenu: (pointer: { x: number; y: number }) => void;
@@ -405,7 +398,6 @@ function BoardCard({
   onFocus,
   onToggle,
   onRangeSelect,
-  onOpen,
   prs,
   onOpenPr,
   onMenu,
@@ -449,9 +441,6 @@ function BoardCard({
             } else {
               onFocus();
             }
-          }}
-          onDoubleClick={(e) => {
-            if (!(e.target instanceof Element && e.target.closest(".board-card-check"))) onOpen();
           }}
           onContextMenu={(e) => {
             e.preventDefault();

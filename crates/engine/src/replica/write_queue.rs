@@ -59,6 +59,11 @@ pub(crate) enum Response {
     CommentDeleted {
         deleted_comment: String,
     },
+    /// GitHub answers an issue's delete with nothing: the issue leaves the cache, with its
+    /// comments and links.
+    IssueDeleted {
+        deleted_issue: String,
+    },
     /// `PATCH /notifications/threads/{id}` answered `205 Reset Content` (empty body).
     ThreadMarkedRead {
         marked_thread_id: String,
@@ -127,6 +132,7 @@ impl Response {
             Response::CommentPosted { comment, .. } => &comment.node_id,
             Response::CommentEdited { edited_comment } => &edited_comment.node_id,
             Response::CommentDeleted { deleted_comment } => deleted_comment,
+            Response::IssueDeleted { deleted_issue } => deleted_issue,
             Response::ThreadMarkedRead {
                 marked_thread_id, ..
             } => marked_thread_id,
@@ -167,6 +173,7 @@ impl Response {
             Response::ReleaseUpdated { updated_release } => &updated_release.updated_at,
             Response::PrCommentDeleted { .. }
             | Response::CommentDeleted { .. }
+            | Response::IssueDeleted { .. }
             | Response::PrBranchDeleted { .. }
             | Response::PrCheckRetried { .. }
             | Response::PrReviewerRequested { .. } => "",
@@ -197,6 +204,9 @@ impl Response {
             }
             Response::CommentDeleted { deleted_comment } => {
                 changed.comments.push(deleted_comment.clone());
+            }
+            Response::IssueDeleted { deleted_issue } => {
+                changed.issues.push(deleted_issue.clone());
             }
             Response::ThreadMarkedRead {
                 marked_thread_id, ..
@@ -843,6 +853,7 @@ pub(crate) fn apply_response(cache: &Writer, response: Response) -> Result<bool,
         Response::CommentDeleted { deleted_comment } => {
             super::delete_comment(cache, deleted_comment)?
         }
+        Response::IssueDeleted { deleted_issue } => super::delete_issue(cache, deleted_issue)?,
         Response::ThreadMarkedRead {
             marked_thread_id,
             observed_revision,

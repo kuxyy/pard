@@ -1919,6 +1919,16 @@ impl Github for RealGithub {
         })
     }
 
+    fn delete_issue(&self, issue_id: String) -> BoxFuture<'_, Result<Metered<()>, GithubError>> {
+        Box::pin(async move {
+            let (query, variables) = comment_writes::delete_issue_request(&issue_id);
+            let answer = self.graphql_write(&query, variables).await?;
+            comment_writes::read_write(&answer, &issue_id, |body| {
+                comment_writes::parse_deleted(body, &issue_id)
+            })
+        })
+    }
+
     fn list_comments_of_issue(
         &self,
         query: IssueCommentsQuery,

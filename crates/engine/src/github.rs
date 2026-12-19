@@ -689,6 +689,10 @@ pub trait Github: Send + Sync {
     fn delete_comment(&self, comment_id: String)
     -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
 
+    /// Deletes an issue for good (`deleteIssue`); GitHub answers nothing more. Only a
+    /// repository admin may. `NotFound` when it is gone already. [`MUTATION_POINTS`].
+    fn delete_issue(&self, issue_id: String) -> BoxFuture<'_, Result<Metered<()>, GithubError>>;
+
     /// One issue's comments since a time. 1 REST request.
     fn list_comments_of_issue(
         &self,

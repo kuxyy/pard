@@ -145,3 +145,30 @@ function withIssue(store: Store, issueId: string, change: (issue: Issue) => Issu
   issues.set(issueId, { ...change(issue), write: { state: "Pending" } });
   return { ...store, issues };
 }
+
+/** The issues of `keys` that can be deleted: those GitHub has (a new one has no number yet). */
+export function deletableIssues(store: Store, keys: readonly string[]): Issue[] {
+  return keys.flatMap((key) => {
+    const issue = issueByKey(store, key);
+    return issue === undefined || isNew(issue) || issue.number === 0 ? [] : [issue];
+  });
+}
+
+/**
+ * The store once the issues are deleted: they leave every list at once, before the engine
+ * answers (ADR-0005 point 1). A refusal brings them back with the engine's next answer.
+ */
+export function withoutIssues(store: Store, issueIds: readonly string[]): Store {
+  if (!issueIds.some((id) => store.issues.has(id))) return store;
+  const issues = new Map(store.issues);
+  for (const id of issueIds) issues.delete(id);
+  return { ...store, issues };
+}
+
+/** What the delete dialog asks. */
+export function deleteQuestion(issues: readonly Pick<Issue, "repo" | "number">[]): string {
+  const [only] = issues;
+  return issues.length === 1 && only !== undefined
+    ? `Delete ${only.repo}#${only.number}?`
+    : `Delete ${issues.length} issues?`;
+}

@@ -517,6 +517,9 @@ impl Engine {
             Action::SetIssueState { issue_id, state } => {
                 send::propose_state(&self.storage, &issue_id, state)
             }
+            Action::DeleteIssue { issue_id } => {
+                send::issue_delete::propose(&self.storage, &issue_id)
+            }
             Action::SetIssuePlanning { issue_ids, change } => {
                 send::planning::propose(&self.storage, issue_ids, change)
             }
@@ -1417,7 +1420,8 @@ impl Engine {
     }
 
     /// Adds to `issues` what the queue adds (ADR-0008 decision 2): issues created in pard and
-    /// not confirmed, then applies the pending title, body and state changes.
+    /// not confirmed, then applies the pending title, body and state changes, and leaves out
+    /// the issues being deleted.
     fn overlay_issues(
         issues: &mut Vec<model::Issue>,
         pending: &[(replica::write_queue::Entry, send::Mutation)],
@@ -1433,6 +1437,7 @@ impl Engine {
                 .filter(|issue| sources.repos.contains(&issue.repo) && wanted(&issue.node_id)),
         );
         replica::overlay::apply_issues(issues, pending);
+        replica::overlay::hide_deleted(issues, pending);
     }
 
     /// Serves what clicks asked for: PR details (every collection in one query) and the Actions

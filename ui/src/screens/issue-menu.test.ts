@@ -28,6 +28,7 @@ function build(keys: string[]) {
     explain: (field) => asked.push(["explain", field]),
     openOnGithub: (urls) => asked.push(["open", urls]),
     copy: (text) => asked.push(["copy", text]),
+    remove: () => asked.push(["delete"]),
   };
   const items = issueMenu(store(), keys, actions).filter(isItem);
   const find = (label: string): MenuItem => {
@@ -152,4 +153,14 @@ test(`past ${OPEN_LIMIT} issues, Open on GitHub is disabled and says why; copyin
   assert.equal(open.disabled, true);
   assert.equal(open.reason, "Up to 10 at a time");
   assert.equal(find("Copy links").disabled, false);
+});
+
+test("Delete asks to delete the issue, or every issue of the selection, by the Delete key", () => {
+  const one = build(["kuxyy/pard#1"]);
+  const item = one.find("Delete issue");
+  assert.equal(item.shortcut, "list.discard");
+  item.run?.();
+  assert.deepEqual(one.asked, [["delete"]]);
+  assert.equal(build(["kuxyy/pard#1", "kuxyy/other#3"]).find("Delete 2 issues").disabled, false);
+  assert.equal(build(["kuxyy/pard#new-4"]).find("Delete issue").disabled, true, "not on GitHub yet");
 });

@@ -18,6 +18,7 @@ import type { PriorityIconsView } from "../ipc/bindings.ts";
 import {
   ambiguousRepos,
   buildRows,
+  clickOpens,
   facets,
   filterIssues,
   focusIndex,
@@ -184,8 +185,13 @@ interface Props {
    * new-issue form again. `next` is where the focus goes if it leaves the list.
    */
   onReopen: (key: string, next: string | null) => void;
-  /** `Delete` on the focused or open issue: discards it if it is a new one GitHub refused. */
+  /**
+   * `Delete` on the focused or open issue: discards it if it is a new one GitHub refused, else
+   * asks to delete it on GitHub.
+   */
   onDiscard: (key: string, next: string | null) => void;
+  /** `Delete` on the selection, or Delete in an issue's menu: asks to delete them on GitHub. */
+  onDelete: (keys: readonly string[], next: string | null) => void;
   /** While an editor or the new-issue form has the keys, the list and the detail have none. */
   keysOff: boolean;
   /** An issue to focus, such as one just created; a new value moves the focus to it. */
@@ -267,6 +273,7 @@ export function IssueList({
   palette, onOpenPalette, onClosePalette, onOpenSources, onGoToReleases, onSignOut,
   onReopen,
   onDiscard,
+  onDelete,
   keysOff,
   reveal,
   empty,
@@ -395,6 +402,19 @@ export function IssueList({
   const active = focusIndex(rows, focused);
   const activeRow = rows[active];
   const activeKey = activeRow?.kind === "issue" ? activeRow.item.key : null;
+  // The first click on a row picks it; a click on the row it picked opens it, so a double
+  // click opens it too, once.
+  const lastClicked = useRef<string | null>(null);
+  const clickRow = (key: string, focusView: () => void) => {
+    if (clickOpens(lastClicked.current, key, activeKey)) {
+      onOpen(key);
+      swallowRestOfDoubleClick();
+      return;
+    }
+    lastClicked.current = key;
+    setFocused(key);
+    focusView();
+  };
   // Tracks the latest focused key synchronously across rapid Shift+J/K keystrokes before re-render.
   const latestFocus = useRef<string | null>(activeKey);
   useLayoutEffect(() => {
@@ -579,10 +599,11 @@ export function IssueList({
           explain: (field) => onEditField(keys, field, element, scopeRepoList),
           openOnGithub: (urls) => urls.forEach((url) => void commands.openOnGithub(url).catch(failed)),
           copy: (text) => void commands.copyText(text).catch(failed),
+          remove: () => onDelete(keys, neighbour(rows, key)),
         }),
       });
     },
-    [selectedKeys, selectedSet, rows, isBoard, store, scopeRepoList, priorityIcons, onSetField, onEditField],
+    [selectedKeys, selectedSet, rows, isBoard, store, scopeRepoList, priorityIcons, onSetField, onEditField, onDelete],
   );
   const closeMenu = useCallback(() => {
     setMenu(null);
@@ -601,10 +622,10 @@ export function IssueList({
       if (open !== null) {
         const action = detailAction(e, isTyping(target));
         if (action === null) return;
-        // Enter and Delete are only taken on a new issue GitHub refused: elsewhere a focused
-        // button, link or <summary> keeps its own Enter.
+        // Enter is only taken on a new issue GitHub refused, and neither key on a focused
+        // button, link or <summary>, which keeps its own. Delete elsewhere asks to delete.
         const reopenOrDiscard = action === "reopen" || action === "discard";
-        if (reopenOrDiscard && (focusesControl(target) || !refusedNew(open))) return;
+        if (reopenOrDiscard && (focusesControl(target) || (action === "reopen" && !refusedNew(open)))) return;
         e.preventDefault();
         if (action === "back") {
           onClose();
@@ -731,7 +752,8 @@ export function IssueList({
           else onOpen(activeRow.item.key);
           break;
         case "discard":
-          if (activeKey !== null) onDiscard(activeKey, neighbour(rows, activeKey));
+          if (selectedKeys.length > 0) onDelete(selectedKeys, activeKey === null ? null : neighbour(rows, activeKey));
+          else if (activeKey !== null) onDiscard(activeKey, neighbour(rows, activeKey));
           break;
         case "edit":
           if (activeKey !== null) onEditIssue(activeKey);
@@ -792,6 +814,7 @@ export function IssueList({
     scopeRepoList,
     store,
     onOpen,
+    onDelete,
     onEditField,
     onEditLabels,
     onEditAssignees,
@@ -1040,10 +1063,7 @@ export function IssueList({
             empty={empty}
             now={now}
             priorityIcons={priorityIcons}
-            onFocus={(key) => {
-              setFocused(key);
-              boardRef.current?.focus();
-            }}
+            onFocus={(key) => clickRow(key, () => boardRef.current?.focus())}
             onToggle={(key, shift) => {
               setFocused(key);
               if (shift) selection.extend(key, activeKey);
@@ -1055,7 +1075,6 @@ export function IssueList({
               selection.extend(key, activeKey);
               boardRef.current?.focus();
             }}
-            onOpen={onOpen}
             linkedPrs={linkedPrs}
             onOpenPr={onOpenPr}
             onMenu={(key, pointer) => {
@@ -1138,10 +1157,7 @@ export function IssueList({
                     today={today}
                     now={now}
                     priorityIcons={priorityIcons}
-                    onFocus={() => {
-                      setFocused(row.item.key);
-                      scroller.current?.focus();
-                    }}
+                    onFocus={() => clickRow(row.item.key, () => scroller.current?.focus())}
                     onToggle={(shift) => {
                       setFocused(row.item.key);
                       if (shift) selection.extend(row.item.key, activeKey);
@@ -1153,7 +1169,6 @@ export function IssueList({
                       selection.extend(row.item.key, activeKey);
                       scroller.current?.focus();
                     }}
-                    onOpen={() => onOpen(row.item.key)}
                     onMenu={(pointer) => {
                       scroller.current?.focus();
                       openMenu(row.item.key, pointer);
@@ -1178,10 +1193,7 @@ export function IssueList({
                     disambiguateRepo={ambiguous.has(row.item.issue.repo)}
                     date={shortDate(row.item.issue.updated_at, now)}
                     priorityIcons={priorityIcons}
-                    onFocus={() => {
-                      setFocused(row.item.key);
-                      scroller.current?.focus();
-                    }}
+                    onFocus={() => clickRow(row.item.key, () => scroller.current?.focus())}
                     onToggle={(shift) => {
                       setFocused(row.item.key);
                       if (shift) selection.extend(row.item.key, activeKey);
@@ -1193,7 +1205,6 @@ export function IssueList({
                       selection.extend(row.item.key, activeKey);
                       scroller.current?.focus();
                     }}
-                    onOpen={() => onOpen(row.item.key)}
                     onMenu={(pointer) => {
                       scroller.current?.focus();
                       openMenu(row.item.key, pointer);
@@ -1316,10 +1327,33 @@ interface RowProps {
   onFocus: () => void;
   onToggle: (shift: boolean) => void;
   onRangeSelect: () => void;
-  onOpen: () => void;
   onMenu: (pointer: { x: number; y: number }) => void;
   /** A click on the priority or status marker: that field's menu, under the marker. */
   onEdit: (field: "Priority" | "Status", anchor: Element) => void;
+}
+
+/**
+ * After a click opened an issue, the rest of the same double click (its second press, which
+ * the browser counts with `detail` 2) would land in the detail just drawn and move the focus
+ * there: it is dropped. A new click, or a second later, ends the watch.
+ */
+function swallowRestOfDoubleClick() {
+  const swallow = (e: MouseEvent) => {
+    if (e.detail < 2) {
+      stop();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type === "dblclick") stop();
+  };
+  const types = ["mousedown", "mouseup", "click", "dblclick"] as const;
+  const timer = setTimeout(() => stop(), 1000);
+  function stop() {
+    for (const type of types) window.removeEventListener(type, swallow, true);
+    clearTimeout(timer);
+  }
+  for (const type of types) window.addEventListener(type, swallow, true);
 }
 
 function IssueRow({
@@ -1342,7 +1376,6 @@ function IssueRow({
   onFocus,
   onToggle,
   onRangeSelect,
-  onOpen,
   onMenu,
   onEdit,
 }: RowProps) {
@@ -1380,9 +1413,6 @@ function IssueRow({
             } else {
               onFocus();
             }
-          }}
-          onDoubleClick={(e) => {
-            if (!(e.target instanceof Element && e.target.closest(".row-check"))) onOpen();
           }}
           onContextMenu={(e) => {
             e.preventDefault();

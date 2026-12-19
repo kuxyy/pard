@@ -53,6 +53,11 @@ export const commands = {
 	/** Gets the update the last check found: installs it and restarts, or opens its release page. */
 	applyUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<null>("apply_update", undefined, options),
 	/**
+	 * Deletes an issue for good on GitHub. Like `edit_issue`: it leaves every list at once, and
+	 * a refusal (only a repository admin may delete an issue) brings it back with GitHub's reason.
+	 */
+	deleteIssue: (issueId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_issue", { issueId }, options),
+	/**
 	 * Changes one part of the planning of one or many issues at once. Fails, with nothing queued,
 	 * when a repository lacks the option, field or milestone named (the message names the
 	 * repository and what is missing). Never waits on GitHub: like `set_issue_state`.
@@ -1989,7 +1994,7 @@ export type ThemeGeneratorView = {
 export type UpdateHow = 
 /**  pard downloads it, checks its signature, replaces itself and restarts. */
 { kind: "Restart" } | 
-/**  pard cannot replace itself (a `.deb` install): the release page opens. */
+/**  pard cannot replace itself (a `.deb` install on Linux): the release page opens. */
 { kind: "Download"; url: string };
 
 /**  A newer version than the one running. */

@@ -952,6 +952,17 @@ async fn set_issue_state(
     )
 }
 
+/// Deletes an issue for good on GitHub. Like `edit_issue`: it leaves every list at once, and
+/// a refusal (only a repository admin may delete an issue) brings it back with GitHub's reason.
+#[tauri::command]
+async fn delete_issue(
+    app: AppHandle,
+    state: State<'_, App>,
+    issue_id: String,
+) -> Result<bool, String> {
+    queued(&app, &state, engine::Action::DeleteIssue { issue_id })
+}
+
 /// Adds and/or removes labels on one or many issues without touching their other labels.
 /// Never waits on GitHub: the UI hears `changed` for the affected issues at once, and the
 /// changes are sent in the background (ADR-0005), batched up to 20 per GraphQL request.
@@ -1280,6 +1291,7 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             set_issue_state,
             update::check_update,
             update::apply_update,
+            delete_issue,
             planning::set_issue_planning,
             planning_copy::copyable_projects,
             planning_copy::preview_planning_copy,
