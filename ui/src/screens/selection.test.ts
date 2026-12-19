@@ -7,6 +7,8 @@ import { statusEntries } from "./planning.ts";
 import {
   clearSelection,
   extendSelection,
+  extendSelectionOver,
+  selectAll,
   NO_SELECTION,
   toggleSelection,
   visibleSelection,
@@ -84,4 +86,16 @@ test("visibleSelection drops issues no longer in the visible rows and preserves 
   const rows = sampleRows();
   const state = toggleSelection(toggleSelection(NO_SELECTION, "kuxyy/pard#5"), "kuxyy/pard#99");
   assert.deepEqual(visibleSelection(state.keys, rows), ["kuxyy/pard#5"]);
+});
+
+test("extendSelectionOver ranges over plain keys, and selectAll anchors the range", () => {
+  const keys = ["a", "b", "c", "d"];
+  const first = extendSelectionOver(NO_SELECTION, keys, "b", "c");
+  assert.deepEqual([...first.keys], ["b", "c"]);
+  const shrunk = extendSelectionOver(first, keys, "b", "b");
+  assert.deepEqual([...shrunk.keys], ["b"]);
+  const all = selectAll(keys, "c");
+  assert.deepEqual([...all.keys], keys);
+  assert.deepEqual([...extendSelectionOver(all, keys, null, "d").keys], keys);
+  assert.equal(all.anchor, "c");
 });

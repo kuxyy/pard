@@ -159,6 +159,7 @@ export const SHORTCUTS = {
   "inbox.mute": key("m", "M", plain),
   "inbox.done": key("e", "E", plain),
   "inbox.toggleSelect": key("x", "X", plain),
+  "inbox.selectAll": key("a", "Mod A", { mod: true, shift: false }),
 
   "prs.search": key("/", "/"),
 
