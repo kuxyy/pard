@@ -66,6 +66,7 @@ export const SHORTCUTS = {
   "list.moveRight": any("]", { key: "ArrowRight", ...shifted }, { key: "]" }),
   "list.toggleSelect": key("x", "X"),
   "list.clearSelection": key("Escape", "Esc"),
+  "list.selectAll": key("a", "Mod A", { mod: true, shift: false }),
   "list.open": key("Enter", "Enter"),
   "list.search": key("/", "/"),
   "list.status": key("s", "S"),
@@ -151,7 +152,6 @@ export const SHORTCUTS = {
   "actions.open": any("Enter", { key: "Enter" }, { key: "ArrowRight" }),
   "actions.paneBack": any("Esc", { key: "Escape" }, { key: "ArrowLeft" }),
   "actions.dispatch": key("d", "D"),
-  "actions.selectAll": key("a", "Mod A", { mod: true, shift: false }),
   "actions.rerunFailed": key("r", "R", plain),
   "actions.cancel": key("c", "C", plain),
 
@@ -162,7 +162,6 @@ export const SHORTCUTS = {
   "inbox.mute": key("m", "M", plain),
   "inbox.done": key("e", "E", plain),
   "inbox.toggleSelect": key("x", "X", plain),
-  "inbox.selectAll": key("a", "Mod A", { mod: true, shift: false }),
 
   "prs.search": key("/", "/"),
 

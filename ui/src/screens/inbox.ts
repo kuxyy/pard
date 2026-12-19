@@ -286,13 +286,6 @@ export function toggled(selected: ReadonlySet<string>, key: string): Set<string>
   return next;
 }
 
-/** The checked keys still shown in `rows`: a row that left (done, snoozed, fetched away) is unchecked. */
-export function keptSelection(selected: ReadonlySet<string>, rows: readonly InboxItem[]): ReadonlySet<string> {
-  if (selected.size === 0) return selected;
-  const kept = new Set(rows.filter((row) => selected.has(row.key)).map((row) => row.key));
-  return kept.size === selected.size ? selected : kept;
-}
-
 /** The store with every row of `stateKey` given `visibility`: a snooze, a mute or their undo. */
 export function withVisibility(store: Store, stateKey: string, visibility: InboxVisibilityView): Store {
   let inbox: Map<string, InboxItem> | null = null;

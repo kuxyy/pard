@@ -336,54 +336,6 @@
   margin-bottom: var(--pill-room);
 }
 
-/* Only the pill takes the pointer: the rows beside it stay clickable. */
-.selection-dock {
-  position: absolute;
-  z-index: 2;
-  right: 0;
-  bottom: 16px;
-  left: 0;
-  display: flex;
-  justify-content: center;
-  pointer-events: none;
-}
-
-.selection-pill.surface {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  height: var(--size-menu-item);
-  box-sizing: border-box;
-  padding: 0 4px 0 6px;
-  border-color: var(--border-subtle);
-  border-radius: var(--radius-full);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-raised);
-  white-space: nowrap;
-  pointer-events: auto;
-}
-
-.selection-pill[data-state="closed"] {
-  pointer-events: none;
-}
-
-.selection-count {
-  margin-right: 6px;
-  padding: 4px 6px;
-  color: var(--text-primary);
-  font-size: var(--type-control-size);
-  line-height: var(--type-control-line);
-  font-weight: var(--type-control-weight);
-  letter-spacing: var(--type-control-tracking);
-}
-
-.button.selection-action {
-  height: var(--size-pill);
-  padding: 0 8px;
-  border-radius: var(--radius-full);
-  color: var(--text-primary);
-}
-
 /* The menu of a checked row's hint (SelectionHint.tsx) is a context menu that opens on a resting
    pointer; its lines' menus are the S, P, L and A menus, beside it and, like a submenu, without
    motion. */

@@ -64,14 +64,8 @@ import { ChevronIcon, PlusIcon, PrStateIcon, ProjectCubeIcon } from "../icons/Gi
 import { labelColor } from "./issue-detail.ts";
 import { writeNote } from "./field-edit.ts";
 import { isRefusedNew } from "./new-issue.ts";
-import {
-  clearSelection,
-  extendSelection,
-  NO_SELECTION,
-  toggleSelection,
-  visibleSelection,
-  type SelectionState,
-} from "./selection.ts";
+import { useSelection } from "./use-selection.ts";
+import { BulkAction, BulkPill } from "./BulkPill.tsx";
 import {
   adjacentMoveTarget,
   buildColumns,
@@ -85,7 +79,6 @@ import { PrStateChip } from "./PrStateChip.tsx";
 import { summarizePrState } from "./pr-state.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { SelectionHint, type SelectionLine } from "./SelectionHint.tsx";
-import { usePresence } from "./use-presence.ts";
 import { ViewSwitcher } from "./ViewSwitcher.tsx";
 import "./IssueBoard.css";
 import "./IssueList.css";
@@ -249,7 +242,6 @@ export function IssueList({
   );
 
   const [focused, setFocused] = useState<string | null>(open);
-  const [selection, setSelection] = useState<SelectionState>(NO_SELECTION);
   const [note, setNote] = useState<{ text: string; anchor: Anchor } | null>(null);
   const [menu, setMenu] = useState<ContextMenuRequest | null>(null);
   // Status groups folded in the list; all open at first.
@@ -335,7 +327,11 @@ export function IssueList({
   useLayoutEffect(() => {
     latestFocus.current = activeKey;
   }, [activeKey]);
-  const selectedKeys = useMemo(() => visibleSelection(selection.keys, rows), [selection.keys, rows]);
+  // Only the issues the list shows can be checked: a filter or a fold unchecks the ones it hides.
+  const shownKeys = useMemo(() => rows.flatMap((row) => (row.kind === "issue" ? [row.item.key] : [])), [rows]);
+  const selection = useSelection(shownKeys);
+  const selectedKeys = selection.selected;
+  const clearSelection = selection.clear;
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
   const pillRoom = selectedKeys.length > 0 ? PILL_ROOM : 0;
   const anySelectedOpen = useMemo(
@@ -485,10 +481,10 @@ export function IssueList({
   const filter = useCallback((change: Partial<Filters>) => {
     setFilters((f) => ({ ...f, ...change }));
     setFocused(null);
-    setSelection(clearSelection());
+    clearSelection();
     if (scroller.current) scroller.current.scrollTop = 0;
     setScrollTop(0);
-  }, [setFilters]);
+  }, [setFilters, clearSelection]);
 
   // The context menu of the row `key`, at the pointer, or under the row when a key opened it.
   // It acts on the selection, as S and P do; a right click outside the selection, on that row.
@@ -632,7 +628,7 @@ export function IssueList({
           if (next !== null) {
             latestFocus.current = next;
             setFocused(next);
-            setSelection((prev) => extendSelection(prev, rows, currentKey, next));
+            selection.extend(next, currentKey);
           }
           focusView();
           break;
@@ -642,13 +638,17 @@ export function IssueList({
           if (currentKey !== null) {
             latestFocus.current = currentKey;
             setFocused(currentKey);
-            setSelection((prev) => toggleSelection(prev, currentKey));
+            selection.toggle(currentKey);
           }
           focusView();
           break;
         }
         case "clear-selection":
-          setSelection(clearSelection());
+          selection.clear();
+          focusView();
+          break;
+        case "select-all":
+          selection.selectAll(activeKey);
           focusView();
           break;
         case "open":
@@ -707,6 +707,7 @@ export function IssueList({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    selection,
     rows,
     columns,
     isBoard,
@@ -799,12 +800,9 @@ export function IssueList({
         onChangeMilestone: (target) => onEditField(targets(target), "Milestone", null, scopeRepoList),
         onChangeLabels: (target) => onEditLabels(targets(target), null),
         onChangeAssignees: (target) => onEditAssignees(targets(target), null),
-        onToggleSelectIssue: (id) => setSelection((prev) => toggleSelection(prev, id)),
-        onSelectAllIssues: () => {
-          const keys = new Set(shown.map((item) => item.key));
-          setSelection({ keys, anchor: activeKey, rangeBase: keys });
-        },
-        onClearSelection: () => setSelection(clearSelection()),
+        onToggleSelectIssue: (id) => selection.toggle(id),
+        onSelectAllIssues: () => selection.selectAll(activeKey),
+        onClearSelection: () => selection.clear(),
         onBulkCloseIssues: openKeys.length ? () => onToggleState(openKeys, null) : undefined,
         onBulkReopenIssues: closedKeys.length ? () => onToggleState(closedKeys, null) : undefined,
         onFocusSearch: () => search.current?.focus(),
@@ -914,14 +912,13 @@ export function IssueList({
             }}
             onToggle={(key, shift) => {
               setFocused(key);
-              setSelection((prev) =>
-                shift ? extendSelection(prev, rows, activeKey, key) : toggleSelection(prev, key),
-              );
+              if (shift) selection.extend(key, activeKey);
+              else selection.toggle(key);
               boardRef.current?.focus();
             }}
             onRangeSelect={(key) => {
               setFocused(key);
-              setSelection((prev) => extendSelection(prev, rows, activeKey, key));
+              selection.extend(key, activeKey);
               boardRef.current?.focus();
             }}
             onOpen={onOpen}
@@ -996,16 +993,13 @@ export function IssueList({
                     }}
                     onToggle={(shift) => {
                       setFocused(row.item.key);
-                      setSelection((prev) =>
-                        shift
-                          ? extendSelection(prev, rows, activeKey, row.item.key)
-                          : toggleSelection(prev, row.item.key),
-                      );
+                      if (shift) selection.extend(row.item.key, activeKey);
+                      else selection.toggle(row.item.key);
                       scroller.current?.focus();
                     }}
                     onRangeSelect={() => {
                       setFocused(row.item.key);
-                      setSelection((prev) => extendSelection(prev, rows, activeKey, row.item.key));
+                      selection.extend(row.item.key, activeKey);
                       scroller.current?.focus();
                     }}
                     onOpen={() => onOpen(row.item.key)}
@@ -1019,18 +1013,20 @@ export function IssueList({
             </div>
           </div>
         )}
-        <SelectionPill
-          count={selectedKeys.length}
-          onCommands={() => {
-            // Focus first: the palette gives it back to whatever had it when it opened.
-            focusView();
-            onOpenPalette();
-          }}
-          onClear={() => {
-            setSelection(clearSelection());
-            focusView();
-          }}
-        />
+        <BulkPill count={selectedKeys.length} onClear={() => {
+          selection.clear();
+          focusView();
+        }}>
+          <BulkAction
+            label="Commands"
+            shortcut="app.commands"
+            onClick={() => {
+              // Focus first: the palette gives it back to whatever had it when it opened.
+              focusView();
+              onOpenPalette();
+            }}
+          />
+        </BulkPill>
       </div>
       {note !== null && (
         <FieldNote text={note.text} anchor={note.anchor} onClose={() => setNote(null)} />
@@ -1043,68 +1039,6 @@ export function IssueList({
 
 function rowId(index: number): string {
   return `issue-row-${index}`;
-}
-
-/**
- * The bulk selection's pill, floating over the bottom of the list or board: the count, then
- * Commands and Clear.
- */
-function SelectionPill({
-  count,
-  onCommands,
-  onClear,
-}: {
-  count: number;
-  onCommands: () => void;
-  onClear: () => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const open = count > 0;
-  const present = usePresence(open, ref);
-  // What it says while it leaves: the last selection, not "0 selected".
-  const [last, setLast] = useState(count);
-  if (open && last !== count) setLast(count);
-  if (!present) return null;
-  return (
-    <div className="selection-dock">
-      <div
-        ref={ref}
-        className="selection-pill surface"
-        data-state={open ? "open" : "closed"}
-        inert={!open}
-        role="toolbar"
-        aria-label="Bulk actions"
-      >
-        <span className="selection-count num">{open ? count : last} selected</span>
-        <Tooltip label="Commands" keys={chips("app.commands")}>
-          {(trigger) => (
-            <button
-              type="button"
-              className="button tertiary selection-action"
-              aria-keyshortcuts={ariaKeys("app.commands")}
-              onClick={onCommands}
-              {...trigger}
-            >
-              Commands
-            </button>
-          )}
-        </Tooltip>
-        <Tooltip label="Clear" keys={chips("list.clearSelection")}>
-          {(trigger) => (
-            <button
-              type="button"
-              className="button tertiary selection-action"
-              aria-keyshortcuts={ariaKeys("list.clearSelection")}
-              onClick={onClear}
-              {...trigger}
-            >
-              Clear
-            </button>
-          )}
-        </Tooltip>
-      </div>
-    </div>
-  );
 }
 
 /**

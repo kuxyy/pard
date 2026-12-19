@@ -311,6 +311,7 @@ export type ListAction =
   | "select-up"
   | "toggle-select"
   | "clear-selection"
+  | "select-all"
   | "open"
   | "search"
   | "leave"
@@ -365,6 +366,7 @@ const LIST_KEYS: readonly (readonly [ShortcutId, ListAction])[] = [
   ["list.up", "up"],
   ["list.toggleSelect", "toggle-select"],
   ["list.clearSelection", "clear-selection"],
+  ["list.selectAll", "select-all"],
   ["list.open", "open"],
   ["list.search", "search"],
   ["list.status", "status"],

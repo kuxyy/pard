@@ -164,6 +164,10 @@ test("letters move, select and open only outside fields; the text filter has its
   assert.equal(listAction(key("s"), "search", ""), null, "S types into the filter");
   assert.equal(listAction(key("x"), "search", ""), null, "X types into the filter");
   assert.equal(listAction(key("j", { ctrlKey: true }), null, ""), null);
+  // Ctrl+A checks the list; typed into a field it stays the field's own select-all.
+  assert.equal(listAction(key("a", { ctrlKey: true }), null, ""), "select-all");
+  assert.equal(listAction(key("a", { ctrlKey: true }), "search", ""), null);
+  assert.equal(listAction(key("a", { ctrlKey: true }), "control", ""), null);
   // Typing in the text filter.
   assert.equal(listAction(key("j"), "search", "pr"), null);
   assert.equal(listAction(key("/"), "search", "pr"), null);
