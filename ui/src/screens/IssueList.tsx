@@ -21,12 +21,15 @@ import {
   facets,
   filterIssues,
   focusIndex,
+  holdWritten,
   linkedPrsByIssue,
   listAction,
+  listGroup,
   listIssues,
   moveFocus,
   neighbour,
   NO_FILTERS,
+  NO_HELD,
   NO_MILESTONE,
   NO_PRIORITY,
   numberLabel,
@@ -35,6 +38,7 @@ import {
   rowLabels,
   shortDate,
   type Filters,
+  type Held,
   type LinkedPr,
   type ListIssue,
   type Row,
@@ -313,6 +317,17 @@ export function IssueList({
     return listIssues(listed).filter((i) => held.has(i.issue.node_id));
   }, [issueMap, listed, scope, pardProjects, repos]);
   const issues = inScope;
+  // A row changed in pard stays where it was, with its new status and priority, so a wrong pick
+  // can be undone in place (owner, 2026-12-19). Opening an issue, another view or a new filter
+  // lets the rows settle; another page or scope mounts a new list.
+  const [held, setHeld] = useState<Held>(NO_HELD);
+  const [heldFrom, setHeldFrom] = useState({ issues, view, filters, open });
+  if (heldFrom.issues !== issues || heldFrom.view !== view || heldFrom.filters !== filters || heldFrom.open !== open) {
+    const settle = open !== null || heldFrom.view !== view || heldFrom.filters !== filters;
+    setHeldFrom({ issues, view, filters, open });
+    const next = settle ? NO_HELD : holdWritten(held, heldFrom.issues, issues);
+    if (next !== held) setHeld(next);
+  }
   // A scope drawing from several repositories offers a filter per repository.
   const scopeRepoList = useMemo(() => scopeRepos(scope, pardProjects, repos), [scope, pardProjects, repos]);
   const repoOptions = scopeRepoList.length > 1 ? scopeRepoList : null;
@@ -324,7 +339,9 @@ export function IssueList({
       }),
     [issues, listed, scopeRepoList],
   );
-  const shown = useMemo(() => filterIssues(issues, filters), [issues, filters]);
+  // Only the list holds rows: the board's columns and the Timeline's dates are where a change goes.
+  const holding = isBoard || isTimeline ? NO_HELD : held;
+  const shown = useMemo(() => filterIssues(issues, filters, holding), [issues, filters, holding]);
   // The statuses the repositories in view offer, then any an issue shows that none does.
   const entries = useMemo(
     () => statusEntries(listed, scopeRepoList, shown.map((i) => i.issue)),
@@ -336,8 +353,8 @@ export function IssueList({
   const today = useMemo(() => dayOfDate(new Date()), []);
   const dues = useMemo(() => milestoneDues(listed), [listed]);
   const rows = useMemo(
-    () => (isTimeline ? timelineRows(shown, entries, dues, collapsed) : buildRows(shown, entries, collapsed)),
-    [isTimeline, shown, entries, dues, collapsed],
+    () => (isTimeline ? timelineRows(shown, entries, dues, collapsed) : buildRows(shown, entries, collapsed, holding)),
+    [isTimeline, shown, entries, dues, collapsed, holding],
   );
   const dated = useMemo(() => (isTimeline ? milestoneMarks(shown, dues) : []), [isTimeline, shown, dues]);
   const axis = useMemo(
@@ -1086,7 +1103,6 @@ export function IssueList({
                     key={row.item.key}
                     id={rowId(index)}
                     item={row.item}
-                    group={row.group}
                     tone={row.tone}
                     prs={linkedPrs.get(row.item.issue.node_id) ?? NO_PRS}
                     projects={scope.kind === "project" ? NO_PROJECTS : projectsOf(pardProjects, row.item.issue)}
@@ -1120,6 +1136,12 @@ export function IssueList({
                     onMenu={(pointer) => {
                       scroller.current?.focus();
                       openMenu(row.item.key, pointer);
+                    }}
+                    onEdit={(field, anchor) => {
+                      // On a checked row it acts on the selection, as the keys do.
+                      const keys = selectedSet.has(row.item.key) ? selectedKeys : [row.item.key];
+                      setFocused(row.item.key);
+                      onEditField(keys, field, anchor, scopeRepoList);
                     }}
                   />
                 ),
@@ -1216,7 +1238,6 @@ interface RowProps {
   selectionLines: readonly SelectionLine[];
   id: string;
   item: ListIssue;
-  group: string;
   tone: StatusTone;
   prs: readonly LinkedPr[];
   /** The pard projects that hold the issue; none while one Project is open, since every row is in it. */
@@ -1236,12 +1257,13 @@ interface RowProps {
   onRangeSelect: () => void;
   onOpen: () => void;
   onMenu: (pointer: { x: number; y: number }) => void;
+  /** A click on the priority or status marker: that field's menu, under the marker. */
+  onEdit: (field: "Priority" | "Status", anchor: Element) => void;
 }
 
 function IssueRow({
   id,
   item,
-  group,
   tone,
   prs,
   projects,
@@ -1261,12 +1283,14 @@ function IssueRow({
   onRangeSelect,
   onOpen,
   onMenu,
+  onEdit,
 }: RowProps) {
   const { issue, priority } = item;
   const assignees = issue.assignees.map((a) => a.login).join(", ");
   const note = writeNote(item.write);
   const prState = summarizePrState(prs);
-  const description = [group, prState?.description, note?.text].filter(Boolean).join(". ");
+  // The issue's own status: a held row may still sit in the group it left.
+  const description = [listGroup(item), prState?.description, note?.text].filter(Boolean).join(". ");
   return (
     <SelectionHint lines={selectionLines} checked={checked}>
       {(hint) => (
@@ -1310,14 +1334,21 @@ function IssueRow({
           />
           <Tooltip label={priority ?? "No priority"}>
             {(trigger) => (
-              <span
-                className="priority-marker"
+              // Not a tab stop: `P` reaches the same menu from the keyboard.
+              <button
+                type="button"
+                tabIndex={-1}
+                className="priority-marker row-marker"
                 data-own-hint
                 aria-label={priority ?? "No priority"}
                 {...trigger}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEdit("Priority", e.currentTarget);
+                }}
               >
                 <PriorityIcon level={item.level} style={priorityIcons} />
-              </span>
+              </button>
             )}
           </Tooltip>
           <Tooltip label={item.key}>
@@ -1327,11 +1358,23 @@ function IssueRow({
               </span>
             )}
           </Tooltip>
-          <Tooltip label={item.status ?? group}>
+          <Tooltip label={listGroup(item)}>
             {(trigger) => (
-              <span className="row-status" data-own-hint {...trigger}>
+              // Not a tab stop: `S` reaches the same menu from the keyboard.
+              <button
+                type="button"
+                tabIndex={-1}
+                className="row-status row-marker"
+                data-own-hint
+                aria-label={listGroup(item)}
+                {...trigger}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEdit("Status", e.currentTarget);
+                }}
+              >
                 <StatusIcon tone={tone} />
-              </span>
+              </button>
             )}
           </Tooltip>
           <Tooltip label={issue.title} truncated>

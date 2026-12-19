@@ -66,6 +66,20 @@
 }
 
 /* The status of each issue, before its title. */
+/* The priority and status markers are buttons that open their menu, drawn as the bare icon. */
+.issue-row .row-marker {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-key);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.issue-row .row-marker:hover {
+  background: var(--bg-active);
+}
+
 .row-status {
   flex: none;
   display: inline-grid;

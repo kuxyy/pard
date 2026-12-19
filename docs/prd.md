@@ -119,6 +119,7 @@ Single-letter keys, following the conventions keyboard-driven issue trackers alr
 - `C` creates, `E` edits, `Enter` opens, `Esc` goes back. `Shift+C` closes the open issue, or reopens a closed one.
 - `J`/`K` or arrows move the focus.
 - `S` changes status, `P` priority, `M` milestone, `Shift+E` estimate, `L` changes labels, `A` assigns.
+- A click on a list row's priority or status opens that field's menu under it, for the row or, on a checked row, the selection. A row changed in pard (by click, key, menu or bulk) stays where it was in the list, its new status and priority drawn, so a wrong pick can be put back in place; the rows settle when an issue is opened, the view or a filter changes, or the person leaves the page or the scope.
 - A right click, `Shift+F10` or the menu key opens the context menu of an issue in the list or on the board: status, priority, estimate, milestone, open on GitHub, copy the link or the number, for the row or the selection. On a pull request row it offers request reviewer (open pull requests only), open on GitHub, copy the link or the branch name.
 - On a new issue GitHub refused, `Enter` opens it in the new-issue form again, with GitHub's reason, to correct and create; `Delete` discards it, after asking.
 - `R` writes a comment on the open issue. In a text box, `Ctrl+Enter` (`Cmd+Enter` on macOS) sends and `Esc` leaves, keeping the draft.
