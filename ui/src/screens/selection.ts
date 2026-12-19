@@ -57,7 +57,16 @@ export function extendSelection(
   fallbackAnchor: string | null,
   targetKey: string,
 ): SelectionState {
-  const ordered = issueKeysInRows(rows);
+  return extendSelectionAmong(state, issueKeysInRows(rows), fallbackAnchor, targetKey);
+}
+
+/** `extendSelection` for a flat list (the Actions runs): `ordered` is the keys in display order. */
+export function extendSelectionAmong(
+  state: SelectionState,
+  ordered: readonly string[],
+  fallbackAnchor: string | null,
+  targetKey: string,
+): SelectionState {
   const targetAt = ordered.indexOf(targetKey);
   if (targetAt === -1) return state;
 

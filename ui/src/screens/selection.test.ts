@@ -7,6 +7,7 @@ import { statusEntries } from "./planning.ts";
 import {
   clearSelection,
   extendSelection,
+  extendSelectionAmong,
   NO_SELECTION,
   toggleSelection,
   visibleSelection,
@@ -84,4 +85,14 @@ test("visibleSelection drops issues no longer in the visible rows and preserves 
   const rows = sampleRows();
   const state = toggleSelection(toggleSelection(NO_SELECTION, "kuxyy/pard#5"), "kuxyy/pard#99");
   assert.deepEqual(visibleSelection(state.keys, rows), ["kuxyy/pard#5"]);
+});
+
+test("a flat list extends a Shift range from its anchor, and shrinking it unselects the rows left behind", () => {
+  const keys = ["r:1", "r:2", "r:3", "r:4"];
+  const first = extendSelectionAmong(NO_SELECTION, keys, "r:1", "r:2");
+  assert.deepEqual([...first.keys], ["r:1", "r:2"]);
+  const longer = extendSelectionAmong(first, keys, "r:2", "r:4");
+  assert.deepEqual([...longer.keys], ["r:1", "r:2", "r:3", "r:4"]);
+  const back = extendSelectionAmong(longer, keys, "r:4", "r:2");
+  assert.deepEqual([...back.keys], ["r:1", "r:2"]);
 });

@@ -37,7 +37,7 @@
 /* The bar over the runs: count, repository and Run workflow left, the filters right. */
 .actions-toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
@@ -47,7 +47,7 @@
 
 .actions-toolbar-side {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -94,6 +94,7 @@
 }
 
 .actions-runs-area {
+  --pill-room: 56px;
   flex: 1;
   min-height: 0;
   /* EmptyState centers itself in the nearest positioned box. */
@@ -112,6 +113,81 @@
   overflow: auto;
 }
 
+/* Room under the last row, so it scrolls out from under the selection pill. */
+.actions-runs.selecting::after {
+  content: "";
+  flex: none;
+  height: var(--pill-room);
+}
+
+/* The checkbox shows on the pointed, active and checked rows, and on every row while any is checked. */
+.actions-run-row .row-check {
+  align-self: start;
+  margin-top: 3px;
+}
+
+.actions-run-row:hover .row-check,
+.actions-run-row.active .row-check,
+.actions-run-row.checked .row-check,
+.actions-runs.selecting .row-check {
+  opacity: 1;
+}
+
+/* While runs are checked, a ring marks the active one, as in the issue list. */
+.actions-runs.selecting .actions-run-row.active {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.actions-bulk-note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+/* The Filter button and its popover, right of the toolbar: one line at any window width. */
+.actions-filter-menu {
+  position: relative;
+  flex: none;
+}
+
+.actions-filter-count {
+  margin-left: 6px;
+  color: var(--accent);
+}
+
+.menu.surface.actions-filter-panel {
+  --surface-origin: top right;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 260px;
+  padding: 8px;
+}
+
+.actions-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.actions-filter-label {
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+.actions-filter-panel .select {
+  width: 100%;
+}
+
+.actions-filter-clear {
+  align-self: flex-start;
+}
+
 .actions-runs:focus-visible {
   outline-offset: -1px;
   border-radius: var(--radius-row);
@@ -120,7 +196,7 @@
 /* A soft row (design.md › List row): no divider, an inset highlight on hover and on the active one. */
 .actions-run-row {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) minmax(0, 220px) 170px 28px;
+  grid-template-columns: var(--size-icon) 16px minmax(0, 1fr) minmax(0, 220px) 170px 28px;
   align-items: center;
   gap: 12px;
   flex: none;
@@ -265,7 +341,7 @@
 /* Narrow windows: the timing column shrinks first, then the branch. */
 @media (max-width: 960px) {
   .actions-run-row {
-    grid-template-columns: 16px minmax(0, 1fr) minmax(0, 140px) 128px 28px;
+    grid-template-columns: var(--size-icon) 16px minmax(0, 1fr) minmax(0, 140px) 128px 28px;
     gap: 8px;
   }
 }

@@ -151,6 +151,9 @@ export const SHORTCUTS = {
   "actions.open": any("Enter", { key: "Enter" }, { key: "ArrowRight" }),
   "actions.paneBack": any("Esc", { key: "Escape" }, { key: "ArrowLeft" }),
   "actions.dispatch": key("d", "D"),
+  "actions.selectAll": key("a", "Mod A", { mod: true, shift: false }),
+  "actions.rerunFailed": key("r", "R", plain),
+  "actions.cancel": key("c", "C", plain),
 
   "inbox.hidden": key("h", "Shift H", shifted),
   "inbox.undo": any("Z", { key: "z" }, { key: "z", mod: true }),

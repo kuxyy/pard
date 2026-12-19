@@ -960,3 +960,22 @@ test("edits are kept one after the other, and one typed while the draft is sent 
   ]);
   await expect(notes).toHaveText("ab, and more", { useInnerText: true });
 });
+
+test("the hint bar names the keys the Releases page handles, and the composer's while it is open", async ({ page }) => {
+  await page.setViewportSize({ width: 950, height: 1042 });
+  const hints = page.locator(".hint-bar .hint");
+  const draft = { ...SNAPSHOT.releases[0], node_id: "RE_9", tag_name: "v1.1.0", name: "Next", draft: true, published_at: null };
+  await openReleases(page, [], [draft]);
+  // A draft row can be edited; the page says so, and says what the other keys do.
+  await expect(hints).toHaveText(["JK move", "T draft from tag", "M draft from milestone", "E edit draft"]);
+  await shot(page, "releases-hints");
+
+  // A published release cannot: no `E`.
+  await openReleases(page, [], SNAPSHOT.releases);
+  await expect(hints).toHaveText(["JK move", "T draft from tag", "M draft from milestone"]);
+
+  // The composer has its own: notes and close.
+  await page.keyboard.press("m");
+  await expect(page.getByRole("heading", { name: "New release draft" })).toBeVisible();
+  await expect(hints).toHaveText(["N notes", "Esc close"]);
+});
