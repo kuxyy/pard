@@ -706,6 +706,20 @@ test("the pills spread over a longer, differently eased transition than they clo
   expect(await style("transitionTimingFunction")).not.toBe(closing);
 });
 
+test("with reduced motion the pills spread and close at once: no transition on the pill, the stack or the meta", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const row = await openProperties(page);
+  const parts = [row.locator(".row-label-stack .row-pill").nth(1), row.locator(".row-label-stack"), row.locator(".row-meta")];
+  const durations = () =>
+    Promise.all(parts.map((part) => part.evaluate((e) => getComputedStyle(e).transitionDuration.split(", ").every((d) => parseFloat(d) === 0))));
+  expect(await durations()).toEqual([true, true, true]);
+  await row.locator(".row-labels").hover();
+  // Spread already, with nothing animating: the open state is there on the first frame.
+  await expect(row.locator(".row-label-stack .row-pill").nth(1)).toHaveCSS("margin-left", "4px");
+  expect(await durations()).toEqual([true, true, true]);
+  expect(await row.evaluate((e) => e.getAnimations({ subtree: true }).length)).toBe(0);
+});
+
 test("a pill is a raised layer: the control shadow, each later one painted over the one before", async ({ page }) => {
   const row = await openProperties(page);
   const pills = row.locator(".row-label-stack .row-pill");

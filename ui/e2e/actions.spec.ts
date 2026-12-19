@@ -1,5 +1,5 @@
-import { test, expect, type Page } from "@playwright/test";
-import { answer, calls, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, snap, tokenRgb } from "./tauri-mock.ts";
+import { test, expect, type Locator, type Page } from "@playwright/test";
+import { answer, byArg, calls, deferred, emit, EMPTY_SNAPSHOT, failure, issueView, mockIpc, settle, snap, tokenRgb } from "./tauri-mock.ts";
 import { recordedExits, recordMotion, settled } from "./motion.ts";
 import { expectOptions, pickOption } from "./select.ts";
 import { expectHint } from "./tooltip.ts";
@@ -666,6 +666,8 @@ test("runs are selected like issues, by key, checkbox and Shift click, and the b
   const running = run("104", CI.id, CI.name, { status: "in_progress", conclusion: null, completed_at: null });
   const failedToo = run("105", DEPLOY.id, DEPLOY.name, { conclusion: "failure" });
   await start(page, [CI_RUN, FAILED_RUN, DEPLOY_RUN, running, failedToo]);
+  await answer(page, "actions_rerun_workflow_run", "ok");
+  await answer(page, "actions_cancel_workflow_run", "ok");
   // Newest first: 105 failed, 104 running, 103 ok, 102 failed, 101 ok.
   const rows = runList(page).getByRole("option");
   await expect(rows).toHaveCount(5);
@@ -731,4 +733,120 @@ test("runs are selected like issues, by key, checkbox and Shift click, and the b
   await pill.getByRole("button", { name: "Cancel run" }).click();
   await expect(note).toHaveText("No selected run is in progress.");
   expect(await calls(page, "actions_cancel_workflow_run")).toHaveLength(1);
+});
+
+/** Five runs in progress, 101 to 103 on `main` and 104, 105 on `dev`, newest first. */
+const RUNNING = ["101", "102", "103", "104", "105"].map((id) =>
+  run(id, CI.id, CI.name, {
+    status: "in_progress",
+    conclusion: null,
+    completed_at: null,
+    head_branch: Number(id) <= 103 ? "main" : "dev",
+  }),
+);
+
+async function boxOf(locator: Locator) {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error("not on screen");
+  return box;
+}
+
+const checkedRuns = (page: Page) =>
+  runList(page)
+    .getByRole("option")
+    .evaluateAll((els) => els.filter((e) => e.getAttribute("data-checked") === "true").map((e) => e.id));
+
+test("a bulk command that partly fails says how many went through and why the rest did not, and keeps those runs selected", async ({ page }) => {
+  await start(page, RUNNING);
+  await answer(page, "actions_cancel_workflow_run", byArg("runId", { "103": failure("The run already finished") }, "ok"));
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("c");
+  const note = page.locator(".actions-bulk-note");
+  await expect(note).toHaveText("Cancelled 4 of 5 runs. 1 failed: The run already finished.");
+  expect(await calls(page, "actions_cancel_workflow_run")).toHaveLength(5);
+  // Only the run that failed is still checked, so it can be tried again.
+  await expect(page.getByRole("toolbar", { name: "Bulk actions" })).toContainText("1 selected");
+  expect(await checkedRuns(page)).toEqual(["run-103"]);
+  await expect(page.locator(".problem, [role=alert]").filter({ hasText: "already finished" })).toHaveCount(0);
+});
+
+test("a bulk command in flight waits: a second key press or button click sends nothing more", async ({ page }) => {
+  await start(page, RUNNING);
+  await answer(page, "actions_cancel_workflow_run", deferred("cancel"));
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("c");
+  await expect.poll(async () => (await calls(page, "actions_cancel_workflow_run")).length).toBe(5);
+  const pill = page.getByRole("toolbar", { name: "Bulk actions" });
+  for (const name of ["Re-run failed jobs", "Cancel run", "Clear"]) {
+    await expect(pill.getByRole("button", { name })).toBeDisabled();
+  }
+  await page.keyboard.press("c");
+  await page.keyboard.press("r");
+  await expect(pill).toContainText("5 selected");
+  expect(await calls(page, "actions_cancel_workflow_run")).toHaveLength(5);
+  expect(await calls(page, "actions_rerun_workflow_run")).toHaveLength(0);
+  await settle(page, "cancel", "ok");
+  await expect(page.locator(".actions-bulk-note")).toHaveText("Cancelled 5 runs.");
+  await expect(pill).toHaveCount(0);
+  expect(await calls(page, "actions_cancel_workflow_run")).toHaveLength(5);
+});
+
+test("checked runs that a filter hides are unchecked: the count and the bulk command see only the rows shown", async ({ page }) => {
+  await start(page, RUNNING);
+  await answer(page, "actions_cancel_workflow_run", "ok");
+  const pill = page.getByRole("toolbar", { name: "Bulk actions" });
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(pill).toContainText("5 selected");
+  await openFilters(page);
+  await pickOption(filter(page, "Branch"), "main");
+  await page.keyboard.press("Escape");
+  await expect(runList(page).getByRole("option")).toHaveCount(3);
+  await expect(pill).toContainText("3 selected");
+  // The hidden ones do not come back with the filter lifted.
+  await filterButton(page).click();
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await page.keyboard.press("Escape");
+  await expect(runList(page).getByRole("option")).toHaveCount(5);
+  await expect(pill).toContainText("3 selected");
+  expect(await checkedRuns(page)).toEqual(["run-103", "run-102", "run-101"]);
+  await runList(page).focus();
+  await page.keyboard.press("c");
+  await expect.poll(async () => (await calls(page, "actions_cancel_workflow_run")).map((c) => (c.args as { runId: string }).runId).sort()).toEqual(["101", "102", "103"]);
+});
+
+test("a Shift click on a run keeps the keys with the run list", async ({ page }) => {
+  await start(page, RUNNING);
+  await answer(page, "actions_cancel_workflow_run", "ok");
+  // The focus is elsewhere (the Filter button), then a Shift click on a row and on a checkbox.
+  await filterButton(page).focus();
+  await page.locator("#run-103").click({ modifiers: ["Shift"] });
+  await expect(runList(page)).toBeFocused();
+  await filterButton(page).focus();
+  await page.locator("#run-101 .row-check").click({ modifiers: ["Shift"] });
+  await expect(runList(page)).toBeFocused();
+  await page.keyboard.press("c");
+  await expect.poll(async () => (await calls(page, "actions_cancel_workflow_run")).length).toBeGreaterThan(0);
+});
+
+test("the filter panel opens above its button when the window has no room below, and stays inside the window", async ({ page }) => {
+  await start(page, RUNNING);
+  const panel = page.getByRole("group", { name: "Filters" });
+  // Room below: it opens under the button, as before.
+  await filterButton(page).click();
+  const button = await boxOf(filterButton(page));
+  await settled(panel);
+  const below = await boxOf(panel);
+  expect(below.y).toBeGreaterThanOrEqual(button.y + button.height);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+
+  // No room below: it moves up, whole inside the window.
+  await page.setViewportSize({ width: 950, height: 380 });
+  await filterButton(page).click();
+  await settled(panel);
+  const box = await boxOf(panel);
+  const edge = await boxOf(filterButton(page));
+  expect(box.y).toBeLessThan(edge.y + edge.height);
+  expect(box.y + box.height).toBeLessThanOrEqual(380);
+  expect(box.x + box.width).toBeLessThanOrEqual(950);
 });
