@@ -148,7 +148,7 @@ for (const theme of BUILT_IN_THEMES) {
 // AA on every surface rich text sits on, even where the plain mix would not.
 for (const theme of BUILT_IN_THEMES) {
   test(`${theme.name} derives a readable text/prose when it has none`, () => {
-    const { "text/prose": _, ...older } = theme.colors;
+    const older = Object.fromEntries(Object.entries(theme.colors).filter(([token]) => token !== "text/prose"));
     const { colors, derived } = deriveMissingTokens(older, theme.kind);
     assert.ok(derived.has("text/prose"));
     for (const bg of PROSE_BACKGROUNDS) {
