@@ -1,3 +1,5 @@
+import { atScrollEdge } from "./wheel-math.ts";
+
 // WebKitGTK scales deltaY with the viewport. The legacy wheel units stay
 // constant across window sizes and reflect the compositor's scroll factor.
 // WheelEvent has no device type, so leave fine and multi-axis input native.
@@ -53,7 +55,7 @@ export function installWheel(root: HTMLElement) {
       if (!(el instanceof HTMLElement) || el.scrollHeight <= el.clientHeight ||
           !["auto", "scroll"].includes(getComputedStyle(el).overflowY)) continue;
       const top = el.scrollTop;
-      if (event.deltaY < 0 ? top <= 0 : top >= el.scrollHeight - el.clientHeight) return stop();
+      if (atScrollEdge(event.deltaY, top, el.scrollHeight, el.clientHeight)) return stop();
       event.preventDefault();
       if (pane !== el || last !== top || !steps[0] || steps[0].distance * event.deltaY < 0) {
         stop();

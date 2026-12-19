@@ -28,6 +28,7 @@ The owner's checks below. Then [milestone 11](docs/roadmap/11-documents.md), or 
 
 ## Notes for the next session
 
+- `src-tauri/src/display.c` interposes on WebKitGTK 4.1 internals and nothing automated guards it: recheck it by hand on every WebKitGTK upgrade (ADR-0002, display pacing amendment).
 - Real writes for proofs go only to the test Project "teste marco 0" and test issues in `kuxyy/pard`, and are undone. Never set Status to Done there.
 - Playwright empties `ui/test-results/` on every run. Screenshots to keep for the owner go to `previews/` (ignored through this clone's `info/exclude`).
 - The Figma Starter plan refuses `get_screenshot` once its MCP call limit is reached; use the measurements in [design.md](docs/design.md).

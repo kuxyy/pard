@@ -1375,7 +1375,10 @@ pub fn run() -> Result<(), tauri::Error> {
             ipc.mount_events(app)?;
             #[cfg(target_os = "linux")]
             if let Some(window) = app.get_webview_window("main") {
-                display::configure(&window)?;
+                display::configure_or_log(
+                    || display::configure(&window),
+                    |message| eprintln!("pard: {message}"),
+                );
             }
             let token = keychain::load()?;
             let github = Arc::new(RealGithub::new(
