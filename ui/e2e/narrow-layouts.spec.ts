@@ -110,7 +110,7 @@ test("All issues and a project page draw the same view switcher", async ({ page 
   await page.locator(".sidebar").getByText("Backend", { exact: true }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Backend");
   expect(await switcher.evaluate((el) => el.outerHTML)).toBe(all);
-  await expect(switcher.getByRole("button")).toHaveText(["List", "Board"]);
+  await expect(switcher.getByRole("button")).toHaveText(["List", "Board", "Timeline", "Split"]);
   const sw = await box(switcher);
   const filters = await box(page.locator(".filters"));
   expect(sw.y).toBeLessThan(filters.y + filters.height);

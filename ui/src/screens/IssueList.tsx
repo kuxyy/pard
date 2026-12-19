@@ -86,8 +86,22 @@ import { summarizePrState } from "./pr-state.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { SelectionHint, type SelectionLine } from "./SelectionHint.tsx";
 import { usePresence } from "./use-presence.ts";
-import { ViewSwitcher } from "./ViewSwitcher.tsx";
+import { ViewSwitcher, type ViewId } from "./ViewSwitcher.tsx";
+import { TimelineGuides, TimelineHeader, TimelineRow } from "./IssueTimeline.tsx";
+import {
+  AXIS_HEIGHT,
+  axisFor,
+  dayOfDate,
+  issueDue,
+  LABEL_WIDTH,
+  milestoneDues,
+  milestoneMarks,
+  scrollToDay,
+  timelineRows,
+  type TimelineScale,
+} from "./timeline.ts";
 import "./IssueBoard.css";
+import "./IssueTimeline.css";
 import "./IssueList.css";
 import { useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
@@ -121,10 +135,17 @@ interface Props {
   onOpenHint: (hint: PriorityHint) => void;
   /** The signed-in account's login: which owner's settings page turns Priority on. */
   viewer: string | null;
-  /** Controlled board view mode (`false` = list, `true` = board). */
-  board: boolean;
-  /** Called when the user toggles between List and Board view. */
-  onBoardChange: (board: boolean) => void;
+  /** Controlled view: the list, the board, the timeline or the split (`ViewSwitcher`). */
+  view: ViewId;
+  /** Called when the user picks another view. */
+  onViewChange: (view: ViewId) => void;
+  /**
+   * Split with room for both panes: the list stays in view beside the detail, which follows
+   * the focused row, so an open issue does not cover the list.
+   */
+  split: boolean;
+  /** The issue the keys are on (or `null`), for the pane beside the list to show. */
+  onFocusIssue: (key: string | null) => void;
   /**
    * Direct status move (board drag/drop or move shortcut): the issues `planBoardMove` named, the
    * status, how many selected issues were skipped and the anchor element. One change for all.
@@ -219,8 +240,10 @@ export function IssueList({
   onSetField,
   onOpenHint,
   viewer,
-  board,
-  onBoardChange,
+  view,
+  onViewChange,
+  split,
+  onFocusIssue,
   onMoveStatus,
   onEditLabels,
   onEditAssignees,
@@ -240,13 +263,9 @@ export function IssueList({
   priorityIcons,
   onPriorityIcons,
 }: Props) {
-  const isBoard = board;
-  const setBoardMode = useCallback(
-    (next: boolean) => {
-      if (next !== isBoard) onBoardChange(next);
-    },
-    [isBoard, onBoardChange],
-  );
+  const isBoard = view === "board";
+  const isTimeline = view === "timeline";
+  const [scale, setScale] = useState<TimelineScale>("week");
 
   const [focused, setFocused] = useState<string | null>(open);
   const [selection, setSelection] = useState<SelectionState>(NO_SELECTION);
@@ -265,8 +284,12 @@ export function IssueList({
     setRevealKey(reveal);
     if (reveal !== null) setFocused(reveal);
   }
-  const covered = open !== null;
+  // An open issue covers the list, but beside it in Split; its keys are the detail's either way.
+  const detailKeys = open !== null;
+  const covered = detailKeys && !split;
   const [scrollTop, setScrollTop] = useState(0);
+  // The Timeline's axis header sits above the rows, in the scroller.
+  const listTop = isTimeline ? AXIS_HEIGHT : 0;
   const [viewport, setViewport] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const boardRef = useRef<HTMLDivElement>(null);
@@ -316,7 +339,17 @@ export function IssueList({
   const listHints = useMemo(() => priorityHints(listed, scopeRepoList, viewer), [listed, scopeRepoList, viewer]);
   const ambiguous = useMemo(() => ambiguousRepos(issues), [issues]);
   const numberChars = useMemo(() => numberWidth(issues), [issues]);
-  const rows = useMemo(() => buildRows(shown, entries, collapsed), [shown, entries, collapsed]);
+  const today = useMemo(() => dayOfDate(new Date()), []);
+  const dues = useMemo(() => milestoneDues(listed), [listed]);
+  const rows = useMemo(
+    () => (isTimeline ? timelineRows(shown, entries, dues, collapsed) : buildRows(shown, entries, collapsed)),
+    [isTimeline, shown, entries, dues, collapsed],
+  );
+  const marks = useMemo(() => (isTimeline ? milestoneMarks(shown, dues) : []), [isTimeline, shown, dues]);
+  const axis = useMemo(
+    () => axisFor(marks.map((m) => m.day), today, scale),
+    [marks, today, scale],
+  );
   const linkedPrs = useMemo(() => linkedPrsByIssue(store.pullRequests), [store.pullRequests]);
   const toggleGroup = useCallback((name: string) => {
     setCollapsed((prev) => {
@@ -417,22 +450,23 @@ export function IssueList({
   }, [isBoard]);
 
   useEffect(() => {
-    if (!keysOff && !covered) settleFocus();
-  }, [settleFocus, keysOff, covered]);
+    if (!keysOff && !detailKeys) settleFocus();
+    // A new view takes the keys from the switch that was clicked.
+  }, [settleFocus, keysOff, detailKeys, view]);
 
   // Back from the new-issue form over the list: the keys return to the list or board.
   const wasOff = useRef(keysOff);
   useEffect(() => {
-    if (wasOff.current && !keysOff && !covered) focusView();
+    if (wasOff.current && !keysOff && !detailKeys) focusView();
     wasOff.current = keysOff;
-  }, [keysOff, covered, focusView]);
+  }, [keysOff, detailKeys, focusView]);
 
   // Back from the detail: the keys return to the list or board, at the scroll it had.
-  const wasCovered = useRef(covered);
+  const wasCovered = useRef(detailKeys);
   useEffect(() => {
-    if (wasCovered.current && !covered) settleFocus();
-    wasCovered.current = covered;
-  }, [covered, settleFocus]);
+    if (wasCovered.current && !detailKeys) settleFocus();
+    wasCovered.current = detailKeys;
+  }, [detailKeys, settleFocus]);
 
   // Move cards directly to a board column via Main's optimistic write queue, guarding invalid drops.
   const moveCardsToColumn = useCallback(
@@ -470,7 +504,7 @@ export function IssueList({
     let top = null;
     if ((activeKey !== revealed.key || moved || pillRoom > revealed.room) && active >= 0) {
       const from = rows[active - 1]?.kind === "group" ? active - 1 : active;
-      top = revealScroll(offsets, from, active, scrollTop, viewport - pillRoom);
+      top = revealScroll(offsets, from, active, scrollTop, viewport - listTop - pillRoom);
       if (top !== scrollTop) setScrollTop(top);
     }
     setRevealed({ key: activeKey, group: activeGroup, room: pillRoom, top });
@@ -520,7 +554,7 @@ export function IssueList({
   }, [focusView]);
 
   // Under an open issue, the detail has the keys.
-  useHints("page", covered ? [] : [hint("search", "list.search")]);
+  useHints("page", detailKeys ? [] : [hint("search", "list.search")]);
 
   // Window listeners go in layout effects across the UI: a passive effect runs after paint, so a
   // key pressed as soon as the rows show would reach the listener of the render before.
@@ -737,7 +771,25 @@ export function IssueList({
     moveCardsToColumn,
   ]);
 
-  const { start, end } = visibleRange(offsets, scrollTop, viewport, OVERSCAN);
+  // Beside the list (Split), the pane shows the issue the keys are on.
+  useEffect(() => {
+    onFocusIssue(activeKey);
+  }, [activeKey, onFocusIssue]);
+
+  // The Timeline opens on today, and again when the zoom changes.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (isTimeline && el) el.scrollLeft = scrollToDay(axis, today, el.clientWidth);
+    // Only a new zoom or view moves it: new data must not pull the axis back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTimeline, scale]);
+  const jumpToToday = () => {
+    const el = scroller.current;
+    if (el) el.scrollLeft = scrollToDay(axis, today, el.clientWidth);
+    scroller.current?.focus();
+  };
+
+  const { start, end } = visibleRange(offsets, scrollTop, viewport - listTop, OVERSCAN);
   const rendered: { row: Row; index: number }[] = [];
   for (let index = start; index < end; index++) {
     const row = rows[index];
@@ -763,11 +815,11 @@ export function IssueList({
       open={palette}
       onClose={onClosePalette}
       context={{
-        screen: open !== null ? "detail" : board ? "board" : "list",
+        screen: open !== null ? "detail" : isBoard ? "board" : "list",
         activeIssueKey: key,
         activeIssueState: issue?.state === "Closed" ? "CLOSED" : "OPEN",
         activeIssueRefused: issue && isRefusedNew(issue),
-        selectedCount: covered ? 0 : selectedKeys.length,
+        selectedCount: detailKeys ? 0 : selectedKeys.length,
         visibleIssueCount: shown.length,
         hasRepositories: repoOptions !== null,
         projects: pardProjects.map((p) => ({ id: p.id, title: p.name })),
@@ -777,8 +829,8 @@ export function IssueList({
       }}
       navigation={{
         onOpenScope,
-        onGoToIssues: () => { onClose(); onBoardChange(false); },
-        onGoToBoard: () => { onClose(); onBoardChange(true); },
+        onGoToIssues: () => { onClose(); onViewChange("list"); },
+        onGoToBoard: () => { onClose(); onViewChange("board"); },
         onGoToReleases,
         onGoToSources: onOpenSources,
       }}
@@ -788,7 +840,7 @@ export function IssueList({
         onEditIssue,
         onToggleIssueState: (id) => onToggleState([id], null),
         onCommentIssue: (id) => {
-          if (!covered) onOpen(id);
+          if (!detailKeys) onOpen(id);
           requestAnimationFrame(() => document.querySelector<HTMLElement>(".issue-detail .comment-box .cm-content")?.focus());
         },
         onReopenRefusedIssue: (id) => onReopen(id, neighbour(rows, id)),
@@ -886,7 +938,7 @@ export function IssueList({
           />
         )}
         <DisplayMenu priorityIcons={priorityIcons} onPriorityIcons={onPriorityIcons} />
-        <ViewSwitcher view={isBoard ? "board" : "list"} onChange={(next) => setBoardMode(next === "board")} />
+        <ViewSwitcher view={view} onChange={onViewChange} />
         <span className="secondary filter-count">
           {shown.length === issues.length ? `${issues.length}` : `${shown.length} of ${issues.length}`}
         </span>
@@ -937,7 +989,7 @@ export function IssueList({
         ) : (
           <div
             ref={scroller}
-            className="issue-scroller"
+            className={`issue-scroller${isTimeline ? " timeline" : ""}`}
             role="listbox"
             aria-label="Issues"
             aria-multiselectable={selectedKeys.length > 0}
@@ -945,6 +997,19 @@ export function IssueList({
             aria-activedescendant={active >= 0 ? rowId(active) : undefined}
             onScroll={(e: UIEvent<HTMLDivElement>) => setScrollTop(e.currentTarget.scrollTop)}
           >
+            {isTimeline && rows.length > 0 && (
+              <TimelineHeader
+                axis={axis}
+                today={today}
+                marks={marks}
+                scale={scale}
+                onScale={(next) => {
+                  setScale(next);
+                  scroller.current?.focus();
+                }}
+                onToday={jumpToToday}
+              />
+            )}
             {rows.length === 0 &&
               (inScope.length === 0 ? (
                 empty
@@ -953,8 +1018,13 @@ export function IssueList({
               ))}
             <div
               className="issue-rows"
-              style={{ height: offsets[rows.length] ?? 0, ["--number-width" as string]: `${numberChars}ch` }}
+              style={{
+                height: offsets[rows.length] ?? 0,
+                ["--number-width" as string]: `${numberChars}ch`,
+                ...(isTimeline ? { width: LABEL_WIDTH + axis.width } : {}),
+              }}
             >
+              {isTimeline && <TimelineGuides axis={axis} today={today} marks={marks} />}
               {rendered.map(({ row, index }) =>
                 row.kind === "group" ? (
                   <GroupRow
@@ -969,6 +1039,49 @@ export function IssueList({
                       scroller.current?.focus();
                     }}
                     onCreate={onCreate}
+                  />
+                ) : isTimeline ? (
+                  <TimelineRow
+                    key={row.item.key}
+                    id={rowId(index)}
+                    item={row.item}
+                    group={row.group}
+                    tone={row.tone}
+                    position={row.position}
+                    total={shown.length}
+                    top={offsets[index] ?? 0}
+                    active={index === active}
+                    checked={selectedSet.has(row.item.key)}
+                    selecting={selectedKeys.length > 0}
+                    disambiguateRepo={ambiguous.has(row.item.issue.repo)}
+                    axis={axis}
+                    due={issueDue(row.item, dues)}
+                    today={today}
+                    now={now}
+                    priorityIcons={priorityIcons}
+                    onFocus={() => {
+                      setFocused(row.item.key);
+                      scroller.current?.focus();
+                    }}
+                    onToggle={(shift) => {
+                      setFocused(row.item.key);
+                      setSelection((prev) =>
+                        shift
+                          ? extendSelection(prev, rows, activeKey, row.item.key)
+                          : toggleSelection(prev, row.item.key),
+                      );
+                      scroller.current?.focus();
+                    }}
+                    onRangeSelect={() => {
+                      setFocused(row.item.key);
+                      setSelection((prev) => extendSelection(prev, rows, activeKey, row.item.key));
+                      scroller.current?.focus();
+                    }}
+                    onOpen={() => onOpen(row.item.key)}
+                    onMenu={(pointer) => {
+                      scroller.current?.focus();
+                      openMenu(row.item.key, pointer);
+                    }}
                   />
                 ) : (
                   <IssueRow
