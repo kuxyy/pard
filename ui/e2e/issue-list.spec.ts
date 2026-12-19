@@ -857,19 +857,21 @@ test("stacked, a label wider than the PR over it is cut under the PR: nothing of
 for (const theme of ["Pard Dark", "Pard Light"]) {
   test(`a label's name is quieter than the PR and the Project, and lights up under the pointer (${theme})`, async ({ page }) => {
     const row = await openProperties(page, theme);
-    const [faint, secondary, primary] = [
-      await tokenRgb(page, "--text-faint"),
+    const [muted, secondary, primary] = [
+      await tokenRgb(page, "--text-muted"),
       await tokenRgb(page, "--text-secondary"),
       await tokenRgb(page, "--text-primary"),
     ];
-    expect(faint).not.toBe(secondary);
+    expect(muted).not.toBe(secondary);
     const label = row.locator(".row-label-stack .row-label").first();
-    await expect(label).toHaveCSS("color", faint);
+    await expect(label).toHaveCSS("color", muted);
+    await expect(label.locator(".pill-text")).toHaveCSS("opacity", "0.7");
     await expect(row.locator(".row-label-stack .row-pr")).toHaveCSS("color", secondary);
     await expect(row.locator(".row-label-stack .row-project")).toHaveCSS("color", secondary);
     await row.locator(".row-labels").hover();
     await label.hover();
     await expect(label).toHaveCSS("color", primary);
+    await expect(label.locator(".pill-text")).toHaveCSS("opacity", "1");
   });
 }
 
