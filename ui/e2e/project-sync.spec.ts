@@ -343,7 +343,7 @@ test("a sync turned off elsewhere changes the open dialog and never locks the ap
   await expect(dialog(page).getByRole("button", { name: /^Turn on/ })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toHaveCount(0);
-  await expect(page.locator(".sidebar").getByRole("button", { name: "Sources", exact: true })).toBeEnabled();
+  await expect(page.locator(".sidebar").getByRole("button", { name: "pard menu" })).toBeEnabled();
   await page.keyboard.press("Control+k");
   await expect(page.getByRole("dialog", { name: "Command palette" })).toBeVisible();
 });
@@ -355,7 +355,7 @@ test("Tab stays inside the dialog and the sidebar is held while it is open", asy
     await page.keyboard.press("Tab");
     expect(await page.evaluate(() => document.activeElement?.closest("[role=dialog]") !== null)).toBe(true);
   }
-  await expect(page.locator(".sidebar").getByRole("button", { name: "Sources", exact: true })).toBeDisabled();
+  await expect(page.locator(".sidebar").getByRole("button", { name: "pard menu" })).toBeDisabled();
 });
 
 test("nothing overlaps at the narrowest window", async ({ page }) => {
@@ -368,7 +368,7 @@ test("nothing overlaps at the narrowest window", async ({ page }) => {
   const line = await rect(dialog(page).locator(".project-sync-state > p"));
   expect(retry.x).toBeGreaterThanOrEqual(line.x + line.width - 1);
   await expect(dialog(page).getByRole("button", { name: "Turn off" })).toBeInViewport();
-  const heading = await rect(page.locator(".sidebar-heading-row"));
+  const heading = await rect(page.locator(".sidebar-projects .sidebar-heading-row"));
   const sync = await rect(button(page));
   const plus = await rect(page.getByRole("button", { name: "New project" }).first());
   expect(sync.x + sync.width).toBeLessThanOrEqual(plus.x);

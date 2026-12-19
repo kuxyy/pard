@@ -561,6 +561,17 @@ const STATE_MIGRATIONS: &[&str] = &[
         key = substr(key, 1, length(key) - length('composer')) || 'draft-release-' || rowid,
         body = json_set(body, '$.draft_id', 'draft-release-' || rowid)
       WHERE key LIKE 'release\\_draft:%:composer' ESCAPE '\\';",
+    // Saved views: named, reusable issue filters and layouts kept in state.db.
+    "CREATE TABLE saved_view (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        project_id TEXT,
+        pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+        layout TEXT NOT NULL DEFAULT 'list' CHECK (layout IN ('list', 'board')),
+        filters TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    ) STRICT;",
 ];
 
 /// Tokenizer for every FTS5 table: ignores case and diacritics ("decisao" finds "decisão").

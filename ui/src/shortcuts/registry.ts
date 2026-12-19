@@ -55,6 +55,7 @@ export const SHORTCUTS = {
   "go.actions": key("a", "G A"),
   "go.sources": key("s", "G S"),
   "go.inbox": key("n", "G N"),
+  "go.views": key("v", "G V"),
 
   "list.down": any("J", { key: "j", ...plain }, { key: "ArrowDown", ...plain }),
   "list.up": any("K", { key: "k", ...plain }, { key: "ArrowUp", ...plain }),

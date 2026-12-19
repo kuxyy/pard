@@ -60,6 +60,8 @@ import { problemText } from "../ipc/use-event.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
 import { BoardViewIcon, ChevronIcon, ListViewIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
+import { CloseIcon } from "../icons/NavIcons.tsx";
+import { hasActiveFilters, viewDiffers, type SavedView } from "./saved-views.ts";
 import { labelColor } from "./issue-detail.ts";
 import { writeNote } from "./field-edit.ts";
 import { isRefusedNew } from "./new-issue.ts";
@@ -171,6 +173,15 @@ interface Props {
   /** The priority icon style (a preference), and its change from the Display menu. */
   priorityIcons: PriorityIconsView;
   onPriorityIcons: (icons: PriorityIconsView) => void;
+  /** Currently open saved view, if any, plus saved-view actions for the filter bar and palette. */
+  activeView?: SavedView | null;
+  savedViews?: readonly SavedView[];
+  onGoToViews?: () => void;
+  onOpenView?: (id: string) => void;
+  onNewView?: () => void;
+  onSaveView?: () => void;
+  onUpdateView?: () => void;
+  onResetView?: () => void;
 }
 
 /** Whether a key press lands on something with its own Enter: a button, a link or a summary. */
@@ -236,6 +247,14 @@ export function IssueList({
   empty,
   priorityIcons,
   onPriorityIcons,
+  activeView = null,
+  savedViews,
+  onGoToViews,
+  onOpenView,
+  onNewView,
+  onSaveView,
+  onUpdateView,
+  onResetView,
 }: Props) {
   const isBoard = board;
   const setBoardMode = useCallback(
@@ -765,8 +784,9 @@ export function IssueList({
         visibleIssueCount: shown.length,
         hasRepositories: repoOptions !== null,
         projects: pardProjects.map((p) => ({ id: p.id, title: p.name })),
+        views: savedViews?.map((v) => ({ id: v.id, title: v.name })),
         unfiled,
-        hasActiveFilters: filters.text !== "" || filters.priority !== null || filters.milestone !== null || filters.label !== null || filters.repo !== null,
+        hasActiveFilters: hasActiveFilters(filters),
         priorityIcons, themeName,
       }}
       navigation={{
@@ -811,6 +831,10 @@ export function IssueList({
         },
         onClearFilters: () => filter(NO_FILTERS),
         ...projectCommands,
+        onGoToViews,
+        onOpenView,
+        onNewView,
+        onSaveView,
         onSyncNow: () => void syncNow.run(),
         onBackToList: onClose,
         onNextIssue: () => step(1),
@@ -878,6 +902,43 @@ export function IssueList({
             onChange={(value) => filter({ repo: value === ANY ? null : value })}
             options={[{ value: ANY, label: "All repositories" }, ...repoOptions.map((r) => ({ value: r, label: r }))]}
           />
+        )}
+        {filters.status != null && (
+          <Tooltip label="Clear status filter" side="top">
+            {(trigger) => (
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => filter({ status: null })}
+                {...trigger}
+              >
+                <span>Status: {filters.status}</span>
+                <CloseIcon />
+              </button>
+            )}
+          </Tooltip>
+        )}
+        {activeView !== null && viewDiffers(activeView, filters, isBoard) ? (
+          <>
+            {onUpdateView && (
+              <button type="button" className="button secondary" onClick={onUpdateView}>
+                Update view
+              </button>
+            )}
+            {onResetView && (
+              <button type="button" className="button tertiary" onClick={onResetView}>
+                Reset
+              </button>
+            )}
+          </>
+        ) : (
+          activeView === null &&
+          hasActiveFilters(filters) &&
+          onSaveView && (
+            <button type="button" className="button secondary" onClick={onSaveView}>
+              Save view
+            </button>
+          )
         )}
         <DisplayMenu priorityIcons={priorityIcons} onPriorityIcons={onPriorityIcons} />
         <div className="view-switch" role="group" aria-label="View">

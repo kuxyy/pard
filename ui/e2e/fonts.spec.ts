@@ -273,7 +273,8 @@ test("the Save tooltip of Sources, with its Enter key", async ({ page }) => {
 
 test("appearance, its font select and its theme list", async ({ page }) => {
   await signedIn(page);
-  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "pard menu" }).click();
+  await page.getByRole("menuitem", { name: "Appearance" }).click();
   const modal = page.getByRole("dialog", { name: "Appearance", exact: true });
   await expect(modal).toBeVisible();
   await expectOnlyOurFaces(page);

@@ -14,6 +14,7 @@ mod planning_copy;
 mod project_sync;
 mod prs;
 mod releases;
+mod saved_views;
 mod sync_loop;
 
 use std::sync::Arc;
@@ -122,6 +123,8 @@ pub enum Entity {
     Planning,
     /// Where the pard projects are kept and how that stands: fetched as the whole view.
     ProjectSync,
+    /// Saved views created, edited, pinned or deleted: fetched as the whole list, in order.
+    SavedViews,
 }
 
 impl Entity {
@@ -144,6 +147,7 @@ impl Entity {
             engine::Entity::PardProjects => Entity::PardProjects,
             engine::Entity::Planning => Entity::Planning,
             engine::Entity::ProjectSync => Entity::ProjectSync,
+            engine::Entity::SavedViews => Entity::SavedViews,
         }
     }
 
@@ -166,6 +170,7 @@ impl Entity {
             Entity::PardProjects => engine::Entity::PardProjects,
             Entity::Planning => engine::Entity::Planning,
             Entity::ProjectSync => engine::Entity::ProjectSync,
+            Entity::SavedViews => engine::Entity::SavedViews,
         }
     }
 }
@@ -468,6 +473,9 @@ pub struct SnapshotView {
     pub planning: Vec<planning::RepoPlanningView>,
     /// Where the pard projects are kept in a private repository, and how that stands (ADR-0013).
     pub project_sync: project_sync::ProjectSyncView,
+    /// Saved views in `state.db`, in the user's order.
+    #[serde(default)]
+    pub saved_views: Vec<saved_views::SavedViewView>,
 }
 
 impl SnapshotView {
@@ -568,6 +576,11 @@ impl SnapshotView {
                 .map(pard_projects::PardProjectView::from_engine)
                 .collect(),
             project_sync: project_sync::ProjectSyncView::from_engine(snapshot.project_sync),
+            saved_views: snapshot
+                .saved_views
+                .into_iter()
+                .map(saved_views::SavedViewView::from_engine)
+                .collect(),
         }
     }
 }
@@ -1312,6 +1325,11 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             pard_projects::save_pard_project,
             pard_projects::delete_pard_project,
             pard_projects::reorder_pard_projects,
+            saved_views::save_saved_view,
+            saved_views::set_saved_view_pinned,
+            saved_views::delete_saved_view,
+            saved_views::sidebar_preferences,
+            saved_views::set_sidebar_preferences,
             project_sync::enable_project_sync,
             project_sync::disable_project_sync,
             prs::pr_detail,
@@ -1639,6 +1657,7 @@ mod tests {
                     "effort": null,
                 }],
                 "project_sync": {"repo": null, "status": {"state": "off"}},
+                "saved_views": [],
             })
         );
     }
@@ -1783,7 +1802,7 @@ mod tests {
 
     /// Every IPC entity, in declaration order. `listed_at` fails to compile when a variant is
     /// added without being listed here.
-    const ALL_ENTITIES: [Entity; 17] = [
+    const ALL_ENTITIES: [Entity; 18] = [
         Entity::Issues,
         Entity::Links,
         Entity::Comments,
@@ -1801,6 +1820,7 @@ mod tests {
         Entity::PardProjects,
         Entity::Planning,
         Entity::ProjectSync,
+        Entity::SavedViews,
     ];
 
     fn listed_at(entity: Entity) -> usize {
@@ -1822,6 +1842,7 @@ mod tests {
             Entity::PardProjects => 14,
             Entity::Planning => 15,
             Entity::ProjectSync => 16,
+            Entity::SavedViews => 17,
         }
     }
 

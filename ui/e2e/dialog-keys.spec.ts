@@ -213,7 +213,8 @@ for (const under of PAGES) {
 
 test("Sources keeps its keys under a dialog and has them again after it", async ({ page }) => {
   await start(page);
-  await page.getByRole("button", { name: "Sources", exact: true }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "pard menu" }).click();
+  await page.getByRole("menuitem", { name: /Sources/ }).click();
   const sources = page.getByRole("listbox", { name: "Sources" });
   await expect(sources).toBeFocused();
   await page.getByRole("button", { name: "New project" }).first().click();
@@ -258,7 +259,8 @@ for (const from of ["Inbox", "Actions"]) {
 
 test("the copy dialog holds the keys too", async ({ page }) => {
   await start(page);
-  await page.getByRole("button", { name: "Sources", exact: true }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "pard menu" }).click();
+  await page.getByRole("menuitem", { name: /Sources/ }).click();
   const link = page.getByRole("button", { name: "Copy from a GitHub Project" });
   await link.click();
   const dialog = page.getByRole("dialog", { name: "Copy from a GitHub Project" });

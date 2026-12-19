@@ -4,7 +4,7 @@
 import { pressed, type KeyPress, type ShortcutId } from "./registry.ts";
 
 /** The screens `G` followed by a letter jumps to. */
-export type Jump = "issues" | "board" | "sources" | "inbox" | "releases" | "actions" | "prs";
+export type Jump = "issues" | "board" | "sources" | "inbox" | "releases" | "actions" | "prs" | "views";
 
 /** `G L` is the list, another name for the issues. */
 const JUMPS: readonly (readonly [ShortcutId, Jump])[] = [
@@ -16,6 +16,7 @@ const JUMPS: readonly (readonly [ShortcutId, Jump])[] = [
   ["go.actions", "actions"],
   ["go.sources", "sources"],
   ["go.inbox", "inbox"],
+  ["go.views", "views"],
 ];
 
 /** How long a pressed `G` waits for its letter. */

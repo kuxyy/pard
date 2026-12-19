@@ -41,30 +41,48 @@ function viewportOf(page: Page) {
 
 const sidebar = (page: Page) => page.locator(".sidebar");
 const item = (page: Page, name: string) => sidebar(page).getByRole("button", { name });
+const projectIssues = (page: Page, name: string) =>
+  sidebar(page).getByRole("group", { name }).getByRole("button", { name: "Issues" });
 const current = (page: Page) => sidebar(page).locator('[aria-current="page"]');
 
+async function openBrandMenu(page: Page) {
+  await item(page, "pard menu").click();
+  const menu = sidebar(page).getByRole("menu", { name: "App menu" });
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+async function expandMore(page: Page) {
+  const more = sidebar(page).locator('[data-entry="workspace-more"]');
+  if ((await more.getAttribute("aria-expanded")) !== "true") await more.click();
+}
+
 /** Focuses a sidebar control the way a keyboard user does: with Tab. */
-async function tabTo(page: Page, name: string) {
-  const target = item(page, name);
+async function tabTo(page: Page, target: Locator) {
   for (let i = 0; i < 30; i++) {
     await page.keyboard.press("Shift+Tab");
     if (await target.evaluate((el) => el === document.activeElement)) return;
   }
-  throw new Error(`Tab never reached ${name}`);
+  throw new Error("Tab never reached target");
 }
 
 test("every page opens from the sidebar, which marks it as current", async ({ page }) => {
   await start(page);
-  await expect(current(page)).toHaveText("Roadmap");
+  await expect(projectIssues(page, "Roadmap")).toHaveAttribute("aria-current", "page");
 
   await item(page, "Inbox").click();
   await expect(page.getByRole("listbox", { name: "Inbox" })).toBeFocused();
   await expect(current(page)).toHaveText("Inbox1");
 
+  await item(page, "Views").click();
+  await expect(page.getByRole("region", { name: "Views", exact: true })).toBeVisible();
+  await expect(current(page)).toHaveText("Views");
+
   await item(page, "Pull requests").click();
   await expect(page.getByRole("listbox", { name: "Pull requests" })).toBeVisible();
   await expect(current(page)).toHaveText("Pull requests");
 
+  await expandMore(page);
   await item(page, "Releases").click();
   await expect(page.getByRole("region", { name: "Releases", exact: true })).toBeVisible();
   await expect(current(page)).toHaveText("Releases");
@@ -73,10 +91,9 @@ test("every page opens from the sidebar, which marks it as current", async ({ pa
   await expect(page.getByRole("region", { name: "Actions", exact: true })).toBeVisible();
   await expect(current(page)).toHaveText("Actions");
 
-  await item(page, "Sources").click();
+  await (await openBrandMenu(page)).getByRole("menuitem", { name: /Sources/ }).click();
   await expect(page.getByRole("heading", { name: "Sources" })).toHaveCount(1);
   await expect(page.getByText("Choose the repositories pard syncs.")).toBeVisible();
-  await expect(current(page)).toHaveText("Sources");
 
   await item(page, "All issues").click();
   await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
@@ -90,14 +107,14 @@ test("the board and the detail are still the Project's issues, and G L goes back
   await page.keyboard.press("g");
   await page.keyboard.press("b");
   await expect(page.getByRole("listbox", { name: "Issues board" })).toBeVisible();
-  await expect(current(page)).toHaveText("Roadmap");
+  await expect(projectIssues(page, "Roadmap")).toHaveAttribute("aria-current", "page");
   await page.keyboard.press("g");
   await page.keyboard.press("l");
   await expect(page.getByRole("listbox", { name: "Issues" })).toBeVisible();
   await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.locator(".issue-detail")).toBeVisible();
-  await expect(current(page)).toHaveText("Roadmap");
+  await expect(projectIssues(page, "Roadmap")).toHaveAttribute("aria-current", "page");
 });
 
 /** What the browser computes for `property: var(token)`, so a test names the token, not a value. */
@@ -157,12 +174,16 @@ test("the page's title sits above the card, level with the brand", async ({ page
     await expect(title).toHaveCSS(property, expected);
   }
 
-  for (const name of ["Inbox", "Pull requests", "Releases", "Actions", "Sources", "All issues"]) {
+  await expandMore(page);
+  for (const name of ["Inbox", "Views", "Pull requests", "Releases", "Actions", "All issues"]) {
     await item(page, name).click();
     // One h1: the page brings no title of its own.
     await expect(title).toHaveText([name]);
     await snap(page, `test-results/shell-${name.toLowerCase().replace(" ", "-")}.png`);
   }
+  await (await openBrandMenu(page)).getByRole("menuitem", { name: /Sources/ }).click();
+  await expect(title).toHaveText(["Sources"]);
+  await snap(page, "test-results/shell-sources.png");
 });
 
 test("the hint bar is below the card, outside it, on the window", async ({ page }) => {
@@ -181,7 +202,7 @@ test("the hint bar is below the card, outside it, on the window", async ({ page 
 test("sidebar items are muted, the current one and a hovered one share one look", async ({ page }) => {
   await start(page);
   const inbox = item(page, "Inbox");
-  const issues = item(page, "Roadmap");
+  const issues = projectIssues(page, "Roadmap");
   await expect(inbox).toHaveCSS("height", await computedFor(page, "height", "--size-sidebar-item"));
   await expect(inbox).toHaveCSS("border-radius", await computedFor(page, "border-radius", "--radius-row"));
   await expect(inbox).toHaveCSS("font-weight", await computedFor(page, "font-weight", "--type-ui-strong-weight"));
@@ -203,22 +224,22 @@ test("a shortcut shows in the tooltip on focus, never inside a sidebar button", 
   await start(page);
   await expect(sidebar(page).locator("button kbd")).toHaveCount(0);
 
-  await tabTo(page, "Inbox");
+  await tabTo(page, item(page, "Inbox"));
   const tooltip = page.getByRole("tooltip");
   await expect(tooltip.locator("kbd.key")).toHaveText(["G", "N"]);
   await expect(item(page, "Inbox")).toHaveAccessibleDescription("Inbox G N");
   await page.keyboard.press("Escape");
   await expect(tooltip).toHaveCount(0);
 
-  await tabTo(page, "Roadmap");
+  await tabTo(page, projectIssues(page, "Roadmap"));
   await expect(tooltip.locator("kbd.key")).toHaveText(["G", "I", "G", "L", "G", "B"]);
   // Inside the window, beside the sidebar.
   await settled(tooltip);
   const box = await tooltip.boundingBox();
   expect(box?.x).toBeGreaterThanOrEqual(200);
 
-  await tabTo(page, "Sync now");
-  await expect(tooltip.locator("kbd.key")).toHaveText([/^(Ctrl|⌘)$/, "R"]);
+  await tabTo(page, item(page, "Commands"));
+  await expect(tooltip.locator("kbd.key")).toHaveText([/^(Ctrl|⌘)$/, "K"]);
 });
 
 test("Commands opens the palette here, or on Issues from a page without one", async ({ page }) => {
@@ -228,37 +249,39 @@ test("Commands opens the palette here, or on Issues from a page without one", as
   await expect(search).toBeFocused();
   await page.keyboard.press("Escape");
 
+  await expandMore(page);
   await item(page, "Releases").click();
   await item(page, "Commands").click();
   await expect(search).toBeFocused();
-  await expect(current(page)).toHaveText("Roadmap");
+  await expect(projectIssues(page, "Roadmap")).toHaveAttribute("aria-current", "page");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
 });
 
 test("Ctrl+, opens the sources from any page", async ({ page }) => {
   await start(page);
+  await expandMore(page);
   await item(page, "Actions").click();
   await page.keyboard.press("Control+Comma");
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
 });
 
-test("Appearance is marked while its editor is open, and the keys go back to the list", async ({ page }) => {
+test("Appearance is opened from the brand menu, and the keys go back to the list", async ({ page }) => {
   await start(page);
-  await item(page, "Appearance").click();
+  await (await openBrandMenu(page)).getByRole("menuitem", { name: "Appearance" }).click();
   await expect(page.getByRole("dialog", { name: "Appearance" })).toBeVisible();
-  await expect(item(page, "Appearance")).toHaveAttribute("aria-current", "true");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("listbox", { name: "Issues" })).toBeFocused();
 });
 
-test("Documents is there, disabled, and says when it arrives", async ({ page }) => {
+test("Documents is inside More, disabled, and says when it arrives", async ({ page }) => {
   await start(page);
+  await expandMore(page);
   const documents = item(page, "Documents");
   await expect(documents).toHaveAttribute("aria-disabled", "true");
   await expect(documents).toContainText("Soon");
   await documents.click({ force: true });
-  await expect(current(page)).toHaveText("Roadmap");
+  await expect(projectIssues(page, "Roadmap")).toHaveAttribute("aria-current", "page");
   await page.mouse.move(700, 300);
   await documents.hover();
   await expect(page.getByRole("tooltip")).toHaveText("Documents arrive in milestone 11");
@@ -333,19 +356,19 @@ test("the first read opens over the page without moving it, pins on click and cl
   await expect(ring).toHaveCount(0);
 });
 
-test("a dialog of the page holds the sidebar; sign out stays reachable", async ({ page }) => {
+test("a dialog of the page holds the sidebar; sign out stays reachable through the brand menu", async ({ page }) => {
   await start(page);
   await page.keyboard.press("c");
   await expect(page.locator(".new-issue")).toBeVisible();
-  for (const name of ["Inbox", "Issues", "Releases", "Commands", "Sync now", "Appearance"]) {
+  for (const name of ["Inbox", "Views", "All issues", "Commands"]) {
     await expect(item(page, name)).toBeDisabled();
   }
-  await expect(item(page, "Sign out")).toBeEnabled();
+  await expect(item(page, "pard menu")).toBeEnabled();
 });
 
-test("the sidebar's Sync now asks the engine once", async ({ page }) => {
+test("the brand menu's Sync now asks the engine once", async ({ page }) => {
   await start(page);
-  await item(page, "Sync now").click();
+  await (await openBrandMenu(page)).getByRole("menuitem", { name: /Sync now/ }).click();
   await expect.poll(async () => (await calls(page, "refresh_now")).length).toBe(1);
 });
 

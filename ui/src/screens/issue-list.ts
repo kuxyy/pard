@@ -35,6 +35,8 @@ export interface ListIssue {
 export interface Filters {
   /** Part of the title, ignoring case; blank keeps everything. */
   text: string;
+  /** Keeps issues with this status name (ignoring case); `null` or undefined keeps everything. */
+  status?: string | null;
   /** Keeps issues with this label; `null` keeps everything. */
   label: string | null;
   /** Keeps issues with this priority; `null` keeps everything, `NO_PRIORITY` those without one. */
@@ -47,7 +49,7 @@ export interface Filters {
 
 export const NO_PRIORITY = "";
 export const NO_MILESTONE = "";
-export const NO_FILTERS: Filters = { text: "", label: null, priority: null, milestone: null, repo: null };
+export const NO_FILTERS: Filters = { text: "", status: null, label: null, priority: null, milestone: null, repo: null };
 
 /**
  * A list row. An issue row carries its group's name and its place among all the issues (from 1),
@@ -88,9 +90,11 @@ export function listIssues(store: Store): ListIssue[] {
 /** The issues that pass every filter, in the order given. */
 export function filterIssues(issues: readonly ListIssue[], filters: Filters): ListIssue[] {
   const text = filters.text.trim().toLowerCase();
+  const status = filters.status?.trim().toLowerCase() ?? null;
   return issues.filter(
     (i) =>
       (text === "" || i.issue.title.toLowerCase().includes(text)) &&
+      (status === null || listGroup(i).trim().toLowerCase() === status) &&
       (filters.label === null || i.issue.labels.some((l) => l.name === filters.label)) &&
       (filters.priority === null || (i.priority ?? NO_PRIORITY) === filters.priority) &&
       (filters.milestone === null || (i.milestone ?? NO_MILESTONE) === filters.milestone) &&

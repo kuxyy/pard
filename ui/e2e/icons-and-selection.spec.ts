@@ -31,11 +31,11 @@ async function start(page: Page) {
 const issues = (page: Page) => page.getByRole("listbox", { name: "Issues" });
 const active = (page: Page) => issues(page).locator('[role="option"][aria-selected="true"]');
 
-/** Every icon in the sidebar: its visible <svg>s, but the brand mark. */
+/** Every icon in the sidebar: its visible <svg>s, excluding the brand mark and small disclosure chevrons. */
 function sidebarIcons(page: Page) {
   return page.locator(".sidebar svg:visible").evaluateAll((svgs) =>
     svgs
-      .filter((svg) => !svg.closest(".brand-mark") && !svg.parentElement?.closest("svg"))
+      .filter((svg) => !svg.closest(".brand-mark") && !svg.classList.contains("sidebar-chevron") && !svg.parentElement?.closest("svg"))
       .map((svg) => {
         const box = svg.getBoundingClientRect();
         return { icon: svg.getAttribute("class") ?? svg.outerHTML.slice(0, 60), width: box.width, height: box.height };
@@ -54,7 +54,7 @@ const FLAT_DRAWINGS = ["M4 5L10.5571", "M5 12H19"];
 function sidebarInk(page: Page) {
   return page.locator(".sidebar svg:visible").evaluateAll((svgs) =>
     svgs
-      .filter((svg) => !svg.closest(".brand-mark") && !svg.parentElement?.closest("svg"))
+      .filter((svg) => !svg.closest(".brand-mark") && !svg.classList.contains("sidebar-chevron") && !svg.parentElement?.closest("svg"))
       .map((svg) => {
         const graphic = svg as unknown as SVGGraphicsElement;
         const box = graphic.getBBox();

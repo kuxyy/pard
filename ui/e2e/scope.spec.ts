@@ -37,6 +37,8 @@ async function start(page: Page) {
 
 const sidebar = (page: Page) => page.locator(".sidebar");
 const entry = (page: Page, name: string) => sidebar(page).getByRole("button", { name: new RegExp(`^${name}( \\d+)?$`) });
+const projectIssues = (page: Page, name: string) =>
+  sidebar(page).getByRole("group", { name }).getByRole("button", { name: "Issues" });
 const current = (page: Page) => sidebar(page).locator('[aria-current="page"]');
 const title = (page: Page) => page.getByRole("heading", { level: 1 });
 const list = (page: Page) => page.getByRole("listbox", { name: "Issues" });
@@ -48,21 +50,21 @@ const shown = (page: Page, rows: string) =>
 const APP_KEYS = ["kuxyy/pard#1", "kuxyy/pard#2", "kuxyy/site#4"];
 const ALL_KEYS = [...APP_KEYS, "acme/infra#3", "acme/docs#6"].sort();
 
-test("the sidebar lists the projects, and clicking one scopes the list and the board", async ({ page }) => {
+test("the sidebar lists the projects, and clicking Issues scopes the list and the board", async ({ page }) => {
   await start(page);
-  await expect(sidebar(page).getByRole("navigation", { name: "Projects" }).locator(".sidebar-label")).toHaveText([
+  await expect(sidebar(page).getByRole("navigation", { name: "Projects" }).locator("[data-project] .sidebar-label")).toHaveText([
     "App",
     "Infra",
-    "Not in a project",
   ]);
+  await expect(entry(page, "Not in a project")).toBeVisible();
   // The app starts in the first project.
-  await expect(current(page)).toHaveText("App");
+  await expect(projectIssues(page, "App")).toHaveAttribute("aria-current", "page");
   await expect(title(page)).toHaveText("App");
   await expect.poll(() => shown(page, ".issue-row")).toEqual(APP_KEYS);
   await snap(page, "test-results/scope-project-list.png");
 
-  await entry(page, "Infra").click();
-  await expect(current(page)).toHaveText("Infra");
+  await projectIssues(page, "Infra").click();
+  await expect(projectIssues(page, "Infra")).toHaveAttribute("aria-current", "page");
   await expect(title(page)).toHaveText("Infra");
   await expect.poll(() => shown(page, ".issue-row")).toEqual(["acme/infra#3"]);
   await expect(list(page)).toBeFocused();
@@ -71,13 +73,13 @@ test("the sidebar lists the projects, and clicking one scopes the list and the b
   await page.keyboard.press("g");
   await page.keyboard.press("b");
   await expect.poll(() => shown(page, ".board-card")).toEqual(["acme/infra#3"]);
-  await entry(page, "App").click();
+  await projectIssues(page, "App").click();
   await expect(board(page)).toBeVisible();
   await expect.poll(() => shown(page, ".board-card")).toEqual(APP_KEYS);
   await page.keyboard.press("g");
   await page.keyboard.press("l");
   await expect(list(page)).toBeVisible();
-  await expect(current(page)).toHaveText("App");
+  await expect(projectIssues(page, "App")).toHaveAttribute("aria-current", "page");
 });
 
 test("All issues shows everything, and switching scope drops the filters and the selection", async ({ page }) => {
@@ -112,7 +114,7 @@ test("a project of several repositories filters by repository", async ({ page })
   await pickOption(filter, "kuxyy/site");
   await expect.poll(() => shown(page, ".issue-row")).toEqual(["kuxyy/site#4"]);
   // A project of one repository has no such filter.
-  await entry(page, "Infra").click();
+  await projectIssues(page, "Infra").click();
   await expect(filter).toHaveCount(0);
 });
 
@@ -124,7 +126,7 @@ test("the palette opens a project and All issues", async ({ page }) => {
     await page.keyboard.press("Enter");
   };
   await run("Go to Infra");
-  await expect(current(page)).toHaveText("Infra");
+  await expect(projectIssues(page, "Infra")).toHaveAttribute("aria-current", "page");
   await expect.poll(() => shown(page, ".issue-row")).toEqual(["acme/infra#3"]);
   await run("Open All issues");
   await expect(current(page)).toHaveText("All issues");
@@ -136,12 +138,12 @@ test("a linked issue outside the project opens in the project that holds it", as
   await list(page).locator('[data-key="kuxyy/pard#1"]').dblclick();
   await page.getByRole("button", { name: /Rotate the runners/ }).click();
   await expect(page.getByRole("region", { name: "Issue acme/infra#3" })).toBeVisible();
-  await expect(current(page)).toHaveText("Infra");
+  await expect(projectIssues(page, "Infra")).toHaveAttribute("aria-current", "page");
 });
 
 test("C inside a project starts on its repository", async ({ page }) => {
   await start(page);
-  await entry(page, "Infra").click();
+  await projectIssues(page, "Infra").click();
   await expect(list(page)).toBeFocused();
   await page.keyboard.press("c");
   const form = page.getByRole("dialog", { name: "New issue" });

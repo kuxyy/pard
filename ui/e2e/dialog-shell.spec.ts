@@ -42,7 +42,7 @@ test("the project editor gives the focus back to the button that opened it", asy
 
 test("Tab stays inside the question before a delete, in both directions", async ({ page }) => {
   await start(page);
-  await page.locator('.sidebar [data-entry]').filter({ hasText: "Backend" }).click({ button: "right" });
+  await page.locator('.sidebar [data-project]').filter({ hasText: "Backend" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Delete" }).click();
   const ask = page.getByRole("alertdialog", { name: "Delete Backend?" });
   const cancel = ask.getByRole("button", { name: "Cancel" });

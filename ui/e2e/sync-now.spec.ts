@@ -33,16 +33,17 @@ test("Ctrl+R syncs now without reloading the page", async ({ page }) => {
   await expect(page.locator(".issue-row.active")).toBeVisible();
 });
 
-test("the Sync now button says Syncing until the engine answers", async ({ page }) => {
+test("the Sync now menu item says Syncing until the engine answers", async ({ page }) => {
   await start(page);
   await answer(page, "refresh_now", deferred("refresh_now"));
-  const button = page.getByRole("button", { name: /Sync now/ });
-  await button.click();
+  await page.locator(".sidebar").getByRole("button", { name: "pard menu" }).click();
+  await page.getByRole("menuitem", { name: /Sync now/ }).click();
   await expect.poll(() => waiting(page, "refresh_now")).toBe(1);
-  await expect(page.getByRole("button", { name: /Syncing…/ })).toHaveAttribute("aria-busy", "true");
+  await page.locator(".sidebar").getByRole("button", { name: "pard menu" }).click();
+  await expect(page.getByRole("menuitem", { name: /Syncing…/ })).toHaveAttribute("aria-busy", "true");
   await settle(page, "refresh_now", null);
-  await expect(button).toBeVisible();
-  await expect(button).toHaveAttribute("aria-busy", "false");
+  await expect(page.getByRole("menuitem", { name: /Sync now/ })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /Sync now/ })).toHaveAttribute("aria-busy", "false");
   expect(await calls(page, "refresh_now")).toHaveLength(1);
   expect(await notReloaded(page)).toBe(true);
 });

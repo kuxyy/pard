@@ -1,23 +1,30 @@
 import { useCallback, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { PlusIcon } from "../icons/GitHubIcons.tsx";
-import { CloudAlertIcon, CloudIcon, CloudOffIcon } from "../icons/NavIcons.tsx";
+import { CloudAlertIcon, CloudIcon, CloudOffIcon, IssuesIcon, SidebarChevron, ViewsIcon } from "../icons/NavIcons.tsx";
 import { ProjectIcon, UnfiledIcon } from "../icons/ProjectIcons.tsx";
 import { pressed } from "../shortcuts/registry.ts";
 import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.tsx";
 import { menuAt } from "./context-menu.ts";
 import type { PardProject } from "./project-sources.ts";
 import { showSyncButton, SYNC_BUTTON, syncMood, syncTooltip } from "./project-sync.ts";
+import { pinnedViewsForProject, summarizeView, viewEntryKey, type SavedView } from "./saved-views.ts";
 import type { ProjectSync } from "../store/store.ts";
 import { scopeKey, UNFILED, UNFILED_TITLE, type Scope } from "./scope.ts";
-import { dropOrder, projectMenu } from "./sidebar-projects.ts";
+import { dropOrder, pinnedViewMenu, projectMenu } from "./sidebar-projects.ts";
 import { Tooltip, type TooltipLine } from "./Tooltip.tsx";
 
 interface Props {
   projects: readonly PardProject[];
+  /** Saved views across the workspace; pinned views of each project render inside it. */
+  savedViews: readonly SavedView[];
+  /** Currently open saved view id, when viewing issues through a saved view. */
+  activeViewId: string | null;
+  /** Project ids currently collapsed by the user. */
+  collapsedProjects: readonly string[];
   /** The open issues no project holds. */
   unfiled: number;
   scope: Scope;
-  /** The scope's issues are on screen: only then is its entry the current page. */
+  /** The issues screen is visible (list, board or detail). */
   onIssues: boolean;
   /** A dialog or a menu of the page holds the keys. */
   busy: boolean;
@@ -26,6 +33,12 @@ interface Props {
   /** Why the last reorder was refused, until the next change. */
   note: string | null;
   onOpenScope: (scope: Scope) => void;
+  onToggleProject: (id: string) => void;
+  onOpenView: (view: SavedView) => void;
+  onNewViewForProject: (projectId: string) => void;
+  onEditView: (id: string) => void;
+  onUnpinView: (id: string) => void;
+  onDeleteView: (id: string) => void;
   onNew: () => void;
   /** How the projects are kept (ADR-0013), and the dialog that says so. */
   sync: ProjectSync;
@@ -37,18 +50,41 @@ interface Props {
 }
 
 /**
- * The sidebar's Projects section: the user's projects in their order, then "Not in a project"
- * while some open issue is unfiled. Each project has a context menu (right click, `Shift+F10` or
- * the menu key) and moves by dragging, with an insertion line, or through the menu.
+ * The sidebar's Projects section: expandable project groups in the user's order, each showing
+ * its Issues and any views pinned to it, followed by "Not in a project" while open issues sit
+ * outside every project.
  */
 export function SidebarProjects({
-  projects, unfiled, scope, onIssues, busy, lines, note,
-  onOpenScope, onNew, sync, onSync, onEdit, onMove, onReorder, onDelete,
+  projects,
+  savedViews,
+  activeViewId,
+  collapsedProjects,
+  unfiled,
+  scope,
+  onIssues,
+  busy,
+  lines,
+  note,
+  onOpenScope,
+  onToggleProject,
+  onOpenView,
+  onNewViewForProject,
+  onEditView,
+  onUnpinView,
+  onDeleteView,
+  onNew,
+  sync,
+  onSync,
+  onEdit,
+  onMove,
+  onReorder,
+  onDelete,
 }: Props) {
   const ids = projects.map((p) => p.id);
   const [menu, setMenu] = useState<ContextMenuRequest | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
+  const draggingRef = useRef<string | null>(null);
   // Where the dragged project would land: before this project, or `null` at the end.
   const [before, setBefore] = useState<string | null | undefined>(undefined);
 
@@ -57,12 +93,13 @@ export function SidebarProjects({
     opener.current?.focus();
   }, []);
 
-  const openMenu = (project: PardProject, target: HTMLElement, pointer: { x: number; y: number } | null) => {
+  const openProjectMenu = (project: PardProject, target: HTMLElement, pointer: { x: number; y: number } | null) => {
     opener.current = target;
     const box = target.getBoundingClientRect();
     setMenu({
       label: `${project.name} actions`,
       entries: projectMenu(ids, project.id, {
+        newView: () => onNewViewForProject(project.id),
         edit: () => onEdit(project.id),
         move: (by) => onMove(project.id, by),
         remove: () => onDelete(project.id),
@@ -71,8 +108,22 @@ export function SidebarProjects({
     });
   };
 
+  const openViewMenu = (view: SavedView, target: HTMLElement, pointer: { x: number; y: number } | null) => {
+    opener.current = target;
+    const box = target.getBoundingClientRect();
+    setMenu({
+      label: `${view.name} actions`,
+      entries: pinnedViewMenu({
+        edit: () => onEditView(view.id),
+        unpin: () => onUnpinView(view.id),
+        remove: () => onDeleteView(view.id),
+      }),
+      ...menuAt(pointer, pointer === null ? box : undefined, { width: window.innerWidth, height: window.innerHeight }),
+    });
+  };
+
   const onDragOver = (e: DragEvent<HTMLElement>, id: string) => {
-    if (dragging === null) return;
+    if (draggingRef.current === null) return;
     e.preventDefault();
     const box = e.currentTarget.getBoundingClientRect();
     const upper = e.clientY < box.top + box.height / 2;
@@ -80,67 +131,17 @@ export function SidebarProjects({
     setBefore(next);
   };
   const endDrag = () => {
+    draggingRef.current = null;
     setDragging(null);
     setBefore(undefined);
   };
   const finishDrag = () => {
-    if (dragging !== null && before !== undefined) {
-      const order = dropOrder(ids, dragging, before);
+    const active = draggingRef.current;
+    if (active !== null && before !== undefined) {
+      const order = dropOrder(ids, active, before);
       if (order !== null) onReorder(order);
     }
     endDrag();
-  };
-
-  const entry = (of: Scope, name: string, icon: React.ReactNode, extra?: React.ReactNode, project?: PardProject) => {
-    const key = scopeKey(of);
-    return (
-      <Tooltip lines={lines(of, name)} side="right">
-        {(trigger) => (
-          <button
-            type="button"
-            className="sidebar-item hoverable"
-            data-entry={key}
-            data-drop={project !== undefined && dragging !== null && before === project.id ? "before" : undefined}
-            aria-current={onIssues && scopeKey(scope) === key ? "page" : undefined}
-            disabled={busy}
-            draggable={project !== undefined && !busy}
-            {...trigger}
-            onClick={() => onOpenScope(of)}
-            {...(project === undefined
-              ? {}
-              : {
-                  onContextMenu: (e: MouseEvent<HTMLElement>) => {
-                    e.preventDefault();
-                    openMenu(project, e.currentTarget, { x: e.clientX, y: e.clientY });
-                  },
-                  onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
-                    if (!pressed(e, "list.menu")) return;
-                    // The list under it listens on the window for the same key: this one is the entry's.
-                    e.stopPropagation();
-                    e.preventDefault();
-                    openMenu(project, e.currentTarget, null);
-                  },
-                  onDragStart: (e: DragEvent<HTMLElement>) => {
-                    e.dataTransfer.effectAllowed = "move";
-                    e.dataTransfer.setData("text/plain", project.id);
-                    setDragging(project.id);
-                  },
-                  onDragOver: (e: DragEvent<HTMLElement>) => onDragOver(e, project.id),
-                  // Only a drop saves; a drag cancelled with Esc, or let go outside the list, just ends.
-                  onDragEnd: endDrag,
-                  onDrop: (e: DragEvent<HTMLElement>) => {
-                    e.preventDefault();
-                    finishDrag();
-                  },
-                })}
-          >
-            {icon}
-            <span className="sidebar-label">{name}</span>
-            {extra}
-          </button>
-        )}
-      </Tooltip>
-    );
   };
 
   return (
@@ -148,38 +149,38 @@ export function SidebarProjects({
       <div className="sidebar-heading-row">
         <h2 className="sidebar-heading">Projects</h2>
         <div className="sidebar-heading-actions">
-        {showSyncButton(projects.length, sync) && (
-          <Tooltip label={syncTooltip(sync)} side="right">
+          {showSyncButton(projects.length, sync) && (
+            <Tooltip label={syncTooltip(sync)} side="right">
+              {(trigger) => (
+                <button
+                  type="button"
+                  className={`icon-button sidebar-add hoverable${syncMood(sync) === "problem" ? " failed" : ""}`}
+                  aria-label={SYNC_BUTTON}
+                  data-sync-button=""
+                  data-mood={syncMood(sync)}
+                  disabled={busy}
+                  onClick={onSync}
+                  {...trigger}
+                >
+                  {syncMood(sync) === "off" ? <CloudOffIcon /> : syncMood(sync) === "on" ? <CloudIcon /> : <CloudAlertIcon />}
+                </button>
+              )}
+            </Tooltip>
+          )}
+          <Tooltip label="New project" side="right">
             {(trigger) => (
               <button
                 type="button"
-                className={`icon-button sidebar-add hoverable${syncMood(sync) === "problem" ? " failed" : ""}`}
-                aria-label={SYNC_BUTTON}
-                data-sync-button=""
-                data-mood={syncMood(sync)}
+                className="icon-button sidebar-add hoverable"
+                aria-label="New project"
                 disabled={busy}
-                onClick={onSync}
+                onClick={onNew}
                 {...trigger}
               >
-                {syncMood(sync) === "off" ? <CloudOffIcon /> : syncMood(sync) === "on" ? <CloudIcon /> : <CloudAlertIcon />}
+                <PlusIcon />
               </button>
             )}
           </Tooltip>
-        )}
-        <Tooltip label="New project" side="right">
-          {(trigger) => (
-            <button
-              type="button"
-              className="icon-button sidebar-add hoverable"
-              aria-label="New project"
-              disabled={busy}
-              onClick={onNew}
-              {...trigger}
-            >
-              <PlusIcon />
-            </button>
-          )}
-        </Tooltip>
         </div>
       </div>
       {projects.length === 0 ? (
@@ -190,14 +191,12 @@ export function SidebarProjects({
         <div
           className="sidebar-project-list"
           onDragOver={(e) => {
-            // Past the last entry: the project goes to the end.
-            if (dragging !== null && e.target === e.currentTarget) {
+            if (draggingRef.current !== null && e.target === e.currentTarget) {
               e.preventDefault();
               setBefore(null);
             }
           }}
           onDragLeave={(e) => {
-            // Let go out there, nothing is saved: no line says otherwise.
             if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setBefore(undefined);
           }}
           onDrop={(e) => {
@@ -206,19 +205,141 @@ export function SidebarProjects({
             finishDrag();
           }}
         >
-          {projects.map((project) => (
-            <div key={project.id} className="sidebar-project">
-              {entry({ kind: "project", id: project.id }, project.name, <ProjectIcon icon={project.icon} />, undefined, project)}
-            </div>
-          ))}
+          {projects.map((project) => {
+            const projectScope: Scope = { kind: "project", id: project.id };
+            const key = scopeKey(projectScope);
+            const expanded = !collapsedProjects.includes(project.id);
+            const pinned = pinnedViewsForProject(savedViews, project.id);
+            const isProjectIssuesCurrent = onIssues && activeViewId === null && scopeKey(scope) === key;
+            const isPinnedViewCurrent = onIssues && activeViewId !== null && pinned.some((v) => v.id === activeViewId);
+            const activeWhileCollapsed = !expanded && (isProjectIssuesCurrent || isPinnedViewCurrent);
+
+            return (
+              <div
+                key={project.id}
+                className="sidebar-project"
+                onDragOver={(e) => {
+                  if (draggingRef.current !== null) e.preventDefault();
+                }}
+              >
+                <Tooltip label={project.name} side="right">
+                  {(trigger) => (
+                    <button
+                      type="button"
+                      className="sidebar-item sidebar-project-toggle hoverable"
+                      data-project={project.id}
+                      data-drop={dragging !== null && before === project.id ? "before" : undefined}
+                      aria-expanded={expanded}
+                      aria-current={activeWhileCollapsed ? "page" : undefined}
+                      disabled={busy}
+                      draggable={!busy}
+                      {...trigger}
+                      onClick={() => onToggleProject(project.id)}
+                      onContextMenu={(e: MouseEvent<HTMLElement>) => {
+                        e.preventDefault();
+                        openProjectMenu(project, e.currentTarget, { x: e.clientX, y: e.clientY });
+                      }}
+                      onKeyDown={(e: KeyboardEvent<HTMLElement>) => {
+                        if (!pressed(e, "list.menu")) return;
+                        e.stopPropagation();
+                        e.preventDefault();
+                        openProjectMenu(project, e.currentTarget, null);
+                      }}
+                      onDragStart={(e: DragEvent<HTMLElement>) => {
+                        e.dataTransfer.effectAllowed = "move";
+                        e.dataTransfer.setData("text/plain", project.id);
+                        draggingRef.current = project.id;
+                        setDragging(project.id);
+                      }}
+                      onDragEnter={(e: DragEvent<HTMLElement>) => onDragOver(e, project.id)}
+                      onDragOver={(e: DragEvent<HTMLElement>) => onDragOver(e, project.id)}
+                      onDragEnd={endDrag}
+                      onDrop={(e: DragEvent<HTMLElement>) => {
+                        e.preventDefault();
+                        finishDrag();
+                      }}
+                    >
+                      <ProjectIcon icon={project.icon} />
+                      <span className="sidebar-label">{project.name}</span>
+                      <SidebarChevron expanded={expanded} />
+                    </button>
+                  )}
+                </Tooltip>
+                {expanded && (
+                  <div className="sidebar-tree-children" role="group" aria-label={project.name}>
+                    <Tooltip lines={lines(projectScope, `${project.name} issues`)} side="right">
+                      {(trigger) => (
+                        <button
+                          type="button"
+                          className="sidebar-item sidebar-child hoverable"
+                          data-entry={key}
+                          aria-current={isProjectIssuesCurrent ? "page" : undefined}
+                          disabled={busy}
+                          {...trigger}
+                          onClick={() => onOpenScope(projectScope)}
+                        >
+                          <IssuesIcon />
+                          <span className="sidebar-label">Issues</span>
+                        </button>
+                      )}
+                    </Tooltip>
+                    {pinned.map((view) => {
+                      const vKey = viewEntryKey(view.id);
+                      const summary = summarizeView(view).join(" · ");
+                      return (
+                        <Tooltip key={view.id} lines={[{ label: view.name }, { label: summary }]} side="right">
+                          {(trigger) => (
+                            <button
+                              type="button"
+                              className="sidebar-item sidebar-child hoverable"
+                              data-entry={vKey}
+                              aria-current={onIssues && activeViewId === view.id ? "page" : undefined}
+                              disabled={busy}
+                              {...trigger}
+                              onClick={() => onOpenView(view)}
+                              onContextMenu={(e: MouseEvent<HTMLElement>) => {
+                                e.preventDefault();
+                                openViewMenu(view, e.currentTarget, { x: e.clientX, y: e.clientY });
+                              }}
+                              onKeyDown={(e: KeyboardEvent<HTMLElement>) => {
+                                if (!pressed(e, "list.menu")) return;
+                                e.stopPropagation();
+                                e.preventDefault();
+                                openViewMenu(view, e.currentTarget, null);
+                              }}
+                            >
+                              <ViewsIcon />
+                              <span className="sidebar-label">{view.name}</span>
+                            </button>
+                          )}
+                        </Tooltip>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
           <div className="sidebar-drop-end" data-drop={dragging !== null && before === null ? "end" : undefined} />
-          {(unfiled > 0 || scope.kind === "unfiled") &&
-            entry(
-              UNFILED,
-              UNFILED_TITLE,
-              <UnfiledIcon className="muted" />,
-              unfiled > 0 ? <span className="sidebar-count">{unfiled}</span> : undefined,
-            )}
+          {(unfiled > 0 || scope.kind === "unfiled") && (
+            <Tooltip lines={lines(UNFILED, UNFILED_TITLE)} side="right">
+              {(trigger) => (
+                <button
+                  type="button"
+                  className="sidebar-item hoverable"
+                  data-entry={scopeKey(UNFILED)}
+                  aria-current={onIssues && activeViewId === null && scope.kind === "unfiled" ? "page" : undefined}
+                  disabled={busy}
+                  {...trigger}
+                  onClick={() => onOpenScope(UNFILED)}
+                >
+                  <UnfiledIcon className="muted" />
+                  <span className="sidebar-label">{UNFILED_TITLE}</span>
+                  {unfiled > 0 && <span className="sidebar-count">{unfiled}</span>}
+                </button>
+              )}
+            </Tooltip>
+          )}
         </div>
       )}
       {note !== null && (

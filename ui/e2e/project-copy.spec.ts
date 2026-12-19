@@ -86,7 +86,8 @@ test("it opens from the palette and from Sources, never on the first run", async
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Sources", exact: true }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "pard menu" }).click();
+  await page.getByRole("menuitem", { name: /Sources/ }).click();
   const link = page.getByRole("button", { name: "Copy from a GitHub Project" });
   await link.click();
   await expect(dialog(page)).toBeVisible();

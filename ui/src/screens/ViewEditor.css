@@ -1,0 +1,116 @@
+/*
+ * The view editor dialog: mirrors ProjectEditor on `bg/menu` with `shadow/dialog`.
+ */
+.view-editor {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(560px, calc(100vw - 48px));
+  max-height: calc(100vh - 13vh - 24px);
+  padding: 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-surface);
+  background: var(--bg-menu);
+  box-shadow: var(--shadow-dialog);
+}
+
+.view-editor-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-line);
+  font-weight: var(--type-section-weight);
+  letter-spacing: var(--type-section-tracking);
+}
+
+.view-editor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.view-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.view-editor-label {
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+.view-editor-input {
+  height: var(--size-field);
+}
+
+.view-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.view-editor-select {
+  width: 100%;
+  height: var(--size-field);
+}
+
+.view-editor-pin {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-row);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-ui-weight);
+  cursor: pointer;
+}
+
+.view-editor-pin input {
+  width: var(--size-icon);
+  height: var(--size-icon);
+  margin: 0;
+}
+
+.view-editor-error {
+  margin: 0;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.view-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.view-editor-count {
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+.view-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 540px) {
+  .view-editor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -32,6 +32,8 @@ export interface PaletteContext {
   hasRepositories?: boolean;
   /** The pard projects, to open, edit or delete one; left out when there is nothing to open. */
   projects?: readonly { id: string; title: string }[];
+  /** Saved views, to jump straight to one from the palette. */
+  views?: readonly { id: string; title: string }[];
   /** Some open issue is in no project: "Not in a project" can be opened. */
   unfiled?: boolean;
   /** Current priority icon style preference (`"Lines"` or `"Bars"`). */
@@ -76,11 +78,15 @@ export interface CommandPaletteActions {
   onFocusSearch?: () => void;
   onClearFilters?: () => void;
 
-  // Pard projects
+  // Pard projects & views
   onNewProject?: () => void;
   onEditProject?: (id: string) => void;
   onDeleteProject?: (id: string) => void;
   onSyncProjects?: () => void;
+  onGoToViews?: () => void;
+  onOpenView?: (id: string) => void;
+  onNewView?: () => void;
+  onSaveView?: () => void;
   onCopyPlanning?: () => void;
   onSyncNow?: () => void;
   onBackToList?: () => void;
@@ -570,6 +576,20 @@ export function buildCommands(
       disabled: navigation.onGoToSources === undefined,
       run: () => navigation.onGoToSources?.(),
     },
+    ...(actions.onGoToViews === undefined
+      ? []
+      : [
+          {
+            id: "nav-views",
+            group: "navigation" as const,
+            label: "Go to views",
+            shortcut: chips("go.views"),
+            keywords: ["views", "saved", "filters", "go"],
+            icon: "issues" as const,
+            disabled: false,
+            run: actions.onGoToViews,
+          },
+        ]),
     {
       id: "nav-sync-now",
       group: "navigation",
@@ -628,6 +648,42 @@ export function buildCommands(
       disabled: false,
       run: make,
     });
+  }
+  if (actions.onSaveView !== undefined && browsing) {
+    cmds.push({
+      id: "view-save",
+      group: "navigation",
+      label: "Save current filters as view",
+      keywords: ["view", "save", "filter", "pin"],
+      icon: "plus",
+      disabled: false,
+      run: actions.onSaveView,
+    });
+  }
+  if (actions.onNewView !== undefined) {
+    cmds.push({
+      id: "view-new",
+      group: "navigation",
+      label: "New view",
+      keywords: ["view", "create", "filter", "saved"],
+      icon: "plus",
+      disabled: false,
+      run: actions.onNewView,
+    });
+  }
+  if (actions.onOpenView !== undefined) {
+    const openView = actions.onOpenView;
+    for (const view of context.views ?? []) {
+      cmds.push({
+        id: `nav-view-${view.id}`,
+        group: "navigation",
+        label: `Open view: ${view.title}`,
+        keywords: ["view", "saved", "filter", "open"],
+        icon: "issues",
+        disabled: false,
+        run: () => openView(view.id),
+      });
+    }
   }
   if (actions.onSyncProjects !== undefined) {
     const sync = actions.onSyncProjects;

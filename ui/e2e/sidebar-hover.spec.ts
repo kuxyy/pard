@@ -55,8 +55,8 @@ for (const theme of ["Pard Dark", "Pard Light", "Pard Ember", "Pard Tide", "Ayu 
     const current = await paint(page.locator('.sidebar [aria-current="page"]'));
     const buttons = interactive(page);
     const count = await buttons.count();
-    // Five pages and five utilities, the projects, and the heading's two icon buttons and the info button.
-    expect(count).toBeGreaterThanOrEqual(12);
+    // Header actions, primary, Workspace, Projects, heading actions and sync info.
+    expect(count).toBeGreaterThanOrEqual(10);
     for (let at = 0; at < count; at++) {
       const target = buttons.nth(at);
       await target.hover();
@@ -110,6 +110,8 @@ for (const theme of ["Pard Dark", "Pard Light"]) {
 
   test(`${theme}: everything at rest in the sidebar shares one quiet tone`, async ({ page }) => {
     await start(page, theme);
+    await page.locator('.sidebar [data-entry="workspace-more"]').click();
+    await page.mouse.move(700, 300);
     await page.evaluate(() => Promise.all(document.getAnimations().map((motion) => motion.finished)));
     const rest = await page.evaluate(() => {
       const colorOf = (el: Element) => getComputedStyle(el).color;

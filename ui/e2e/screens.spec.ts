@@ -280,7 +280,8 @@ test("the main screen shows the sync spend, failures and changed ids", async ({ 
   await expectSyncInfo(page, "3 ids changed since start.");
   await snap(page, "test-results/main.png");
 
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "pard menu" }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
   await expect(page.getByRole("button", { name: "Sign in with GitHub" })).toBeVisible();
   expect(await calls(page, "sign_out")).toHaveLength(1);
 });
@@ -445,7 +446,8 @@ async function answerBeforeLoad(page: Page, cmd: string, value: unknown): Promis
 test("the source palette can search and toggle repositories without saving", async ({ page }) => {
   await signedIn(page, { repos: ["kuxyy/notes"] });
   await page.goto("/");
-  await page.getByRole("button", { name: "Sources", exact: true }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "pard menu" }).click();
+  await page.getByRole("menuitem", { name: /Sources/ }).click();
   await expect(option(page, "kuxyy/pard")).toHaveAttribute("aria-selected", "false");
   await page.keyboard.press("Control+k");
   const query = page.getByRole("combobox", { name: "Search commands" });

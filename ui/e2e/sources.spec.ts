@@ -27,7 +27,10 @@ async function open(page: Page, chosen: string[], projects: ReturnType<typeof pa
   });
   await page.goto("/");
   // With nothing chosen the app opens on Sources itself.
-  if (chosen.length > 0) await page.getByRole("button", { name: "Sources", exact: true }).click();
+  if (chosen.length > 0) {
+    await page.locator(".sidebar").getByRole("button", { name: "pard menu" }).click();
+    await page.getByRole("menuitem", { name: /Sources/ }).click();
+  }
   await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
 }
 

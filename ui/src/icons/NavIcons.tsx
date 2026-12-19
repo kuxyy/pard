@@ -104,3 +104,28 @@ export function CloudOffIcon() {
 export function CloudAlertIcon() {
   return <Icon className={NAV} drawing={KEYLINE.cloudAlert} />;
 }
+
+/** Keyline `layers`: saved views. */
+export function ViewsIcon() {
+  return <Icon className={NAV} drawing={KEYLINE.layers} />;
+}
+
+/** Keyline `pin`: pin/favorite a view to the sidebar. */
+export function PinIcon({ className }: { className?: string }) {
+  return <Icon className={className ? `${NAV} ${className}` : NAV} drawing={KEYLINE.pin} />;
+}
+
+/** Keyline `sliders-horizontal`: customize workspace modules. */
+export function CustomizeIcon() {
+  return <Icon className={NAV} drawing={KEYLINE.slidersHorizontal} />;
+}
+
+/** Keyline `more-horizontal`: collapsible More drawer. */
+export function MoreIcon() {
+  return <Icon className={NAV} drawing={KEYLINE.moreHorizontal} />;
+}
+
+/** Small disclosure chevron for sidebar sections and expandable projects. */
+export function SidebarChevron({ expanded }: { expanded: boolean }) {
+  return <Icon className="sidebar-chevron" drawing={expanded ? KEYLINE.chevronDown : KEYLINE.chevronRight} />;
+}

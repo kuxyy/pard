@@ -13,13 +13,14 @@ import type {
   RepoMilestoneView_Serialize,
   PullRequestSummaryView_Serialize,
   RepoPlanningView_Serialize,
+  SavedViewView_Serialize,
   SnapshotView_Serialize,
   TagView,
 } from "../ipc/bindings.ts";
 
 /** An issue, as the engine sends it. */
 export type Issue = IssueView_Serialize;
-type Optional = "inbox" | "releases" | "tags" | "milestones" | "pull_requests" | "pard_projects" | "planning" | "project_sync";
+type Optional = "inbox" | "releases" | "tags" | "milestones" | "pull_requests" | "pard_projects" | "planning" | "project_sync" | "saved_views";
 /**
  * What `snapshot` and `fetch` answer. `inbox`, the M10 arrays, `pull_requests` and `planning` are optional here so a snapshot
  * built by a test, or a later milestone's snapshot field, does not have to name every entity.
@@ -48,6 +49,8 @@ export type RepoPlanning = RepoPlanningView_Serialize;
 
 /** Where the pard projects are kept in a private repository, and how that stands (ADR-0013). */
 export type ProjectSync = ProjectSyncView;
+/** A saved view kept in `state.db`. */
+export type SavedView = SavedViewView_Serialize;
 
 /**
  * The workspace entities in memory (ADR-0006): loaded once from the engine's `snapshot`, then
@@ -84,6 +87,8 @@ export interface Store {
   readonly planning: ReadonlyMap<string, RepoPlanning>;
   /** The projects file's repository and status; replaced whole, like the projects. */
   readonly projectSync: ProjectSync;
+  /** The saved views, in the user's order. Replaced whole on `SavedViews` fetch. */
+  readonly savedViews: readonly SavedView[];
 }
 
 /** An issue with no status, priority, effort or milestone: what a new issue shows until GitHub answers. */
@@ -107,6 +112,7 @@ export const EMPTY_STORE: Store = {
   pardProjects: [],
   planning: new Map(),
   projectSync: SYNC_OFF,
+  savedViews: [],
 };
 
 /** A store with exactly what the snapshot holds. */
@@ -126,6 +132,7 @@ export function loadStore(snapshot: Snapshot): Store {
     pardProjects: snapshot.pard_projects ?? [],
     planning: new Map((snapshot.planning ?? []).map((p) => [p.repo, p])),
     projectSync: snapshot.project_sync ?? SYNC_OFF,
+    savedViews: snapshot.saved_views ?? [],
   };
 }
 
@@ -183,6 +190,8 @@ export function applyFetched(store: Store, entity: Entity, ids: readonly string[
       return { ...store, planning: patch(store.planning, ids, fetched.planning ?? [], (p) => p.repo) };
     case "ProjectSync":
       return { ...store, projectSync: fetched.project_sync ?? SYNC_OFF };
+    case "SavedViews":
+      return { ...store, savedViews: fetched.saved_views ?? [] };
   }
 }
 

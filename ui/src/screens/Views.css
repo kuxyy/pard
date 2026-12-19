@@ -1,0 +1,169 @@
+/*
+ * The Views screen: lists saved views grouped by project (plus All issues), lets the user open,
+ * pin/unpin to the sidebar, edit or delete each view, and create new views.
+ */
+.views-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  height: 100%;
+}
+
+.views-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.views-search {
+  flex: 1 1 200px;
+  max-width: 320px;
+}
+
+.views-search .field {
+  width: 100%;
+  height: var(--size-control);
+}
+
+.views-spacer {
+  flex: 1;
+}
+
+.views-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 20px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.views-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.views-group-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 0 8px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-control-weight);
+}
+
+.views-group-heading .nav-icon,
+.views-group-heading .project-icon {
+  width: var(--size-icon);
+  height: var(--size-icon);
+}
+
+.views-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  outline: none;
+}
+
+.views-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--size-row);
+  padding: 6px 12px;
+  border-radius: var(--radius-row);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.views-row:hover {
+  background: var(--bg-hover);
+}
+
+.views-row.active {
+  background: var(--bg-selected-rest);
+}
+
+.views-row.active:hover {
+  background: var(--bg-selected);
+}
+
+.views-row-icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.views-row-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.views-row-name {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: var(--type-ui-strong-size);
+  line-height: var(--type-ui-strong-line);
+  font-weight: var(--type-ui-strong-weight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.views-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+.views-row-count {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-meta-weight);
+}
+
+.views-row-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.views-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--size-control);
+  height: var(--size-control);
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.views-pin-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.views-pin-btn[aria-pressed="true"] {
+  color: var(--accent);
+}

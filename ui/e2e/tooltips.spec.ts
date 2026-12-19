@@ -57,6 +57,10 @@ test("no page prints a shortcut inside a button", async ({ page }) => {
   await sidebar(page, "Inbox").click();
   await expect(page.getByRole("listbox", { name: "Inbox" })).toBeVisible();
   await expect(printed(page)).toHaveCount(0);
+  await sidebar(page, "Views").click();
+  await expect(page.getByRole("region", { name: "Views", exact: true })).toBeVisible();
+  await expect(printed(page)).toHaveCount(0);
+  await page.locator('.sidebar [data-entry="workspace-more"]').click();
   for (const [entry, region] of [
     ["Releases", "Releases"],
     ["Actions", "Actions"],
@@ -68,7 +72,8 @@ test("no page prints a shortcut inside a button", async ({ page }) => {
   await sidebar(page, "Pull requests").click();
   await expect(page.getByRole("listbox", { name: "Pull requests" })).toBeVisible();
   await expect(printed(page)).toHaveCount(0);
-  await sidebar(page, "Sources").click();
+  await sidebar(page, "pard menu").click();
+  await page.getByRole("menuitem", { name: /Sources/ }).click();
   await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
   await expect(printed(page)).toHaveCount(0);
 });
@@ -127,8 +132,8 @@ test("the first tooltip waits, a neighbour comes at once, and a pause starts ove
   await expect(tooltip).toHaveCSS("transition-property", "opacity, scale");
 
   // No time passes on the page's clock: it is there without the delay, and without motion.
-  await sidebar(page, "Releases").hover();
-  await expect(tooltip).toContainText("Releases");
+  await sidebar(page, "Views").hover();
+  await expect(tooltip).toContainText("Views");
   await expect(tooltip).toHaveCSS("transition-duration", "0s");
   // The one before it is not left fading beside it.
   // Read once, with no retry: a retry would outlast the exit motion it must not have.
@@ -137,11 +142,11 @@ test("the first tooltip waits, a neighbour comes at once, and a pause starts ove
   await page.mouse.move(600, 400);
   await expect(page.locator(".tooltip")).toHaveCount(0);
   await page.clock.runFor(301);
-  await sidebar(page, "Actions").hover();
+  await sidebar(page, "Pull requests").hover();
   await page.clock.runFor(499);
   await expect(tooltip).toHaveCount(0);
   await page.clock.runFor(1);
-  await expect(tooltip).toContainText("Actions");
+  await expect(tooltip).toContainText("Pull requests");
 });
 
 test("a tooltip is a small surface with outlined keys in the UI font", async ({ page }) => {
@@ -199,7 +204,8 @@ test("a key chip is quieter than its label wherever it shows", async ({ page }) 
   await shot(page, "key-chips-command-palette");
 
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  await sidebar(page, "pard menu").click();
+  await page.getByRole("menuitem", { name: "Appearance" }).click();
   const dialogHint = page.locator(".appearance-footer-hint").first();
   await quieter(dialogHint.locator("kbd.key").first(), dialogHint);
   await settled(page.getByRole("dialog", { name: "Appearance", exact: true }));

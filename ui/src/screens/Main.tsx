@@ -1,4 +1,5 @@
 import { NO_FILTERS, type Filters } from "./issue-list.ts";
+import { filtersFromView, viewFiltersFromList, type SavedView, type ViewFilters, type ViewLayout } from "./saved-views.ts";
 import { MembershipMenu, type MembershipTarget } from "./MembershipMenu.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { commands, type InitialReadView, type PriorityIconsView, type SourcesView, type SyncStatus } from "../ipc/bindings.ts";
@@ -103,6 +104,17 @@ interface Props {
   follow: (key: string) => string | undefined;
   /** Opens a pull request linked to the open issue, by key `owner/name#12`. */
   onOpenPr?: (key: string, checks?: boolean) => void;
+  /** Currently open saved view (filters and layout seed), when viewing issues via a view. */
+  activeView?: SavedView | null;
+  /** Incrementing token to re-seed filters from `activeView` or open the new-issue modal from outside. */
+  viewNonce?: number;
+  createNonce?: number;
+  savedViews?: readonly SavedView[];
+  onGoToViews?: () => void;
+  onOpenView?: (id: string) => void;
+  onNewView?: () => void;
+  onSaveCurrentView?: (layout: ViewLayout, filters: ViewFilters) => void;
+  onUpdateActiveView?: (view: SavedView, layout: ViewLayout, filters: ViewFilters) => void;
 }
 
 /** The start screen: the issue list, or the releases, inside the app shell. */
@@ -131,18 +143,28 @@ export function Main({
   onPriorityIcons,
   follow,
   onOpenPr,
+  activeView = null,
+  viewNonce = 0,
+  createNonce = 0,
+  savedViews,
+  onGoToViews,
+  onOpenView,
+  onNewView,
+  onSaveCurrentView,
+  onUpdateActiveView,
 }: Props) {
   const { last, initial } = feed;
   const reading = initialReadRunning(initial);
   // With no issue yet, the first read is shown in the middle of the list, not under it.
   const readingInList = reading && store.store.issues.size === 0;
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
-  // Another scope starts with no filter.
+  const [filters, setFilters] = useState<Filters>(() => (activeView !== null ? filtersFromView(activeView) : NO_FILTERS));
+  // Another scope or saved view starts with that view's filters (or none).
   const inScope = scopeKey(scope);
-  const [filtered, setFiltered] = useState(inScope);
-  if (filtered !== inScope) {
-    setFiltered(inScope);
-    setFilters(NO_FILTERS);
+  const viewKey = `${inScope}|${activeView?.id ?? ""}|${viewNonce}`;
+  const [filtered, setFiltered] = useState(viewKey);
+  if (filtered !== viewKey) {
+    setFiltered(viewKey);
+    setFilters(activeView !== null ? filtersFromView(activeView) : NO_FILTERS);
   }
   const view = store.store;
   const detail = useMemo(() => (openIssue === null ? null : issueDetail(view, openIssue)), [view, openIssue]);
@@ -276,6 +298,13 @@ export function Main({
   // the form discards it.
   const [creating, setCreating] = useState<{ start: NewIssueStart | null; next: string | null } | null>(null);
   const startCreate = useCallback(() => setCreating({ start: null, next: null }), []);
+  const seenCreateNonce = useRef(createNonce);
+  useEffect(() => {
+    if (createNonce > seenCreateNonce.current) {
+      seenCreateNonce.current = createNonce;
+      setCreating({ start: null, next: null });
+    }
+  }, [createNonce]);
   const [lastRepo, setLastRepo] = useState<string | null>(null);
   useEffect(() => {
     commands.lastIssueRepo().then(setLastRepo, () => {});
@@ -435,6 +464,29 @@ export function Main({
           reveal={reveal}
           priorityIcons={priorityIcons}
           onPriorityIcons={onPriorityIcons}
+          activeView={activeView}
+          savedViews={savedViews}
+          onGoToViews={onGoToViews}
+          onOpenView={onOpenView}
+          onNewView={onNewView}
+          onSaveView={
+            onSaveCurrentView
+              ? () => onSaveCurrentView(board ? "Board" : "List", viewFiltersFromList(filters))
+              : undefined
+          }
+          onUpdateView={
+            activeView !== null && onUpdateActiveView
+              ? () => onUpdateActiveView(activeView, board ? "Board" : "List", viewFiltersFromList(filters))
+              : undefined
+          }
+          onResetView={
+            activeView !== null
+              ? () => {
+                  setFilters(filtersFromView(activeView));
+                  onBoardChange(activeView.layout === "Board");
+                }
+              : undefined
+          }
           empty={
             readingInList ? (
               <EmptyState

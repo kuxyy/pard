@@ -32,6 +32,7 @@ All project decisions live here. An unanswered question goes to the [roadmap](..
 
 | Date | Decision | Detail |
 |---|---|---|
+| 2026-12-19 | Project-focused sidebar and saved views: utilities move into the `pard` brand menu, `Workspace` is collapsible with customizable optional modules (`More` drawer), projects expand into `Issues` + pinned views, and pinning/favoriting a view places it inside its project rather than a separate Favorites tab. | [PRD](../prd.md#screens), [design.md](../design.md#component-measurements) |
 | 2026-12-16 | A bulk change names the option ("High", "In review") and each repository resolves it to its own id. If one lacks it, nothing is sent and the message names that repository. | [PRD](../prd.md#keyboard) |
 | 2026-12-16 | A superseded ADR is deleted and its number not reused; git keeps the text. | This file |
 | 2026-12-17 | The warm-up reads the whole detail of the open PRs on screen and the 30 latest, and the jobs of the 30 latest runs, in the background (`nodes(ids:)` batches of ten, one point each), inside the Budget; opening any of them asks nothing (architecture rule 14). | [ADR-0004](0004-rate-limit-budget.md), [ADR-0006](0006-ui-reads-from-memory.md) |
