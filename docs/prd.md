@@ -4,6 +4,8 @@ What the product is and does, who it is for and what is left out. How it is buil
 
 Name: `pard`, for now, with the header "less noise. more progress." The subheader is "Plan your work. See what needs you next. A keyboard-first GitHub client for developers who work with coding agents." The logo and the app icon, alpha, are in `assets/brand/`. The repository is `kuxyy/pard`.
 
+Reading and navigation use native scrolling, including wheel and trackpad gestures. Rendering targets the current display's refresh rate as the window moves between monitors.
+
 ## Problem
 
 Linear has the best issue-tracking experience, but its free plan stops at 250 issues and the paid plan costs from US$ 10 per person a month. GitHub Issues is free, unlimited, already linked to PRs and has an official MCP server, but its interface is slow and unpleasant. The existing clients (Gitsu, githq) charge for the parts that matter or fall short on polish.

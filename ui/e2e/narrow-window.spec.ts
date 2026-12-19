@@ -459,3 +459,25 @@ test("the compose box buttons stay on one line at 720 px", async ({ page }) => {
     await expect(page.locator(".pr-compose-box")).toHaveCount(0);
   }
 });
+
+test("issue text keeps the same pixels across native scroll steps", async ({ page }) => {
+  const issue = PAGES.find((p) => p.name === "issue");
+  if (!issue) throw new Error("Missing issue fixture");
+  await page.setViewportSize({ width: 1200, height: 720 });
+  await issue.open(page);
+  const pane = page.locator(issue.scroller);
+  const paragraph = pane.locator(".markdown p").nth(5);
+  await expect(paragraph).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  expect(await paragraph.evaluate((el) => el.dispatchEvent(
+    new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 }),
+  ))).toBe(true);
+  await pane.evaluate((el) => { el.scrollTop = 80; });
+  await expect(paragraph).toBeInViewport({ ratio: 1 });
+  const before = await paragraph.screenshot();
+  for (const top of [87, 101, 120]) {
+    await pane.evaluate((el, y) => { el.scrollTop = y; }, top);
+    expect((await paragraph.screenshot()).equals(before)).toBe(true);
+    expect(await pane.evaluate((el) => el.scrollTop)).toBe(top);
+  }
+});
