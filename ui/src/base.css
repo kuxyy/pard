@@ -321,7 +321,7 @@ p {
   border-radius: var(--radius-full);
   background: var(--accent);
   color: var(--accent-text);
-  box-shadow: var(--shadow-raised);
+  box-shadow: var(--shadow-primary);
 }
 
 .button.primary:not(:disabled, [aria-disabled="true"]):hover {
@@ -333,6 +333,7 @@ p {
   background: var(--bg-elevated);
   border-color: var(--border-strong);
   color: var(--text-primary);
+  box-shadow: var(--shadow-control);
 }
 
 .button.tertiary {

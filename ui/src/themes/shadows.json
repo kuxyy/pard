@@ -1,18 +1,22 @@
 {
   "dark": {
-    "shadow/raised": "0 0.5px 1px 1px #0000004D",
-    "shadow/tooltip": "0 0.5px 1px 1px #0000004D",
-    "shadow/menu": "0 3px 8px 0 #00000020, 0 2px 5px 0 #00000020, 0 1px 1px 0 #00000020",
-    "shadow/dialog": "0 4px 40px 0 #0000001A, 0 3px 20px 0 #00000020, 0 3px 12px 0 #00000020, 0 2px 8px 0 #00000020, 0 1px 1px 0 #00000020",
+    "shadow/raised": "inset 0 1px 0 #FFFFFF0D, 0 0 0 1px #00000099, 0 8px 24px -6px #000000B3, 0 2px 6px 0 #00000080",
+    "shadow/control": "inset 0 1px 0 #FFFFFF12, 0 1px 2px 0 #000000A6",
+    "shadow/primary": "inset 0 1px 0 #FFFFFF38, 0 1px 2px 0 #000000A6, 0 0 0 1px #00000066",
+    "shadow/tooltip": "inset 0 1px 0 #FFFFFF14, 0 0 0 1px #00000099, 0 4px 12px -2px #000000B3",
+    "shadow/menu": "inset 0 1px 0 #FFFFFF14, 0 0 0 1px #00000099, 0 12px 28px -6px #000000CC, 0 4px 10px 0 #00000099",
+    "shadow/dialog": "inset 0 1px 0 #FFFFFF14, 0 0 0 1px #000000B3, 0 24px 64px -12px #000000E6, 0 8px 20px 0 #00000099",
     "shadow/on-image": "0 8px 32px 2px #0000007A, 0 2px 8px 0 #0000004D",
     "shadow/vignette": "inset 0 0 120px 10px #000000CC, inset 0 0 320px 40px #000000B3, inset 0 0 640px 0 #00000080",
     "shadow/ring": "0 0 0 1px var(--bg-panel)"
   },
   "light": {
-    "shadow/raised": "0 3px 6px -2px #00000005, 0 1px 1px 0 #0000000A",
-    "shadow/tooltip": "0 3px 6px -2px #00000005, 0 1px 1px 0 #0000000A",
-    "shadow/menu": "0 6px 18px 0 #00000005, 0 3px 9px 0 #0000000A, 0 1px 1px 0 #0000000A",
-    "shadow/dialog": "0 9px 48px 0 #00000014, 0 6px 24px 0 #0000001A, 0 1px 1px 0 #0000000A",
+    "shadow/raised": "0 1px 2px 0 #0000000F, 0 6px 16px -4px #00000017",
+    "shadow/control": "inset 0 -1px 0 #0000000A, 0 1px 2px 0 #00000014",
+    "shadow/primary": "inset 0 1px 0 #FFFFFF33, 0 1px 2px 0 #0000002E",
+    "shadow/tooltip": "0 1px 2px 0 #0000000F, 0 4px 12px -4px #00000024",
+    "shadow/menu": "0 2px 4px 0 #0000000F, 0 12px 28px -6px #00000029",
+    "shadow/dialog": "0 2px 6px 0 #0000000F, 0 24px 56px -12px #00000038",
     "shadow/on-image": "0 8px 32px 2px #0000007A, 0 2px 8px 0 #0000004D",
     "shadow/vignette": "inset 0 0 120px 10px #000000CC, inset 0 0 320px 40px #000000B3, inset 0 0 640px 0 #00000080",
     "shadow/ring": "0 0 0 1px var(--bg-panel)"

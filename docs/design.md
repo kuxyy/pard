@@ -416,11 +416,15 @@ The ids marked "in" and the kit's full icon list still need one Figma read: list
 
 ## Shadows
 
-Elevation tokens. The values are in `ui/src/themes/shadows.json`, one set for dark themes (short, dense) and one for light ones (soft, several layers). They are not part of a theme file and not editable: every theme, built in or custom, takes those of its kind. A shadow adds depth; the border separates. The content card takes `shadow/raised`; rows, list groups, the sidebar and confirmations written into the page have none.
+Elevation tokens. The values are in `ui/src/themes/shadows.json`, one set for dark themes and one for light ones. They are not part of a theme file and not editable: every theme, built in or custom, takes those of its kind. A shadow adds depth; the border separates. The content card takes `shadow/raised`; rows, list groups, the sidebar and confirmations written into the page have none.
+
+Depth (2026-12-18, owner, option "Soft"). A black shadow cannot show on a near-black window, so in dark themes every raised layer (card, buttons, tooltip, menu, dialog) has two parts: a faint light top edge (`inset 0 1px 0`, white at 5 to 22%) and a wide, soft shadow below with a dark 1 px contact ring; a test holds the dark set to that shape. Light themes use a short contact shadow plus a soft ambient one. Layers further up cast longer shadows: control, card, menu, dialog.
 
 | Token | Use |
 |---|---|
-| `shadow/raised` | Primary button, content card |
+| `shadow/raised` | Content card, the floating selection pill |
+| `shadow/control` | Secondary button |
+| `shadow/primary` | Primary button |
 | `shadow/tooltip` | Tooltips |
 | `shadow/menu` | Menus, popovers, select lists, the note in a menu's place |
 | `shadow/dialog` | Command palette, Appearance, new-issue and discard dialogs |

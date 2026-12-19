@@ -30,6 +30,16 @@ for (const theme of BUILT_IN_THEMES) {
   });
 }
 
+// Depth (docs/design.md › Shadows): a black shadow cannot show on a near-black window, so in a dark
+// theme every raised layer also catches a faint light on its top edge.
+test("a raised layer in a dark theme catches light on its top edge, over a shadow", () => {
+  for (const token of ["shadow/raised", "shadow/control", "shadow/primary", "shadow/tooltip", "shadow/menu", "shadow/dialog"] as const) {
+    const value = SHADOWS.dark[token];
+    assert.match(value, /^inset 0 1px 0 #FFFFFF[0-9A-F]{2}, /, `${token} starts with a light top edge`);
+    assert.match(value, /, 0 [0-9]+px [0-9]+px/, `${token} casts a shadow below the edge`);
+  }
+});
+
 test("a custom theme takes the shadows of its family, light or dark", () => {
   for (const base of BUILT_IN_THEMES) {
     const mine = { name: "Mine", kind: base.kind, colors: base.colors };

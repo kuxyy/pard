@@ -131,6 +131,19 @@ test("the content is a card inset in the window, and the sidebar has no divider"
   await expect(card).toHaveCSS("border-top-color", await tokenRgb(page, "--border-subtle"));
   await expect(card).toHaveCSS("background-color", await tokenRgb(page, "--bg-panel"));
   await expect(card).toHaveCSS("box-shadow", await computedFor(page, "box-shadow", "--shadow-raised"));
+  // Buttons are layers too: the primary and secondary buttons each take their own shadow.
+  for (const [kind, token] of [["primary", "--shadow-primary"], ["secondary", "--shadow-control"]] as const) {
+    const shadow = await page.evaluate((kind) => {
+      const button = document.createElement("button");
+      button.className = `button ${kind}`;
+      document.body.append(button);
+      const value = getComputedStyle(button).boxShadow;
+      button.remove();
+      return value;
+    }, kind);
+    expect(shadow).toBe(await computedFor(page, "box-shadow", token));
+    expect(shadow).not.toBe("none");
+  }
   // The window shows behind the sidebar, with nothing between them.
   await expect(sidebar(page)).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(sidebar(page)).toHaveCSS("border-right-width", "0px");
