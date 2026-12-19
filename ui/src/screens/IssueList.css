@@ -154,46 +154,29 @@
   height: 8px;
 }
 
-.row-label-more,
-.row-label-size-more {
+.row-label-more {
   padding: 0 7px;
   font-variant-numeric: tabular-nums;
 }
 
 /*
- * Stacked labels (2 or more). The sizer is an unseen copy of the collapsed pills, drawn from
- * `data-text` so the names are in the page only once; the real pills lie over it, anchored right.
+ * Stacked pills (2 or more). Every pill keeps its natural width; the stack only translates them,
+ * so spreading and closing never lay anything out (transform and opacity run on the compositor).
+ * `--shift`, `--i`, `--ri`, `--last` and `--reserved` are measured and written by
+ * `useStackedPills`. The sizer is an empty box of the stacked width (`--reserved`) that keeps it
+ * in the row's layout; the pills lie over it, right-anchored, and spread leftwards out of it.
  */
 .row-labels.stacked {
   position: relative;
+  /* Measured, so what the row reserves is what is drawn. */
+  width: var(--reserved, auto);
 }
 
 .row-labels-sizer {
-  display: flex;
-  min-width: 0;
-  overflow: hidden;
+  display: block;
+  width: 100%;
+  height: var(--size-pill);
   visibility: hidden;
-}
-
-.row-label-size::before {
-  content: "";
-  flex: none;
-  width: 8px;
-}
-
-.row-pill-size-icon::before {
-  content: "";
-  flex: none;
-  width: 12px;
-}
-
-.row-label-size::after,
-.row-label-size-more::after,
-.row-pill-size-icon::after {
-  content: attr(data-text);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* The later pill is painted over the one before. */
@@ -203,54 +186,43 @@
   top: 0;
   right: 0;
   display: flex;
-  box-sizing: border-box;
+  gap: 4px;
   width: max-content;
-  max-width: 100%;
-  /* Clipped on the sides only: the pills' shadows fall below them. */
-  overflow-x: clip;
-  background: linear-gradient(to right, transparent, var(--row-bg) 16px);
+  /* As wide as the spread, so only the pills take the pointer; the soft edge takes it while spread. */
+  pointer-events: none;
 }
 
 .issue-row .row-labels.stacked .row-pill {
   position: relative;
   flex: none;
-  /* eslint-disable-next-line pard/no-literal-size -- a stacked Project pill's own width, not a palette option's height */
-  max-width: 46px;
+  max-width: 200px;
+  pointer-events: auto;
+  transform: translateX(var(--shift, 0px));
 }
 
-/* The linked PR keeps its whole number ("#68", "2 PRs"); the Project keeps a few letters. */
-.issue-row .row-labels.stacked .row-pill.row-pr {
-  max-width: 120px;
-}
-
-/* The next pill lies over its last 12 px: its words stop short of them. */
+/* The next pill lies over the PR's last 12 px: its words stop short of them. */
 .issue-row .row-labels.stacked .row-pill.row-pr:has(+ .row-pill) {
   padding-right: 16px;
 }
 
-.issue-row .row-labels.stacked .row-pill.row-project {
-  max-width: 80px;
+/* Spread out: a soft left edge over the end of the title, fading in with the pills. */
+.row-label-stack::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 -16px;
+  background: linear-gradient(to right, transparent, var(--row-bg) 16px);
+  opacity: 0;
 }
 
-.issue-row .row-labels.stacked .row-pill + .row-pill {
-  margin-left: -12px;
-}
-
-/* Spread out: a soft left edge over the end of the title. */
-.row-labels.stacked:hover .row-label-stack,
-.row-labels.stacked:focus-within .row-label-stack {
-  max-width: 100vw;
-  padding-left: 16px;
+.row-labels.stacked:hover .row-label-stack::before,
+.row-labels.stacked:focus-within .row-label-stack::before {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .issue-row .row-labels.stacked:hover .row-label-stack .row-pill,
 .issue-row .row-labels.stacked:focus-within .row-label-stack .row-pill {
-  max-width: 200px;
-}
-
-.issue-row .row-labels.stacked:hover .row-label-stack .row-pill + .row-pill,
-.issue-row .row-labels.stacked:focus-within .row-label-stack .row-pill + .row-pill {
-  margin-left: 4px;
+  transform: none;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -265,34 +237,49 @@
     transition-duration: var(--speed-quick);
   }
 
-  /* Closing: quick and front-loaded. */
-  .row-labels.stacked .row-pill {
-    transition:
-      max-width var(--speed-slow) var(--ease-out-quad),
-      margin-left var(--speed-slow) var(--ease-out-quad);
-  }
-
-  /* Spreading: slower and eased at both ends, so it opens as gradually as it closes. */
-  .row-labels.stacked:hover .row-label-stack .row-pill,
-  .row-labels.stacked:focus-within .row-label-stack .row-pill {
-    transition:
-      max-width var(--duration-spread-out) var(--ease-in-out-quad),
-      margin-left var(--duration-spread-out) var(--ease-in-out-quad);
-  }
-
-  /* On the way back, the stack keeps its size until the pills have closed. */
-  .row-label-stack {
-    transition:
-      max-width 0s linear var(--speed-slow),
-      padding-left 0s linear var(--speed-slow);
+  /*
+   * The pills move one after the other, as a chain. Spreading starts at the leftmost pill, each
+   * next one `--delay-stagger-step` later (`--i`); closing mirrors it, the rightmost first (`--ri`).
+   * `data-live` is set a frame after the first measure, so the pills do not animate into place.
+   * Closing: quick and front-loaded. The delays are declared as `--delay-*` properties so the
+   * motion lint reads them as scale tokens.
+   */
+  .row-labels.stacked {
+    --delay-close-edge: calc(var(--last, 0) * var(--delay-stagger-step) + var(--speed-slow) - var(--speed-fade-out));
   }
 
   .row-meta {
-    transition: clip-path 0s linear var(--speed-slow);
+    /* Room for the most pills a row draws: 3 labels, `+N`, the PR and the Project. */
+    --delay-close-row: calc(var(--speed-slow) + 5 * var(--delay-stagger-step));
   }
 
-  .row-labels.stacked:hover .row-label-stack,
-  .row-labels.stacked:focus-within .row-label-stack,
+  .row-labels.stacked[data-live] .row-pill {
+    --delay-open: calc(var(--i, 0) * var(--delay-stagger-step));
+    --delay-close: calc(var(--ri, 0) * var(--delay-stagger-step));
+    transition: transform var(--speed-slow) var(--ease-out-quad) var(--delay-close);
+  }
+
+  /* Spreading: slower and eased at both ends, so it opens as gradually as it closes. */
+  .row-labels.stacked[data-live]:hover .row-label-stack .row-pill,
+  .row-labels.stacked[data-live]:focus-within .row-label-stack .row-pill {
+    transition: transform var(--duration-spread-out) var(--ease-in-out-quad) var(--delay-open);
+  }
+
+  /* The soft edge fades in as the spread starts and out once the last pill has closed. */
+  .row-labels.stacked[data-live] .row-label-stack::before {
+    transition: opacity var(--speed-fade-out) linear var(--delay-close-edge);
+  }
+
+  .row-labels.stacked[data-live]:hover .row-label-stack::before,
+  .row-labels.stacked[data-live]:focus-within .row-label-stack::before {
+    transition-delay: 0s;
+  }
+
+  /* On the way back, the row stays unclipped until the pills have closed (at most 6 of them). */
+  .row-meta {
+    transition: clip-path 0s linear var(--delay-close-row);
+  }
+
   .row-meta:has(.row-labels.stacked:hover, .row-labels.stacked:focus-within) {
     transition-delay: 0s;
   }

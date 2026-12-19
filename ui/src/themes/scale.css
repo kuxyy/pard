@@ -53,6 +53,12 @@
   --duration-glow-out: 450ms; /* a selection dims back over this; it lights up over --speed-quick */
   --duration-wheel: 200ms;
   --duration-spread-out: 550ms; /* an issue row's pills spread apart over this; they close over --speed-slow */
+  --delay-stagger-step: 45ms; /* a row's pills each start this much after the one before, spreading and closing */
+  /* Set on each pill of a row's stack (IssueList.css) from its place in the chain and --delay-stagger-step: */
+  --delay-open: 0s; /* its start when the pills spread, counted from the left */
+  --delay-close: 0s; /* and when they close, counted from the right */
+  --delay-close-edge: 0s; /* the soft edge fades out once the last pill has closed */
+  --delay-close-row: 0s; /* the row clips its pills again once the longest chain has closed */
   --duration-nav-in: 140ms; /* a sidebar item lights up (hover, current) over this */
   --duration-nav-out: 240ms; /* and eases back out over this, the quiet half of the pair */
   --ease-pulse: cubic-bezier(0.42, 0, 0.58, 1); /* there and back, for the pulse */

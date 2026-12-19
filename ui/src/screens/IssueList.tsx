@@ -9,8 +9,10 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
   type UIEvent,
 } from "react";
+import { stackLayout } from "./stack-layout.ts";
 import { EMPTY_STORE, issueByKey, type Store } from "../store/store.ts";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import {
@@ -1370,9 +1372,11 @@ function IssueRow({
 }
 
 /**
- * The row's metadata pills: labels and linked PR. Two or more are stacked tightly, each
- * over the one before, and spread leftwards over the title while the group is hovered:
- * `row-labels-sizer` keeps the stacked width in the row's layout, so nothing moves under them.
+ * The row's metadata pills: labels, linked PR and Project. Two or more are stacked tightly, each
+ * over the one before, and spread leftwards over the title, one after the other, while the group
+ * is hovered. Every pill keeps its natural width: the stack only translates them
+ * (`useStackedPills`), so the spread never lays anything out, and `row-labels-sizer` keeps the
+ * stacked width in the row's layout so nothing moves under them.
  */
 function RowPills({
   labels,
@@ -1388,6 +1392,10 @@ function RowPills({
   const project = projects[0];
   const count =
     shown.length + (more > 0 ? 1 : 0) + (firstPr !== undefined ? 1 : 0) + (project !== undefined ? 1 : 0);
+  const group = useRef<HTMLSpanElement>(null);
+  const stack = useRef<HTMLSpanElement>(null);
+  const sig = `${shown.map((l) => l.name).join("\u0000")}|${more}|${prs.length}|${firstPr?.number ?? ""}|${projects.length}|${project?.name ?? ""}`;
+  useStackedPills(count >= 2, group, stack, sig);
   if (count === 0) return null;
   const pills = (
     <>
@@ -1420,22 +1428,55 @@ function RowPills({
   );
   if (count === 1) return <span className="row-labels">{pills}</span>;
   return (
-    <span className="row-labels stacked">
-      <span className="row-labels-sizer" aria-hidden="true">
-        {shown.map((l) => (
-          <span key={l.name} className="pill row-pill row-label-size" data-text={l.name} />
-        ))}
-        {more > 0 && <span className="pill row-pill row-label-size-more" data-text={`+${more}`} />}
-        {firstPr !== undefined && (
-          <span className="pill row-pill row-pill-size-icon row-pr" data-text={prText(prs)} />
-        )}
-        {project !== undefined && (
-          <span className="pill row-pill row-pill-size-icon row-project" data-text={projectText(projects)} />
-        )}
+    <span className="row-labels stacked" ref={group}>
+      <span className="row-labels-sizer" aria-hidden="true" />
+      <span className="row-label-stack" ref={stack}>
+        {pills}
       </span>
-      <span className="row-label-stack">{pills}</span>
     </span>
   );
+}
+
+/**
+ * Measures the stack's pills and writes where each one sits stacked (`--shift`), its place in the
+ * cascade (`--i` from the left, `--ri` from the right) and the width the row reserves
+ * (`--reserved`). They are CSS variables so a hover only changes `transform`.
+ */
+function useStackedPills(
+  stacked: boolean,
+  group: RefObject<HTMLElement | null>,
+  stack: RefObject<HTMLElement | null>,
+  sig: string,
+) {
+  useLayoutEffect(() => {
+    const root = group.current;
+    const host = stack.current;
+    if (!stacked || root === null || host === null) return;
+    const measure = () => {
+      const kids = Array.from(host.children).filter((k): k is HTMLElement => k instanceof HTMLElement);
+      const gap = parseFloat(getComputedStyle(host).columnGap) || 0;
+      const { shifts, reserved } = stackLayout(
+        kids.map((k) => ({ width: k.getBoundingClientRect().width, sliced: k.classList.contains("row-label") })),
+        gap,
+      );
+      kids.forEach((k, i) => {
+        k.style.setProperty("--shift", `${shifts[i] ?? 0}px`);
+        k.style.setProperty("--i", String(i));
+        k.style.setProperty("--ri", String(kids.length - 1 - i));
+      });
+      root.style.setProperty("--reserved", `${reserved}px`);
+      root.style.setProperty("--last", String(kids.length - 1));
+    };
+    measure();
+    // Motion starts a frame later: the first placement is not an animation.
+    const frame = requestAnimationFrame(() => root.setAttribute("data-live", ""));
+    const observer = new ResizeObserver(measure);
+    for (const kid of Array.from(host.children)) observer.observe(kid);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [stacked, group, stack, sig]);
 }
 
 /** The pard projects that hold `issue`, in the sidebar's order. */
