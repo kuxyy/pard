@@ -145,10 +145,14 @@
   min-width: 0;
 }
 
-/* A label's name is quieter than the PR and the Project: its dot carries it (owner, 2026-12-19). */
+/*
+ * A label's name is quieter than the PR and the Project: its dot carries it (owner, 2026-12-19).
+ * Exception to `text/faint` being decoration only (owner, 2026-12-19): the name is also in the
+ * pill's tooltip and turns `text/primary` under the pointer.
+ */
 .row-pill.row-label,
 .row-pill.row-label-more {
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .row-labels .row-pill:hover {
