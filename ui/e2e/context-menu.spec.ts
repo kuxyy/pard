@@ -55,7 +55,7 @@ test("a right click opens the menu at the pointer, and Esc gives the focus back 
   const list = menu(page, "kuxyy/pard#2");
   await expect(list).toBeFocused();
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
-  await expect(list.getByRole("menuitem")).toHaveText([/Status/, /Priority/, /Estimate/, /Milestone/, "Open on GitHub", "Copy link", "Copy number"]);
+  await expect(list.getByRole("menuitem")).toHaveText([/Status/, /Priority/, /Estimate/, /Milestone/, "Open on GitHub", "Copy link", "Copy number", /Delete issue/]);
   // The shortcuts are drawn as key chips; nothing is highlighted until the pointer or a key moves.
   await expect(item(page, "Status").locator("kbd")).toHaveText("S");
   await expect(item(page, "Priority").locator("kbd")).toHaveText("P");
@@ -67,7 +67,7 @@ test("a right click opens the menu at the pointer, and Esc gives the focus back 
   await expect(chip).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   expect(await chip.evaluate((el) => getComputedStyle(el).color)).toBe(await tokenRgb(page, "--text-muted"));
   await expect(active(page)).toHaveCount(0);
-  await expect(list.getByRole("separator")).toHaveCount(1);
+  await expect(list.getByRole("separator")).toHaveCount(2);
   await settled(list);
   const placed = await list.boundingBox();
   expect(placed?.x).toBe(box.x + 120);
@@ -114,11 +114,11 @@ test("Shift+F10 opens it under the row, and a status picked by keyboard writes w
   await page.keyboard.press("ArrowDown");
   await expect(active(page)).toHaveText(/Priority/);
   await page.keyboard.press("End");
-  await expect(active(page)).toHaveText("Copy number");
+  await expect(active(page)).toHaveText(/Delete issue/);
   await page.keyboard.press("ArrowDown");
   await expect(active(page)).toHaveText(/Status/);
   await page.keyboard.press("ArrowUp");
-  await expect(active(page)).toHaveText("Copy number");
+  await expect(active(page)).toHaveText(/Delete issue/);
   await page.keyboard.press("Home");
 
   // → opens the submenu on the current value; ← and Esc leave it for its parent.

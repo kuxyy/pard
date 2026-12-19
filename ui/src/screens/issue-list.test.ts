@@ -25,6 +25,7 @@ import {
   shortDate,
   type ListIssue,
   type Row,
+  clickOpens,
 } from "./issue-list.ts";
 import { statusEntries } from "./planning.ts";
 
@@ -431,4 +432,11 @@ test("facets list the labels by name, priorities in their options' order and mil
 
 test("a new issue reads #new", () => {
   assert.equal(numberLabel({ repo: "kuxyy/pard", number: 0 }), "pard#new");
+});
+
+test("the first click on a row picks it, a click on the row it picked opens it", () => {
+  assert.equal(clickOpens(null, "a", "a"), false, "focused by the keyboard: the click picks it");
+  assert.equal(clickOpens("a", "a", "a"), true, "clicked again");
+  assert.equal(clickOpens("a", "b", "a"), false, "another row");
+  assert.equal(clickOpens("a", "a", "b"), false, "the keyboard moved on since");
 });

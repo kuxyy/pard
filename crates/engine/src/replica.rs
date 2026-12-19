@@ -377,6 +377,61 @@ pub(crate) fn delete_comment(cache: &Writer, node_id: String) -> Result<Changed,
     })
 }
 
+/// The issues linked to `node_id` either way (its parent and sub-issues, what it blocks and
+/// what blocks it), each once: what shows it in its links.
+pub(crate) fn linked_issues(conn: &Connection, node_id: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT CASE WHEN from_id = ?1 THEN to_id ELSE from_id END FROM issue_link
+         WHERE from_id = ?1 OR to_id = ?1 ORDER BY 1",
+    )?;
+    let linked = stmt
+        .query_map([node_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(linked)
+}
+
+/// Takes an issue out of the cache, with its comments, its links and its linked pull
+/// requests: GitHub confirmed its delete. Reads never do this, since GitHub's lists say nothing
+/// of deleted issues. The issues that linked to it are told their links changed.
+pub(crate) fn delete_issue(cache: &Writer, node_id: String) -> Result<Changed, DbError> {
+    cache.call(move |c| {
+        let tx = c.transaction()?;
+        let place: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT repo, number FROM issue WHERE node_id = ?1",
+                [&node_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let mut changed = Changed::default();
+        if let Some((repo, number)) = place {
+            let mut comments = tx.prepare(
+                "DELETE FROM comment WHERE repo = ?1 AND issue_number = ?2 RETURNING node_id",
+            )?;
+            changed.comments = comments
+                .query_map(params![repo, number], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            drop(comments);
+            let mut linked = tx.prepare(
+                "DELETE FROM issue_link WHERE from_id = ?1 OR to_id = ?1
+                 RETURNING CASE WHEN from_id = ?1 THEN to_id ELSE from_id END",
+            )?;
+            let mut links: Vec<String> = linked
+                .query_map([&node_id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            drop(linked);
+            links.sort();
+            links.dedup();
+            changed.links = links;
+            tx.execute("DELETE FROM linked_pr WHERE issue_id = ?1", [&node_id])?;
+            tx.execute("DELETE FROM issue WHERE node_id = ?1", [&node_id])?;
+            changed.issues.push(node_id);
+        }
+        tx.commit()?;
+        Ok(changed)
+    })
+}
+
 /// One comment as GitHub last gave it, whatever the chosen sources.
 pub(crate) fn read_comment(conn: &Connection, node_id: &str) -> rusqlite::Result<Option<Comment>> {
     let mut found = comments_where(conn, "node_id = ?1", params![node_id])?;

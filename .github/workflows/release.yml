@@ -1,0 +1,82 @@
+name: release
+
+# Builds pard for Linux (AppImage, .deb), macOS on Apple silicon (.app, .dmg; ad-hoc signed, not
+# notarized) and Windows (NSIS installer, per user, no admin), signs every update and leaves one
+# draft release with `latest.json` for the updater.
+#
+# To release:
+# 1. Set the same version in src-tauri/Cargo.toml and ui/package.json (tauri.conf.json takes it
+#    from Cargo) and merge.
+# 2. Push a tag vX.Y.Z from main. scripts/check-version.sh fails the run if the tag disagrees.
+# 3. Try the draft's builds: the AppImage on a distribution other than the developer's
+#    (src-tauri/src/display.c reaches into WebKitGTK internals, and the AppImage carries the
+#    runner's WebKitGTK), and the macOS and Windows installers. Check latest.json lists all three.
+# 4. Publish the draft: the updater reads only the latest published release. Installed copies
+#    see it within 6 hours; macOS, Windows and the AppImage install it and restart, a .deb
+#    install opens the release page.
+#
+# Updater key: the public half is in tauri.conf.json; the private half is ~/.tauri/pard.key on
+# the owner's machine and the TAURI_SIGNING_PRIVATE_KEY secret (TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+# empty). If it is lost, installed copies can no longer update. A local build:
+#   TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/pard.key)" ui/node_modules/.bin/tauri build --bundles appimage,deb
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported runner: the AppImage runs on systems with this glibc or newer.
+          - name: linux
+            os: ubuntu-22.04
+            bundles: appimage,deb
+          - name: macos-apple-silicon
+            os: macos-latest
+            bundles: app,dmg
+          - name: windows
+            os: windows-latest
+            bundles: nsis
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag names the version in src-tauri/Cargo.toml and ui/package.json
+        shell: bash
+        run: sh scripts/check-version.sh "$GITHUB_REF_NAME"
+      - name: Install the Tauri system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libdrm-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf file
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm --prefix ui ci
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tauriScript: ${{ runner.os == 'Windows' && 'ui\node_modules\.bin\tauri.cmd' || 'ui/node_modules/.bin/tauri' }}
+          args: --bundles ${{ matrix.bundles }}
+          tagName: ${{ github.ref_name }}
+          releaseName: pard ${{ github.ref_name }}
+          releaseBody: |
+            - Linux: the AppImage updates itself; the .deb updates from this page.
+            - macOS (Apple silicon): open the .dmg and drag pard to Applications. The first time, run `xattr -dr com.apple.quarantine /Applications/pard.app` (pard is not notarized yet). It updates itself after that.
+            - Windows: run the installer (no admin needed); if SmartScreen warns, choose More info › Run anyway. It updates itself after that.
+          releaseDraft: true
+          includeUpdaterJson: true

@@ -6,6 +6,8 @@ import { issue } from "../test/fixtures.ts";
 import {
   bulkStatePlan,
   cannotWrite,
+  deletableIssues,
+  deleteQuestion,
   editorAction,
   hasEdits,
   textChange,
@@ -13,6 +15,7 @@ import {
   withBulkState,
   withState,
   withText,
+  withoutIssues,
 } from "./issue-edit.ts";
 
 const press = (key: string, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) => ({
@@ -99,4 +102,17 @@ test("bulkStatePlan closes when any eligible issue is open, reopens when all are
   const onlyNew = bulkStatePlan(s, ["kuxyy/pard#new-1"]);
   assert.deepEqual(onlyNew.issueIds, []);
   assert.match(onlyNew.note ?? "", /not on GitHub yet/);
+});
+
+test("only issues GitHub has can be deleted, and they leave the store at once", () => {
+  const s = loadStore({ pull_requests: [], comments: [], issues: [issue(1), issue(2), issue(0, { node_id: "new-1" })] });
+
+  const picked = deletableIssues(s, ["kuxyy/pard#1", "kuxyy/pard#new-1", "kuxyy/pard#9"]);
+  assert.deepEqual(picked.map((i) => i.node_id), ["I_1"]);
+  assert.equal(deleteQuestion(picked), "Delete kuxyy/pard#1?");
+  assert.equal(deleteQuestion([issue(1), issue(2)]), "Delete 2 issues?");
+
+  const after = withoutIssues(s, ["I_1"]);
+  assert.deepEqual([...after.issues.keys()].sort(), ["I_2", "new-1"]);
+  assert.equal(withoutIssues(s, ["I_9"]), s, "nothing to take out: the same store");
 });

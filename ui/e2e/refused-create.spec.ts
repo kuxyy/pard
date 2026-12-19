@@ -166,21 +166,27 @@ test("Delete on a refused new issue asks first; Esc keeps it, Enter discards it 
   expect((await calls(page, "discard_issue")).map((c) => c.args)).toEqual([{ issueId: "new-refused" }]);
 });
 
-test("Delete in the detail discards a refused new issue and goes back to the list; on an issue on GitHub it does nothing", async ({
+test("Delete in the detail discards a refused new issue and goes back to the list; on an issue on GitHub it asks to delete it", async ({
   page,
 }) => {
   await start(page);
   await page.goto("/");
   await expect(issues(page)).toBeVisible();
+  const deleteIssue = page.getByRole("alertdialog", { name: "Delete kuxyy/pard#1?" });
   await row(page, "kuxyy/pard#1").click();
   await page.keyboard.press("Delete");
   await expect(confirm(page)).toHaveCount(0);
+  await expect(deleteIssue).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.keyboard.press("Enter");
   await expect(detail(page)).toHaveAttribute("aria-label", "Issue kuxyy/pard#1");
   await page.keyboard.press("Delete");
   await expect(confirm(page)).toHaveCount(0);
-  await page.keyboard.press("Enter");
+  await expect(deleteIssue).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(deleteIssue).toHaveCount(0);
   await expect(form(page)).toHaveCount(0);
+  expect(await calls(page, "delete_issue")).toEqual([]);
   expect(await calls(page, "refused_create")).toEqual([]);
   await page.keyboard.press("Escape");
 

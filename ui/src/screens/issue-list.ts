@@ -466,3 +466,11 @@ function formatter(shape: keyof typeof FORMATS, timeZone: string | undefined): I
   }
   return made;
 }
+
+/**
+ * Whether a click on the row `key` opens it: the last click picked that same row and it is
+ * still the focused one. Else the click only picks it.
+ */
+export function clickOpens(lastClicked: string | null, key: string, activeKey: string | null): boolean {
+  return lastClicked === key && activeKey === key;
+}

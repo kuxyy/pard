@@ -18,6 +18,7 @@ mod prs;
 mod releases;
 mod saved_views;
 mod sync_loop;
+mod update;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -951,6 +952,17 @@ async fn set_issue_state(
     )
 }
 
+/// Deletes an issue for good on GitHub. Like `edit_issue`: it leaves every list at once, and
+/// a refusal (only a repository admin may delete an issue) brings it back with GitHub's reason.
+#[tauri::command]
+async fn delete_issue(
+    app: AppHandle,
+    state: State<'_, App>,
+    issue_id: String,
+) -> Result<bool, String> {
+    queued(&app, &state, engine::Action::DeleteIssue { issue_id })
+}
+
 /// Adds and/or removes labels on one or many issues without touching their other labels.
 /// Never waits on GitHub: the UI hears `changed` for the affected issues at once, and the
 /// changes are sent in the background (ADR-0005), batched up to 20 per GraphQL request.
@@ -1277,6 +1289,9 @@ pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
             system_fonts,
             edit_issue,
             set_issue_state,
+            update::check_update,
+            update::apply_update,
+            delete_issue,
             planning::set_issue_planning,
             planning_copy::copyable_projects,
             planning_copy::preview_planning_copy,
@@ -1378,6 +1393,8 @@ pub fn run() -> Result<(), tauri::Error> {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::Updates::default())
         .invoke_handler(ipc.invoke_handler())
         .on_window_event(|window, event| {
             if let WindowEvent::Focused(focused) = event {

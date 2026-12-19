@@ -24,6 +24,10 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   // A change was queued; `false` when the engine already showed that value.
   edit_issue: true,
   set_issue_state: true,
+  // No newer pard: the sidebar shows no Update button.
+  check_update: null,
+  apply_update: null,
+  delete_issue: true,
   set_issue_planning: true,
   create_issue: null,
   last_issue_repo: null,

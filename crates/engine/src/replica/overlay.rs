@@ -117,3 +117,28 @@ pub(crate) fn apply_issues(issues: &mut [Issue], parsed: &[(Entry, Mutation)]) {
         issue.write = write_of(entries.iter().map(|(e, _)| e));
     }
 }
+
+/// Leaves out the issues whose delete GitHub has not refused, and drops them from the links of
+/// the others: they leave every list at once, and come back if GitHub refuses.
+pub(crate) fn hide_deleted(issues: &mut Vec<Issue>, parsed: &[(Entry, Mutation)]) {
+    let deleted: Vec<&str> = parsed
+        .iter()
+        .filter(|(entry, _)| unsettled(entry))
+        .filter_map(|(_, mutation)| match mutation {
+            Mutation::DeleteIssue(delete) => Some(delete.issue_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    if deleted.is_empty() {
+        return;
+    }
+    issues.retain(|issue| !deleted.contains(&issue.node_id.as_str()));
+    for issue in issues.iter_mut() {
+        issue
+            .sub_issues
+            .retain(|id| !deleted.contains(&id.as_str()));
+        issue
+            .blocked_by
+            .retain(|id| !deleted.contains(&id.as_str()));
+    }
+}

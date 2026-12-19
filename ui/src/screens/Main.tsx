@@ -22,7 +22,8 @@ import { InitialRead } from "./InitialRead.tsx";
 import { plural } from "./sync-info.ts";
 import { issueById, issueByKey, issueKey, pullRequestsOfIssue } from "../store/store.ts";
 import { priorityHints } from "./planning.ts";
-import { bulkStatePlan, cannotWrite, textChange, withBulkState, withText } from "./issue-edit.ts";
+import { bulkStatePlan, cannotWrite, deletableIssues, deleteQuestion, textChange, withBulkState, withoutIssues, withText } from "./issue-edit.ts";
+import { ConfirmDeleteIssues } from "./ConfirmDeleteIssues.tsx";
 import { ConfirmDiscard, NewIssue } from "./NewIssue.tsx";
 import {
   isRefusedNew,
@@ -394,14 +395,41 @@ export function Main({
   // Delete on a new issue GitHub refused: asks, then discards it and its text.
   const [releaseDialog, setReleaseDialog] = useState(false);
   const [discarding, setDiscarding] = useState<{ key: string; next: string | null } | null>(null);
-  const askDiscard = useCallback(
-    (key: string, next: string | null) => {
-      const issue = issueByKey(current, key);
-      if (issue === undefined || !isRefusedNew(issue)) return;
-      setDiscarding({ key, next });
+  // Delete on an issue GitHub has, or Delete in the menu of one or many: asks, then deletes them
+  // on GitHub for good. They leave the list at once; the focus goes to `next`.
+  const [deleting, setDeleting] = useState<{ keys: string[]; next: string | null } | null>(null);
+  const askDelete = useCallback(
+    (keys: readonly string[], next: string | null) => {
+      const issues = deletableIssues(current, keys);
+      if (issues.length > 0) setDeleting({ keys: issues.map(issueKey), next });
     },
     [current],
   );
+  const askDiscard = useCallback(
+    (key: string, next: string | null) => {
+      const issue = issueByKey(current, key);
+      if (issue === undefined) return;
+      if (isRefusedNew(issue)) setDiscarding({ key, next });
+      else askDelete([key], next);
+    },
+    [current, askDelete],
+  );
+  const deleteIssues = (keys: readonly string[], next: string | null) => {
+    setDeleting(null);
+    const ids = deletableIssues(current, keys).map((i) => i.node_id);
+    if (ids.length === 0) return;
+    const engineHasIt = editStore((s) => withoutIssues(s, ids));
+    if (openIssue !== null && keys.includes(openIssue)) onCloseIssue();
+    setCreated(next);
+    void Promise.allSettled(ids.map((id) => commands.deleteIssue(id))).then((results) => {
+      engineHasIt();
+      const failed = results.flatMap((result, idx) => (result.status === "rejected" ? [{ id: ids[idx] ?? "", reason: result.reason }] : []));
+      const first = failed[0];
+      if (first === undefined) return;
+      refresh("Issues", failed.map((f) => f.id));
+      say(ids.length === 1 ? problemText(first.reason) : `Could not delete ${failed.length} of ${ids.length} issues: ${problemText(first.reason)}`);
+    });
+  };
   const keepIt = () => setDiscarding(null);
   const discard = (key: string, next: string | null) => {
     setDiscarding(null);
@@ -428,7 +456,7 @@ export function Main({
     if (from !== null && replaced !== undefined) discard(issueKey(replaced), from.next);
   };
 
-  const dialogOpen = creating !== null || discarding !== null || releaseDialog || editingText || membership !== null || planning.plan?.kind === "menu";
+  const dialogOpen = creating !== null || discarding !== null || deleting !== null || releaseDialog || editingText || membership !== null || planning.plan?.kind === "menu";
   const busy = dialogOpen || dialogsAbove;
   // The sidebar waits for a dialog or a menu of this screen. Appearance is not one: its modal
   // covers the sidebar by itself.
@@ -492,6 +520,7 @@ export function Main({
           onSignOut={onSignOut}
           onReopen={reopen}
           onDiscard={askDiscard}
+          onDelete={askDelete}
           keysOff={busy}
           reveal={reveal}
           priorityIcons={priorityIcons}
@@ -589,6 +618,14 @@ export function Main({
         )}
         {discarding !== null && (
           <ConfirmDiscard onDiscard={() => discard(discarding.key, discarding.next)} onCancel={keepIt} />
+        )}
+        {deleting !== null && (
+          <ConfirmDeleteIssues
+            question={deleteQuestion(deletableIssues(current, deleting.keys))}
+            many={deleting.keys.length > 1}
+            onDelete={() => deleteIssues(deleting.keys, deleting.next)}
+            onCancel={() => setDeleting(null)}
+          />
         )}
       </div>
       {membership && <MembershipMenu target={membership} store={store} onClose={closeEditing} onProblem={say} />}

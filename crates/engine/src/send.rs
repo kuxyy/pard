@@ -31,6 +31,7 @@
 
 pub(crate) mod batch;
 pub(crate) mod comments;
+pub(crate) mod issue_delete;
 pub(crate) mod notifications;
 pub(crate) mod planning;
 pub(crate) mod prs;
@@ -131,6 +132,8 @@ pub(crate) enum Mutation {
         #[serde(default)]
         picks: Box<planning::NewPicks>,
     },
+    /// Deletes an issue for good (`send::issue_delete`).
+    DeleteIssue(issue_delete::DeleteIssue),
     /// Posts a comment on an issue (`send::comments`).
     PostComment(comments::Post),
     /// Replaces the body of one of the viewer's comments.
@@ -188,6 +191,7 @@ impl Mutation {
             | Mutation::RemoveIssueAssignees { issue_id, .. }
             | Mutation::CreateIssue { issue_id, .. } => Some(issue_id),
             Mutation::SetIssuePlanning(write) => Some(&write.issue_id),
+            Mutation::DeleteIssue(delete) => Some(&delete.issue_id),
             _ => None,
         }
     }
@@ -380,6 +384,7 @@ impl Mutation {
             | Mutation::RemoveIssueAssignees { issue_id, .. }
             | Mutation::CreateIssue { issue_id, .. } => swap(issue_id),
             Mutation::SetIssuePlanning(write) => swap(&mut write.issue_id),
+            Mutation::DeleteIssue(delete) => swap(&mut delete.issue_id),
             Mutation::PostComment(_)
             | Mutation::EditComment(_)
             | Mutation::DeleteComment(_)
@@ -484,6 +489,9 @@ pub enum Action {
     },
     /// Discards a new issue GitHub refused, with its text and the steps that depended on it.
     DiscardCreate { issue_id: String },
+    /// Deletes an issue for good on GitHub. It leaves every list at once; a refusal brings it
+    /// back with GitHub's reason.
+    DeleteIssue { issue_id: String },
     /// Posts a comment on an issue of the chosen sources. `local_id` is the id the comment
     /// carries until GitHub gives it one, chosen by the UI so its own copy and the engine's are
     /// the same comment; it must start with `pending:`. Clears the issue's comment draft.
@@ -1375,6 +1383,9 @@ pub(super) async fn call(
                 })
                 .await
         }
+        Mutation::DeleteIssue(_) => Err(GithubError::Unexpected(
+            "an issue delete is sent by send::issue_delete".into(),
+        )),
         // `send_each` hands these to `send::comments`.
         Mutation::PostComment(_) | Mutation::EditComment(_) | Mutation::DeleteComment(_) => Err(
             GithubError::Unexpected("a comment write is sent by send::comments".into()),
@@ -1499,6 +1510,9 @@ async fn send_each(
             }
             Mutation::DeleteComment(delete) => {
                 comments::delete(github, storage, budget, sent, entry, delete).await?
+            }
+            Mutation::DeleteIssue(delete) => {
+                issue_delete::send(github, storage, budget, sent, entry, delete).await?
             }
             Mutation::MarkThreadRead {
                 key,
@@ -2153,6 +2167,7 @@ pub(super) fn settled_without_sending(
         | Mutation::PostComment(_)
         | Mutation::EditComment(_)
         | Mutation::DeleteComment(_)
+        | Mutation::DeleteIssue(_)
         | Mutation::MarkThreadRead { .. }
         | Mutation::MarkThreadDone { .. }
         | Mutation::CreateReleaseDraft(_)

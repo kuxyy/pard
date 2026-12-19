@@ -126,7 +126,6 @@ interface RowProps {
   onFocus: () => void;
   onToggle: (shift: boolean) => void;
   onRangeSelect: () => void;
-  onOpen: () => void;
   onMenu: (pointer: { x: number; y: number }) => void;
 }
 
@@ -151,7 +150,6 @@ export function TimelineRow({
   onFocus,
   onToggle,
   onRangeSelect,
-  onOpen,
   onMenu,
 }: RowProps) {
   const { issue } = item;
@@ -181,9 +179,6 @@ export function TimelineRow({
           e.preventDefault();
           onRangeSelect();
         } else onFocus();
-      }}
-      onDoubleClick={(e) => {
-        if (!(e.target instanceof Element && e.target.closest(".row-check"))) onOpen();
       }}
       onContextMenu={(e) => {
         e.preventDefault();

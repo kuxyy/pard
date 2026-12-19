@@ -19,6 +19,8 @@ export interface IssueMenuActions {
   explain: (field: PlanningField) => void;
   openOnGithub: (urls: string[]) => void;
   copy: (text: string) => void;
+  /** Asks to delete the issues on GitHub. */
+  remove: () => void;
 }
 
 export function issueUrl(repo: string, number: number): string {
@@ -76,5 +78,12 @@ export function issueMenu(
     },
     link(several ? "Copy links" : "Copy link", () => actions.copy(urls().join("\n"))),
     link(several ? "Copy numbers" : "Copy number", () => actions.copy(numbers().join("\n"))),
+    { separator: true },
+    {
+      label: several ? `Delete ${confirmed.length} issues` : "Delete issue",
+      shortcut: "list.discard",
+      run: actions.remove,
+      disabled: confirmed.length === 0,
+    },
   ];
 }

@@ -46,6 +46,17 @@ pub(crate) const DELETE_COMMENT_MUTATION: &str = "mutation($id: ID!) {
   answer: deleteIssueComment(input: { id: $id }) { clientMutationId }
 }";
 
+pub(crate) const DELETE_ISSUE_MUTATION: &str = "mutation($id: ID!) {
+  answer: deleteIssue(input: { issueId: $id }) { clientMutationId }
+}";
+
+pub(crate) fn delete_issue_request(issue_id: &str) -> (String, serde_json::Value) {
+    (
+        DELETE_ISSUE_MUTATION.to_string(),
+        serde_json::json!({ "id": issue_id }),
+    )
+}
+
 pub(crate) fn add_comment_request(new: &NewComment) -> (String, serde_json::Value) {
     (
         format!("{ADD_COMMENT_MUTATION}\n{COMMENT_FRAGMENT}"),
