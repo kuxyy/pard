@@ -715,7 +715,7 @@ test("with reduced motion the pills spread and close at once: no transition on t
   expect(await durations()).toEqual([true, true, true]);
   await row.locator(".row-labels").hover();
   // Spread already, with nothing animating: the open state is there on the first frame.
-  await expect(row.locator(".row-label-stack .row-pill").nth(1)).toHaveCSS("margin-left", "4px");
+  await expect(row.locator(".row-label-stack .row-pill").nth(1)).toHaveCSS("transform", "none");
   expect(await durations()).toEqual([true, true, true]);
   expect(await row.evaluate((e) => e.getAnimations({ subtree: true }).length)).toBe(0);
 });
