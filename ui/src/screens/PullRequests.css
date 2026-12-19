@@ -56,6 +56,12 @@
     display: none;
   }
 
+  /* No pull request open: the list is the only pane, so it takes the whole width. */
+  .pr-screen:not(.has-open) .pr-list {
+    grid-column: 1 / -1;
+    width: auto;
+  }
+
   .pr-rows-empty {
     display: contents;
   }

@@ -1,0 +1,46 @@
+/* The view switch of every issue page: All issues and each pard project (docs/design.md). */
+
+/* Segmented view switch (`ViewSwitcher`) in the filter bar, as tall and round as the filter menus. */
+.view-switch {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  box-sizing: border-box;
+  height: var(--size-control);
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+}
+
+.view-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+  cursor: pointer;
+}
+
+.view-switch-btn:hover:not(.active) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.view-switch-btn.active {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.view-switch-icon {
+  flex: none;
+  display: block;
+}

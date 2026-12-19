@@ -59,7 +59,7 @@ import { commands } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
-import { BoardViewIcon, ChevronIcon, ListViewIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
+import { ChevronIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
 import { labelColor } from "./issue-detail.ts";
 import { writeNote } from "./field-edit.ts";
 import { isRefusedNew } from "./new-issue.ts";
@@ -85,6 +85,7 @@ import { summarizePrState } from "./pr-state.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { SelectionHint, type SelectionLine } from "./SelectionHint.tsx";
 import { usePresence } from "./use-presence.ts";
+import { ViewSwitcher } from "./ViewSwitcher.tsx";
 import "./IssueBoard.css";
 import "./IssueList.css";
 import { useHints } from "../shortcuts/Keys.tsx";
@@ -875,7 +876,7 @@ export function IssueList({
         />
         {repoOptions !== null && (
           <Select
-            className="field filter-menu"
+            className="field filter-menu filter-repo"
             aria-label="Filter by repository"
             value={filters.repo ?? ANY}
             onChange={(value) => filter({ repo: value === ANY ? null : value })}
@@ -883,26 +884,7 @@ export function IssueList({
           />
         )}
         <DisplayMenu priorityIcons={priorityIcons} onPriorityIcons={onPriorityIcons} />
-        <div className="view-switch" role="group" aria-label="View">
-            <button
-              type="button"
-              className={`view-switch-btn${!isBoard ? " active" : ""}`}
-              aria-pressed={!isBoard}
-              onClick={() => setBoardMode(false)}
-            >
-              <ListViewIcon className="view-switch-icon" />
-              List
-            </button>
-            <button
-              type="button"
-              className={`view-switch-btn${isBoard ? " active" : ""}`}
-              aria-pressed={isBoard}
-              onClick={() => setBoardMode(true)}
-            >
-              <BoardViewIcon className="view-switch-icon" />
-              Board
-            </button>
-        </div>
+        <ViewSwitcher view={isBoard ? "board" : "list"} onChange={(next) => setBoardMode(next === "board")} />
         <span className="secondary filter-count">
           {shown.length === issues.length ? `${issues.length}` : `${shown.length} of ${issues.length}`}
         </span>
