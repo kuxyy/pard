@@ -16,8 +16,36 @@ pub fn configure(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     })
 }
 
+/// Pacing is a nicety: a failure is reported through `report` and startup goes on.
+/// Returns whether pacing was configured.
+pub fn configure_or_log(
+    configure: impl FnOnce() -> tauri::Result<()>,
+    report: impl FnOnce(&str),
+) -> bool {
+    match configure() {
+        Ok(()) => true,
+        Err(error) => {
+            report(&format!("display pacing unavailable: {error}"));
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pacing_failure_is_reported_and_does_not_abort_startup() {
+        let mut reported = Vec::new();
+        let ok = super::configure_or_log(
+            || Err(tauri::Error::WebviewNotFound),
+            |message| reported.push(message.to_owned()),
+        );
+        assert!(!ok);
+        assert_eq!(reported.len(), 1);
+        assert!(reported[0].starts_with("display pacing unavailable"));
+        assert!(super::configure_or_log(|| Ok(()), |_| unreachable!()));
+    }
+
     unsafe extern "C" {
         fn pard_period(clock_khz: u32, width: u32, height: u32) -> i64;
         fn pard_output(kind: u32, sequence: u32) -> i32;
