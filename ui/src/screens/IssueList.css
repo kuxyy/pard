@@ -117,11 +117,12 @@
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-  clip-path: inset(0);
+  /* A little room above and below for the pills' shadows. */
+  clip-path: inset(-4px 0);
 }
 
 .row-meta:has(.row-labels.stacked:hover, .row-labels.stacked:focus-within) {
-  clip-path: inset(0 0 0 -100vw);
+  clip-path: inset(-4px 0 -4px -100vw);
 }
 
 .row-labels {
@@ -135,6 +136,8 @@
 .row-pill {
   max-width: 224px;
   background: var(--row-bg);
+  /* A pill is a small raised layer, like a control. */
+  box-shadow: var(--shadow-control);
 }
 
 .pill.row-label {
@@ -203,7 +206,8 @@
   box-sizing: border-box;
   width: max-content;
   max-width: 100%;
-  overflow: hidden;
+  /* Clipped on the sides only: the pills' shadows fall below them. */
+  overflow-x: clip;
   background: linear-gradient(to right, transparent, var(--row-bg) 16px);
 }
 
@@ -212,6 +216,20 @@
   flex: none;
   /* eslint-disable-next-line pard/no-literal-size -- a stacked Project pill's own width, not a palette option's height */
   max-width: 46px;
+}
+
+/* The linked PR keeps its whole number ("#68", "2 PRs"); the Project keeps a few letters. */
+.issue-row .row-labels.stacked .row-pill.row-pr {
+  max-width: 120px;
+}
+
+/* The next pill lies over its last 12 px: its words stop short of them. */
+.issue-row .row-labels.stacked .row-pill.row-pr:has(+ .row-pill) {
+  padding-right: 16px;
+}
+
+.issue-row .row-labels.stacked .row-pill.row-project {
+  max-width: 80px;
 }
 
 .issue-row .row-labels.stacked .row-pill + .row-pill {
@@ -247,10 +265,19 @@
     transition-duration: var(--speed-quick);
   }
 
+  /* Closing: quick and front-loaded. */
   .row-labels.stacked .row-pill {
     transition:
       max-width var(--speed-slow) var(--ease-out-quad),
       margin-left var(--speed-slow) var(--ease-out-quad);
+  }
+
+  /* Spreading: slower and eased at both ends, so it opens as gradually as it closes. */
+  .row-labels.stacked:hover .row-label-stack .row-pill,
+  .row-labels.stacked:focus-within .row-label-stack .row-pill {
+    transition:
+      max-width var(--duration-spread-out) var(--ease-in-out-quad),
+      margin-left var(--duration-spread-out) var(--ease-in-out-quad);
   }
 
   /* On the way back, the stack keeps its size until the pills have closed. */
@@ -269,10 +296,6 @@
   .row-meta:has(.row-labels.stacked:hover, .row-labels.stacked:focus-within) {
     transition-delay: 0s;
   }
-}
-
-.row-pr-more {
-  color: var(--text-muted);
 }
 
 .row-pr .pr-state-open {
