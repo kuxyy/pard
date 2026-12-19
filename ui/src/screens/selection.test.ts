@@ -99,3 +99,13 @@ test("extendSelectionOver ranges over plain keys, and selectAll anchors the rang
   assert.deepEqual([...extendSelectionOver(all, keys, null, "d").keys], keys);
   assert.equal(all.anchor, "c");
 });
+
+test("a flat list extends a Shift range from its anchor, and shrinking it unselects the rows left behind", () => {
+  const keys = ["r:1", "r:2", "r:3", "r:4"];
+  const first = extendSelectionOver(NO_SELECTION, keys, "r:1", "r:2");
+  assert.deepEqual([...first.keys], ["r:1", "r:2"]);
+  const longer = extendSelectionOver(first, keys, "r:2", "r:4");
+  assert.deepEqual([...longer.keys], ["r:1", "r:2", "r:3", "r:4"]);
+  const back = extendSelectionOver(longer, keys, "r:4", "r:2");
+  assert.deepEqual([...back.keys], ["r:1", "r:2"]);
+});

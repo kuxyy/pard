@@ -20,6 +20,9 @@ import { problemText } from "../ipc/use-event.ts";
 import type { ActionsRun, ActionsWorkflow, Store } from "../store/store.ts";
 import { isTyping } from "../shortcuts/go.ts";
 import { Select } from "./Select.tsx";
+import { RunFilterMenu } from "./RunFilterMenu.tsx";
+import { RunBulkPill } from "./RunBulkPill.tsx";
+import { clearSelection, extendSelectionOver, NO_SELECTION, toggleSelection, type SelectionState } from "./selection.ts";
 import { placeBox } from "./select-menu.ts";
 import { usePresence } from "./use-presence.ts";
 import { EmptyState } from "./EmptyState.tsx";
@@ -27,6 +30,7 @@ import { CheckIcon } from "../icons/CheckIcon.tsx";
 import { CalendarIcon, ChevronIcon, ClockIcon, CrossMarkIcon, EllipsisIcon } from "../icons/GitHubIcons.tsx";
 import { formatRunTimestamp, formatStepDuration } from "./relative-time.ts";
 import {
+  bulkRunPlan,
   checkTone,
   commandsForTarget,
   defaultJobId,
@@ -40,7 +44,6 @@ import {
   isRunActive,
   moveIndex,
   NO_RUN_FILTERS,
-  RUN_STATUS_FILTERS,
   runControls,
   runFacets,
   runsForFilter,
@@ -49,11 +52,12 @@ import {
   validateDispatchInputs,
   workflowsForRepo,
   commandText,
+  type BulkRunCommand,
   type RunFilters,
   type RunFocus,
-  type RunStatusFilter,
 } from "./actions.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import "./IssueList.css";
 import "./Actions.css";
 import { useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
@@ -87,6 +91,9 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
   const [openRunKey, setOpenRunKey] = useState<string | null>(null);
   const [dispatching, setDispatching] = useState<ActionsWorkflow | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  // The checked runs (docs/prd.md › Actions), and what the last bulk command did.
+  const [selection, setSelection] = useState<SelectionState>(NO_SELECTION);
+  const [bulkNote, setBulkNote] = useState<string | null>(null);
   // An Inbox alert's run: its repository, no filters, the run open at the alert's attempt.
   const [focusSeen, setFocusSeen] = useState<RunFocus | null>(null);
   if (focus !== null && focus !== focusSeen) {
@@ -118,6 +125,14 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
 
   const now = useNow(repoRuns.some((r) => isRunActive(r.status)) || (openRun !== null && isRunActive(openRun.status)));
 
+  const runKeys = useMemo(() => runs.map(runKey), [runs]);
+  // Only the runs the list shows count: a filter or a sync that hides one drops it from the selection.
+  const selectedRuns = useMemo(() => runs.filter((r) => selection.keys.has(runKey(r))), [runs, selection.keys]);
+  const select = (next: (prev: SelectionState) => SelectionState) => {
+    setBulkNote(null);
+    setSelection(next);
+  };
+
   const dispatchable = workflows.filter((w) => w.dispatchable);
   // The filtered workflow when it can be run by hand, else the first one that can.
   const dispatchTarget = dispatchable.find((w) => w.id === filters.workflowId) ?? dispatchable[0] ?? null;
@@ -132,11 +147,60 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
     command().catch((e: unknown) => setProblem(problemText(e)));
   };
 
+  /** Applies `command` to the selected runs it fits, leaves the rest alone and says how many. */
+  const bulk = (command: BulkRunCommand) => {
+    const { eligible, skipped } = bulkRunPlan(selectedRuns, command);
+    const verb = command === "cancel" ? "Cancelled" : "Re-ran failed jobs of";
+    const none = command === "cancel" ? "No selected run is in progress." : "No selected run has failed jobs.";
+    const count = (n: number) => (n === 1 ? "1 run" : `${n} runs`);
+    setProblem(null);
+    if (eligible.length === 0) {
+      setBulkNote(none);
+      return;
+    }
+    const send = (r: ActionsRun) =>
+      command === "cancel"
+        ? commands.actionsCancelWorkflowRun(r.repo, r.id, r.attempt)
+        : commands.actionsRerunWorkflowRun(r.repo, r.id, r.attempt, true);
+    Promise.allSettled(eligible.map(send)).then((results) => {
+      const failed = results.flatMap((r) => (r.status === "rejected" ? [problemText(r.reason)] : []));
+      if (failed.length > 0) setProblem(failed[0] ?? null);
+    });
+    setBulkNote(`${verb} ${count(eligible.length)}.${skipped > 0 ? ` Skipped ${count(skipped)}: ${command === "cancel" ? "not in progress" : "no failed jobs"}.` : ""}`);
+    setSelection(clearSelection());
+  };
+
   const onListKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (keysOff) return;
     // A row's menu or a filter keeps its keys: only the list (or the empty screen) takes them.
     if (event.target !== runList.current && event.target !== listMode.current) return;
-    if (pressed(event, "row.down")) {
+    if (pressed(event, "list.selectDown", "list.selectUp")) {
+      // Before the plain moves: J and the arrows match with Shift held too.
+      event.preventDefault();
+      const next = moveIndex(runIndex, pressed(event, "list.selectDown") ? 1 : -1, runs.length);
+      const target = runKeys[next];
+      if (target !== undefined) {
+        setRunIndex(next);
+        select((prev) => extendSelectionOver(prev, runKeys, runKeys[runIndex] ?? null, target));
+      }
+    } else if (pressed(event, "list.toggleSelect")) {
+      const current = runKeys[runIndex];
+      if (current !== undefined) {
+        event.preventDefault();
+        select((prev) => toggleSelection(prev, current));
+      }
+    } else if (pressed(event, "actions.selectAll")) {
+      event.preventDefault();
+      if (runKeys.length > 0) select(() => ({ keys: new Set(runKeys), anchor: runKeys[runIndex] ?? null, rangeBase: new Set(runKeys) }));
+    } else if (pressed(event, "actions.rerunFailed", "actions.cancel")) {
+      if (selectedRuns.length > 0) {
+        event.preventDefault();
+        bulk(pressed(event, "actions.cancel") ? "cancel" : "rerun-failed");
+      }
+    } else if (pressed(event, "list.clearSelection") && selectedRuns.length > 0) {
+      event.preventDefault();
+      select(clearSelection);
+    } else if (pressed(event, "row.down")) {
       event.preventDefault();
       setRunIndex((i) => moveIndex(i, 1, runs.length));
     } else if (pressed(event, "row.up")) {
@@ -163,8 +227,17 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
     "page",
     detailOpen
       ? [hint("job", "row.down", "row.up"), hint("runs", "row.back")]
-      : [
+      : selectedRuns.length > 0
+        ? [
+            hint("range", "list.selectDown", "list.selectUp"),
+            hint("select all", "actions.selectAll"),
+            hint("re-run failed", "actions.rerunFailed"),
+            hint("cancel", "actions.cancel"),
+            hint("clear", "list.clearSelection"),
+          ]
+        : [
           hint("move", "row.down", "row.up"),
+          hint("select", "list.toggleSelect"),
           hint("open", "row.open"),
           ...(dispatchTarget ? [hint("run workflow", "actions.dispatch")] : []),
           hint("back", "row.back"),
@@ -207,6 +280,7 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
                 setRepo(value || null);
                 setFilters(NO_RUN_FILTERS);
                 setRunIndex(0);
+                select(clearSelection);
               }}
               options={sources.repos.map((r) => ({ value: r, label: r }))}
             />
@@ -225,52 +299,14 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
               </Tooltip>
             )}
           </div>
-          <div className="actions-toolbar-side actions-filters" role="group" aria-label="Filters">
-            <Select
-              aria-label="Workflow"
-              className="actions-filter"
-              value={filters.workflowId ?? ""}
-              onChange={(value) => filter({ workflowId: value || null })}
-              options={[
-                { value: "", label: "All workflows" },
-                ...workflows.map((w) => ({ value: w.id, label: w.dispatchable ? `${w.name} · manual` : w.name })),
-              ]}
-            />
-            <Select
-              aria-label="Event"
-              className="actions-filter"
-              value={filters.event ?? ""}
-              onChange={(value) => filter({ event: value || null })}
-              options={[{ value: "", label: "All events" }, ...facets.events.map((e) => ({ value: e, label: e }))]}
-            />
-            <Select
-              aria-label="Status"
-              className="actions-filter"
-              value={filters.status ?? ""}
-              onChange={(value) => filter({ status: (value || null) as RunStatusFilter | null })}
-              options={[{ value: "", label: "All statuses" }, ...RUN_STATUS_FILTERS]}
-            />
-            <Select
-              aria-label="Branch"
-              className="actions-filter"
-              value={filters.branch ?? ""}
-              onChange={(value) => filter({ branch: value || null })}
-              options={[{ value: "", label: "All branches" }, ...facets.branches.map((b) => ({ value: b, label: b }))]}
-            />
-            <Select
-              aria-label="Actor"
-              className="actions-filter"
-              value={filters.actor ?? ""}
-              onChange={(value) => filter({ actor: value || null })}
-              options={[{ value: "", label: "All actors" }, ...facets.actors.map((a) => ({ value: a, label: a }))]}
-            />
-          </div>
+          <RunFilterMenu filters={filters} facets={facets} workflows={workflows} onChange={filter} />
         </header>
 
         {repoCommands.slice(0, 1).map((c) => (
           <CommandBanner key={c.action_id} state={c.state} text={commandText(c)} />
         ))}
         {problem && <p className="actions-field-error" role="alert">{problem}</p>}
+        {bulkNote && <p className="actions-bulk-note" role="status">{bulkNote}</p>}
 
         {dispatching && repo && (
           <DispatchForm
@@ -296,8 +332,9 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
           ) : (
             <ul
               ref={runList}
-              className="actions-runs"
+              className={selectedRuns.length > 0 ? "actions-runs selecting" : "actions-runs"}
               role="listbox"
+              aria-multiselectable={selectedRuns.length > 0}
               aria-label="Runs"
               tabIndex={0}
               aria-activedescendant={runs[runIndex] ? `run-${runs[runIndex].id}` : undefined}
@@ -309,6 +346,17 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
                   store={store}
                   now={now}
                   active={index === runIndex}
+                  checked={selection.keys.has(runKey(run))}
+                  selecting={selectedRuns.length > 0}
+                  onToggle={(range) =>
+                    select((prev) =>
+                      range ? extendSelectionOver(prev, runKeys, runKeys[runIndex] ?? null, runKey(run)) : toggleSelection(prev, runKey(run)),
+                    )
+                  }
+                  onRange={() => {
+                    setRunIndex(index);
+                    select((prev) => extendSelectionOver(prev, runKeys, runKeys[runIndex] ?? null, runKey(run)));
+                  }}
                   onOpen={() => {
                     setRunIndex(index);
                     setOpenRunKey(runKey(run));
@@ -318,6 +366,26 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
               ))}
             </ul>
           )}
+          <RunBulkPill
+            count={selectedRuns.length}
+            all={selectedRuns.length === runs.length}
+            onSelectAll={() => {
+              select(() => ({ keys: new Set(runKeys), anchor: runKeys[runIndex] ?? null, rangeBase: new Set(runKeys) }));
+              runList.current?.focus();
+            }}
+            onRerunFailed={() => {
+              bulk("rerun-failed");
+              runList.current?.focus();
+            }}
+            onCancel={() => {
+              bulk("cancel");
+              runList.current?.focus();
+            }}
+            onClear={() => {
+              select(clearSelection);
+              runList.current?.focus();
+            }}
+          />
         </div>
       </div>
     </section>
@@ -359,11 +427,18 @@ function BranchPill({ branch }: { branch: string }) {
   );
 }
 
-function RunRow({ run, store, now, active, onOpen, onCommand }: {
+function RunRow({ run, store, now, active, checked, selecting, onToggle, onRange, onOpen, onCommand }: {
   run: ActionsRun;
   store: Store;
   now: number;
   active: boolean;
+  checked: boolean;
+  /** Some run is checked: `aria-selected` then says which. */
+  selecting: boolean;
+  /** The checkbox: toggles the run, or with Shift extends the range to it. */
+  onToggle: (range: boolean) => void;
+  /** A Shift click on the row: extends the range to it. */
+  onRange: () => void;
   onOpen: () => void;
   onCommand: (command: () => Promise<string>) => void;
 }) {
@@ -386,10 +461,19 @@ function RunRow({ run, store, now, active, onOpen, onCommand }: {
     <li
       id={`run-${run.id}`}
       role="option"
-      aria-selected={active}
-      className={active ? "actions-run-row hoverable selected" : "actions-run-row hoverable"}
-      onClick={onOpen}
+      aria-selected={selecting ? checked : active}
+      data-checked={checked ? "true" : undefined}
+      className={`actions-run-row hoverable${active || checked ? " selected" : ""}${active ? " active" : ""}${checked ? " checked" : ""}`}
+      onMouseDown={(e) => {
+        if (e.shiftKey) e.preventDefault();
+      }}
+      onClick={(e) => {
+        if (e.target instanceof Element && e.target.closest(".row-check")) onToggle(e.shiftKey);
+        else if (e.shiftKey) onRange();
+        else onOpen();
+      }}
     >
+      <span className={`row-check checkbox${checked ? " checked" : ""}`} aria-hidden="true" />
       <span className="actions-run-icon">
         <StatusMark status={run.status} conclusion={run.conclusion} size={14} />
       </span>
@@ -401,9 +485,13 @@ function RunRow({ run, store, now, active, onOpen, onCommand }: {
             </span>
           )}
         </Tooltip>
-        <span className="actions-run-subtitle">
-          <span className="actions-run-lead">{lead}</span>: {detail}
-        </span>
+        <Tooltip label={`${lead}: ${detail}`} truncated>
+          {(trigger) => (
+            <span className="actions-run-subtitle" {...trigger}>
+              <span className="actions-run-lead">{lead}</span>: {detail}
+            </span>
+          )}
+        </Tooltip>
       </span>
       <span className="actions-run-branch">
         <BranchPill branch={run.head_branch} />

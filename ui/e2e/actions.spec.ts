@@ -183,7 +183,13 @@ async function start(
 }
 
 const runList = (page: Page) => page.getByRole("listbox", { name: "Runs" });
+const filterButton = (page: Page) => page.getByRole("button", { name: /^Filter/ });
 const filter = (page: Page, name: string) => page.getByRole("group", { name: "Filters" }).getByRole("combobox", { name });
+/** Opens the Filter popover, which holds the five filters; it stays open while they are picked. */
+async function openFilters(page: Page) {
+  await filterButton(page).click();
+  await expect(filter(page, "Workflow")).toBeFocused();
+}
 
 /** From the focused run list: `downs` rows down, then open it. */
 async function openRun(page: Page, downs: number) {
@@ -233,6 +239,7 @@ test("each filter menu narrows the runs, and a filter that matches nothing says 
   await expect(rows).toHaveCount(4);
   const ids = async () => (await rows.evaluateAll((els) => els.map((e) => e.id)));
 
+  await openFilters(page);
   await expectOptions(filter(page, "Workflow"), ["All workflows", "CI", "Deploy · manual"]);
   await pickOption(filter(page, "Workflow"), "Deploy · manual");
   expect(await ids()).toEqual(["run-103"]);
@@ -439,7 +446,7 @@ test("a narrow window never scrolls sideways, in the list or in an opened run", 
 
 test("shortcut hints are key chips, in the footer and the buttons' tooltips, and a dispatch input is described by its note and error", async ({ page }) => {
   await start(page);
-  await expect(page.locator(".hint-bar kbd.key")).toHaveText(["J", "K", "Enter", "D", "Esc"]);
+  await expect(page.locator(".hint-bar kbd.key")).toHaveText(["J", "K", "X", "Enter", "D", "Esc"]);
   await expect(page.locator(".actions-toolbar kbd")).toHaveCount(0);
   await expectHint(page, page.getByRole("button", { name: "Run workflow" }), "Run workflowD");
   await page.getByRole("button", { name: "Run workflow" }).click();
@@ -578,4 +585,150 @@ test("a run with no job says so in the middle of the area below the job bar", as
   expect(Math.abs((drawing.y + text.y + text.height) / 2 - (top + bottom) / 2)).toBeLessThanOrEqual(2);
   expect(Math.abs(drawing.x + drawing.width / 2 - (bar.x + bar.width / 2))).toBeLessThanOrEqual(2);
   await snap(page, "test-results/actions-no-jobs.png");
+});
+
+test("the toolbar stays on one line at 950 px, its five filters behind one Filter button that counts them and keeps them on the keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 950, height: 1042 });
+  const prRun = run("104", CI.id, CI.name, { event: "pull_request", head_branch: "feat/x", actor_login: "ana", created_at: "2026-12-12T10:09:00Z" });
+  await start(page, [CI_RUN, FAILED_RUN, DEPLOY_RUN, prRun]);
+
+  // One line: everything in the bar is level, and the filters are not drawn until asked for.
+  const middles = await page.locator(".actions-toolbar").locator("> *, > * > *").evaluateAll((els) =>
+    els
+      .filter((e) => e.getBoundingClientRect().height > 0)
+      .map((e) => Math.round(e.getBoundingClientRect().top + e.getBoundingClientRect().height / 2)),
+  );
+  expect(new Set(middles).size).toBe(1);
+  const bar = await page.locator(".actions-toolbar").boundingBox();
+  expect(bar?.height).toBeLessThan(60);
+  await expect(page.getByRole("group", { name: "Filters" })).toHaveCount(0);
+  await expect(filterButton(page)).toHaveText("Filter");
+
+  // The keyboard opens it on the first filter, Tab walks the others, Esc gives the focus back.
+  await filterButton(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(filter(page, "Workflow")).toBeFocused();
+  for (const name of ["Event", "Status", "Branch", "Actor"]) {
+    await page.keyboard.press("Tab");
+    await expect(filter(page, name)).toBeFocused();
+  }
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("group", { name: "Filters" })).toHaveCount(0);
+  await expect(filterButton(page)).toBeFocused();
+
+  // The button counts the filters that are on.
+  await filterButton(page).click();
+  await pickOption(filter(page, "Event"), "pull_request");
+  await pickOption(filter(page, "Actor"), "ana");
+  await expect(filterButton(page)).toHaveText("Filter2");
+  await expect(filterButton(page)).toHaveAccessibleName("Filter, 2 on");
+  await snap(page, "test-results/actions-filter-menu.png");
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(filterButton(page)).toHaveText("Filter");
+  await expect(runList(page).getByRole("option")).toHaveCount(4);
+
+  // A press outside closes it.
+  await page.locator(".actions-count").click();
+  await expect(page.getByRole("group", { name: "Filters" })).toHaveCount(0);
+});
+
+test("a run's subtitle that is cut shows in full on a tooltip, and a whole one has none", async ({ page }) => {
+  await page.setViewportSize({ width: 950, height: 1042 });
+  const long = run("104", CI.id, "Build and publish the release artifacts for every supported platform and architecture", {
+    created_at: "2026-12-12T10:09:00Z",
+    actor_login: "an-agent-with-a-very-long-session-name",
+  });
+  await start(page, [CI_RUN, long]);
+  const cut = page.locator("#run-104 .actions-run-subtitle");
+  expect(await cut.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  await expectHint(
+    page,
+    cut,
+    "Build and publish the release artifacts for every supported platform and architecture #104: Commit abcdef1 pushed by an-agent-with-a-very-long-session-name",
+  );
+  const whole = page.locator(`#run-${CI_RUN.id} .actions-run-subtitle`);
+  await page.mouse.move(0, 0);
+  await whole.hover();
+  // Waits out the tooltip's delay: one that shows is the failure, so not showing is what times out.
+  await expect(page.getByRole("tooltip"))
+    .toBeVisible({ timeout: 1500 })
+    .then(
+      () => {
+        throw new Error("a subtitle that is not cut showed a tooltip");
+      },
+      () => undefined,
+    );
+  await snap(page, "test-results/actions-subtitle-tooltip.png");
+});
+
+test("runs are selected like issues, by key, checkbox and Shift click, and the bulk commands skip the runs they do not fit", async ({ page }) => {
+  await page.setViewportSize({ width: 950, height: 1042 });
+  const running = run("104", CI.id, CI.name, { status: "in_progress", conclusion: null, completed_at: null });
+  const failedToo = run("105", DEPLOY.id, DEPLOY.name, { conclusion: "failure" });
+  await start(page, [CI_RUN, FAILED_RUN, DEPLOY_RUN, running, failedToo]);
+  // Newest first: 105 failed, 104 running, 103 ok, 102 failed, 101 ok.
+  const rows = runList(page).getByRole("option");
+  await expect(rows).toHaveCount(5);
+  const pill = page.getByRole("toolbar", { name: "Bulk actions" });
+  const checked = () => rows.evaluateAll((els) => els.filter((e) => e.getAttribute("data-checked") === "true").map((e) => e.id));
+  await expect(pill).toHaveCount(0);
+
+  // Shift+J and Shift+K extend and shrink a range from the active run.
+  await page.keyboard.press("Shift+J");
+  await page.keyboard.press("Shift+ArrowDown");
+  await expect(pill).toContainText("3 selected");
+  expect(await checked()).toEqual(["run-105", "run-104", "run-103"]);
+  await page.keyboard.press("Shift+K");
+  expect(await checked()).toEqual(["run-105", "run-104"]);
+  await expect(rows.nth(0)).toHaveAttribute("aria-selected", "true");
+  await expect(rows.nth(2)).toHaveAttribute("aria-selected", "false");
+  await expect(rows.nth(0).locator(".row-check")).toHaveCSS("opacity", "1");
+  await expect(rows.nth(4).locator(".row-check")).toHaveCSS("opacity", "1");
+  await settled(rows.nth(1));
+  await snap(page, "test-results/actions-bulk.png");
+
+  // Esc clears the selection first, and stays on the list.
+  await page.keyboard.press("Escape");
+  await expect(pill).toHaveCount(0);
+  await expect(runList(page)).toBeFocused();
+
+  // X checks the active run (104, where the range left it), a checkbox another, Shift click a range from the anchor.
+  await page.keyboard.press("x");
+  await page.locator("#run-102 .row-check").click();
+  expect(await checked()).toEqual(["run-104", "run-102"]);
+  await page.locator("#run-101").click({ modifiers: ["Shift"] });
+  expect(await checked()).toEqual(["run-104", "run-102", "run-101"]);
+  await expect(page.getByRole("region", { name: "Run detail" })).toHaveCount(0);
+  await pill.getByRole("button", { name: "Clear" }).click();
+  await expect(pill).toHaveCount(0);
+
+  // Select all, then re-run failed jobs: only the two failed runs are sent, the rest are skipped and counted.
+  await runList(page).focus();
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(pill).toContainText("5 selected");
+  await expect(pill.getByRole("button", { name: "Select all" })).toHaveCount(0);
+  await pill.getByRole("button", { name: "Re-run failed jobs" }).click();
+  await expect.poll(async () => (await calls(page, "actions_rerun_workflow_run")).map((c) => c.args)).toEqual([
+    { repo: REPO, runId: "105", observedAttempt: 1, failedOnly: true },
+    { repo: REPO, runId: "102", observedAttempt: 1, failedOnly: true },
+  ]);
+  const note = page.locator(".actions-bulk-note");
+  await expect(note).toHaveText("Re-ran failed jobs of 2 runs. Skipped 3 runs: no failed jobs.");
+  await expect(pill).toHaveCount(0);
+  expect(await calls(page, "actions_cancel_workflow_run")).toHaveLength(0);
+
+  // Cancel, by key: only the running one is sent.
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("c");
+  await expect.poll(async () => (await calls(page, "actions_cancel_workflow_run")).map((c) => c.args)).toEqual([
+    { repo: REPO, runId: "104", observedAttempt: 1 },
+  ]);
+  await expect(note).toHaveText("Cancelled 1 run. Skipped 4 runs: not in progress.");
+  expect(await calls(page, "actions_rerun_workflow_run")).toHaveLength(2);
+
+  // Nothing fits: nothing is sent, and it says so.
+  await page.locator("#run-101 .row-check").click();
+  await pill.getByRole("button", { name: "Cancel run" }).click();
+  await expect(note).toHaveText("No selected run is in progress.");
+  expect(await calls(page, "actions_cancel_workflow_run")).toHaveLength(1);
 });

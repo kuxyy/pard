@@ -95,6 +95,11 @@ export interface RunFilters {
 
 export const NO_RUN_FILTERS: RunFilters = { workflowId: null, event: null, status: null, branch: null, actor: null };
 
+/** How many filters are on: the number the Filter button shows. */
+export function activeFilterCount(filters: RunFilters): number {
+  return Object.values(filters).filter((v) => v !== null).length;
+}
+
 /** The runs every set filter lets through, order kept. */
 export function filterRuns(runs: readonly ActionsRun[], filters: RunFilters): ActionsRun[] {
   return runs.filter(
@@ -237,6 +242,24 @@ export function runControls(
     canRerunFailed: completed && hasFailures,
     canCancel: active,
   };
+}
+
+/** What a bulk command does to the selected runs. */
+export type BulkRunCommand = "rerun-failed" | "cancel";
+
+/**
+ * The selected runs a bulk command applies to, in list order: those `runControls` allows it on.
+ * `skipped` counts the others, so the screen can say how many it left alone.
+ */
+export function bulkRunPlan(
+  runs: readonly ActionsRun[],
+  command: BulkRunCommand,
+): { eligible: ActionsRun[]; skipped: number } {
+  const eligible = runs.filter((r) => {
+    const controls = runControls(r, []);
+    return command === "cancel" ? controls.canCancel : controls.canRerunFailed;
+  });
+  return { eligible, skipped: runs.length - eligible.length };
 }
 
 /** Builds initial input values from a resolved dispatch schema's defaults. */
