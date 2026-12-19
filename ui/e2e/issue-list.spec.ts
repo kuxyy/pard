@@ -12,6 +12,7 @@ import {
   plannedView,
   planningView,
   snap,
+  tokenRgb,
 } from "./tauri-mock.ts";
 import { expectOptions, pickOption } from "./select.ts";
 
@@ -852,6 +853,25 @@ test("stacked, a label wider than the PR over it is cut under the PR: nothing of
   const spread = await boxOf(label);
   expect(await pillAt(page, spread.x + spread.width - 6, spread.y + spread.height / 2)).toBe("needs more information");
 });
+
+for (const theme of ["Pard Dark", "Pard Light"]) {
+  test(`a label's name is quieter than the PR and the Project, and lights up under the pointer (${theme})`, async ({ page }) => {
+    const row = await openProperties(page, theme);
+    const [muted, secondary, primary] = [
+      await tokenRgb(page, "--text-muted"),
+      await tokenRgb(page, "--text-secondary"),
+      await tokenRgb(page, "--text-primary"),
+    ];
+    expect(muted).not.toBe(secondary);
+    const label = row.locator(".row-label-stack .row-label").first();
+    await expect(label).toHaveCSS("color", muted);
+    await expect(row.locator(".row-label-stack .row-pr")).toHaveCSS("color", secondary);
+    await expect(row.locator(".row-label-stack .row-project")).toHaveCSS("color", secondary);
+    await row.locator(".row-labels").hover();
+    await label.hover();
+    await expect(label).toHaveCSS("color", primary);
+  });
+}
 
 test("the pills spread as a cascade from the left and close as its mirror; reduced motion has none", async ({ page }) => {
   const row = await openProperties(page);

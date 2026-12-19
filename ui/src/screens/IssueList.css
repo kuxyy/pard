@@ -145,6 +145,12 @@
   min-width: 0;
 }
 
+/* A label's name is quieter than the PR and the Project: its dot carries it (owner, 2026-12-19). */
+.row-pill.row-label,
+.row-pill.row-label-more {
+  color: var(--text-muted);
+}
+
 .row-labels .row-pill:hover {
   color: var(--text-primary);
 }
