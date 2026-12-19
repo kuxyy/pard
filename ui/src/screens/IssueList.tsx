@@ -455,25 +455,28 @@ export function IssueList({
   // focus change scrolls, or the user's own change moving the focused issue to another group:
   // new data alone must not pull the view back. Worked out while rendering, so the rows render
   // once, at the new scroll; the layout effect below moves the scroller there.
-  const [revealed, setRevealed] = useState<{ key: string | null; group: string | null; room: number }>({
+  const [revealed, setRevealed] = useState<{ key: string | null; group: string | null; room: number; top: number | null }>({
     key: null,
     group: null,
     room: 0,
+    top: null,
   });
   const activeGroup = activeRow?.kind === "issue" ? activeRow.group : null;
   if (viewport > 0 && (activeKey !== revealed.key || activeGroup !== revealed.group || pillRoom !== revealed.room)) {
     const moved = activeGroup !== revealed.group && activeRow?.kind === "issue" && activeRow.item.write?.state === "Pending";
-    setRevealed({ key: activeKey, group: activeGroup, room: pillRoom });
+    let top = null;
     if ((activeKey !== revealed.key || moved || pillRoom > revealed.room) && active >= 0) {
       const from = rows[active - 1]?.kind === "group" ? active - 1 : active;
-      const top = revealScroll(offsets, from, active, scrollTop, viewport - pillRoom);
+      top = revealScroll(offsets, from, active, scrollTop, viewport - pillRoom);
       if (top !== scrollTop) setScrollTop(top);
     }
+    setRevealed({ key: activeKey, group: activeGroup, room: pillRoom, top });
   }
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && el.scrollTop !== scrollTop) el.scrollTop = scrollTop;
-  }, [scrollTop]);
+    // Only a reveal can write back. A scroll event may already be a frame behind.
+    if (el && revealed.top !== null) el.scrollTop = revealed.top;
+  }, [revealed]);
 
   // A new filter starts again from the top, on the first issue that passes it.
   const filter = useCallback((change: Partial<Filters>) => {

@@ -929,6 +929,8 @@ input.checkbox:focus-visible {
 }
 
 .detail-main {
+  background-color: var(--bg-panel);
+  will-change: scroll-position;
   min-height: 0;
   overflow-y: auto;
   padding: 12px 32px 32px 0;
@@ -1518,11 +1520,13 @@ input.checkbox:focus-visible {
  */
 @media (max-width: 960px) {
   .issue-detail {
+    will-change: scroll-position;
     display: block;
     overflow-y: auto;
   }
 
   .issue-detail .detail-main {
+    will-change: auto;
     overflow: visible;
     padding-right: 0;
   }

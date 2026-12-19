@@ -5,6 +5,8 @@
 mod actions;
 mod coded_error;
 mod comments;
+#[cfg(target_os = "linux")]
+mod display;
 mod inbox;
 mod keychain;
 mod links;
@@ -1371,6 +1373,10 @@ pub fn run() -> Result<(), tauri::Error> {
         })
         .setup(move |app| {
             ipc.mount_events(app)?;
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                display::configure(&window)?;
+            }
             let token = keychain::load()?;
             let github = Arc::new(RealGithub::new(
                 token

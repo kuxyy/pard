@@ -152,6 +152,8 @@
  * over the whole screen.
  */
 .release-detail-pane {
+  background-color: var(--bg-panel);
+  will-change: scroll-position;
   position: relative;
   display: flex;
   flex-direction: column;

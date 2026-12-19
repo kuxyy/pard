@@ -50,6 +50,7 @@
   --duration-spin: 1.2s; /* one turn of a spinner */
   --duration-pulse: 1.8s; /* one breath of a waiting icon */
   --duration-glow-out: 450ms; /* a selection dims back over this; it lights up over --speed-quick */
+  --duration-wheel: 200ms;
   --duration-nav-in: 140ms; /* a sidebar item lights up (hover, current) over this */
   --duration-nav-out: 240ms; /* and eases back out over this, the quiet half of the pair */
   --ease-pulse: cubic-bezier(0.42, 0, 0.58, 1); /* there and back, for the pulse */

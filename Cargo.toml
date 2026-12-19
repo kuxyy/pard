@@ -8,7 +8,7 @@ license = "AGPL-3.0-only"
 repository = "https://github.com/kuxyy/pard"
 
 [workspace.lints.rust]
-# Denied workspace-wide; the only allowed site is setting WEBKIT_DISABLE_DMABUF_RENDERER
+# Linux exceptions: the display FFI boundary and setting WEBKIT_DISABLE_DMABUF_RENDERER
 # before any thread starts on Linux in src-tauri/src/main.rs.
 unsafe_code = "deny"
 

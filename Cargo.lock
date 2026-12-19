@@ -2940,8 +2940,10 @@ dependencies = [
 name = "pard"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "engine",
  "keyring",
+ "pkg-config",
  "serde",
  "serde_json",
  "specta",
@@ -2953,6 +2955,7 @@ dependencies = [
  "tauri-specta",
  "thiserror 2.0.21",
  "tokio",
+ "webkit2gtk",
 ]
 
 [[package]]
