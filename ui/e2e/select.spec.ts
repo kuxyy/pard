@@ -139,7 +139,8 @@ for (const theme of THEMES) {
 
 test("in a dialog, Esc closes only the list, and a font menu lists its groups", async ({ page }) => {
   await start(page, { system_fonts: ["Consolas", "Verdana"] });
-  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "pard menu" }).click();
+  await page.getByRole("menuitem", { name: "Appearance" }).click();
   const dialog = page.getByRole("dialog", { name: "Appearance", exact: true });
   const font = dialog.getByLabel("UI font", { exact: true });
 

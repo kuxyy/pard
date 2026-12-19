@@ -4,6 +4,7 @@
 
 pub(crate) mod appearance;
 pub(crate) mod draft;
+pub(crate) mod sidebar;
 
 use rusqlite::OptionalExtension;
 

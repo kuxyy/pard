@@ -36,9 +36,14 @@ async function token(page: Page, name: string) {
   return page.evaluate((key) => document.documentElement.style.getPropertyValue(key), name);
 }
 
+async function openAppearance(page: Page) {
+  await page.locator(".sidebar").getByRole("button", { name: "pard menu" }).click();
+  await page.getByRole("menuitem", { name: "Appearance" }).click();
+}
+
 test("a font that does not paint here is said so, and Save waits until it is gone", async ({ page }) => {
   await start(page, { system_fonts: ["Consolas", "Verdana", "Nowhere Sans"] });
-  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  await openAppearance(page);
   const modal = page.getByRole("dialog", { name: "Appearance", exact: true });
   const save = modal.getByRole("button", { name: "Save", exact: true });
   await pickOption(modal.getByLabel("UI font", { exact: true }), "Nowhere Sans");
@@ -55,8 +60,7 @@ test("a font that does not paint here is said so, and Save waits until it is gon
 
 test("preview changes the entire window, Escape reverts, and Save persists both fonts", async ({ page }) => {
   await start(page);
-  const trigger = page.getByRole("button", { name: "Appearance", exact: true });
-  await trigger.click();
+  await openAppearance(page);
   const modal = page.getByRole("dialog", { name: "Appearance", exact: true });
   const theme = modal.locator(".appearance-theme-select").filter({ hasText: light.name });
   await theme.click();
@@ -82,7 +86,7 @@ test("preview changes the entire window, Escape reverts, and Save persists both 
 
 test("an imported theme with unreadable text cannot be saved", async ({ page }) => {
   await start(page);
-  await page.getByRole("button", { name: "Appearance" }).click();
+  await openAppearance(page);
   await page.getByRole("button", { name: "Import JSON" }).click();
   const theme = { ...dark, name: "Unreadable", colors: { ...dark.colors, "text/primary": dark.colors["bg/app"] } };
   await page.locator('input[type="file"]').setInputFiles({
@@ -96,7 +100,7 @@ test("an imported theme with unreadable text cannot be saved", async ({ page }) 
 test("a persisted theme is restored on startup and a failed save keeps the draft", async ({ page }) => {
   await start(page, { appearance: { ...initial, theme: light.name }, set_appearance: failure("Storage full") });
   await expect.poll(() => token(page, "--bg-app")).toBe(light.colors["bg/app"]);
-  await page.getByRole("button", { name: "Appearance" }).click();
+  await openAppearance(page);
   await page.getByRole("button", { name: "Duplicate Pard Dark" }).click();
   await advanced(page);
   await page.getByLabel("accent hex value", { exact: true }).fill("#6B57D6");
@@ -109,7 +113,7 @@ test("a persisted theme is restored on startup and a failed save keeps the draft
 
 test("imported colors and a renamed copy survive a round trip through the preference command", async ({ page }) => {
   await start(page);
-  await page.getByRole("button", { name: "Appearance" }).click();
+  await openAppearance(page);
   await page.getByRole("button", { name: "Import JSON" }).click();
   const theme = { ...dark, name: "Night Shift", colors: { ...dark.colors, accent: "#6B57D6" } };
   await page.locator('input[type="file"]').setInputFiles({
@@ -127,13 +131,13 @@ test("imported colors and a renamed copy survive a round trip through the prefer
     appearance: { ...initial, theme: copy.name, themes: [theme, copy] },
   });
   expect(await token(page, "--accent")).toBe(copy.colors.accent);
-  await page.getByRole("button", { name: "Appearance" }).click();
+  await openAppearance(page);
   await expect(page.getByRole("button", { name: "Edit Moonrise" })).toBeVisible();
 });
 
 test("the editor keeps the overlay's alpha when its color changes", async ({ page }) => {
   await start(page);
-  await page.getByRole("button", { name: "Appearance" }).click();
+  await openAppearance(page);
   await page.getByRole("button", { name: `Duplicate ${dark.name}` }).click();
   await advanced(page);
   const hex = page.getByLabel("overlay hex value", { exact: true });
@@ -149,7 +153,7 @@ test("a theme made with the generator previews live, is saved with its inputs an
   context,
 }) => {
   await start(page);
-  await page.getByRole("button", { name: "Appearance" }).click();
+  await openAppearance(page);
   await page.getByRole("button", { name: "New theme", exact: true }).click();
   await page.getByLabel("Theme name", { exact: true }).fill("Harbor");
   await hexField(page, "Base color").fill("#101820");
@@ -180,7 +184,7 @@ test("a theme made with the generator previews live, is saved with its inputs an
   // The app as it starts the next time, with what was saved.
   const next = await context.newPage();
   await start(next, { appearance: (save?.args as { appearance: unknown }).appearance });
-  await next.getByRole("button", { name: "Appearance" }).click();
+  await openAppearance(next);
   await next.getByRole("button", { name: "Edit Harbor" }).click();
   await expect(hexField(next, "Base color")).toHaveValue("#101820");
   await expect(hexField(next, "Accent color")).toHaveValue("#3366FF");
@@ -190,7 +194,7 @@ test("a theme made with the generator previews live, is saved with its inputs an
 
 test("a color edited by hand detaches the theme from the generator and its inputs are not saved", async ({ page }) => {
   await start(page);
-  await page.getByRole("button", { name: "Appearance" }).click();
+  await openAppearance(page);
   await page.getByRole("button", { name: `Duplicate ${dark.name}` }).click();
   // The preset's own inputs.
   await expect(slider(page)).toHaveValue("27");
@@ -218,7 +222,7 @@ test("a color edited by hand detaches the theme from the generator and its input
 
 test("durations stay in the UI font and the success sentence in the text color", async ({ page }) => {
   await start(page);
-  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  await openAppearance(page);
   const specimen = page.locator(".appearance-specimen-meta");
   await expect(specimen).toHaveText("14ms · a8f3c1e");
   await expect(specimen).not.toHaveCSS("font-family", /Mono/);

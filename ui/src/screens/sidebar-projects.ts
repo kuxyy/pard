@@ -53,6 +53,7 @@ export function focusAfterDelete(ids: readonly string[], id: string): string | n
 }
 
 export interface ProjectActions {
+  newView?: () => void;
   edit: () => void;
   move: (by: "up" | "down") => void;
   remove: () => void;
@@ -62,11 +63,28 @@ export interface ProjectActions {
 export function projectMenu(ids: readonly string[], id: string, actions: ProjectActions): MenuEntry[] {
   const at = ids.indexOf(id);
   return [
+    ...(actions.newView ? [{ label: "New view", run: actions.newView }] : []),
     { label: "Edit", run: actions.edit },
     ...(at > 0 ? [{ label: "Move up", run: () => actions.move("up") }] : []),
     ...(at >= 0 && at < ids.length - 1 ? [{ label: "Move down", run: () => actions.move("down") }] : []),
     { separator: true as const },
     { label: "Delete", run: actions.remove },
+  ];
+}
+
+export interface PinnedViewActions {
+  edit: () => void;
+  unpin: () => void;
+  remove: () => void;
+}
+
+/** Context menu for a pinned view inside the sidebar. */
+export function pinnedViewMenu(actions: PinnedViewActions): MenuEntry[] {
+  return [
+    { label: "Edit view", run: actions.edit },
+    { label: "Unpin from sidebar", run: actions.unpin },
+    { separator: true as const },
+    { label: "Delete view", run: actions.remove },
   ];
 }
 

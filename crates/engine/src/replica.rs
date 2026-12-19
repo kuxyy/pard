@@ -86,6 +86,8 @@ changed! {
     planning: Planning,
     /// The project sync turned on or off, or its status changed (ADR-0013).
     project_sync: ProjectSync,
+    /// Saved views created, edited, pinned or deleted.
+    saved_views: SavedViews,
 }
 
 impl Changed {
@@ -171,6 +173,8 @@ pub enum Entity {
     Planning,
     /// The project sync (`project_sync`): its repository and status.
     ProjectSync,
+    /// Saved views: the answer is the whole list, in order.
+    SavedViews,
 }
 
 /// When a copy from GitHub replaces the stored row.
@@ -1055,7 +1059,7 @@ mod changed_tests {
     #[test]
     fn every_id_list_is_named_once_by_the_table_and_reaches_all_four_methods() {
         let lists: Vec<Entity> = Changed::default().lists().map(|(e, _)| e).collect();
-        assert_eq!(lists.len(), 17, "one list per entity");
+        assert_eq!(lists.len(), 18, "one list per entity");
         let distinct: std::collections::HashSet<Entity> = lists.iter().copied().collect();
         assert_eq!(distinct.len(), lists.len(), "no entity has two lists");
 

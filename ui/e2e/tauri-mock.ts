@@ -41,6 +41,17 @@ const PREFERENCE_DEFAULTS: Record<string, unknown> = {
   save_pard_project: "pp_made",
   delete_pard_project: null,
   reorder_pard_projects: null,
+  // Saved views and sidebar preferences.
+  save_saved_view: "sv_made",
+  set_saved_view_pinned: null,
+  delete_saved_view: null,
+  sidebar_preferences: {
+    workspace_collapsed: false,
+    more_expanded: false,
+    hidden_modules: ["actions", "releases", "documents"],
+    collapsed_projects: [],
+  },
+  set_sidebar_preferences: null,
   repo_issue_options: [],
   // A row's context menu: a page opened in the browser and text put on the clipboard.
   open_on_github: null,
@@ -281,6 +292,41 @@ export function pardProjectView(
   };
 }
 
+export function savedViewView(
+  id: string,
+  name: string,
+  opts: {
+    project_id?: string | null;
+    pinned?: boolean;
+    layout?: "List" | "Board";
+    filters?: Partial<{
+      text: string;
+      status: string | null;
+      label: string | null;
+      priority: string | null;
+      milestone: string | null;
+      repo: string | null;
+    }>;
+  } = {},
+) {
+  return {
+    id,
+    name,
+    project_id: opts.project_id ?? null,
+    pinned: opts.pinned ?? false,
+    layout: opts.layout ?? "List",
+    filters: {
+      text: "",
+      status: null,
+      label: null,
+      priority: null,
+      milestone: null,
+      repo: null,
+      ...opts.filters,
+    },
+  };
+}
+
 export const EMPTY_SNAPSHOT = {
   issues: [],
   comments: [],
@@ -290,6 +336,7 @@ export const EMPTY_SNAPSHOT = {
   milestones: [],
   pull_requests: [],
   planning: [],
+  saved_views: [],
 };
 
 /** Comment `id` on issue `number` of kuxyy/pard as `snapshot` and `fetch` return it. */

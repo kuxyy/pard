@@ -58,8 +58,14 @@ const projectsNav = (page: Page) => sidebar(page).getByRole("navigation", { name
 const exactly = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
 const entry = (page: Page, name: string) =>
   projectsNav(page)
-    .locator("[data-entry]")
+    .locator("[data-project], [data-entry=\"unfiled\"]")
     .filter({ has: page.locator(".sidebar-label", { hasText: exactly(name) }) });
+const projectIssues = (page: Page, name: string) =>
+  projectsNav(page).getByRole("group", { name }).getByRole("button", { name: "Issues" });
+const openSources = async (page: Page) => {
+  await sidebar(page).getByRole("button", { name: "pard menu" }).click();
+  await sidebar(page).getByRole("menuitem", { name: /Sources/ }).click();
+};
 const title = (page: Page) => page.getByRole("heading", { level: 1 });
 const editor = (page: Page) => page.getByRole("dialog", { name: /project$/ });
 const shown = (page: Page) =>
@@ -117,7 +123,7 @@ test("a new project is made by keyboard alone, and what Save sends is exactly wh
   // Saving a new project opens it.
   await expect(editor(page)).toHaveCount(0);
   await expect(title(page)).toHaveText("Backend");
-  await expect(entry(page, "Backend")).toHaveAttribute("aria-current", "page");
+  await expect(projectIssues(page, "Backend")).toHaveAttribute("aria-current", "page");
   await expect.poll(() => shown(page)).toEqual(["acme/api#1", "acme/api#2"]);
 });
 
@@ -296,15 +302,15 @@ test("Delete asks first, says the issues stay on GitHub, and the open scope fall
 
 test("a project is moved through its menu, the ends lack the move that goes nowhere", async ({ page }) => {
   await start(page, [BACKEND, WEB]);
-  const names = () => projectsNav(page).locator('[data-entry^="project:"] .sidebar-label').allTextContents();
+  const names = () => projectsNav(page).locator("[data-project] .sidebar-label").allTextContents();
   expect(await names()).toEqual(["Backend", "Web"]);
   let menu = await menuOf(page, "Backend");
-  await expect(menu.getByRole("menuitem")).toHaveText(["Edit", "Move down", "Delete"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["New view", "Edit", "Move down", "Delete"]);
   await menu.getByRole("menuitem", { name: "Move down" }).click();
   expect((await calls(page, "reorder_pard_projects")).map((c) => c.args)).toEqual([{ ids: ["pp_2", "pp_1"] }]);
   await expect.poll(names).toEqual(["Web", "Backend"]);
   menu = await menuOf(page, "Backend");
-  await expect(menu.getByRole("menuitem")).toHaveText(["Edit", "Move up", "Delete"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["New view", "Edit", "Move up", "Delete"]);
   await page.keyboard.press("Escape");
   // The keyboard opens the same menu on the focused entry, and gives the focus back.
   await entry(page, "Web").focus();
@@ -316,7 +322,7 @@ test("a project is moved through its menu, the ends lack the move that goes nowh
 
 test("a project is moved by dragging, with an insertion line; a refused reorder is put back and says why", async ({ page }) => {
   await start(page, [BACKEND, WEB, pardProjectView("pp_3", "Docs", ["acme/docs"])]);
-  const names = () => projectsNav(page).locator('[data-entry^="project:"] .sidebar-label').allTextContents();
+  const names = () => projectsNav(page).locator("[data-project] .sidebar-label").allTextContents();
   await entry(page, "Docs").dragTo(entry(page, "Backend"), { targetPosition: { x: 40, y: 3 } });
   expect((await calls(page, "reorder_pard_projects")).map((c) => c.args)).toEqual([{ ids: ["pp_3", "pp_1", "pp_2"] }]);
   await expect.poll(names).toEqual(["Docs", "Backend", "Web"]);
@@ -349,7 +355,7 @@ test("Not in a project appears, counts and goes away live as changes arrive", as
   await expect(unfiled).toBeVisible();
   await expect(unfiled.locator(".sidebar-count")).toHaveText("4");
   // It comes last, below every project.
-  expect(await projectsNav(page).locator("[data-entry] .sidebar-label").allTextContents()).toEqual(["Backend", "Not in a project"]);
+  expect(await projectsNav(page).locator('[data-project] .sidebar-label, [data-entry="unfiled"] .sidebar-label').allTextContents()).toEqual(["Backend", "Not in a project"]);
   await unfiled.click();
   await expect(title(page)).toHaveText("Not in a project");
   await expect.poll(() => shown(page)).toEqual(["acme/docs#6", "acme/web#3", "acme/web#4", "acme/web#5"]);
@@ -362,7 +368,7 @@ test("Not in a project appears, counts and goes away live as changes arrive", as
   await expect.poll(() => shown(page)).toEqual(["acme/docs#6"]);
 
   // And one for the docs: nothing is unfiled, so the entry goes while it is not the open scope.
-  await entry(page, "Backend").click();
+  await projectIssues(page, "Backend").click();
   await answer(page, "fetch", { ...EMPTY_SNAPSHOT, pard_projects: [...all, pardProjectView("pp_10", "Docs", ["acme/docs"])] });
   await emit(page, "changed", { entity: "PardProjects", ids: ["pp_10"] });
   await expect(unfiled).toHaveCount(0);
@@ -408,16 +414,16 @@ test("a project held by a repository that is no longer chosen shows checked, not
 test("30 projects scroll inside the sidebar and the footer stays where it was", async ({ page }) => {
   const many = Array.from({ length: 30 }, (_, n) => pardProjectView(`pp_${n}`, `Project number ${n}`, ["acme/api"]));
   await start(page, many);
-  const sources = sidebar(page).getByRole("button", { name: "Sources", exact: true });
-  const footer = await sources.boundingBox();
+  const syncInfo = sidebar(page).getByRole("button", { name: "Sync status" });
+  const footer = await syncInfo.boundingBox();
   const list = page.locator(".sidebar-project-list");
   expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
   // The list scrolls; the sidebar around it does not, so the footer is where it always is.
   expect(await sidebar(page).evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
   await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));
   await expect(entry(page, "Project number 29")).toBeInViewport();
-  expect(await sources.boundingBox()).toEqual(footer);
-  await expect(sidebar(page).getByRole("button", { name: "Sign out" })).toBeInViewport();
+  expect(await syncInfo.boundingBox()).toEqual(footer);
+  await expect(syncInfo).toBeInViewport();
 });
 
 test("a long name is cut with an ellipsis in the sidebar and read whole in its tooltip", async ({ page }) => {
@@ -440,7 +446,7 @@ test("the name takes 80 characters and no more", async ({ page }) => {
 
 test("with no repository chosen the editor says where to choose them", async ({ page }) => {
   await start(page, []);
-  await sidebar(page).getByRole("button", { name: "Sources", exact: true }).click();
+  await openSources(page);
   const options = page.getByRole("listbox", { name: "Sources" });
   await expect(options).toBeFocused();
   for (const repo of REPOS) await page.getByRole("option", { name: repo }).click();
@@ -473,7 +479,7 @@ test("the narrowest window keeps the whole editor in reach", async ({ page }) =>
   const box = await editor(page).boundingBox();
   expect(box && box.x >= 0 && box.x + box.width <= 800 && box.y >= 0 && box.y + box.height <= 600).toBe(true);
   await expect(editor(page).getByRole("button", { name: "Save" })).toBeInViewport();
-  await expect(sidebar(page).getByRole("button", { name: "Sources", exact: true })).toBeInViewport();
+  await expect(sidebar(page).getByRole("button", { name: "Sync status" })).toBeInViewport();
 });
 
 /** A screenshot of a settled page: the mouse away, the fonts in, no fade or motion still running. */
@@ -509,7 +515,7 @@ test.describe("review screenshots", () => {
       await page.keyboard.press("Escape");
       await page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
 
-      await sidebar(page).getByRole("button", { name: "Sources", exact: true }).click();
+      await openSources(page);
       await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
       await settledShot(page, `test-results/projects-sources-${slug}.png`);
     });
@@ -557,7 +563,7 @@ for (const [how, end] of [
     await end(page, target.y + 4);
     await expect(entry(page, "Backend")).not.toHaveAttribute("data-drop", "before");
     expect(await calls(page, "reorder_pard_projects")).toEqual([]);
-    await expect(projectsNav(page).locator(`[data-entry^="project:"] .sidebar-label`)).toHaveText(["Backend", "Web"]);
+    await expect(projectsNav(page).locator("[data-project] .sidebar-label")).toHaveText(["Backend", "Web"]);
   });
 }
 
@@ -572,7 +578,7 @@ test("an empty project and an empty Not in a project say so in plain words", asy
   const empty = pardProjectView("pp_empty", "Empty", ["acme/empty"]);
   await answer(page, "fetch", { ...EMPTY_SNAPSHOT, pard_projects: [BACKEND, docs, empty] });
   await emit(page, "changed", { entity: "PardProjects", ids: ["pp_empty"] });
-  await entry(page, "Empty").click();
+  await projectIssues(page, "Empty").click();
   await expect(page.getByRole("region", { name: "No issues" })).toContainText("No issue in this project yet.");
 });
 
@@ -592,7 +598,7 @@ test("Not in a project, once nothing is left in it, says every issue is in a pro
   await expect(page.getByRole("region", { name: "No issues" })).toContainText("Every issue is in a project.");
 });
 
-test("one sidebar entry is lit at a time: on Sources only Sources, behind a dialog none is brighter than the rest", async ({ page }) => {
+test("one sidebar entry is lit at a time: on Sources none, behind a dialog none is brighter than the rest", async ({ page }) => {
   await start(page, [BACKEND, WEB]);
   // Settled, with the mouse away: the lit one is the current page, and no other.
   const lit = () =>
@@ -601,16 +607,16 @@ test("one sidebar entry is lit at a time: on Sources only Sources, behind a dial
         .filter((el) => getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)")
         .map((el) => el.textContent),
     );
-  await page.getByRole("button", { name: "Sources", exact: true }).click();
+  await openSources(page);
   await expect(page.getByRole("listbox", { name: "Sources" })).toBeFocused();
   await page.mouse.move(900, 700);
-  await expect.poll(lit).toEqual(["Sources"]);
+  await expect.poll(lit).toEqual([]);
 
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await (await menuOf(page, "Backend")).getByRole("menuitem", { name: "Edit" }).click();
   await page.mouse.move(900, 700);
-  await expect.poll(lit).toEqual(["Backend"]);
-  // The dialog holds the keys and the sidebar: Sources and Sign out are as dim as the others.
+  await expect.poll(lit).toEqual(["Issues"]);
+  // The dialog holds the keys and the sidebar: everything in the sidebar is disabled.
   const enabled = await page.evaluate(() =>
     [...document.querySelectorAll<HTMLButtonElement>(".sidebar-item:not(.soon)")].filter((el) => !el.disabled).map((el) => el.textContent),
   );
@@ -638,7 +644,7 @@ test("a project that disappears under its open editor leaves the editor as it wa
   await page.getByRole("alertdialog", { name: "Discard your changes?" }).getByRole("button", { name: "Discard" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(entry(page, "Backend")).toBeEnabled();
-  await expect(page.getByRole("button", { name: "Sources", exact: true })).toBeEnabled();
+  await expect(sidebar(page).getByRole("button", { name: "pard menu" })).toBeEnabled();
 });
 
 test("the delete question closes by itself when the project is already gone", async ({ page }) => {

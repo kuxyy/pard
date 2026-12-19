@@ -29,7 +29,7 @@ tester.run("no-literal-shape", noLiteralShape, {
     { code: "a { box-shadow: var(--radius-row); }", errors: 1 },
     { code: "a { filter: drop-shadow(0 2px 4px var(--overlay)); }", errors: [{ message: /never filter: drop-shadow/ }] },
     { code: "a { filter: blur(1px) drop-shadow(0 0 2px var(--overlay)); }", errors: 1 },
-    { code: "a { border-radius: 5px; }", errors: [{ message: /shadow-raised\|tooltip\|menu\|dialog\|on-image\|vignette\|ring\)/ }] },
+    { code: "a { border-radius: 5px; }", errors: [{ message: /shadow-raised\|control\|primary\|tooltip\|menu\|dialog\|on-image\|vignette\|ring\)/ }] },
     { code: "a { border-radius: var(--radius-foo); }", errors: [{ message: /Unknown token --radius-foo/ }] },
     { code: "a { box-shadow: var(--shadow-huge); }", errors: [{ message: /Unknown token --shadow-huge/ }] },
   ],

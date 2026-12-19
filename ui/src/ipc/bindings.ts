@@ -207,6 +207,11 @@ export const commands = {
 	deletePardProject: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_pard_project", { id }, options),
 	/** Sets the order of the pard projects; `ids` must name every project once. */
 	reorderPardProjects: (ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("reorder_pard_projects", { ids }, options),
+	saveSavedView: (draft: SavedViewDraftView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_saved_view", { draft }, options),
+	setSavedViewPinned: (id: string, pinned: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_saved_view_pinned", { id, pinned }, options),
+	deleteSavedView: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_saved_view", { id }, options),
+	sidebarPreferences: (options?: InvokeOptions) => __TAURI_INVOKE<SidebarPreferencesView>("sidebar_preferences", undefined, options),
+	setSidebarPreferences: (preferences: SidebarPreferencesView, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_sidebar_preferences", { preferences }, options),
 	/** Turns the sync on. A public repository is always refused; `pard-data` is made only here. */
 	enableProjectSync: (target: SyncTargetView, options?: InvokeOptions) => __TAURI_INVOKE<null>("enable_project_sync", { target }, options),
 	/** Turns the sync off. The projects and the file stay. */
@@ -806,7 +811,9 @@ export type Entity = "Issues" |
 /**  What repositories offer to plan with, by `owner/name`. */
 "Planning" | 
 /**  Where the pard projects are kept and how that stands: fetched as the whole view. */
-"ProjectSync";
+"ProjectSync" | 
+/**  Saved views created, edited, pinned or deleted: fetched as the whole list, in order. */
+"SavedViews";
 
 export type FailedStepView = {
 	name: string,
@@ -1794,6 +1801,60 @@ export type RetryCheckTargetView =
 
 export type ReviewEventView = "Approve" | "RequestChanges";
 
+/**  What the user typed for a saved view. */
+export type SavedViewDraftView = SavedViewDraftView_Serialize | SavedViewDraftView_Deserialize;
+
+/**  What the user typed for a saved view. */
+export type SavedViewDraftView_Deserialize = {
+	id?: string | null,
+	name: string,
+	project_id?: string | null,
+	pinned: boolean,
+	layout: ViewLayoutView,
+	filters: ViewFiltersView_Deserialize,
+};
+
+/**  What the user typed for a saved view. */
+export type SavedViewDraftView_Serialize = {
+	id: string | null,
+	name: string,
+	project_id: string | null,
+	pinned: boolean,
+	layout: ViewLayoutView,
+	filters: ViewFiltersView_Serialize,
+};
+
+/**  A saved view in the UI's store. */
+export type SavedViewView = SavedViewView_Serialize | SavedViewView_Deserialize;
+
+/**  A saved view in the UI's store. */
+export type SavedViewView_Deserialize = {
+	id: string,
+	name: string,
+	project_id?: string | null,
+	pinned: boolean,
+	layout: ViewLayoutView,
+	filters: ViewFiltersView_Deserialize,
+};
+
+/**  A saved view in the UI's store. */
+export type SavedViewView_Serialize = {
+	id: string,
+	name: string,
+	project_id: string | null,
+	pinned: boolean,
+	layout: ViewLayoutView,
+	filters: ViewFiltersView_Serialize,
+};
+
+/**  Sidebar layout preferences: collapsible sections, hidden modules and collapsed projects. */
+export type SidebarPreferencesView = {
+	workspace_collapsed: boolean,
+	more_expanded: boolean,
+	hidden_modules: string[],
+	collapsed_projects: string[],
+};
+
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
 export type SnapshotView = SnapshotView_Serialize | SnapshotView_Deserialize;
 
@@ -1826,6 +1887,8 @@ export type SnapshotView_Deserialize = {
 	planning: RepoPlanningView_Deserialize[],
 	/**  Where the pard projects are kept in a private repository, and how that stands (ADR-0013). */
 	project_sync: ProjectSyncView_Deserialize,
+	/**  Saved views in `state.db`, in the user's order. */
+	saved_views?: SavedViewView_Deserialize[],
 };
 
 /**  The store's entities: all of them from `snapshot`, the ids asked for from `fetch`. */
@@ -1857,6 +1920,8 @@ export type SnapshotView_Serialize = {
 	planning: RepoPlanningView_Serialize[],
 	/**  Where the pard projects are kept in a private repository, and how that stands (ADR-0013). */
 	project_sync: ProjectSyncView_Serialize,
+	/**  Saved views in `state.db`, in the user's order. */
+	saved_views: SavedViewView_Serialize[],
 };
 
 /**  Repositories as `owner/name`. */
@@ -1955,6 +2020,32 @@ export type UserThemeView_Serialize = {
 	/**  The inputs the theme generator made `colors` from; absent once a color is edited by hand. */
 	generator?: ThemeGeneratorView,
 };
+
+/**  Filters stored on a saved view. */
+export type ViewFiltersView = ViewFiltersView_Serialize | ViewFiltersView_Deserialize;
+
+/**  Filters stored on a saved view. */
+export type ViewFiltersView_Deserialize = {
+	text: string,
+	status?: string | null,
+	label?: string | null,
+	priority?: string | null,
+	milestone?: string | null,
+	repo?: string | null,
+};
+
+/**  Filters stored on a saved view. */
+export type ViewFiltersView_Serialize = {
+	text: string,
+	status: string | null,
+	label: string | null,
+	priority: string | null,
+	milestone: string | null,
+	repo: string | null,
+};
+
+/**  How a saved view opens its issues. */
+export type ViewLayoutView = "List" | "Board";
 
 export type WorkflowDispatchSchemaView = WorkflowDispatchSchemaView_Serialize | WorkflowDispatchSchemaView_Deserialize;
 

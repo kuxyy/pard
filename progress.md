@@ -12,7 +12,9 @@ Milestones 1 to 4 and 6 are done. Milestones 5, 7 to 10 and 12 are implemented a
 
 ## In progress
 
-Nothing open. `kuxyy/app-polish-and-speed` merged: rich text for every GitHub body (`<RichText>`), one Markdown editor with live preview edited in place (CodeMirror 6, ADR-0007 amended), editing a pull request's title and description from pard, only the bundled fonts paint, detail pages hold up in narrow windows, a calmer sidebar hover, and details that open from memory (ADR-0004, ADR-0006, ADR-0008 amended).
+`kuxyy/code-luminosity` (not pushed) gathers the owner's polish round of 2026-12-18: code in rich text above quieter prose (`text/prose`), depth from shadows (`shadow/control`, `shadow/primary`), quieter footer hints, Linux scroll pacing (from `kuxyy/scroll-feel`), narrow-window layouts and one view switch with Timeline and Split, Inbox select all and Shift ranges, issue-row pills like Linear's (PR number, Project, tooltips), and the Actions filter menu and bulk runs. An audit of the branch is being fixed on `kuxyy/audit-fixes-ui` and `kuxyy/audit-fixes-scroll`; then the owner looks in `tauri dev` and a PR opens.
+
+Before it: Nothing open. `kuxyy/app-polish-and-speed` merged: rich text for every GitHub body (`<RichText>`), one Markdown editor with live preview edited in place (CodeMirror 6, ADR-0007 amended), editing a pull request's title and description from pard, only the bundled fonts paint, detail pages hold up in narrow windows, a calmer sidebar hover, and details that open from memory (ADR-0004, ADR-0006, ADR-0008 amended).
 
 ## Next step
 
@@ -26,6 +28,7 @@ The owner's checks below. Then [milestone 11](docs/roadmap/11-documents.md), or 
 
 ## Notes for the next session
 
+- `src-tauri/src/display.c` interposes on WebKitGTK 4.1 internals and nothing automated guards it: recheck it by hand on every WebKitGTK upgrade (ADR-0002, display pacing amendment).
 - Real writes for proofs go only to the test Project "teste marco 0" and test issues in `kuxyy/pard`, and are undone. Never set Status to Done there.
 - Playwright empties `ui/test-results/` on every run. Screenshots to keep for the owner go to `previews/` (ignored through this clone's `info/exclude`).
 - The Figma Starter plan refuses `get_screenshot` once its MCP call limit is reached; use the measurements in [design.md](docs/design.md).

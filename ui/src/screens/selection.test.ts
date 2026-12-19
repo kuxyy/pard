@@ -7,6 +7,8 @@ import { statusEntries } from "./planning.ts";
 import {
   clearSelection,
   extendSelection,
+  extendSelectionOver,
+  selectAll,
   NO_SELECTION,
   toggleSelection,
   visibleSelection,
@@ -84,4 +86,26 @@ test("visibleSelection drops issues no longer in the visible rows and preserves 
   const rows = sampleRows();
   const state = toggleSelection(toggleSelection(NO_SELECTION, "kuxyy/pard#5"), "kuxyy/pard#99");
   assert.deepEqual(visibleSelection(state.keys, rows), ["kuxyy/pard#5"]);
+});
+
+test("extendSelectionOver ranges over plain keys, and selectAll anchors the range", () => {
+  const keys = ["a", "b", "c", "d"];
+  const first = extendSelectionOver(NO_SELECTION, keys, "b", "c");
+  assert.deepEqual([...first.keys], ["b", "c"]);
+  const shrunk = extendSelectionOver(first, keys, "b", "b");
+  assert.deepEqual([...shrunk.keys], ["b"]);
+  const all = selectAll(keys, "c");
+  assert.deepEqual([...all.keys], keys);
+  assert.deepEqual([...extendSelectionOver(all, keys, null, "d").keys], keys);
+  assert.equal(all.anchor, "c");
+});
+
+test("a flat list extends a Shift range from its anchor, and shrinking it unselects the rows left behind", () => {
+  const keys = ["r:1", "r:2", "r:3", "r:4"];
+  const first = extendSelectionOver(NO_SELECTION, keys, "r:1", "r:2");
+  assert.deepEqual([...first.keys], ["r:1", "r:2"]);
+  const longer = extendSelectionOver(first, keys, "r:2", "r:4");
+  assert.deepEqual([...longer.keys], ["r:1", "r:2", "r:3", "r:4"]);
+  const back = extendSelectionOver(longer, keys, "r:4", "r:2");
+  assert.deepEqual([...back.keys], ["r:1", "r:2"]);
 });

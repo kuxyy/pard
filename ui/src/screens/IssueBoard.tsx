@@ -275,19 +275,20 @@ function BoardColumnView({
 
   // Keep the focused card visible vertically in its column and horizontally in the board.
   // The pill appearing over it counts as well as a focus change.
-  const [revealed, setRevealed] = useState<{ key: string | null; room: number }>({ key: null, room: 0 });
+  const [revealed, setRevealed] = useState<{ key: string | null; room: number; top: number | null }>({ key: null, room: 0, top: null });
   if (viewport > 0 && activeIndex >= 0 && (activeKey !== revealed.key || bottomRoom !== revealed.room)) {
-    setRevealed({ key: activeKey, room: bottomRoom });
     const top = revealScroll(offsets, activeIndex, activeIndex, scrollTop, viewport - bottomRoom);
+    setRevealed({ key: activeKey, room: bottomRoom, top });
     if (top !== scrollTop) setScrollTop(top);
   } else if (activeIndex === -1 && revealed.key !== null) {
-    setRevealed({ key: null, room: bottomRoom });
+    setRevealed({ key: null, room: bottomRoom, top: null });
   }
 
   useLayoutEffect(() => {
     const el = bodyRef.current;
-    if (el && el.scrollTop !== scrollTop) el.scrollTop = scrollTop;
-  }, [scrollTop]);
+    // Only a reveal can write back. A scroll event may already be a frame behind.
+    if (el && revealed.top !== null) el.scrollTop = revealed.top;
+  }, [revealed]);
 
   useEffect(() => {
     if (activeIndex >= 0) {

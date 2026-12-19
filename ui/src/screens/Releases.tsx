@@ -50,6 +50,8 @@ import { RichText } from "./RichText.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useReleaseDrafts } from "./use-release-drafts.ts";
 import { chips, pressed } from "../shortcuts/registry.ts";
+import { useHints } from "../shortcuts/Keys.tsx";
+import { hint } from "../shortcuts/hint-store.ts";
 
 interface Props {
   repos: readonly string[];
@@ -464,7 +466,9 @@ export function Releases({ repos, store, focus = null, keysOff, onDialog }: Prop
   // The draft whose text the person is asked to let go of, by id.
   const [discarding, setDiscarding] = useState<string | null>(null);
   const asking = discarding !== null;
-  useEffect(() => {
+  // A layout effect: the app's keys are off in the very commit that shows the question, not a
+  // task later, so a key pressed as soon as the question shows (G I) cannot leave the page.
+  useLayoutEffect(() => {
     onDialog(asking);
     return () => onDialog(false);
   }, [asking, onDialog]);
@@ -548,6 +552,20 @@ export function Releases({ repos, store, focus = null, keysOff, onDialog }: Prop
     openUnsent,
     handleGenerateNotes,
   ]);
+
+  // The footer says what the keys above do: the list's, or the composer's while it is open.
+  const canEdit = (selectedRow?.kind === "release" && selectedRow.release.draft) || selectedRow?.kind === "unsent";
+  useHints(
+    "page",
+    form !== null
+      ? [hint("notes", "releases.notes"), hint("close", "dialog.cancel")]
+      : [
+          ...(rows.length > 0 ? [hint("move", "row.down", "row.up")] : []),
+          hint("draft from tag", "releases.fromTag"),
+          hint("draft from milestone", "releases.fromMilestone"),
+          ...(canEdit ? [hint("edit draft", "releases.edit")] : []),
+        ],
+  );
 
   const activeDraftRelease = form?.releaseId ? (store.releases.get(form.releaseId) ?? null) : null;
   // The composer says something GitHub does not have and is not being sent.

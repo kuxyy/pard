@@ -4,18 +4,31 @@
 import { pressed, type KeyPress, type ShortcutId } from "./registry.ts";
 
 /** The screens `G` followed by a letter jumps to. */
-export type Jump = "issues" | "board" | "sources" | "inbox" | "releases" | "actions" | "prs";
+export type Jump =
+  | "issues"
+  | "board"
+  | "timeline"
+  | "split"
+  | "sources"
+  | "inbox"
+  | "releases"
+  | "actions"
+  | "prs"
+  | "views";
 
-/** `G L` is the list, another name for the issues. */
+/** `G L` is the list, another name for the issues. `G B`, `G T` and `G D` are the board, the timeline and the split. */
 const JUMPS: readonly (readonly [ShortcutId, Jump])[] = [
   ["go.issues", "issues"],
   ["go.list", "issues"],
   ["go.board", "board"],
+  ["go.timeline", "timeline"],
+  ["go.split", "split"],
   ["go.prs", "prs"],
   ["go.releases", "releases"],
   ["go.actions", "actions"],
   ["go.sources", "sources"],
   ["go.inbox", "inbox"],
+  ["go.views", "views"],
 ];
 
 /** How long a pressed `G` waits for its letter. */

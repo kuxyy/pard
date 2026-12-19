@@ -20,6 +20,11 @@ import { isEmpty } from "./screens/sources-list.ts";
 import { ProjectDialogs } from "./screens/ProjectDialogs.tsx";
 import { unfiledOpenCount } from "./screens/sidebar-projects.ts";
 import { useProjects } from "./screens/use-projects.ts";
+import { useSidebarPrefs } from "./screens/use-sidebar-prefs.ts";
+import { useViews } from "./screens/use-views.ts";
+import { Views } from "./screens/Views.tsx";
+import { ViewEditor } from "./screens/ViewEditor.tsx";
+import { viewScope, type SavedView, type ViewFilters, type ViewLayout } from "./screens/saved-views.ts";
 import { ProjectCopyDialog } from "./screens/ProjectCopyDialog.tsx";
 import { useProjectCopy } from "./screens/use-project-copy.ts";
 import { useStore } from "./store/use-store.ts";
@@ -27,6 +32,7 @@ import { followKey, issueById, issueByKey, issueKey } from "./store/store.ts";
 import { PullRequests } from "./screens/PullRequests.tsx";
 import { GO_TIMEOUT_MS, goKey, isTyping, type Jump } from "./shortcuts/go.ts";
 import { pressed } from "./shortcuts/registry.ts";
+import { viewOfJump, type ViewId } from "./screens/ViewSwitcher.tsx";
 import { syncNow } from "./screens/SyncNowButton.tsx";
 
 type Screen =
@@ -151,8 +157,17 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   }
 
   const pardProjects = store.store.pardProjects;
+  const savedViews = store.store.savedViews;
   const chosenRepos = chosen?.repos ?? NO_REPOS;
   const scope = useMemo(() => openScope(pickedScope, pardProjects), [pickedScope, pardProjects]);
+  const sidebarPrefs = useSidebarPrefs();
+  const [activeViewId, setActiveViewId] = useState<string | null>(null);
+  const [viewNonce, setViewNonce] = useState(0);
+  const [createNonce, setCreateNonce] = useState(0);
+  const activeView = useMemo(
+    () => (activeViewId === null ? null : (savedViews.find((v) => v.id === activeViewId) ?? null)),
+    [activeViewId, savedViews],
+  );
   const unfiled = useMemo(
     () => unfiledOpenCount([...store.store.issues.values()], pardProjects, chosenRepos),
     [store.store.issues, pardProjects, chosenRepos],
@@ -163,7 +178,10 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       const issue = issueByKey(store.store, key);
       if (issue !== undefined) {
         const next = scopeFor(scope, pardProjects, chosenRepos, issue);
-        if (next !== scope) setPickedScope(next);
+        if (next !== scope) {
+          setPickedScope(next);
+          setActiveViewId(null);
+        }
       }
       setOpenKey(key);
     },
@@ -204,9 +222,11 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   );
 
   // G followed by a letter jumps between screens (src/shortcuts/go.ts).
-  const [board, setBoard] = useState(false);
+  // How the issues are shown: the list, the board, the timeline or the split (`ViewSwitcher`).
+  const [view, setView] = useState<ViewId>("list");
   // The Inbox in place of the issue list (`G N`).
   const [inbox, setInbox] = useState(false);
+  const [viewsOpen, setViewsOpen] = useState(false);
   const [releasesOpen, setReleasesOpen] = useState(false);
   // The release an Inbox row opened; a new object each time so opening it again selects it again.
   const [releaseFocus, setReleaseFocus] = useState<ReleaseFocus | null>(null);
@@ -224,7 +244,16 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
     setPalette(false);
     if (to === "inbox") {
       setInbox(true);
+      setViewsOpen(false);
       setPrs(false);
+      setOpenPr(null);
+      setOpenKey(null);
+      if (screen.name !== "main" && !isEmpty(screen.current)) setScreen({ name: "main", current: screen.current });
+    } else if (to === "views") {
+      setInbox(false);
+      setPrs(false);
+      setViewsOpen(true);
+      setReleasesOpen(false);
       setOpenPr(null);
       setOpenKey(null);
       if (screen.name !== "main" && !isEmpty(screen.current)) setScreen({ name: "main", current: screen.current });
@@ -232,10 +261,11 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       if (!isEmpty(screen.current)) setScreen({ name: "actions", current: screen.current });
     } else if (to !== "sources") {
       setInbox(false);
+      setViewsOpen(false);
       setPrs(to === "prs");
       setOpenPr(null);
       if (to !== "prs") {
-        setBoard(to === "board");
+        setView(viewOfJump(to));
         setReleasesOpen(to === "releases");
       }
       setOpenKey(null);
@@ -244,22 +274,52 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       setScreen({ name: "sources", current: screen.current });
     }
   };
-  // A Project entry or "All issues": its issues, as a list or as the board when it was on.
+  // A Project entry or "All issues": its issues, in the view that was on.
   const openScopeIssues = (next: Scope) => {
+    setActiveViewId(null);
     setPickedScope(next);
-    jump(board ? "board" : "issues");
+    if (next.kind === "project") sidebarPrefs.ensureProjectExpanded(next.id);
+    jump(view === "list" ? "issues" : view);
+  };
+  const openSavedView = (savedView: SavedView) => {
+    const target = viewScope(savedView, pardProjects);
+    setPickedScope(target);
+    setActiveViewId(savedView.id);
+    setViewNonce((n) => n + 1);
+    if (savedView.project_id !== null) sidebarPrefs.ensureProjectExpanded(savedView.project_id);
+    jump(savedView.layout === "Board" ? "board" : "issues");
+  };
+  const openSavedViewById = (id: string) => {
+    const found = savedViews.find((v) => v.id === id);
+    if (found) openSavedView(found);
+  };
+  const openNewIssueFromShell = () => {
+    if (screen.name !== "main" || inbox || prs || viewsOpen || releasesOpen) {
+      jump(view === "list" ? "issues" : view);
+    }
+    setCreateNonce((n) => n + 1);
   };
 
   // Pard projects (ADR-0013): the editor, the delete question and the order live in one hook.
   const projects = useProjects({
     store,
     scope,
-    pickScope: setPickedScope,
+    pickScope: (next) => {
+      setActiveViewId(null);
+      setPickedScope(next);
+    },
     openProject: (id) => openScopeIssues({ kind: "project", id }),
     openSources: () => jump("sources"),
   });
+  const views = useViews({
+    store,
+    activeViewId,
+    onOpenView: openSavedView,
+    onCloseDeletedView: () => setActiveViewId(null),
+    onEnsureProjectExpanded: sidebarPrefs.ensureProjectExpanded,
+  });
   const copy = useProjectCopy();
-  const modal = projects.modal || copy.open;
+  const modal = projects.modal || copy.open || views.modal;
   // A dialog over the app holds the keys: the pages, the shell and the go keys all wait for it.
   const keysOff = appearanceOpen || modal;
   const projectCommands = { ...projects.commands, onCopyPlanning: copy.show };
@@ -295,7 +355,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   }
   if (screen.name === "signed-out") return <SignIn key={attempt} info={info} problem={screen.problem} />;
 
-  const current = activePage({ screen: screen.name, inbox, prs, releasesOpen });
+  const current = activePage({ screen: screen.name, inbox, prs, viewsOpen, releasesOpen });
   // Commands, from the sidebar: the palette of this page, or the issue list's when it has none.
   const openCommands = () => {
     if (screen.name === "sources") {
@@ -316,6 +376,18 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       current={current}
       scope={scope}
       onOpenScope={openScopeIssues}
+      activeView={activeView}
+      savedViews={savedViews}
+      sidebarPrefs={sidebarPrefs.prefs}
+      onToggleWorkspace={sidebarPrefs.toggleWorkspace}
+      onToggleMore={sidebarPrefs.toggleMore}
+      onToggleModule={sidebarPrefs.toggleModule}
+      onToggleProject={sidebarPrefs.toggleProject}
+      onOpenView={openSavedView}
+      onNewViewForProject={(projectId) => views.newView({ projectId, pinned: true })}
+      onEditView={views.editView}
+      onTogglePinView={views.togglePin}
+      onDeleteView={views.remove}
       appearanceOpen={appearanceOpen}
       keysOff={keysOff}
       unread={unread}
@@ -335,6 +407,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       store={store}
       feed={feed}
       onJump={jump}
+      onNewIssue={openNewIssueFromShell}
       onCommands={openCommands}
       onAppearance={openAppearance}
       onSignOut={signOut}
@@ -348,6 +421,16 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       login={viewer}
       onOpenSources={projects.editorToSources}
     />
+    {views.editor !== null && (
+      <ViewEditor
+        seed={views.editor}
+        projects={pardProjects}
+        repos={chosenRepos}
+        store={store.store}
+        onSaved={views.saved}
+        onClose={views.closeEditor}
+      />
+    )}
     {copy.open && (
       <ProjectCopyDialog
         copy={copy}
@@ -384,6 +467,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
               priorityIcons,
               themeName,
               projects: isEmpty(screen.current) ? undefined : pardProjects.map((p) => ({ id: p.id, title: p.name })),
+              views: isEmpty(screen.current) ? undefined : savedViews.map((v) => ({ id: v.id, title: v.name })),
               unfiled: unfiled > 0,
             }}
             navigation={{
@@ -395,6 +479,9 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
             }}
             actions={{
               ...projectCommands,
+              onGoToViews: isEmpty(screen.current) ? undefined : () => jump("views"),
+              onOpenView: isEmpty(screen.current) ? undefined : openSavedViewById,
+              onNewView: isEmpty(screen.current) ? undefined : () => views.newView(),
               onCopyPlanning: isEmpty(screen.current) ? undefined : copy.show,
               onSyncNow: isEmpty(screen.current) ? undefined : () => void syncNow.run(),
               onSetPriorityIcons: changePriorityIcons,
@@ -443,7 +530,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
             }}
             onOpenRelease={(repo, releaseId) => {
               setInbox(false);
-              setBoard(false);
+              setView("list");
               setOpenKey(null);
               setReleaseFocus({ repo, releaseId });
               setReleasesOpen(true);
@@ -473,14 +560,31 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           </div>,
         );
       }
+      if (viewsOpen) {
+        return shell(
+          <Views
+            views={savedViews}
+            projects={pardProjects}
+            repos={chosenRepos}
+            store={store.store}
+            note={views.note}
+            keysOff={keysOff}
+            onOpenView={openSavedView}
+            onNewView={() => views.newView({ projectId: scope.kind === "project" ? scope.id : null, pinned: scope.kind === "project" })}
+            onEditView={views.editView}
+            onTogglePin={views.togglePin}
+            onDeleteView={views.remove}
+          />,
+        );
+      }
       return shell(
         <Main
           onOpenPr={openPrFromIssue}
           viewer={viewer}
           themeName={themeName}
           onAppearance={openAppearance}
-          board={board}
-          onBoardChange={setBoard}
+          view={view}
+          onViewChange={setView}
           releasesOpen={releasesOpen}
           releaseFocus={releaseFocus}
           palette={palette}
@@ -504,6 +608,22 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           priorityIcons={priorityIcons}
           onPriorityIcons={changePriorityIcons}
           follow={follow}
+          activeView={activeView}
+          viewNonce={viewNonce}
+          createNonce={createNonce}
+          savedViews={savedViews}
+          onGoToViews={() => jump("views")}
+          onOpenView={openSavedViewById}
+          onNewView={() => views.newView({ projectId: scope.kind === "project" ? scope.id : null, pinned: scope.kind === "project" })}
+          onSaveCurrentView={(layout: ViewLayout, filters: ViewFilters) =>
+            views.newView({
+              projectId: scope.kind === "project" ? scope.id : null,
+              pinned: scope.kind === "project",
+              layout,
+              filters,
+            })
+          }
+          onUpdateActiveView={views.updateViewDirect}
         />,
       );
   }

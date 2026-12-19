@@ -66,3 +66,7 @@ body:has(> .tooltip[data-instant][data-state="open"]) > .tooltip[data-state="clo
   padding: 8px 10px;
   overflow-wrap: anywhere;
 }
+
+.popover[role="tooltip"] {
+  pointer-events: none;
+}

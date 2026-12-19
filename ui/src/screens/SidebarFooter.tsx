@@ -22,7 +22,7 @@ export function SyncInfoButton({ lines, problem, failures }: {
         <InfoIcon />
       </button>
       {anchor !== null && (
-        <Floating anchor={anchor} side="top" id={id} className="popover" role="tooltip">
+        <Floating anchor={anchor} side="right" id={id} className="popover" role="tooltip">
           {lines.map((line) => (
             <p key={line}>{line}</p>
           ))}

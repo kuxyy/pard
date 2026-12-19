@@ -109,8 +109,8 @@ export function useProjects({ store, scope, pickScope, openProject, openSources 
         setNote(parseRefusal(e).message);
       },
     );
-    const entry = neighbour === null ? "all" : `project:${neighbour}`;
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(`.sidebar [data-entry="${entry}"]`)?.focus());
+    const selector = neighbour === null ? '.sidebar [data-entry="all"]' : `.sidebar [data-project="${neighbour}"]`;
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(selector)?.focus());
   };
 
   return {

@@ -405,7 +405,7 @@ test("the hint opens at the resting pointer, after its longer delay and never in
   const tooltip = hint(page);
 
   // Right after a tooltip, where a neighbouring one would come at once.
-  await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Inbox" }).hover();
+  await page.locator(".sidebar").getByRole("button", { name: "Inbox" }).hover();
   await page.clock.runFor(500);
   await expect(page.getByRole("tooltip")).toContainText("Inbox");
 
@@ -775,4 +775,37 @@ test("a card's hint opens the labels beside it and applies one to every checked 
   await expect.poll(async () => (await calls(page, "change_issue_assignees")).map((c) => c.args)).toEqual([
     { issueIds: ["I_1", "I_2"], add: ["alex"], remove: [] },
   ]);
+});
+
+test("Ctrl+A checks every issue the list shows, and the pill and the palette agree with it", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await expect(focused(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(pillCount(page)).toHaveText("4 selected");
+  await expect(checkedRows(page)).toHaveCount(4);
+  await expect(issues(page)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(bar(page)).toHaveCount(0);
+
+  // The palette keeps its command, and names the key.
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByRole("combobox", { name: "Search commands" }).fill("select all");
+  const option = page.getByRole("option", { name: /Select all visible issues/ });
+  await expect(option.locator("kbd.key").last()).toHaveText("A");
+  await page.keyboard.press("Enter");
+  await expect(pillCount(page)).toHaveText("4 selected");
+});
+
+test("Ctrl+A in the title filter selects its text, not the issues", async ({ page }) => {
+  await withSnapshot(page, SMALL);
+  await page.goto("/");
+  await expect(focused(page)).toHaveAttribute("data-key", "kuxyy/pard#1");
+  const search = page.getByRole("searchbox", { name: "Filter by title" });
+  await search.focus();
+  await search.fill("sync");
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(bar(page)).toHaveCount(0);
+  await expect(checkedRows(page)).toHaveCount(0);
+  expect(await search.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])).toEqual([0, 4]);
 });

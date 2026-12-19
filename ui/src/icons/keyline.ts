@@ -285,6 +285,18 @@ export const KEYLINE = {
       "M3 6C3 4.3431 4.3431 3 6 3L18 3C19.6569 3 21 4.3431 21 6L21 18C21 19.6569 19.6569 21 18 21L6 21C4.3431 21 3 19.6569 3 18L3 6ZM9 3L9 21M15 3L15 21",
     ],
   },
+  // Not in Keyline's set: drawn here in its plain stroke (2026-12-18, owner approved the two views).
+  // Three bars on offset days, and the panel of `columns-3` with one divider.
+  timeline: {
+    paths: [
+      "M4 6H13M8 12H20M6 18H15",
+    ],
+  },
+  panelLeft: {
+    paths: [
+      "M3 6C3 4.3431 4.3431 3 6 3L18 3C19.6569 3 21 4.3431 21 6L21 18C21 19.6569 19.6569 21 18 21L6 21C4.3431 21 3 19.6569 3 18L3 6ZM10 3L10 21",
+    ],
+  },
   arrowLeft: {
     paths: [
       "M19 12H5.94129M11.8771 5L5.17385 11.5875C4.94205 11.8153 4.94205 12.1847 5.17385 12.4125L11.8771 19",
@@ -307,6 +319,21 @@ export const KEYLINE = {
   circleProgressHalf: {
     paths: [
       "M12 22C6.47715 22 2 17.5229 2 12C2 6.47715 6.47715 2 12 2M17.8778 3.90983C18.7268 4.52663 19.4734 5.2732 20.0902 6.12215M21.8769 10.4357C22.041 11.4721 22.041 12.5279 21.8769 13.5643M20.0902 17.8778C19.4734 18.7268 18.7268 19.4734 17.8778 20.0902",
+    ],
+  },
+  layers: {
+    paths: [
+      "M12 3L2 8L12 13L22 8L12 3ZM2 13L12 18L22 13M2 17.5L12 22L22 17.5",
+    ],
+  },
+  pin: {
+    paths: [
+      "M12 17V22M5 17H19V15C19 13.3431 17.6569 12 16 12H15.5L16.5 5H18V3H6V5H7.5L8.5 12H8C6.34315 12 5 13.3431 5 15V17Z",
+    ],
+  },
+  slidersHorizontal: {
+    paths: [
+      "M3 7H7M11 7H21M7 5V9M3 17H13M17 17H21M13 15V19M3 12H15M19 12H21M15 10V14",
     ],
   },
 } as const satisfies Record<string, Drawing>;

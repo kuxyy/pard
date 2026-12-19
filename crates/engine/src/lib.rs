@@ -19,6 +19,7 @@ pub mod project_sync;
 pub mod prs;
 pub mod releases;
 mod replica;
+pub mod saved_views;
 mod send;
 mod sync;
 
@@ -30,6 +31,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 pub use db::DbError;
 pub use fonts::{system_fonts, system_fonts_in_dirs};
 pub use local::appearance::{Appearance, DEFAULT_THEME_NAME, ThemeGenerator, UserTheme};
+pub use local::sidebar::SidebarPreferences;
 pub use planning::{NewIssuePlanning, PlanningChange};
 pub use project_sync::{ProjectSync, ProjectSyncError, ProjectSyncStatus, SyncTarget};
 pub use replica::{Changed, Created, Entity};
@@ -228,6 +230,8 @@ pub struct Snapshot {
     pub planning: Vec<planning::RepoPlanning>,
     /// Whether the projects are kept in a private repository, and how that stands (ADR-0013).
     pub project_sync: ProjectSync,
+    /// Saved views in `state.db`, in the user's order.
+    pub saved_views: Vec<saved_views::SavedView>,
 }
 
 /// At most this many pages of repositories (100 each) are listed for the picker.
@@ -354,6 +358,43 @@ impl Engine {
         let changed = pard_projects::reorder(&self.storage.state, self.clock.now(), ids)?;
         self.note_project_change(&changed);
         Ok(changed)
+    }
+
+    /// Creates or updates a saved view in `state.db`.
+    pub fn save_saved_view(
+        &self,
+        draft: saved_views::SavedViewDraft,
+    ) -> Result<saved_views::Saved, saved_views::SavedViewError> {
+        saved_views::save(&self.storage.state, self.clock.now(), &self.ids, draft)
+    }
+
+    /// Pins or unpins a saved view in the sidebar.
+    pub fn set_saved_view_pinned(
+        &self,
+        id: &str,
+        pinned: bool,
+    ) -> Result<Changed, saved_views::SavedViewError> {
+        saved_views::set_pinned(
+            &self.storage.state,
+            self.clock.now(),
+            id.to_string(),
+            pinned,
+        )
+    }
+
+    /// Deletes a saved view.
+    pub fn delete_saved_view(&self, id: &str) -> Result<Changed, saved_views::SavedViewError> {
+        saved_views::delete(&self.storage.state, id.to_string())
+    }
+
+    /// Sidebar layout preferences: collapsible sections, hidden modules and collapsed projects.
+    pub fn sidebar_preferences(&self) -> Result<SidebarPreferences, DbError> {
+        local::sidebar::load(&self.storage.state)
+    }
+
+    /// Stores sidebar layout preferences in `state.db`.
+    pub fn set_sidebar_preferences(&self, prefs: SidebarPreferences) -> Result<(), DbError> {
+        local::sidebar::save(&self.storage.state, prefs)
     }
 
     /// Tells project sync the projects changed now, so it sends them once the changes settle.
@@ -1185,6 +1226,7 @@ impl Engine {
                         Vec::new()
                     },
                     project_sync: ProjectSync::default(),
+                    saved_views: Vec::new(),
                 },
                 remote_releases,
             ))
@@ -1248,6 +1290,9 @@ impl Engine {
         }
         if wants(Entity::ProjectSync) {
             snapshot.project_sync = project_sync::view(&self.storage.state)?;
+        }
+        if wants(Entity::SavedViews) {
+            snapshot.saved_views = saved_views::list(&self.storage.state)?;
         }
         Ok(snapshot)
     }

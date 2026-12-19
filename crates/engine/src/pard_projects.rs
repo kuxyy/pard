@@ -344,9 +344,11 @@ fn delete_in(c: &mut Connection, now: i64, id: String) -> Result<Changed, PardPr
         return Err(PardProjectError::NotFound(id));
     }
     touch_order(&tx, now)?;
+    let detached_views = crate::saved_views::detach_project(&tx, now, &id)?;
     tx.commit()?;
     Ok(Changed {
         pard_projects: vec![id],
+        saved_views: detached_views,
         ..Changed::default()
     })
 }

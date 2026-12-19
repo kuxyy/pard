@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { applyFetched, loadStore, type ActionsRun } from "../store/store.ts";
 import type { ActionsJobView_Serialize, WorkflowDispatchSchemaView_Serialize } from "../ipc/bindings.ts";
 import {
+  activeFilterCount,
+  bulkRunPlan,
   commandText,
   defaultJobId,
   describeLogTail,
@@ -212,4 +214,22 @@ test("a run opens on its first failed job, else its first job", () => {
   assert.equal(defaultJobId([job("success", "a"), job("failure", "b"), job("timed_out", "c")]), "b");
   assert.equal(defaultJobId([job("success", "a"), job(null, "b")]), "a");
   assert.equal(defaultJobId([]), null);
+});
+
+test("the Filter button counts the filters that are on", () => {
+  assert.equal(activeFilterCount(NO_RUN_FILTERS), 0);
+  assert.equal(activeFilterCount({ ...NO_RUN_FILTERS, event: "push", actor: "ana" }), 2);
+});
+
+test("a bulk command applies to the selected runs it fits and counts the others as skipped", () => {
+  const failed = run(1, { conclusion: "failure" });
+  const passed = run(2);
+  const running = run(3, { status: "in_progress", conclusion: null });
+  const selected = [failed, passed, running];
+  const rerun = bulkRunPlan(selected, "rerun-failed");
+  assert.deepEqual(rerun.eligible.map((r) => r.id), ["1"]);
+  assert.equal(rerun.skipped, 2);
+  const cancel = bulkRunPlan(selected, "cancel");
+  assert.deepEqual(cancel.eligible.map((r) => r.id), ["3"]);
+  assert.equal(cancel.skipped, 2);
 });

@@ -13,6 +13,7 @@
     "bg/selected-rest": "#F1F0F7",
     "text/primary": "#1B1B1D",
     "text/secondary": "#2F2F31",
+    "text/prose": "#454547",
     "text/muted": "#5B5B5D",
     "text/faint": "#99999B",
     "text/nav": "#6C6C6E",
@@ -41,11 +42,11 @@
     "check/skipped": "#5B5B5D",
     "check/queued": "#A18100",
     "pr/merged": "#5D6BD2",
-    "syntax/keyword": "#5563C9",
-    "syntax/string": "#007E2B",
-    "syntax/number": "#C43E00",
-    "syntax/function": "#006FC0",
-    "syntax/type": "#856A00",
+    "syntax/keyword": "#4B5BC0",
+    "syntax/string": "#007427",
+    "syntax/number": "#B53800",
+    "syntax/function": "#0066B1",
+    "syntax/type": "#7A6100",
     "syntax/comment": "#5B5B5D"
   }
 }

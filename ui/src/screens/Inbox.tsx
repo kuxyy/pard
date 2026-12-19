@@ -18,7 +18,6 @@ import { FieldNote, type Anchor } from "./FieldMenu.tsx";
 import {
   actedOn,
   focusAfter,
-  keptSelection,
   openTarget,
   participants,
   reasonLabel,
@@ -27,7 +26,6 @@ import {
   snoozeChoices,
   subjectIcon,
   subjectLine,
-  toggled,
   unreadCount,
   visibilityText,
   withDone,
@@ -39,10 +37,12 @@ import {
   type SubjectIcon,
 } from "./inbox.ts";
 import { verboseRelativeTime } from "./relative-time.ts";
+import { useSelection } from "./use-selection.ts";
+import { isTyping } from "../shortcuts/go.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
-import { chips, keyText, pressed, type ShortcutId } from "../shortcuts/registry.ts";
+import { ariaKeys, chips, keyText, pressed, type ShortcutId } from "../shortcuts/registry.ts";
 import "./Inbox.css";
 
 interface Props {
@@ -87,12 +87,13 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
   // row takes the focus, then the previous one.
   const [focused, setFocused] = useState<string | null>(null);
   // The checked rows, for bulk Done and Mark read; a row that leaves the list is unchecked.
-  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  // The model is the issue list's (`use-selection.ts`).
+  const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
+  const selection = useSelection(rowKeys);
+  const selected = selection.state.keys;
   const [lastRows, setLastRows] = useState(rows);
   if (lastRows !== rows) {
     setLastRows(rows);
-    const kept = keptSelection(selected, rows);
-    if (kept !== selected) setSelected(kept);
     if (focused !== null && !rows.some((r) => r.key === focused)) {
       const kept = new Set(rows.map((r) => r.key));
       const leaving = new Set(lastRows.filter((r) => !kept.has(r.key)).map((r) => r.key));
@@ -147,7 +148,7 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
     const engineHasIt = edit((s) => withDone(s, keys));
     const current = item?.key ?? null;
     if (current !== null) setFocused(leaving.has(current) ? focusAfter(rows, current, leaving) : current);
-    setSelected(new Set());
+    selection.clear();
     void Promise.allSettled(done.map((row) => commands.markInboxDone(row.key, row.revision))).then((answers) => {
       engineHasIt();
       const again = keys.filter((_, i) => answers[i]?.status !== "fulfilled" || answers[i].value === false);
@@ -156,7 +157,10 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
       if (refused !== undefined) say(problemText(refused.reason), null);
     });
   };
-  const toggleChecked = (key: string) => setSelected((current) => toggled(current, key));
+  const toggleChecked = selection.toggle;
+  // Shift+click or Shift+J/K: the range from the anchor (else the focused row) to `key`.
+  const extendTo = (key: string, from: string | null) => selection.extend(key, from);
+  const checkAll = () => selection.selectAll(item?.key ?? null);
   const allChecked = rows.length > 0 && rows.every((row) => selected.has(row.key));
 
   // Snooze, mute and their undo change every row of the state key; the rows that leave the
@@ -231,8 +235,17 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
       const row = rows[Math.max(0, Math.min(rows.length - 1, to))];
       if (row !== undefined) setFocused(row.key);
     };
+    const extend = (to: number) => {
+      const row = rows[Math.max(0, Math.min(rows.length - 1, to))];
+      if (row === undefined) return;
+      setFocused(row.key);
+      extendTo(row.key, item?.key ?? null);
+    };
     let handled = true;
-    if (pressed(e, "row.down")) move(index + 1);
+    if (pressed(e, "list.selectDown")) extend(index + 1);
+    else if (pressed(e, "list.selectUp")) extend(index - 1);
+    else if (pressed(e, "list.selectAll") && !isTyping(e.target)) checkAll();
+    else if (pressed(e, "row.down")) move(index + 1);
     else if (pressed(e, "row.up")) move(index - 1);
     else if (pressed(e, "row.first")) move(0);
     else if (pressed(e, "row.last")) move(rows.length - 1);
@@ -241,7 +254,7 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
     else if (pressed(e, "row.back")) {
       // The first Esc only closes a note (it closes on any key), then it clears the checks.
       if (note !== null) return;
-      if (selected.size > 0) setSelected(new Set());
+      if (selected.size > 0) selection.clear();
       else onBack();
     }
     else if (pressed(e, "inbox.done")) markDone(actedOn(rows, selected, item));
@@ -261,6 +274,8 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
   };
 
   useHints("page", [
+    hint("select", "inbox.toggleSelect", "list.selectDown", "list.selectUp"),
+    hint("select all", "list.selectAll"),
     hint("done", "inbox.done"),
     hint("read", "inbox.read"),
     hint("snooze", "inbox.snooze"),
@@ -271,21 +286,27 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
   return (
     <div className="page main inbox-screen">
       <header className="bar inbox-bar">
-        <span className="secondary">{unread === 1 ? "1 unread" : `${unread} unread`}</span>
-        {selected.size > 0 && (
-          <div className="inbox-selection" role="toolbar" aria-label="Checked rows">
-            <label className="inbox-select-all">
+        <Tooltip label="Select all" keys={chips("list.selectAll")}>
+          {(trigger) => (
+            <label className="inbox-select-all" {...trigger}>
               <input
                 type="checkbox"
                 className="checkbox"
                 checked={allChecked}
+                disabled={rows.length === 0}
+                aria-keyshortcuts={ariaKeys("list.selectAll")}
                 ref={(box) => {
-                  if (box !== null) box.indeterminate = !allChecked;
+                  if (box !== null) box.indeterminate = selected.size > 0 && !allChecked;
                 }}
-                onChange={() => setSelected(allChecked ? new Set() : new Set(rows.map((row) => row.key)))}
+                onChange={() => (allChecked ? selection.clear() : checkAll())}
               />
               <span>Select all</span>
             </label>
+          )}
+        </Tooltip>
+        <span className="secondary">{unread === 1 ? "1 unread" : `${unread} unread`}</span>
+        {selected.size > 0 && (
+          <div className="inbox-selection" role="toolbar" aria-label="Checked rows">
             <span className="secondary">{selected.size} selected</span>
             <Tooltip label="Done" keys={chips("inbox.done")}>
               {(trigger) => (
@@ -313,7 +334,7 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
             </Tooltip>
             <Tooltip label="Clear" keys={chips("row.back")}>
               {(trigger) => (
-                <button type="button" className="button tertiary" onClick={() => setSelected(new Set())} {...trigger}>
+                <button type="button" className="button tertiary" onClick={() => selection.clear()} {...trigger}>
                   Clear
                 </button>
               )}
@@ -363,8 +384,16 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
                 list.current?.focus();
               }}
               onOpen={() => open(row)}
-              onCheck={() => {
-                toggleChecked(row.key);
+              onCheck={(shift) => {
+                if (shift) {
+                  setFocused(row.key);
+                  extendTo(row.key, item?.key ?? null);
+                } else toggleChecked(row.key);
+                list.current?.focus();
+              }}
+              onRange={() => {
+                setFocused(row.key);
+                extendTo(row.key, item?.key ?? null);
                 list.current?.focus();
               }}
               onDone={() => markDone([row])}
@@ -431,6 +460,7 @@ function InboxRow({
   onFocus,
   onOpen,
   onCheck,
+  onRange,
   onDone,
   onRead,
   onSnooze,
@@ -446,7 +476,8 @@ function InboxRow({
   hiddenText: string | null;
   onFocus: () => void;
   onOpen: () => void;
-  onCheck: () => void;
+  onCheck: (shift: boolean) => void;
+  onRange: () => void;
   onDone: () => void;
   onRead: () => void;
   onSnooze: () => void;
@@ -466,7 +497,13 @@ function InboxRow({
       aria-label={`${item.unread ? "Unread. " : ""}${item.title}`}
       aria-description={secondLine}
       data-key={item.key}
-      onClick={onFocus}
+      onMouseDown={(e) => {
+        if (e.shiftKey) e.preventDefault();
+      }}
+      onClick={(e) => {
+        if (e.shiftKey) onRange();
+        else onFocus();
+      }}
       onDoubleClick={onOpen}
     >
       <span className="inbox-dot" aria-hidden="true" />
@@ -477,8 +514,11 @@ function InboxRow({
         aria-label={`Select “${item.title}”`}
         checked={checked}
         onMouseDown={(e) => e.preventDefault()}
-        onClick={(e) => e.stopPropagation()}
-        onChange={onCheck}
+        onClick={(e) => {
+          e.stopPropagation();
+          onCheck(e.shiftKey);
+        }}
+        onChange={() => {}}
       />
       <span className={`inbox-icon inbox-icon-${icon.kind}`} aria-hidden="true">
         <SubjectGlyph icon={icon} />

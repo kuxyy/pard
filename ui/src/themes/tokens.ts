@@ -24,6 +24,7 @@ export const COLOR_TOKENS = [
   "bg/selected-rest",
   "text/primary",
   "text/secondary",
+  "text/prose",
   "text/muted",
   "text/faint",
   "text/nav",
@@ -70,7 +71,7 @@ export const ALPHA_TOKENS: ReadonlySet<ColorToken> = new Set(["overlay"]);
  * theme takes its family's, light or dark, so imported and custom themes always have one.
  */
 export const SHADOW_TOKENS = [
-  "shadow/raised", "shadow/tooltip", "shadow/menu", "shadow/dialog", "shadow/on-image", "shadow/vignette", "shadow/ring",
+  "shadow/raised", "shadow/control", "shadow/primary", "shadow/tooltip", "shadow/menu", "shadow/dialog", "shadow/on-image", "shadow/vignette", "shadow/ring",
 ] as const;
 
 export type ShadowToken = (typeof SHADOW_TOKENS)[number];

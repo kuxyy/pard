@@ -18,6 +18,8 @@ flowchart LR
 
 ## Parts
 
+On Linux the app configures WebKitGTK in `src-tauri/src/display.rs`. Its native adapter in `display.c` handles display timing ([ADR-0002](adr/0002-tauri-with-rust-engine.md)). Building it needs the libdrm development headers (`libdrm-dev` on Debian and Ubuntu) alongside WebKitGTK.
+
 | Part | Does | Never does |
 |---|---|---|
 | `crates/engine` | Domain model, SQLite, sync engine, write queue, rate-limit budget, GitHub client behind the `Github` trait | Depend on Tauri, on a window or on the UI |
@@ -58,8 +60,9 @@ crates/engine/src/
   send/        Sender: Mutation -> GitHub call -> settle
   github/      trait Github; real (reqwest, graphql_client) and fake
   pard_projects.rs  pard projects in state.db: rules, order, tombstones
+  saved_views.rs    saved views in state.db: filters, layout, sidebar pinning
   ids.rs       IdGenerator, the only place that creates ids
-  local/       the rest of state.db: preferences, snooze, drafts, themes
+  local/       the rest of state.db: preferences, sidebar layout, snooze, drafts, themes
   project_sync/   the projects file in the user's private repository
   planning_copy/  the one-time copy from a GitHub Project: the only code that knows one
   db/          connection setup, one writer thread per file, migrations
@@ -105,8 +108,9 @@ Full-text search with FTS5 over titles, bodies, comments and documents.
 - `draft` (text being edited for an issue, comment, release or document, with the source `sha`). Each new release draft has its own key from the first letter. When GitHub confirms a send, the text goes, unless more was typed since: that stays, under the release's real id
 - `source` (chosen repositories)
 - `pard_project`, `pard_project_source` and `pard_project_order` ([ADR-0013](adr/0013-pard-projects-group-issues.md)): each project has its own `updated_at`, a deleted one stays with `deleted_at` so a later sync can tell, and the order has its own date
+- `saved_view` (named filter/layout presets per project or All issues, with `pinned` state for the sidebar; deleting a project detaches and unpins its views)
 - `project_sync` (one row while sync is on: the private repository, the file's text, `sha` and `ETag` as last read or written, when the projects last matched it, and the reason it stopped)
-- `preference` (intervals, saved views, active theme, fonts, priority icon style)
+- `preference` (intervals, sidebar layout preferences, active theme, fonts, priority icon style)
 - `theme` (themes created or imported by the user)
 
 ## Sync
