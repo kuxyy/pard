@@ -43,10 +43,10 @@ test("E marks Inbox rows done and X checks one; with Shift or a modifier they do
 });
 
 test("Ctrl+A and Cmd+A select every Inbox row; A alone and Shift+Ctrl+A do not", () => {
-  assert.equal(pressed(press("a", { ctrlKey: true }), "inbox.selectAll"), true);
-  assert.equal(pressed(press("A", { metaKey: true }), "inbox.selectAll"), true);
-  assert.equal(pressed(press("a"), "inbox.selectAll"), false);
-  assert.equal(pressed(press("a", { ctrlKey: true, shiftKey: true }), "inbox.selectAll"), false);
+  assert.equal(pressed(press("a", { ctrlKey: true }), "list.selectAll"), true);
+  assert.equal(pressed(press("A", { metaKey: true }), "list.selectAll"), true);
+  assert.equal(pressed(press("a"), "list.selectAll"), false);
+  assert.equal(pressed(press("a", { ctrlKey: true, shiftKey: true }), "list.selectAll"), false);
 });
 
 test("two shortcuts of one scope never share a chord", () => {

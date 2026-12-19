@@ -6,7 +6,6 @@ import {
   actedOn,
   focusAfter,
   inboxRows,
-  keptSelection,
   openTarget,
   participants,
   reasonLabel,
@@ -257,9 +256,6 @@ test("actions apply to the checked rows in list order, else to the focused row",
   const checked = toggled(toggled(new Set(), "a"), "b");
   assert.deepEqual([...checked].sort(), ["a", "b"]);
   assert.deepEqual([...toggled(checked, "a")], ["b"]);
-  // A checked row that left the list is unchecked; an unchanged selection keeps its identity.
-  assert.deepEqual([...keptSelection(checked, rows.slice(1))], ["b"]);
-  assert.equal(keptSelection(checked, rows), checked);
 });
 
 const prTarget = (number: number): InboxItem["target"] => ({

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { pressed } from "../shortcuts/registry.ts";
+import { usePanelPlacement, usePopoverDismiss } from "./use-popover.ts";
 import { Select } from "./Select.tsx";
 import { usePresence } from "./use-presence.ts";
 import {
@@ -27,6 +28,7 @@ interface Props {
 export function RunFilterMenu({ filters, facets, workflows, onChange }: Props) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
+  const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const present = usePresence(open, panel);
   const count = activeFilterCount(filters);
@@ -35,41 +37,23 @@ export function RunFilterMenu({ filters, facets, workflows, onChange }: Props) {
     setOpen(false);
     if (refocus) button.current?.focus();
   };
+  // A press outside or Esc closes it, and so does tabbing out of the last filter (or back out
+  // of the button).
+  const { rootProps, escape } = usePopoverDismiss({ open, root, close, closeOnBlur: true });
+  usePanelPlacement(open, button, panel);
 
   // Opening moves the focus to the first filter.
   useLayoutEffect(() => {
     if (open) panel.current?.querySelector<HTMLElement>("button.select")?.focus();
   }, [open]);
 
-  // A press outside closes it; the lists of its own selects live in <body> and are inside.
-  useLayoutEffect(() => {
-    if (!open) return;
-    const outside = (e: PointerEvent) => {
-      if (!(e.target instanceof Element)) return;
-      if (button.current?.contains(e.target) || panel.current?.contains(e.target) || e.target.closest(".select-menu")) return;
-      setOpen(false);
-    };
-    window.addEventListener("pointerdown", outside, true);
-    return () => window.removeEventListener("pointerdown", outside, true);
-  }, [open]);
-
+  // A select with its list open takes `Esc` itself and stops it before it gets here.
   const onPanelKey = (e: KeyboardEvent) => {
-    // A select with its list open takes `Esc` itself and stops it before it gets here.
-    if (pressed(e, "menu.close") && !pressed(e, "dialog.next", "dialog.previous")) {
-      e.preventDefault();
-      e.stopPropagation();
-      close(true);
-    }
+    escape(e);
   };
 
   return (
-    <div
-      className="actions-filter-menu"
-      // Tabbing out of the last filter (or back out of the button) leaves it.
-      onBlur={(e) => {
-        if (open && e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
-      }}
-    >
+    <div ref={root} className="actions-filter-menu" {...rootProps}>
       <button
         ref={button}
         type="button"

@@ -466,7 +466,9 @@ export function Releases({ repos, store, focus = null, keysOff, onDialog }: Prop
   // The draft whose text the person is asked to let go of, by id.
   const [discarding, setDiscarding] = useState<string | null>(null);
   const asking = discarding !== null;
-  useEffect(() => {
+  // A layout effect: the app's keys are off in the very commit that shows the question, not a
+  // task later, so a key pressed as soon as the question shows (G I) cannot leave the page.
+  useLayoutEffect(() => {
     onDialog(asking);
     return () => onDialog(false);
   }, [asking, onDialog]);

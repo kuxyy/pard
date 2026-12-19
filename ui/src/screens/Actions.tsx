@@ -21,8 +21,8 @@ import type { ActionsRun, ActionsWorkflow, Store } from "../store/store.ts";
 import { isTyping } from "../shortcuts/go.ts";
 import { Select } from "./Select.tsx";
 import { RunFilterMenu } from "./RunFilterMenu.tsx";
-import { RunBulkPill } from "./RunBulkPill.tsx";
-import { clearSelection, extendSelectionOver, NO_SELECTION, toggleSelection, type SelectionState } from "./selection.ts";
+import { BulkAction, BulkPill } from "./BulkPill.tsx";
+import { useSelection } from "./use-selection.ts";
 import { placeBox } from "./select-menu.ts";
 import { usePresence } from "./use-presence.ts";
 import { EmptyState } from "./EmptyState.tsx";
@@ -57,7 +57,6 @@ import {
   type RunFocus,
 } from "./actions.ts";
 import { Tooltip } from "./Tooltip.tsx";
-import "./IssueList.css";
 import "./Actions.css";
 import { useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
@@ -91,9 +90,9 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
   const [openRunKey, setOpenRunKey] = useState<string | null>(null);
   const [dispatching, setDispatching] = useState<ActionsWorkflow | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  // The checked runs (docs/prd.md › Actions), and what the last bulk command did.
-  const [selection, setSelection] = useState<SelectionState>(NO_SELECTION);
+  // What the last bulk command did, and whether one is still in flight.
   const [bulkNote, setBulkNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   // An Inbox alert's run: its repository, no filters, the run open at the alert's attempt.
   const [focusSeen, setFocusSeen] = useState<RunFocus | null>(null);
   if (focus !== null && focus !== focusSeen) {
@@ -126,11 +125,22 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
   const now = useNow(repoRuns.some((r) => isRunActive(r.status)) || (openRun !== null && isRunActive(openRun.status)));
 
   const runKeys = useMemo(() => runs.map(runKey), [runs]);
-  // Only the runs the list shows count: a filter or a sync that hides one drops it from the selection.
-  const selectedRuns = useMemo(() => runs.filter((r) => selection.keys.has(runKey(r))), [runs, selection.keys]);
-  const select = (next: (prev: SelectionState) => SelectionState) => {
+  // The checked runs (docs/prd.md › Actions). Only the runs the list shows count: a filter or a
+  // sync that hides one drops it from the selection.
+  const selection = useSelection(runKeys);
+  const selectedRuns = useMemo(() => runs.filter((r) => selection.state.keys.has(runKey(r))), [runs, selection.state.keys]);
+  const checkAll = () => {
     setBulkNote(null);
-    setSelection(next);
+    selection.selectAll(runKeys[runIndex] ?? null);
+  };
+  const checkRun = (key: string, range: boolean) => {
+    setBulkNote(null);
+    if (range) selection.extend(key, runKeys[runIndex] ?? null);
+    else selection.toggle(key);
+  };
+  const uncheckAll = () => {
+    setBulkNote(null);
+    selection.clear();
   };
 
   const dispatchable = workflows.filter((w) => w.dispatchable);
@@ -147,10 +157,15 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
     command().catch((e: unknown) => setProblem(problemText(e)));
   };
 
-  /** Applies `command` to the selected runs it fits, leaves the rest alone and says how many. */
+  /**
+   * Applies `command` to the selected runs it fits, leaves the rest alone and, once every write
+   * has answered, says how many went through, how many failed (and why) and how many it skipped.
+   * The runs that failed stay checked; none can be sent twice while the batch is in flight.
+   */
   const bulk = (command: BulkRunCommand) => {
+    if (busy) return;
     const { eligible, skipped } = bulkRunPlan(selectedRuns, command);
-    const verb = command === "cancel" ? "Cancelled" : "Re-ran failed jobs of";
+    const done = command === "cancel" ? "Cancelled" : "Re-ran failed jobs of";
     const none = command === "cancel" ? "No selected run is in progress." : "No selected run has failed jobs.";
     const count = (n: number) => (n === 1 ? "1 run" : `${n} runs`);
     setProblem(null);
@@ -162,12 +177,31 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
       command === "cancel"
         ? commands.actionsCancelWorkflowRun(r.repo, r.id, r.attempt)
         : commands.actionsRerunWorkflowRun(r.repo, r.id, r.attempt, true);
-    Promise.allSettled(eligible.map(send)).then((results) => {
-      const failed = results.flatMap((r) => (r.status === "rejected" ? [problemText(r.reason)] : []));
-      if (failed.length > 0) setProblem(failed[0] ?? null);
+    setBulkNote(null);
+    setBusy(true);
+    void Promise.allSettled(eligible.map(send)).then((results) => {
+      const sent: string[] = [];
+      const failed: string[] = [];
+      const reasons: string[] = [];
+      results.forEach((result, i) => {
+        const run = eligible[i];
+        if (result.status === "fulfilled" && run !== undefined) sent.push(runKey(run));
+        else if (result.status === "rejected") {
+          reasons.push(problemText(result.reason));
+          if (run !== undefined) failed.push(runKey(run));
+        }
+      });
+      selection.retain(failed);
+      setBusy(false);
+      const skippedText = skipped > 0 ? ` Skipped ${count(skipped)}: ${command === "cancel" ? "not in progress" : "no failed jobs"}.` : "";
+      if (reasons.length === 0) {
+        setBulkNote(`${done} ${count(sent.length)}.${skippedText}`);
+        return;
+      }
+      const lead = sent.length === 0 ? "Nothing sent." : `${done} ${sent.length} of ${count(eligible.length)}.`;
+      const why = (reasons[0] ?? "").trim().replace(/[.!]?$/, ".");
+      setBulkNote(`${lead} ${reasons.length} failed: ${why}${skippedText}`);
     });
-    setBulkNote(`${verb} ${count(eligible.length)}.${skipped > 0 ? ` Skipped ${count(skipped)}: ${command === "cancel" ? "not in progress" : "no failed jobs"}.` : ""}`);
-    setSelection(clearSelection());
   };
 
   const onListKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -181,17 +215,18 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
       const target = runKeys[next];
       if (target !== undefined) {
         setRunIndex(next);
-        select((prev) => extendSelectionOver(prev, runKeys, runKeys[runIndex] ?? null, target));
+        setBulkNote(null);
+        selection.extend(target, runKeys[runIndex] ?? null);
       }
     } else if (pressed(event, "list.toggleSelect")) {
       const current = runKeys[runIndex];
       if (current !== undefined) {
         event.preventDefault();
-        select((prev) => toggleSelection(prev, current));
+        checkRun(current, false);
       }
-    } else if (pressed(event, "actions.selectAll")) {
+    } else if (pressed(event, "list.selectAll")) {
       event.preventDefault();
-      if (runKeys.length > 0) select(() => ({ keys: new Set(runKeys), anchor: runKeys[runIndex] ?? null, rangeBase: new Set(runKeys) }));
+      if (runKeys.length > 0) checkAll();
     } else if (pressed(event, "actions.rerunFailed", "actions.cancel")) {
       if (selectedRuns.length > 0) {
         event.preventDefault();
@@ -199,7 +234,7 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
       }
     } else if (pressed(event, "list.clearSelection") && selectedRuns.length > 0) {
       event.preventDefault();
-      select(clearSelection);
+      uncheckAll();
     } else if (pressed(event, "row.down")) {
       event.preventDefault();
       setRunIndex((i) => moveIndex(i, 1, runs.length));
@@ -230,7 +265,7 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
       : selectedRuns.length > 0
         ? [
             hint("range", "list.selectDown", "list.selectUp"),
-            hint("select all", "actions.selectAll"),
+            hint("select all", "list.selectAll"),
             hint("re-run failed", "actions.rerunFailed"),
             hint("cancel", "actions.cancel"),
             hint("clear", "list.clearSelection"),
@@ -280,7 +315,7 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
                 setRepo(value || null);
                 setFilters(NO_RUN_FILTERS);
                 setRunIndex(0);
-                select(clearSelection);
+                uncheckAll();
               }}
               options={sources.repos.map((r) => ({ value: r, label: r }))}
             />
@@ -346,16 +381,17 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
                   store={store}
                   now={now}
                   active={index === runIndex}
-                  checked={selection.keys.has(runKey(run))}
+                  checked={selection.has(runKey(run))}
                   selecting={selectedRuns.length > 0}
-                  onToggle={(range) =>
-                    select((prev) =>
-                      range ? extendSelectionOver(prev, runKeys, runKeys[runIndex] ?? null, runKey(run)) : toggleSelection(prev, runKey(run)),
-                    )
-                  }
+                  onToggle={(range) => {
+                    checkRun(runKey(run), range);
+                    // Shift holds the mouse-down's focus move back: the keys stay with the list.
+                    if (range) runList.current?.focus();
+                  }}
                   onRange={() => {
                     setRunIndex(index);
-                    select((prev) => extendSelectionOver(prev, runKeys, runKeys[runIndex] ?? null, runKey(run)));
+                    checkRun(runKey(run), true);
+                    runList.current?.focus();
                   }}
                   onOpen={() => {
                     setRunIndex(index);
@@ -366,26 +402,44 @@ export function Actions({ sources, store, lastSync, focus = null, keysOff, onBac
               ))}
             </ul>
           )}
-          <RunBulkPill
+          <BulkPill
             count={selectedRuns.length}
-            all={selectedRuns.length === runs.length}
-            onSelectAll={() => {
-              select(() => ({ keys: new Set(runKeys), anchor: runKeys[runIndex] ?? null, rangeBase: new Set(runKeys) }));
-              runList.current?.focus();
-            }}
-            onRerunFailed={() => {
-              bulk("rerun-failed");
-              runList.current?.focus();
-            }}
-            onCancel={() => {
-              bulk("cancel");
-              runList.current?.focus();
-            }}
+            busy={busy}
             onClear={() => {
-              select(clearSelection);
+              uncheckAll();
               runList.current?.focus();
             }}
-          />
+          >
+            {selectedRuns.length < runs.length && (
+              <BulkAction
+                label="Select all"
+                shortcut="list.selectAll"
+                disabled={busy}
+                onClick={() => {
+                  checkAll();
+                  runList.current?.focus();
+                }}
+              />
+            )}
+            <BulkAction
+              label="Re-run failed jobs"
+              shortcut="actions.rerunFailed"
+              disabled={busy}
+              onClick={() => {
+                bulk("rerun-failed");
+                runList.current?.focus();
+              }}
+            />
+            <BulkAction
+              label="Cancel run"
+              shortcut="actions.cancel"
+              disabled={busy}
+              onClick={() => {
+                bulk("cancel");
+                runList.current?.focus();
+              }}
+            />
+          </BulkPill>
         </div>
       </div>
     </section>

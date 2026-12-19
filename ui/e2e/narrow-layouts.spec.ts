@@ -116,3 +116,26 @@ test("All issues and a project page draw the same view switcher", async ({ page 
   expect(sw.y).toBeLessThan(filters.y + filters.height);
   await shot(page, "narrow-project.png", { x: 0, y: 0, width: 950, height: 200 });
 });
+
+test("the view switch changes the view: Board then List, on All issues and on a project page", async ({ page }) => {
+  await start(page);
+  const switcher = page.getByRole("group", { name: "View" });
+  const pressed = (name: string) => switcher.getByRole("button", { name, exact: true });
+  const flip = async (title: string) => {
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
+    await expect(page.getByRole("listbox", { name: "Issues", exact: true })).toBeVisible();
+    await expect(pressed("List")).toHaveAttribute("aria-pressed", "true");
+    await pressed("Board").click();
+    await expect(page.getByRole("listbox", { name: "Issues board" })).toBeVisible();
+    await expect(page.getByRole("listbox", { name: "Issues", exact: true })).toHaveCount(0);
+    await expect(pressed("Board")).toHaveAttribute("aria-pressed", "true");
+    await expect(pressed("List")).toHaveAttribute("aria-pressed", "false");
+    await pressed("List").click();
+    await expect(page.getByRole("listbox", { name: "Issues", exact: true })).toBeVisible();
+    await expect(page.getByRole("listbox", { name: "Issues board" })).toHaveCount(0);
+    await expect(pressed("List")).toHaveAttribute("aria-pressed", "true");
+  };
+  await flip("All issues");
+  await page.locator(".sidebar").getByText("Backend", { exact: true }).click();
+  await flip("Backend");
+});

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, AVATAR, calls, EMPTY_SNAPSHOT, failure, inboxView, issueView, mockIpc, snap, tokenRgb } from "./tauri-mock.ts";
+import { answer, AVATAR, byArg, calls, EMPTY_SNAPSHOT, failure, inboxView, issueView, mockIpc, snap, tokenRgb } from "./tauri-mock.ts";
 import { expectHint } from "./tooltip.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
@@ -663,4 +663,40 @@ test("a refused done brings the row back and says why", async ({ page }) => {
   await expect.poll(() => keys(page)).toContain("202");
   await expect(page.locator('.inbox-row[data-key="202"] .inbox-note')).toHaveText("Not marked done: Not Found");
   expect((await calls(page, "fetch")).map((c) => c.args)).toContainEqual({ entity: "Inbox", ids: ["202"] });
+});
+
+test("a bulk Done where one of four writes is refused brings only that row back, with the reason", async ({ page }) => {
+  await openInbox(page);
+  await answer(page, "mark_inbox_done", byArg("key", { "202": failure("GitHub refused the done") }, true));
+  await answer(page, "fetch", {
+    ...EMPTY_SNAPSHOT,
+    inbox: [{ ...ROWS[2], write: { state: "DoneRejected", reason: "Not Found" } }],
+  });
+  await page.keyboard.press("Control+a");
+  await expect(page.locator(".inbox-row.checked")).toHaveCount(4);
+  await page.keyboard.press("e");
+  await expect(page.getByRole("status").filter({ hasText: "GitHub refused the done" })).toBeVisible();
+  // The three that went through stay gone; the refused one is back, unchecked, with its note.
+  await expect.poll(() => keys(page)).toEqual(["202"]);
+  await expect(page.locator(".inbox-row.checked")).toHaveCount(0);
+  await expect(page.locator('.inbox-row[data-key="202"] .inbox-note')).toHaveText("Not marked done: Not Found");
+  expect(await calls(page, "mark_inbox_done")).toHaveLength(4);
+  expect((await calls(page, "fetch")).map((c) => c.args)).toContainEqual({ entity: "Inbox", ids: ["202"] });
+});
+
+test("rows checked in one view are unchecked when the view changes to one that does not show them", async ({ page }) => {
+  const muted = { ...ROWS[3], visibility: { kind: "Muted" } };
+  await openInbox(page, [ROWS[0], ROWS[1], ROWS[2], muted]);
+  const bar = page.getByRole("toolbar", { name: "Checked rows" });
+  await page.keyboard.press("Control+a");
+  await expect(bar.getByText("3 selected")).toBeVisible();
+  await page.keyboard.press("Shift+H");
+  const hidden = page.getByRole("listbox", { name: "Hidden Inbox items" });
+  await expect(hidden.getByRole("option")).toHaveCount(1);
+  await expect(bar).toBeHidden();
+  // Back in the list, none of them is checked again.
+  await page.keyboard.press("Shift+H");
+  await expect(inbox(page).getByRole("option")).toHaveCount(3);
+  await expect(page.locator(".inbox-row.checked")).toHaveCount(0);
+  await expect(bar).toBeHidden();
 });

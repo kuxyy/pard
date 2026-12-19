@@ -18,7 +18,6 @@ import { FieldNote, type Anchor } from "./FieldMenu.tsx";
 import {
   actedOn,
   focusAfter,
-  keptSelection,
   openTarget,
   participants,
   reasonLabel,
@@ -38,7 +37,8 @@ import {
   type SubjectIcon,
 } from "./inbox.ts";
 import { verboseRelativeTime } from "./relative-time.ts";
-import { clearSelection, extendSelectionOver, NO_SELECTION, selectAll, toggleSelection, type SelectionState } from "./selection.ts";
+import { useSelection } from "./use-selection.ts";
+import { isTyping } from "../shortcuts/go.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
@@ -87,16 +87,13 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
   // row takes the focus, then the previous one.
   const [focused, setFocused] = useState<string | null>(null);
   // The checked rows, for bulk Done and Mark read; a row that leaves the list is unchecked.
-  // Its Shift anchor and range base are the issue list's (`selection.ts`).
-  const [selection, setSelection] = useState<SelectionState>(NO_SELECTION);
-  const selected = selection.keys;
+  // The model is the issue list's (`use-selection.ts`).
+  const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
+  const selection = useSelection(rowKeys);
+  const selected = selection.state.keys;
   const [lastRows, setLastRows] = useState(rows);
   if (lastRows !== rows) {
     setLastRows(rows);
-    const kept = keptSelection(selected, rows);
-    if (kept !== selected) {
-      setSelection({ keys: kept, anchor: selection.anchor, rangeBase: keptSelection(selection.rangeBase, rows) });
-    }
     if (focused !== null && !rows.some((r) => r.key === focused)) {
       const kept = new Set(rows.map((r) => r.key));
       const leaving = new Set(lastRows.filter((r) => !kept.has(r.key)).map((r) => r.key));
@@ -151,7 +148,7 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
     const engineHasIt = edit((s) => withDone(s, keys));
     const current = item?.key ?? null;
     if (current !== null) setFocused(leaving.has(current) ? focusAfter(rows, current, leaving) : current);
-    setSelection(clearSelection());
+    selection.clear();
     void Promise.allSettled(done.map((row) => commands.markInboxDone(row.key, row.revision))).then((answers) => {
       engineHasIt();
       const again = keys.filter((_, i) => answers[i]?.status !== "fulfilled" || answers[i].value === false);
@@ -160,11 +157,10 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
       if (refused !== undefined) say(problemText(refused.reason), null);
     });
   };
-  const toggleChecked = (key: string) => setSelection((current) => toggleSelection(current, key));
+  const toggleChecked = selection.toggle;
   // Shift+click or Shift+J/K: the range from the anchor (else the focused row) to `key`.
-  const extendTo = (key: string, from: string | null) =>
-    setSelection((current) => extendSelectionOver(current, rows.map((row) => row.key), from, key));
-  const checkAll = () => setSelection(selectAll(rows.map((row) => row.key), item?.key ?? null));
+  const extendTo = (key: string, from: string | null) => selection.extend(key, from);
+  const checkAll = () => selection.selectAll(item?.key ?? null);
   const allChecked = rows.length > 0 && rows.every((row) => selected.has(row.key));
 
   // Snooze, mute and their undo change every row of the state key; the rows that leave the
@@ -248,7 +244,7 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
     let handled = true;
     if (pressed(e, "list.selectDown")) extend(index + 1);
     else if (pressed(e, "list.selectUp")) extend(index - 1);
-    else if (pressed(e, "inbox.selectAll")) checkAll();
+    else if (pressed(e, "list.selectAll") && !isTyping(e.target)) checkAll();
     else if (pressed(e, "row.down")) move(index + 1);
     else if (pressed(e, "row.up")) move(index - 1);
     else if (pressed(e, "row.first")) move(0);
@@ -258,7 +254,7 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
     else if (pressed(e, "row.back")) {
       // The first Esc only closes a note (it closes on any key), then it clears the checks.
       if (note !== null) return;
-      if (selected.size > 0) setSelection(clearSelection());
+      if (selected.size > 0) selection.clear();
       else onBack();
     }
     else if (pressed(e, "inbox.done")) markDone(actedOn(rows, selected, item));
@@ -279,7 +275,7 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
 
   useHints("page", [
     hint("select", "inbox.toggleSelect", "list.selectDown", "list.selectUp"),
-    hint("select all", "inbox.selectAll"),
+    hint("select all", "list.selectAll"),
     hint("done", "inbox.done"),
     hint("read", "inbox.read"),
     hint("snooze", "inbox.snooze"),
@@ -290,7 +286,7 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
   return (
     <div className="page main inbox-screen">
       <header className="bar inbox-bar">
-        <Tooltip label="Select all" keys={chips("inbox.selectAll")}>
+        <Tooltip label="Select all" keys={chips("list.selectAll")}>
           {(trigger) => (
             <label className="inbox-select-all" {...trigger}>
               <input
@@ -298,11 +294,11 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
                 className="checkbox"
                 checked={allChecked}
                 disabled={rows.length === 0}
-                aria-keyshortcuts={ariaKeys("inbox.selectAll")}
+                aria-keyshortcuts={ariaKeys("list.selectAll")}
                 ref={(box) => {
                   if (box !== null) box.indeterminate = selected.size > 0 && !allChecked;
                 }}
-                onChange={() => (allChecked ? setSelection(clearSelection()) : checkAll())}
+                onChange={() => (allChecked ? selection.clear() : checkAll())}
               />
               <span>Select all</span>
             </label>
@@ -338,7 +334,7 @@ export function Inbox({ store, onOpenIssue, onOpenRelease, onOpenPr, onOpenRun, 
             </Tooltip>
             <Tooltip label="Clear" keys={chips("row.back")}>
               {(trigger) => (
-                <button type="button" className="button tertiary" onClick={() => setSelection(clearSelection())} {...trigger}>
+                <button type="button" className="button tertiary" onClick={() => selection.clear()} {...trigger}>
                   Clear
                 </button>
               )}

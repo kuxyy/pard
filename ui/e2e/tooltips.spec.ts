@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { EMPTY_SNAPSHOT, inboxView, mockIpc, todoView, PARD_PLANNING } from "./tauri-mock.ts";
 import { settled } from "./motion.ts";
-import { rgb } from "./themes.ts";
+import { rgb, THEMES } from "./themes.ts";
 
 // Tooltips (docs/design.md › Tooltip): a button shows its shortcut only there, and a cut-off row
 // title reads in full on hover.
@@ -11,8 +11,9 @@ const LONG =
   "Investigate why the background sync loop keeps re-reading every Project item after a confirmed write, " +
   "on every repository the Reader has been given, and stop it without losing the items it has not seen yet";
 
-async function start(page: Page) {
+async function start(page: Page, theme = "Pard Dark") {
   await mockIpc(page, {
+    appearance: { theme, ui_font: null, mono_font: null, themes: [] },
     app_info: APP_INFO,
     auth_state: true,
     sources: { repos: ["kuxyy/pard"] },
@@ -159,55 +160,59 @@ test("a tooltip is a small surface with outlined keys in the UI font", async ({ 
   await expect(key).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 });
 
-test("a key chip is quieter than its label, and a footer's hints are as quiet as their chips", async ({ page }) => {
-  await start(page);
-  const muted = rgb(
-    await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--text-muted").trim()),
-  );
-  const color = (target: Locator) => target.evaluate((element) => getComputedStyle(element).color);
-  const quieter = async (chip: Locator, label: Locator) => {
-    await expect(chip).toHaveCSS("color", muted);
-    expect(await color(label)).not.toBe(muted);
-  };
-  // A footer's line of hints (the hint bar, the palette and Appearance footers) stays in the
-  // background: its words are as quiet as its chips.
-  const asQuiet = async (chip: Locator, label: Locator) => {
-    await expect(chip).toHaveCSS("color", muted);
-    await expect(label).toHaveCSS("color", muted);
-  };
+for (const theme of ["Pard Dark", "Pard Light"]) {
+  test(`${theme}: a key chip is quieter than its label, and a footer's hints are as quiet as their chips`, async ({ page }) => {
+    await start(page, theme);
+    const muted = rgb(
+      await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--text-muted").trim()),
+    );
+    // The theme really is the one asked for, not the default.
+    expect(muted).toBe(rgb(THEMES.find((t) => t.name === theme)?.colors["text/muted"] ?? ""));
+    const color = (target: Locator) => target.evaluate((element) => getComputedStyle(element).color);
+    const quieter = async (chip: Locator, label: Locator) => {
+      await expect(chip).toHaveCSS("color", muted);
+      expect(await color(label)).not.toBe(muted);
+    };
+    // A footer's line of hints (the hint bar, the palette and Appearance footers) stays in the
+    // background: its words are as quiet as its chips.
+    const asQuiet = async (chip: Locator, label: Locator) => {
+      await expect(chip).toHaveCSS("color", muted);
+      await expect(label).toHaveCSS("color", muted);
+    };
 
-  await sidebar(page, "Inbox").hover();
-  const tooltip = page.getByRole("tooltip");
-  await quieter(tooltip.locator("kbd.key").first(), tooltip.locator(".tooltip-line > span").first());
-  await settled(tooltip);
-  await shot(page, "key-chips-tooltip");
-  await page.mouse.move(600, 400);
+    await sidebar(page, "Inbox").hover();
+    const tooltip = page.getByRole("tooltip");
+    await quieter(tooltip.locator("kbd.key").first(), tooltip.locator(".tooltip-line > span").first());
+    await settled(tooltip);
+    await shot(page, "key-chips-tooltip");
+    await page.mouse.move(600, 400);
 
-  const hint = page.locator(".hint-bar .hint").first();
-  await asQuiet(hint.locator("kbd.key").first(), hint);
-  await shot(page, "key-chips-hint-bar");
+    const hint = page.locator(".hint-bar .hint").first();
+    await asQuiet(hint.locator("kbd.key").first(), hint);
+    await shot(page, "key-chips-hint-bar");
 
-  await row(page, 0).click({ button: "right" });
-  const item = page.locator(".context-menu-item").filter({ has: page.locator("kbd.key") }).first();
-  await quieter(item.locator("kbd.key").first(), item.locator(".context-menu-label"));
-  await page.mouse.move(0, 0);
-  await expect(tooltip).toHaveCount(0);
-  await settled(page.locator(".context-menu-list"));
-  await shot(page, "key-chips-context-menu");
-  await page.keyboard.press("Escape");
+    await row(page, 0).click({ button: "right" });
+    const item = page.locator(".context-menu-item").filter({ has: page.locator("kbd.key") }).first();
+    await quieter(item.locator("kbd.key").first(), item.locator(".context-menu-label"));
+    await page.mouse.move(0, 0);
+    await expect(tooltip).toHaveCount(0);
+    await settled(page.locator(".context-menu-list"));
+    await shot(page, "key-chips-context-menu");
+    await page.keyboard.press("Escape");
 
-  await page.keyboard.press("Control+k");
-  const option = page.locator(".palette-option").filter({ has: page.locator("kbd.key") }).first();
-  await quieter(option.locator("kbd.key").first(), option.locator(".palette-option-label"));
-  const footer = page.locator(".palette-footer-hint").first();
-  await asQuiet(footer.locator("kbd.key").first(), footer);
-  await settled(page.locator(".palette"));
-  await shot(page, "key-chips-command-palette");
+    await page.keyboard.press("Control+k");
+    const option = page.locator(".palette-option").filter({ has: page.locator("kbd.key") }).first();
+    await quieter(option.locator("kbd.key").first(), option.locator(".palette-option-label"));
+    const footer = page.locator(".palette-footer-hint").first();
+    await asQuiet(footer.locator("kbd.key").first(), footer);
+    await settled(page.locator(".palette"));
+    await shot(page, "key-chips-command-palette");
 
-  await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Appearance", exact: true }).click();
-  const dialogHint = page.locator(".appearance-footer-hint").first();
-  await asQuiet(dialogHint.locator("kbd.key").first(), dialogHint);
-  await settled(page.getByRole("dialog", { name: "Appearance", exact: true }));
-  await shot(page, "key-chips-appearance");
-});
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Appearance", exact: true }).click();
+    const dialogHint = page.locator(".appearance-footer-hint").first();
+    await asQuiet(dialogHint.locator("kbd.key").first(), dialogHint);
+    await settled(page.getByRole("dialog", { name: "Appearance", exact: true }));
+    await shot(page, "key-chips-appearance");
+  });
+}

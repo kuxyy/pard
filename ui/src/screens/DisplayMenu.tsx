@@ -4,6 +4,7 @@ import type { PriorityIconsView } from "../ipc/bindings.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { pressed } from "../shortcuts/registry.ts";
 import { usePresence } from "./use-presence.ts";
+import { usePopoverDismiss } from "./use-popover.ts";
 
 interface Props {
   priorityIcons: PriorityIconsView;
@@ -24,6 +25,7 @@ export function DisplayMenu({ priorityIcons, onPriorityIcons }: Props) {
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState(0);
   const button = useRef<HTMLButtonElement>(null);
+  const root = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const present = usePresence(open, menu);
 
@@ -45,16 +47,12 @@ export function DisplayMenu({ priorityIcons, onPriorityIcons }: Props) {
     menu.current?.querySelectorAll<HTMLElement>("[role=menuitemradio]")[at]?.focus();
   }, [open, at]);
 
-  // A click anywhere else closes it.
-  useLayoutEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      const root = menu.current?.parentElement;
-      if (root && e.target instanceof Node && !root.contains(e.target)) setOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
-  }, [open]);
+  // A click anywhere else closes it; `Esc` closes it and gives the focus back.
+  const { escape } = usePopoverDismiss({
+    open,
+    root,
+    close: (refocus) => (refocus ? close() : setOpen(false)),
+  });
 
   const onMenuKey = (e: KeyboardEvent) => {
     e.stopPropagation();
@@ -66,14 +64,13 @@ export function DisplayMenu({ priorityIcons, onPriorityIcons }: Props) {
       e.preventDefault();
       const style = STYLES[at];
       if (style) pick(style.value);
-    } else if (pressed(e, "menu.close")) {
-      e.preventDefault();
-      close();
+    } else {
+      escape(e);
     }
   };
 
   return (
-    <div className="display">
+    <div ref={root} className="display">
       <button
         ref={button}
         type="button"
