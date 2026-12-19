@@ -19,7 +19,10 @@ kbd.key {
   line-height: var(--type-meta-line);
 }
 
-/* The footer's hint bar (docs/design.md › Hint bar): one line under the page's card, cut when narrow. */
+/*
+ * The footer's hint bar (docs/design.md › Hint bar): one line under the page's card, cut when narrow.
+ * Its words are as quiet as the key chips (2026-12-18, owner): the footer stays in the background.
+ */
 .hint-bar {
   display: flex;
   flex: none;
@@ -28,7 +31,7 @@ kbd.key {
   height: var(--size-hint-bar);
   padding: 0 32px;
   overflow: hidden;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-size: var(--type-meta-size);
   white-space: nowrap;
 }

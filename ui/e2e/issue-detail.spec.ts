@@ -175,11 +175,11 @@ test("Enter opens the detail with the Markdown rendered and the fields on the si
   await expect(side).toContainText("Milestonev1Dec 10 · overdue");
   await expect(side.getByLabel("Sub-issues")).toContainText("pard#2Write the list docs");
   await expect(side.getByLabel("Sub-issues")).toContainText("Not in the chosen sources");
-  // Text people read is never in text/muted (below AA): the key hint and the notes.
+  // The notes read in text/secondary; the hint bar stays as quiet as its key chips.
   const secondary = await tokenRgb(page, "--text-secondary");
   await expect(side.getByText("Not in the chosen sources")).toHaveCSS("color", secondary);
   const hints = page.locator(".hint-bar");
-  await expect(hints).toHaveCSS("color", secondary);
+  await expect(hints).toHaveCSS("color", await tokenRgb(page, "--text-muted"));
   await expect(hints.locator(".hint")).toHaveText(["E edit", "JK next, previous", "R comment", "Esc back"]);
   await expect(side.getByLabel("Blocked by")).toContainText("pard#3Sync status bar");
   // Issue numbers are ids in the UI font: monospace is for code and git only.
