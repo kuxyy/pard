@@ -1,13 +1,17 @@
 import { expect, test, type Page } from "@playwright/test";
 import { EMPTY_SNAPSHOT, issueView, mockIpc, pardProjectView } from "./tauri-mock.ts";
 
+/** Review pictures only with `E2E_SCREENSHOTS=1`, kept in the test's own output folder. */
+async function shot(page: Page, name: string, clip?: { x: number; y: number; width: number; height: number }) {
+  if (process.env.E2E_SCREENSHOTS === "1") await page.screenshot({ path: test.info().outputPath(name), clip });
+}
+
 // The owner's half-screen window (950x1042): the pull request list takes the whole page while no
 // pull request is open, and the All issues toolbar keeps its List/Board switch beside the
 // repositories menu, the same switch the project pages draw (docs/design.md › Narrow windows).
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
 const REPOS = ["acme/api", "acme/web"];
-const SHOTS = "/tmp/claude-1000/s/938369320883/scratchpad/shots";
 
 test.use({ viewport: { width: 950, height: 1042 } });
 
@@ -85,17 +89,17 @@ test("the pull request list takes the whole page while none is open", async ({ p
   const screen = await box(page.locator(".pr-screen"));
   const rows = await box(list);
   expect(rows.width).toBeGreaterThan(screen.width - 2);
-  await page.screenshot({ path: `${SHOTS}/narrow-pull-requests.png` });
+  await shot(page, "narrow-pull-requests.png");
 });
 
 test("the List/Board switch sits beside the repositories menu on one line", async ({ page }) => {
   await start(page);
   const repos = await box(page.getByRole("combobox", { name: "Filter by repository" }));
   const sw = await box(page.getByRole("group", { name: "View" }));
-  await page.screenshot({ path: `${SHOTS}/narrow-all-issues.png`, clip: { x: 0, y: 0, width: 950, height: 200 } });
+  await shot(page, "narrow-all-issues.png", { x: 0, y: 0, width: 950, height: 200 });
   expect(Math.abs(sw.y + sw.height / 2 - (repos.y + repos.height / 2))).toBeLessThan(4);
   expect(sw.x).toBeGreaterThan(repos.x + repos.width - 1);
-  await page.screenshot({ path: `${SHOTS}/narrow-all-issues.png`, clip: { x: 0, y: 0, width: 950, height: 200 } });
+  await shot(page, "narrow-all-issues.png", { x: 0, y: 0, width: 950, height: 200 });
 });
 
 test("All issues and a project page draw the same view switcher", async ({ page }) => {
@@ -110,5 +114,5 @@ test("All issues and a project page draw the same view switcher", async ({ page 
   const sw = await box(switcher);
   const filters = await box(page.locator(".filters"));
   expect(sw.y).toBeLessThan(filters.y + filters.height);
-  await page.screenshot({ path: `${SHOTS}/narrow-project.png`, clip: { x: 0, y: 0, width: 950, height: 200 } });
+  await shot(page, "narrow-project.png", { x: 0, y: 0, width: 950, height: 200 });
 });

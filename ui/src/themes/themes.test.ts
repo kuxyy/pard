@@ -144,6 +144,28 @@ for (const theme of BUILT_IN_THEMES) {
   });
 }
 
+// A theme saved before text/prose existed gets it by derivation, and the derived value reads at
+// AA on every surface rich text sits on, even where the plain mix would not.
+for (const theme of BUILT_IN_THEMES) {
+  test(`${theme.name} derives a readable text/prose when it has none`, () => {
+    const { "text/prose": _, ...older } = theme.colors;
+    const { colors, derived } = deriveMissingTokens(older, theme.kind);
+    assert.ok(derived.has("text/prose"));
+    for (const bg of PROSE_BACKGROUNDS) {
+      const ratio = contrast(colors["text/prose"] ?? "", colors[bg] ?? "");
+      assert.ok(ratio >= 4.5, `${theme.name}: derived text/prose on ${bg} is ${ratio.toFixed(2)}:1`);
+    }
+  });
+}
+
+test("a derived text/prose moves to AA where the plain mix would fall short", () => {
+  // Secondary and muted that both fail on this panel: the halfway mix fails too, the derived value must not.
+  const colors = { ...(BUILT_IN_THEMES[0] as ThemeFile).colors, "text/secondary": "#3A3A3C", "text/muted": "#2A2A2C" };
+  delete (colors as Record<string, string>)["text/prose"];
+  const { colors: derived } = deriveMissingTokens(colors, "dark");
+  for (const bg of PROSE_BACKGROUNDS) assert.ok(contrast(derived["text/prose"] ?? "", derived[bg] ?? "") >= 4.5, bg);
+});
+
 /** The tokens derive.ts adds are written into the hand-made files by its rule, not by taste. */
 for (const theme of BUILT_IN_THEMES.filter((t) => !t.name.startsWith("Pard "))) {
   test(`${theme.name} holds the derived values of the newer tokens`, () => {
