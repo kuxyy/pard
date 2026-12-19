@@ -517,4 +517,98 @@ test.describe("Linux WebKit wheel motion", () => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     expect(await wheel(45.9)).toBe(true);
   });
+
+  async function openIssue(page: Page) {
+    const issue = PAGES.find((p) => p.name === "issue");
+    if (!issue) throw new Error("Missing issue fixture");
+    const time = new Date("2026-12-18T12:00:00Z");
+    await page.clock.install({ time });
+    await issue.open(page);
+    const pane = page.locator(issue.scroller);
+    await page.evaluate(() => document.fonts.ready);
+    await expect(pane.locator(".markdown p").first()).toBeVisible();
+    await page.clock.pauseAt(new Date(time.getTime() + 60000));
+    return {
+      pane,
+      wheel: (deltaY: number) => pane.evaluate((el, deltaY) => {
+        const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY });
+        Object.defineProperty(event, "wheelDeltaY", { value: Math.round(-deltaY * 120 / 102) });
+        return el.dispatchEvent(event);
+      }, deltaY),
+      top: () => pane.evaluate((el) => el.scrollTop),
+    };
+  }
+
+  test("a negative delta scrolls up by the same distance", async ({ page }) => {
+    const { pane, wheel, top } = await openIssue(page);
+    await pane.evaluate((el) => { el.scrollTop = 200; });
+    expect(await wheel(-45.9)).toBe(false);
+    await page.clock.runFor(400);
+    expect(await top()).toBe(164);
+  });
+
+  test("a pointer press stops the animation where it is", async ({ page }) => {
+    const { pane, wheel, top } = await openIssue(page);
+    await pane.evaluate((el) => { el.scrollTop = 0; });
+    expect(await wheel(45.9)).toBe(false);
+    await page.clock.runFor(80);
+    const stopped = await top();
+    expect(stopped).toBeGreaterThan(0);
+    await pane.evaluate((el) => el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
+    await page.clock.runFor(400);
+    expect(await top()).toBe(stopped);
+  });
+
+  test("a key press stops the animation where it is", async ({ page }) => {
+    const { pane, wheel, top } = await openIssue(page);
+    await pane.evaluate((el) => { el.scrollTop = 0; });
+    expect(await wheel(45.9)).toBe(false);
+    await page.clock.runFor(80);
+    const stopped = await top();
+    expect(stopped).toBeGreaterThan(0);
+    await pane.evaluate((el) => el.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true })));
+    await page.clock.runFor(400);
+    expect(await top()).toBe(stopped);
+  });
+
+  test("at the scroll edge the wheel stays native so an outer scroller can take it", async ({ page }) => {
+    const { pane, wheel } = await openIssue(page);
+    const max = () => pane.evaluate((el) => el.scrollHeight - el.clientHeight);
+    // At the very bottom, and one pixel short of it (what a fractional height leaves).
+    for (const short of [0, 1]) {
+      await pane.evaluate((el, short) => { el.scrollTop = el.scrollHeight - el.clientHeight - short; }, short);
+      expect(await max()).toBeGreaterThan(0);
+      expect(await wheel(45.9)).toBe(true);
+    }
+    // Further from the edge it is still ours.
+    await pane.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 10; });
+    expect(await wheel(45.9)).toBe(false);
+    await pane.evaluate((el) => { el.scrollTop = 1; });
+    expect(await wheel(-45.9)).toBe(true);
+  });
+});
+
+test.describe("wheel gating by user agent", () => {
+  const AGENTS = {
+    "Chrome on Linux": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+    "Safari on macOS": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+  };
+  for (const [name, userAgent] of Object.entries(AGENTS)) {
+    test.describe(name, () => {
+      test.use({ userAgent });
+      test("leaves the wheel native", async ({ page }) => {
+        const issue = PAGES.find((p) => p.name === "issue");
+        if (!issue) throw new Error("Missing issue fixture");
+        await issue.open(page);
+        const pane = page.locator(issue.scroller);
+        await expect(pane.locator(".markdown p").first()).toBeVisible();
+        await pane.evaluate((el) => { el.scrollTop = 0; });
+        expect(await pane.evaluate((el) => {
+          const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 45.9 });
+          Object.defineProperty(event, "wheelDeltaY", { value: -54 });
+          return el.dispatchEvent(event);
+        })).toBe(true);
+      });
+    });
+  }
 });
