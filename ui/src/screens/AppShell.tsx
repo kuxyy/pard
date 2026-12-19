@@ -248,13 +248,15 @@ export function AppShell({
     );
   };
 
-  // G I, G L and G B go to the open scope, so only its entry names them.
+  // G I, G L, G B, G T and G D go to the open scope, so only its entry names them.
   const scopeLines = (of: Scope, label: string): TooltipLine[] =>
     activeView === null && scopeKey(of) === scopeKey(scope)
       ? [
           { label, keys: chips("go.issues") },
           { label: "List", keys: chips("go.list") },
           { label: "Board", keys: chips("go.board") },
+          { label: "Timeline", keys: chips("go.timeline") },
+          { label: "Split", keys: chips("go.split") },
         ]
       : [{ label }];
 

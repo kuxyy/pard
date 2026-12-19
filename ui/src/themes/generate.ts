@@ -22,9 +22,9 @@
 // Status, priority and check icons: one hue per family (FAMILIES), moved until 3:1 on every
 // background of CHECK_ICON_BACKGROUNDS. Neutral signs reuse the text levels.
 
-import { CHECK_ICON_BACKGROUNDS, MUTED_BACKGROUNDS, SYNTAX_BACKGROUNDS, contrast } from "./contrast.ts";
+import { CHECK_ICON_BACKGROUNDS, MUTED_BACKGROUNDS, PROSE_BACKGROUNDS, SYNTAX_BACKGROUNDS, contrast } from "./contrast.ts";
 import { hexToLch, lchToHex, mixHex, nearestLightness, type Lch } from "./color-space.ts";
-import { OVERLAY, accentHover, navText, readableText, syntaxColors } from "./derive.ts";
+import { OVERLAY, accentHover, navText, proseText, readableText, syntaxColors } from "./derive.ts";
 import type { ColorToken, ThemeFile } from "./tokens.ts";
 
 /** `#RRGGBB`, or `[lightness, chroma, hue]` when hex would lose the hue of a near grey. */
@@ -162,6 +162,7 @@ export function generateTheme(inputs: ThemeInputs): ThemeFile {
   colors["text/primary"] = readable(text("text/primary"), everywhere, 4.5);
   colors["text/secondary"] = readable(text("text/secondary"), everywhere, 4.5);
   colors["text/muted"] = readable(text("text/muted"), MUTED_BACKGROUNDS.map((bg) => colors[bg]), 4.5);
+  colors["text/prose"] = proseText(colors["text/secondary"], colors["text/muted"], PROSE_BACKGROUNDS.map((bg) => colors[bg]));
   colors["text/faint"] = lchToHex(text("text/faint"));
   colors["text/nav"] = navText(colors["text/muted"], colors["bg/app"]);
 

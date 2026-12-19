@@ -7,10 +7,12 @@ import {
   milestoneView,
   mockIpc,
   openAllIssues,
+  pardProjectView,
   PARD_PLANNING,
   plannedView,
   planningView,
   snap,
+  tokenRgb,
 } from "./tauri-mock.ts";
 import { expectOptions, pickOption } from "./select.ts";
 
@@ -498,20 +500,17 @@ test("stacked labels spread over the title while hovered, without moving it, and
   const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
   const group = row.locator(".row-labels");
   const pills = group.locator(".row-label-stack .row-pill");
-  const stack = group.locator(".row-label-stack");
   const title = row.locator(".issue-title");
   await expect(pills).toHaveText(["Hub", "Improvement", "Bug", "+1"]);
-  const width = async () => (await boxOf(stack)).width;
 
-  // At rest: narrow pills, each over the one before.
-  const rest = await width();
-  expect(rest).toBeCloseTo((await boxOf(group)).width, 0);
+  // At rest: each pill lies over the one before, a slice showing, and the group is as wide as they.
+  const groupBox = await boxOf(group);
   const [first, second] = [await boxOf(pills.nth(0)), await boxOf(pills.nth(1))];
-  expect(second.width).toBeLessThanOrEqual(46);
-  expect(second.x).toBeCloseTo(first.x + first.width - 12, 0);
-  const [thirdPill, morePill] = [await boxOf(pills.nth(2)), await boxOf(pills.nth(3))];
-  expect(morePill.width).toBeLessThanOrEqual(46);
-  expect(morePill.x).toBeCloseTo(thirdPill.x + thirdPill.width - 12, 0);
+  expect(second.x - first.x).toBeLessThanOrEqual(50 + 0.5);
+  expect(second.x).toBeLessThan(first.x + first.width);
+  expect(first.x).toBeGreaterThanOrEqual(groupBox.x - 0.5);
+  const more = await boxOf(pills.nth(3));
+  expect(more.x + more.width).toBeCloseTo(groupBox.x + groupBox.width, 0);
   // The later pill is the one painted where they overlap.
   expect(await pillAt(page, second.x + 2, second.y + second.height / 2)).toBe("Improvement");
   const titleAtRest = await boxOf(title);
@@ -523,18 +522,21 @@ test("stacked labels spread over the title while hovered, without moving it, and
   await expect
     .poll(() => pills.nth(1).locator(".pill-text").evaluate((e) => e.scrollWidth - e.clientWidth))
     .toBe(0);
-  const spread = await boxOf(stack);
-  expect(spread.width).toBeGreaterThan(rest + 40);
-  expect(spread.x + spread.width).toBeCloseTo((await boxOf(group)).x + rest, 0);
-  expect(spread.x).toBeLessThan(titleAtRest.x + titleAtRest.width);
+  const spreadMore = await boxOf(pills.nth(3));
+  expect(spreadMore.x + spreadMore.width).toBeCloseTo(groupBox.x + groupBox.width, 0);
+  const spreadFirst = await boxOf(pills.nth(0));
+  expect(spreadFirst.x).toBeLessThan(groupBox.x - 40);
+  // Its soft edge, 16 px wide, shows left of it, over whatever of the title it reaches.
+  await expect
+    .poll(() => group.locator(".row-label-stack").evaluate((e) => getComputedStyle(e, "::before").opacity))
+    .toBe("1");
   expect(await boxOf(title)).toEqual(titleAtRest);
   // Nothing clips the pill that left the group's own room.
-  const spreadFirst = await boxOf(pills.nth(0));
   expect(await pillAt(page, spreadFirst.x + spreadFirst.width / 2, spreadFirst.y + spreadFirst.height / 2)).toBe("Hub");
   await snap(page, "test-results/issue-list-labels-spread.png");
 
   await page.mouse.move(0, 0);
-  await expect.poll(width).toBeCloseTo(rest, 0);
+  await expect.poll(async () => (await boxOf(pills.nth(0))).x).toBeCloseTo(first.x, 0);
   expect(await boxOf(title)).toEqual(titleAtRest);
 });
 
@@ -544,14 +546,15 @@ test("only the labels themselves spread them: not the title, not the rest of the
   await withSnapshot(page, COLUMNS);
   await page.goto("/");
   const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
-  const stack = row.locator(".row-label-stack");
-  const rest = (await boxOf(stack)).width;
+  const firstPill = row.locator(".row-label-stack .row-pill").first();
+  const rest = (await boxOf(firstPill)).x;
+  // The stack's own box is as wide as the spread, but the stretch of title it spans is not theirs.
   for (const part of [".issue-title", ".issue-date"]) {
     await row.locator(part).hover();
-    expect((await boxOf(stack)).width, part).toBe(rest);
+    expect((await boxOf(firstPill)).x, part).toBe(rest);
   }
   await row.locator(".row-labels").hover();
-  expect((await boxOf(stack)).width).toBeGreaterThan(rest + 40);
+  expect((await boxOf(firstPill)).x).toBeLessThan(rest - 40);
 });
 
 test("a single pill keeps its natural width, unstacked", async ({ page }) => {
@@ -603,3 +606,371 @@ test("a group header folds its issues away and back, and the keys skip the folde
   await page.keyboard.press("k");
   await expect(selected(page)).toHaveAttribute("data-key", "kuxyy/pard#2");
 });
+
+/** Two labels, a merged PR, two Projects; and a second issue with two merged PRs. */
+const PROPERTIES = {
+  ...EMPTY_SNAPSHOT,
+  issues: [
+    plannedView(1, "Agent hangs on the pending review", { status: ["In progress", "Started"] }, {
+      labels: [
+        { name: "Hub", color: "8b949e" },
+        { name: "Bug", color: "d73a4a" },
+      ],
+      assignees: [{ login: "octocat", avatar_url: AVATAR }],
+    }),
+    plannedView(2, "Demands: description grows", { status: ["Todo", "Planned"] }, {}),
+  ],
+  planning: [PARD_PLANNING],
+  pard_projects: [
+    pardProjectView("pp_haven", "Haven", ["kuxyy/pard"]),
+    pardProjectView("pp_all", "Everything", ["kuxyy/pard"]),
+  ],
+  pull_requests: [
+    prView(68, { state: "merged", group: null, closing_issue_ids: ["I_1"], merged_at: "2026-12-09T00:00:00Z" }),
+    prView(70, { state: "merged", group: null, closing_issue_ids: ["I_2"], merged_at: "2026-12-09T00:00:00Z" }),
+    prView(71, { state: "merged", group: null, closing_issue_ids: ["I_2"], merged_at: "2026-12-09T00:00:00Z" }),
+  ],
+};
+
+async function openProperties(page: Page, themeName = "Pard Dark") {
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    appearance: { theme: themeName, ui_font: null, mono_font: null, themes: [] },
+    auth_state: true,
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
+    snapshot: PROPERTIES,
+    fetch: EMPTY_SNAPSHOT,
+  });
+  await page.goto("/");
+  await openAllIssues(page);
+  const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
+  await expect(row).toBeVisible();
+  return row;
+}
+
+/** Hovers a row's pills and waits until they have finished spreading. */
+async function spreadOut(row: Locator) {
+  await row.locator(".row-labels").hover();
+  // The cascade has run once the leftmost pill, which travels farthest, has no translation left.
+  await expect(row.locator(".row-label-stack .row-pill").first()).toHaveCSS("transform", "none");
+}
+
+test("a stacked row shows the PR number whole, and counts several PRs", async ({ page }) => {
+  const row = await openProperties(page);
+  await expect(row.locator(".row-labels.stacked")).toHaveCount(1);
+  await expect(row.locator(".row-label-stack .row-pr")).toHaveText("#68");
+  const text = row.locator(".row-label-stack .row-pr .pill-text");
+  expect(await text.evaluate((e) => e.scrollWidth - e.clientWidth)).toBe(0);
+  await expect(issues(page).locator('[data-key="kuxyy/pard#2"] .row-label-stack .row-pr')).toHaveText("2 PRs");
+});
+
+test("a row stacks its labels, PR and Project, and an open Project is not repeated on its rows", async ({ page }) => {
+  const row = await openProperties(page);
+  await expect(row.locator(".row-label-stack .row-pill")).toHaveText(["Hub", "Bug", "#68", "2 Projects"]);
+  await expect(row.locator(".row-label-stack .row-project svg")).toHaveCount(1);
+  await expect(row.locator(".row-assignees")).toHaveCount(1);
+  await page.locator(".sidebar").getByRole("group", { name: "Haven" }).getByRole("button", { name: "Issues" }).click();
+  await expect(issues(page).locator('[data-key="kuxyy/pard#1"]')).toBeVisible();
+  await expect(issues(page).locator(".row-label-stack .row-project")).toHaveCount(0);
+});
+
+test("every pill has a tooltip: the label, the PR with its title and state, the Project names", async ({ page }) => {
+  const row = await openProperties(page);
+  // Spread first, so the pills hold still under the pointer while it moves from one to the next.
+  await spreadOut(row);
+  const tip = (target: Locator, text: string) =>
+    expect(async () => {
+      await target.hover();
+      await expect(page.getByRole("tooltip")).toHaveText(text, { timeout: 1500 });
+    }).toPass();
+  await tip(row.locator(".row-label-stack .row-label").first(), "Hub");
+  await tip(row.locator(".row-label-stack .row-pr"), "#68 PR 68 (Merged)");
+  await tip(row.locator(".row-label-stack .row-project"), "HavenEverything");
+  const second = issues(page).locator('[data-key="kuxyy/pard#2"]');
+  await spreadOut(second);
+  await tip(second.locator(".row-label-stack .row-pr"), "#70 PR 70 (Merged)#71 PR 71 (Merged)");
+});
+
+test("the pills spread over a longer, differently eased transition than they close with", async ({ page }) => {
+  const row = await openProperties(page);
+  const pill = row.locator(".row-label-stack .row-pill").nth(1);
+  // Transform and clip move together: the first of the two speaks for both.
+  const style = (name: "transitionDuration" | "transitionTimingFunction") =>
+    pill.evaluate((e, name) => getComputedStyle(e)[name].split(", ")[0], name);
+  const token = (name: string) =>
+    page.evaluate((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim(), name);
+  const seconds = async (name: string) => `${parseFloat(await token(name)) / 1000}s`;
+  const [slow, spread] = [await seconds("--speed-slow"), await seconds("--duration-spread-out")];
+  expect(await style("transitionDuration")).toBe(slow);
+  const closing = await style("transitionTimingFunction");
+  await row.locator(".row-labels").hover();
+  expect(await style("transitionDuration")).toBe(spread);
+  expect(parseFloat(spread)).toBeGreaterThan(parseFloat(slow));
+  expect(await style("transitionTimingFunction")).not.toBe(closing);
+});
+
+test("with reduced motion the pills spread and close at once: no transition on the pill, the stack or the meta", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const row = await openProperties(page);
+  const parts = [row.locator(".row-label-stack .row-pill").nth(1), row.locator(".row-label-stack"), row.locator(".row-meta")];
+  const durations = () =>
+    Promise.all(parts.map((part) => part.evaluate((e) => getComputedStyle(e).transitionDuration.split(", ").every((d) => parseFloat(d) === 0))));
+  expect(await durations()).toEqual([true, true, true]);
+  await row.locator(".row-labels").hover();
+  // Spread already, with nothing animating: the open state is there on the first frame.
+  await expect(row.locator(".row-label-stack .row-pill").nth(1)).toHaveCSS("transform", "none");
+  expect(await durations()).toEqual([true, true, true]);
+  expect(await row.evaluate((e) => e.getAnimations({ subtree: true }).length)).toBe(0);
+});
+
+test("a pill is a raised layer: the control shadow, each later one painted over the one before", async ({ page }) => {
+  const row = await openProperties(page);
+  const pills = row.locator(".row-label-stack .row-pill");
+  const control = await page.evaluate(() => {
+    const probe = document.body.appendChild(document.createElement("span"));
+    probe.style.boxShadow = "var(--shadow-control)";
+    const shadow = getComputedStyle(probe).boxShadow;
+    probe.remove();
+    return shadow;
+  });
+  expect(control).not.toBe("none");
+  for (const index of [0, 1, 2, 3]) await expect(pills.nth(index)).toHaveCSS("box-shadow", control);
+  const [hub, bug] = [await boxOf(pills.nth(0)), await boxOf(pills.nth(1))];
+  expect(bug.x).toBeLessThan(hub.x + hub.width);
+  expect(await pillAt(page, bug.x + 2, bug.y + bug.height / 2)).toBe("Bug");
+});
+
+/** Rows with the most a row draws: long label names, a PR (or two) and Projects. */
+const CROWDED = {
+  ...PROPERTIES,
+  issues: [
+    plannedView(1, "Agent hangs on the pending review while the staging push is stuck", { status: ["In progress", "Started"] }, {
+      labels: [
+        { name: "Hub", color: "8b949e" },
+        { name: "Improvement", color: "3b82f6" },
+        { name: "waiting for the upstream release", color: "0075ca" },
+        { name: "Docs", color: "d73a4a" },
+        { name: "Extra", color: "d73a4a" },
+      ],
+      assignees: [{ login: "octocat", avatar_url: AVATAR }],
+    }),
+    plannedView(2, "Demands: description grows", { status: ["Todo", "Planned"] }, {
+      labels: [
+        { name: "Hub", color: "8b949e" },
+        { name: "Bug", color: "d73a4a" },
+      ],
+    }),
+  ],
+};
+
+async function openCrowded(page: Page) {
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    appearance: { theme: "Pard Dark", ui_font: null, mono_font: null, themes: [] },
+    auth_state: true,
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
+    snapshot: CROWDED,
+    fetch: EMPTY_SNAPSHOT,
+  });
+  await page.goto("/");
+  await openAllIssues(page);
+  await expect(issues(page).locator(".row-label-stack").first()).toBeVisible();
+}
+
+for (const [name, viewport] of [
+  ["wide", { width: 1440, height: 900 }],
+  ["half-screen", { width: 950, height: 1042 }],
+] as const) {
+  test(`the stack never leaves its reserved width, and no pill is cut off by the date (${name})`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await openCrowded(page);
+    for (const key of ["kuxyy/pard#1", "kuxyy/pard#2"]) {
+      const row = issues(page).locator(`[data-key="${key}"]`);
+      for (const state of ["stacked", "spread"]) {
+        if (state === "spread") await spreadOut(row);
+        else await page.mouse.move(0, 0);
+        const group = await boxOf(row.locator(".row-labels"));
+        const date = await boxOf(row.locator(".issue-date"));
+        const pills = row.locator(".row-label-stack .row-pill");
+        for (let i = 0; i < (await pills.count()); i++) {
+          const box = await boxOf(pills.nth(i));
+          const where = `${key} ${state} pill ${i}`;
+          // Right of every pill: inside the reserved width, which ends before the date column.
+          expect(box.x + box.width, where).toBeLessThanOrEqual(group.x + group.width + 0.5);
+          expect(box.x + box.width, where).toBeLessThanOrEqual(date.x);
+        }
+        const last = await boxOf(pills.last());
+        expect(last.x + last.width).toBeCloseTo(group.x + group.width, 0);
+        // The PR's and Project's words show whole, and the pill under the date's neighbour is the pill.
+        for (const text of await row.locator(".row-label-stack .row-pr .pill-text, .row-label-stack .row-project .pill-text").all()) {
+          expect(await text.evaluate((e) => e.scrollWidth - e.clientWidth), `${key} ${state} words`).toBe(0);
+        }
+        const pr = await boxOf(row.locator(".row-label-stack .row-pr"));
+        expect(await pillAt(page, pr.x + pr.width - 14, pr.y + pr.height / 2), `${key} ${state} PR end`).toBe(
+          await row.locator(".row-label-stack .row-pr").textContent(),
+        );
+      }
+    }
+    await page.mouse.move(0, 0);
+    await snap(page, `test-results/pills-crowded-${name}.png`);
+  });
+}
+
+test("stacked, a label wider than the PR over it is cut under the PR: nothing of it shows past the PR, toward the date", async ({ page }) => {
+  await mockIpc(page, {
+    app_info: APP_INFO,
+    appearance: { theme: "Pard Dark", ui_font: null, mono_font: null, themes: [] },
+    auth_state: true,
+    sources: { repos: ["kuxyy/pard"] },
+    available_sources: { repos: [] },
+    snapshot: {
+      ...EMPTY_SNAPSHOT,
+      issues: [plannedView(1, "Probe repository pull requests", { status: ["Done", "Completed"] }, { labels: [{ name: "needs more information", color: "a2eeef" }] })],
+      planning: [PARD_PLANNING],
+      pull_requests: [prView(32, { state: "merged", group: null, closing_issue_ids: ["I_1"], merged_at: "2026-12-09T00:00:00Z" })],
+    },
+    fetch: EMPTY_SNAPSHOT,
+  });
+  await page.goto("/");
+  await openAllIssues(page);
+  const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
+  await expect(row.locator(".row-label-stack")).toBeVisible();
+  await page.mouse.move(0, 0);
+  const label = row.locator(".row-label-stack .row-label");
+  const pr = await boxOf(row.locator(".row-label-stack .row-pr"));
+  const date = await boxOf(row.locator(".issue-date"));
+  // The label is the wider one, so stacked its natural box reaches past the PR.
+  expect((await boxOf(label)).x + (await boxOf(label)).width).toBeGreaterThan(pr.x + pr.width);
+  const y = pr.y + pr.height / 2;
+  for (let x = pr.x + pr.width + 1; x < date.x; x += 2) expect(await pillAt(page, x, y), `x ${x}`).toBeFalsy();
+  expect(await pillAt(page, pr.x + pr.width - 6, y)).toBe(await row.locator(".row-label-stack .row-pr").textContent());
+  // Its slice shows left of the PR: the dot and its first letters.
+  expect(await pillAt(page, pr.x - 20, y)).toBe("needs more information");
+  // Spread, it shows whole.
+  await spreadOut(row);
+  const spread = await boxOf(label);
+  expect(await pillAt(page, spread.x + spread.width - 6, spread.y + spread.height / 2)).toBe("needs more information");
+});
+
+for (const theme of ["Pard Dark", "Pard Light"]) {
+  test(`a label's name is quieter than the PR and the Project, and lights up under the pointer (${theme})`, async ({ page }) => {
+    const row = await openProperties(page, theme);
+    const [muted, secondary, primary] = [
+      await tokenRgb(page, "--text-muted"),
+      await tokenRgb(page, "--text-secondary"),
+      await tokenRgb(page, "--text-primary"),
+    ];
+    expect(muted).not.toBe(secondary);
+    const label = row.locator(".row-label-stack .row-label").first();
+    await expect(label).toHaveCSS("color", muted);
+    await expect(label.locator(".pill-text")).toHaveCSS("opacity", "0.7");
+    await expect(row.locator(".row-label-stack .row-pr")).toHaveCSS("color", secondary);
+    await expect(row.locator(".row-label-stack .row-project")).toHaveCSS("color", secondary);
+    await row.locator(".row-labels").hover();
+    await label.hover();
+    await expect(label).toHaveCSS("color", primary);
+    await expect(label.locator(".pill-text")).toHaveCSS("opacity", "1");
+  });
+}
+
+test("the pills spread as a cascade from the left and close as its mirror; reduced motion has none", async ({ page }) => {
+  const row = await openProperties(page);
+  const pills = row.locator(".row-label-stack .row-pill");
+  const step = await page.evaluate(
+    () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--delay-stagger-step")) / 1000,
+  );
+  expect(step).toBeGreaterThan(0);
+  const delays = () =>
+    pills.evaluateAll((all) => all.map((e) => parseFloat(getComputedStyle(e).transitionDelay)));
+  const count = await pills.count();
+  // Closing, at rest: the rightmost pill moves first, the leftmost last.
+  await expect.poll(delays).toEqual(Array.from({ length: count }, (_, i) => +((count - 1 - i) * step).toFixed(6)));
+  // Spreading: the leftmost pill moves first, each next one a step later.
+  await row.locator(".row-labels").hover();
+  await expect.poll(delays).toEqual(Array.from({ length: count }, (_, i) => +(i * step).toFixed(6)));
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await pills.evaluateAll((all) => all.map((e) => getComputedStyle(e).transitionDuration))).toEqual(
+    Array.from({ length: count }, () => "0s"),
+  );
+});
+
+test("the pills move by transform and clip alone, and spreading lays nothing out", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "layout counts come from the Chrome DevTools protocol");
+  const row = await openProperties(page);
+  const pills = row.locator(".row-label-stack .row-pill");
+  const properties = () => pills.evaluateAll((all) => all.map((e) => getComputedStyle(e).transitionProperty));
+  const count = await pills.count();
+  const only = Array.from({ length: count }, () => "transform, clip-path");
+  expect(await properties()).toEqual(only);
+  await row.locator(".row-labels").hover();
+  expect(await properties()).toEqual(only);
+  await page.mouse.move(0, 0);
+
+  const client = await page.context().newCDPSession(page);
+  await client.send("Performance.enable");
+  const layouts = async () => {
+    const { metrics } = await client.send("Performance.getMetrics");
+    return metrics.find((m) => m.name === "LayoutCount")?.value ?? 0;
+  };
+  // Spreading lasts the whole cascade (over half a second): a size or a margin on the move would
+  // lay out on every one of its frames (a dozen and more in the window below); a transform lays
+  // out nothing. The window ends before the tooltip's own delay, which lays out once.
+  const frames = (count: number) =>
+    page.evaluate(
+      (count) =>
+        new Promise<void>((resolve) => {
+          const tick = (left: number) => (left === 0 ? resolve() : requestAnimationFrame(() => tick(left - 1)));
+          tick(count);
+        }),
+      count,
+    );
+  await frames(30);
+  await row.locator(".row-labels").hover();
+  await frames(6);
+  const before = await layouts();
+  await frames(20);
+  const during = (await layouts()) - before;
+  await expect(pills.first()).not.toHaveCSS("transform", "none");
+  expect(during).toBeLessThanOrEqual(2);
+});
+
+for (const [name, viewport] of [
+  ["wide", { width: 1440, height: 900 }],
+  ["half-screen", { width: 950, height: 1042 }],
+] as const) {
+  test(`row pills, stacked, mid-cascade and spread, in a ${name} window`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await openCrowded(page);
+    const row = issues(page).locator('[data-key="kuxyy/pard#1"]');
+    const group = row.locator(".row-labels");
+    const clip = async () => {
+      const box = await boxOf(row);
+      return { x: Math.max(0, box.x), y: box.y - 4, width: Math.min(box.width, viewport.width), height: box.height + 8 };
+    };
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: `test-results/cascade-${name}-1-stacked.png`, clip: await clip() });
+    await group.hover();
+    // The leftmost pill is well on its way while the next ones follow: the chain is under way.
+    const first = row.locator(".row-label-stack .row-pill").first();
+    const stackedX = (await boxOf(first)).x;
+    await expect.poll(async () => (await boxOf(first)).x).toBeLessThan(stackedX - 60);
+    await expect(first).not.toHaveCSS("transform", "none");
+    await page.screenshot({ path: `test-results/cascade-${name}-2-mid.png`, clip: await clip() });
+    await expect(first).toHaveCSS("transform", "none");
+    await page.screenshot({ path: `test-results/cascade-${name}-3-spread.png`, clip: await clip() });
+  });
+}
+
+for (const [kind, themeName] of [["dark", "Pard Dark"], ["light", "Gruvbox Light"]] as const) {
+  test(`row pills, stacked and spread, in the ${kind} theme`, async ({ page }) => {
+    const row = await openProperties(page, themeName);
+    await page.mouse.move(0, 0);
+    await snap(page, `test-results/row-${kind}-stacked.png`);
+    await spreadOut(row);
+    await expect(row.locator(".row-label-stack .row-pr")).toBeVisible();
+    await snap(page, `test-results/row-${kind}-spread.png`);
+  });
+}

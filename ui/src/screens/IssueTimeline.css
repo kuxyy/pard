@@ -1,0 +1,261 @@
+/*
+ * Timeline view (docs/design.md › Timeline): the list's rows on a horizontal axis. The scroller
+ * scrolls both ways; the title column and the axis header stay in view. Semantic tokens only.
+ */
+
+.issue-scroller.timeline {
+  overflow: auto;
+}
+
+/* The axis header: one sticky strip, as wide as the title column and the axis together. */
+.tl-header {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  box-sizing: border-box;
+  height: 64px;
+  background: var(--bg-app);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.tl-corner {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  padding: 0 12px;
+  background: var(--bg-app);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.tl-today-button {
+  display: inline-flex;
+  align-items: center;
+  height: var(--size-control);
+  padding: 0 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  font-weight: var(--type-control-weight);
+  cursor: pointer;
+}
+
+.tl-today-button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.tl-axis {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+/* The three bands: months (24 px), weeks (20) and milestone flags (20). */
+.tl-month,
+.tl-week,
+.tl-today-chip,
+.tl-flag {
+  position: absolute;
+  white-space: nowrap;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.tl-month {
+  top: 2px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border-default);
+  color: var(--text-primary);
+  font-weight: var(--type-ui-strong-weight);
+  line-height: var(--type-meta-line);
+}
+
+.tl-week {
+  top: 24px;
+  padding-left: 4px;
+  border-left: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.tl-today-chip {
+  top: 24px;
+  z-index: 1;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  color: var(--accent-text);
+  transform: translateX(-50%);
+}
+
+.tl-flag {
+  top: 44px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  transform: translateX(-4px);
+}
+
+.tl-flag-mark {
+  flex: none;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--text-secondary);
+  background: var(--bg-app);
+  transform: rotate(45deg);
+}
+
+.tl-flag-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The vertical lines through the rows. They sit over the rows' fill and under their content. */
+.tl-guides {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.tl-guide,
+.tl-today-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed var(--border-default);
+}
+
+.tl-today-line {
+  border-left: 2px solid var(--accent);
+  margin-left: -1px;
+}
+
+/* A row: the title column that stays, then the track the axis runs along. */
+.issue-row.timeline-row {
+  display: flex;
+  gap: 0;
+  padding: 0;
+}
+
+.tl-label {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  box-sizing: border-box;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  height: 100%;
+  padding: 0 12px;
+  background-color: var(--bg-app);
+  border-right: 1px solid var(--border-subtle);
+}
+
+/* The row's hover and selection fill is drawn under the row; the opaque title column takes it too. */
+.timeline-row:hover .tl-label {
+  background-image: linear-gradient(var(--bg-hover), var(--bg-hover));
+}
+
+.timeline-row.checked .tl-label,
+.timeline-row.active .tl-label {
+  background-image: linear-gradient(var(--bg-selected-rest), var(--bg-selected-rest));
+}
+
+.tl-track {
+  position: relative;
+  flex: none;
+  height: 100%;
+}
+
+.tl-point {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tl-dot {
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  border: 2px solid var(--bg-app);
+}
+
+.tl-point.overdue .tl-dot {
+  background: var(--danger);
+}
+
+.tl-point.closed .tl-dot {
+  background: var(--text-muted);
+}
+
+.tl-point-text {
+  position: absolute;
+  left: 100%;
+  padding-left: 4px;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+/*
+ * An overdue date is always before today, so its words go on the dot's left: they never cross the
+ * today line. A date pinned at the axis's start does the same, its words reading inward.
+ */
+.tl-point.overdue .tl-point-text {
+  right: 100%;
+  left: auto;
+  padding-right: 4px;
+  padding-left: 0;
+  color: var(--danger);
+}
+
+.tl-point.beyond-before .tl-point-text {
+  right: auto;
+  left: 100%;
+  padding-right: 0;
+  padding-left: 4px;
+}
+
+.tl-point.beyond-after .tl-point-text {
+  right: 100%;
+  left: auto;
+  padding-right: 4px;
+  padding-left: 0;
+}
+
+/* A group header keeps its toggle in view; its quiet `+` has no place in a row of days. */
+.timeline .group-toggle {
+  position: sticky;
+  left: 0;
+  flex: none;
+  width: 256px;
+}
+
+.timeline .group-add {
+  display: none;
+}
+
+/* Group headers cover the whole width, so the lines do not run through them. */
+.timeline .group-row {
+  z-index: 3;
+}

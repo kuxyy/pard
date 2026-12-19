@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 
 import { BUILT_IN_THEMES, COLOR_TOKENS, SHADOW_TOKENS, SHADOWS, applyTheme, cssVar, type ThemeFile } from "./tokens.ts";
-import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, MUTED_BACKGROUNDS, contrast, validateTheme } from "./contrast.ts";
-import { DERIVED_TOKENS, deriveMissingTokens } from "./derive.ts";
+import { CHECK_ICON_BACKGROUNDS, CHECK_ICON_TOKENS, MUTED_BACKGROUNDS, PROSE_BACKGROUNDS, contrast, validateTheme } from "./contrast.ts";
+import { DERIVATION_SOURCES, DERIVED_TOKENS, deriveMissingTokens } from "./derive.ts";
 import { applyAppearance, applyLiveThemePreview } from "./appearance.ts";
 
 /** The CSS variables `apply` sets. */
@@ -29,6 +29,16 @@ for (const theme of BUILT_IN_THEMES) {
     }
   });
 }
+
+// Depth (docs/design.md › Shadows): a black shadow cannot show on a near-black window, so in a dark
+// theme every raised layer also catches a faint light on its top edge.
+test("a raised layer in a dark theme catches light on its top edge, over a shadow", () => {
+  for (const token of ["shadow/raised", "shadow/control", "shadow/primary", "shadow/tooltip", "shadow/menu", "shadow/dialog"] as const) {
+    const value = SHADOWS.dark[token];
+    assert.match(value, /^inset 0 1px 0 #FFFFFF[0-9A-F]{2}, /, `${token} starts with a light top edge`);
+    assert.match(value, /, 0 [0-9]+px [0-9]+px/, `${token} casts a shadow below the edge`);
+  }
+});
 
 test("a custom theme takes the shadows of its family, light or dark", () => {
   for (const base of BUILT_IN_THEMES) {
@@ -121,6 +131,53 @@ for (const theme of BUILT_IN_THEMES) {
     assert.deepEqual(failures, []);
   });
 }
+
+// Rich text (docs/design.md › Code in rich text): the prose is a step quieter than code, which is
+// text/primary, on every surface rich text sits on.
+for (const theme of BUILT_IN_THEMES) {
+  test(`${theme.name} draws prose quieter than code and headings`, () => {
+    for (const bg of PROSE_BACKGROUNDS) {
+      const on = (token: string) => contrast(theme.colors[token] ?? "", theme.colors[bg] ?? "");
+      assert.ok(on("text/prose") < on("text/primary"), `${theme.name}: text/prose on ${bg} must be quieter than text/primary`);
+      assert.ok(on("text/prose") <= on("text/secondary"), `${theme.name}: text/prose on ${bg} must not be louder than text/secondary`);
+    }
+  });
+}
+
+// A theme saved before text/prose existed gets it by derivation, and the derived value reads at
+// AA on every surface rich text sits on, even where the plain mix would not.
+for (const theme of BUILT_IN_THEMES) {
+  test(`${theme.name} derives a readable text/prose when it has none`, () => {
+    const older = Object.fromEntries(Object.entries(theme.colors).filter(([token]) => token !== "text/prose"));
+    const { colors, derived } = deriveMissingTokens(older, theme.kind);
+    assert.ok(derived.has("text/prose"));
+    for (const bg of PROSE_BACKGROUNDS) {
+      const ratio = contrast(colors["text/prose"] ?? "", colors[bg] ?? "");
+      assert.ok(ratio >= 4.5, `${theme.name}: derived text/prose on ${bg} is ${ratio.toFixed(2)}:1`);
+    }
+  });
+}
+
+test("a derived text/prose moves to AA where the plain mix would fall short", () => {
+  // Secondary and muted that both fail on this panel: the halfway mix fails too, the derived value must not.
+  const colors = { ...(BUILT_IN_THEMES[0] as ThemeFile).colors, "text/secondary": "#3A3A3C", "text/muted": "#2A2A2C" };
+  delete (colors as Record<string, string>)["text/prose"];
+  const { colors: derived } = deriveMissingTokens(colors, "dark");
+  for (const bg of PROSE_BACKGROUNDS) assert.ok(contrast(derived["text/prose"] ?? "", derived[bg] ?? "") >= 4.5, bg);
+});
+
+// derive.ts reads a rule's sources from what it has derived so far (syntax/* reads bg/active), so a
+// rule that reads a derived token must come after that token's own rule.
+test("a derivation reads only tokens derived before it", () => {
+  const seen = new Set<string>();
+  const derived = new Set<string>(DERIVED_TOKENS);
+  for (const [token, sources] of DERIVATION_SOURCES) {
+    for (const source of sources) {
+      assert.ok(!derived.has(source) || seen.has(source), `${token} reads ${source}: move ${source}'s rule above ${token}'s in derive.ts`);
+    }
+    seen.add(token);
+  }
+});
 
 /** The tokens derive.ts adds are written into the hand-made files by its rule, not by taste. */
 for (const theme of BUILT_IN_THEMES.filter((t) => !t.name.startsWith("Pard "))) {

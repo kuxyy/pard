@@ -815,8 +815,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  /* Above the key chips' `text/muted`: the words read first. */
-  color: var(--text-secondary);
+  /* As quiet as the key chips, like the hint bar: a footer stays in the background. */
+  color: var(--text-muted);
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
 }

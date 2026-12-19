@@ -9,8 +9,10 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
   type UIEvent,
 } from "react";
+import { stackLayout } from "./stack-layout.ts";
 import { EMPTY_STORE, issueByKey, type Store } from "../store/store.ts";
 import type { PriorityIconsView } from "../ipc/bindings.ts";
 import {
@@ -19,12 +21,15 @@ import {
   facets,
   filterIssues,
   focusIndex,
+  holdWritten,
   linkedPrsByIssue,
   listAction,
+  listGroup,
   listIssues,
   moveFocus,
   neighbour,
   NO_FILTERS,
+  NO_HELD,
   NO_MILESTONE,
   NO_PRIORITY,
   numberLabel,
@@ -33,13 +38,15 @@ import {
   rowLabels,
   shortDate,
   type Filters,
+  type Held,
   type LinkedPr,
   type ListIssue,
   type Row,
   type StatusTone,
 } from "./issue-list.ts";
 import { scopeIssues, scopeRepos, type Scope } from "./scope.ts";
-import type { PardProject } from "./project-sources.ts";
+import { inSource, type PardProject } from "./project-sources.ts";
+import { ProjectIcon } from "../icons/ProjectIcons.tsx";
 import type { ProjectCommands } from "./Main.tsx";
 import { revealScroll, rowOffsets, visibleRange } from "./virtual-window.ts";
 import { detailAction, stepOpen } from "./issue-detail.ts";
@@ -59,20 +66,14 @@ import { commands } from "../ipc/bindings.ts";
 import { problemText } from "../ipc/use-event.ts";
 import { PriorityIcon } from "../icons/PriorityIcon.tsx";
 import { StatusIcon } from "../icons/StatusIcon.tsx";
-import { BoardViewIcon, ChevronIcon, ListViewIcon, PlusIcon, PrStateIcon } from "../icons/GitHubIcons.tsx";
+import { ChevronIcon, PlusIcon, PrStateIcon, ProjectCubeIcon } from "../icons/GitHubIcons.tsx";
 import { CloseIcon } from "../icons/NavIcons.tsx";
 import { hasActiveFilters, viewDiffers, type SavedView } from "./saved-views.ts";
 import { labelColor } from "./issue-detail.ts";
 import { writeNote } from "./field-edit.ts";
 import { isRefusedNew } from "./new-issue.ts";
-import {
-  clearSelection,
-  extendSelection,
-  NO_SELECTION,
-  toggleSelection,
-  visibleSelection,
-  type SelectionState,
-} from "./selection.ts";
+import { useSelection } from "./use-selection.ts";
+import { BulkAction, BulkPill } from "./BulkPill.tsx";
 import {
   adjacentMoveTarget,
   buildColumns,
@@ -86,8 +87,22 @@ import { PrStateChip } from "./PrStateChip.tsx";
 import { summarizePrState } from "./pr-state.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { SelectionHint, type SelectionLine } from "./SelectionHint.tsx";
-import { usePresence } from "./use-presence.ts";
+import { ViewSwitcher, type ViewId } from "./ViewSwitcher.tsx";
+import { TimelineGuides, TimelineHeader, TimelineRow } from "./IssueTimeline.tsx";
+import {
+  AXIS_HEIGHT,
+  axisFor,
+  dayOfDate,
+  issueDue,
+  LABEL_WIDTH,
+  milestoneDues,
+  milestoneMarks,
+  scrollToDay,
+  timelineRows,
+  type TimelineScale,
+} from "./timeline.ts";
 import "./IssueBoard.css";
+import "./IssueTimeline.css";
 import "./IssueList.css";
 import { useHints } from "../shortcuts/Keys.tsx";
 import { hint } from "../shortcuts/hint-store.ts";
@@ -121,10 +136,17 @@ interface Props {
   onOpenHint: (hint: PriorityHint) => void;
   /** The signed-in account's login: which owner's settings page turns Priority on. */
   viewer: string | null;
-  /** Controlled board view mode (`false` = list, `true` = board). */
-  board: boolean;
-  /** Called when the user toggles between List and Board view. */
-  onBoardChange: (board: boolean) => void;
+  /** Controlled view: the list, the board, the timeline or the split (`ViewSwitcher`). */
+  view: ViewId;
+  /** Called when the user picks another view. */
+  onViewChange: (view: ViewId) => void;
+  /**
+   * Split with room for both panes: the list stays in view beside the detail, which follows
+   * the focused row, so an open issue does not cover the list.
+   */
+  split: boolean;
+  /** The issue the keys are on (or `null`), for the pane beside the list to show. */
+  onFocusIssue: (key: string | null) => void;
   /**
    * Direct status move (board drag/drop or move shortcut): the issues `planBoardMove` named, the
    * status, how many selected issues were skipped and the anchor element. One change for all.
@@ -200,6 +222,7 @@ const ROW_AVATARS = 3;
 const ROW_LABELS = 3;
 const NO_COLLAPSED: ReadonlySet<string> = new Set();
 const NO_PRS: readonly LinkedPr[] = [];
+const NO_PROJECTS: readonly PardProject[] = [];
 /** What each planning key opens. */
 const PLANNING_OF = { status: "Status", priority: "Priority", milestone: "Milestone", estimate: "Estimate" } as const;
 /** The filter menus' "no filter" value: a label, priority or milestone can be any text, but not this. */
@@ -227,8 +250,10 @@ export function IssueList({
   onSetField,
   onOpenHint,
   viewer,
-  board,
-  onBoardChange,
+  view,
+  onViewChange,
+  split,
+  onFocusIssue,
   onMoveStatus,
   onEditLabels,
   onEditAssignees,
@@ -256,16 +281,11 @@ export function IssueList({
   onUpdateView,
   onResetView,
 }: Props) {
-  const isBoard = board;
-  const setBoardMode = useCallback(
-    (next: boolean) => {
-      if (next !== isBoard) onBoardChange(next);
-    },
-    [isBoard, onBoardChange],
-  );
+  const isBoard = view === "board";
+  const isTimeline = view === "timeline";
+  const [scale, setScale] = useState<TimelineScale>("week");
 
   const [focused, setFocused] = useState<string | null>(open);
-  const [selection, setSelection] = useState<SelectionState>(NO_SELECTION);
   const [note, setNote] = useState<{ text: string; anchor: Anchor } | null>(null);
   const [menu, setMenu] = useState<ContextMenuRequest | null>(null);
   // Status groups folded in the list; all open at first.
@@ -281,8 +301,12 @@ export function IssueList({
     setRevealKey(reveal);
     if (reveal !== null) setFocused(reveal);
   }
-  const covered = open !== null;
+  // An open issue covers the list, but beside it in Split; its keys are the detail's either way.
+  const detailKeys = open !== null;
+  const covered = detailKeys && !split;
   const [scrollTop, setScrollTop] = useState(0);
+  // The Timeline's axis header sits above the rows, in the scroller.
+  const listTop = isTimeline ? AXIS_HEIGHT : 0;
   const [viewport, setViewport] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const boardRef = useRef<HTMLDivElement>(null);
@@ -312,6 +336,17 @@ export function IssueList({
     return listIssues(listed).filter((i) => held.has(i.issue.node_id));
   }, [issueMap, listed, scope, pardProjects, repos]);
   const issues = inScope;
+  // A row changed in pard stays where it was, with its new status and priority, so a wrong pick
+  // can be undone in place (owner, 2026-12-19). Opening an issue, another view or a new filter
+  // lets the rows settle; another page or scope mounts a new list.
+  const [held, setHeld] = useState<Held>(NO_HELD);
+  const [heldFrom, setHeldFrom] = useState({ issues, view, filters, open });
+  if (heldFrom.issues !== issues || heldFrom.view !== view || heldFrom.filters !== filters || heldFrom.open !== open) {
+    const settle = open !== null || heldFrom.view !== view || heldFrom.filters !== filters;
+    setHeldFrom({ issues, view, filters, open });
+    const next = settle ? NO_HELD : holdWritten(held, heldFrom.issues, issues);
+    if (next !== held) setHeld(next);
+  }
   // A scope drawing from several repositories offers a filter per repository.
   const scopeRepoList = useMemo(() => scopeRepos(scope, pardProjects, repos), [scope, pardProjects, repos]);
   const repoOptions = scopeRepoList.length > 1 ? scopeRepoList : null;
@@ -323,7 +358,9 @@ export function IssueList({
       }),
     [issues, listed, scopeRepoList],
   );
-  const shown = useMemo(() => filterIssues(issues, filters), [issues, filters]);
+  // Only the list holds rows: the board's columns and the Timeline's dates are where a change goes.
+  const holding = isBoard || isTimeline ? NO_HELD : held;
+  const shown = useMemo(() => filterIssues(issues, filters, holding), [issues, filters, holding]);
   // The statuses the repositories in view offer, then any an issue shows that none does.
   const entries = useMemo(
     () => statusEntries(listed, scopeRepoList, shown.map((i) => i.issue)),
@@ -332,7 +369,19 @@ export function IssueList({
   const listHints = useMemo(() => priorityHints(listed, scopeRepoList, viewer), [listed, scopeRepoList, viewer]);
   const ambiguous = useMemo(() => ambiguousRepos(issues), [issues]);
   const numberChars = useMemo(() => numberWidth(issues), [issues]);
-  const rows = useMemo(() => buildRows(shown, entries, collapsed), [shown, entries, collapsed]);
+  const today = useMemo(() => dayOfDate(new Date()), []);
+  const dues = useMemo(() => milestoneDues(listed), [listed]);
+  const rows = useMemo(
+    () => (isTimeline ? timelineRows(shown, entries, dues, collapsed) : buildRows(shown, entries, collapsed, holding)),
+    [isTimeline, shown, entries, dues, collapsed, holding],
+  );
+  const dated = useMemo(() => (isTimeline ? milestoneMarks(shown, dues) : []), [isTimeline, shown, dues]);
+  const axis = useMemo(
+    () => axisFor(dated.map((m) => m.day), today, scale),
+    [dated, today, scale],
+  );
+  // A milestone beyond the axis's reach has no flag; its issues sit pinned at the edge.
+  const marks = useMemo(() => dated.filter((m) => m.day >= axis.startDay && m.day <= axis.endDay), [dated, axis]);
   const linkedPrs = useMemo(() => linkedPrsByIssue(store.pullRequests), [store.pullRequests]);
   const toggleGroup = useCallback((name: string) => {
     setCollapsed((prev) => {
@@ -351,7 +400,11 @@ export function IssueList({
   useLayoutEffect(() => {
     latestFocus.current = activeKey;
   }, [activeKey]);
-  const selectedKeys = useMemo(() => visibleSelection(selection.keys, rows), [selection.keys, rows]);
+  // Only the issues the list shows can be checked: a filter or a fold unchecks the ones it hides.
+  const shownKeys = useMemo(() => rows.flatMap((row) => (row.kind === "issue" ? [row.item.key] : [])), [rows]);
+  const selection = useSelection(shownKeys);
+  const selectedKeys = selection.selected;
+  const clearSelection = selection.clear;
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
   const pillRoom = selectedKeys.length > 0 ? PILL_ROOM : 0;
   const anySelectedOpen = useMemo(
@@ -433,22 +486,23 @@ export function IssueList({
   }, [isBoard]);
 
   useEffect(() => {
-    if (!keysOff && !covered) settleFocus();
-  }, [settleFocus, keysOff, covered]);
+    if (!keysOff && !detailKeys) settleFocus();
+    // A new view takes the keys from the switch that was clicked.
+  }, [settleFocus, keysOff, detailKeys, view]);
 
   // Back from the new-issue form over the list: the keys return to the list or board.
   const wasOff = useRef(keysOff);
   useEffect(() => {
-    if (wasOff.current && !keysOff && !covered) focusView();
+    if (wasOff.current && !keysOff && !detailKeys) focusView();
     wasOff.current = keysOff;
-  }, [keysOff, covered, focusView]);
+  }, [keysOff, detailKeys, focusView]);
 
   // Back from the detail: the keys return to the list or board, at the scroll it had.
-  const wasCovered = useRef(covered);
+  const wasCovered = useRef(detailKeys);
   useEffect(() => {
-    if (wasCovered.current && !covered) settleFocus();
-    wasCovered.current = covered;
-  }, [covered, settleFocus]);
+    if (wasCovered.current && !detailKeys) settleFocus();
+    wasCovered.current = detailKeys;
+  }, [detailKeys, settleFocus]);
 
   // Move cards directly to a board column via Main's optimistic write queue, guarding invalid drops.
   const moveCardsToColumn = useCallback(
@@ -474,34 +528,37 @@ export function IssueList({
   // focus change scrolls, or the user's own change moving the focused issue to another group:
   // new data alone must not pull the view back. Worked out while rendering, so the rows render
   // once, at the new scroll; the layout effect below moves the scroller there.
-  const [revealed, setRevealed] = useState<{ key: string | null; group: string | null; room: number }>({
+  const [revealed, setRevealed] = useState<{ key: string | null; group: string | null; room: number; top: number | null }>({
     key: null,
     group: null,
     room: 0,
+    top: null,
   });
   const activeGroup = activeRow?.kind === "issue" ? activeRow.group : null;
   if (viewport > 0 && (activeKey !== revealed.key || activeGroup !== revealed.group || pillRoom !== revealed.room)) {
     const moved = activeGroup !== revealed.group && activeRow?.kind === "issue" && activeRow.item.write?.state === "Pending";
-    setRevealed({ key: activeKey, group: activeGroup, room: pillRoom });
+    let top = null;
     if ((activeKey !== revealed.key || moved || pillRoom > revealed.room) && active >= 0) {
       const from = rows[active - 1]?.kind === "group" ? active - 1 : active;
-      const top = revealScroll(offsets, from, active, scrollTop, viewport - pillRoom);
+      top = revealScroll(offsets, from, active, scrollTop, viewport - listTop - pillRoom);
       if (top !== scrollTop) setScrollTop(top);
     }
+    setRevealed({ key: activeKey, group: activeGroup, room: pillRoom, top });
   }
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && el.scrollTop !== scrollTop) el.scrollTop = scrollTop;
-  }, [scrollTop]);
+    // Only a reveal can write back. A scroll event may already be a frame behind.
+    if (el && revealed.top !== null) el.scrollTop = revealed.top;
+  }, [revealed]);
 
   // A new filter starts again from the top, on the first issue that passes it.
   const filter = useCallback((change: Partial<Filters>) => {
     setFilters((f) => ({ ...f, ...change }));
     setFocused(null);
-    setSelection(clearSelection());
+    clearSelection();
     if (scroller.current) scroller.current.scrollTop = 0;
     setScrollTop(0);
-  }, [setFilters]);
+  }, [setFilters, clearSelection]);
 
   // The context menu of the row `key`, at the pointer, or under the row when a key opened it.
   // It acts on the selection, as S and P do; a right click outside the selection, on that row.
@@ -533,7 +590,7 @@ export function IssueList({
   }, [focusView]);
 
   // Under an open issue, the detail has the keys.
-  useHints("page", covered ? [] : [hint("search", "list.search")]);
+  useHints("page", detailKeys ? [] : [hint("search", "list.search")]);
 
   // Window listeners go in layout effects across the UI: a passive effect runs after paint, so a
   // key pressed as soon as the rows show would reach the listener of the render before.
@@ -645,7 +702,7 @@ export function IssueList({
           if (next !== null) {
             latestFocus.current = next;
             setFocused(next);
-            setSelection((prev) => extendSelection(prev, rows, currentKey, next));
+            selection.extend(next, currentKey);
           }
           focusView();
           break;
@@ -655,13 +712,17 @@ export function IssueList({
           if (currentKey !== null) {
             latestFocus.current = currentKey;
             setFocused(currentKey);
-            setSelection((prev) => toggleSelection(prev, currentKey));
+            selection.toggle(currentKey);
           }
           focusView();
           break;
         }
         case "clear-selection":
-          setSelection(clearSelection());
+          selection.clear();
+          focusView();
+          break;
+        case "select-all":
+          selection.selectAll(activeKey);
           focusView();
           break;
         case "open":
@@ -720,6 +781,7 @@ export function IssueList({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    selection,
     rows,
     columns,
     isBoard,
@@ -750,7 +812,25 @@ export function IssueList({
     moveCardsToColumn,
   ]);
 
-  const { start, end } = visibleRange(offsets, scrollTop, viewport, OVERSCAN);
+  // Beside the list (Split), the pane shows the issue the keys are on.
+  useEffect(() => {
+    onFocusIssue(activeKey);
+  }, [activeKey, onFocusIssue]);
+
+  // The Timeline opens on today, and again when the zoom changes.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (isTimeline && el) el.scrollLeft = scrollToDay(axis, today, el.clientWidth);
+    // Only a new zoom or view moves it: new data must not pull the axis back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTimeline, scale]);
+  const jumpToToday = () => {
+    const el = scroller.current;
+    if (el) el.scrollLeft = scrollToDay(axis, today, el.clientWidth);
+    scroller.current?.focus();
+  };
+
+  const { start, end } = visibleRange(offsets, scrollTop, viewport - listTop, OVERSCAN);
   const rendered: { row: Row; index: number }[] = [];
   for (let index = start; index < end; index++) {
     const row = rows[index];
@@ -776,11 +856,11 @@ export function IssueList({
       open={palette}
       onClose={onClosePalette}
       context={{
-        screen: open !== null ? "detail" : board ? "board" : "list",
+        screen: open !== null ? "detail" : isBoard ? "board" : "list",
         activeIssueKey: key,
         activeIssueState: issue?.state === "Closed" ? "CLOSED" : "OPEN",
         activeIssueRefused: issue && isRefusedNew(issue),
-        selectedCount: covered ? 0 : selectedKeys.length,
+        selectedCount: detailKeys ? 0 : selectedKeys.length,
         visibleIssueCount: shown.length,
         hasRepositories: repoOptions !== null,
         projects: pardProjects.map((p) => ({ id: p.id, title: p.name })),
@@ -791,8 +871,8 @@ export function IssueList({
       }}
       navigation={{
         onOpenScope,
-        onGoToIssues: () => { onClose(); onBoardChange(false); },
-        onGoToBoard: () => { onClose(); onBoardChange(true); },
+        onGoToIssues: () => { onClose(); onViewChange("list"); },
+        onGoToBoard: () => { onClose(); onViewChange("board"); },
         onGoToReleases,
         onGoToSources: onOpenSources,
       }}
@@ -802,7 +882,7 @@ export function IssueList({
         onEditIssue,
         onToggleIssueState: (id) => onToggleState([id], null),
         onCommentIssue: (id) => {
-          if (!covered) onOpen(id);
+          if (!detailKeys) onOpen(id);
           requestAnimationFrame(() => document.querySelector<HTMLElement>(".issue-detail .comment-box .cm-content")?.focus());
         },
         onReopenRefusedIssue: (id) => onReopen(id, neighbour(rows, id)),
@@ -813,12 +893,9 @@ export function IssueList({
         onChangeMilestone: (target) => onEditField(targets(target), "Milestone", null, scopeRepoList),
         onChangeLabels: (target) => onEditLabels(targets(target), null),
         onChangeAssignees: (target) => onEditAssignees(targets(target), null),
-        onToggleSelectIssue: (id) => setSelection((prev) => toggleSelection(prev, id)),
-        onSelectAllIssues: () => {
-          const keys = new Set(shown.map((item) => item.key));
-          setSelection({ keys, anchor: activeKey, rangeBase: keys });
-        },
-        onClearSelection: () => setSelection(clearSelection()),
+        onToggleSelectIssue: (id) => selection.toggle(id),
+        onSelectAllIssues: () => selection.selectAll(activeKey),
+        onClearSelection: () => selection.clear(),
         onBulkCloseIssues: openKeys.length ? () => onToggleState(openKeys, null) : undefined,
         onBulkReopenIssues: closedKeys.length ? () => onToggleState(closedKeys, null) : undefined,
         onFocusSearch: () => search.current?.focus(),
@@ -896,7 +973,7 @@ export function IssueList({
         />
         {repoOptions !== null && (
           <Select
-            className="field filter-menu"
+            className="field filter-menu filter-repo"
             aria-label="Filter by repository"
             value={filters.repo ?? ANY}
             onChange={(value) => filter({ repo: value === ANY ? null : value })}
@@ -941,26 +1018,7 @@ export function IssueList({
           )
         )}
         <DisplayMenu priorityIcons={priorityIcons} onPriorityIcons={onPriorityIcons} />
-        <div className="view-switch" role="group" aria-label="View">
-            <button
-              type="button"
-              className={`view-switch-btn${!isBoard ? " active" : ""}`}
-              aria-pressed={!isBoard}
-              onClick={() => setBoardMode(false)}
-            >
-              <ListViewIcon className="view-switch-icon" />
-              List
-            </button>
-            <button
-              type="button"
-              className={`view-switch-btn${isBoard ? " active" : ""}`}
-              aria-pressed={isBoard}
-              onClick={() => setBoardMode(true)}
-            >
-              <BoardViewIcon className="view-switch-icon" />
-              Board
-            </button>
-        </div>
+        <ViewSwitcher view={view} onChange={onViewChange} />
         <span className="secondary filter-count">
           {shown.length === issues.length ? `${issues.length}` : `${shown.length} of ${issues.length}`}
         </span>
@@ -988,14 +1046,13 @@ export function IssueList({
             }}
             onToggle={(key, shift) => {
               setFocused(key);
-              setSelection((prev) =>
-                shift ? extendSelection(prev, rows, activeKey, key) : toggleSelection(prev, key),
-              );
+              if (shift) selection.extend(key, activeKey);
+              else selection.toggle(key);
               boardRef.current?.focus();
             }}
             onRangeSelect={(key) => {
               setFocused(key);
-              setSelection((prev) => extendSelection(prev, rows, activeKey, key));
+              selection.extend(key, activeKey);
               boardRef.current?.focus();
             }}
             onOpen={onOpen}
@@ -1011,7 +1068,7 @@ export function IssueList({
         ) : (
           <div
             ref={scroller}
-            className="issue-scroller"
+            className={`issue-scroller${isTimeline ? " timeline" : ""}`}
             role="listbox"
             aria-label="Issues"
             aria-multiselectable={selectedKeys.length > 0}
@@ -1019,6 +1076,19 @@ export function IssueList({
             aria-activedescendant={active >= 0 ? rowId(active) : undefined}
             onScroll={(e: UIEvent<HTMLDivElement>) => setScrollTop(e.currentTarget.scrollTop)}
           >
+            {isTimeline && rows.length > 0 && (
+              <TimelineHeader
+                axis={axis}
+                today={today}
+                marks={marks}
+                scale={scale}
+                onScale={(next) => {
+                  setScale(next);
+                  scroller.current?.focus();
+                }}
+                onToday={jumpToToday}
+              />
+            )}
             {rows.length === 0 &&
               (inScope.length === 0 ? (
                 empty
@@ -1027,8 +1097,13 @@ export function IssueList({
               ))}
             <div
               className="issue-rows"
-              style={{ height: offsets[rows.length] ?? 0, ["--number-width" as string]: `${numberChars}ch` }}
+              style={{
+                height: offsets[rows.length] ?? 0,
+                ["--number-width" as string]: `${numberChars}ch`,
+                ...(isTimeline ? { width: LABEL_WIDTH + axis.width } : {}),
+              }}
             >
+              {isTimeline && <TimelineGuides axis={axis} today={today} marks={marks} />}
               {rendered.map(({ row, index }) =>
                 row.kind === "group" ? (
                   <GroupRow
@@ -1044,14 +1119,54 @@ export function IssueList({
                     }}
                     onCreate={onCreate}
                   />
-                ) : (
-                  <IssueRow
+                ) : isTimeline ? (
+                  <TimelineRow
                     key={row.item.key}
                     id={rowId(index)}
                     item={row.item}
                     group={row.group}
                     tone={row.tone}
+                    position={row.position}
+                    total={shown.length}
+                    top={offsets[index] ?? 0}
+                    active={index === active}
+                    checked={selectedSet.has(row.item.key)}
+                    selecting={selectedKeys.length > 0}
+                    disambiguateRepo={ambiguous.has(row.item.issue.repo)}
+                    axis={axis}
+                    due={issueDue(row.item, dues)}
+                    today={today}
+                    now={now}
+                    priorityIcons={priorityIcons}
+                    onFocus={() => {
+                      setFocused(row.item.key);
+                      scroller.current?.focus();
+                    }}
+                    onToggle={(shift) => {
+                      setFocused(row.item.key);
+                      if (shift) selection.extend(row.item.key, activeKey);
+                      else selection.toggle(row.item.key);
+                      scroller.current?.focus();
+                    }}
+                    onRangeSelect={() => {
+                      setFocused(row.item.key);
+                      selection.extend(row.item.key, activeKey);
+                      scroller.current?.focus();
+                    }}
+                    onOpen={() => onOpen(row.item.key)}
+                    onMenu={(pointer) => {
+                      scroller.current?.focus();
+                      openMenu(row.item.key, pointer);
+                    }}
+                  />
+                ) : (
+                  <IssueRow
+                    key={row.item.key}
+                    id={rowId(index)}
+                    item={row.item}
+                    tone={row.tone}
                     prs={linkedPrs.get(row.item.issue.node_id) ?? NO_PRS}
+                    projects={scope.kind === "project" ? NO_PROJECTS : projectsOf(pardProjects, row.item.issue)}
                     onOpenPr={onOpenPr}
                     position={row.position}
                     total={shown.length}
@@ -1069,16 +1184,13 @@ export function IssueList({
                     }}
                     onToggle={(shift) => {
                       setFocused(row.item.key);
-                      setSelection((prev) =>
-                        shift
-                          ? extendSelection(prev, rows, activeKey, row.item.key)
-                          : toggleSelection(prev, row.item.key),
-                      );
+                      if (shift) selection.extend(row.item.key, activeKey);
+                      else selection.toggle(row.item.key);
                       scroller.current?.focus();
                     }}
                     onRangeSelect={() => {
                       setFocused(row.item.key);
-                      setSelection((prev) => extendSelection(prev, rows, activeKey, row.item.key));
+                      selection.extend(row.item.key, activeKey);
                       scroller.current?.focus();
                     }}
                     onOpen={() => onOpen(row.item.key)}
@@ -1086,24 +1198,32 @@ export function IssueList({
                       scroller.current?.focus();
                       openMenu(row.item.key, pointer);
                     }}
+                    onEdit={(field, anchor) => {
+                      // On a checked row it acts on the selection, as the keys do.
+                      const keys = selectedSet.has(row.item.key) ? selectedKeys : [row.item.key];
+                      setFocused(row.item.key);
+                      onEditField(keys, field, anchor, scopeRepoList);
+                    }}
                   />
                 ),
               )}
             </div>
           </div>
         )}
-        <SelectionPill
-          count={selectedKeys.length}
-          onCommands={() => {
-            // Focus first: the palette gives it back to whatever had it when it opened.
-            focusView();
-            onOpenPalette();
-          }}
-          onClear={() => {
-            setSelection(clearSelection());
-            focusView();
-          }}
-        />
+        <BulkPill count={selectedKeys.length} onClear={() => {
+          selection.clear();
+          focusView();
+        }}>
+          <BulkAction
+            label="Commands"
+            shortcut="app.commands"
+            onClick={() => {
+              // Focus first: the palette gives it back to whatever had it when it opened.
+              focusView();
+              onOpenPalette();
+            }}
+          />
+        </BulkPill>
       </div>
       {note !== null && (
         <FieldNote text={note.text} anchor={note.anchor} onClose={() => setNote(null)} />
@@ -1116,68 +1236,6 @@ export function IssueList({
 
 function rowId(index: number): string {
   return `issue-row-${index}`;
-}
-
-/**
- * The bulk selection's pill, floating over the bottom of the list or board: the count, then
- * Commands and Clear.
- */
-function SelectionPill({
-  count,
-  onCommands,
-  onClear,
-}: {
-  count: number;
-  onCommands: () => void;
-  onClear: () => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const open = count > 0;
-  const present = usePresence(open, ref);
-  // What it says while it leaves: the last selection, not "0 selected".
-  const [last, setLast] = useState(count);
-  if (open && last !== count) setLast(count);
-  if (!present) return null;
-  return (
-    <div className="selection-dock">
-      <div
-        ref={ref}
-        className="selection-pill surface"
-        data-state={open ? "open" : "closed"}
-        inert={!open}
-        role="toolbar"
-        aria-label="Bulk actions"
-      >
-        <span className="selection-count num">{open ? count : last} selected</span>
-        <Tooltip label="Commands" keys={chips("app.commands")}>
-          {(trigger) => (
-            <button
-              type="button"
-              className="button tertiary selection-action"
-              aria-keyshortcuts={ariaKeys("app.commands")}
-              onClick={onCommands}
-              {...trigger}
-            >
-              Commands
-            </button>
-          )}
-        </Tooltip>
-        <Tooltip label="Clear" keys={chips("list.clearSelection")}>
-          {(trigger) => (
-            <button
-              type="button"
-              className="button tertiary selection-action"
-              aria-keyshortcuts={ariaKeys("list.clearSelection")}
-              onClick={onClear}
-              {...trigger}
-            >
-              Clear
-            </button>
-          )}
-        </Tooltip>
-      </div>
-    </div>
-  );
 }
 
 /**
@@ -1241,9 +1299,10 @@ interface RowProps {
   selectionLines: readonly SelectionLine[];
   id: string;
   item: ListIssue;
-  group: string;
   tone: StatusTone;
   prs: readonly LinkedPr[];
+  /** The pard projects that hold the issue; none while one Project is open, since every row is in it. */
+  projects: readonly PardProject[];
   onOpenPr: ((key: string, checks: boolean) => void) | undefined;
   position: number;
   total: number;
@@ -1252,7 +1311,6 @@ interface RowProps {
   checked: boolean;
   selecting: boolean;
   disambiguateRepo: boolean;
-  /** A Project is open: every row is in it, so no row names it. */
   date: string;
   priorityIcons: PriorityIconsView;
   onFocus: () => void;
@@ -1260,14 +1318,16 @@ interface RowProps {
   onRangeSelect: () => void;
   onOpen: () => void;
   onMenu: (pointer: { x: number; y: number }) => void;
+  /** A click on the priority or status marker: that field's menu, under the marker. */
+  onEdit: (field: "Priority" | "Status", anchor: Element) => void;
 }
 
 function IssueRow({
   id,
   item,
-  group,
   tone,
   prs,
+  projects,
   onOpenPr,
   position,
   total,
@@ -1284,12 +1344,14 @@ function IssueRow({
   onRangeSelect,
   onOpen,
   onMenu,
+  onEdit,
 }: RowProps) {
   const { issue, priority } = item;
   const assignees = issue.assignees.map((a) => a.login).join(", ");
   const note = writeNote(item.write);
   const prState = summarizePrState(prs);
-  const description = [group, prState?.description, note?.text].filter(Boolean).join(". ");
+  // The issue's own status: a held row may still sit in the group it left.
+  const description = [listGroup(item), prState?.description, note?.text].filter(Boolean).join(". ");
   return (
     <SelectionHint lines={selectionLines} checked={checked}>
       {(hint) => (
@@ -1333,14 +1395,21 @@ function IssueRow({
           />
           <Tooltip label={priority ?? "No priority"}>
             {(trigger) => (
-              <span
-                className="priority-marker"
+              // Not a tab stop: `P` reaches the same menu from the keyboard.
+              <button
+                type="button"
+                tabIndex={-1}
+                className="priority-marker row-marker"
                 data-own-hint
                 aria-label={priority ?? "No priority"}
                 {...trigger}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEdit("Priority", e.currentTarget);
+                }}
               >
                 <PriorityIcon level={item.level} style={priorityIcons} />
-              </span>
+              </button>
             )}
           </Tooltip>
           <Tooltip label={item.key}>
@@ -1350,11 +1419,23 @@ function IssueRow({
               </span>
             )}
           </Tooltip>
-          <Tooltip label={item.status ?? group}>
+          <Tooltip label={listGroup(item)}>
             {(trigger) => (
-              <span className="row-status" data-own-hint {...trigger}>
+              // Not a tab stop: `S` reaches the same menu from the keyboard.
+              <button
+                type="button"
+                tabIndex={-1}
+                className="row-status row-marker"
+                data-own-hint
+                aria-label={listGroup(item)}
+                {...trigger}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEdit("Status", e.currentTarget);
+                }}
+              >
                 <StatusIcon tone={tone} />
-              </span>
+              </button>
             )}
           </Tooltip>
           <Tooltip label={issue.title} truncated>
@@ -1368,6 +1449,7 @@ function IssueRow({
               labels={issue.labels}
               // The chip stands for the open ones; merged and closed keep the badge.
               prs={prState === null ? prs : NO_PRS}
+              projects={projects}
             />
             {note !== null && <Tooltip label={note.text}>
               {(trigger) => (
@@ -1394,36 +1476,46 @@ function IssueRow({
 }
 
 /**
- * The row's metadata pills: labels and linked PR. Two or more are stacked tightly, each
- * over the one before, and spread leftwards over the title while the group is hovered:
- * `row-labels-sizer` keeps the stacked width in the row's layout, so nothing moves under them.
+ * The row's metadata pills: labels, linked PR and Project. Two or more are stacked tightly, each
+ * over the one before, and spread leftwards over the title, one after the other, while the group
+ * is hovered. Every pill keeps its natural width: the stack only translates them
+ * (`useStackedPills`), so the spread never lays anything out, and `row-labels-sizer` keeps the
+ * stacked width in the row's layout so nothing moves under them.
  */
 function RowPills({
   labels,
   prs,
+  projects,
 }: {
   labels: ListIssue["issue"]["labels"];
   prs: readonly LinkedPr[];
+  projects: readonly PardProject[];
 }) {
   const { shown, more } = rowLabels(labels, ROW_LABELS);
   const firstPr = prs[0];
-  const count = shown.length + (more > 0 ? 1 : 0) + (firstPr !== undefined ? 1 : 0);
+  const project = projects[0];
+  const count =
+    shown.length + (more > 0 ? 1 : 0) + (firstPr !== undefined ? 1 : 0) + (project !== undefined ? 1 : 0);
+  const group = useRef<HTMLSpanElement>(null);
+  const stack = useRef<HTMLSpanElement>(null);
+  const sig = `${shown.map((l) => l.name).join("\u0000")}|${more}|${prs.length}|${firstPr?.number ?? ""}|${projects.length}|${project?.name ?? ""}`;
+  useStackedPills(count >= 2, group, stack, sig);
   if (count === 0) return null;
   const pills = (
     <>
       {shown.map((l) => (
-        <span key={l.name} className="pill row-pill row-label">
-          <span
-            className="label-dot"
-            aria-hidden="true"
-            style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }}
-          />
-          <Tooltip label={l.name} truncated>
-            {(trigger) => (
-              <span className="pill-text" data-own-hint="truncated" {...trigger}>{l.name}</span>
-            )}
-          </Tooltip>
-        </span>
+        <Tooltip key={l.name} label={l.name}>
+          {(trigger) => (
+            <span className="pill row-pill row-label" data-own-hint {...trigger}>
+              <span
+                className="label-dot"
+                aria-hidden="true"
+                style={{ backgroundColor: labelColor(l.color) ?? "var(--text-muted)" }}
+              />
+              <span className="pill-text">{l.name}</span>
+            </span>
+          )}
+        </Tooltip>
       ))}
       {more > 0 && (
         <Tooltip label={labels.map((l) => l.name).join(", ")}>
@@ -1435,25 +1527,95 @@ function RowPills({
         </Tooltip>
       )}
       {firstPr !== undefined && <PrBadge prs={prs} />}
+      {project !== undefined && <ProjectPill projects={projects} />}
     </>
   );
   if (count === 1) return <span className="row-labels">{pills}</span>;
   return (
-    <span className="row-labels stacked">
-      <span className="row-labels-sizer" aria-hidden="true">
-        {shown.map((l) => (
-          <span key={l.name} className="pill row-pill row-label-size" data-text={l.name} />
-        ))}
-        {more > 0 && <span className="pill row-pill row-label-size-more" data-text={`+${more}`} />}
-        {firstPr !== undefined && (
-          <span
-            className="pill row-pill row-pill-size-icon"
-            data-text={prs.length > 1 ? `#${firstPr.number} +${prs.length - 1}` : `#${firstPr.number}`}
-          />
-        )}
+    <span className="row-labels stacked" ref={group}>
+      <span className="row-labels-sizer" aria-hidden="true" />
+      <span className="row-label-stack" ref={stack}>
+        {pills}
       </span>
-      <span className="row-label-stack">{pills}</span>
     </span>
+  );
+}
+
+/**
+ * Measures the stack's pills and writes where each one sits stacked (`--shift`), how much of its
+ * right side the stack cuts off (`--clip`), its place in the
+ * cascade (`--i` from the left, `--ri` from the right) and the width the row reserves
+ * (`--reserved`). They are CSS variables so a hover only changes `transform`.
+ */
+function useStackedPills(
+  stacked: boolean,
+  group: RefObject<HTMLElement | null>,
+  stack: RefObject<HTMLElement | null>,
+  sig: string,
+) {
+  useLayoutEffect(() => {
+    const root = group.current;
+    const host = stack.current;
+    if (!stacked || root === null || host === null) return;
+    const measure = () => {
+      const kids = Array.from(host.children).filter((k): k is HTMLElement => k instanceof HTMLElement);
+      const gap = parseFloat(getComputedStyle(host).columnGap) || 0;
+      const { shifts, reserved, clips } = stackLayout(
+        kids.map((k) => ({ width: k.getBoundingClientRect().width, sliced: k.classList.contains("row-label") })),
+        gap,
+      );
+      kids.forEach((k, i) => {
+        k.style.setProperty("--shift", `${shifts[i] ?? 0}px`);
+        k.style.setProperty("--clip", `${clips[i] ?? 0}px`);
+        k.style.setProperty("--i", String(i));
+        k.style.setProperty("--ri", String(kids.length - 1 - i));
+      });
+      root.style.setProperty("--reserved", `${reserved}px`);
+      root.style.setProperty("--last", String(kids.length - 1));
+    };
+    measure();
+    // Motion starts a frame later: the first placement is not an animation.
+    const frame = requestAnimationFrame(() => root.setAttribute("data-live", ""));
+    const observer = new ResizeObserver(measure);
+    for (const kid of Array.from(host.children)) observer.observe(kid);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [stacked, group, stack, sig]);
+}
+
+/** The pard projects that hold `issue`, in the sidebar's order. */
+function projectsOf(projects: readonly PardProject[], issue: ListIssue["issue"]): readonly PardProject[] {
+  const held = projects.filter((p) => p.sources.some((source) => inSource(issue, source)));
+  return held.length === 0 ? NO_PROJECTS : held;
+}
+
+/** One linked PR is its number; several are counted, as Linear does. */
+function prText(prs: readonly LinkedPr[]): string {
+  const [first] = prs;
+  return prs.length > 1 || first === undefined ? `${prs.length} PRs` : `#${first.number}`;
+}
+
+/** The project's name, or how many hold the issue. */
+function projectText(projects: readonly PardProject[]): string {
+  const [first] = projects;
+  return projects.length > 1 || first === undefined ? `${projects.length} Projects` : first.name;
+}
+
+/** The pard Project (ADR-0013) the issue is in; the tooltip names every one when there are several. */
+function ProjectPill({ projects }: { projects: readonly PardProject[] }) {
+  const [first] = projects;
+  if (first === undefined) return null;
+  return (
+    <Tooltip lines={projects.map((p) => ({ label: p.name }))}>
+      {(trigger) => (
+        <span className="pill row-pill row-project" data-own-hint {...trigger}>
+          {projects.length === 1 ? <ProjectIcon icon={first.icon} /> : <ProjectCubeIcon />}
+          <span className="pill-text">{projectText(projects)}</span>
+        </span>
+      )}
+    </Tooltip>
   );
 }
 
@@ -1468,8 +1630,7 @@ function PrBadge({ prs }: { prs: readonly LinkedPr[] }) {
       {(trigger) => (
         <span className="pill row-pill row-pr" data-own-hint {...trigger}>
           <PrStateIcon state={first.state} />
-          <span className="pill-text num">#{first.number}</span>
-          {prs.length > 1 && <span className="pill-text row-pr-more">+{prs.length - 1}</span>}
+          <span className="pill-text num">{prText(prs)}</span>
         </span>
       )}
     </Tooltip>

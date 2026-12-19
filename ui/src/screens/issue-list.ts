@@ -87,12 +87,51 @@ export function listIssues(store: Store): ListIssue[] {
   });
 }
 
-/** The issues that pass every filter, in the order given. */
-export function filterIssues(issues: readonly ListIssue[], filters: Filters): ListIssue[] {
+/**
+ * Where a row stood before a change made in pard moved it: its group (with that group's category)
+ * and the time it was ordered by. A held row keeps that place, with its new status and priority
+ * drawn, so a wrong pick can be undone where it was made (owner, 2026-12-19).
+ */
+export interface Placement {
+  group: string;
+  category: StatusCategoryView | null;
+  updatedAt: string;
+}
+
+/** The held rows, by key. */
+export type Held = ReadonlyMap<string, Placement>;
+export const NO_HELD: Held = new Map();
+
+/**
+ * `held` with every issue changed in pard between `before` and `after` that is not held yet: it
+ * keeps the place it had in `before`. An issue `before` did not list (a new one) is not held.
+ * Returns `held` itself when nothing new is held, so a screen can compare it.
+ */
+export function holdWritten(held: Held, before: readonly ListIssue[], after: readonly ListIssue[]): Held {
+  let next: Map<string, Placement> | null = null;
+  let prior: Map<string, ListIssue> | null = null;
+  for (const i of after) {
+    if (i.write === null || held.has(i.key)) continue;
+    prior ??= new Map(before.map((b) => [b.key, b]));
+    const was = prior.get(i.key);
+    if (was === undefined) continue;
+    next ??= new Map(held);
+    next.set(i.key, placementOf(was, held));
+  }
+  return next ?? held;
+}
+
+function placementOf(i: ListIssue, held: Held): Placement {
+  return held.get(i.key) ?? { group: listGroup(i), category: i.category, updatedAt: i.issue.updated_at };
+}
+
+/** The issues that pass every filter, in the order given. A held issue always passes. */
+export function filterIssues(issues: readonly ListIssue[], filters: Filters, held: Held = NO_HELD): ListIssue[] {
   const text = filters.text.trim().toLowerCase();
   const status = filters.status?.trim().toLowerCase() ?? null;
   return issues.filter(
     (i) =>
+      held.has(i.key) ||
       (text === "" || i.issue.title.toLowerCase().includes(text)) &&
       (status === null || listGroup(i).trim().toLowerCase() === status) &&
       (filters.label === null || i.issue.labels.some((l) => l.name === filters.label)) &&
@@ -132,16 +171,21 @@ export function facets(
  * The rows to show: a header per non-empty group, in the order of `entries` (`statusEntries`),
  * then its issues, most recently updated first. Empty groups are not shown. A group named in
  * `collapsedGroups` keeps its header, with the full count, but not its issues; the others keep
- * the places they have with every group open, so a screen reader's count does not change.
+ * the places they have with every group open, so a screen reader's count does not change. A
+ * `held` issue stays in the group and order of its placement, with the tone of its own status.
  */
 export function buildRows(
   issues: readonly ListIssue[],
   entries: readonly StatusEntry[] = [],
   collapsedGroups: ReadonlySet<string> = NO_GROUPS,
+  held: Held = NO_HELD,
 ): Row[] {
+  const place = (i: ListIssue) => held.get(i.key);
+  const groupName = (i: ListIssue) => place(i)?.group ?? listGroup(i);
+  const updated = (i: ListIssue) => place(i)?.updatedAt ?? i.issue.updated_at;
   const groups = new Map<string, ListIssue[]>();
   for (const i of issues) {
-    const key = listGroup(i).trim().toLowerCase();
+    const key = groupName(i).trim().toLowerCase();
     const group = groups.get(key);
     if (group) group.push(i);
     else groups.set(key, [i]);
@@ -154,8 +198,16 @@ export function buildRows(
     // Defensive: a group `entries` did not name still shows, after the others.
     ...[...groups.entries()]
       .filter(([key]) => !entries.some((e) => same(e.name, key)))
-      .map(([, members]): StatusEntry => ({ name: listGroup(members[0] as ListIssue), category: members[0]?.category ?? null, offered: false })),
+      .map(([, members]): StatusEntry => {
+        const first = members[0] as ListIssue;
+        return { name: groupName(first), category: place(first)?.category ?? first.category, offered: false };
+      }),
   ];
+  // A held issue's marker shows its own status, as its group would draw it.
+  const ownTone = (i: ListIssue): StatusTone => {
+    const name = listGroup(i);
+    return entryTone(listed.find((e) => same(e.name, name)) ?? { name, category: i.category });
+  };
   for (const entry of listed) {
     const key = entry.name.trim().toLowerCase();
     const members = groups.get(key);
@@ -163,18 +215,19 @@ export function buildRows(
     shown.add(key);
     // `updated_at` is GitHub's ISO text, ordered as plain text; keys by number through one collator
     // (a `localeCompare` with options builds one per call: too slow for 2,000 issues).
-    members.sort(
-      (a, b) =>
-        (a.issue.updated_at < b.issue.updated_at ? 1 : a.issue.updated_at > b.issue.updated_at ? -1 : 0) ||
-        KEY_ORDER.compare(a.key, b.key),
-    );
+    members.sort((a, b) => {
+      const [ua, ub] = [updated(a), updated(b)];
+      return (ua < ub ? 1 : ua > ub ? -1 : 0) || KEY_ORDER.compare(a.key, b.key);
+    });
     const tone = entryTone(entry);
     rows.push({ kind: "group", name: entry.name, count: members.length, tone });
     if (collapsedGroups.has(entry.name)) {
       position += members.length;
       continue;
     }
-    for (const item of members) rows.push({ kind: "issue", item, group: entry.name, position: ++position, tone });
+    for (const item of members) {
+      rows.push({ kind: "issue", item, group: entry.name, position: ++position, tone: held.has(item.key) ? ownTone(item) : tone });
+    }
   }
   return rows;
 }
@@ -315,6 +368,7 @@ export type ListAction =
   | "select-up"
   | "toggle-select"
   | "clear-selection"
+  | "select-all"
   | "open"
   | "search"
   | "leave"
@@ -369,6 +423,7 @@ const LIST_KEYS: readonly (readonly [ShortcutId, ListAction])[] = [
   ["list.up", "up"],
   ["list.toggleSelect", "toggle-select"],
   ["list.clearSelection", "clear-selection"],
+  ["list.selectAll", "select-all"],
   ["list.open", "open"],
   ["list.search", "search"],
   ["list.status", "status"],

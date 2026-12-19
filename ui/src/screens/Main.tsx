@@ -12,6 +12,7 @@ import { anchorOf, FieldMenu, FieldNote } from "./FieldMenu.tsx";
 import { usePlanningEdit } from "./use-planning-edit.ts";
 import type { EditAt } from "../editor/EditableText.tsx";
 import { IssueDetail } from "./IssueDetail.tsx";
+import type { ViewId } from "./ViewSwitcher.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { issueDetail } from "./issue-detail.ts";
 import { emptyScopeText, scopeKey, scopeRepos, type Scope } from "./scope.ts";
@@ -57,11 +58,18 @@ export interface SyncFeed {
   initial: InitialReadView[];
 }
 
+/**
+ * The workspace width from which Split shows both panes. The Pull requests page splits at 760 px;
+ * an issue holds a side column of fields too, so it needs more.
+ */
+const SPLIT_MIN_WIDTH = 960;
+
 interface Props {
   onAppearance: () => void;
   themeName: string;
-  board: boolean;
-  onBoardChange: (board: boolean) => void;
+  /** How the issues are shown (`ViewSwitcher`). */
+  view: ViewId;
+  onViewChange: (view: ViewId) => void;
   releasesOpen?: boolean;
   /** The command palette, opened by `Ctrl+K` here or by the sidebar. */
   palette: boolean;
@@ -120,7 +128,7 @@ interface Props {
 /** The start screen: the issue list, or the releases, inside the app shell. */
 export function Main({
   onAppearance, themeName,
-  board, onBoardChange,
+  view: layout, onViewChange,
   releasesOpen = false, releaseFocus = null,
   palette, onPaletteChange, onBusyChange,
   sources,
@@ -168,6 +176,28 @@ export function Main({
   }
   const view = store.store;
   const detail = useMemo(() => (openIssue === null ? null : issueDetail(view, openIssue)), [view, openIssue]);
+
+  // Split (docs/design.md › Split): the list beside the issue, when the workspace is wide enough
+  // for both. Narrower, it is the list, and an issue opened covers it, as in the Pull requests page.
+  const workspace = useRef<HTMLDivElement>(null);
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    const el = workspace.current;
+    if (el === null) return;
+    const measure = () => setWide(el.clientWidth >= SPLIT_MIN_WIDTH);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const split = layout === "split" && wide && !releasesOpen;
+  // The issue the list has the keys on; the pane beside it shows it until one is opened.
+  const [focusedIssue, setFocusedIssue] = useState<string | null>(null);
+  const paneKey = split ? (openIssue ?? focusedIssue) : openIssue;
+  const pane = useMemo(
+    () => (paneKey === null ? null : paneKey === openIssue ? detail : issueDetail(view, paneKey)),
+    [view, paneKey, openIssue, detail],
+  );
 
   // S, P, M and Shift+E (and a click on the detail's fields): the menu, or a note saying why not.
   // Where the focus goes back when the menu closes: the list, or the detail's field.
@@ -418,7 +448,7 @@ export function Main({
 
   return (
     <div className="page">
-      <div className="workspace">
+      <div ref={workspace} className={`workspace${split ? " split" : ""}`}>
         {releasesOpen ? (
           <Releases repos={sources.repos} store={store.store} focus={releaseFocus} keysOff={busy} onDialog={setReleaseDialog} />
         ) : (
@@ -432,8 +462,10 @@ export function Main({
           onOpenScope={onOpenScope}
           onAppearance={onAppearance}
           themeName={themeName}
-          board={board}
-          onBoardChange={onBoardChange}
+          view={layout}
+          onViewChange={onViewChange}
+          split={split}
+          onFocusIssue={setFocusedIssue}
           onMoveStatus={planning.move}
           store={view}
           filters={filters}
@@ -471,19 +503,19 @@ export function Main({
           onNewView={onNewView}
           onSaveView={
             onSaveCurrentView
-              ? () => onSaveCurrentView(board ? "Board" : "List", viewFiltersFromList(filters))
+              ? () => onSaveCurrentView(layout === "board" ? "Board" : "List", viewFiltersFromList(filters))
               : undefined
           }
           onUpdateView={
             activeView !== null && onUpdateActiveView
-              ? () => onUpdateActiveView(activeView, board ? "Board" : "List", viewFiltersFromList(filters))
+              ? () => onUpdateActiveView(activeView, layout === "board" ? "Board" : "List", viewFiltersFromList(filters))
               : undefined
           }
           onResetView={
             activeView !== null
               ? () => {
                   setFilters(filtersFromView(activeView));
-                  onBoardChange(activeView.layout === "Board");
+                  onViewChange(activeView.layout === "Board" ? "board" : "list");
                 }
               : undefined
           }
@@ -517,24 +549,30 @@ export function Main({
           }
         />
         )}
-        {!releasesOpen && detail !== null && openIssue !== null && (
+        {split && pane === null && (
+          <div className="split-empty">
+            <EmptyState title="No issue selected" text="Move to an issue and it shows here." />
+          </div>
+        )}
+        {!releasesOpen && pane !== null && paneKey !== null && (
           <IssueDetail
-            detail={detail}
+            detail={pane}
+            embedded={split && openIssue === null}
             onOpen={onOpenIssue}
             onBack={onCloseIssue}
-            onMembership={(field, anchor) => editMembership(field, [openIssue], anchor)}
-            onEdit={(field, anchor) => planning.open([openIssue], field, anchor, [detail.issue.repo])}
-            hints={priorityHints(view, [detail.issue.repo], viewer)}
+            onMembership={(field, anchor) => editMembership(field, [paneKey], anchor)}
+            onEdit={(field, anchor) => planning.open([paneKey], field, anchor, [pane.issue.repo])}
+            hints={priorityHints(view, [pane.issue.repo], viewer)}
             onHint={planning.openHint}
             priorityIcons={priorityIcons}
             commentWrites={commentWrites}
             editing={editingText}
-            onEditText={(cursor) => editIssue(openIssue, cursor)}
+            onEditText={(cursor) => editIssue(paneKey, cursor)}
             editAt={editAt}
             onSaveText={saveText}
             onCancelEdit={() => setTextEditing(null)}
-            onToggleState={() => toggleState([openIssue], null)}
-            pullRequests={pullRequestsOfIssue(store.store, detail.issue.node_id)}
+            onToggleState={() => toggleState([paneKey], null)}
+            pullRequests={pullRequestsOfIssue(store.store, pane.issue.node_id)}
             onOpenPr={onOpenPr}
           />
         )}

@@ -9,12 +9,14 @@ import {
   facets,
   filterIssues,
   focusIndex,
+  holdWritten,
   linkedPrsByIssue,
   listAction,
   listIssues,
   moveFocus,
   neighbour,
   NO_FILTERS,
+  NO_HELD,
   NO_MILESTONE,
   NO_PRIORITY,
   numberLabel,
@@ -103,6 +105,43 @@ test("inside a group the most recently updated issue comes first", () => {
   assert.deepEqual(shape(rows), ["[Todo 3]", "kuxyy/pard#2", "kuxyy/pard#1", "kuxyy/pard#10"]);
 });
 
+test("an issue changed in pard keeps its group, its order and its filter until the hold is dropped", () => {
+  const old = "2026-12-01T00:00:00Z";
+  const before = [
+    listed(issue(1, { updated_at: "2026-12-05T00:00:00Z" }), "Todo", "High"),
+    listed(issue(2, { updated_at: old }), "Todo", "High"),
+    listed(issue(3, { updated_at: old }), "Done", "High"),
+  ];
+  // #2 is moved to Done and to Low in pard: its write is pending and GitHub dated the change.
+  const write = { state: "Pending" } as ListIssue["write"];
+  const moved = { ...listed(issue(2, { updated_at: "2026-12-19T00:00:00Z" }), "Done", "Low"), category: "Completed" as const, write };
+  const after = [before[0], moved, before[2]].filter((i) => i !== undefined);
+
+  const held = holdWritten(NO_HELD, before, after);
+  assert.deepEqual([...held.keys()], ["kuxyy/pard#2"]);
+  assert.equal(holdWritten(held, after, after), held, "an issue already held keeps its first place");
+  assert.equal(holdWritten(NO_HELD, before, before), NO_HELD, "nothing written, nothing held");
+  assert.equal(holdWritten(NO_HELD, [], after), NO_HELD, "a new issue is not held");
+
+  const high = { ...NO_FILTERS, priority: "High" };
+  assert.deepEqual(shape(buildRows(filterIssues(after, high, held), [], undefined, held)), [
+    "[Todo 2]",
+    "kuxyy/pard#1",
+    "kuxyy/pard#2",
+    "[Done 1]",
+    "kuxyy/pard#3",
+  ]);
+  const entries = [
+    { name: "Todo", category: "Planned" as const, offered: true },
+    { name: "Done", category: "Completed" as const, offered: true },
+  ];
+  const row = buildRows(after, entries, undefined, held).find((r) => r.kind === "issue" && r.item.key === "kuxyy/pard#2");
+  assert.equal(row?.kind === "issue" && row.tone, "done", "its marker draws its own status, not Todo's");
+  // Once the hold is dropped it moves, and the filter takes it out.
+  assert.deepEqual(shape(buildRows(after)), ["[Todo 1]", "kuxyy/pard#1", "[Done 2]", "kuxyy/pard#2", "kuxyy/pard#3"]);
+  assert.deepEqual(filterIssues(after, high).map((i) => i.issue.number), [1, 3]);
+});
+
 test("focus moves between issues, skips group headers and stops at the ends", () => {
   const rows = buildRows([listed(issue(1), "Todo"), listed(issue(2), "Done"), listed(issue(3), "Done")]);
   // [Todo] #1 [Done] #2 #3 (#2 and #3 tie on date, so by key)
@@ -164,6 +203,10 @@ test("letters move, select and open only outside fields; the text filter has its
   assert.equal(listAction(key("s"), "search", ""), null, "S types into the filter");
   assert.equal(listAction(key("x"), "search", ""), null, "X types into the filter");
   assert.equal(listAction(key("j", { ctrlKey: true }), null, ""), null);
+  // Ctrl+A checks the list; typed into a field it stays the field's own select-all.
+  assert.equal(listAction(key("a", { ctrlKey: true }), null, ""), "select-all");
+  assert.equal(listAction(key("a", { ctrlKey: true }), "search", ""), null);
+  assert.equal(listAction(key("a", { ctrlKey: true }), "control", ""), null);
   // Typing in the text filter.
   assert.equal(listAction(key("j"), "search", "pr"), null);
   assert.equal(listAction(key("/"), "search", "pr"), null);

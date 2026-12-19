@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { answer, calls, EMPTY_SNAPSHOT, emit, inboxView, mockIpc, pardProjectView, snap, tokenRgb, todoView, PARD_PLANNING } from "./tauri-mock.ts";
 import { settled } from "./motion.ts";
+import { THEMES } from "./themes.ts";
 
 // The app shell (docs/design.md › App shell): one sidebar for every signed-in page, with the
 // shortcuts in tooltips and the sync status at its foot.
@@ -148,6 +149,22 @@ test("the content is a card inset in the window, and the sidebar has no divider"
   await expect(card).toHaveCSS("border-top-color", await tokenRgb(page, "--border-subtle"));
   await expect(card).toHaveCSS("background-color", await tokenRgb(page, "--bg-panel"));
   await expect(card).toHaveCSS("box-shadow", await computedFor(page, "box-shadow", "--shadow-raised"));
+  // The token is not itself empty: the card is a raised layer.
+  await expect(card).not.toHaveCSS("box-shadow", "none");
+  // Buttons are layers too: the primary and secondary buttons each take their own shadow.
+  for (const [kind, token] of [["primary", "--shadow-primary"], ["secondary", "--shadow-control"]] as const) {
+    const shadow = await page.evaluate((kind) => {
+      const button = document.createElement("button");
+      button.className = `button ${kind}`;
+      document.body.append(button);
+      const value = getComputedStyle(button).boxShadow;
+      button.remove();
+      return value;
+    }, kind);
+    expect(shadow).toBe(await computedFor(page, "box-shadow", token));
+    expect(shadow).not.toBe("none");
+    expect(shadow).toContain("inset");
+  }
   // The window shows behind the sidebar, with nothing between them.
   await expect(sidebar(page)).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(sidebar(page)).toHaveCSS("border-right-width", "0px");
@@ -232,7 +249,7 @@ test("a shortcut shows in the tooltip on focus, never inside a sidebar button", 
   await expect(tooltip).toHaveCount(0);
 
   await tabTo(page, projectIssues(page, "Roadmap"));
-  await expect(tooltip.locator("kbd.key")).toHaveText(["G", "I", "G", "L", "G", "B"]);
+  await expect(tooltip.locator("kbd.key")).toHaveText(["G", "I", "G", "L", "G", "B", "G", "T", "G", "D"]);
   // Inside the window, beside the sidebar.
   await settled(tooltip);
   const box = await tooltip.boundingBox();
@@ -384,3 +401,46 @@ test("the first setup of the sources has the whole window, without the sidebar",
   await expect(sidebar(page)).toHaveCount(0);
   await answer(page, "available_sources", { repos: [] });
 });
+
+/** The edge a dark layer catches on top: an inset white line. A light theme has none on its floating layers. */
+const LIGHT_EDGE = /rgba\(255, 255, 255, [\d.]+\) 0px 1px 0px 0px inset/;
+
+for (const name of ["Pard Dark", "Pard Light"]) {
+  const kind = THEMES.find((t) => t.name === name)?.kind;
+  test(`${name}: the card, buttons, a menu and a tooltip are raised layers with their theme's edge`, async ({ page }) => {
+    await start(page, { appearance: { theme: name, ui_font: null, mono_font: null, themes: [] } });
+    const shadowOf = (locator: Locator) => locator.evaluate((el) => getComputedStyle(el).boxShadow);
+    const layers: Record<string, string> = { card: await shadowOf(page.locator(".app-main")) };
+
+    for (const kindOfButton of ["primary", "secondary"]) {
+      layers[kindOfButton] = await page.evaluate((cls) => {
+        const button = document.createElement("button");
+        button.className = `button ${cls}`;
+        document.body.append(button);
+        const value = getComputedStyle(button).boxShadow;
+        button.remove();
+        return value;
+      }, kindOfButton);
+    }
+
+    await item(page, "Inbox").hover();
+    const tooltip = page.getByRole("tooltip");
+    await settled(tooltip);
+    layers.tooltip = await shadowOf(tooltip);
+    await page.mouse.move(600, 400);
+    await expect(tooltip).toHaveCount(0);
+
+    await page.locator(".issue-row").first().click({ button: "right" });
+    const menu = page.locator(".context-menu-list");
+    await settled(menu);
+    layers.menu = await shadowOf(menu);
+
+    for (const [layer, value] of Object.entries(layers)) {
+      expect(value, `${name} ${layer}`).not.toBe("none");
+      if (kind === "dark") expect(value, `${name} ${layer} catches the light on top`).toMatch(LIGHT_EDGE);
+      // Light floating layers are drop shadows only; their buttons keep an inset edge.
+      else if (["card", "tooltip", "menu"].includes(layer)) expect(value, `${name} ${layer}`).not.toContain("inset");
+      else expect(value, `${name} ${layer}`).toContain("inset");
+    }
+  });
+}

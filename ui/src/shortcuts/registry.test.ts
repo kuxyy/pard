@@ -42,6 +42,13 @@ test("E marks Inbox rows done and X checks one; with Shift or a modifier they do
   assert.deepEqual(chips("inbox.toggleSelect"), ["X"]);
 });
 
+test("Ctrl+A and Cmd+A select every Inbox row; A alone and Shift+Ctrl+A do not", () => {
+  assert.equal(pressed(press("a", { ctrlKey: true }), "list.selectAll"), true);
+  assert.equal(pressed(press("A", { metaKey: true }), "list.selectAll"), true);
+  assert.equal(pressed(press("a"), "list.selectAll"), false);
+  assert.equal(pressed(press("a", { ctrlKey: true, shiftKey: true }), "list.selectAll"), false);
+});
+
 test("two shortcuts of one scope never share a chord", () => {
   const ids = Object.keys(SHORTCUTS) as ShortcutId[];
   const scope = (id: ShortcutId) => id.slice(0, id.indexOf("."));

@@ -321,7 +321,7 @@ p {
   border-radius: var(--radius-full);
   background: var(--accent);
   color: var(--accent-text);
-  box-shadow: var(--shadow-raised);
+  box-shadow: var(--shadow-primary);
 }
 
 .button.primary:not(:disabled, [aria-disabled="true"]):hover {
@@ -333,6 +333,7 @@ p {
   background: var(--bg-elevated);
   border-color: var(--border-strong);
   color: var(--text-primary);
+  box-shadow: var(--shadow-control);
 }
 
 .button.tertiary {
@@ -584,33 +585,33 @@ input.checkbox:focus-visible {
   line-height: var(--type-meta-line);
 }
 
+/* Narrow: the text field and the label, priority and milestone menus fill the first line; the
+   second holds the repositories menu with the view switch right beside it, then Display and the
+   count (the same on All issues and on every project's page). */
 @media (max-width: 960px) {
-  .filters {
-    display: grid;
-    grid-template-columns: minmax(150px, 2fr) repeat(3, minmax(0, 1.2fr));
-  }
-
-  .filters:has([aria-label="Filter by project"]) {
-    grid-template-columns: minmax(150px, 1.5fr) repeat(4, minmax(0, 1fr));
-  }
-
   .filters .filter-menu {
     max-width: 100%;
   }
 
-  .filters .display {
-    grid-row: 2;
-    grid-column: 1;
-    justify-self: start;
+  /* A line break between the two groups (order 0, after every order 0 item): a flex line fills
+     greedily, so without it the repositories menu would stay at the end of the first line. */
+  .filters::after {
+    content: "";
+    flex-basis: 100%;
+    height: 0;
   }
 
+  .filters .filter-repo,
   .filters .view-switch {
-    grid-column: 2 / 4;
-    justify-self: start;
+    order: 1;
   }
 
-  .filter-count {
-    grid-column-end: -1;
+  .filters .display {
+    order: 2;
+  }
+
+  .filters .filter-count {
+    order: 3;
   }
 }
 
@@ -928,6 +929,8 @@ input.checkbox:focus-visible {
 }
 
 .detail-main {
+  background-color: var(--bg-panel);
+  will-change: scroll-position;
   min-height: 0;
   overflow-y: auto;
   padding: 12px 32px 32px 0;
@@ -1109,12 +1112,6 @@ input.checkbox:focus-visible {
   margin-bottom: 0;
 }
 
-/* Code inside a comment's card takes the panel color, to stand off the card. */
-.comment .markdown pre,
-.comment .markdown :not(pre) > code {
-  background: var(--bg-panel);
-}
-
 /* The viewer's own comments: Edit and Delete at the end of the head, quiet until hovered. */
 .comment-actions {
   display: inline-flex;
@@ -1241,9 +1238,13 @@ input.checkbox:focus-visible {
   margin-left: 0;
 }
 
-/* Rendered Markdown, in the reading style (docs/design.md › Typography). */
+/*
+ * Rendered Markdown, in the reading style (docs/design.md › Typography). Body text is `text/prose`,
+ * a step quieter; headings, bold and code take `text/primary`, so what matters reads at a glance.
+ */
 .markdown {
   max-width: 760px;
+  color: var(--text-prose);
   font-size: var(--type-body-size);
   line-height: var(--type-body-line);
   font-weight: var(--type-body-weight);
@@ -1269,6 +1270,12 @@ input.checkbox:focus-visible {
 .markdown h3,
 .markdown h4 {
   margin: 24px 0 8px;
+  color: var(--text-primary);
+}
+
+.markdown strong,
+.markdown b {
+  color: var(--text-primary);
 }
 
 .markdown h1 {
@@ -1316,10 +1323,12 @@ input.checkbox:focus-visible {
   color: var(--text-link);
 }
 
+/* Code is a filled chip in the brightest text: a layer above the prose on every surface. */
 .markdown code {
   padding: 1px 4px;
   border-radius: var(--radius-key);
-  background: var(--bg-elevated);
+  background: var(--bg-active);
+  color: var(--text-primary);
   /* eslint-disable-next-line pard/mono-only-for-code -- Markdown code is code, and takes no class */
   font-family: var(--font-mono);
   /* eslint-disable-next-line pard/no-literal-type -- code scales with the text around it */
@@ -1330,9 +1339,9 @@ input.checkbox:focus-visible {
   max-width: 100%;
   overflow-x: auto;
   padding: 12px 14px;
-  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-code);
-  background: var(--bg-elevated);
+  background: var(--bg-active);
+  color: var(--text-primary);
   font-size: var(--type-ui-multiline-size);
   line-height: var(--type-ui-multiline-line);
 }
@@ -1346,7 +1355,7 @@ input.checkbox:focus-visible {
 .markdown blockquote {
   padding-left: 12px;
   border-left: 2px solid var(--border-strong);
-  color: var(--text-secondary);
+  color: var(--text-muted);
 }
 
 .markdown table {
@@ -1511,11 +1520,13 @@ input.checkbox:focus-visible {
  */
 @media (max-width: 960px) {
   .issue-detail {
+    will-change: scroll-position;
     display: block;
     overflow-y: auto;
   }
 
   .issue-detail .detail-main {
+    will-change: auto;
     overflow: visible;
     padding-right: 0;
   }

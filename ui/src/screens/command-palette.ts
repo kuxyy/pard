@@ -486,6 +486,7 @@ export function buildCommands(
         group: "issue",
         label: "Select all visible issues",
         subtitle: visibleIssueCount > 0 ? pluralIssues(visibleIssueCount) : undefined,
+        shortcut: chips("list.selectAll"),
         keywords: ["select all", "bulk", "all", "check"],
         icon: "select",
         disabled: visibleIssueCount === 0 || actions.onSelectAllIssues === undefined,

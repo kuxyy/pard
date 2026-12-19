@@ -115,6 +115,16 @@ export function BoardViewIcon({ size = 14, className }: IconProps) {
   return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.columns3} />;
 }
 
+/** Three bars on offset days (the timeline view). */
+export function TimelineViewIcon({ size = 14, className }: IconProps) {
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.timeline} />;
+}
+
+/** A panel with its divider on the left (the split view: list beside detail). */
+export function SplitViewIcon({ size = 14, className }: IconProps) {
+  return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.panelLeft} />;
+}
+
 /** Keyline `arrow-right` (from one thing to the next). */
 export function ForwardArrowIcon({ size = 14, className }: IconProps) {
   return <Icon size={size} className={cx(GH, className)} drawing={KEYLINE.arrowRight} />;

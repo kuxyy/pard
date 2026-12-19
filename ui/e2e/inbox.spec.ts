@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { answer, AVATAR, calls, EMPTY_SNAPSHOT, failure, inboxView, issueView, mockIpc, snap, tokenRgb } from "./tauri-mock.ts";
+import { answer, AVATAR, byArg, calls, EMPTY_SNAPSHOT, failure, inboxView, issueView, mockIpc, snap, tokenRgb } from "./tauri-mock.ts";
 import { expectHint } from "./tooltip.ts";
 
 const APP_INFO = { name: "pard", header: "less noise. more progress.", version: "0.1.0" };
@@ -553,14 +553,102 @@ test("X checks rows; the bar's Done marks every checked row done and Clear unche
 
 test("Select all checks every row, and E marks them all done", async ({ page }) => {
   await openInbox(page);
-  await page.keyboard.press("x");
+  // The control is there before anything is checked.
+  await page.getByRole("checkbox", { name: "Select all" }).check();
   const bar = page.getByRole("toolbar", { name: "Checked rows" });
-  await bar.getByRole("checkbox", { name: "Select all" }).check();
   await expect(bar.getByText("4 selected")).toBeVisible();
   await inbox(page).focus();
   await page.keyboard.press("e");
   await expect(page.getByRole("region", { name: "Nothing needs you" })).toBeVisible();
   expect(await calls(page, "mark_inbox_done")).toHaveLength(4);
+});
+
+test("Ctrl+A selects every row, the control unselects them, and its tooltip names the shortcut", async ({ page }) => {
+  await openInbox(page);
+  const bar = page.getByRole("toolbar", { name: "Checked rows" });
+  await page.keyboard.press("Control+a");
+  await expect(bar.getByText("4 selected")).toBeVisible();
+  await expect(page.locator(".inbox-row.checked")).toHaveCount(4);
+  const all = page.getByRole("checkbox", { name: "Select all" });
+  await expect(all).toBeChecked();
+  await all.uncheck();
+  await expect(bar).toBeHidden();
+  await expectHint(page, page.locator(".inbox-select-all"), /Select all\s*(Ctrl|Mod|Cmd)?\s*A/i);
+});
+
+test("Shift+J and Shift+K extend a range from the anchor and shrink it back", async ({ page }) => {
+  await openInbox(page);
+  const bar = page.getByRole("toolbar", { name: "Checked rows" });
+  await page.keyboard.press("j");
+  await page.keyboard.press("Shift+J");
+  await page.keyboard.press("Shift+J");
+  await expect(bar.getByText("3 selected")).toBeVisible();
+  expect(await active(page)).toBe("alert:run_failed:RUN_1:1");
+  await page.keyboard.press("Shift+K");
+  await expect(bar.getByText("2 selected")).toBeVisible();
+  await expect(page.locator(".inbox-row.checked")).toHaveCount(2);
+  await page.keyboard.press("Shift+K");
+  await expect(bar.getByText("1 selected")).toBeVisible();
+  // The range goes up past the anchor too.
+  await page.keyboard.press("Shift+K");
+  await expect(bar.getByText("2 selected")).toBeVisible();
+  await expect
+    .poll(() => page.locator(".inbox-row.checked").evaluateAll((r) => r.map((x) => x.getAttribute("data-key"))))
+    .toEqual(["202", "alert:check_failed:PR_7:abc:1"]);
+});
+
+test("Shift+ArrowDown and Shift+ArrowUp extend the range like Shift+J and Shift+K", async ({ page }) => {
+  await openInbox(page);
+  const bar = page.getByRole("toolbar", { name: "Checked rows" });
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Shift+ArrowDown");
+  await expect(bar.getByText("3 selected")).toBeVisible();
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(bar.getByText("2 selected")).toBeVisible();
+  expect(await active(page)).toBe("alert:check_failed:PR_7:abc:1");
+});
+
+test("Shift+click on a row or a checkbox checks the range from the anchor", async ({ page }) => {
+  await openInbox(page);
+  const bar = page.getByRole("toolbar", { name: "Checked rows" });
+  await page.getByRole("checkbox", { name: "Select “Review the Inbox”" }).check();
+  await page.locator('.inbox-row[data-key="201"]').click({ modifiers: ["Shift"] });
+  await expect(bar.getByText("3 selected")).toBeVisible();
+  await page.getByRole("checkbox", { name: "Select “CI”" }).click({ modifiers: ["Shift"] });
+  await expect(bar.getByText("4 selected")).toBeVisible();
+  expect(await active(page)).toBe("alert:run_failed:RUN_1:1");
+});
+
+test("a bulk Mark read and Done send one call for every selected row", async ({ page }) => {
+  await openInbox(page);
+  await page.keyboard.press("Shift+J");
+  await page.keyboard.press("Shift+J");
+  const bar = page.getByRole("toolbar", { name: "Checked rows" });
+  await bar.getByRole("button", { name: "Mark read" }).click();
+  const sentKeys = async (cmd: string) => (await calls(page, cmd)).map((c) => (c.args as { key: string }).key);
+  await expect.poll(() => sentKeys("mark_inbox_read")).toEqual(["202", "alert:check_failed:PR_7:abc:1", "201"]);
+  await bar.getByRole("button", { name: "Done" }).click();
+  await expect.poll(() => keys(page)).toEqual(["alert:run_failed:RUN_1:1"]);
+  expect(await sentKeys("mark_inbox_done")).toEqual(["202", "alert:check_failed:PR_7:abc:1", "201"]);
+  await expect(bar).toBeHidden();
+});
+
+test("Esc clears the selection before it leaves the Inbox", async ({ page }) => {
+  await openInbox(page);
+  await page.keyboard.press("Control+a");
+  await expect(page.locator(".inbox-row.checked")).toHaveCount(4);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".inbox-row.checked")).toHaveCount(0);
+  await expect(inbox(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(inbox(page)).toBeHidden();
+});
+
+test("the hint bar names the selection keys", async ({ page }) => {
+  await openInbox(page);
+  const hints = page.getByRole("contentinfo", { name: "Keyboard hints" });
+  await expect(hints).toContainText("select all");
+  await expect(hints).toContainText("select");
 });
 
 test("a refused done brings the row back and says why", async ({ page }) => {
@@ -575,4 +663,40 @@ test("a refused done brings the row back and says why", async ({ page }) => {
   await expect.poll(() => keys(page)).toContain("202");
   await expect(page.locator('.inbox-row[data-key="202"] .inbox-note')).toHaveText("Not marked done: Not Found");
   expect((await calls(page, "fetch")).map((c) => c.args)).toContainEqual({ entity: "Inbox", ids: ["202"] });
+});
+
+test("a bulk Done where one of four writes is refused brings only that row back, with the reason", async ({ page }) => {
+  await openInbox(page);
+  await answer(page, "mark_inbox_done", byArg("key", { "202": failure("GitHub refused the done") }, true));
+  await answer(page, "fetch", {
+    ...EMPTY_SNAPSHOT,
+    inbox: [{ ...ROWS[2], write: { state: "DoneRejected", reason: "Not Found" } }],
+  });
+  await page.keyboard.press("Control+a");
+  await expect(page.locator(".inbox-row.checked")).toHaveCount(4);
+  await page.keyboard.press("e");
+  await expect(page.getByRole("status").filter({ hasText: "GitHub refused the done" })).toBeVisible();
+  // The three that went through stay gone; the refused one is back, unchecked, with its note.
+  await expect.poll(() => keys(page)).toEqual(["202"]);
+  await expect(page.locator(".inbox-row.checked")).toHaveCount(0);
+  await expect(page.locator('.inbox-row[data-key="202"] .inbox-note')).toHaveText("Not marked done: Not Found");
+  expect(await calls(page, "mark_inbox_done")).toHaveLength(4);
+  expect((await calls(page, "fetch")).map((c) => c.args)).toContainEqual({ entity: "Inbox", ids: ["202"] });
+});
+
+test("rows checked in one view are unchecked when the view changes to one that does not show them", async ({ page }) => {
+  const muted = { ...ROWS[3], visibility: { kind: "Muted" } };
+  await openInbox(page, [ROWS[0], ROWS[1], ROWS[2], muted]);
+  const bar = page.getByRole("toolbar", { name: "Checked rows" });
+  await page.keyboard.press("Control+a");
+  await expect(bar.getByText("3 selected")).toBeVisible();
+  await page.keyboard.press("Shift+H");
+  const hidden = page.getByRole("listbox", { name: "Hidden Inbox items" });
+  await expect(hidden.getByRole("option")).toHaveCount(1);
+  await expect(bar).toBeHidden();
+  // Back in the list, none of them is checked again.
+  await page.keyboard.press("Shift+H");
+  await expect(inbox(page).getByRole("option")).toHaveCount(3);
+  await expect(page.locator(".inbox-row.checked")).toHaveCount(0);
+  await expect(bar).toBeHidden();
 });

@@ -18,6 +18,8 @@ flowchart LR
 
 ## Parts
 
+On Linux the app configures WebKitGTK in `src-tauri/src/display.rs`. Its native adapter in `display.c` handles display timing ([ADR-0002](adr/0002-tauri-with-rust-engine.md)). Building it needs the libdrm development headers (`libdrm-dev` on Debian and Ubuntu) alongside WebKitGTK.
+
 | Part | Does | Never does |
 |---|---|---|
 | `crates/engine` | Domain model, SQLite, sync engine, write queue, rate-limit budget, GitHub client behind the `Github` trait | Depend on Tauri, on a window or on the UI |

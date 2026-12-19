@@ -32,6 +32,7 @@ import { followKey, issueById, issueByKey, issueKey } from "./store/store.ts";
 import { PullRequests } from "./screens/PullRequests.tsx";
 import { GO_TIMEOUT_MS, goKey, isTyping, type Jump } from "./shortcuts/go.ts";
 import { pressed } from "./shortcuts/registry.ts";
+import { viewOfJump, type ViewId } from "./screens/ViewSwitcher.tsx";
 import { syncNow } from "./screens/SyncNowButton.tsx";
 
 type Screen =
@@ -221,7 +222,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   );
 
   // G followed by a letter jumps between screens (src/shortcuts/go.ts).
-  const [board, setBoard] = useState(false);
+  // How the issues are shown: the list, the board, the timeline or the split (`ViewSwitcher`).
+  const [view, setView] = useState<ViewId>("list");
   // The Inbox in place of the issue list (`G N`).
   const [inbox, setInbox] = useState(false);
   const [viewsOpen, setViewsOpen] = useState(false);
@@ -263,7 +265,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       setPrs(to === "prs");
       setOpenPr(null);
       if (to !== "prs") {
-        setBoard(to === "board");
+        setView(viewOfJump(to));
         setReleasesOpen(to === "releases");
       }
       setOpenKey(null);
@@ -272,20 +274,20 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
       setScreen({ name: "sources", current: screen.current });
     }
   };
-  // A Project entry or "All issues": its issues, as a list or as the board when it was on.
+  // A Project entry or "All issues": its issues, in the view that was on.
   const openScopeIssues = (next: Scope) => {
     setActiveViewId(null);
     setPickedScope(next);
     if (next.kind === "project") sidebarPrefs.ensureProjectExpanded(next.id);
-    jump(board ? "board" : "issues");
+    jump(view === "list" ? "issues" : view);
   };
-  const openSavedView = (view: SavedView) => {
-    const target = viewScope(view, pardProjects);
+  const openSavedView = (savedView: SavedView) => {
+    const target = viewScope(savedView, pardProjects);
     setPickedScope(target);
-    setActiveViewId(view.id);
+    setActiveViewId(savedView.id);
     setViewNonce((n) => n + 1);
-    if (view.project_id !== null) sidebarPrefs.ensureProjectExpanded(view.project_id);
-    jump(view.layout === "Board" ? "board" : "issues");
+    if (savedView.project_id !== null) sidebarPrefs.ensureProjectExpanded(savedView.project_id);
+    jump(savedView.layout === "Board" ? "board" : "issues");
   };
   const openSavedViewById = (id: string) => {
     const found = savedViews.find((v) => v.id === id);
@@ -293,7 +295,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
   };
   const openNewIssueFromShell = () => {
     if (screen.name !== "main" || inbox || prs || viewsOpen || releasesOpen) {
-      jump(board ? "board" : "issues");
+      jump(view === "list" ? "issues" : view);
     }
     setCreateNonce((n) => n + 1);
   };
@@ -528,7 +530,7 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
             }}
             onOpenRelease={(repo, releaseId) => {
               setInbox(false);
-              setBoard(false);
+              setView("list");
               setOpenKey(null);
               setReleaseFocus({ repo, releaseId });
               setReleasesOpen(true);
@@ -581,8 +583,8 @@ function Workspace({ appearanceOpen, openAppearance, themeName }: {
           viewer={viewer}
           themeName={themeName}
           onAppearance={openAppearance}
-          board={board}
-          onBoardChange={setBoard}
+          view={view}
+          onViewChange={setView}
           releasesOpen={releasesOpen}
           releaseFocus={releaseFocus}
           palette={palette}
